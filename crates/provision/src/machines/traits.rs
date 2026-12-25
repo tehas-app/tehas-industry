@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
     Limits, MachineName, MachineSpec, NameSuffix, Nic, Note, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, RootUsage, Run, Secret, Service, Size, Status, Target, UserName, Version,
+    PutFile, Ran, Reach, RootDisk, Run, Secret, Service, Size, Status, Target, UserName, Version,
 };
 
 /// Reads only. The doctor and the upgrade read through this.
@@ -103,10 +103,11 @@ pub trait Machines: MachineState {
         within: Duration,
     ) -> Did;
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
-    /// Bytes the machine's root disk holds. A state that names no figure is
-    /// [`RootUsage::NotKnown`], as one whose pool keeps none; a figure that
-    /// does not read is `Unread`.
-    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage>;
+    /// Bytes the machine's root disk holds, and whether the machine is
+    /// stopped. A state that names no figure is
+    /// [`super::RootUsage::NotKnown`], as one whose pool keeps none; a figure
+    /// that does not read is `Unread`.
+    fn root_disk(&self, m: &MachineName) -> Got<RootDisk>;
 }
 
 /// A port borrowed answers as the port: a runner hands its machines out by
@@ -212,8 +213,8 @@ impl<M: Machines + ?Sized> Machines for &M {
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids> {
         (**self).ids(t, user)
     }
-    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
-        (**self).root_disk_used(m)
+    fn root_disk(&self, m: &MachineName) -> Got<RootDisk> {
+        (**self).root_disk(m)
     }
 }
 

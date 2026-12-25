@@ -117,6 +117,8 @@ struct Fake {
     cred_fails: RefCell<std::collections::VecDeque<Option<CredFail>>>,
     /// The waits the run asked for: no law waits them.
     pauses: RefCell<Vec<Duration>>,
+    /// Whether an interrupt meets the first of them.
+    cut_in_pause: std::cell::Cell<bool>,
     /// The opener's own refusal line, when a law scripts the row itself
     /// as missing or its sockets as never stood; `None` opens the world.
     cred_err: RefCell<Option<String>>,
@@ -316,6 +318,7 @@ impl Default for Fake {
             cred_err: RefCell::default(),
             cred_fails: RefCell::default(),
             pauses: RefCell::default(),
+            cut_in_pause: std::cell::Cell::new(false),
             labels: common::Labels::default(),
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
             cred_asks: Arc::new(Mutex::new(Vec::new())),
@@ -946,6 +949,9 @@ impl Runner for Fake {
     /// The wait is kept and not waited.
     fn pause(&self, time: Duration) {
         self.pauses.borrow_mut().push(time);
+        if self.cut_in_pause.get() {
+            self.guest.lock().unwrap().interrupted = true;
+        }
     }
 
     /// The site, asked as the factory's own app.
@@ -4232,6 +4238,33 @@ fn the_tries_of_the_first_reads_end_within_three_minutes() {
     );
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
     assert!(fake.pushed().is_empty());
+}
+
+/// An interrupt that meets a wait, or the read before it, ends the tries: the
+/// create asks nothing again, says what it did not ask, and has changed
+/// nothing.
+#[test]
+fn an_interrupt_ends_the_tries_of_the_first_reads() {
+    for in_pause in [true, false] {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = road_fake(&s, login_open());
+        fake.cred_fails.borrow_mut().extend(
+            std::iter::repeat_with(|| Some((unreachable_site(), Some("upstream busy")))).take(20),
+        );
+        fake.cut_in_pause.set(in_pause);
+        fake.guest.lock().unwrap().interrupted = !in_pause;
+        let e = run_create(&fake, &d, &s).unwrap_err();
+        let said = format!(
+            "interrupted before: another try of the adapter's app of the gateway road on {ROAD_REPO}: upstream busy"
+        );
+        assert!(e.starts_with(&said), "{e}");
+        let waits = usize::from(in_pause);
+        assert_eq!(fake.pauses.borrow().len(), waits);
+        assert_eq!(fake.cred_fails.borrow().len(), 19, "one try and no more");
+        assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+        assert!(fake.pushed().is_empty());
+    }
 }
 
 /// The gateway refuses a token for settings it has not read yet by the cause
@@ -8274,7 +8307,8 @@ async fn a_create_never_puts_an_older_release_over_a_newer_one() {
         let (fake, s) = off_the_path_at(&d, "v2.2.0");
         let to = format!("versions/{runs}\n");
         fake.answers_with(link, ran(0, to.as_bytes(), ""));
-        let factory = Answers::drained(&[]);
+        let api = format!(r#"{{"api":1,"tehas":"{runs}","repo":"acme/acme-web","features":[]}}"#);
+        let factory = Answers::drained(&[]).says("api --json", 0, &api);
         let got = command_create(&fake, &factory, &d, &s).await;
         let Err(provision::lifecycle::Stop::Settings(e)) = got else {
             panic!("{runs}: {got:?}");

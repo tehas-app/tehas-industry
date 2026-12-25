@@ -2469,7 +2469,7 @@ fn after_a_change(on: &[String], words: &[&str]) -> Vec<String> {
 /// The commands that push factory `f` again.
 fn push_again(f: &str) -> String {
     format!(
-        "once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`"
+        "once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`; a create that refuses the tag names the way"
     )
 }
 
@@ -3055,7 +3055,7 @@ mod tests {
         assert_eq!(
             after_a_disable(&off, &[factory_api::PLUGIN_FLEET]),
             ["acme-api", "acme-web"].map(|f| format!(
-                "it stays on until {f} is pushed again: once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`"
+                "it stays on until {f} is pushed again: once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`; a create that refuses the tag names the way"
             ))
         );
         assert_eq!(

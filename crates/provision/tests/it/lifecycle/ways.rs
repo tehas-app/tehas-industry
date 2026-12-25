@@ -12,22 +12,22 @@ use std::collections::BTreeSet;
 
 /// The machine's releases and the factory's limit, as they stand.
 #[derive(Clone, Default)]
-pub(super) struct State(Arc<Mutex<Now>>);
+pub(super) struct State(pub(super) Arc<Mutex<Now>>);
 
 #[derive(Debug, Default)]
-struct Now {
-    link: String,
-    programs: String,
-    drained: bool,
+pub(super) struct Now {
+    pub(super) link: String,
+    pub(super) programs: String,
+    pub(super) drained: bool,
     /// The factory's own program answers nothing.
-    silent: bool,
+    pub(super) silent: bool,
     /// A release and a line of the `instance.env` that it refuses: while the
     /// machine holds the line, programs of that release answer nothing.
-    refuses: Option<(String, &'static str)>,
+    pub(super) refuses: Option<(String, &'static str)>,
     /// The machine does not say where the link leads.
-    unread: bool,
+    pub(super) unread: bool,
     /// The next update or setup ends between the link and the programs.
-    halfway: bool,
+    pub(super) halfway: bool,
     /// The newest release that is out; empty for the one it runs.
     newest: String,
     /// The factory's `factory.toml` as it is committed in the checkout.
@@ -158,7 +158,7 @@ impl State {
 
 /// One command of a person's.
 #[derive(Clone, PartialEq, Debug)]
-enum Does {
+pub(super) enum Does {
     Create,
     Upgrade(String),
     /// The upgrade without `--tag`.
@@ -166,10 +166,15 @@ enum Does {
     /// What `factory.toml` says is merged, and the host has pulled it.
     Merge,
     Drain,
+    /// Drained if it answers: one that does not is let be.
+    DrainIfItAnswers,
     Undrain,
     Start,
     /// Sets the tag in the factory's `factory.toml`.
     Tag(String),
+    /// An upgrade that is refused as the plugin's version has moved, which is
+    /// then put right.
+    Refused(String),
 }
 
 /// The release `tag` on the fake code host, signed once in a test program.
@@ -186,7 +191,7 @@ fn give_release(f: &Fake, tag: &str) {
 /// A factory `a` with a plugin, at `from` as its link and its programs say,
 /// with `toml` in its `factory.toml`; the code host has both releases. It runs
 /// `behind` the gateway, or its settings have left it.
-fn factory(behind: bool, from: &str, to: &str, toml: &str) -> (Fake, Dirs, State) {
+pub(super) fn factory(behind: bool, from: &str, to: &str, toml: &str) -> (Fake, Dirs, State) {
     let (f, mut d) = plugin_on_the_way_back(its_version_is_there());
     if behind {
         beside_a_listener(&mut d, Some("gw.example.org"));
@@ -236,7 +241,7 @@ fn tag_of(d: &Dirs) -> String {
 }
 
 /// `does`, as a person runs it: the exit and all that was said.
-async fn run(f: &Fake, d: &mut Dirs, does: &Does) -> (u8, String) {
+pub(super) async fn run(f: &Fake, d: &mut Dirs, does: &Does) -> (u8, String) {
     // The command reads the settings as they are on disk.
     let tag = tag_of(d);
     tag.clone_into(&mut d.settings.factories.get_mut("a").unwrap().tag);
@@ -263,11 +268,24 @@ async fn run(f: &Fake, d: &mut Dirs, does: &Does) -> (u8, String) {
             said = lines;
             r
         }
+        Does::Refused(tag) => {
+            let moved = "2".repeat(40);
+            let moved = format!("{moved}\tHEAD\n{moved}\trefs/tags/v1.2.0\n");
+            f.answer("sh -c ulimit ", &[out(0, &moved, "")]);
+            let (r, lines) = run_tag(f, d, tag).await;
+            f.answer("sh -c ulimit ", &[its_version_is_there()]);
+            said = lines;
+            r
+        }
         Does::Merge => {
             merge(f, d);
             Ok(())
         }
         Does::Drain => failed(drain(f, "a", DRAIN_FOR, &mut say).await),
+        Does::DrainIfItAnswers => {
+            let _ = drain(f, "a", DRAIN_FOR, &mut say).await;
+            Ok(())
+        }
         Does::Undrain => failed(undrain_asked(f, f, "a", &mut say).await),
         Does::Start => failed(start(f, "a", &mut say)),
         Does::Tag(tag) => {
@@ -283,6 +301,22 @@ async fn run(f: &Fake, d: &mut Dirs, does: &Does) -> (u8, String) {
 /// The ways that `said` names after `last`, each the commands of one way, in
 /// the order of the words.
 fn ways(said: &str, last: &Does) -> Vec<Vec<Does>> {
+    let after = |words: &str| {
+        let tag = said.split_once(words)?.1.split_whitespace().next()?;
+        Some(tag.to_owned())
+    };
+    if let (Some(held), Some(back)) = (after(". First put "), after(" after that, set the tag to "))
+    {
+        let mut right = vec![
+            Does::DrainIfItAnswers,
+            Does::Tag(held),
+            Does::Create,
+            Does::Undrain,
+        ];
+        let stay = right.clone();
+        right.extend([Does::Tag(back.clone()), Does::Upgrade(back)]);
+        return vec![stay, right];
+    }
     let mut named = Vec::new();
     for (at, _) in said.match_indices("industry factory ") {
         let mut words = said[at..].split_whitespace().skip(2);
@@ -357,10 +391,11 @@ fn promised(said: &str) -> Vec<Vec<Does>> {
     said.lines().filter_map(ends).flatten().collect()
 }
 
-/// Why a promised way did not end the upgrade to `asked`, or None.
+/// Why a promised way did not end the upgrade to `asked`, or None. A drain that
+/// was a person's from before, `persons`, may stand.
 fn broken(
     (f, d, state): (&Fake, &Dirs, &State),
-    asked: &str,
+    (asked, persons): (&str, bool),
     code: u8,
     whole: Option<&Snap>,
 ) -> Option<String> {
@@ -382,7 +417,9 @@ fn broken(
             format!("{k} differs from an uncut run's: {is:?}, not {whole:?}")
         })
     };
-    wrong(f, d, state).or_else(|| whole.and_then(differs))
+    wrong(f, d, state)
+        .filter(|why| !persons || why != "it is drained")
+        .or_else(|| whole.and_then(differs))
 }
 
 /// All that a run leaves: the machine's files, the notes and the factory.
@@ -454,6 +491,7 @@ fn aim(does: &Does, d: &Dirs, state: &State) -> Option<String> {
         Does::Plain if now.programs == tag_of(d) && !now.newest.is_empty() => {
             Some(now.newest.clone())
         }
+        Does::Refused(tag) => Some(tag.clone()),
         Does::Plain => Some(tag_of(d)),
         _ => None,
     }
@@ -501,8 +539,18 @@ async fn every_way(
         story.push(format!("{first:?}: {code}: {said}"));
         for does in then {
             (code, said) = run(&f, &mut d, does).await;
-            last = does.clone();
+            last = match does {
+                Does::Refused(tag) => Does::Upgrade(tag.clone()),
+                _ => does.clone(),
+            };
             story.push(format!("{does:?}: {code}: {}", said.trim()));
+            // An undrain would let it work with the settings of the cut run.
+            let off = machine_env(&f).contains("TEHAS_PLUGINS_OFF=");
+            let undrains = ways(&said, &last).iter().any(|w| w[0] == Does::Undrain);
+            if matches!(does, Does::Refused(_)) && off && undrains {
+                let story = story.join("\n    ");
+                shut.push(format!("{case}: names an undrain\n    {story}"));
+            }
         }
         // A cut that leaves what another left, and names the same, is done.
         let left = {
@@ -520,7 +568,9 @@ async fn every_way(
         'steps: loop {
             let mut named = ways(&said, &last);
             let stands = wrong(&f, &d, &state);
-            if stands.is_none() {
+            // A command that did not end well is no end, however the factory
+            // stands: what it names is done first.
+            if stands.is_none() && (code == 0 || !tried.is_empty()) {
                 done += 1;
                 break;
             }
@@ -581,8 +631,8 @@ async fn every_way(
             let silenced = matches!(last, Does::Upgrade(_))
                 && state.0.lock().unwrap().mute(&machine_env(&f))
                 && !promised(&said).is_empty();
-            if let (true, false, false, Some(to)) = (sure, persons, silenced, &asked)
-                && let Some(why) = broken((&f, &d, &state), to, code, whole)
+            if let (true, false, Some(to)) = (sure, silenced, &asked)
+                && let Some(why) = broken((&f, &d, &state), (to, persons), code, whole)
             {
                 let story = story.join("\n    ");
                 shut.push(format!("{case}, by {path:?}: {why}\n    {story}"));
@@ -742,13 +792,25 @@ fn all_open(shut: &[String]) {
     assert!(shut.is_empty(), "{}:\n{}", shut.len(), shown.join("\n\n"));
 }
 
-const TWO_THREE: &str = "v2.3.0-alpha.3";
-const TWO_TWO: &str = "v2.2.2";
+pub(super) const TWO_THREE: &str = "v2.3.0-alpha.3";
+pub(super) const TWO_TWO: &str = "v2.2.2";
 
 /// An upgrade that is cut, whose words are then followed.
 async fn cut_upgrade(cuts: Cuts, behind: bool, from: &str, to: &str) {
     let ready = || factory(behind, from, to, from);
     let case = format!("{from} to {to}, behind the gateway {behind}");
+    let first = Does::Upgrade(to.to_owned());
+    cut_and_follow(&case, cuts, (&first, &[]), ready, None).await;
+}
+
+/// The same where a person had drained the factory before.
+async fn cut_upgrade_under_a_drain(cuts: Cuts, from: &str, to: &str) {
+    let ready = || {
+        let (f, d, state) = factory(false, from, to, from);
+        state.0.lock().unwrap().drained = true;
+        (f, d, state)
+    };
+    let case = format!("{from} to {to}, drained by a person");
     let first = Does::Upgrade(to.to_owned());
     cut_and_follow(&case, cuts, (&first, &[]), ready, None).await;
 }
@@ -804,6 +866,28 @@ async fn cut_and_tag_taken_back(cuts: Cuts, from: &str, to: &str) {
     let then = [Does::Tag(from.to_owned()), Does::Create];
     let first = Does::Upgrade(to.to_owned());
     cut_and_follow(&case, cuts, (&first, &then), ready, None).await;
+}
+
+/// A way back to before 2.2 is cut, and the run to another tag after it is
+/// refused before it changes anything. Behind the gateway there is no such way
+/// back to cut: the older release is refused there.
+async fn cut_way_back_then_refused(cuts: Cuts) {
+    for to in ["v2.2.1", TWO_TWO] {
+        let ready = || {
+            let (f, d, state) = factory(false, TWO_TWO, BACK_TO_TWO_ONE, TWO_TWO);
+            give_release(&f, to);
+            (f, d, state)
+        };
+        let case = format!("back to {BACK_TO_TWO_ONE}, then {to} refused");
+        let first = Does::Upgrade(BACK_TO_TWO_ONE.to_owned());
+        let then = [Does::Refused(to.to_owned())];
+        cut_and_follow(&case, cuts, (&first, &then), ready, None).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_after_a_cut_way_back_is_ended_by_what_it_names() {
+    cut_way_back_then_refused(Cuts::Few).await;
 }
 
 /// Back to the line before, with a value taken out of the settings that the
@@ -927,6 +1011,25 @@ async fn the_words_name_a_create_on_the_way_up_and_the_upgrade_on_the_way_back()
     }
 }
 
+/// The drain that a cut upgrade left is no person's: cut again, the next one
+/// names what ends it.
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_that_is_cut_twice_still_names_the_end_of_its_drain() {
+    let (f, mut d, state) = factory(false, TWO_TWO, TWO_THREE, TWO_TWO);
+    for time in ["first", "second"] {
+        {
+            let mut now = state.0.lock().unwrap();
+            now.halfway = true;
+            assert_eq!(now.drained, time == "second");
+        }
+        let (code, said) = run(&f, &mut d, &Does::Upgrade(TWO_THREE.to_owned())).await;
+        assert_eq!(code, 1, "{time}: {said}");
+        let on = "sudo industry factory create a does, and sudo industry factory undrain a \
+                  then ends the drain";
+        assert!(said.ends_with(on), "{time}: {said}");
+    }
+}
+
 /// A drain that a person placed before the upgrade is that person's to end:
 /// the words name no undrain for it, and the create leaves it.
 #[tokio::test(start_paused = true)]
@@ -1025,6 +1128,23 @@ async fn a_create_cut_beside_its_steps_is_ended_by_what_it_names() {
     creates(Cuts::Few).await;
 }
 
+/// The roads of a factory that a person had drained.
+async fn drained_roads(cuts: Cuts) {
+    for (from, to) in [
+        (TWO_TWO, TWO_THREE),
+        (TWO_THREE, TWO_TWO),
+        (TWO_TWO, "v2.2.1"),
+        (TWO_TWO, BACK_TO_TWO_ONE),
+    ] {
+        cut_upgrade_under_a_drain(cuts, from, to).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_of_a_drained_factory_cut_beside_its_steps_is_ended_by_what_it_names() {
+    drained_roads(Cuts::Few).await;
+}
+
 /// How a machine answers at the first command.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Answers {
@@ -1037,8 +1157,7 @@ enum Answers {
 
 /// The link, the programs and the settings at the older or the newer release
 /// in every mix, the factory drained or not: whatever a person runs first, the
-/// words lead to an end. Where the program answers nothing one way at least is
-/// open, also from an upgrade.
+/// words lead to an end, also where the program answers nothing.
 async fn every_mix(pairs: &[(&str, &str)]) {
     let mut shut = Vec::new();
     for &(old, new) in pairs {
@@ -1062,7 +1181,7 @@ async fn every_mix(pairs: &[(&str, &str)]) {
                     let case = format!(
                         "link {link}, programs {programs}, tag {toml}, drained {drained}, {answers:?}"
                     );
-                    let (done, bad) = every_way(
+                    let (_, bad) = every_way(
                         &case,
                         &mut BTreeSet::new(),
                         (&first, &[]),
@@ -1072,9 +1191,7 @@ async fn every_mix(pairs: &[(&str, &str)]) {
                     )
                     .await
                     .unwrap();
-                    if answers != Answers::NoProgram || done == 0 {
-                        shut.extend(bad);
-                    }
+                    shut.extend(bad);
                 }
             }
         }
@@ -1093,6 +1210,14 @@ async fn whatever_the_machine_and_the_settings_say_a_way_is_open() {
 async fn every_other_road_cut_anywhere_is_ended_by_what_it_names() {
     other_roads(Cuts::Every).await;
     plain_roads(Cuts::Every).await;
+    cut_way_back_then_refused(Cuts::Every).await;
+}
+
+/// The same of a factory that a person had drained.
+#[tokio::test(start_paused = true)]
+#[ignore = "minutes long: cargo test -p provision --features fakes --test it -- --ignored lifecycle::ways"]
+async fn an_upgrade_of_a_drained_factory_cut_anywhere_is_ended_by_what_it_names() {
+    drained_roads(Cuts::Every).await;
 }
 
 /// The same of the creates.

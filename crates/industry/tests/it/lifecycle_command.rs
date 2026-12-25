@@ -1,6 +1,8 @@
 //! `industry factory upgrade` from the command line: what it refuses
 //! before it touches a machine, and the journal lines it leaves.
 
+mod back;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -215,6 +217,26 @@ const MACHINES: &str = "incus";
 /// asked the machine another way fails the law that ran it rather than
 /// passing on a fake that guessed.
 fn run_as(d: &Checkout, tag: &str, industry_uid: u32) -> (i32, String) {
+    let machines = "echo 'Error: not allowed in this test' >&2\nexit 1\n";
+    typed(
+        d,
+        &["upgrade", "a"],
+        &["--tag", tag],
+        machines,
+        industry_uid,
+    )
+}
+
+/// `industry factory <verb>` over the settings of `d`, with `last` at its end
+/// and a client of the machines that is the shell script `machines`: see
+/// [`run_as`].
+fn typed(
+    d: &Checkout,
+    verb: &[&str],
+    last: &[&str],
+    machines: &str,
+    industry_uid: u32,
+) -> (i32, String) {
     let bin = d.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let id = real_id();
@@ -226,10 +248,7 @@ fn run_as(d: &Checkout, tag: &str, industry_uid: u32) -> (i32, String) {
                 d.journal_path().display()
             ),
         ),
-        (
-            MACHINES,
-            "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
-        ),
+        (MACHINES, format!("#!/bin/sh\n{machines}")),
         (
             "runuser",
             format!(
@@ -266,12 +285,13 @@ fn run_as(d: &Checkout, tag: &str, industry_uid: u32) -> (i32, String) {
     }
     let path = std::env::var("PATH").unwrap_or_default();
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .args(["factory", "upgrade", "a", "--repo"])
+        .arg("factory")
+        .args(verb)
+        .arg("--repo")
         .arg(&d.repo)
         .arg("--secrets")
         .arg(&d.secrets)
-        .arg("--tag")
-        .arg(tag)
+        .args(last)
         .env("PATH", format!("{}:{path}", bin.display()))
         .output()
         .expect("the command runs");

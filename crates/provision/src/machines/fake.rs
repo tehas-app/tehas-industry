@@ -12,8 +12,8 @@ use super::{
     ASK_BOUND, Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Limits, MachineHost,
     MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool,
-    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent,
-    Service, Size, Status, Target, UserName, Version, Who,
+    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, Said, Secret,
+    Sent, Service, Size, Status, Target, UserName, Version, Who,
 };
 use super::{
     LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND,
@@ -1079,9 +1079,14 @@ impl Machines for FakeMachines {
         })
     }
 
-    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
+    fn root_disk(&self, m: &MachineName) -> Got<RootDisk> {
         self.call(Call::RootDiskUsed(m.clone()))?;
-        self.there(&self.note_of(m), |m| Ok(m.disk_used))
+        self.there(&self.note_of(m), |m| {
+            Ok(RootDisk {
+                used: m.disk_used,
+                stopped: m.other.is_none() && m.presence == Presence::Stopped,
+            })
+        })
     }
 }
 

@@ -188,7 +188,8 @@ impl<'r, R: Runner + ?Sized> FirstReads<'r, R> {
 
     /// What `read` answers, asked again after a wait while its failure is
     /// one that passes and a try is left. Each wait is said on a line of its
-    /// own before it begins. The failure of the last try names its cause.
+    /// own before it begins, and an interrupt ends it: nothing is asked again
+    /// then. The failure of the last try names its cause.
     pub(crate) fn ask<T>(
         &mut self,
         say: &mut dyn FnMut(&str),
@@ -210,12 +211,19 @@ impl<'r, R: Runner + ?Sized> FirstReads<'r, R> {
                 ));
             };
             self.used += 1;
-            say(&format!(
-                "{what}: {cause}; trying again in {}s ({} of {tries})",
-                wait.as_secs(),
-                self.used + 1
-            ));
-            self.runner.pause(*wait);
+            if !self.runner.interrupted() {
+                say(&format!(
+                    "{what}: {cause}; trying again in {}s ({} of {tries})",
+                    wait.as_secs(),
+                    self.used + 1
+                ));
+                self.runner.pause_or_stop(*wait);
+            }
+            if self.runner.interrupted() {
+                return Err(format!(
+                    "interrupted before: another try of {what}: {cause}"
+                ));
+            }
         }
     }
 }
@@ -3448,6 +3456,37 @@ mod tests {
             )
         );
         assert_eq!(said.len(), 3, "nothing said for the read asked once");
+    }
+
+    /// The runner of a host's command ends a wait once it is interrupted, and
+    /// one that is not interrupted lasts its time.
+    #[test]
+    fn a_wait_between_tries_hears_the_interrupt() {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        let r = crate::create::OnProject::new(None);
+        let short = Duration::from_millis(300);
+        let began = Instant::now();
+        crate::create::Runner::pause_or_stop(&r, short);
+        assert!(began.elapsed() >= short, "a wait is waited to its end");
+
+        let stop = r.interrupted.clone();
+        let (began, mut tries) = (Instant::now(), 0);
+        let presses = std::thread::spawn(move || {
+            std::thread::sleep(short);
+            stop.store(true, Ordering::Relaxed);
+        });
+        let e = super::FirstReads::of_a_create(&r)
+            .ask(&mut |_: &str| {}, || -> Result<(), _> {
+                tries += 1;
+                Err(super::Unanswered::busy())
+            })
+            .unwrap_err();
+        let took = began.elapsed();
+        presses.join().unwrap();
+        assert!(took >= short && took < Duration::from_secs(2), "{took:?}");
+        assert!(e.starts_with("interrupted before: another try of "), "{e}");
+        assert_eq!(tries, 1);
     }
 
     /// A row's host that knows the App and fails every other call for the

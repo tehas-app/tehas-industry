@@ -65,6 +65,11 @@
 //! nothing and left out of the finding's factories, so no share, writer or
 //! cleaner counts it. Its cursor goes with the machine; a clean it owes waits.
 //!
+//! A factory whose machine is stopped is no failed read either, by the state
+//! that names its share. It is said and asked nothing. Its share counts, since
+//! a stopped machine keeps its disk; it has no writer and no cleaner runs in
+//! it. Its cursor stays, and a clean it owes waits.
+//!
 //! The prune step's cleaner runs only when the step is on, never when it is
 //! unknown. Every run of the cleaner goes only to a factory whose `tehas api`
 //! names a factory industry manages. It is bounded by [`STEP_TIMEOUT`] inside the
@@ -91,7 +96,7 @@ use crate::incus::factory::{Incus, Output};
 use crate::bounds::STEP_BOUND;
 use crate::create::{Runner, exec_on, strings};
 use crate::machines::{
-    Ended, Fault, HISTORY_MAX, Keep, MachineHost, Machines, Pool, RootUsage, Run,
+    Ended, Fault, HISTORY_MAX, Keep, MachineHost, Machines, Pool, RootDisk, RootUsage, Run,
 };
 
 /// The finding, in the guard's state directory.
@@ -239,6 +244,9 @@ pub struct Factory {
     #[serde(default)]
     pub read: bool,
     pub via: Via,
+    /// Whether its machine is stopped, so that it was asked nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     #[serde(skip)]
     pub api: Asked,
 }
@@ -247,6 +255,9 @@ impl Factory {
     /// What could not be read of who writes in this factory, or None when
     /// all of it was read.
     fn writers_unread(&self) -> Option<String> {
+        if self.stopped {
+            return None;
+        }
         match self.via {
             Via::Api => Some(
                 "its tehas api could not be read, or names a factory industry does not manage, \
@@ -554,6 +565,10 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
              it was asked nothing"
         )
     }));
+    let stopped = finding.factories.iter().filter(|f| f.stopped);
+    out.extend(
+        stopped.map(|f| format!("{}: its machine is stopped: it was asked nothing", f.name)),
+    );
     let blind: Vec<(&str, String)> = finding
         .factories
         .iter()
@@ -671,32 +686,53 @@ fn read_fs<R: Runner>(r: &R, pool: &str) -> Result<Fs, String> {
 /// The machine asked for is not there, by the port's own word for it.
 struct NoMachine;
 
-/// Bytes `name`'s machine holds of the pool, when its pool keeps a figure.
+/// Bytes `name`'s machine holds of the pool, when its pool keeps a figure,
+/// and whether the machine is stopped.
 /// A state that names no figure is none, an unknown share as the guard has
 /// always read it: never room. A figure that does not read is none too, and
 /// is said, so a malformed state is kept apart from an absent one. Any other
 /// failure, an answer that is not text among them, is said.
-fn held<R: Runner>(r: &R, name: &str, unread: &mut Vec<String>) -> Result<Option<u64>, NoMachine> {
-    let why = match crate::hold::machine(name).map(|m| r.machines().root_disk_used(&m)) {
-        Ok(Ok(RootUsage::Known(bytes))) => return Ok(Some(bytes)),
-        Ok(Ok(RootUsage::NotKnown)) => return Ok(None),
+fn held<R: Runner>(
+    r: &R,
+    name: &str,
+    unread: &mut Vec<String>,
+) -> Result<(Option<u64>, bool), NoMachine> {
+    let why = match crate::hold::machine(name).map(|m| r.machines().root_disk(&m)) {
+        Ok(Ok(RootDisk { used, stopped })) => {
+            let bytes = match used {
+                RootUsage::Known(bytes) => Some(bytes),
+                RootUsage::NotKnown => None,
+            };
+            return Ok((bytes, stopped));
+        }
         Ok(Err(Fault::NotFound(_))) => return Err(NoMachine),
         Ok(Err(f)) => f.to_string(),
         Err(e) => e,
     };
     unread.push(format!("{name}: its machine's state: {why}"));
-    Ok(None)
+    Ok((None, false))
 }
 
 /// One factory's machine, read as its user, and asked nothing more when it
-/// is not there. Every failure is put in `unread`.
+/// is not there or stopped. Every failure is put in `unread`.
 fn read_factory<R: Runner>(
     r: &R,
     incus: &Incus,
     name: &str,
     unread: &mut Vec<String>,
 ) -> Result<Factory, NoMachine> {
-    let held = held(r, name, unread)?;
+    let (held, stopped) = held(r, name, unread)?;
+    if stopped {
+        return Ok(Factory {
+            name: name.to_owned(),
+            held,
+            containers: Vec::new(),
+            read: false,
+            via: Via::Api,
+            stopped,
+            api: Asked(None),
+        });
+    }
     let api = api_of(r, incus, name);
     let mut f = Factory {
         name: name.to_owned(),
@@ -704,6 +740,7 @@ fn read_factory<R: Runner>(
         containers: Vec::new(),
         read: false,
         via: Via::Api,
+        stopped,
         api: Asked(Some(api.clone())),
     };
     match manageable(&api) {
@@ -799,7 +836,7 @@ fn read_history<R: Runner>(
         .clone()
         .unwrap_or_else(|| Err("not asked".to_owned()));
     // A `tehas api` that did not read, or names a factory industry does not
-    // manage, is already said by the read.
+    // manage, is already said by the read, and so is a stopped machine.
     if manageable(&api).is_err() {
         return (Vec::new(), cursor.cloned());
     }
@@ -992,7 +1029,7 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
 /// cleaner of each factory a stop for its disk owes one whose run is
 /// [`Owed::ready`], whatever the prune step says. Only a factory whose
 /// `tehas api`, as the read asked it, names a factory industry manages is
-/// cleaned. One that does
+/// cleaned, and none whose machine is stopped. One that does
 /// not is said and left, and owes nothing more; one whose `tehas api` cannot
 /// be read is a failure. Each factory has its own Docker, so one that fails
 /// does not stop the next. Industry makes no Docker call here. Each run is put
@@ -1018,7 +1055,7 @@ pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
     };
     let mut ok = true;
     let mut actions = Vec::new();
-    for f in &finding.factories {
+    for f in finding.factories.iter().filter(|f| !f.stopped) {
         let after_stop = owed.contains(&f.name);
         if !all && !after_stop {
             continue;
@@ -1057,7 +1094,10 @@ pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
             outcome,
         });
     }
-    if all {
+    // Where every machine was stopped the prune step has had no turn: it is due
+    // as soon as one runs.
+    let idle = |fs: &[Factory]| !fs.is_empty() && fs.iter().all(|f| f.stopped);
+    if all && !idle(&finding.factories) {
         finding.acted = Some(at);
     }
     finding.actions = actions;

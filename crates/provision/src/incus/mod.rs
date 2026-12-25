@@ -30,7 +30,7 @@ use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force,
     GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
-    Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run,
+    Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, Run,
     Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
 };
 use crate::machines::{
@@ -765,7 +765,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         })
     }
 
-    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
+    fn root_disk(&self, m: &MachineName) -> Got<RootDisk> {
         // As the disk guard words it: the program in front of an error that
         // kept it from answering, and a failed answer as it is.
         let what = What {
@@ -783,7 +783,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
                 said: Said::new("not UTF-8"),
             });
         }
-        classify::root_usage(&out.stdout).map_err(|e| what.unread(Op::RootDiskUsed, &e))
+        classify::root_disk(&out.stdout).map_err(|e| what.unread(Op::RootDiskUsed, &e))
     }
 }
 

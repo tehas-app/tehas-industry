@@ -1424,7 +1424,11 @@ generator's `NOT_PUBLIC` as building.
   release that a factory with its settings in place runs, create is refused
   with 78 before it touches the machine, and names `industry factory upgrade
   --tag`, which goes back; the older release may still refuse there, where it
-  can't read what the newer one stored. Where the machine is stopped, create
+  can't read what the newer one stored. Where the factory says that it
+  runs another release than the one its machine holds, that upgrade moves it
+  from there. Where the factory names no release, the refusal first names the
+  way to put the newer one right: a drain if the factory answers, the tag of
+  that release, create and undrain. Where the machine is stopped, create
   starts it to ask, and where the tag is older it then stops with 1 and
   nothing installed. Where a raise stopped before it reached the factory,
   which still answers with the older release, create at that release's tag

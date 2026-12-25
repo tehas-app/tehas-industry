@@ -31,5 +31,5 @@ pub(crate) use values::GIB;
 pub use values::{
     Bound, Bridge, BridgeSpec, CpuLimit, Force, GUEST_KILL_AFTER, GuestCommand, GuestFile,
     HostCommand, Ids, Keep, Kind, Limits, MachineSpec, MemoryLimit, Mode, Nic, Note, OwnNic, Owner,
-    Pool, PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Version, Who,
+    Pool, PutFile, Ran, Reach, RootDisk, RootUsage, Run, Secret, Size, Version, Who,
 };

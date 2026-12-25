@@ -4,7 +4,9 @@
 
 use crate::common;
 
+mod cut_back;
 mod ways;
+mod words;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
