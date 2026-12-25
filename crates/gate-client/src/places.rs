@@ -51,7 +51,7 @@ const SAID_AGAIN: i64 = 60;
 /// Whose places a request takes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum By {
-    /// The person of a page, by login.
+    /// The person of a page, by what their caller counts one person as.
     Person(String),
     /// An annex, for the person of its session where the call has one.
     Annex(Option<String>),
@@ -60,12 +60,14 @@ pub enum By {
 }
 
 impl By {
-    pub fn person(login: &str) -> By {
-        By::Person(login.to_lowercase())
+    /// `whom` is one text for one person, compared as it is.
+    pub fn person(whom: String) -> By {
+        By::Person(whom)
     }
 
-    pub fn annex(login: Option<&str>) -> By {
-        By::Annex(login.map(str::to_lowercase))
+    /// The same for the person of an annex's session, where there is one.
+    pub fn annex(whom: Option<String>) -> By {
+        By::Annex(whom)
     }
 
     fn share(&self) -> Share {

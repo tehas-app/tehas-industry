@@ -34,41 +34,41 @@ use super::{
 /// A press in doubt is refused when a whole number of these is over since it
 /// came. More than a code host that fails at once takes to say so.
 const STEP: Duration = Duration::from_secs(1);
-/// How many presses of one login wait for a right at once. The next is refused
+/// How many presses of one person wait for a right at once. The next is refused
 /// at once, whatever its name is, so that nobody holds the connections of others
 /// with names they made up.
 pub(super) const AT_ONCE: usize = 16;
 
-/// The presses that wait for a right, by the login of their person.
+/// The presses that wait for a right, by [`auth::Person::counted_as`].
 #[derive(Default)]
 pub(super) struct Waiting(Mutex<HashMap<String, usize>>);
 
 /// The place of one of them. Free when this is dropped.
 struct Place<'a> {
     all: &'a Waiting,
-    login: String,
+    whom: String,
 }
 
 impl Waiting {
-    fn enter(&self, login: &str) -> Option<Place<'_>> {
-        let login = login.to_lowercase();
+    fn enter(&self, person: &auth::Person) -> Option<Place<'_>> {
+        let whom = person.counted_as();
         let mut all = lock(&self.0);
-        let own = all.entry(login.clone()).or_default();
+        let own = all.entry(whom.clone()).or_default();
         if *own >= AT_ONCE {
             return None;
         }
         *own += 1;
-        Some(Place { all: self, login })
+        Some(Place { all: self, whom })
     }
 }
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         let mut all = lock(&self.all.0);
-        if let Some(own) = all.get_mut(&self.login) {
+        if let Some(own) = all.get_mut(&self.whom) {
             *own -= 1;
             if *own == 0 {
-                all.remove(&self.login);
+                all.remove(&self.whom);
             }
         }
     }
@@ -96,7 +96,7 @@ impl App {
         if !to_come {
             return self.read_gate(person, f).await;
         }
-        let Some(_place) = self.waiting.enter(&person.login) else {
+        let Some(_place) = self.waiting.enter(person) else {
             return Some(refused());
         };
         let said = match there {
@@ -249,17 +249,95 @@ mod tests {
         assert_eq!(press(&app, &person, "no-such").await.0, 401);
     }
 
-    /// So many presses of a login wait at once, in whatever letters it is
-    /// written, and each gives its place back.
+    /// One more person of `app`, signed in.
+    fn sign_in(app: &App, login: &str, account: &str) -> auth::Person {
+        let (login, account) = (login.to_owned(), account.to_owned());
+        let person = auth::Person::signed_in(login, account, "made-up".into(), i64::MAX);
+        let auth = app.auth.get().unwrap();
+        auth.session_for(person.clone(), super::super::now())
+            .unwrap();
+        person
+    }
+
+    /// As many presses of `person` as wait at once, once they all do.
+    async fn all_wait(
+        app: &Arc<App>,
+        person: &auth::Person,
+    ) -> tokio::task::JoinSet<(u16, Duration)> {
+        let mut all = tokio::task::JoinSet::new();
+        for _ in 0..AT_ONCE {
+            let (app, person) = (Arc::clone(app), person.clone());
+            all.spawn(async move { press(&app, &person, "no-such").await });
+        }
+        while lock(&app.waiting.0).values().sum::<usize>() < AT_ONCE {
+            tokio::task::yield_now().await;
+        }
+        all
+    }
+
+    /// The presses of one account have one share under all its logins, and leave
+    /// another account of the same login its own. One without a number has that of
+    /// its login, which is no account's though it be all digits.
+    #[tokio::test]
+    async fn an_account_has_one_share_whatever_its_login() {
+        let d = testing::TestDir::new("in-doubt-account");
+        let (app, _) = failing(&d);
+        let first = sign_in(&app, "person-1", "7");
+        let renamed = sign_in(&app, "person-2", "7");
+        let waiting = all_wait(&app, &first).await;
+        let (status, after) = press(&app, &renamed, "no-such").await;
+        assert_eq!(status, 502);
+        assert!(after < STEP, "it waited too");
+        waiting.join_all().await;
+        for (login, account) in [("person-1", "8"), ("person-1", ""), ("7", "")] {
+            let other = sign_in(&app, login, account);
+            let waiting = all_wait(&app, &first).await;
+            let (status, after) = press(&app, &other, "no-such").await;
+            assert_eq!(status, 502);
+            assert!(after >= STEP, "no place for {login:?} of {account:?}");
+            waiting.join_all().await;
+        }
+        // The share is free again, for the other login too.
+        assert!(press(&app, &renamed, "no-such").await.1 >= STEP);
+    }
+
+    /// A press whose browser leaves gives its place back, and one that panics.
+    #[tokio::test]
+    async fn a_press_that_breaks_off_gives_its_place_back() {
+        let d = testing::TestDir::new("in-doubt-breaks-off");
+        let (app, _) = failing(&d);
+        let person = sign_in(&app, "person-1", "7");
+        all_wait(&app, &person).await.shutdown().await;
+        assert!(lock(&app.waiting.0).is_empty(), "they left");
+        for _ in 0..AT_ONCE {
+            let (app, person) = (Arc::clone(&app), person.clone());
+            let breaks = tokio::spawn(async move {
+                let _place = app.waiting.enter(&person).unwrap();
+                panic!("a press that panics");
+            });
+            assert!(breaks.await.unwrap_err().is_panic());
+        }
+        assert!(lock(&app.waiting.0).is_empty(), "they panicked");
+        // So the next one waits as the first did.
+        let (status, after) = press(&app, &person, "no-such").await;
+        assert_eq!(status, 502);
+        assert!(after >= STEP);
+    }
+
+    /// So many presses of a person wait at once, by a login in whatever letters
+    /// where there is no number, and each gives its place back.
     #[test]
-    fn a_login_has_its_places_and_no_more() {
+    fn a_person_has_their_places_and_no_more() {
+        let of = |login: &str| {
+            auth::Person::signed_in(login.into(), String::new(), "made-up".into(), i64::MAX)
+        };
         let all = Waiting::default();
-        let mut own: Vec<_> = (0..AT_ONCE).map(|_| all.enter("person-1")).collect();
+        let mut own: Vec<_> = (0..AT_ONCE).map(|_| all.enter(&of("person-1"))).collect();
         assert!(own.iter().all(Option::is_some));
-        assert!(all.enter("Person-1").is_none());
-        assert!(all.enter("person-2").is_some());
+        assert!(all.enter(&of("Person-1")).is_none());
+        assert!(all.enter(&of("person-2")).is_some());
         own.pop();
-        assert!(all.enter("person-1").is_some());
+        assert!(all.enter(&of("person-1")).is_some());
         own.clear();
         assert!(lock(&all.0).is_empty());
     }

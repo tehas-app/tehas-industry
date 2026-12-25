@@ -5485,7 +5485,7 @@ impl App {
         n: u64,
         a: &Asker,
     ) -> Result<TicketView, Box<Response<Out>>> {
-        let by = By::person(&a.person.login);
+        let by = By::person(a.person.counted_as());
         self.ticket_view(t, setup, n, (whose(&a.person), &by), Age::Any)
             .await
     }
@@ -5732,7 +5732,7 @@ impl App {
                     ticket_chat::answer_press(&body, n)
                         .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
                 })?;
-            let by = By::person(&person.login);
+            let by = By::person(person.counted_as());
             self.answer_routed(t, setup, n, (person, &by), &ask, shown)
                 .await?;
             return self.shown_after(t, setup, n, a).await;
@@ -5753,7 +5753,7 @@ impl App {
             && matches!(action, queue::ticket::Action::Reply { .. })
             && self.cut_of(f, n, &person.login, &action)?.is_none()
         {
-            let by = By::person(&person.login);
+            let by = By::person(person.counted_as());
             let now_asked = self.question_now(&by, f, n).await?;
             still_shown(shown, &now_asked)?;
         }

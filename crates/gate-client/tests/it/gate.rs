@@ -240,27 +240,34 @@ fn all_of(places: &Arc<Places>, by: impl Fn(usize) -> By) -> Vec<Place> {
 #[test]
 fn no_more_run_at_once_than_there_are_places() {
     let places = Arc::<Places>::default();
-    let people = all_of(&places, |n| By::person(&format!("person-{n}")));
-    let annexes = all_of(&places, |n| By::annex(Some(&format!("person-{n}"))));
+    let people = all_of(&places, |n| By::person(format!("person-{n}")));
+    let annexes = all_of(&places, |n| By::annex(Some(format!("person-{n}"))));
     let own = all_of(&places, |_| By::Own);
     let have = [people.len(), annexes.len(), own.len()];
     assert_eq!(have, [PEOPLE, ANNEXES, OWN]);
     drop(people);
-    assert!(places.take(&By::person("person-1"), Some("a")).is_ok());
+    assert!(
+        places
+            .take(&By::person("person-1".to_owned()), Some("a"))
+            .is_ok()
+    );
     assert!(places.take(&By::annex(None), Some("a")).is_err());
 }
 
-/// One person has a part of the places, by whatever case their login is
-/// written, and one factory too.
+/// One person has a part of the places, and one factory too.
 #[test]
 fn one_person_and_one_factory_have_a_part_of_them() {
     let places = Arc::<Places>::default();
-    let one = all_of(&places, |n| By::person(["person-1", "Person-1"][n % 2]));
+    let one = all_of(&places, |_| By::person("person-1".to_owned()));
     assert_eq!(one.len(), ONE);
-    assert!(places.take(&By::person("person-2"), Some("z")).is_ok());
+    assert!(
+        places
+            .take(&By::person("person-2".to_owned()), Some("z"))
+            .is_ok()
+    );
 
     let places = Arc::<Places>::default();
-    let person = |n: usize| By::person(&format!("person-{n}"));
+    let person = |n: usize| By::person(format!("person-{n}"));
     let of_one: Vec<_> = (0..FACTORY)
         .map(|n| places.take(&person(n), Some("a")).ok().unwrap())
         .collect();
@@ -276,8 +283,8 @@ fn one_person_and_one_factory_have_a_part_of_them() {
 #[tokio::test(start_paused = true)]
 async fn nobody_has_all_the_places_of_a_factory() {
     let places = Arc::<Places>::default();
-    for by in [By::person, |who: &str| By::annex(Some(who))] {
-        let (one, other) = (by("person-1"), by("person-2"));
+    for by in [By::person, |who| By::annex(Some(who))] {
+        let (one, other) = (by("person-1".to_owned()), by("person-2".to_owned()));
         let take = |by: &By| places.take(by, Some("a"));
         let mut mine: Vec<_> = (0..THERE).map(|_| take(&one).ok().unwrap()).collect();
         assert_eq!(take(&one).err(), Some(NoPlace::Factory));
@@ -305,7 +312,12 @@ async fn nobody_has_all_the_places_of_a_factory() {
 #[tokio::test(start_paused = true)]
 async fn whoever_has_the_fewest_at_a_full_factory_is_next() {
     let places = Arc::<Places>::default();
-    let take = |who: &str, f: &str| places.take(&By::person(who), Some(f)).ok().unwrap();
+    let take = |who: &str, f: &str| {
+        places
+            .take(&By::person(who.to_owned()), Some(f))
+            .ok()
+            .unwrap()
+    };
     let _one = take("person-1", "a");
     let mut two = vec![take("person-2", "a"), take("person-2", "a")];
     two.push(take("person-3", "a"));
@@ -317,7 +329,7 @@ async fn whoever_has_the_fewest_at_a_full_factory_is_next() {
             let (places, tell) = (Arc::clone(&places), tell.clone());
             tokio::spawn(async move {
                 let bound = Duration::from_secs(5);
-                if let Ok(place) = places.wait(&By::person(who), "a", bound).await {
+                if let Ok(place) = places.wait(&By::person(who.to_owned()), "a", bound).await {
                     tell.send((who, place)).unwrap();
                 }
             });
@@ -341,23 +353,30 @@ async fn who_waits_for_one_factory_holds_up_no_other() {
     let places = Arc::<Places>::default();
     let _at_a: Vec<_> = (0..FACTORY)
         .map(|n| {
-            let by = By::person(&format!("other-{n}"));
+            let by = By::person(format!("other-{n}"));
             places.take(&by, Some("a")).ok().unwrap()
         })
         .collect();
-    let mut full = all_of(&places, |n| By::person(&format!("person-{n}")));
+    let mut full = all_of(&places, |n| By::person(format!("person-{n}")));
     assert_eq!(full.len(), PEOPLE - FACTORY);
     let waits = tokio::spawn({
         let places = Arc::clone(&places);
         async move {
             let bound = Duration::from_secs(5);
-            places.wait(&By::person("me"), "a", bound).await.err()
+            places
+                .wait(&By::person("me".to_owned()), "a", bound)
+                .await
+                .err()
         }
     });
     tokio::time::sleep(Duration::from_millis(10)).await;
     full.pop();
     tokio::time::sleep(Duration::from_millis(10)).await;
-    assert!(places.take(&By::person("person-0"), Some("z")).is_ok());
+    assert!(
+        places
+            .take(&By::person("person-0".to_owned()), Some("z"))
+            .is_ok()
+    );
     assert_eq!(waits.await.unwrap(), Some(NoPlace::Factory));
 }
 
@@ -368,7 +387,8 @@ async fn whoever_has_the_fewest_places_is_next() {
     let places = Arc::<Places>::default();
     let mut full = Vec::new();
     for who in ["person-1", "person-2", "person-3"] {
-        let mine = (0..ONE).map(|n| places.take(&By::person(who), Some(&format!("{who}-{n}"))));
+        let mine =
+            (0..ONE).map(|n| places.take(&By::person(who.to_owned()), Some(&format!("{who}-{n}"))));
         full.extend(mine.filter_map(Result::ok));
     }
     assert_eq!(full.len(), PEOPLE);
@@ -380,7 +400,7 @@ async fn whoever_has_the_fewest_places_is_next() {
             tokio::spawn(async move {
                 let bound = Duration::from_secs(5);
                 let got = places
-                    .wait(&By::person(who), &format!("w-{i}"), bound)
+                    .wait(&By::person(who.to_owned()), &format!("w-{i}"), bound)
                     .await;
                 if let Ok(place) = got {
                     tell.send((who, place)).unwrap();
@@ -401,10 +421,10 @@ async fn whoever_has_the_fewest_places_is_next() {
 #[tokio::test(start_paused = true)]
 async fn the_queue_has_an_end() {
     let places = Arc::<Places>::default();
-    let _full = all_of(&places, |n| By::person(&format!("person-{n}")));
+    let _full = all_of(&places, |n| By::person(format!("person-{n}")));
     let ask = |places: Arc<Places>| async move {
         let begun = tokio::time::Instant::now();
-        let me = By::person("person-x");
+        let me = By::person("person-x".to_owned());
         let got = places.wait(&me, "a", Duration::from_secs(5)).await;
         (got.err(), begun.elapsed())
     };
@@ -431,7 +451,7 @@ async fn the_queue_has_an_end() {
 #[tokio::test(start_paused = true)]
 async fn the_waits_of_one_person_are_counted_wherever_they_wait() {
     let places = Arc::<Places>::default();
-    let me = By::person("person-1");
+    let me = By::person("person-1".to_owned());
     let ask = |f: &str| {
         let (places, me, f) = (Arc::clone(&places), me.clone(), f.to_owned());
         async move {
@@ -456,9 +476,57 @@ async fn the_waits_of_one_person_are_counted_wherever_they_wait() {
     assert_eq!(ask("c").await, (Some(NoPlace::Full), 2));
 }
 
+/// A place and a wait come back also where who has them leaves or panics.
+#[tokio::test(start_paused = true)]
+async fn whoever_leaves_or_panics_gives_back_what_they_had() {
+    let places = Arc::<Places>::default();
+    let me = By::person("person-1".to_owned());
+    let mine = || (0..THERE).map(|_| places.take(&me, Some("a")));
+    for place in mine() {
+        let place = place.ok().unwrap();
+        let read = tokio::spawn(async move {
+            let _place = place;
+            panic!("a read that panics");
+        });
+        assert!(read.await.unwrap_err().is_panic());
+    }
+    let _full: Vec<_> = mine().map(|place| place.ok().unwrap()).collect();
+    let bound = Duration::from_secs(5);
+    for panics in [false, true] {
+        let waits: Vec<_> = (0..WAITING)
+            .map(|_| {
+                let (places, me) = (Arc::clone(&places), me.clone());
+                let mut looks = 0;
+                let get = move || {
+                    looks += 1;
+                    assert!(looks < 2, "a wait that panics");
+                    Err::<(), _>(NoPlace::Factory)
+                };
+                tokio::spawn(async move { places.wait_for(&me, "a", bound, get).await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let begun = tokio::time::Instant::now();
+        assert!(places.wait(&me, "a", bound).await.is_err());
+        assert_eq!(begun.elapsed().as_secs(), 0, "all of theirs wait");
+        match panics {
+            true => places.look_again(),
+            false => waits.iter().for_each(|wait| wait.abort()),
+        }
+        for wait in waits {
+            assert_eq!(wait.await.unwrap_err().is_panic(), panics);
+        }
+        let begun = tokio::time::Instant::now();
+        assert!(places.wait(&me, "a", bound).await.is_err());
+        assert_eq!(begun.elapsed().as_secs(), 2, "{panics}");
+    }
+}
+
 /// Whether a place of the one factory is free again.
 fn is_free(places: &Arc<Places>) -> bool {
-    places.take(&By::person("person-2"), Some("tehas")).is_ok()
+    places
+        .take(&By::person("person-2".to_owned()), Some("tehas"))
+        .is_ok()
 }
 
 /// A place comes back when its program has ended, and not when its caller
@@ -469,11 +537,11 @@ async fn a_place_is_held_until_the_program_has_ended() {
     let done = dir.path().join("done");
     let gate = gate_running(&format!("sleep 1; echo x > '{}'; echo x", done.display()));
     let places = gate.places();
-    let me = By::person("person-1");
+    let me = By::person("person-1".to_owned());
     let mut held: Vec<_> = (0..FACTORY)
         .map(|n| match n < THERE {
             true => places.take(&me, Some("tehas")),
-            false => places.take(&By::person("person-3"), Some("tehas")),
+            false => places.take(&By::person("person-3".to_owned()), Some("tehas")),
         })
         .map(|got| got.ok().unwrap())
         .collect();
@@ -499,7 +567,7 @@ async fn connections_begin_a_few_at_a_time() {
     let mut all = tokio::task::JoinSet::new();
     for n in 0..PEOPLE {
         let gate = gate.clone();
-        let by = By::person(&format!("person-{n}"));
+        let by = By::person(format!("person-{n}"));
         let place = gate.places().take(&by, Some(&factory(n))).ok().unwrap();
         all.spawn(async move {
             let _ = gate_client::factory_status(&gate, "tehas", place).await;

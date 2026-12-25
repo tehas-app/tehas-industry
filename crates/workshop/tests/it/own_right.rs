@@ -233,10 +233,11 @@ async fn rig() -> Rig {
     // It has the features that a ticket's question wants.
     w.app.board().answer_read(FACTORY, true);
     let mut people = BTreeMap::new();
-    for login in [READER, OTHER_READER, STRANGER] {
+    for (login, account) in [(READER, "1"), (OTHER_READER, "2"), (STRANGER, "3")] {
         let person = || {
-            let p = Person::new(login.to_owned(), "made-up".into());
-            world.clone().person(p.key(), login);
+            let (login, account) = (login.to_owned(), account.to_owned());
+            let p = Person::signed_in(login.clone(), account, "made-up".into(), i64::MAX);
+            world.clone().person(p.key(), &login);
             if login == STRANGER {
                 let key = PersonKey::new(p.key().to_owned());
                 hidden.lock().unwrap().insert(key);

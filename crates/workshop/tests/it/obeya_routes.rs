@@ -927,7 +927,7 @@ struct Floors {
 /// Every place of the annexes, taken by others.
 fn all_places(places: &Arc<Places>) -> Vec<Place> {
     let one = |n: usize| {
-        let by = By::annex(Some(&format!("other-{n}")));
+        let by = By::annex(Some(format!("other-{n}")));
         places.take(&by, Some(&format!("f-{n}"))).ok()
     };
     (0..100).filter_map(one).collect()
@@ -2153,6 +2153,46 @@ async fn an_answer_from_obeya_has_its_place_among_the_annexes() {
     assert!(r.floor.answers().is_empty());
     drop(full);
     let (status, v) = r.obeya(&session, "POST", act, press).await;
+    assert_eq!(status, 200, "{v}");
+}
+
+/// Through an annex too, one account has one share under each of its logins, and
+/// another account that has the same login has its own.
+#[tokio::test]
+async fn an_account_has_one_share_among_the_annexes_whatever_its_login() {
+    let r = rig().await;
+    r.plan_434();
+    let session = r.session().await;
+    let of = |login: &str, account: &str| {
+        Person::signed_in(login.into(), account.into(), TOKEN.into(), i64::MAX)
+    };
+    // The account of jules, under a login it had before.
+    let before = By::annex(Some(of("person-1", "1").counted_as()));
+    let one = |n: usize| r.places.take(&before, Some(&format!("f-{n}"))).ok();
+    let full: Vec<_> = (0..100).map_while(one).collect();
+    let press = Some(json!({"issue": 434, "choice": "option:2", "by": "jules"}));
+    let all = [
+        ("GET", "skills", None),
+        ("GET", "ticket/434", None),
+        ("POST", "ticket/434/act", press),
+    ];
+    for (method, path, body) in all.clone() {
+        let (status, v) = r.obeya(&session, method, path, body).await;
+        assert_eq!(status, 503, "{path}: {v}");
+    }
+    assert!(r.floor.answers().is_empty());
+
+    let other = of("jules", "11");
+    r.tracker.sign_in(&other);
+    let id = r.auth.session_for(other, now()).unwrap();
+    let other = r.session_of(&format!("industry_session={id}")).await;
+    for (method, path, body) in all {
+        let (status, v) = r.obeya(&other, method, path, body).await;
+        assert_eq!(status, 200, "{path}: {v}");
+    }
+
+    drop(full);
+    let (status, v) = r.obeya(&session, "GET", "ticket/434", None).await;
     assert_eq!(status, 200, "{v}");
 }
 

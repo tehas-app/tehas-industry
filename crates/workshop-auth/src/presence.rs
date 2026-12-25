@@ -19,10 +19,9 @@ impl Window {
     /// The window `id` of `person`, or of nobody.
     pub fn of(id: &str, person: Option<&Person>) -> Window {
         // No id has a space, so no two of these are the same by chance.
-        Window(match person.map(|p| (p.account(), &p.login)) {
+        Window(match person {
             None => id.to_owned(),
-            Some(("", login)) => format!("{id} login {}", login.to_ascii_lowercase()),
-            Some((number, _)) => format!("{id} account {number}"),
+            Some(person) => format!("{id} {}", person.counted_as()),
         })
     }
 

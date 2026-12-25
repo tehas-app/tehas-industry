@@ -1632,7 +1632,7 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
 fn all_places(places: &Arc<Places>) -> Vec<Place> {
     let one = |n: usize| {
         places
-            .take(&By::person(&format!("other-{n}")), Some(&format!("f-{n}")))
+            .take(&By::person(format!("other-{n}")), Some(&format!("f-{n}")))
             .ok()
     };
     (0..100).filter_map(one).collect()
@@ -1664,10 +1664,47 @@ async fn where_a_factory_has_no_place_the_page_says_so_and_keeps_nothing() {
     assert_eq!(p["stages"][2]["fact"]["text"], "1 turn");
 }
 
+/// One account has one share of the places, under each login it signs in with,
+/// for the page and for each press that asks the factory. Another account that
+/// has the same login has its own.
+#[tokio::test]
+async fn an_account_has_one_share_of_the_places_whatever_its_login() {
+    let reply = json!({"kind": "reply", "text": "Draw it round.", "question": 1});
+    let answer = json!({"issue": 398, "choice": "update", "by": "jules"});
+    for press in [reply, answer] {
+        let s = server().await;
+        s.fake.put(issue(398, &["tehas:question"], vec![]));
+        let of = |login: &str, account: &str| {
+            Person::signed_in(login.into(), account.into(), "tok".into(), i64::MAX)
+        };
+        // The account of jules, under a login it had before.
+        let before = By::person(of("person-1", "1").counted_as());
+        let one = |n: usize| s.places.take(&before, Some(&format!("f-{n}"))).ok();
+        let full: Vec<_> = (0..100).map_while(one).collect();
+        let path = format!("/api/{MANAGED}/ticket/398");
+        let (status, body) = s.ask("GET", &path, Some(&s.jules), None).await;
+        assert_eq!(status, 503, "{body}");
+        let (status, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
+        assert_eq!(status, 503, "{press}: {v}");
+        assert!(s.fake.answers.lock().unwrap().is_empty());
+        assert!(s.fake.writes().is_empty());
+
+        let other = of("jules", "11");
+        s.fake.sign_in(&other);
+        let other = s.auth.open_session(other, seconds()).unwrap();
+        s.view(&other, MANAGED, 398).await;
+        let (status, v) = s.act(&other, MANAGED, 398, press.clone()).await;
+        assert_eq!(status, 200, "{press}: {v}");
+
+        drop(full);
+        s.view(&s.jules, MANAGED, 398).await;
+    }
+}
+
 /// Every place of [`MANAGED`] for the people, taken by others.
 fn full_factory(places: &Arc<Places>) -> Vec<Place> {
     let at = |n: usize| {
-        let by = By::person(&format!("other-{n}"));
+        let by = By::person(format!("other-{n}"));
         places.take(&by, Some(MANAGED)).ok()
     };
     (0..100).map_while(at).collect()

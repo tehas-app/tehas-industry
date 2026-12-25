@@ -77,7 +77,11 @@ type Asked = tokio::task::JoinHandle<Result<QuestionOutcome, Unread>>;
 
 impl Stand {
     fn ask(&self, who: &str, factory: &str, n: u64) -> Asked {
-        let (reads, by, f) = (Arc::clone(&self.reads), By::person(who), factory.to_owned());
+        let (reads, by, f) = (
+            Arc::clone(&self.reads),
+            By::person(who.to_owned()),
+            factory.to_owned(),
+        );
         tokio::spawn(async move { reads.question(&by, &f, n, BOUND).await })
     }
 
@@ -89,7 +93,7 @@ impl Stand {
     fn full(&self) -> Vec<Place> {
         let one = |n: usize| {
             self.places
-                .take(&By::person(&format!("other-{n}")), Some(&format!("f-{n}")))
+                .take(&By::person(format!("other-{n}")), Some(&format!("f-{n}")))
         };
         (0..100).filter_map(|n| one(n).ok()).collect()
     }
@@ -150,7 +154,7 @@ async fn a_read_keeps_its_place_until_it_has_ended() {
     a_moment().await;
     gone.abort();
     assert_eq!(late.await.unwrap(), Err(Unread::Late));
-    let me = By::person("person-1");
+    let me = By::person("person-1".to_owned());
     let take = || s.places.take(&me, Some("acme")).ok();
     let third = take();
     assert!(third.is_some());
@@ -174,7 +178,7 @@ async fn without_a_place_nothing_is_asked() {
     a_moment().await;
     let full = s.full();
     let begun = Instant::now();
-    let me = By::person("person-2");
+    let me = By::person("person-2".to_owned());
     let ask = AnswerAsk::new(8, Choice::Retry, "person-2").unwrap();
     let (view, now, answer) = tokio::join!(
         s.reads.question(&me, "acme", 8, BOUND),
@@ -210,7 +214,7 @@ async fn a_factory_that_hangs_is_late_and_then_not_asked() {
     let other = s.ask("person-9", "other", 1);
     a_moment().await;
     let ask = AnswerAsk::new(9, Choice::Retry, "person-8").unwrap();
-    let me = By::person("person-8");
+    let me = By::person("person-8".to_owned());
     let press = s.reads.answer(&me, "acme", &ask);
     assert!(press.await.is_none(), "nothing was sent");
     let mut said = Vec::new();
@@ -233,12 +237,12 @@ async fn a_wait_for_a_place_is_no_lateness_of_the_factory() {
     for now in [false, true] {
         let at = |n| {
             s.places
-                .take(&By::person(&format!("other-{n}")), Some("acme"))
+                .take(&By::person(format!("other-{n}")), Some("acme"))
         };
         let full: Vec<_> = (0..100).map_while(|n| at(n).ok()).collect();
         let (reads, begun) = (Arc::clone(&s.reads), Instant::now());
         let waits = tokio::spawn(async move {
-            let me = By::person("person-1");
+            let me = By::person("person-1".to_owned());
             match now {
                 true => reads.question_now(&me, "acme", 7, BOUND).await,
                 false => reads.question(&me, "acme", 7, BOUND).await,
@@ -266,7 +270,7 @@ async fn after_an_answer_the_question_is_read_anew() {
     let before = s.ask("person-1", "acme", 7);
     a_moment().await;
     let ask = AnswerAsk::new(7, Choice::Retry, "person-2").unwrap();
-    let me = By::person("person-2");
+    let me = By::person("person-2".to_owned());
     let answered = s.reads.answer(&me, "acme", &ask).await;
     assert!(matches!(answered, Some(Ok(_))));
     let after = s.ask("person-2", "acme", 7);
@@ -289,7 +293,7 @@ async fn after_an_answer_the_question_is_read_anew() {
 async fn a_shared_answer_is_as_old_as_its_read() {
     let s = stand();
     let ask = |who: &str| {
-        let (reads, by) = (Arc::clone(&s.reads), By::person(who));
+        let (reads, by) = (Arc::clone(&s.reads), By::person(who.to_owned()));
         tokio::spawn(async move { reads.history(&by, "acme", 7, BOUND).await })
     };
     let begun = net::now();
@@ -312,7 +316,7 @@ async fn a_press_does_not_share_the_read_of_a_view() {
     let view = s.ask("person-1", "acme", 7);
     a_moment().await;
     s.floor.let_go.add_permits(2);
-    let me = By::person("person-1");
+    let me = By::person("person-1".to_owned());
     assert!(s.reads.question_now(&me, "acme", 7, BOUND).await.is_ok());
     assert!(view.await.unwrap().is_ok());
     assert_eq!(s.asked(), 2);

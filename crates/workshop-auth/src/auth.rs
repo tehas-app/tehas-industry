@@ -228,6 +228,17 @@ impl Person {
         }
     }
 
+    /// The text by which shares and limits are counted for this person: one for
+    /// all the sign-ins of their account, by its number, whatever its login is,
+    /// and by the login, in lower case, where the number is not known. The word
+    /// before it keeps the two apart: a login may be all digits.
+    pub fn counted_as(&self) -> String {
+        match self.account() {
+            "" => format!("login {}", self.login.to_ascii_lowercase()),
+            number => format!("account {number}"),
+        }
+    }
+
     /// Whether a refusal of the token now is its end, which says nothing of the
     /// person's other sign-ins: it has come, or does within [`OWN_END`].
     pub fn runs_out(&self, now: i64) -> bool {

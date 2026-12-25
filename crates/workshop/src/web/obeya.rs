@@ -243,7 +243,7 @@ impl App {
         if let Err(r) = self.obeya_open(f, &person).await {
             return *r;
         }
-        let by = By::annex(Some(&person.login));
+        let by = By::annex(Some(person.counted_as()));
         let r = match (method, tail) {
             (&Method::GET, ["tickets"]) => Arc::clone(&self).obeya_tickets(f),
             (&Method::GET, ["queue"]) => match self.queue_json(f) {
@@ -1438,7 +1438,7 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let by = By::annex(Some(&person.login));
+        let by = By::annex(Some(person.counted_as()));
         let (view, triage) = tokio::join!(
             self.ticket_view(t, setup, n, (whose(person), &by), Age::Any),
             self.obeya_triage(person, f),
@@ -1700,7 +1700,7 @@ impl App {
             Ok(ask) => ask,
             Err(why) => return error(StatusCode::BAD_REQUEST, why),
         };
-        let by = By::annex(Some(&person.login));
+        let by = By::annex(Some(person.counted_as()));
         if let Err(r) = self
             .answer_routed(t, setup, number, (person, &by), &ask, None)
             .await
