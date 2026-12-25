@@ -7,10 +7,12 @@ use std::net::Ipv4Addr;
 use crate::common::Fake;
 use provision::layout::{Layout, Loaded};
 use provision::{Nic, Presence, Service, Target};
-use service_containers::names::{Annex, caddyfile_of, caddyfile_with, write};
-use service_containers::workshop::Stop;
+use service_containers::names::{
+    Annex, Split, caddyfile_of, caddyfile_split, caddyfile_with, write,
+};
+use service_containers::workshop::{SERVED_BY, ServedBy, Stop};
 use settings::Settings;
-use settings::bridge::{PREFIX, bridge, obeya_address};
+use settings::bridge::{CALLER_HEADER, CALLER_WORD, PREFIX, bridge, obeya_address};
 use settings::view::{ObeyaNames, Sites};
 
 /// The settings of the example with a workshop, and each of `annexes`, a name
@@ -81,6 +83,19 @@ fn way_in(name: &str, address: Ipv4Addr) -> String {
     format!(
         "        not {{\n            remote_ip {address}\n            path_regexp ^/annex/{name}/\n        }}\n"
     )
+}
+
+/// Whether the site lets the annex `name` at `address` through to its paths:
+/// at each of its refusals, or at none, and nobody else at any.
+fn lets_in(site: &str, name: &str, address: Ipv4Addr) -> bool {
+    let flat = |text: &str| text.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    let (flat, way) = (flat(site), flat(&way_in(name, address)));
+    let refusals = flat.matches("respond @denied ").count();
+    let let_in = flat.matches("not {").count();
+    assert!(refusals > 0, "{site}");
+    assert_eq!(flat.matches(&way).count(), let_in, "{site}");
+    assert!([0, refusals].contains(&let_in), "{site}");
+    let_in > 0
 }
 
 /// The slot alone says which address, below Obeya's, whoever else is there.
@@ -545,12 +560,12 @@ fn the_way_in_opens_only_to_a_container_found_at_its_address() {
     let f = Fake::default();
     stands(&f, sample);
     let (site, said) = written(&f, &l, &d);
-    assert!(site.contains(&way_in("sample", at)), "{site}");
+    assert!(lets_in(&site, "sample", at), "{site}");
     assert!(!said.contains("annex sample"), "{said}");
 
     let shut = |what: &str, f: &Fake| {
         let (site, said) = written(f, &l, &d);
-        assert!(!site.contains("path_regexp"), "{what}: {site}");
+        assert!(!lets_in(&site, "sample", at), "{what}: {site}");
         assert!(
             said.contains(&format!(
                 "annex sample: its container is not found at {at}, isolated, pinned and filtered there"
@@ -624,7 +639,8 @@ fn a_container_that_lost_its_filter_loses_its_way_in() {
     let l = Layout::under(&d.join("root"));
     let f = Fake::default();
     stands(&f, sample);
-    assert!(written(&f, &l, &d).0.contains("path_regexp"));
+    let site = written(&f, &l, &d).0;
+    assert!(lets_in(&site, "sample", sample.address), "{site}");
 
     let f = Fake::default();
     stands(&f, sample);
@@ -636,13 +652,24 @@ fn a_container_that_lost_its_filter_loses_its_way_in() {
         },
     );
     let (site, said) = written(&f, &l, &d);
-    assert!(!site.contains("path_regexp"), "{site}");
+    assert!(!lets_in(&site, "sample", sample.address), "{site}");
     assert!(said.contains("annex sample"), "{said}");
     assert!(
         f.ran()
             .iter()
             .any(|line| line.contains("systemctl restart caddy"))
     );
+}
+
+/// `init` writes the names for who has the people's address in this release, as
+/// `workshop create` does: with the program there the annexes have their port.
+#[test]
+fn the_names_go_by_who_has_the_address_in_this_release() {
+    let (d, _) = settings_with(&[("sample", 1)]);
+    let l = Layout::under(&d.join("root"));
+    let (site, _) = written(&Fake::default(), &l, &d);
+    let own_port = site.contains("port 811\n");
+    assert_eq!(own_port, SERVED_BY == ServedBy::Program, "{site}");
 }
 
 /// The first annex the settings register, and the last one they take out:
@@ -678,4 +705,351 @@ fn the_first_annex_in_and_the_last_one_out_change_the_file_once_each() {
     assert_eq!(starts, 1, "the first annex");
     assert_eq!(run(&with), (first, 0), "the same settings again");
     assert_eq!(run(without), (before, 1), "the last annex out");
+}
+
+/// The file of `s` where the Interface's program has the people's address, the
+/// annexes of `stand` found at theirs. `elsewhere` is registered and is run by
+/// somebody else.
+fn split_file(s: &Settings, ip: Ipv4Addr, stand: &[&str], elsewhere: &str) -> String {
+    split_file_under(s, ip, stand, elsewhere, "tehas")
+}
+
+/// [`split_file`], where `[workshop] url` is under `suffix`.
+fn split_file_under(
+    s: &Settings,
+    ip: Ipv4Addr,
+    stand: &[&str],
+    elsewhere: &str,
+    suffix: &str,
+) -> String {
+    let annexes: Vec<(Annex, bool)> = Annex::of(s, ip)
+        .into_iter()
+        .map(|a| {
+            let stands = stand.contains(&a.spec.name);
+            (a, stands)
+        })
+        .collect();
+    let mut registered: Vec<&str> = annexes.iter().map(|(a, _)| a.spec.name).collect();
+    registered.push(elsewhere);
+    let sites = Sites::of(s, ip);
+    let split = Split {
+        registered: &registered,
+        suffix: Some(suffix),
+    };
+    caddyfile_split("tehas", ip, PREFIX, &sites, &annexes, Some(&split))
+}
+
+/// No site has a refusal beside a `handle`: Caddy runs the `handle` first,
+/// and the refusal would never be asked.
+fn no_refusal_beside_a_handle(c: &str) {
+    // For each block that is open: whether it has a handle and a refusal.
+    let mut open = vec![(false, false)];
+    for line in c.lines().map(str::trim) {
+        let here = open.last_mut().unwrap();
+        here.0 |= line.starts_with("handle");
+        here.1 |= line.starts_with("respond @") || line.starts_with("import not_the_");
+        assert!(*here != (true, true), "a refusal beside a handle: {c}");
+        if line.ends_with('{') {
+            open.push((false, false));
+        } else if line == "}" {
+            open.pop();
+        }
+    }
+    assert_eq!(open.len(), 1, "{c}");
+}
+
+/// With the program at the people's address, each annex and the senders have
+/// their own port, by the paths of the annex's way in; what else is under the
+/// annexes' address goes nowhere, and each part has the refusal.
+#[test]
+fn annexes_and_senders_go_to_their_own_port_where_the_program_has_the_peoples() {
+    let (_d, s) = settings_with(&[("memo", 2), ("sample", 1)]);
+    let ip = bridge(&s).unwrap().0;
+    let whole = split_file(&s, ip, &["memo"], "away");
+    let c = site(&whole, WORKSHOP);
+    no_refusal_beside_a_handle(&whole);
+    no_refusal_beside_a_handle(&file(&s, &["memo"]));
+    for name in ["memo", "sample", "away"] {
+        let way =
+            format!("    @door_{name} path_regexp ^/annex/{name}/\n    handle @door_{name} {{\n");
+        assert_eq!(c.matches(&way).count(), 1, "{name}: {c}");
+    }
+    // The senders' messages and their answers alone: the rest of /api/ is the
+    // people's.
+    let senders =
+        "    @senders path_regexp ^/api/[^/]+/messages(/[^/]+)?$\n    handle @senders {\n";
+    assert_eq!(c.matches(senders).count(), 1, "{c}");
+    // The program and the port know neither header of the workshop's, so both
+    // are taken off on each way there, whoever wrote them, and neither is sent.
+    for way in whole.split("reverse_proxy ").skip(1) {
+        let block = way.split("\n}").next().unwrap();
+        let ours = block.contains("name workshop.incus\n");
+        for header in [CALLER_HEADER, CALLER_WORD] {
+            let off = block.matches(&format!("header_up -{header}\n")).count();
+            assert_eq!(off, usize::from(ours), "{header}: {way}");
+        }
+        assert_eq!(block.matches("header_up ").count(), 2 * usize::from(ours));
+    }
+    assert!(!whole.contains("industry-workshop.word"), "{whole}");
+    // Caddy's own two minutes for a connection that rests: the workshop's port
+    // waits longer (`LIMITS` of its inside/door.rs).
+    assert!(!whole.contains("keepalive"), "{c}");
+    // Under another suffix than that of `[workshop] url`, and nowhere else.
+    let other = split_file_under(&s, ip, &["memo"], "away", "people.example.org");
+    let asked = "            header_up Host (?i)[.]tehas(:[0-9]+)?$ .people.example.org\n";
+    assert_eq!(other.replace(asked, ""), whole);
+    for part in other.split("\n    handle ").skip(1) {
+        let keyed = part.contains("port 811\n");
+        assert_eq!(part.contains(asked), keyed, "{part}");
+    }
+    // The way in is the one that stands', by the same words.
+    let parts: Vec<&str> = c.split("\n    handle ").skip(1).collect();
+    assert_eq!(parts.len(), 6, "{c}");
+    for part in &parts {
+        assert_eq!(
+            part.matches("path_regexp ^/annex/memo/\n            }")
+                .count(),
+            1
+        );
+        assert!(!part.contains("path_regexp ^/annex/sample/\n            }"));
+        assert_eq!(part.matches("respond @denied \"refused\" 403").count(), 1);
+    }
+    let port = |part: &str| {
+        part.split_once("port ")
+            .map(|(_, p)| p[..4].trim().to_owned())
+    };
+    let ports: Vec<Option<String>> = parts.iter().map(|p| port(p)).collect();
+    let keyed = || Some("811".to_owned());
+    assert_eq!(
+        ports,
+        [
+            keyed(),
+            keyed(),
+            keyed(),
+            keyed(),
+            None,
+            Some("8490".to_owned())
+        ]
+    );
+    assert!(parts[4].contains("respond 404"), "{c}");
+    // Each way takes the proxy's mark out, and nothing else of the file changed.
+    assert_eq!(c.matches("header_down -Proxy-Status").count(), 5, "{c}");
+    // Where the workshop has the address it is sent both, in the same places.
+    let off = format!("header_up -{CALLER_HEADER}\n");
+    let told = format!("header_up {CALLER_HEADER} {{remote_host}}\n");
+    let whole = whole.replace(&off, &told).replace(
+        &format!("header_up -{CALLER_WORD}\n"),
+        "import industry-workshop.word\n",
+    );
+    let before = file(&s, &["memo"]);
+    assert_eq!(
+        whole.replace(site(&whole, WORKSHOP), ""),
+        before.replace(site(&before, WORKSHOP), "")
+    );
+}
+
+/// A server that answers each request with `name`, on a port of its own.
+///
+/// It says who it is, by which name it was asked, and whether it was told of a
+/// caller.
+fn stand_in(name: &'static str) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = [0; 8192];
+            let n = stream.read(&mut head).unwrap_or(0);
+            let head = String::from_utf8_lossy(&head[..n]).into_owned();
+            let asked = head.lines().find_map(|l| l.strip_prefix("Host: "));
+            let told = [CALLER_HEADER, CALLER_WORD]
+                .iter()
+                .any(|h| head.to_ascii_lowercase().contains(&format!("\n{h}:")));
+            let told = if told { " told" } else { "" };
+            let said = format!("{name}{told} {}", asked.unwrap_or("nobody"));
+            let length = said.len();
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{said}"
+            );
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    port
+}
+
+/// The file as a real Caddy reads it, where one is installed: who gets where,
+/// by the address it asks from and by the path. The names of the containers
+/// are put in as addresses, since no container answers here.
+#[test]
+fn a_real_caddy_sends_each_where_the_file_says() {
+    if std::process::Command::new("caddy")
+        .arg("version")
+        .output()
+        .is_err()
+    {
+        eprintln!("NOT RUN: no caddy in PATH, so the file is held by its text alone");
+        return;
+    }
+    for suffix in ["tehas", "people.example.org"] {
+        sent_where_the_file_says(suffix);
+    }
+}
+
+fn sent_where_the_file_says(suffix: &str) {
+    let (_d, s) = settings_with(&[("memo", 2), ("sample", 1)]);
+    let ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
+    let text = split_file_under(&s, ip, &["memo"], "away", suffix);
+    let people = stand_in("people");
+    let keyed = stand_in("keyed");
+    let held = testing::Port::hold();
+    let http = held.number();
+    let mut text = text.replace(
+        "    admin off\n",
+        &format!("    admin off\n    http_port {http}\n"),
+    );
+    for (port, at) in [(8490, people), (811, keyed)] {
+        for pad in ["        ", "    "] {
+            let named = format!(
+                "{pad}    dynamic a {{\n{pad}        name workshop.incus\n{pad}        port {port}\n\
+                 {pad}        resolvers {ip}:53\n{pad}    }}\n"
+            );
+            text = text.replace(&named, &format!("{pad}    to 127.0.0.1:{at}\n"));
+        }
+    }
+    assert!(!text.contains("name workshop.incus"), "{text}");
+    let dir = testing::TestDir::new("real-caddy");
+    let at = dir.join("Caddyfile");
+    std::fs::write(&at, &text).unwrap();
+    let mut caddy = std::process::Command::new("caddy")
+        .args(["run", "--adapter", "caddyfile", "--config"])
+        .arg(&at)
+        .env("HOME", dir.path())
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .stderr(std::fs::File::create(dir.join("log")).unwrap())
+        .spawn()
+        .unwrap();
+    let up = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::net::TcpStream::connect(("127.0.0.1", http)).is_ok()
+    });
+    let ask = |from: &str, host: &str, method: &str, path: &str| {
+        let out = std::process::Command::new("curl")
+            .args([
+                "-q",
+                "-sS",
+                "--max-time",
+                "10",
+                "--path-as-is",
+                "-X",
+                method,
+            ])
+            .args(["--interface", from, "-H", &format!("Host: {host}.tehas")])
+            // What the caller writes there reaches nobody.
+            .args(["-H", &format!("{CALLER_HEADER}: 192.0.2.9")])
+            .args(["-H", &format!("{CALLER_WORD}: 5ec0")])
+            .args([
+                "-w",
+                " %{http_code}",
+                &format!("http://127.0.0.1:{http}{path}"),
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let memo = Annex::of(&s, ip)[0].address.to_string();
+    let sample = Annex::of(&s, ip)[1].address.to_string();
+    let (tailnet, machine) = ("127.0.1.1", "127.0.0.77");
+    let cases = [
+        (tailnet, "industry", "GET", "/", "people 200"),
+        (tailnet, "industry", "GET", "/annex/memo/x", "keyed 200"),
+        (tailnet, "industry", "GET", "/annex/away/x", "keyed 200"),
+        (tailnet, "industry", "GET", "//annex/memo/x", "keyed 200"),
+        (
+            tailnet,
+            "industry",
+            "GET",
+            "/x/../annex/memo/x",
+            "keyed 200",
+        ),
+        (tailnet, "industry", "GET", "/annex%2Fmemo/x", "keyed 200"),
+        (tailnet, "industry", "GET", "/ANNEX/memo/x", " 404"),
+        (tailnet, "industry", "GET", "/annex/Memo/x", " 404"),
+        (tailnet, "industry", "GET", "/annex/memory/x", " 404"),
+        (tailnet, "industry", "GET", "/annex/nobody/x", " 404"),
+        (tailnet, "industry", "GET", "/annex", " 404"),
+        (tailnet, "industry", "GET", "/annexes", "people 200"),
+        (
+            tailnet,
+            "chat",
+            "POST",
+            "/api/acme-web/messages",
+            "keyed 200",
+        ),
+        (
+            tailnet,
+            "chat",
+            "GET",
+            "/api/acme-web/messages/4",
+            "keyed 200",
+        ),
+        (
+            tailnet,
+            "chat",
+            "GET",
+            "/api/acme-web/messages/4/5",
+            "people 200",
+        ),
+        (tailnet, "chat", "GET", "/api/acme-web/other", "people 200"),
+        // A container on the bridge: nowhere, and an annex on its own paths alone.
+        (machine, "industry", "GET", "/", "refused 403"),
+        (machine, "industry", "GET", "/annex/memo/x", "refused 403"),
+        (machine, "industry", "GET", "/annex/nobody", "refused 403"),
+        (
+            machine,
+            "chat",
+            "POST",
+            "/api/acme-web/messages",
+            "refused 403",
+        ),
+        (&memo, "industry", "GET", "/annex/memo/x", "keyed 200"),
+        (&memo, "industry", "GET", "/annex/away/x", "refused 403"),
+        (
+            &memo,
+            "industry",
+            "GET",
+            "/annex/memo/../../",
+            "refused 403",
+        ),
+        (&memo, "industry", "GET", "/", "refused 403"),
+        (
+            &memo,
+            "chat",
+            "POST",
+            "/api/acme-web/messages",
+            "refused 403",
+        ),
+        // One whose container does not stand has no way in.
+        (&sample, "industry", "GET", "/annex/sample/x", "refused 403"),
+    ];
+    let got: Vec<String> = match up {
+        true => cases
+            .iter()
+            .map(|(from, host, method, path, _)| ask(from, host, method, path))
+            .collect(),
+        false => Vec::new(),
+    };
+    let _ = caddy.kill();
+    let _ = caddy.wait();
+    assert!(up, "{}", std::fs::read_to_string(dir.join("log")).unwrap());
+    for (case, got) in cases.iter().zip(got) {
+        // The workshop's own port is asked by the names of `[workshop] url`.
+        let want = match case.4.split_once(' ') {
+            Some(("keyed", code)) => format!("keyed {}.{suffix} {code}", case.1),
+            Some(("people", code)) => format!("people {}.tehas {code}", case.1),
+            _ => case.4.to_owned(),
+        };
+        assert_eq!(got, want, "{suffix}: {case:?}");
+    }
 }

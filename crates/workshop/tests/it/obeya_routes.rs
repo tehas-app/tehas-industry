@@ -1495,6 +1495,18 @@ impl Rig {
         body: Option<Value>,
     ) -> hyper::Response<Incoming> {
         let stream = TcpStream::connect(self.addr).await.unwrap();
+        self.request_on(stream, method, path, headers, body).await
+    }
+
+    /// The same on a connection there is.
+    async fn request_on(
+        &self,
+        stream: TcpStream,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> hyper::Response<Incoming> {
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
@@ -9493,7 +9505,9 @@ async fn no_route_takes_the_apps_refusal_for_the_persons() {
 
 /// Each write counts from its own question, not from when the call looked the
 /// person up: a sign-in that opened between the two was there, and the refusal
-/// ends it with the older ones. One that opened once it was asked stays.
+/// ends it with the older ones. One that opened once it was asked stays. So at the
+/// people's address and at the annexes' port, there for the people of the
+/// workshop's pages and for those of the program.
 #[tokio::test]
 async fn a_refused_write_counts_from_its_own_question() {
     let idea = || json!({"draft": "s1", "kind": "idea", "title": "T", "body": "B"});
@@ -9502,7 +9516,7 @@ async fn a_refused_write_counts_from_its_own_question() {
             "epic": 405, "subs": []})
     };
     let minor = || json!({"kind": "minor"});
-    for (what, rest, body) in [
+    let writes = [
         (
             "a move",
             "releases/move",
@@ -9525,7 +9539,10 @@ async fn a_refused_write_counts_from_its_own_question() {
         ("prepare", "releases/prepare", minor()),
         ("release", "releases/release", minor()),
         ("the report", "report", filing("E", "out")),
-    ] {
+    ];
+    let each = held::FROM.into_iter();
+    let each = each.flat_map(|from| writes.clone().map(|w| (from, w)));
+    for (from, (what, rest, body)) in each {
         let released = rest.starts_with("releases/p") || rest == "releases/release";
         let r = match released {
             true => {
@@ -9535,19 +9552,13 @@ async fn a_refused_write_counts_from_its_own_question() {
             }
             false => rig().await,
         };
-        let session = r.session().await;
+        let own = from.own(&r);
+        let session = from.session(&r, &own).await;
         if what == "release" {
             let prepared = r.obeya(&session, "POST", "releases/prepare", Some(minor()));
             assert_eq!(prepared.await.0, 200);
         }
-        let opens = {
-            let auth = Arc::clone(&r.auth);
-            move || {
-                let person = Person::new("jules".into(), "gho_later".into());
-                let id = auth.session_for(person, now()).unwrap();
-                format!("industry_session={id}")
-            }
-        };
+        let opens = from.opens(&r);
         let (tell, told) = std::sync::mpsc::channel();
         let newer = || -> Once {
             let (tell, opens) = (tell.clone(), opens.clone());
@@ -9573,7 +9584,7 @@ async fn a_refused_write_counts_from_its_own_question() {
             r.tracker.person.when_asked(newer());
         };
         let path = format!("/annex/obeya/f/{FACTORY}/{rest}");
-        let stream = TcpStream::connect(r.addr).await.unwrap();
+        let stream = r.way(from.way).await;
         let headers = [
             ("x-industry-annex", "obeya"),
             ("x-industry-annex-key", OBEYA_KEY),
@@ -9582,14 +9593,15 @@ async fn a_refused_write_counts_from_its_own_question() {
         let body = body.to_string();
         let (status, said) =
             crate::support::post_late(stream, (LANDING, &path), &headers, &body, meanwhile).await;
+        let what = format!("{from:?} {what}");
         assert_eq!(status, 401, "{what}: {said}");
-        let lives = |cookie: &str| r.auth.person(Some(cookie), now()).is_some();
-        assert!(!lives(&r.cookie), "{what}: its own");
+        let lives = |sign_in: &str| from.lives(&r, sign_in);
+        assert!(!lives(&own), "{what}: its own");
         assert!(!lives(&told.recv().unwrap()), "{what}: the one between");
         if let Ok(newer) = told.try_recv() {
             assert!(lives(&newer), "{what}: the newer");
         } else {
-            assert!(released || what == "the report", "{what}: none is newer");
+            assert!(released || rest == "report", "{what}: none is newer");
         }
     }
 }
@@ -9598,28 +9610,25 @@ async fn a_refused_write_counts_from_its_own_question() {
 /// asked of the report's own repository after the door's.
 #[tokio::test]
 async fn a_refused_look_at_the_reports_repository_counts_from_its_question() {
-    let r = rig().await;
-    let session = r.session().await;
-    r.app.rights_run_out();
-    let (tell, told) = std::sync::mpsc::channel();
-    let opens = || -> Once {
-        let (auth, tell) = (Arc::clone(&r.auth), tell.clone());
-        Box::new(move || {
-            let person = Person::new("jules".into(), "gho_later".into());
-            tell.send(auth.session_for(person, now()).unwrap()).unwrap();
-        })
-    };
-    r.tracker.person.when_asked(opens());
-    r.report.person.when_asked(opens());
-    r.report.person.facts_fail(Some(Outcome::SignedOut));
-    let (status, body) = r.obeya(&session, "GET", "report", None).await;
-    assert_eq!(status, 401, "{body}");
-    let lives = || {
-        let cookie = format!("industry_session={}", told.recv().unwrap());
-        r.auth.person(Some(&cookie), now()).is_some()
-    };
-    assert!(!lives(), "the one between");
-    assert!(lives(), "the newer");
+    for from in held::FROM {
+        let r = rig().await;
+        let own = from.own(&r);
+        let session = from.session(&r, &own).await;
+        r.app.rights_run_out();
+        let (tell, told) = std::sync::mpsc::channel();
+        let opens = || -> Once {
+            let (opens, tell) = (from.opens(&r), tell.clone());
+            Box::new(move || tell.send(opens()).unwrap())
+        };
+        r.tracker.person.when_asked(opens());
+        r.report.person.when_asked(opens());
+        r.report.person.facts_fail(Some(Outcome::SignedOut));
+        assert_eq!(held::read(&r, from.way, &session, "report").await, 401);
+        let lives = || from.lives(&r, &told.recv().unwrap());
+        assert!(!from.lives(&r, &own), "{from:?}: its own");
+        assert!(!lives(), "{from:?}: the one between");
+        assert!(lives(), "{from:?}: the newer");
+    }
 }
 
 /// A sign-in that opens while a press of an older one is asked stays when the
@@ -9734,5 +9743,33 @@ async fn a_filing_refused_at_a_later_write_counts_from_that_write() {
     assert_eq!(taken(&r).len(), 1);
     for session in [&session, &between] {
         assert_eq!(r.obeya(session, "GET", "tickets", None).await.0, 401);
+    }
+}
+
+/// The annex's question of who the person is, and the door's own before a
+/// read: a refusal ends the sign-ins that were there when it was asked, and one
+/// that opened before the answer came stays.
+#[tokio::test]
+async fn a_refused_question_at_the_door_spares_the_sign_in_after_it() {
+    let who = format!("who?factory={FACTORY}");
+    let read = format!("f/{FACTORY}/tickets");
+    for from in held::FROM {
+        for rest in [&who, &read] {
+            let r = rig().await;
+            let (own, older) = (from.own(&r), from.opens(&r)());
+            let session = from.session(&r, &own).await;
+            r.app.rights_run_out();
+            let (tell, told) = std::sync::mpsc::channel();
+            let (opens, facts) = (from.opens(&r), r.tracker.person.clone());
+            r.tracker.person.when_asked(Box::new(move || {
+                facts.facts_fail(Some(Outcome::SignedOut));
+                tell.send(opens()).unwrap();
+            }));
+            let got = held::ask(&r, from.way, &session, rest).await;
+            assert_eq!(got, 401, "{from:?} {rest}");
+            let newer = told.try_recv().unwrap();
+            let all = [&own, &older, &newer].map(|s| from.lives(&r, s));
+            assert_eq!(all, [false, false, true], "{from:?} {rest}");
+        }
     }
 }

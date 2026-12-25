@@ -29,7 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{broadcast, oneshot};
 use workshop::web::{App, ViewListAnnexes};
-use workshop::{ProgramSocket, serve_program};
+use workshop::{AnnexSocket, ProgramSocket, serve_annexes_for, serve_program};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::ObeyaAccess;
@@ -130,6 +130,8 @@ pub(crate) struct Workshop {
     pub(crate) store: Arc<Store>,
     pub(crate) addr: SocketAddr,
     pub(crate) socket: PathBuf,
+    /// The port for the annexes and the senders, where anybody may ask.
+    pub(crate) annexes: SocketAddr,
     /// What `hello` names as the people's address: free, for the program.
     listen: SocketAddr,
     _port: Port,
@@ -179,13 +181,17 @@ impl Workshop {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(Arc::clone(&app).serve(listener));
         let socket = dir.path().join("ui.sock");
-        let port = Port::hold();
-        let listen = port.at();
+        let held = Port::hold();
+        let listen = held.at();
         let people: Arc<Mutex<BTreeMap<String, Person>>> = Arc::default();
         let named = Arc::clone(&people);
         let signed_in = workshop::handles_of(app.people());
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let annexes = port.local_addr().unwrap();
         if let Some(uid) = uid {
             let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let socket = AnnexSocket { listener: port };
+            tokio::spawn(serve_annexes_for(Arc::clone(&app), socket, 1024, |_| true));
             tokio::spawn(serve_program(
                 Arc::clone(&app),
                 ProgramSocket { listener, uid },
@@ -202,8 +208,9 @@ impl Workshop {
             store,
             addr,
             socket,
+            annexes,
             listen,
-            _port: port,
+            _port: held,
             agent,
             people,
             auth: None,
@@ -1157,7 +1164,22 @@ fn the_program_s_units_name_what_both_programs_go_by() {
     use service_containers::workshop::{ANNEX_VIEWS, PROGRAM_USER, program_units};
 
     assert_eq!(PROGRAM_USER, workshop::PROGRAM_USER);
-    let units = program_units();
+    let listen = "0.0.0.0:8490".parse().unwrap();
+    let units = program_units(listen);
+    let (_, people) = units
+        .iter()
+        .find(|(n, _)| n == "industry-interface.socket")
+        .unwrap();
+    for line in ["ListenStream=0.0.0.0:8490", "FileDescriptorName=people"] {
+        assert!(people.lines().any(|l| l == line), "{line}: {people}");
+    }
+    let port = format!("ListenStream=0.0.0.0:{}", settings::bridge::ANNEXES_PORT);
+    let name = format!("FileDescriptorName={}", workshop::ANNEX_SOCKET);
+    let annex = units.iter().filter(|(_, text)| {
+        let has = |line: &str| text.lines().any(|l| l == line);
+        has(&port) && has(&name)
+    });
+    assert_eq!(annex.count(), 1, "{units:#?}");
     for (path, name, user) in [
         (
             interface_program::UI_SOCK,
@@ -1183,4 +1205,16 @@ fn the_program_s_units_name_what_both_programs_go_by() {
         assert_eq!(found, 1, "{path}: {units:#?}");
     }
     assert_eq!(ANNEX_VIEWS, interface_program::views::COPIES_FOLDER);
+
+    // The shares of the annexes' port are reckoned for so many open files, and
+    // the program's own limits for as many.
+    let limits: Vec<(&str, &str)> = units
+        .iter()
+        .flat_map(|(name, text)| text.lines().map(move |l| (name.as_str(), l)))
+        .filter(|(_, line)| line.starts_with("LimitNOFILE"))
+        .collect();
+    let line = format!("LimitNOFILE={}", workshop::DESCRIPTORS);
+    let hands_over = "industry-workshop.service.d/interface.conf";
+    let both = [hands_over, "industry-interface.service"].map(|unit| (unit, line.as_str()));
+    assert_eq!(limits, both);
 }

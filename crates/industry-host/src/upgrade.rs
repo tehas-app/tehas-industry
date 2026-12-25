@@ -19,7 +19,7 @@ use super::skill_repos;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::{MachineState, Target};
-use service_containers::workshop::{PROGRAM, program_down_command, program_out, workshop_is_down};
+use service_containers::workshop::{program_down_command, program_out, workshop_is_down};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
@@ -1408,9 +1408,6 @@ fn finish<R: HostRunner>(
     } else {
         Vec::new()
     };
-    // Read now, since the unpacked release is gone by the end. Its own create
-    // knows nothing of the program it does not have.
-    let without_the_program = older && !at.programs.join(PROGRAM).is_file();
     let cut = recorded(l);
     let already_kept = cut.is_some();
     // The adapter folder kept is that of the tag the cut run put in place.
@@ -1580,7 +1577,7 @@ fn finish<R: HostRunner>(
             // so the words here claim only that it did not report taking
             // the new release; a create run once the unit is gone settles
             // it either way, as it is safe to repeat.
-            let brought = workshop(r, l, s, dir, without_the_program, say).map_err(|e| {
+            let brought = workshop(r, l, s, dir, older, say).map_err(|e| {
                 // Taking the program away stops the workshop, here or in the
                 // release's own create, and only that create starts it again.
                 let down = if workshop_is_down(r) {
@@ -2061,7 +2058,7 @@ fn in_container<R: Runner>(r: &R, unit: &str) -> String {
 }
 
 /// The command a person runs to run `command` in the workshop's container.
-fn in_container_as<R: Runner>(r: &R, command: &str) -> String {
+pub(crate) fn in_container_as<R: Runner>(r: &R, command: &str) -> String {
     let project = r
         .project()
         .map(|p| format!(" --project {p}"))
@@ -2084,7 +2081,7 @@ fn workshop<R: Runner>(
     l: &Layout,
     current: &settings::Settings,
     dir: &Path,
-    without_the_program: bool,
+    older: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<Brought, String> {
     if current.workshop.is_none() {
@@ -2104,9 +2101,9 @@ fn workshop<R: Runner>(
             return Ok(Brought::Untold(e.to_string()));
         }
     }
-    if without_the_program {
-        // The workshop of that release answers people itself, so nothing may
-        // stand at their address or hand it a socket when it starts.
+    if older {
+        // Its own create knows nothing of what this release makes for the
+        // program, so nothing of that may stand when it runs.
         program_out()
             .and_then(|steps| run_steps(r, &steps, say))
             .map_err(|e| {

@@ -6,8 +6,10 @@ use std::path::Path;
 
 use provision::{Ended, Fault, GuestPath, Presence, Ran, Said, Service, Target};
 use service_containers::workshop::{
-    self, FromHost, PROGRAM, PROGRAM_USER, SERVED_BY, ServedBy, Stop, USERS_APART_SH,
-    program_down_sh, program_is_out_sh, program_units,
+    self, AILS_SH, ANSWERS_SH, FromHost, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers,
+    PROGRAM, PROGRAM_USER, SERVED_BY, SET_LIMIT_SH, ServedBy, Stop, USERS_APART_SH, nobody_answers,
+    people_wait, program_down_sh, program_is_out_sh, program_units, program_waits_sh, quoted,
+    switch_down_sh,
 };
 
 use crate::common::Fake;
@@ -20,11 +22,26 @@ use crate::workshop::{
 const APPLIED: &str = "/var/lib/industry-workshop.applied";
 const RESTART: &str = "systemctl restart industry-workshop.service";
 const CADDY: &str = "systemctl restart caddy";
+/// The step after which people's requests wait and the program does not run.
+const WAIT: &str = "wait /etc/systemd/system /usr/local/bin/industry-interface \
+                    /var/lib/industry-workshop.applied /run/systemd/system";
+/// The drop-in that hands the workshop the queue's socket.
+const MILLS: &str = "industry-workshop.service.d/mills.conf";
+const WAITS_FILE: &str = "industry-interface.service.d/zzzz-waits.conf";
 const TAKE_AWAY: &str = "take-down /etc/systemd/system /usr/local/bin/industry-interface \
                          /var/lib/industry-workshop.applied";
 
 /// A run of `create` where the program has the people's address.
 fn run_on(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+    run_served_by(ServedBy::Program, f, w)
+}
+
+/// A run of `create` where the workshop has it.
+fn run_off(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+    run_served_by(ServedBy::Workshop, f, w)
+}
+
+pub(crate) fn run_served_by(by: ServedBy, f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     let s = provision::layout::load_settings(&w.l, &w.repo).unwrap_or_else(|p| panic!("{p}"));
     let installed = w.installed.borrow();
     let skills = workshop::Skills {
@@ -40,13 +57,12 @@ fn run_on(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
         skills,
     };
     let say = &mut |l: &str| said.push(l.to_owned());
-    workshop::create_served_by(ServedBy::Program, f, &host, say).map(|()| said)
+    workshop::create_served_by(by, f, &host, say).map(|()| said)
 }
 
-fn world_with_the_program() -> World {
-    let w = full_world();
-    std::fs::write(w.l.bin().join(PROGRAM), "the program").unwrap();
-    w
+/// The units for the address of the world's settings.
+fn units_here() -> Vec<(String, String)> {
+    program_units("0.0.0.0:8490".parse().unwrap())
 }
 
 fn first(w: &World) -> Fake {
@@ -66,16 +82,33 @@ fn after(w: &World, applied: &str) -> Fake {
     f
 }
 
-/// This release leaves the people's address with the workshop: a run makes
-/// no user, file or socket of the program's, and one that makes the container
-/// has nothing to take away either.
+/// This release leaves the people's address with the workshop.
 #[test]
-fn this_release_makes_nothing_of_the_program() {
+fn this_release_leaves_the_address_with_the_workshop() {
     assert_eq!(SERVED_BY, ServedBy::Workshop);
-    // On a host that has the program too, as every host of its release does.
-    let w = world_with_the_program();
+}
+
+/// `create` makes the program's part exactly where this release gives it the
+/// address.
+#[test]
+fn a_run_goes_by_what_this_release_says() {
+    let w = full_world();
     let f = first(&w);
     run(&f, &w).unwrap();
+    let ran = f.ran();
+    let made = ran.iter().any(|l| l.contains("industry-interface.socket"));
+    assert_eq!(made, SERVED_BY == ServedBy::Program, "{ran:#?}");
+}
+
+/// Where the workshop has the people's address a run makes no user, file or
+/// socket of the program's, and one that makes the container has nothing to
+/// take away either.
+#[test]
+fn where_it_is_off_nothing_of_the_program_is_made() {
+    // On a host that has the program too, as every host of its release does.
+    let w = full_world();
+    let f = first(&w);
+    run_off(&f, &w).unwrap();
     let ran = f.ran();
     assert!(
         !ran.iter().any(|l| {
@@ -84,6 +117,7 @@ fn this_release_makes_nothing_of_the_program() {
                 "industry-workshop-ui",
                 "industry-workshop-mill",
                 "/run/industry/",
+                "let-go",
             ]
             .iter()
             .any(|w| l.contains(w))
@@ -107,7 +141,7 @@ fn this_release_makes_nothing_of_the_program() {
 /// the mark only once the program answered.
 #[test]
 fn where_it_is_on_everything_is_made_in_order() {
-    let w = world_with_the_program();
+    let w = full_world();
     let f = first(&w);
     run_on(&f, &w).unwrap();
     let ran = f.ran();
@@ -118,13 +152,19 @@ fn where_it_is_on_everything_is_made_in_order() {
         "install -d -m 0755 -o root -g root /etc/systemd/system/industry-interface.service.d",
         "rm -f -- /var/lib/industry-workshop.applied",
         program.as_str(),
-        "put workshop:/etc/systemd/system/industry-workshop-ui.socket root:root 0644",
         "put workshop:/etc/systemd/system/industry-workshop-mill.socket root:root 0644",
+        "put workshop:/etc/systemd/system/industry-workshop.service.d/mills.conf root:root 0644",
         "put workshop:/etc/systemd/system/industry-interface.service root:root 0644",
+        "put workshop:/etc/systemd/system/industry-workshop-ui.socket root:root 0644",
+        "systemctl enable industry-workshop.service",
+        "rm -f -- /run/systemd/system/industry-interface.service.d/zzzz-waits.conf",
+        "systemctl stop industry-workshop.service",
+        "let-go /etc/systemd/system 0.0.0.0:8490",
+        "put workshop:/etc/systemd/system/industry-interface.socket root:root 0644",
         "put workshop:/etc/systemd/system/industry-workshop.service.d/interface.conf",
         "systemctl daemon-reload",
-        "systemctl enable industry-workshop.service",
-        "systemctl stop industry-workshop.service",
+        "systemctl start industry-interface.socket",
+        "systemctl try-restart industry-interface.service",
         RESTART,
         "http://127.0.0.1:8490/health",
         "put workshop:/var/lib/industry-workshop.applied",
@@ -139,12 +179,23 @@ fn where_it_is_on_everything_is_made_in_order() {
         })
         .collect();
     assert!(at.is_sorted(), "{at:?} {ran:#?}");
+    // From the letting go of an address of before to the new one's holding,
+    // and to the workshop's start, nothing else is done.
+    let from = ran.iter().position(|l| l.contains("let-go /etc")).unwrap();
+    let to = ran.iter().rposition(|l| l.contains(RESTART)).unwrap();
+    assert_eq!(to - from, 6, "{ran:#?}");
+    let reads = ran.iter().filter(|l| l.contains("systemctl daemon-reload"));
+    assert_eq!(reads.count(), 2, "the other units are read before");
     assert!(!ran.iter().any(|l| l.contains(TAKE_AWAY)), "{ran:#?}");
-    // Nothing of it starts by itself: the workshop's drop-in brings it.
-    for unit in [PROGRAM, "industry-workshop-ui", "industry-workshop-mill"] {
+    // The people's address is held; the workshop's drop-in brings the rest.
+    for unit in [
+        "systemctl start industry-interface.service",
+        "industry-workshop-ui",
+        "industry-workshop-mill",
+    ] {
         assert!(
             !ran.iter()
-                .any(|l| l.contains("systemctl") && l.contains(unit)),
+                .any(|l| l.contains("systemctl") && !l.contains("sh -c") && l.contains(unit)),
             "{unit}: {ran:#?}"
         );
     }
@@ -154,7 +205,7 @@ fn where_it_is_on_everything_is_made_in_order() {
 /// the workshop again, since the uid it knows is of before.
 #[test]
 fn a_second_run_writes_nothing_until_a_user_is_made_again() {
-    let w = world_with_the_program();
+    let w = full_world();
     let f = first(&w);
     run_on(&f, &w).unwrap();
     let applied = f.input_of(APPLIED).expect("the mark");
@@ -183,14 +234,15 @@ fn a_second_run_writes_nothing_until_a_user_is_made_again() {
 /// Turned off again, the run takes it away and starts the workshop.
 #[test]
 fn a_run_with_it_off_takes_away_what_one_with_it_on_made() {
-    let w = world_with_the_program();
+    let w = full_world();
     let f = first(&w);
     run_on(&f, &w).unwrap();
     let applied = f.input_of(APPLIED).expect("the mark");
     written_on_the_host(&f, &w);
     let off = after(&w, &applied);
     off.answer(&["is-out"], 1, "");
-    run(&off, &w).unwrap();
+    off.answer(&["is-active --quiet industry-interface.socket"], 3, "");
+    run_off(&off, &w).unwrap();
     let ran = off.ran();
     assert!(position(&ran, TAKE_AWAY) < position(&ran, "systemctl daemon-reload"));
     assert!(position(&ran, TAKE_AWAY) < position(&ran, RESTART));
@@ -201,6 +253,8 @@ fn a_run_with_it_off_takes_away_what_one_with_it_on_made() {
 /// run, and the script that takes the program away runs on them.
 struct Inside {
     dir: testing::TestDir,
+    /// Whether systemd holds the people's address.
+    held: std::cell::Cell<bool>,
     caddyfile: std::path::PathBuf,
 }
 
@@ -215,11 +269,12 @@ impl Inside {
         };
         provision::layout::save(&w.l, &answers).unwrap();
         let f = first(w);
-        run(&f, w).unwrap();
+        run_off(&f, w).unwrap();
         written_on_the_host(&f, w);
         std::fs::write(w.l.root.join(CADDYS), f.input_of(CADDYS).unwrap()).unwrap();
         let inside = Inside {
             dir: testing::TestDir::new("program-inside"),
+            held: std::cell::Cell::new(false),
             caddyfile: w.l.root.join("etc/caddy/Caddyfile"),
         };
         std::fs::remove_file(&inside.caddyfile).unwrap();
@@ -242,6 +297,11 @@ impl Inside {
         self.dir.path().join("applied")
     }
 
+    /// systemd's folder under /run.
+    fn run_units(&self) -> std::path::PathBuf {
+        self.dir.path().join("run")
+    }
+
     fn at(&self, name: &str) -> std::path::PathBuf {
         if name == PROGRAM {
             self.dir.path().join(PROGRAM)
@@ -251,7 +311,8 @@ impl Inside {
     }
 
     /// The container for one more run. `systemctl` stands for systemd's in the
-    /// script. The script fails where the names are written already.
+    /// script. A script that finds the names written while the program can run
+    /// fails.
     fn host(&self, w: &World, systemctl: &str) -> Fake {
         let f = fake();
         host_answers(&f);
@@ -275,17 +336,26 @@ impl Inside {
         );
         let (units, program, mark) = (self.units(), self.at(PROGRAM), self.mark());
         let caddyfile = self.caddyfile.clone();
+        let held = self.held.get();
+        f.answer(
+            &["systemctl is-active --quiet industry-interface.socket"],
+            if held { 0 } else { 3 },
+            "",
+        );
+        let run_units = self.run_units();
         f.port().guest(move |_, run, _, files| {
             let word = |w: &str| run.cmd.args().iter().any(|a| a == w);
-            let script = match (word("is-out"), word("take-down")) {
-                (true, _) => program_is_out_sh(),
-                (_, true) if !caddyfile.exists() => program_down_sh(),
-                (_, true) => "exit 1".to_owned(),
-                _ => return None,
+            let waits = run_units.join(WAITS_FILE).exists();
+            let script = match () {
+                () if word("is-out") => program_is_out_sh(),
+                () if word("wait") && !caddyfile.exists() => program_waits_sh(),
+                () if word("take-down") && (!caddyfile.exists() || waits) => switch_down_sh(),
+                () if word("wait") || word("take-down") => "exit 1".to_owned(),
+                () => return None,
             };
             let did = std::process::Command::new("/bin/sh")
                 .args(["-c", &script, "script"])
-                .args([&units, &program, &mark])
+                .args([&units, &program, &mark, &run_units])
                 .env("PATH", &path)
                 .status()
                 .unwrap()
@@ -304,17 +374,26 @@ impl Inside {
 
     /// Nothing of the program is left, and the names are written.
     fn is_whole(&self, what: &str) {
-        for (name, _) in program_units() {
+        for name in switch_files() {
             assert!(!self.at(&name).exists(), "{what}: {name}");
         }
         assert!(!self.at(PROGRAM).exists(), "{what}");
+        let waits = self.run_units().join(WAITS_FILE);
+        assert!(!waits.exists(), "{what}: requests wait");
         assert!(self.caddyfile.exists(), "{what}: no names");
     }
 }
 
+/// The files by which the program has the people's address: all but those of the
+/// queue's socket.
+fn switch_files() -> Vec<String> {
+    let names = units_here().into_iter().map(|(name, _)| name);
+    names.filter(|name| !name.contains("mill")).collect()
+}
+
 /// What a container may have of the program: all, or a part.
 fn all_and_parts() -> Vec<Vec<String>> {
-    let mut all: Vec<String> = program_units().into_iter().map(|(name, _)| name).collect();
+    let mut all = switch_files();
     all.push(PROGRAM.to_owned());
     let mut cases = vec![all.clone(), all[..2].to_vec(), all[2..].to_vec()];
     cases.extend(all.into_iter().map(|one| vec![one]));
@@ -327,11 +406,11 @@ fn all_and_parts() -> Vec<Vec<String>> {
 #[test]
 fn the_program_goes_before_the_names_are_written() {
     for there in all_and_parts() {
-        let w = world_with_the_program();
+        let w = full_world();
         let there: Vec<&str> = there.iter().map(String::as_str).collect();
         let inside = Inside::new(&w, &there);
         let f = inside.host(&w, "exit 0");
-        run(&f, &w).unwrap_or_else(|e| panic!("{there:?}: {e:?}"));
+        run_off(&f, &w).unwrap_or_else(|e| panic!("{there:?}: {e:?}"));
         inside.is_whole(&format!("{there:?}"));
         let ran = f.ran();
         let order = [
@@ -345,10 +424,10 @@ fn the_program_goes_before_the_names_are_written() {
         assert!(order.is_sorted(), "{there:?}: {order:?} {ran:#?}");
         assert_eq!(ran.iter().filter(|l| l.contains(TAKE_AWAY)).count(), 1);
     }
-    let w = world_with_the_program();
+    let w = full_world();
     let inside = Inside::new(&w, &[]);
     let f = inside.host(&w, "exit 0");
-    let said = run(&f, &w).unwrap();
+    let said = run_off(&f, &w).unwrap();
     inside.is_whole("nothing there");
     assert!(
         said.iter().any(|l| l.contains("already applied")),
@@ -360,17 +439,46 @@ fn the_program_goes_before_the_names_are_written() {
     }
 }
 
+/// A run with it off takes only what hands the address over. The queue's socket
+/// stays, another of its kind too, and with these alone there is nothing to do.
+#[test]
+fn a_run_with_it_off_leaves_the_queue_s_sockets() {
+    let of_a_factory = "industry-workshop-mill-96de3724.socket";
+    let mills = [MILLS, "industry-workshop-mill.socket", of_a_factory];
+    let switch = all_and_parts().remove(0);
+    for held in [true, false] {
+        for there in [&switch[..], &[]] {
+            let w = full_world();
+            let all: Vec<&str> = there.iter().map(String::as_str).chain(mills).collect();
+            let inside = Inside::new(&w, &all);
+            inside.held.set(held);
+            let f = inside.host(&w, "echo \"$*\" >>calls");
+            run_off(&f, &w).unwrap_or_else(|e| panic!("{all:?}: {e:?}"));
+            inside.is_whole(&format!("{all:?}"));
+            for name in mills {
+                assert!(inside.at(name).exists(), "{name} went: {all:?}");
+            }
+            let ran = f.ran();
+            let again = ran.iter().any(|l| l.contains(RESTART));
+            assert_eq!(again, !there.is_empty(), "{ran:#?}");
+            let calls = std::fs::read_to_string(inside.at("calls")).unwrap_or_default();
+            assert_eq!(calls.is_empty(), there.is_empty(), "{calls}");
+            assert!(!calls.contains("mill"), "{calls}");
+        }
+    }
+}
+
 /// A stopped container is started and waited for before the program is taken
 /// out of it, which is before the names too.
 #[test]
 fn a_stopped_container_starts_before_the_names_are_written() {
-    let w = world_with_the_program();
+    let w = full_world();
     let inside = Inside::new(&w, &[PROGRAM]);
     let f = inside.host(&w, "exit 0");
     let on = Target::Service(Service::Workshop);
     f.there(Service::Workshop, Presence::Stopped)
         .with_nic(&on, Some(provision::create::ISOLATED));
-    run(&f, &w).unwrap();
+    run_off(&f, &w).unwrap();
     inside.is_whole("stopped");
     let ran = f.ran();
     let order = ["start workshop", TAKE_AWAY, CADDY].map(|o| position(&ran, o));
@@ -384,7 +492,7 @@ fn a_stopped_container_starts_before_the_names_are_written() {
 /// A stopped container that does not start ends the run before the names.
 #[test]
 fn a_container_that_does_not_start_stops_the_run_before_the_names() {
-    let w = world_with_the_program();
+    let w = full_world();
     let inside = Inside::new(&w, &[PROGRAM]);
     let f = inside.host(&w, "exit 0");
     let on = Target::Service(Service::Workshop);
@@ -395,7 +503,7 @@ fn a_container_that_does_not_start_stops_the_run_before_the_names() {
         provision::Times::Always,
         provision::times_out(provision::Op::Start),
     );
-    let Err(Stop::Failed(e)) = run(&f, &w) else {
+    let Err(Stop::Failed(e)) = run_off(&f, &w) else {
         panic!("it went on")
     };
     assert!(!e.contains("the workshop is stopped"), "{e}");
@@ -407,28 +515,28 @@ fn a_container_that_does_not_start_stops_the_run_before_the_names() {
 /// file, and at systemd's reading of it. The next run reads and restarts.
 #[test]
 fn caddy_reads_what_a_run_wrote_that_ended_before_its_start() {
-    let w = world_with_the_program();
+    let w = full_world();
     let inside = Inside::new(&w, &[]);
     let dropin = w.l.units().join("caddy.service.d/industry.conf");
     let folder = dropin.parent().unwrap().to_owned();
     let text = std::fs::read(&dropin).unwrap();
     let next_reads_and_restarts = |what: &str| {
         let f = inside.host(&w, "exit 0");
-        run(&f, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        run_off(&f, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         let ran = f.ran();
         let read = ran.iter().position(|l| l == "systemctl daemon-reload");
         let read = read.unwrap_or_else(|| panic!("{what}: not read: {ran:#?}"));
         assert!(read < position(&ran, CADDY), "{what}: {ran:#?}");
         // Once: the run after it has nothing left to do.
         let f = inside.host(&w, "exit 0");
-        run(&f, &w).unwrap();
+        run_off(&f, &w).unwrap();
         assert!(!f.ran().iter().any(|l| l.contains(CADDY)), "{what}");
     };
 
     // A file in the folder's place: the names are written, the drop-in is not.
     std::fs::remove_dir_all(&folder).unwrap();
     std::fs::write(&folder, "").unwrap();
-    assert!(run(&inside.host(&w, "exit 0"), &w).is_err());
+    assert!(run_off(&inside.host(&w, "exit 0"), &w).is_err());
     assert!(inside.caddyfile.exists());
     std::fs::remove_file(&folder).unwrap();
     std::fs::create_dir_all(&folder).unwrap();
@@ -438,7 +546,7 @@ fn caddy_reads_what_a_run_wrote_that_ended_before_its_start() {
     std::fs::remove_file(&dropin).unwrap();
     let cut = inside.host(&w, "exit 0");
     cut.fail("systemctl daemon-reload");
-    assert!(run(&cut, &w).is_err());
+    assert!(run_off(&cut, &w).is_err());
     assert!(dropin.exists());
     next_reads_and_restarts("the drop-in not read");
 }
@@ -447,17 +555,17 @@ fn caddy_reads_what_a_run_wrote_that_ended_before_its_start() {
 /// ends before the names.
 #[test]
 fn a_container_without_systemd_s_folder_is_not_taken_as_cleared() {
-    let w = world_with_the_program();
+    let w = full_world();
     let inside = Inside::new(&w, &[]);
     std::fs::remove_dir_all(inside.units()).unwrap();
-    assert!(run(&inside.host(&w, "exit 0"), &w).is_err());
+    assert!(run_off(&inside.host(&w, "exit 0"), &w).is_err());
     assert!(!inside.caddyfile.exists());
 }
 
 /// A run that took nothing away stopped nothing, and says nothing of it.
 #[test]
 fn a_run_that_took_nothing_away_does_not_say_the_workshop_is_stopped() {
-    let w = world_with_the_program();
+    let w = full_world();
     let inside = Inside::new(&w, &[]);
     std::fs::remove_file(inside.mark()).unwrap();
     let f = inside.host(&w, "exit 0");
@@ -467,7 +575,7 @@ fn a_run_that_took_nothing_away_does_not_say_the_workshop_is_stopped() {
         3,
         "",
     );
-    let Err(Stop::Failed(e)) = run(&f, &w) else {
+    let Err(Stop::Failed(e)) = run_off(&f, &w) else {
         panic!("it went on")
     };
     assert!(!e.contains("the workshop is stopped"), "{e}");
@@ -491,7 +599,7 @@ fn a_run_that_ended_early_is_made_whole_by_the_next() {
     ];
     for (systemctl, line, names) in cases {
         let what = format!("{systemctl:?} {line:?}");
-        let w = world_with_the_program();
+        let w = full_world();
         let inside = Inside::new(&w, &all);
         let cut = inside.host(&w, systemctl);
         if !line.is_empty() {
@@ -508,7 +616,7 @@ fn a_run_that_ended_early_is_made_whole_by_the_next() {
                 let _ = std::fs::remove_file(&inside.caddyfile);
             }
             cut.answer(&[active], code, "");
-            let Err(Stop::Failed(e)) = run(&cut, &w) else {
+            let Err(Stop::Failed(e)) = run_off(&cut, &w) else {
                 panic!("{what}: it went on")
             };
             let stopped = "\nthe workshop is stopped until a run of industry workshop create \
@@ -518,7 +626,7 @@ fn a_run_that_ended_early_is_made_whole_by_the_next() {
         assert_eq!(inside.caddyfile.exists(), names, "{what}");
         assert!(!inside.mark().exists(), "{what}: marked as applied");
         let again = inside.host(&w, "exit 0");
-        run(&again, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        run_off(&again, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         inside.is_whole(&what);
         let ran = again.ran();
         position(&ran, RESTART);
@@ -527,16 +635,218 @@ fn a_run_that_ended_early_is_made_whole_by_the_next() {
     }
 }
 
+/// Where systemd holds the people's address, it is held until right before the
+/// workshop starts: the program is stopped before the names are written, its
+/// unit runs `sleep` in its place, and the socket goes first at the end.
+#[test]
+fn people_wait_until_right_before_the_workshop_starts() {
+    let all = all_and_parts().remove(0);
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let w = full_world();
+    let inside = Inside::new(&w, &all);
+    inside.held.set(true);
+    let log = inside.dir.path().join("calls");
+    let waits = inside.run_units().join(WAITS_FILE);
+    // Each call with whether the unit is told to sleep, and whether the names
+    // are written.
+    let systemctl = format!(
+        "w=; [ ! -e '{}' ] || w=' sleeps'; n=; [ ! -e '{}' ] || n=' named'; \
+         echo \"$*$w$n\" >>'{}'",
+        waits.display(),
+        inside.caddyfile.display(),
+        log.display()
+    );
+    let f = inside.host(&w, &systemctl);
+    run_off(&f, &w).unwrap();
+    inside.is_whole("held");
+    let did = std::fs::read_to_string(&log).unwrap();
+    let did: Vec<&str> = did.lines().collect();
+    assert_eq!(
+        did,
+        [
+            "--quiet daemon-reload sleeps",
+            "restart industry-interface.service sleeps",
+            "stop industry-workshop.service sleeps",
+            "stop industry-workshop-ui.socket sleeps",
+            "stop industry-workshop-annex.socket sleeps",
+            "--quiet daemon-reload sleeps",
+            "stop industry-interface.socket sleeps named",
+            "stop industry-interface.service sleeps named",
+            "stop industry-workshop.service sleeps named",
+            "--quiet daemon-reload named",
+        ]
+    );
+    let ran = f.ran();
+    let order = [WAIT, CADDY, TAKE_AWAY, RESTART].map(|o| position(&ran, o));
+    assert!(order.is_sorted(), "{order:?} {ran:#?}");
+    assert_eq!(order[3], order[2] + 1, "something in between: {ran:#?}");
+    // The next run finds nothing, and lets go of nothing.
+    inside.held.set(false);
+    std::fs::write(inside.mark(), f.input_of(APPLIED).expect("the mark")).unwrap();
+    let again = inside.host(&w, "exit 0");
+    run_off(&again, &w).unwrap();
+    let ran = again.ran();
+    assert!(!ran.iter().any(|l| l.contains(TAKE_AWAY)), "{ran:#?}");
+}
+
+/// The unit runs `sleep` and nothing else, in a drop-in that comes last.
+#[test]
+fn the_unit_that_waits_runs_sleep_alone() {
+    let w = full_world();
+    let inside = Inside::new(&w, &["industry-interface.socket"]);
+    inside.held.set(true);
+    let f = inside.host(&w, "exit 0");
+    f.fail(CADDY);
+    assert!(run_off(&f, &w).is_err());
+    let text = std::fs::read_to_string(inside.run_units().join(WAITS_FILE)).unwrap();
+    assert_eq!(
+        unit_lines(&text),
+        [
+            "[Service]",
+            "ExecStart=",
+            "ExecStart=/usr/bin/sleep infinity"
+        ]
+    );
+    for (name, _) in units_here() {
+        let Some((folder, file)) = name.split_once('/') else {
+            continue;
+        };
+        if WAITS_FILE.starts_with(folder) {
+            assert!(WAITS_FILE.ends_with(".conf") && file < "zzzz-waits.conf");
+        }
+    }
+}
+
+/// Wherever a run ends while people wait, it says so or is known for it: the
+/// next one, back or forward, has the unit no longer sleep.
+#[test]
+fn a_run_that_ended_while_people_wait_is_made_whole_back_and_forward() {
+    let all = all_and_parts().remove(0);
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let fails = |call: &str| format!("case \"$*\" in \"{call}\") exit 1;; esac");
+    let cases = [
+        (fails("restart industry-interface.service"), ""),
+        (fails("stop industry-workshop.service"), ""),
+        ("exit 0".to_owned(), CADDY),
+        (
+            "exit 0".to_owned(),
+            "exec workshop: systemctl daemon-reload",
+        ),
+        (fails("stop industry-interface.socket"), ""),
+        (fails("stop industry-interface.service"), ""),
+    ];
+    for forward in [false, true] {
+        for (systemctl, line) in &cases {
+            let what = format!("{systemctl:?} {line:?} {forward}");
+            let w = full_world();
+            let inside = Inside::new(&w, &all);
+            inside.held.set(true);
+            let cut = inside.host(&w, systemctl);
+            if !line.is_empty() {
+                cut.fail(line);
+            }
+            cut.answer(&["is-active --quiet industry-workshop.service"], 3, "");
+            let Err(Stop::Failed(e)) = run_off(&cut, &w) else {
+                panic!("{what}: it went on")
+            };
+            assert!(
+                e.contains("the workshop is stopped until a run"),
+                "{what}: {e}"
+            );
+            assert!(inside.run_units().join(WAITS_FILE).exists(), "{what}");
+            // The question that the next run goes by still finds something.
+            assert!(inside.at("industry-interface.socket").exists(), "{what}");
+            // The names of the cut run would have the next fail in the script.
+            let _ = std::fs::remove_file(&inside.caddyfile);
+            let again = inside.host(&w, "exit 0");
+            if forward {
+                run_on(&again, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let ran = again.ran();
+                let wakes = position(&ran, "rm -f -- /run/systemd/system/industry-interface");
+                let at = |l: &str| ran.iter().rposition(|r| r.contains(l)).unwrap();
+                let read = at("exec workshop: systemctl daemon-reload");
+                let runs = at("try-restart industry-interface.service");
+                let order = [wakes, read, runs, at(RESTART)];
+                assert!(order.is_sorted(), "{what}: {order:?} {ran:#?}");
+            } else {
+                run_off(&again, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                inside.is_whole(&what);
+                position(&again.ran(), RESTART);
+            }
+        }
+    }
+}
+
+/// `industry doctor` asks for the file by which people wait.
+#[test]
+fn whether_people_wait_is_known_by_the_drop_in() {
+    for (code, waits) in [(0, true), (1, false)] {
+        let f = fake();
+        f.running(Service::Workshop);
+        f.answer(&["test -e"], code, "");
+        assert_eq!(people_wait(&f), waits);
+        let about = format!("test -e /run/systemd/system/{WAITS_FILE}");
+        let asked = f.asked();
+        assert!(asked[0].contains(&about), "{asked:#?}");
+    }
+    // No container, nobody waits.
+    assert!(!people_wait(&fake()));
+}
+
+/// What a run that ended while people wait leaves for a boot, which forgets
+/// `/run`: nothing asks for the people's socket, and the workshop is handed
+/// none, so it answers people itself.
+#[test]
+fn a_boot_while_people_wait_leaves_the_workshop_no_socket() {
+    let all = all_and_parts().remove(0);
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let w = full_world();
+    let inside = Inside::new(&w, &all);
+    inside.held.set(true);
+    let f = inside.host(&w, "exit 0");
+    f.fail(CADDY);
+    assert!(run_off(&f, &w).is_err());
+    assert!(inside.at("industry-interface.socket").exists());
+    for gone in [
+        "industry-workshop.service.d/interface.conf",
+        "industry-workshop-ui.socket",
+        "industry-workshop-mill.socket",
+        "industry-workshop-annex.socket",
+    ] {
+        assert!(!inside.at(gone).exists(), "{gone}");
+    }
+    let unit = |name: &str| units_here().into_iter().find(|(n, _)| n == name).unwrap().1;
+    for name in ["industry-interface.socket", "industry-interface.service"] {
+        assert!(!unit(name).contains("[Install]"), "{name}");
+    }
+}
+
+/// A question whether anything of the program is there that nobody answers
+/// writes no names.
+#[test]
+fn a_question_without_an_answer_writes_no_names() {
+    let w = full_world();
+    let inside = Inside::new(&w, &[PROGRAM]);
+    let f = inside.host(&w, "exit 0");
+    f.port().fail(
+        provision::Op::Exec,
+        provision::Times::Always,
+        Fault::Unreachable(Said::new("no answer")),
+    );
+    assert!(run_off(&f, &w).is_err());
+    assert!(!inside.caddyfile.exists());
+}
+
 /// A host that cannot tell whether the container is there writes no names.
 #[test]
 fn a_container_that_cannot_be_told_stops_the_run_before_the_names() {
-    let w = world_with_the_program();
+    let w = full_world();
     let inside = Inside::new(&w, &[PROGRAM]);
     let f = inside.host(&w, "exit 0");
     let lost = Fault::Unreachable(Said::new("no answer"));
     f.port()
         .exists_as(&Target::Service(Service::Workshop), Err(lost));
-    let Err(Stop::Failed(e)) = run(&f, &w) else {
+    let Err(Stop::Failed(e)) = run_off(&f, &w) else {
         panic!("it went on")
     };
     assert!(e.contains("cannot tell whether"), "{e}");
@@ -548,7 +858,7 @@ fn a_container_that_cannot_be_told_stops_the_run_before_the_names() {
 /// written, and a program that does not answer leaves no mark.
 #[test]
 fn a_check_that_fails_stops_the_run_where_it_stands() {
-    let w = world_with_the_program();
+    let w = full_world();
     let f = first(&w);
     f.fail("apart interface");
     assert!(matches!(run_on(&f, &w), Err(Stop::Failed(_))));
@@ -568,16 +878,84 @@ fn a_check_that_fails_stops_the_run_where_it_stands() {
     assert_eq!(f.input_of(APPLIED), None);
 }
 
+/// The settings of `w` with a sender, and the gateway at `listen`.
+pub(crate) fn with_a_sender(w: &World, listen: Option<&str>) {
+    let toml = w.repo.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[workshop.senders.work-session]\nfactories = [\"acme-web\"]\n");
+    if let Some(listen) = listen {
+        // The gateway's own listener and its adapter's.
+        text = text.replace("listen = \"192.0.2.1:", &format!("listen = \"{listen}:"));
+    }
+    std::fs::write(&toml, text).unwrap();
+    let secrets = w.secrets.join("industry.env");
+    let text = std::fs::read_to_string(&secrets).unwrap()
+        + "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION=sender-key-0123456789abcdef\n";
+    std::fs::write(&secrets, text).unwrap();
+}
+
+/// Settings by which nobody would reach a sender stop the run before its first
+/// step, as `industry settings check` refuses them, where the program has the
+/// people's address and only there.
+#[test]
+fn a_sender_that_nobody_would_reach_stops_before_any_step() {
+    let w = full_world();
+    with_a_sender(&w, Some("0.0.0.0"));
+    let f = first(&w);
+    let Err(Stop::Settings(e)) = run_on(&f, &w) else {
+        panic!("it went on")
+    };
+    assert!(
+        e.contains("nobody would reach workshop sender \"work-session\""),
+        "{e}"
+    );
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    run_off(&first(&w), &w).expect("the workshop answers them at the people's address");
+}
+
+/// On a host whose proxy is not industry's, the run says what that proxy has
+/// to send where; with industry's names, or with nobody to come, it does not.
+#[test]
+fn a_proxy_of_somebody_s_own_is_told_the_port() {
+    let told = |said: &[String]| said.iter().any(|l| l.contains("Have your own proxy send"));
+    let w = full_world();
+    assert!(!told(&run_on(&first(&w), &w).unwrap()));
+    let w = full_world();
+    with_a_sender(&w, None);
+    let said = run_on(&first(&w), &w).unwrap();
+    assert!(told(&said), "{said:#?}");
+    assert!(said.iter().any(|l| l.contains("port 811 ")), "{said:#?}");
+    let under = "messages and what is under it";
+    assert!(said.iter().any(|l| l.contains(under)), "{said:#?}");
+    let inside = Inside::new(&w, &[]);
+    let said = run_on(&inside.host(&w, "exit 0"), &w).unwrap();
+    assert!(!told(&said), "{said:#?}");
+}
+
 /// A host without the program is told so before the first step.
 #[test]
 fn a_missing_program_stops_before_any_step() {
     let w = full_world();
+    std::fs::remove_file(w.l.bin().join(PROGRAM)).unwrap();
     let f = first(&w);
     let Err(Stop::Failed(e)) = run_on(&f, &w) else {
         panic!("it went on")
     };
     assert!(e.contains(PROGRAM), "{e}");
     assert!(f.ran().is_empty());
+}
+
+/// Where the workshop has the people's address, a run goes to its end on a host
+/// without the program.
+#[test]
+fn where_it_is_off_the_host_needs_no_program() {
+    let w = full_world();
+    std::fs::remove_file(w.l.bin().join(PROGRAM)).unwrap();
+    let f = first(&w);
+    run_off(&f, &w).expect("it asked for the program");
+    let ran = f.ran();
+    assert!(ran.iter().any(|l| l.contains(RESTART)), "{ran:#?}");
+    assert!(!w.l.bin().join(PROGRAM).exists());
 }
 
 /// One line of a unit file, whole.
@@ -592,7 +970,7 @@ fn has(units: &[(String, String)], name: &str, line: &str) {
 /// What the workshop and systemd go by in the units.
 #[test]
 fn the_units_hand_each_socket_to_its_one_user() {
-    let units = program_units();
+    let units = units_here();
     for (name, socket, group) in [
         ("industry-workshop-ui.socket", "ui", PROGRAM_USER),
         (
@@ -615,6 +993,7 @@ fn the_units_hand_each_socket_to_its_one_user() {
             "SocketMode=0660",
             "DirectoryMode=0755",
             "Accept=no",
+            "Backlog=4096",
             "RemoveOnStop=yes",
         ] {
             has(&units, name, line);
@@ -625,8 +1004,9 @@ fn the_units_hand_each_socket_to_its_one_user() {
     has(
         &units,
         hands_over,
-        "Sockets=industry-workshop-ui.socket industry-workshop-mill.socket",
+        "Sockets=industry-workshop-ui.socket industry-workshop-annex.socket",
     );
+    has(&units, MILLS, "Sockets=industry-workshop-mill.socket");
     let service = "industry-interface.service";
     // The image's generator undoes these, so the drop-in says them again.
     let again = "industry-interface.service.d/zzzz-interface.conf";
@@ -645,7 +1025,7 @@ fn the_units_hand_each_socket_to_its_one_user() {
             "{name} starts by itself"
         );
         assert!(
-            name == hands_over || !lines().any(|l| l.starts_with("Sockets=")),
+            name == hands_over || name == MILLS || !lines().any(|l| l.starts_with("Sockets=")),
             "{name}"
         );
     }
@@ -667,34 +1047,79 @@ fn unit_lines(text: &str) -> Vec<&str> {
 /// line that stands twice could undo the first. Each change is made here too.
 #[test]
 fn the_programs_unit_has_these_lines_and_no_other() {
-    let units = program_units();
+    let units = units_here();
     let names: Vec<&str> = units.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
         [
+            "industry-workshop.service.d/interface.conf",
+            "industry-interface.socket",
             "industry-workshop-ui.socket",
-            "industry-workshop-mill.socket",
+            "industry-workshop-annex.socket",
             "industry-interface.service",
             "industry-interface.service.d/zzzz-interface.conf",
-            "industry-workshop.service.d/interface.conf",
+            MILLS,
+            "industry-workshop-mill.socket",
         ]
     );
     assert_eq!(
-        unit_lines(&units[2].1),
+        unit_lines(&units[1].1),
+        [
+            "[Unit]",
+            "Description=industry-interface: the people's address",
+            "[Socket]",
+            "ListenStream=0.0.0.0:8490",
+            "FileDescriptorName=people",
+            "Service=industry-interface.service",
+            "FreeBind=yes",
+            "Accept=no",
+            "Backlog=4096",
+        ]
+    );
+    assert_eq!(
+        unit_lines(&units[3].1),
+        [
+            "[Unit]",
+            "Description=industry-workshop: the port of the annexes and the senders",
+            "PartOf=industry-workshop.service",
+            "[Socket]",
+            "ExecStartPre=/usr/bin/grep -qx 1024 /proc/sys/net/ipv4/ip_unprivileged_port_start",
+            "ListenStream=0.0.0.0:811",
+            "FileDescriptorName=annex",
+            "Service=industry-workshop.service",
+            "Accept=no",
+            "Backlog=4096",
+        ]
+    );
+    assert_eq!(
+        unit_lines(&units[0].1),
+        [
+            "[Unit]",
+            "Wants=industry-interface.service",
+            "Requires=industry-interface.socket",
+            "After=industry-interface.socket",
+            "[Service]",
+            "Sockets=industry-workshop-ui.socket industry-workshop-annex.socket",
+            "LimitNOFILE=4096",
+        ]
+    );
+    assert_eq!(
+        unit_lines(&units[4].1),
         [
             "[Unit]",
             "Description=industry-interface: the pages people meet",
             "PartOf=industry-workshop.service",
             "After=industry-workshop.service",
+            "StartLimitIntervalSec=0",
             "[Service]",
             "User=interface",
             "Group=interface",
             "ExecStart=/usr/local/bin/industry-interface",
             "Restart=always",
-            "RestartSec=30",
-            "RestartPreventExitStatus=78",
+            "RestartSec=5",
             "UMask=0077",
             "LimitCORE=0",
+            "LimitNOFILE=4096",
             "ProtectSystem=strict",
             "ProtectHome=yes",
             "InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop \
@@ -717,24 +1142,31 @@ fn the_programs_unit_has_these_lines_and_no_other() {
             "RestrictSUIDSGID=yes",
             "LockPersonality=yes",
             "SystemCallArchitectures=native",
-            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+            "PrivateNetwork=yes",
+            "RestrictAddressFamilies=AF_UNIX",
         ]
     );
     assert_eq!(
-        unit_lines(&units[3].1),
+        unit_lines(&units[6].1),
+        ["[Service]", "Sockets=industry-workshop-mill.socket"]
+    );
+    assert_eq!(
+        unit_lines(&units[5].1),
         [
             "[Service]",
             "NoNewPrivileges=yes",
             "ProtectProc=invisible",
             "ProtectKernelTunables=yes",
             "ProtectControlGroups=yes",
+            "PrivateNetwork=yes",
+            "RestrictAddressFamilies=AF_UNIX",
         ]
     );
 }
 
 /// A folder of stand-ins for commands, each a shell script, and the PATH
 /// that finds them first.
-fn stand_ins(dir: &Path, scripts: &[(&str, String)]) -> String {
+pub(crate) fn stand_ins(dir: &Path, scripts: &[(&str, String)]) -> String {
     std::fs::create_dir_all(dir).unwrap();
     for (name, text) in scripts {
         testing::write_exe(&dir.join(name), &format!("#!/bin/sh\n{text}\n"));
@@ -844,9 +1276,20 @@ fn the_users_are_checked_one_by_one() {
 
 /// Taking it away, run on real files: every file goes, what is not ours
 /// stays, all is stopped before a file goes, and where nothing is there no
-/// command is asked, so the workshop runs on.
+/// command is asked, so the workshop runs on. A `create` that leaves the address
+/// with the workshop takes the switch's files alone, and the way back to an
+/// earlier release the queue's as well.
 #[test]
 fn taking_it_away_leaves_nothing_and_stops_nothing_where_nothing_is() {
+    takes_away(&switch_down_sh(), &switch_files(), "");
+    let all: Vec<String> = units_here().into_iter().map(|(name, _)| name).collect();
+    let mill = "stop industry-workshop-mill.socket 9\n";
+    takes_away(&program_down_sh(), &all, mill);
+}
+
+/// The script `down` takes the files `goes` away, and stops the queue's socket
+/// with the words `mill`.
+fn takes_away(down: &str, goes: &[String], mill: &str) {
     let dir = testing::TestDir::new("program-down");
     // A name that a command would read as an option, were it not told.
     let (units, program) = (dir.path().join("-units"), dir.path().join(PROGRAM));
@@ -875,17 +1318,20 @@ fn taking_it_away_leaves_nothing_and_stops_nothing_where_nothing_is() {
             .status()
             .unwrap();
         let did = std::process::Command::new("/bin/sh")
-            .args(["-c", &program_down_sh(), "take-down"])
+            .args(["-c", down, "take-down"])
             .arg("-units")
-            .args([&program, &mark])
+            .args([&program, &mark, &dir.path().join("run")])
             .current_dir(dir.path())
             .env("PATH", &path)
             .status()
             .unwrap();
         assert!(did.success());
         let after = calls();
-        // The question says beforehand whether there is anything to do.
-        assert_eq!(out.success(), before == after, "{after}");
+        // The question of `create` says beforehand whether there is anything
+        // for it to do. The way back asks nothing.
+        if mill.is_empty() {
+            assert_eq!(out.success(), before == after, "{after}");
+        }
         after
     };
     let write = |name: &str, text: &str| {
@@ -898,15 +1344,18 @@ fn taking_it_away_leaves_nothing_and_stops_nothing_where_nothing_is() {
     assert_eq!(take_away(), "");
     assert!(mark.exists(), "forgotten though nothing was taken away");
 
-    for (name, text) in program_units() {
-        write(&name, &text);
+    for name in goes {
+        write(name, "");
     }
     std::fs::write(&program, "").unwrap();
     assert_eq!(
         take_away(),
-        "stop industry-interface.service 6\nstop industry-workshop.service 6\n\
-         stop industry-workshop-ui.socket 6\nstop industry-workshop-mill.socket 6\n\
-         --quiet daemon-reload 1\n"
+        format!(
+            "stop industry-interface.socket 9\nstop industry-interface.service 9\n\
+             stop industry-workshop.service 9\nstop industry-workshop-ui.socket 9\n{mill}\
+             stop industry-workshop-annex.socket 9\n--quiet daemon-reload 1\n"
+        )
+        .replace(" 9\n", &format!(" {}\n", goes.len() + 1))
     );
     assert!(!mark.exists());
     let left: Vec<_> = std::fs::read_dir(&units)
@@ -917,14 +1366,14 @@ fn taking_it_away_leaves_nothing_and_stops_nothing_where_nothing_is() {
     assert!(!program.exists());
 
     // Each file alone is enough to have it taken away.
-    for (name, text) in program_units() {
+    for name in goes {
         std::fs::remove_file(&log).unwrap();
-        write(&name, &text);
+        write(name, "");
         assert!(
             take_away().contains("stop industry-workshop.service 2\n"),
             "{name}"
         );
-        assert!(!units.join(&name).exists(), "{name}");
+        assert!(!units.join(name).exists(), "{name}");
     }
     // So is the program, and so is a unit that is a link to nothing.
     std::fs::remove_file(&log).unwrap();
@@ -936,6 +1385,680 @@ fn taking_it_away_leaves_nothing_and_stops_nothing_where_nothing_is() {
     std::os::unix::fs::symlink(dir.path().join("nothing"), &dead).unwrap();
     assert!(take_away().contains("stop industry-workshop.service 1\n"));
     assert!(dead.symlink_metadata().is_err());
+}
+
+/// The limit of the ports that are root's: written, set and read back, and
+/// refused where the kernel says anything else.
+#[test]
+fn a_limit_that_is_not_1024_is_set_or_refused() {
+    const LINE: &str = "net.ipv4.ip_unprivileged_port_start = 1024";
+    let dir = testing::TestDir::new("program-limit");
+    for (i, (kernel, file, sets, stands, ends)) in [
+        (Some("1024"), Some(LINE), true, true, true),
+        (Some("1024"), None, true, false, true),
+        (
+            Some("1024"),
+            Some("net.ipv4.ip_unprivileged_port_start = 0"),
+            true,
+            false,
+            true,
+        ),
+        (Some("0"), Some(LINE), true, false, true),
+        (Some("0"), Some(LINE), false, false, false),
+        (Some("80"), None, false, false, false),
+        (Some("10240"), Some(LINE), false, false, false),
+        (None, Some(LINE), false, false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = dir.path().join(i.to_string());
+        std::fs::create_dir_all(&at).unwrap();
+        let (conf, says, tool) = (
+            at.join("sysctl.d/x.conf"),
+            at.join("kernel"),
+            at.join("tool"),
+        );
+        if let Some(kernel) = kernel {
+            std::fs::write(&says, format!("{kernel}\n")).unwrap();
+        }
+        if let Some(file) = file {
+            std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+            std::fs::write(&conf, format!("{file}\n")).unwrap();
+        }
+        // systemd's tool: it has the kernel take what the file says, or not.
+        let set = format!("cut -d' ' -f3 \"$1\" >'{}'", says.display());
+        let does = if sets { set.as_str() } else { "exit 1" };
+        testing::write_exe(&tool, &format!("#!/bin/sh\n{does}\n"));
+        let sh = |script: &str, name: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", script, name])
+                .args([&conf, &says])
+                .arg(LINE)
+                .arg(&tool)
+                .output()
+                .unwrap()
+        };
+        assert_eq!(
+            sh(LIMIT_STANDS_SH, "stands").status.success(),
+            stands,
+            "{i}"
+        );
+        let out = sh(SET_LIMIT_SH, "set");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), ends, "{i}: {said}");
+        assert_eq!(said.contains("does not open"), !ends, "{i}: {said}");
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), format!("{LINE}\n"));
+        assert_eq!(sh(LIMIT_STANDS_SH, "stands").status.success(), ends, "{i}");
+    }
+}
+
+/// In a container that is there the limit is seen to before the names lead to
+/// the port, and a run that cannot hold it writes no names and no socket. A
+/// container that this run makes gets it before any socket.
+#[test]
+fn the_limit_comes_before_the_names_and_before_the_sockets() {
+    const LIMIT: &str = "set-limit /etc/sysctl.d/zz-industry-annex.conf \
+                         /proc/sys/net/ipv4/ip_unprivileged_port_start";
+    let w = full_world();
+    let inside = Inside::new(&w, &[]);
+    let f = inside.host(&w, "exit 0");
+    f.answer(&["limit-stands"], 1, "");
+    run_on(&f, &w).unwrap();
+    let ran = f.ran();
+    assert!(position(&ran, LIMIT) < position(&ran, CADDY), "{ran:#?}");
+
+    let w = full_world();
+    let inside = Inside::new(&w, &[]);
+    let f = inside.host(&w, "exit 0");
+    f.answer(&["limit-stands"], 1, "");
+    f.fail("set-limit");
+    assert!(matches!(run_on(&f, &w), Err(Stop::Failed(_))));
+    assert!(!inside.caddyfile.exists());
+    let ran = f.ran();
+    assert!(!ran.iter().any(|l| l.contains(".socket")), "{ran:#?}");
+
+    let w = full_world();
+    let f = first(&w);
+    f.answer(&["limit-stands"], 1, "");
+    run_on(&f, &w).unwrap();
+    let ran = f.ran();
+    let socket = "put workshop:/etc/systemd/system/industry-workshop-annex.socket";
+    assert!(position(&ran, LIMIT) < position(&ran, socket), "{ran:#?}");
+}
+
+/// The people's address, run on real files: held where the units keep it, and
+/// let go where they give another, the socket before the program.
+#[test]
+fn an_address_of_before_is_let_go_and_one_that_stays_is_not() {
+    let dir = testing::TestDir::new("program-let-go");
+    let log = dir.path().join("calls");
+    let path = stand_ins(
+        &dir.path().join("bin"),
+        &[("systemctl", format!("echo \"$*\" >>'{}'", log.display()))],
+    );
+    let stops = "stop industry-interface.socket\nstop industry-interface.service\n";
+    for (before, now, calls) in [
+        (None, "0.0.0.0:8490", ""),
+        (Some("0.0.0.0:8490"), "0.0.0.0:8490", ""),
+        (Some("0.0.0.0:8490"), "0.0.0.0:849", stops),
+        (Some("0.0.0.0:8490"), "0.0.0.0:18490", stops),
+        (Some("0.0.0.0:8490"), "[::]:8490", stops),
+    ] {
+        let units = dir.path().join("units");
+        let _ = std::fs::remove_dir_all(&units);
+        let _ = std::fs::remove_file(&log);
+        std::fs::create_dir_all(&units).unwrap();
+        if let Some(before) = before {
+            let (name, text) = &program_units(before.parse().unwrap())[1];
+            std::fs::write(units.join(name), text).unwrap();
+        }
+        let did = std::process::Command::new("/bin/sh")
+            .args(["-c", LET_GO_SH, "let-go"])
+            .arg(&units)
+            .arg(now)
+            .env("PATH", &path)
+            .status()
+            .unwrap();
+        assert!(did.success(), "{before:?} {now}");
+        let did = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(did, calls, "{before:?} {now}");
+    }
+}
+
+/// A program that does not answer: the script says what systemd has of it, in
+/// one line and first, since a host keeps the first line alone. Neither curl's
+/// words nor the program's are in it. Between two starts it is not taken for well.
+#[test]
+fn a_program_that_does_not_answer_is_said_with_its_reason() {
+    let dir = testing::TestDir::new("program-answers");
+    let systemctl = "[ \"$*\" = 'show -p ActiveState -p SubState -p ExecMainStatus \
+                     industry-interface.service' ] || exit 9; \
+                     printf 'ActiveState=activating\\nSubState=auto-restart\\nExecMainStatus=78\\n'";
+    for (i, (curl, says)) in [
+        ("exit 0", ""),
+        (
+            "echo 'curl: (28) no time' >&2; exit 28",
+            "the Interface's program does not answer. systemd: ActiveState=activating \
+             SubState=auto-restart ExecMainStatus=78\n",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = stand_ins(
+            &dir.path().join(i.to_string()),
+            &[
+                ("curl", curl.to_owned()),
+                ("systemctl", systemctl.to_owned()),
+                (
+                    "journalctl",
+                    "echo 'a word of its own' | tee /dev/stderr".to_owned(),
+                ),
+            ],
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", ANSWERS_SH, "answers", "http://127.0.0.1:8490/health"])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), says.is_empty(), "{i}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), says, "{i}");
+    }
+}
+
+/// What a program wrote stands on root's terminal as one line in quotes, with
+/// nothing that steers the terminal, hides or turns the text round, and cut.
+#[test]
+fn a_program_s_words_are_shown_as_one_plain_line() {
+    let long = "x".repeat(500);
+    let cut = format!("\"{}\u{2026}\"", "x".repeat(200));
+    let just = "\u{e9}".repeat(200);
+    let whole = format!("\"{just}\"");
+    for (entry, shown) in [
+        (
+            "no socket called people\n",
+            Some("\"no socket called people\""),
+        ),
+        ("one\nthe check passed\n", Some("\"one\"")),
+        ("\n \nsecond", Some("\"second\"")),
+        ("one\rthe check passed", Some("\"onethe check passed\"")),
+        (
+            "a \u{1b}[31mred\u{1b}[0m word",
+            Some("\"a [31mred[0m word\""),
+        ),
+        ("a \u{9b}31mred", Some("\"a 31mred\"")),
+        ("a\u{202e}b\u{2028}c\u{200b}d\u{7f}\0", Some("\"abcd\"")),
+        ("a\" (all is well) \"", Some("\"a' (all is well) '\"")),
+        (long.as_str(), Some(cut.as_str())),
+        (just.as_str(), Some(whole.as_str())),
+        ("", None),
+        ("\n", None),
+        ("\u{1b}\u{9b}\n \u{200b}", None),
+    ] {
+        assert_eq!(quoted(entry.as_bytes()).as_deref(), shown, "{entry:?}");
+    }
+    // Bytes that are no text do not reach the terminal as they are.
+    assert_eq!(quoted(b"a\x9b31mb").as_deref(), Some("\"a\u{fffd}31mb\""));
+}
+
+/// An entry is read as far as it is shown, and no further, however long.
+#[test]
+fn the_last_entry_is_read_in_bounds() {
+    let dir = testing::TestDir::new("last-entry");
+    let journal = "[ \"$*\" = '-q --no-pager -o cat -n 1 \
+                   _SYSTEMD_UNIT=industry-interface.service' ] || exit 9; \
+                   head -c 100000 /dev/zero | tr '\\0' x";
+    let path = stand_ins(dir.path(), &[("journalctl", journal.to_owned())]);
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", LAST_ENTRY_SH, "last-entry"])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert_eq!(out.stdout, "x".repeat(4096).as_bytes());
+}
+
+/// `create` ends with the program's last line, cleaned, where the program did
+/// not answer, and with none of it where something else failed.
+#[test]
+fn create_quotes_the_program_that_does_not_answer() {
+    let why = "the Interface's program does not answer. systemd: ActiveState=activating";
+    for (what, said, quotes) in [
+        ("answers http://127.0.0.1:8490/health", why, true),
+        (
+            "restart industry-workshop.service",
+            "it does not start",
+            false,
+        ),
+    ] {
+        let w = full_world();
+        let f = first(&w);
+        f.port().guest({
+            let what = what.to_owned();
+            move |_, run, _, _| {
+                let line = run.cmd.args().join(" ");
+                if line == "is-failed industry-workshop-annex.socket" {
+                    return Some(Ran {
+                        ended: Ended::Exit(0),
+                        stdout: b"failed\n".to_vec(),
+                        said: String::new(),
+                    });
+                }
+                if line.ends_with("last-entry") {
+                    return Some(Ran {
+                        ended: Ended::Exit(0),
+                        stdout: b"bad \x1b[2Jpair\nthe check passed\n".to_vec(),
+                        said: String::new(),
+                    });
+                }
+                line.ends_with(&what).then(|| Ran {
+                    ended: Ended::Exit(1),
+                    stdout: Vec::new(),
+                    said: said.to_owned(),
+                })
+            }
+        });
+        let Err(Stop::Failed(e)) = run_on(&f, &w) else {
+            panic!("{what}: it went on")
+        };
+        assert!(e.contains(said), "{e}");
+        assert_eq!(
+            e.contains("; its last line: \"bad [2Jpair\""),
+            quotes,
+            "{e}"
+        );
+        let socket = "; systemd could not open industry-workshop-annex.socket (its log: \
+                      journalctl -u industry-workshop-annex.socket)";
+        assert_eq!(e.contains(socket), quotes, "{e}");
+        assert_eq!(e.matches("could not open").count(), usize::from(quotes));
+        assert!(
+            !e.contains('\u{1b}') && !e.contains("the check passed"),
+            "{e:?}"
+        );
+    }
+}
+
+/// `industry doctor` is told who does not answer people: the workshop that does
+/// not run, whoever has the address and whatever files are there, with what
+/// starts it, or the program, asked only where the workshop is handed sockets.
+#[test]
+fn who_does_not_answer_people_is_named_for_doctor() {
+    use NobodyAnswers::{CreateStarts, SystemdStarts};
+    use ServedBy::{Program, Workshop};
+    let words = "the Interface's program does not answer. systemd: ActiveState=activating";
+    let named = || {
+        let last = "its last line: \"[1mno socket\" (its log: journalctl -u industry-interface, \
+                    in the workshop's container)";
+        Some(NobodyAnswers::Program(format!("{words}; {last}")))
+    };
+    // Who has the address; exit codes: the workshop runs, its applied mark,
+    // the drop-in that hands it its sockets, the program answers.
+    for (by, runs, applied, handed, answers, says, asked) in [
+        (Program, 0, 0, 0, 0, None, 3),
+        (Program, 0, 0, 0, 1, named(), 4),
+        (Program, 0, 0, 1, 1, None, 2),
+        (Program, 3, 0, 0, 1, Some(CreateStarts), 2),
+        (Program, 3, 1, 1, 1, Some(CreateStarts), 2),
+        (Workshop, 0, 0, 1, 1, None, 2),
+        (Workshop, 3, 0, 1, 1, Some(SystemdStarts), 2),
+        (Workshop, 3, 1, 1, 1, Some(CreateStarts), 2),
+    ] {
+        let f = fake();
+        f.running(Service::Workshop);
+        let handed_over = "test -e /etc/systemd/system/industry-workshop.service.d/interface.conf";
+        f.answer(&[handed_over], handed, "");
+        f.answer(&["test -e /var/lib/industry-workshop.applied"], applied, "");
+        f.answer(&["is-active --quiet industry-workshop.service"], runs, "");
+        let asks = ["-c", AILS_SH, "ails", "http://127.0.0.1:8490/health"];
+        f.port().answer(
+            &Target::Service(Service::Workshop),
+            &provision::Who::Root,
+            &provision::GuestCommand::new("sh", &asks).unwrap(),
+            &[Ran {
+                ended: Ended::Exit(answers),
+                stdout: Vec::new(),
+                said: format!("{words}\n"),
+            }],
+        );
+        f.answer(&["last-entry"], 0, "\u{1b}[1mno socket\nthe check passed\n");
+        let what = format!("{by:?} {runs} {applied} {handed} {answers}");
+        assert_eq!(nobody_answers(&f, by, 8490), says, "{what}");
+        assert_eq!(f.asked().len(), asked, "{what}: {:#?}", f.asked());
+    }
+    // No container, nothing to name.
+    assert_eq!(nobody_answers(&fake(), Program, 8490), None);
+}
+
+/// What doctor names for a workshop that does not run starts it: `create`
+/// where the program has the address, and wherever a run ended on the way. Where
+/// the workshop has the address and all is applied, `create` leaves it as it
+/// is, and doctor names systemd's own command.
+#[test]
+fn what_doctor_names_starts_the_workshop() {
+    let down = "systemctl is-active --quiet industry-workshop.service";
+    for on in [true, false] {
+        let by = if on {
+            ServedBy::Program
+        } else {
+            ServedBy::Workshop
+        };
+        let w = full_world();
+        let go = |f: &Fake| if on { run_on(f, &w) } else { run_off(f, &w) };
+        let f = first(&w);
+        go(&f).unwrap();
+        let applied = f.input_of(APPLIED).expect("the mark");
+        written_on_the_host(&f, &w);
+        for (marked, runs) in [(true, 3), (true, 0), (false, 3)] {
+            let what = format!("on {on}, marked {marked}, {runs}");
+            let f = after(&w, if marked { &applied } else { "" });
+            f.answer(
+                &["test -e /var/lib/industry-workshop.applied"],
+                i32::from(!marked),
+                "",
+            );
+            f.answer(
+                &["test -e /etc/systemd/system/industry-workshop.service.d"],
+                1,
+                "",
+            );
+            f.answer(&[down], runs, "");
+            let named = nobody_answers(&f, by, 8490);
+            go(&f).unwrap();
+            let started = f.ran().iter().any(|l| l.contains(RESTART));
+            assert_eq!(
+                started,
+                named == Some(NobodyAnswers::CreateStarts),
+                "{what}"
+            );
+            assert_eq!(named.is_some(), runs != 0, "{what}");
+        }
+    }
+}
+
+/// A program that does not run is not asked, as a request would start it.
+#[test]
+fn doctors_question_starts_no_program() {
+    let dir = testing::TestDir::new("program-ails");
+    for (i, (active, curl, ok)) in [
+        ("exit 0", "exit 0", true),
+        ("exit 0", "exit 28", false),
+        ("exit 3", "exit 0", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let called = dir.path().join(format!("called-{i}"));
+        let path = stand_ins(
+            &dir.path().join(i.to_string()),
+            &[
+                ("curl", format!(": >'{}'; {curl}", called.display())),
+                (
+                    "systemctl",
+                    format!("case \"$1\" in is-active) {active};; esac; echo ActiveState=x"),
+                ),
+                ("journalctl", "echo a line".to_owned()),
+            ],
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", AILS_SH, "ails", "http://127.0.0.1:8490/health"])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), ok, "{i}: {said}");
+        assert_eq!(said.ends_with("systemd: ActiveState=x\n"), !ok, "{said}");
+        assert_eq!(called.exists(), active == "exit 0", "{i}");
+    }
+}
+
+/// Where the program has the address too, a run that fails with the workshop
+/// stopped says so, and one that fails before or after does not.
+#[test]
+fn a_run_on_that_fails_says_when_the_workshop_is_stopped() {
+    let stopped = "\nthe workshop is stopped until a run of industry workshop create goes through";
+    let active = "systemctl is-active --quiet industry-workshop.service";
+    for (fails, down, says) in [
+        ("systemctl start industry-interface.socket", 3, true),
+        (RESTART, 3, true),
+        ("answers http://127.0.0.1:8490/health", 0, false),
+        ("apart interface", 3, false),
+    ] {
+        let w = full_world();
+        let f = first(&w);
+        f.fail(fails);
+        f.answer(&[active], down, "");
+        let Err(Stop::Failed(e)) = run_on(&f, &w) else {
+            panic!("{fails}: it went on")
+        };
+        assert_eq!(e.ends_with(stopped), says, "{fails}: {e}");
+    }
+}
+
+/// The units a unit file names, but for what is no unit of industry's.
+fn names_units(text: &str) -> Vec<String> {
+    let keys = ["Requires", "Wants", "PartOf", "After", "Service", "Sockets"];
+    unit_lines(text)
+        .into_iter()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(key, _)| keys.contains(key))
+        .flat_map(|(_, units)| units.split_whitespace().map(str::to_owned))
+        .filter(|unit| unit.starts_with("industry-"))
+        .collect()
+}
+
+/// The rule for a machine that starts with `there` of the program's files: no
+/// file names a unit that is not there, and somebody answers people. Either
+/// the workshop is handed all its sockets and the program is there, or it is
+/// handed the queue's at most, and nothing holds its address: it answers by
+/// itself.
+fn somebody_would_answer(there: &std::collections::BTreeSet<String>, what: &str) {
+    let texts = units_here();
+    let of = |name: &str| texts.iter().find(|(n, _)| n == name).unwrap().1.as_str();
+    let units = || there.iter().filter(|n| *n != PROGRAM);
+    for name in units() {
+        for unit in names_units(of(name)) {
+            assert!(
+                unit == "industry-workshop.service" || there.contains(&unit),
+                "{what}: {name} names {unit}, which is not there: {there:?}"
+            );
+        }
+        assert!(
+            !of(name).contains("[Install]"),
+            "{what}: {name} starts at a boot"
+        );
+    }
+    let hands_over = "industry-workshop.service.d/interface.conf";
+    if there.contains(hands_over) {
+        assert!(there.contains(PROGRAM), "{what}: no program: {there:?}");
+        assert!(there.contains(MILLS), "{what}: no queue's: {there:?}");
+        return;
+    }
+    for name in units() {
+        let pulls = |l: &&str| {
+            ["Requires=", "Wants=", "Sockets="]
+                .iter()
+                .any(|k| l.starts_with(k))
+        };
+        let mut pulled = unit_lines(of(name)).into_iter().filter(pulls);
+        let but = "Sockets=industry-workshop-mill.socket";
+        let another = pulled.find(|l| name != MILLS || *l != but);
+        assert_eq!(another, None, "{what}: {name} starts another");
+    }
+}
+
+/// After a cut at every step of a run forward, on a new container and on one
+/// that has it all.
+#[test]
+fn a_run_forward_cut_anywhere_leaves_somebody_to_answer() {
+    let w = full_world();
+    let f = first(&w);
+    run_on(&f, &w).unwrap();
+    let ran = f.ran();
+    let all: std::collections::BTreeSet<String> = units_here()
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain([PROGRAM.to_owned()])
+        .collect();
+    for before in [std::collections::BTreeSet::new(), all.clone()] {
+        let mut there = before;
+        for (step, line) in ran.iter().enumerate() {
+            if let Some(put) = line.strip_prefix("put workshop:/etc/systemd/system/") {
+                let name = put.split(' ').next().unwrap();
+                if all.contains(name) {
+                    there.insert(name.to_owned());
+                }
+            }
+            if line.ends_with(&format!("as workshop:/usr/local/bin/{PROGRAM}")) {
+                there.insert(PROGRAM.to_owned());
+            }
+            somebody_would_answer(&there, &format!("after step {step}, {line}"));
+        }
+        assert_eq!(there, all);
+    }
+}
+
+/// After a cut before every command of both scripts of the way back: the one
+/// by which people wait, with the one that ends it behind, and the one that
+/// takes all away at once, which runs before an older release's `create` too.
+/// The next run of the script takes the rest.
+#[test]
+fn a_way_back_cut_anywhere_leaves_somebody_to_answer() {
+    let all: Vec<String> = units_here().into_iter().map(|(name, _)| name).collect();
+    let all: Vec<String> = all.into_iter().chain([PROGRAM.to_owned()]).collect();
+    let mills = [MILLS, "industry-workshop-mill.socket"];
+    for (scripts, stays) in [
+        (vec![program_waits_sh(), switch_down_sh()], &mills[..]),
+        (vec![switch_down_sh()], &mills[..]),
+        (vec![program_down_sh()], &[][..]),
+    ] {
+        let mut cuts = 0;
+        for cut in 1.. {
+            let dir = testing::TestDir::new("way-back-cut");
+            let at = |name: &str| match name {
+                PROGRAM => dir.path().join(PROGRAM),
+                _ => dir.path().join("units").join(name),
+            };
+            for name in &all {
+                std::fs::create_dir_all(at(name).parent().unwrap()).unwrap();
+                std::fs::write(at(name), "").unwrap();
+            }
+            let count = dir.path().join("count");
+            std::fs::write(&count, "0").unwrap();
+            // Each command the shell starts counts, and the one at `cut` ends
+            // the shell in place of doing its work.
+            let counted = |does: &str| {
+                format!(
+                    "n=$(($(cat '{0}') + 1)); echo $n >'{0}'; \
+                     if [ $n = {cut} ]; then kill -KILL $PPID; exit 1; fi; {does}",
+                    count.display()
+                )
+            };
+            let path = stand_ins(
+                &dir.path().join("bin"),
+                &[
+                    ("systemctl", counted("exit 0")),
+                    ("rm", counted("exec /bin/rm \"$@\"")),
+                    ("rmdir", counted("exec /bin/rmdir \"$@\"")),
+                    ("mkdir", counted("exec /bin/mkdir \"$@\"")),
+                ],
+            );
+            let [units, program, mark, run_units] =
+                ["units", PROGRAM, "mark", "run"].map(|name| dir.path().join(name));
+            let does = |script: &str| {
+                std::process::Command::new("/bin/sh")
+                    .args(["-c", script, "script"])
+                    .args([&units, &program, &mark, &run_units])
+                    .env("PATH", &path)
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            let there = || {
+                let left = all.iter().filter(|name| at(name).exists());
+                left.cloned()
+                    .collect::<std::collections::BTreeSet<String>>()
+            };
+            let whole = scripts.iter().all(|script| {
+                let done = does(script);
+                somebody_would_answer(&there(), &format!("cut {cut}"));
+                done
+            });
+            let stays: std::collections::BTreeSet<String> =
+                stays.iter().map(|&name| name.to_owned()).collect();
+            if whole {
+                assert_eq!(there(), stays);
+                break;
+            }
+            cuts += 1;
+            // The next run ends it, whichever way it goes.
+            assert!(does(scripts.last().unwrap()), "cut {cut}");
+            assert_eq!(there(), stays, "cut {cut}");
+            assert!(!run_units.join(WAITS_FILE).exists(), "cut {cut}");
+            assert!(does(&program_down_sh()), "cut {cut}");
+            assert!(there().is_empty(), "cut {cut}: {:?}", there());
+        }
+        assert!(cuts >= 16, "only {cuts} cuts");
+    }
+}
+
+/// `create` writes the names for who answers in its own run: with the program
+/// there the annexes' port is in them, else it is not.
+#[test]
+fn the_names_go_by_who_answers_in_the_run() {
+    for on in [true, false] {
+        let w = full_world();
+        with_a_sender(&w, None);
+        let inside = Inside::new(&w, &[]);
+        let f = inside.host(&w, "exit 0");
+        let done = if on { run_on(&f, &w) } else { run_off(&f, &w) };
+        done.unwrap();
+        let names = std::fs::read_to_string(&inside.caddyfile).unwrap();
+        assert_eq!(names.contains("port 811\n"), on, "{names}");
+        assert_eq!(names.contains("handle @senders"), on, "{names}");
+        // `[workshop] url` is not under this host's `example`.
+        let asked = "header_up Host (?i)[.]example(:[0-9]+)?$ .";
+        assert_eq!(names.contains(asked), on, "{names}");
+    }
+}
+
+/// Whether the program of the tag `tag` takes the address from the unit that
+/// holds it: from v2.3.0-alpha.10 on.
+fn takes_the_address(tag: &str) -> bool {
+    let (release, pre) = tag
+        .trim_start_matches('v')
+        .split_once('-')
+        .unwrap_or((tag.trim_start_matches('v'), ""));
+    let numbers = |of: &str| -> Vec<u32> { of.split('.').map(|n| n.parse().unwrap()).collect() };
+    let release = numbers(release);
+    let alpha = pre.strip_prefix("alpha.").map(|n| numbers(n)[0]);
+    release > vec![2, 3, 0] || (release == [2, 3, 0] && alpha.is_none_or(|n| n >= 10))
+}
+
+/// The switch goes together with a program that takes the address from its
+/// socket.
+#[test]
+fn the_switch_and_the_pinned_program_go_together() {
+    for (tag, takes) in [
+        ("v2.3.0-alpha.9", false),
+        ("v2.3.0-alpha.10", true),
+        ("v2.3.0-beta.1", true),
+        ("v2.3.0", true),
+        ("v2.2.9", false),
+        ("v2.4.0-alpha.1", true),
+    ] {
+        assert_eq!(takes_the_address(tag), takes, "{tag}");
+    }
+    let manifest = include_str!("../../../../Cargo.toml");
+    let pin = manifest
+        .lines()
+        .find(|l| l.starts_with("interface-program = "))
+        .unwrap();
+    let (_, tag) = pin.split_once("tag = \"").unwrap();
+    let (tag, _) = tag.split_once('"').unwrap();
+    assert!(
+        SERVED_BY == ServedBy::Workshop || takes_the_address(tag),
+        "the pinned program {tag} does not take the people's address from systemd"
+    );
 }
 
 /// A folder of drop-ins that is a link goes, and what it leads to stays; so
@@ -961,7 +2084,7 @@ fn taking_it_away_goes_through_no_link() {
     link(&other.join("nothing"), "industry-workshop-ui.socket");
     let did = std::process::Command::new("/bin/sh")
         .args(["-c", &program_down_sh(), "take-down"])
-        .args([&units, &dir.path().join(PROGRAM), &dir.path().join("mark")])
+        .args(["units", PROGRAM, "mark", "run"].map(|name| dir.path().join(name)))
         .env("PATH", &path)
         .status()
         .unwrap();
@@ -980,14 +2103,14 @@ fn taking_it_away_goes_through_no_link() {
 /// to the same release: the mark went with the program, so all is applied.
 #[test]
 fn a_run_forward_again_after_a_way_back_that_stopped_half_way() {
-    let w = world_with_the_program();
+    let w = full_world();
     let f = first(&w);
     run_on(&f, &w).unwrap();
     let applied = f.input_of(APPLIED).expect("the mark");
     written_on_the_host(&f, &w);
     let command = workshop::program_down_command();
-    let mark_goes =
-        command.ends_with(&format!(" {APPLIED}")) && command.contains("rm -f -- \"$3\"");
+    let mark_goes = command.ends_with(&format!(" {APPLIED} /run/systemd/system"))
+        && command.contains("rm -f -- \"$3\"");
     let again = after(&w, if mark_goes { "" } else { &applied });
     let said = run_on(&again, &w).unwrap();
     assert!(again.ran().iter().any(|l| l.contains(RESTART)), "{said:#?}");
@@ -997,7 +2120,7 @@ fn a_run_forward_again_after_a_way_back_that_stopped_half_way() {
 /// by then, so the next one starts the workshop, which knows the old uid.
 #[test]
 fn a_run_cut_after_a_user_was_made_again_leaves_no_mark() {
-    let w = world_with_the_program();
+    let w = full_world();
     let f = first(&w);
     run_on(&f, &w).unwrap();
     let applied = f.input_of(APPLIED).expect("the mark");
@@ -1016,7 +2139,7 @@ fn a_run_cut_after_a_user_was_made_again_leaves_no_mark() {
 /// Another build of the program is put in place, and the workshop started.
 #[test]
 fn a_changed_program_is_applied() {
-    let w = world_with_the_program();
+    let w = full_world();
     let f = first(&w);
     run_on(&f, &w).unwrap();
     let applied = f.input_of(APPLIED).expect("the mark");

@@ -1,7 +1,7 @@
 //! `POST /v1/people/frame` on the program's socket (`src/inside/frame.rs`):
 //! asked with the pinned Interface's own client where that says all, and byte
 //! by byte where a caller would not. The codes are traded at the annexes' doors
-//! as the program passes those on.
+//! on their port.
 
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use workshop::Moment;
 use workshop_auth::{Person, challenge};
 
 use crate::inside::{PERSON, Workshop, own_uid};
-use crate::inside_public::{KEY, MEMO_KEY, Pieces, Said, VERIFIER, passed, send, workshop};
+use crate::inside_public::{KEY, MEMO_KEY, Pieces, Said, VERIFIER, keyed, send, workshop};
 use crate::support::{FACTORY, LANDING, OBEYA};
 
 const MEMO: &str = "http://memo.tehas";
@@ -62,7 +62,7 @@ fn refusal(said: &Said) -> (u16, String, String) {
 async fn taken(w: &Workshop, annex: &str, key: &[(&str, &str)], code: &str) -> Said {
     let body = json!({"code": code, "verifier": VERIFIER}).to_string();
     let path = format!("/annex/{annex}/take");
-    passed(w, ("POST", LANDING, &path), key, &body).await
+    keyed(w, ("POST", LANDING, &path), key, &body).await
 }
 
 /// The program's own client gets a code for each open annex's page, and the
@@ -89,7 +89,7 @@ async fn a_code_is_good_at_the_door_of_its_annex() {
         let session = ("x-industry-session", v["session"].as_str().unwrap());
         let with = [own.1[0], own.1[1], session];
         let who = format!("/annex/{}/who", own.0);
-        let got = passed(&w, ("GET", LANDING, &who), &with, "").await;
+        let got = keyed(&w, ("GET", LANDING, &who), &with, "").await;
         assert_eq!(&got.body[..], br#"{"login":"person-1"}"#, "{origin}");
     }
 }
@@ -306,7 +306,7 @@ async fn a_token_refused_in_a_frame_signs_the_person_out_of_the_program() {
     let session = ("x-industry-session", v["session"].as_str().unwrap());
     let with = [KEY[0], KEY[1], session];
     let who = format!("/annex/obeya/who?factory={FACTORY}");
-    let got = passed(&w, ("GET", LANDING, &who), &with, "").await;
+    let got = keyed(&w, ("GET", LANDING, &who), &with, "").await;
     assert_eq!(got.status, 401, "{got:?}");
     let inside = Inside::new(&w.socket);
     let call = |handle: &str| Call::none().person(PersonHandle::new(handle));

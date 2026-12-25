@@ -6,16 +6,23 @@
 Description=industry-interface: the pages people meet
 PartOf=industry-workshop.service
 After=industry-workshop.service
+StartLimitIntervalSec=0
 
 [Service]
 User=@PROGRAM_USER@
 Group=@PROGRAM_USER@
 ExecStart=/usr/local/bin/industry-interface
 Restart=always
-RestartSec=30
-RestartPreventExitStatus=78
+# With its socket up, the pause and no limit on starts: at a limit, and at a
+# RestartPreventExitStatus=, systemd gives the socket up too, and with it the
+# people's address.
+RestartSec=5
 UMask=0077
 LimitCORE=0
+# Open files: two for each person's connection, and 908 beside. This rests on the
+# program's own limits, 1536 connections at once, by which the workshop's number
+# is reckoned too (interface.conf): the two change together.
+LimitNOFILE=4096
 ProtectSystem=strict
 ProtectHome=yes
 InaccessiblePaths=-/etc/industry -/var/lib/industry -@STATE@ -@KEYS@ -@AGENT_ROOT@ -@RELAY_HOME@
@@ -36,4 +43,8 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# It opens no connection but to the workshop's socket, and takes people's on the
+# listener systemd hands it, which was made outside. So it has no network of its
+# own, and can make no socket for one.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX

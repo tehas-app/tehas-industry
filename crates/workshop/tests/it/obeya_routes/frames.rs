@@ -17,7 +17,7 @@ struct Room {
     buf: String,
 }
 
-fn this_moment() -> Moment {
+pub(super) fn this_moment() -> Moment {
     Moment {
         wall: now(),
         steady: std::time::Instant::now(),
@@ -25,19 +25,23 @@ fn this_moment() -> Moment {
 }
 
 impl Rig {
-    /// A sign-in of `login`: its handle. The code host knows it when `known`.
-    fn handle(&self, login: &str, account: &str, known: bool) -> String {
+    /// A sign-in of `login`: its handle. The code host knows it when `known`,
+    /// and so does the reports' repository.
+    pub(super) fn handle(&self, login: &str, account: &str, known: bool) -> String {
         let ends = now() + 3600;
         let person = Person::signed_in(login.into(), account.into(), TOKEN.into(), ends);
         if known {
             self.tracker.sign_in(&person);
+            let world = self.report.world.clone();
+            world.person(person.key(), person.login.as_str());
+            self.report.shaped.as_person(person.key(), &person.login);
         }
         let handle = self.app.people().open(person, this_moment()).unwrap();
         handle.expose().to_owned()
     }
 
     /// A session of Obeya's for `handle`, as Obeya gets it.
-    async fn framed(&self, handle: &str) -> String {
+    pub(super) async fn framed(&self, handle: &str) -> String {
         let asked = challenge(VERIFIER);
         let people = self.app.people();
         let code = people.frame_code(handle, "obeya", &asked, this_moment());
@@ -49,10 +53,16 @@ impl Rig {
     }
 
     async fn room(&self, session: String) -> Room {
+        self.room_by(held::Way::People, session).await
+    }
+
+    /// A room whose stream comes by `way`.
+    async fn room_by(&self, way: held::Way, session: String) -> Room {
         let path = format!("/annex/obeya/f/{FACTORY}/events");
         let [name, key] = DOOR;
         let headers = [name, key, ("x-industry-session", session.as_str())];
-        let answer = self.request("GET", &path, &headers, None).await;
+        let stream = self.way(way).await;
+        let answer = self.request_on(stream, "GET", &path, &headers, None).await;
         assert_eq!(answer.status(), 200);
         let mut room = Room {
             stream: answer.into_body(),
@@ -167,6 +177,80 @@ async fn a_refused_token_ends_every_room_of_its_person() {
     let people = r.app.people();
     let lives = |handle: &str| people.person(handle, this_moment()).is_some();
     assert!(!lives(&one) && !lives(&two) && lives(&other));
+}
+
+/// The same of the streams at the port for the annexes, for whose sign-in a
+/// frame there may be. A sign-in that opened once the refused question was
+/// asked stays, and its room with it.
+#[tokio::test]
+async fn a_refused_token_ends_the_streams_at_the_port() {
+    for from in held::FROM {
+        if matches!(from.way, held::Way::People) {
+            continue;
+        }
+        let r = rig().await;
+        let (one, two) = (from.own(&r), from.opens_known(&r)());
+        let mut first = r.room_by(from.way, from.session(&r, &one).await).await;
+        let mut second = r.room_by(from.way, from.session(&r, &two).await).await;
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let opens = from.opens_known(&r);
+        r.app.rights_run_out();
+        // The open streams ask for themselves too, and any of the questions may
+        // be the refused one. It is refused alone: another that began after the
+        // later sign-in would end that one, as the next test has it.
+        r.tracker
+            .person
+            .refuses_once(Outcome::SignedOut, move || tell.send(opens()).unwrap());
+        held::read(&r, from.way, &first.session, "tickets").await;
+        let later = told.await.unwrap();
+        let ended = async {
+            while from.lives(&r, &one) || from.lives(&r, &two) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let ended = tokio::time::timeout(LONG, ended).await;
+        ended.unwrap_or_else(|_| panic!("{from:?}: they stay"));
+        r.app.board().paused(FACTORY, "a test".into());
+        r.is_over(&mut first).await;
+        r.is_over(&mut second).await;
+        assert!(from.lives(&r, &later), "{from:?}: the newer");
+        let mut later = r.room_by(from.way, from.session(&r, &later).await).await;
+        r.app.board().paused(FACTORY, "a test".into());
+        r.goes_on(&mut later).await;
+    }
+}
+
+/// The other half of that rule. A sign-in that opened during one refused question
+/// was there when the next one began, asked for another sign-in of the person:
+/// the refusal of that one ends it too, though its own token may be good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_begun_after_a_sign_in_ends_it_by_its_refusal() {
+    for from in held::FROM {
+        let r = rig().await;
+        let (one, two) = (from.own(&r), from.opens_known(&r)());
+        let first = from.session(&r, &one).await;
+        let second = from.session(&r, &two).await;
+        r.app.rights_run_out();
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let (begins, begun) = std::sync::mpsc::channel();
+        let (opens, person) = (from.opens(&r), r.tracker.person.clone());
+        // The first question waits for its answer until the second has begun.
+        r.tracker.person.refuses_once(Outcome::SignedOut, move || {
+            person.refuses_once(Outcome::SignedOut, move || begins.send(()).unwrap());
+            tell.send(opens()).unwrap();
+            begun.recv_timeout(LONG).expect("no second question");
+        });
+        let next = async {
+            let later = told.await.unwrap();
+            assert!(from.lives(&r, &later), "{from:?}");
+            (held::read(&r, from.way, &second, "tickets").await, later)
+        };
+        let (refused, (refused_too, later)) =
+            tokio::join!(held::read(&r, from.way, &first, "tickets"), next);
+        assert_eq!([refused, refused_too], [401, 401], "{from:?}");
+        let all = [&one, &two, &later].map(|s| from.lives(&r, s));
+        assert_eq!(all, [false; 3], "{from:?}");
+    }
 }
 
 /// The same for one refused on the annex's question of who the person is.

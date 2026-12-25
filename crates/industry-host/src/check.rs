@@ -5,6 +5,10 @@
 //! fail only `doctor`: `init` and `upgrade` say them, since they were so
 //! before them and a failed upgrade check puts the old release back.
 
+use service_containers::workshop::{
+    NobodyAnswers, SERVED_BY, annexes_unheard, nobody_answers, sockets_not_open,
+};
+use settings::bridge::ANNEXES_PORT;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -789,6 +793,24 @@ pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&st
     }
 }
 
+/// `why` nobody answers people, with the sockets the workshop waits for and
+/// what starts it.
+fn in_words<R: Runner>(r: &R, why: NobodyAnswers) -> String {
+    let to_start = match why {
+        NobodyAnswers::Program(words) => return words,
+        NobodyAnswers::CreateStarts => "sudo industry workshop create".to_owned(),
+        NobodyAnswers::SystemdStarts => {
+            super::upgrade::in_container_as(r, "systemctl start industry-workshop.service")
+        }
+    };
+    format!(
+        "nobody answers people: the workshop does not run (its log: journalctl -u \
+         industry-workshop, in the workshop's container){}. If no industry workshop create runs \
+         now, this starts it: {to_start}",
+        sockets_not_open(r)
+    )
+}
+
 fn check<R: HostRunner>(
     r: &R,
     l: &Layout,
@@ -844,6 +866,24 @@ fn check<R: HostRunner>(
         failed.extend(workshop_fence(r, l, s));
     }
     adapter_hosts(r, l, s, &mut failed, say);
+    if let Some(chat) = &s.workshop {
+        if service_containers::workshop::people_wait(r) {
+            say(
+                "people's requests wait: an industry workshop create has not started the \
+                 workshop at their address yet. If none runs now, run it again: sudo industry \
+                 workshop create",
+            );
+        } else if let Some(why) = nobody_answers(r, SERVED_BY, chat.listen.port()) {
+            say(&in_words(r, why));
+        } else if annexes_unheard(r, l) {
+            say(&format!(
+                "nobody hears the annexes and the senders: Caddy sends them to port \
+                 {ANNEXES_PORT} of the workshop's container, and the workshop does not have it \
+                 yet. If no industry workshop create runs now, run it again: sudo industry \
+                 workshop create"
+            ));
+        }
+    }
     if failed.is_empty() {
         say("the check passed");
         Ok(())

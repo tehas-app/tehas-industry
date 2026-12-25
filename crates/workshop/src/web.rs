@@ -94,6 +94,7 @@ mod passed_on;
 pub use labellers::{Chatless, NOT_A_LABELLER};
 mod public_word;
 mod readable;
+pub(crate) use passed_on::Asks;
 mod reader;
 mod relay;
 mod seen;
@@ -890,7 +891,7 @@ fn viewer_of(header: Option<&HeaderValue>) -> Result<String, &'static str> {
 /// Who moves the queue at the people's address where millwright has no
 /// socket of its own ([`App::mover`]): a window, or, with no `X-Viewer` and
 /// only from this machine, millwright through `industry-workshop queue`.
-/// This goes with the switch to the Interface's program. Windows reach
+/// Where the Interface's program has the address, that socket is there. Windows reach
 /// the server through the host's proxy, never from the loopback, so a
 /// missing header from anywhere else is refused, not taken as millwright.
 fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static str> {
@@ -1095,7 +1096,7 @@ fn js_string(s: &str) -> String {
 
 /// The annex door's [`settings::view::annex::APIS_HEADER`]'s value, `obeya=2.0,view-list=2.0,...`, from
 /// [`wire::SERVED_APIS`] in its order.
-fn served_apis() -> String {
+pub(crate) fn served_apis() -> String {
     wire::SERVED_APIS
         .iter()
         .map(|(api, v)| format!("{api}={v}"))
@@ -3547,6 +3548,16 @@ impl App {
         }
     }
 
+    /// The keys, when the name and the key in `headers` are those of the annex
+    /// `at`.
+    fn key_opens(&self, at: &str, headers: &HeaderMap) -> Option<&workshop_sync::obeya::AnnexKeys> {
+        let of = |name| headers.get(name).and_then(|v| v.to_str().ok());
+        let name = of(settings::view::annex::ANNEX_HEADER);
+        let key = of(ask::OBEYA_KEY_HEADER);
+        let keys = self.annex_keys.get().filter(|k| k.admits(name, key))?;
+        (name == Some(at)).then_some(keys)
+    }
+
     /// The door of the annex `path` names (#3225): the four routes each one
     /// has, and Obeya's own, the routes Obeya calls (tehas-obeya's spec
     /// `2026-11-18-obeya.md`, "What Obeya asks industry"), served under its
@@ -3579,18 +3590,7 @@ impl App {
         // the annex the path names. A name that is not its own, a name
         // missing, a key header missing and a wrong key all answer the
         // one refusal alike, so the door says nothing of what it holds.
-        let name = req
-            .headers()
-            .get(settings::view::annex::ANNEX_HEADER)
-            .and_then(|v| v.to_str().ok());
-        let key = req
-            .headers()
-            .get(ask::OBEYA_KEY_HEADER)
-            .and_then(|v| v.to_str().ok());
-        let Some(keys) = self.annex_keys.get().filter(|k| k.admits(name, key)) else {
-            return unknown();
-        };
-        let Some(name) = name.filter(|n| *n == at) else {
+        let Some(keys) = self.key_opens(at, req.headers()) else {
             return unknown();
         };
         let session = req
@@ -3602,7 +3602,7 @@ impl App {
         // #2271), before anything else of the request is read: one
         // refusal for every annex.
         let asked = workshop_sync::obeya::asks(method.as_str(), rest);
-        match asked.map(|a| keys.admit(name, a, session.is_some())) {
+        match asked.map(|a| keys.admit(at, a, session.is_some())) {
             Some(Admit::Refused) => {
                 return error(StatusCode::FORBIDDEN, workshop_sync::obeya::GRANT_REFUSED);
             }
@@ -3664,6 +3664,7 @@ impl App {
                     access: door.access,
                     now: now(),
                 };
+                // No wait between the look-up and this note; one that comes in needs a test.
                 let person = person.looked_up();
                 let mut r = ticket_acts::who(&env, &query, &person).await;
                 if r.signed_out {
@@ -6480,6 +6481,7 @@ impl App {
                 &format!("{} is not set up here", port_site::entry::label()),
             );
         };
+        // No wait between the look-up and this note; one that comes in needs a test.
         let person = &person.looked_up();
         let key = self.hold_person(person);
         let (sites, setup, store) = (sites.clone(), setup.clone(), Arc::clone(&self.store));
@@ -7722,7 +7724,7 @@ impl Stream {
 
 /// `answer` with the annex door's [`settings::view::annex::APIS_HEADER`],
 /// which each answer under `/annex/<name>/` carries (#2226).
-fn says_served_apis(mut answer: Response<Out>) -> Response<Out> {
+pub(crate) fn says_served_apis(mut answer: Response<Out>) -> Response<Out> {
     if let Ok(v) = HeaderValue::from_str(&served_apis()) {
         answer
             .headers_mut()

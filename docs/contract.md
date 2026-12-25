@@ -692,10 +692,12 @@ whatever uses it.
   the factory's approval command.
   The command `industry millwright-gate` and its flags are public. Decided,
   see "Borderline names".
-- The workshop's two sockets and what they answer, each handed over by
-  systemd and open to one user: `ui`, for the Interface's program, and
-  `mill`, where `industry-workshop queue` asks for the agent ("The queue
-  command asks on a socket of its own").
+- The workshop's three sockets and what they answer, each handed over by
+  systemd ("The queue command asks on a socket of its own"). Two are open to
+  one user each: `ui`, for the Interface's program, and `mill`, where
+  `industry-workshop queue` asks for the agent. The third is `annex`, port 811
+  of the workshop's container, for the annexes and the senders. The routes
+  they ask are public, the port is not.
 - `industry settings finish-pull`, which only `industry-pull.service` runs,
   when its `git pull` fails. The release writes that unit too.
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
@@ -4791,10 +4793,24 @@ The workshop takes a second socket from systemd, by the descriptor name
 the agent's user, `workshop-agent`, alone, by the uid the kernel gives, and
 has one thing: a factory's queue, read or moved as the millwright by the same
 functions, with the same refusals and the same words in the chat as before.
-Handed neither socket the workshop behaves as before. Handed both, it leaves
-the people's address to the Interface's program. It does not start (78) when it
-is handed one of the two alone, or one whose user is not there, is root, or has
-the uid of the workshop's own user or of the other socket's.
+
+A third, `annex`, is port 811 of the workshop's container. It answers a caller
+from the bridge's address, the one of `[gateway] listen`, and root in the
+container, and has the routes of the annexes under `/annex/` on the landing
+site and the senders' `/api/<factory>/messages` on the chat's site, with the
+same keys and the same answers as before. Every answer to a call it has read
+names the versions in `x-industry-apis`. An annex may have 512 connections open
+there, of which 384 may be event streams, all the annexes 1024 and the senders
+16; a call over that is answered 503. Where the workshop may open fewer than
+4096 files the annexes' numbers are smaller, and its log says them. A body of
+which nothing comes for 30 seconds ends its call.
+
+Handed none of the three the workshop behaves as before, and so it does with
+`mill` alone, on which it then answers too. Handed all three, it leaves the
+people's address to the Interface's program. It does not start (78) when it is
+handed `ui` or `annex` without the other two, or a `ui` or `mill` whose user is
+not there, is root, or has the uid of the workshop's own user or of the other
+socket's.
 
 `industry-workshop queue` asks on `/run/industry/mill.sock`. Only where no such
 file is there does it ask at `INDUSTRY_WORKSHOP_LISTEN`, as in 2.2. A socket
@@ -4802,16 +4818,17 @@ that is there and refuses, or does not answer, is an error (1), and the
 command does not go on to the address. With neither it exits 78.
 
 No name of the public surface changes, and `scripts/queue` and
-`scripts/approvals` are called as before. `industry workshop create` does not
-make the socket in this release. The way over `INDUSTRY_WORKSHOP_LISTEN` is deprecated: it
-leaves industry with the switch to the Interface's program, which takes that
-address.
+`scripts/approvals` are called as before. `industry workshop create` makes
+none of the three sockets in this release. The way over
+`INDUSTRY_WORKSHOP_LISTEN` is deprecated. Where the Interface's program has that
+address the socket is there, and the command asks on it alone.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `industry-workshop queue` asks on the socket where it is there | behaviour | The millwright's skill; a person who runs the command by hand on a workshop with the socket is refused unless they are the agent's user |
 | `industry-interface`, the Interface's program, is in the release and on the host; nothing starts it | host | None yet |
-| `[workshop] listen` is answered by the Interface's program where the workshop was handed both sockets; a workshop that can no longer answer one of them ends (1) | behaviour | None in this release, which hands over neither; the setting's name and values stay as they are |
+| `[workshop] listen` is answered by the Interface's program where the workshop was handed all three sockets; a workshop that can no longer answer one of them ends (1) | behaviour | None in this release, which hands over none of them; the setting's name and values stay as they are, but for the port below |
+| `[workshop] listen` with port 811 is refused (78): the port is kept for the annexes and the senders | setting, a value refused | Operators |
 | A workshop that was handed `mill` takes no request at its own address for the millwright's: with no `X-Viewer`, `/api/<factory>/queue` asks for a sign-in; where nobody signs in, a move of it answers 400 and a read is answered as before | behaviour | None known: the command was the one caller |
 
 No `factory-api` item changes.

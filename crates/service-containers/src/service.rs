@@ -12,11 +12,12 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::machine::{self, Built, in_root, root, unless};
-use crate::workshop::{Put, Stop, strings, word};
+use crate::workshop::{Put, SERVED_BY, ServedBy, Stop, strings, word};
 use argv_owners::{systemd_argv, systemd_argv_no_unit};
 use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
 use provision::{Image, Kind, MachineSpec, Machines, Run, Secret, Service, Size, Target};
+use settings::bridge::ANNEXES_PORT;
 
 /// The shortest key the workshop takes from a service: the settings'
 /// one minimum for a key that cannot be guessed.
@@ -539,8 +540,19 @@ pub(crate) fn bring_up<R: Runner>(
     crate::workshop::names_again(run, l, loaded, false, say).map(|_| ())
 }
 
+/// Where root in the workshop's container asks the workshop with an annex's
+/// key: the port, and curl's words for where it asks from. The workshop
+/// answers annexes at the people's port `people` while it has that, and else
+/// at their own alone, where it knows root by a port of root's.
+pub fn asks_at(by: ServedBy, people: u16) -> (u16, &'static [&'static str]) {
+    match by {
+        ServedBy::Workshop => (people, &[]),
+        ServedBy::Program => (ANNEXES_PORT, &["--local-port", "600-1023"]),
+    }
+}
+
 /// The factories the running workshop serves this service for, asked in its
-/// container on its own port as the landing site, with the service's key on
+/// container as the landing site ([`asks_at`]), with the service's key on
 /// curl's standard input. The workshop reads them when it starts, so a
 /// factory turned on since is not among them until it restarts.
 pub(crate) fn ask_served<R: Runner>(
@@ -551,6 +563,7 @@ pub(crate) fn ask_served<R: Runner>(
     key: &str,
 ) -> Result<std::collections::BTreeSet<String>, String> {
     let authority = landing.split_once("://").map_or(landing, |(_, a)| a);
+    let (port, from) = asks_at(SERVED_BY, port);
     let url = format!("http://127.0.0.1:{port}{}", r.served_route);
     let mut headers = format!("Host: {authority}\n{}: {key}\n", r.header);
     if let Some(name) = r.names_itself {
@@ -559,7 +572,7 @@ pub(crate) fn ask_served<R: Runner>(
             settings::view::annex::ANNEX_HEADER
         ));
     }
-    let curl = root(&[
+    let curl = [
         "curl",
         "-q",
         "-sS",
@@ -569,11 +582,10 @@ pub(crate) fn ask_served<R: Runner>(
         "@-",
         "-w",
         "\n%{http_code}",
-        &url,
-    ])?;
+    ];
     let ask = Run {
         stdin: Some(Secret::new(headers)),
-        ..curl
+        ..root(&[&curl[..], from, &[&url]].concat())?
     };
     let failed = |why: String| format!("curl in the workshop's container: {why}");
     let out = run
@@ -606,4 +618,18 @@ pub(crate) fn fill(r: &Recipe, text: &str) -> String {
         .replace("@CONFIG@", r.config)
         .replace("@SECRETS@", r.secrets)
         .replace("@KEY_FILE@", r.key_file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where the Interface's program has the people's address, root asks with
+    /// an annex's key at the annexes' port alone, from a port of root's.
+    #[test]
+    fn root_asks_with_an_annexs_key_where_annexes_are_answered() {
+        assert_eq!(asks_at(ServedBy::Workshop, 8490), (8490, &[][..]));
+        let (port, from) = asks_at(ServedBy::Program, 8490);
+        assert_eq!((port, from), (811, &["--local-port", "600-1023"][..]));
+    }
 }

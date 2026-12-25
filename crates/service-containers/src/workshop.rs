@@ -49,8 +49,11 @@ use crate::toolchain::{self, Toolchain};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
 pub use program::{
-    PROGRAM, PROGRAM_USER, SERVED_BY, ServedBy, USERS_APART_SH, program_down_command,
-    program_down_sh, program_is_out_sh, program_out, program_units, workshop_is_down,
+    AILS_SH, ANSWERS_SH, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers, PROGRAM,
+    PROGRAM_USER, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH, annexes_unheard,
+    annexes_unreached, nobody_answers, people_wait, program_down_command, program_down_sh,
+    program_is_out_sh, program_out, program_units, program_waits_sh, quoted, sockets_not_open,
+    switch_down_sh, workshop_is_down,
 };
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
@@ -439,9 +442,12 @@ pub struct WorkshopMachine<'a> {
     pub sudoers: PathBuf,
     /// The files, in the order they are written.
     pub puts: Vec<Put>,
-    /// The port the Interface's program answers people on, where it has their
+    /// Where the Interface's program answers people, where it has their
     /// address ([`ServedBy::Program`]).
-    pub program: Option<u16>,
+    pub program: Option<SocketAddr>,
+    /// Whether the people's address is held for a workshop that answers there
+    /// itself, and is let go of right before it starts.
+    pub lets_go: bool,
     /// Whether a user the sockets go by is missing: what was applied before is
     /// forgotten before one is made again, since the workshop knows its uid
     /// only from a start after that.
@@ -1410,6 +1416,8 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
             )?);
         }
     }
+    let (last, units): (Vec<&Put>, Vec<&Put>) =
+        units.into_iter().partition(|p| program::is_last(p));
     for p in units {
         steps.push(put(p)?);
     }
@@ -1531,8 +1539,11 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
             &systemd_argv("enable", &[], WORKSHOP_UNIT),
         )?,
     ]);
-    if c.program.is_some() {
-        steps.push(program::before_the_restart()?);
+    if let Some(listen) = c.program {
+        steps.extend(program::before_the_restart(listen, &last)?);
+    }
+    if c.lets_go {
+        steps.push(program::switch_down()?);
     }
     steps.extend([
         // Restarted, not only started: a new program or secret is read
@@ -1558,8 +1569,8 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
     ]);
     steps.extend(hosts);
     // Before the mark: a run whose program never answered is not applied.
-    if let Some(port) = c.program {
-        steps.push(program::answers(port)?);
+    if let Some(listen) = c.program {
+        steps.push(program::answers(listen.port())?);
     }
     if f.at_hosts {
         steps.push(put(&Put {
@@ -2333,9 +2344,9 @@ pub fn create_served_by<R: Runner>(
     host: &FromHost<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let mut taken = false;
-    create_all(served_by, r, host, &mut taken, say).map_err(|stop| {
-        if !(taken && workshop_is_down(r)) {
+    let mut cleared = program::Cleared::default();
+    create_all(served_by, r, host, &mut cleared, say).map_err(|stop| {
+        if !(cleared.stopped && workshop_is_down(r)) {
             return stop;
         }
         let stopped =
@@ -2347,13 +2358,13 @@ pub fn create_served_by<R: Runner>(
     })
 }
 
-/// The run of [`create_served_by`]. `taken` is set where it takes the program
-/// away, which stops the workshop.
+/// The run of [`create_served_by`]. `cleared` says whether it stopped the
+/// workshop on the way.
 fn create_all<R: Runner>(
     served_by: ServedBy,
     r: &R,
     host: &FromHost<'_>,
-    taken: &mut bool,
+    cleared: &mut program::Cleared,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let FromHost {
@@ -2408,6 +2419,9 @@ fn create_all<R: Runner>(
 
     let bin = l.bin();
     let on = served_by == ServedBy::Program;
+    if let Some(why) = annexes_unreached(served_by, s) {
+        return Err(Stop::Settings(why));
+    }
     for p in PROGRAMS.into_iter().chain(on.then_some(PROGRAM)) {
         if !bin.join(p).is_file() {
             return Err(Stop::Failed(format!(
@@ -2475,7 +2489,8 @@ fn create_all<R: Runner>(
             &settings_dir,
             &chat.factories,
         )?,
-        program: on.then_some(chat.listen.port()),
+        program: on.then_some(chat.listen),
+        lets_go: false,
         user_missing: false,
         url: chat.url.as_deref(),
         start_settings: settings::workshop_files(
@@ -2498,7 +2513,10 @@ fn create_all<R: Runner>(
         text,
     }));
     if on {
-        c.puts.extend(program::puts());
+        c.puts.extend(program::puts(chat.listen));
+        if let Some(why) = program::own_proxy(s, names_of_init(l).is_some()) {
+            say(&why);
+        }
     }
     c.puts.push(Put {
         path: format!("{AGENT_DROPIN_DIR}/settings.conf"),
@@ -2517,16 +2535,21 @@ fn create_all<R: Runner>(
              starts there without it; put that right and run sudo industry workshop create again"
         ))
     })?;
-    if may_have_it {
-        program::clear(r, taken, say)?;
-    }
     let (names, shut) = fence::records(r, s, bridge.into());
     shut.iter().for_each(|line| say(line));
+    // With the program in the address, these keep the annexes' port root's
+    // before Caddy sends anybody there.
     run_steps(r, &rest, say).map_err(Stop::Failed)?;
+    // From here on people's requests wait for the end of the run, or are
+    // refused, so all that can come before it does.
+    if may_have_it {
+        program::clear(r, cleared, say)?;
+        c.lets_go = cleared.held;
+    }
     // Caddy sends the word from here on, and the workshop asks for it only
     // once these files are there and it starts again. The container runs by
     // now, so the word it holds can be read.
-    let word = names_again(r, l, loaded, true, say)?;
+    let word = names_served_by(served_by, r, l, loaded, true, say)?;
     let lacks_word = word.as_ref().is_some_and(|w| w.lacks);
     c.puts.extend(word.map(|w| Put {
         path: format!("{SECRETS}/{}", settings::bridge::CALLER_WORD),
@@ -2583,6 +2606,10 @@ fn create_all<R: Runner>(
         say("a user the workshop's sockets go by was not there: the workshop is started again");
         applied = None;
     }
+    if on && applied.is_some() && workshop_is_down(r) {
+        say("the workshop does not run: it is started again");
+        applied = None;
+    }
     if applied.as_deref() == Some(digest.as_str())
         && !fence::stands(r, &c.behind, c.bridge).map_err(Stop::Failed)?
     {
@@ -2628,7 +2655,8 @@ fn create_all<R: Runner>(
     let mut hosts = adapter.gone;
     hosts.extend(adapter.starts);
     let steps = workshop_steps(&c, &found, hosts).map_err(Stop::Failed)?;
-    run_steps(r, &steps, say).map_err(Stop::Failed)?;
+    cleared.stopped |= on;
+    run_steps(r, &steps, say).map_err(|why| Stop::Failed(program::with_last_words(r, why)))?;
     // After the restart: until then a workshop of 2.1 may run, which reads
     // its client secret when it starts.
     take_earlier(r, say).map_err(Stop::Failed)
@@ -2657,14 +2685,27 @@ pub(crate) fn names_again<R: Runner>(
     gives: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<Option<crate::names::CallerWord>, Stop> {
-    let Some(domain) = provision::layout::load(l)
-        .ok()
-        .flatten()
-        .and_then(|a| a.names)
-    else {
+    names_served_by(SERVED_BY, r, l, loaded, gives, say)
+}
+
+/// The suffix of the names `init` was told to give this host.
+fn names_of_init(l: &Layout) -> Option<String> {
+    provision::layout::load(l).ok().flatten()?.names
+}
+
+/// [`names_again`], where `by` has the people's address.
+fn names_served_by<R: Runner>(
+    by: ServedBy,
+    r: &R,
+    l: &Layout,
+    loaded: &provision::layout::Loaded,
+    gives: bool,
+    say: &mut impl FnMut(&str),
+) -> Result<Option<crate::names::CallerWord>, Stop> {
+    let Some(domain) = names_of_init(l) else {
         return Ok(None);
     };
-    crate::names::write_for(r, l, &domain, loaded, gives, say).map(|(_, word)| word)
+    crate::names::write_for(by, r, l, &domain, loaded, gives, say).map(|(_, word)| word)
 }
 
 const WORKSHOP: [(&str, &str); 9] = [

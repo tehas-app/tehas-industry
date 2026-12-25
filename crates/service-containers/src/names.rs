@@ -74,13 +74,13 @@ use std::time::Duration;
 use crate::gone;
 use crate::machine;
 use crate::service;
-use crate::workshop::{CONTAINER, SECRETS, Stop, has_container, host_put};
+use crate::workshop::{CONTAINER, SECRETS, SERVED_BY, ServedBy, Stop, has_container, host_put};
 use files::{Held, Lock, Locked};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
 use provision::{Machines, Service, Target};
 use settings::Settings;
-use settings::bridge::{CALLER_HEADER, CALLER_WORD};
+use settings::bridge::{ANNEXES_PORT, CALLER_HEADER, CALLER_WORD};
 use settings::view::Sites;
 use settings::view::annex::{Spec, registered};
 use sha2::{Digest, Sha256};
@@ -141,6 +141,57 @@ fn refuse_bridge(
 /// Caddy's `path_regexp`, which is case-sensitive.
 fn door_paths(name: &str) -> String {
     format!("^/annex/{name}/")
+}
+
+/// The paths a sender of the workshop asks, its messages and their answers, as
+/// Caddy's `path_regexp`.
+const SENDERS_PATHS: &str = "^/api/[^/]+/messages(/[^/]+)?$";
+
+/// What stands under the annexes' address and is no annex's: in any case of
+/// letters, as nobody else is to be asked with an annex's key.
+const NO_DOOR: &str = "(?i)^/annex(/|$)";
+
+/// What the Caddyfile goes by where the Interface's program has the people's
+/// address.
+pub struct Split<'a> {
+    /// The annexes the settings register, those that run elsewhere too: each
+    /// has its way to the workshop's own port for them.
+    pub registered: &'a [&'a str],
+    /// What stands behind `industry.` in `[workshop] url`.
+    pub suffix: Option<&'a str>,
+}
+
+/// The line by which a site under `domain` is asked for under `suffix`, where
+/// they are two: at the annexes' port the workshop knows its sites by the
+/// whole name of `[workshop] url`. The first label stays, so it is the same site.
+fn renamed(domain: &str, suffix: Option<&str>) -> Option<String> {
+    let suffix = suffix.filter(|suffix| !suffix.eq_ignore_ascii_case(domain))?;
+    Some(format!(
+        "header_up Host (?i)[.]{}(:[0-9]+)?$ .{suffix}",
+        domain.replace('.', "[.]")
+    ))
+}
+
+/// The site of the workshop where the Interface's program has the people's
+/// address: each annex of `annexes`, by the same paths as its way in, and the
+/// senders go by `keyed`, the way to [`ANNEXES_PORT`], and everything else by
+/// `people`, the way to the program's port. Caddy runs a `handle` before a `respond` that stands
+/// beside it, so each has the refusal `shut` inside. Nothing of `/annex/` that is no annex's goes anywhere.
+fn split_site(annexes: &[&str], shut: &str, keyed: &str, people: &str) -> String {
+    let doors = annexes.iter().map(|name| (*name, door_paths(name)));
+    let ways = doors
+        .map(|(name, paths)| (format!("door_{name}"), paths))
+        .chain([("senders".to_owned(), SENDERS_PATHS.to_owned())]);
+    let mut out: String = ways
+        .map(|(name, paths)| {
+            format!("    @{name} path_regexp {paths}\n    handle @{name} {{\n{shut}{keyed}    }}\n")
+        })
+        .collect();
+    out.push_str(&format!(
+        "    @no_door path_regexp {NO_DOOR}\n    handle @no_door {{\n{shut}        respond 404\n    }}\n\
+         \x20   handle {{\n{shut}{people}    }}\n"
+    ));
+    out
 }
 
 /// The header (RFC 9209) by which an annex tells a 403 of the proxy's own
@@ -312,6 +363,28 @@ fn to_workshop(port: u16, ip: Ipv4Addr, pad: usize, marked: bool) -> String {
     )
 }
 
+/// The line that takes `header` off a request, whoever wrote it there.
+fn taken_off(header: &str) -> String {
+    format!("header_up -{header}")
+}
+
+/// [`proxy_with`] to the Interface's program at the people's address. It knows
+/// neither header of [`to_workshop`], so both are taken off: the word is for the
+/// workshop alone, and an address that the caller wrote there goes to nobody.
+fn to_program(port: u16, ip: Ipv4Addr, pad: usize, marked: bool) -> String {
+    let off = [CALLER_HEADER, CALLER_WORD].map(taken_off);
+    proxy_with(CONTAINER, port, ip, pad, marked, &off)
+}
+
+/// [`proxy_with`] to the port of the annexes and the senders, with the line that
+/// names the site as the workshop knows it, where one is needed. Nobody signs
+/// in there, so it goes without the headers of [`to_workshop`].
+fn to_annexes(ip: Ipv4Addr, pad: usize, marked: bool, renamed: Option<String>) -> String {
+    let off = [CALLER_HEADER, CALLER_WORD].map(taken_off);
+    let lines: Vec<String> = off.into_iter().chain(renamed).collect();
+    proxy_with(CONTAINER, ANNEXES_PORT, ip, pad, marked, &lines)
+}
+
 /// The file beside the Caddyfile that sends [`CALLER_WORD`]: root's, and
 /// read through Caddy's group.
 const WORD_FILE: &str = "industry-workshop.word";
@@ -410,6 +483,19 @@ pub fn caddyfile_with(
     sites: &Sites,
     annexes: &[(Annex, bool)],
 ) -> String {
+    caddyfile_split(domain, ip, prefix, sites, annexes, None)
+}
+
+/// [`caddyfile_with`], where the Interface's program has the people's address
+/// where there is a `split`.
+pub fn caddyfile_split(
+    domain: &str,
+    ip: Ipv4Addr,
+    prefix: u8,
+    sites: &Sites,
+    annexes: &[(Annex, bool)],
+    split: Option<&Split<'_>>,
+) -> String {
     let (chat, gateway) = (sites.chat.as_ref(), sites.gateway);
     let obeya = sites.obeya.iter().map(|o| Door {
         name: settings::view::annex::NAME,
@@ -429,7 +515,10 @@ pub fn caddyfile_with(
         .collect();
     let marked = !annexes.is_empty();
     let to = |machine: &str, port, pad| proxy(machine, port, ip, pad, marked);
-    let to_shop = |port, pad| to_workshop(port, ip, pad, marked);
+    let to_people = |port, pad| match split {
+        None => to_workshop(port, ip, pad, marked),
+        Some(_) => to_program(port, ip, pad, marked),
+    };
     let shut =
         |programs: &[(Ipv4Addr, String)], pad| refuse_bridge(ip, prefix, programs, pad, marked);
     let guard = |pad: usize| {
@@ -474,12 +563,19 @@ pub fn caddyfile_with(
             .filter(|d| d.open)
             .map(|d| (d.address, door_paths(d.name)))
             .collect();
+        let inside = match split {
+            None => format!("{}{}", shut(&programs, 4), to_people(c.port, 4)),
+            Some(split) => split_site(
+                split.registered,
+                &shut(&programs, 8),
+                &to_annexes(ip, 8, marked, renamed(domain, split.suffix)),
+                &to_people(c.port, 8),
+            ),
+        };
         out.push_str(&format!(
-            "\nhttp://{}.{domain}, http://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
+            "\nhttp://{}.{domain}, http://{}.{domain} {{\n    import {COMPRESS}\n{inside}}}\n",
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
-            shut(&programs, 4),
-            to_shop(c.port, 4)
         ));
     }
     for d in &doors {
@@ -507,7 +603,7 @@ pub fn caddyfile_with(
                 format!(
                     "    handle /host/* {{\n{}{}    }}\n",
                     shut(&[], 8),
-                    to_shop(c.port, 8)
+                    to_people(c.port, 8)
                 )
             });
         // The one page a program on the bridge reads. The path is matched as
@@ -535,7 +631,7 @@ pub fn caddyfile_with(
             out.push_str(&format!(
                 "\nhttp://{f}{label}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
                 shut(&[], 4),
-                to_shop(c.port, 4)
+                to_people(c.port, 4)
             ));
         }
     }
@@ -548,7 +644,7 @@ pub fn caddyfile_with(
             out.push_str(&format!(
                 "\nhttp://{a}{label}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
                 shut(&[], 4),
-                to_shop(c.port, 4)
+                to_people(c.port, 4)
             ));
         }
     }
@@ -689,7 +785,36 @@ fn whole(domain: &str, s: &Settings) -> Result<String, Stop> {
         .map(|a| (a, true))
         .collect();
     let sites = Sites::of(s, bridge.0);
-    Ok(caddyfile_with(domain, bridge.0, bridge.1, &sites, &annexes))
+    Ok(file(SERVED_BY, domain, bridge, s, &sites, &annexes))
+}
+
+/// Caddy's file of the settings `s`, where `by` has the people's address.
+fn file(
+    by: ServedBy,
+    domain: &str,
+    (ip, prefix): (Ipv4Addr, u8),
+    s: &Settings,
+    sites: &Sites,
+    annexes: &[(Annex, bool)],
+) -> String {
+    let names: Vec<&str> = s
+        .registry
+        .iter()
+        .map(|spec| spec.name)
+        .filter(|name| registered(s, name).is_some())
+        .collect();
+    let url = s.workshop.as_ref().and_then(|w| w.url.as_deref());
+    let split = Split {
+        registered: &names,
+        suffix: url.and_then(|url| {
+            let landing = service::host_of(url);
+            landing
+                .strip_prefix(settings::INDUSTRY_NAME)?
+                .strip_prefix('.')
+        }),
+    };
+    let split = (by == ServedBy::Program).then_some(&split);
+    caddyfile_split(domain, ip, prefix, sites, annexes, split)
 }
 
 /// The names the settings `loaded` give, written for Caddy: the one way `init`,
@@ -707,12 +832,14 @@ pub fn write<R: Runner>(
     loaded: &Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, Stop> {
-    write_for(r, l, domain, loaded, false, say).map(|(changed, _)| changed)
+    write_for(SERVED_BY, r, l, domain, loaded, false, say).map(|(changed, _)| changed)
 }
 
-/// [`write`], and with a workshop the word it is to know Caddy by. A run that
-/// `gives` it the word does so after this, as Caddy sends it from here on.
+/// [`write`], where `by` has the people's address, and with a workshop the
+/// word it is to know Caddy by. A run that `gives` it the word does so after
+/// this, as Caddy sends it from here on.
 pub(crate) fn write_for<R: Runner>(
+    by: ServedBy,
     r: &R,
     l: &Layout,
     domain: &str,
@@ -742,7 +869,7 @@ pub(crate) fn write_for<R: Runner>(
             a.address
         ));
     }
-    let text = caddyfile_with(domain, bridge.0, bridge.1, &sites, &annexes);
+    let text = file(by, domain, bridge, s, &sites, &annexes);
     let changed = put_names(r, l, &text, sites.chat.is_some(), gives, say).map_err(Stop::Failed)?;
     stopped.forget().map_err(Stop::Failed)?;
     Ok(changed)

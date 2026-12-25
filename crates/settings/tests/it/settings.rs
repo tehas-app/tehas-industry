@@ -4113,6 +4113,34 @@ fn a_2_2_vision_model_loads_ignored_with_a_note_whatever_it_holds() {
     }
 }
 
+/// The port kept for the annexes and the senders is not the people's.
+#[test]
+fn the_people_s_address_is_not_the_annexes_port() {
+    let port = settings::bridge::ANNEXES_PORT;
+    let repo = workshop_repo();
+    let mut was = "0.0.0.0:8490".to_owned();
+    for (now, good) in [
+        (format!("0.0.0.0:{port}"), false),
+        (format!("192.0.2.7:{port}"), false),
+        (format!("[::]:{port}"), false),
+        (format!("0.0.0.0:{}", port + 1), true),
+    ] {
+        let listen = |at: &str| format!("listen = \"{at}\"");
+        rewrite_industry(&repo, &listen(&was), &listen(&now));
+        was = now;
+        match repo.load() {
+            Ok(_) => assert!(good, "{was} is taken"),
+            Err(problems) => {
+                assert!(!good, "{was}: {problems:#?}");
+                let says =
+                    format!("workshop listen \"{was}\": port {port} is kept for the annexes");
+                assert_eq!(problems.len(), 1, "{problems:#?}");
+                assert!(problems[0].contains(&says), "{problems:#?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn workshop_problems_are_all_listed() {
     let repo = workshop_repo();

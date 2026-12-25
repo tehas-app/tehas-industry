@@ -706,13 +706,16 @@ async fn without_chat_is_78() {
 
 /// Each socket is for its user alone: handed one on a machine that has no
 /// such user, the workshop does not start, and says why. On a machine that
-/// has it, as every host with the program or the agent, it does not start
-/// either: the other socket is missing.
+/// has the program's it does not start either: the other sockets are missing.
+/// The queue's alone is one a workshop starts with, so where its user is there
+/// this has nothing to ask.
 #[tokio::test]
 async fn a_socket_with_no_user_to_ask_on_it_is_78() {
     use workshop::{AGENT_USER, MILL_SOCKET, PROGRAM_SOCKET, PROGRAM_USER};
     no_user_to_ask(PROGRAM_SOCKET, PROGRAM_USER).await;
-    no_user_to_ask(MILL_SOCKET, AGENT_USER).await;
+    if workshop::user_named(AGENT_USER).unwrap().is_none() {
+        no_user_to_ask(MILL_SOCKET, AGENT_USER).await;
+    }
 }
 
 async fn no_user_to_ask(name: &str, user: &str) {

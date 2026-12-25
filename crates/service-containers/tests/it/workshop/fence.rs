@@ -158,6 +158,141 @@ fn loaded_in_a_namespace(text: &str) -> Option<std::process::Output> {
     unshare("PATH=$PATH:/usr/sbin; nft -f \"$1\" && nft -f \"$1\" && nft list ruleset")
 }
 
+/// Tells the test below what it is when it runs again: the one that listens at
+/// this address, or the one that asks it.
+const LISTENS_AT: &str = "INDUSTRY_TEST_FENCE_LISTENS_AT";
+const ASKS_AT: &str = "INDUSTRY_TEST_FENCE_ASKS_AT";
+/// The address of the one that listens in a namespace of its own.
+const BESIDE: &str = "192.0.2.9";
+
+/// Loads the fence `$1` in a namespace with a second one beside it, where the
+/// program `$3` listens at `$2`, and runs `$3` to ask it. The two have a cable of
+/// their own. What the listener answers there goes through no fence, as in the
+/// container, where the workshop's user has no chain.
+const TWO_NAMESPACES: &str = r#"
+PATH=$PATH:/usr/sbin; set -eu; fence=$1 at=$2; shift 2
+ip link set lo up
+INDUSTRY_TEST_FENCE_LISTENS_AT=$at unshare -n sh -c '
+    until ip link set beside up 2>/dev/null; do sleep 0.02; done
+    ip addr add "$0/24" dev beside; exec "$@"' "$at" "$@" >&2 &
+other=$!; trap 'kill $other' EXIT
+until [ "$(readlink /proc/$other/ns/net)" != "$(readlink /proc/$/ns/net)" ]; do sleep 0.02; done
+ip link add here type veth peer name beside netns $other
+ip addr add 192.0.2.8/24 dev here; ip link set here up
+nft -f "$fence"
+INDUSTRY_TEST_FENCE_ASKS_AT=$at "$@"
+"#;
+
+/// The annexes' port of the workshop with the fence up, on the real nft. A user
+/// with no chain gets through and is answered, also where the answers go through
+/// the fence: that is Caddy's case and the program's. The sessions' user reaches
+/// the people's address and not the port. Each namespace has one user, root, so
+/// for this the sessions' chain is made root's, and the listener, whose user has
+/// no chain, is in a namespace beside.
+#[test]
+fn the_annexes_port_is_open_to_all_but_the_fenced() {
+    use std::process::Command;
+    if let Ok(at) = std::env::var(LISTENS_AT) {
+        return listens(&at, true);
+    }
+    if let Ok(at) = std::env::var(ASKS_AT) {
+        return asks(&at);
+    }
+    let w = full_world();
+    let f = made_anew(&w);
+    let on = service_containers::workshop::ServedBy::Program;
+    crate::program::run_served_by(on, &f, &w).unwrap();
+    let text = f.input_of(FENCE).unwrap();
+    assert!(!text.contains("811"), "the fence names the port: {text}");
+    // The kernel's `reject` is a module, as above.
+    let text = text.replace("counter reject", "counter drop");
+    let people = "ip daddr 127.0.0.1 tcp dport 8490 accept";
+    assert_eq!(text.matches("meta skuid 991 jump").count(), 1, "{text}");
+    assert_eq!(text.matches(people).count(), 1, "{text}");
+    let both = Path::new("/sys/module/veth").exists() && loaded_in_a_namespace(&text).is_some();
+    if !both {
+        eprintln!("skipped: this machine makes no network namespace for a plain user");
+        return;
+    }
+    let dir = testing::TestDir::new("workshop-fence-port");
+    let file = dir.join("fence.nft");
+    let fenced = text
+        .replace("meta skuid 991 jump", "meta skuid 0 jump")
+        .replace(people, &people.replace("127.0.0.1", BESIDE));
+    let one = "PATH=$PATH:/usr/sbin; ip link set lo up && nft -f \"$1\" && shift 2 && \
+               INDUSTRY_TEST_FENCE_ASKS_AT=127.0.0.1 exec \"$@\"";
+    for (what, script, at, text, port) in [
+        ("no chain, one namespace", one, "127.0.0.1", &text, "open"),
+        ("no chain, two", TWO_NAMESPACES, BESIDE, &text, "open"),
+        ("the sessions'", TWO_NAMESPACES, BESIDE, &fenced, "shut"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let ran = Command::new("unshare")
+            .args(["-U", "-r", "-n", "sh", "-c", script, "sh"])
+            .arg(&file)
+            .arg(at)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("workshop::fence::the_annexes_port_is_open_to_all_but_the_fenced")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{what}: {ran:?}");
+        let asked = format!("8490 open, 811 {port}\n");
+        assert!(said.contains(&asked), "{what}: {said}");
+    }
+}
+
+/// Answers at the people's address and at the annexes' port of `at`, until its
+/// process ends where it `stays`.
+fn listens(at: &str, stays: bool) {
+    use std::io::Write;
+    let both = [8490, settings::bridge::ANNEXES_PORT].map(|port| {
+        let listener = std::net::TcpListener::bind((at, port)).unwrap();
+        std::thread::spawn(move || {
+            for asked in listener.incoming() {
+                asked.unwrap().write_all(b"yes").unwrap();
+            }
+        })
+    });
+    if stays {
+        for thread in both {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Asks both and prints which is open. Shut is no answer in two seconds, which
+/// a port that nobody listens at is not: that one refuses.
+fn asks(at: &str) {
+    use std::io::{ErrorKind, Read};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::{Duration, Instant};
+    if at == "127.0.0.1" {
+        listens(at, false);
+    }
+    let begun = Instant::now();
+    let open = |port| {
+        let at = SocketAddr::new(at.parse().unwrap(), port);
+        loop {
+            match TcpStream::connect_timeout(&at, Duration::from_secs(2)) {
+                Ok(mut asked) => {
+                    let mut said = String::new();
+                    asked.read_to_string(&mut said).unwrap();
+                    assert_eq!(said, "yes", "{port}");
+                    return "open";
+                }
+                // The one that listens may not be there yet.
+                Err(e) if e.kind() == ErrorKind::TimedOut => return "shut",
+                Err(e) if begun.elapsed() > Duration::from_secs(20) => panic!("{port}: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    };
+    let (people, annexes) = (open(8490), open(settings::bridge::ANNEXES_PORT));
+    println!("8490 {people}, 811 {annexes}");
+}
+
 /// The fence is loaded and seen to hold before a session or an adapter host
 /// can start behind it, and after the names a session needs are in place.
 #[test]
