@@ -9,10 +9,11 @@
 //! job on a runner of the org that a pull request starts in the count of
 //! those jobs, an action or its commit in CHECKOUT, UPLOAD, DOWNLOAD and
 //! USES, a step of the build or the release in BUILDS or STEPS, and any
-//! line of a job of the release, a comment too, in KEPT. A row of KEPT that
+//! line of release.yml, a comment too, in KEPT. A row of KEPT that
 //! differs is told whole.
 
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -63,7 +64,7 @@ const USES: [&[&str]; 4] = [
 
 /// The steps of the job that builds, by name and in their order.
 const BUILDS: [&str; 10] = [
-    "the commit is the one the run is of",
+    COMMIT,
     "the tag is the program's version",
     "the count of lines that name GitHub",
     "minisign and zig at pinned versions",
@@ -76,9 +77,11 @@ const BUILDS: [&str; 10] = [
 ];
 
 /// The steps of the job that releases, by name and in their order. The last
-/// [`KEYED`] of them hold a key or the token.
-const STEPS: [&str; 10] = [
-    "the commit is the one the run is of",
+/// [`KEYED`] of them hold a key or the token; [`PLACE`] reads with the token
+/// before anything of the build is there.
+const STEPS: [&str; 11] = [
+    PLACE,
+    COMMIT,
     "the tag is the program's version",
     "the packs, from the job that built them",
     TAKE,
@@ -86,17 +89,26 @@ const STEPS: [&str; 10] = [
     "minisign at the pinned version",
     SIGN,
     STANDS,
-    "copy the release to object storage, where it downloads with no credential",
-    "publish the release",
+    COPY,
+    PUBLISH,
 ];
 const KEYED: usize = 4;
+const PLACE: &str = "the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository";
+const COMMIT: &str = "the commit is the one the run is of";
+const COPY: &str = "copy the release to object storage, where it downloads with no credential";
+const PUBLISH: &str = "publish the release";
 const SUMS: &str = "the sum of each pack";
 const TAKE: &str = "the packs are the four the build gave the sums of";
 const STANDS: &str = "nothing of this release stands yet, or the same bytes";
 const SIGN: &str = "sign, and check each signature with the key in the tree";
 
-/// The sum of each part of each job of a release, its comments too.
-const KEPT: [(&str, &str); 37] = [
+/// The sum of the head of a release and of each part of each of its jobs, their
+/// comments too.
+const KEPT: [(&str, &str); 42] = [
+    (
+        "before the jobs",
+        "68efb000f29756f4a932fa62e3435d9e4639d819c27d7eb0746c85ec5c8a8db1",
+    ),
     (
         "proofs: before its steps",
         "1d2cb1ebc7dee38a045444ad441c9ad034c269e5692ee761d1e7197ccd706445",
@@ -106,8 +118,12 @@ const KEPT: [(&str, &str); 37] = [
         "980576152c6a374a458e9ada2c80fa6cdfc438981c1d0380dbc13ff135cdc62e",
     ),
     (
+        "proofs: the commit is the one the run is of",
+        "8ada106531bc3ef264529950c61beeadb534751072f2c30e9f5130c8207f9f89",
+    ),
+    (
         "proofs: Kani at the pinned version",
-        "2c49c55f18400f907ac93d10a0d9c4ab7887ab8452f4a3b3c6a4c28a59e056b3",
+        "eccc1707aa3a002523026158502024b0e3f79240057ceb2104c48450a7ca839d",
     ),
     (
         "proofs: the proofs",
@@ -119,7 +135,15 @@ const KEPT: [(&str, &str); 37] = [
     ),
     (
         "gate: uses: actions/checkout",
-        "980576152c6a374a458e9ada2c80fa6cdfc438981c1d0380dbc13ff135cdc62e",
+        "4f630420cf88bf21ae47e39dc365549512483646288e0c0ea3abdfd87356381d",
+    ),
+    (
+        "gate: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository",
+        "02ee53f813e065d8671f2cb3bd490e3497dca48058653e6e95ee2f6bf072cf3c",
+    ),
+    (
+        "gate: the commit is the one the run is of",
+        "8ada106531bc3ef264529950c61beeadb534751072f2c30e9f5130c8207f9f89",
     ),
     (
         "gate: the tag is the program's version",
@@ -131,11 +155,11 @@ const KEPT: [(&str, &str); 37] = [
     ),
     (
         "gate: node at the pinned version",
-        "6beb3a890edbe786d6d6836ec8ef3d47dd8f01716609331779faa56549258d6a",
+        "8bbb452d5a097cb19ceecb7dbfa4fef2fb1f65c5ce9e3235cb19a19e5abb5f2e",
     ),
     (
         "gate: cargo nextest at the pinned version",
-        "bb9b38b07f072763c0d5f5db0220a97a9d1e70344f4738323495dcbb153784e9",
+        "1696354ca8fc21d3db47e6a7c98e46c6c3df4849d97405fb50ecee02b86f0b5d",
     ),
     (
         "gate: the gate",
@@ -143,7 +167,7 @@ const KEPT: [(&str, &str); 37] = [
     ),
     (
         "gate: minisign at the pinned version",
-        "109f9e335acbe74dfd57a52ff124278ea492113c034411541800513a08527c7f",
+        "e5842d1ea44d80221ac938c55582685c72af34ef43752cb6c58efc1b583f9c69",
     ),
     (
         "gate: the release's own checks",
@@ -159,7 +183,7 @@ const KEPT: [(&str, &str); 37] = [
     ),
     (
         "build: the commit is the one the run is of",
-        "c12c942c27f5045f2d9d162af9af6c51b61efafffc2815f315ae7498507e5277",
+        "8ada106531bc3ef264529950c61beeadb534751072f2c30e9f5130c8207f9f89",
     ),
     (
         "build: the tag is the program's version",
@@ -171,11 +195,11 @@ const KEPT: [(&str, &str); 37] = [
     ),
     (
         "build: minisign and zig at pinned versions",
-        "8738db5283e152dcb8d7b7e140041b874323eb37f60a057b514076ecc46d35cf",
+        "65ee6b040d8f0233250204f3d0cfc10dc3232afb10968d52b0ccbff83c28dba7",
     ),
     (
         "build: rust at the pinned version",
-        "efe1f5c5fcf892b7f1d5d9ddc9c5d6a6ee7fdf86e3f3215ed6215933fe77987d",
+        "31b16dda31aaaf747727b05f6b37986bf66c7e48f72d6c76c6656f141dde6875",
     ),
     (
         "build: the factory's tarball the adapter pin names",
@@ -203,11 +227,15 @@ const KEPT: [(&str, &str); 37] = [
     ),
     (
         "release: uses: actions/checkout",
-        "980576152c6a374a458e9ada2c80fa6cdfc438981c1d0380dbc13ff135cdc62e",
+        "4f630420cf88bf21ae47e39dc365549512483646288e0c0ea3abdfd87356381d",
+    ),
+    (
+        "release: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository",
+        "02ee53f813e065d8671f2cb3bd490e3497dca48058653e6e95ee2f6bf072cf3c",
     ),
     (
         "release: the commit is the one the run is of",
-        "c12c942c27f5045f2d9d162af9af6c51b61efafffc2815f315ae7498507e5277",
+        "8ada106531bc3ef264529950c61beeadb534751072f2c30e9f5130c8207f9f89",
     ),
     (
         "release: the tag is the program's version",
@@ -227,7 +255,7 @@ const KEPT: [(&str, &str); 37] = [
     ),
     (
         "release: minisign at the pinned version",
-        "973f03289a2b30782fa3ccb502a407b1822941304350e0c57cf836c5729e6f3a",
+        "3f23b23aa068ea118a0c62acdb473ab20764bd862821aa27bda11ae587c48d96",
     ),
     (
         "release: sign, and check each signature with the key in the tree",
@@ -235,21 +263,22 @@ const KEPT: [(&str, &str); 37] = [
     ),
     (
         "release: nothing of this release stands yet, or the same bytes",
-        "4cc8faa6e339c08f115bdfe2d61555513a4618b30461179995af40e4ce8da3f6",
+        "3b4f164569b001a9f24edee50a355f8e601a8376fc4fccb86ed99ce1d3776c2d",
     ),
     (
         "release: copy the release to object storage, where it downloads with no credential",
-        "feca3ae60fe644d3f516505f7753db67ccef2c7f3191eb92960d2a4316196f20",
+        "6c899d3b6d7d28706cd26b042f3f2cbff8d4a8c12c9eb90df48f0f4377d95b6d",
     ),
     (
         "release: publish the release",
-        "82933eb41f7373350e121734540a421b68097f214e993de42255c176863a8899",
+        "eb01d8b08d8c2b15027692bf2ea9c8908c342a883d44ce328d1bab96c6ed17b8",
     ),
 ];
 
 /// The names that the job that releases and its steps set in their environment.
-const NAMED: [&str; 11] = [
+const NAMED: [&str; 12] = [
     "TAG",
+    "ACTOR",
     "PACKS",
     "SUMS",
     "INDUSTRY_MINISIGN_SECRET_KEY",
@@ -300,6 +329,8 @@ struct Workflow {
     /// Its lines before the jobs. Here and in a job the comments are left out
     /// and the spaces before a line are kept.
     head: Vec<String>,
+    /// The same with nothing left out.
+    whole: Vec<String>,
     jobs: Vec<Job>,
 }
 
@@ -370,12 +401,16 @@ impl Job {
     }
 
     /// The names of its steps after the checkout, which comes first and keeps
-    /// no token.
+    /// no token. Where the job looks at the tag's place it takes the whole history.
     fn named(&self) -> Vec<String> {
         let steps = self.steps();
+        let mut takes = vec!["        with:", "          persist-credentials: false"];
+        if steps[1][0].ends_with(PLACE) {
+            takes.push("          fetch-depth: 0");
+        }
         assert_eq!(
             steps[0][1..],
-            ["        with:", "          persist-credentials: false"],
+            takes,
             "{}: the checkout keeps no token",
             self.at
         );
@@ -410,12 +445,14 @@ fn expressions(lines: &[&str]) -> Vec<String> {
     lines.iter().flat_map(of).collect()
 }
 
+/// GitHub reads the names in an expression in small letters and in capitals alike.
 fn rights(line: &str) -> bool {
     let bare: String = line
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
         .collect();
-    bare.contains(":write") || (bare.contains("secrets") && bare != NAMES)
+    let small = bare.to_lowercase();
+    small.contains(":write") || (small.contains("secrets") && bare != NAMES)
 }
 
 /// The lines under a key, up to the next one that stands as far left.
@@ -431,10 +468,13 @@ fn under<'a>(lines: &'a [String], key: &str) -> Vec<&'a str> {
 
 /// Fails where one of `lines` stands at `left` and is no key of `known`.
 fn only_keys(at: &str, lines: &[String], left: usize, known: &[&str]) {
+    let mut keys = Vec::new();
     for line in lines {
         if line.len() - line.trim_start().len() <= left {
             let key = line.split(':').next().unwrap().trim_start();
             assert!(known.contains(&key), "{at}: a key not known here: {line}");
+            assert!(!keys.contains(&key), "{at}: a key twice: {line}");
+            keys.push(key);
         }
     }
 }
@@ -442,10 +482,20 @@ fn only_keys(at: &str, lines: &[String], left: usize, known: &[&str]) {
 fn read(file: &str) -> Workflow {
     let path = workspace_root().join(".github/workflows").join(file);
     let text = std::fs::read_to_string(path).unwrap();
+    // YAML ends a line, and a comment with it, at characters where `lines` does not.
+    let odd = |c: char| c != '\n' && (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+    assert!(!text.contains(odd), "{file}: a character that is no text");
+    for escape in ["\\x", "\\u", "\\U"] {
+        assert!(
+            !text.contains(escape),
+            "{file}: a letter written as {escape}"
+        );
+    }
     let says = |l: &str| !l.trim().is_empty() && !l.trim_start().starts_with('#');
     let mut lines = text.lines().map(str::to_owned);
-    let head = lines.by_ref().take_while(|l| l != "jobs:");
-    let head: Vec<String> = head.filter(|l| says(l)).collect();
+    let whole = lines.by_ref().take_while(|l| l != "jobs:");
+    let whole: Vec<String> = whole.collect();
+    let head: Vec<String> = whole.iter().filter(|l| says(l)).cloned().collect();
     only_keys(file, &head, 0, &HEAD);
     let mut jobs: Vec<Job> = Vec::new();
     for line in lines {
@@ -474,6 +524,7 @@ fn read(file: &str) -> Workflow {
     Workflow {
         file: file.to_owned(),
         head,
+        whole,
         jobs,
     }
 }
@@ -541,7 +592,12 @@ fn only_the_job_that_releases_has_rights_and_it_runs_on_a_hosted_machine() {
                 );
             }
             if job.has_rights() {
-                assert_eq!(job.says("runs-on"), Some(HOSTED), "{}", job.at);
+                assert_eq!(
+                    job.says("runs-on"),
+                    Some(HOSTED),
+                    "{}: it can write, has an environment or takes a secret",
+                    job.at
+                );
                 with.push(job.at.clone());
             }
         }
@@ -645,13 +701,15 @@ fn the_oracle_runs_once_the_names_list_is_removed() {
     assert_eq!(last, names, "{}", verify.at);
 }
 
-/// Each job of a release, in its parts: what stands before its steps, and each
-/// step, with its comments.
+/// The head of a release, and each of its jobs in its parts: what stands before
+/// its steps, and each step, with its comments.
 #[test]
 fn each_part_of_a_release_is_the_one_kept_here() {
     let flow = read("release.yml");
     let row = |(name, sum): (&str, &str)| format!("    ({name:?}, {sum:?}),\n");
-    let found: Vec<(String, String)> = flow.jobs.iter().flat_map(Job::sums).collect();
+    let head: Vec<&str> = flow.whole.iter().map(String::as_str).collect();
+    let mut found = vec![("before the jobs".to_owned(), sum(&head))];
+    found.extend(flow.jobs.iter().flat_map(Job::sums));
     let found: Vec<String> = found.iter().map(|(n, s)| row((n, s))).collect();
     let kept = KEPT.map(row);
     let new: String = found
@@ -686,14 +744,15 @@ fn sum(step: &[&str]) -> String {
     said.split(' ').next().unwrap().to_owned()
 }
 
-/// Each job looks at the tag itself, before anything else.
+/// Every job of a release, whatever its name, compares its checkout with the run's
+/// commit before it runs anything of the repository, and stops for another. The gate
+/// and the job that releases look first where the tag stands. All but the proofs look
+/// at the tag's version.
 #[test]
-fn every_job_of_a_release_begins_with_the_tag() {
+fn every_job_of_a_release_works_on_the_tagged_commit() {
     let flow = read("release.yml");
     let tag = "the tag is the program's version";
-    let commit = "the commit is the one the run is of";
     let look = flow.jobs[1].script(tag);
-    assert_eq!(flow.jobs[1].named()[0], tag);
     let lines: Vec<&str> = look.lines().collect();
     assert!(
         lines.len() == 3 && lines[0].starts_with("[[ $TAG =~ ^v[0-9]+"),
@@ -706,15 +765,449 @@ fn every_job_of_a_release_begins_with_the_tag() {
     for line in [lines[0], lines[2]] {
         assert!(line.ends_with(" >&2; exit 1; }"), "{line}");
     }
-    for job in &flow.jobs[2..] {
-        assert_eq!(job.named()[..2], [commit, tag], "{}", job.at);
-        assert!(job.script(tag).starts_with(&look), "{}", job.at);
-        let same = job.script(commit);
-        assert!(
-            same.starts_with(r#"[ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || {"#)
-                && same.ends_with(" >&2; exit 1; }\n"),
-            "{same}"
+    let first: [&[&str]; 4] = [
+        &[COMMIT],
+        &[PLACE, COMMIT, tag],
+        &[COMMIT, tag],
+        &[PLACE, COMMIT, tag],
+    ];
+    for (job, first) in flow.jobs.iter().zip(first) {
+        assert_eq!(job.named()[..first.len()], *first, "{}", job.at);
+        if first.contains(&tag) {
+            assert!(job.script(tag).starts_with(&look), "{}", job.at);
+        }
+    }
+    let at = Folder::new("workflows-commit");
+    at.stand_in("git", "[ \"$*\" = 'rev-parse HEAD' ] && echo \"$HERE\"");
+    for job in &flow.jobs {
+        assert_eq!(job.step(COMMIT).len(), 3, "{}", job.at);
+        let script = job.script(COMMIT);
+        for (here, well) in [(ONE, true), (TWO, false), ("", false)] {
+            let (ended, said) = at.runs(&script, &[("GITHUB_SHA", ONE), ("HERE", here)]);
+            assert_eq!(ended, well, "{}: {here}: {said}", job.at);
+        }
+    }
+}
+
+/// No step of a workflow has a name twice, and one that uses an action says what the
+/// action is given and nothing else: no environment.
+#[test]
+fn each_step_has_its_own_name_and_an_action_has_no_environment() {
+    for flow in every_workflow() {
+        for job in &flow.jobs {
+            let steps = job.steps();
+            let mut names: Vec<&str> = steps.iter().map(|s| s[0]).collect();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), steps.len(), "{}: a name twice", job.at);
+            for step in steps {
+                let keys = step.iter().filter_map(|l| {
+                    let key = l.strip_prefix("      - ").or(l.strip_prefix("        "));
+                    key.filter(|k| !k.starts_with(' '))
+                });
+                let keys: Vec<&str> = keys.map(|k| k.split(':').next().unwrap()).collect();
+                if keys.contains(&"uses") {
+                    let known = ["name", "id", "uses", "with"];
+                    let all = keys.iter().all(|k| known.contains(k));
+                    assert!(all, "{}: {}: {keys:?}", job.at, step[0]);
+                }
+            }
+        }
+    }
+}
+
+const ONE: &str = "1111111111111111111111111111111111111111";
+const TWO: &str = "2222222222222222222222222222222222222222";
+
+/// A folder of a test's own, where stand-ins come before the programs of the computer.
+struct Folder(testing::TestDir);
+
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let at = testing::TestDir::new(name);
+        std::fs::create_dir_all(at.join("bin")).unwrap();
+        Folder(at)
+    }
+
+    /// Puts `script` in the place of the program `name`.
+    fn stand_in(&self, name: &str, script: &str) {
+        let path = self.0.join("bin").join(name);
+        std::fs::write(&path, format!("#!/bin/bash\n{script}")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Runs `script` here as the runner does, with the stand-ins before the programs of
+    /// the computer: whether it ended well, and what it said.
+    fn runs(&self, script: &str, env: &[(&str, &str)]) -> (bool, String) {
+        let path = std::env::var("PATH").unwrap();
+        let out = Command::new("bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", script])
+            .current_dir(&*self.0)
+            .env("PATH", format!("{}:{path}", self.0.join("bin").display()))
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(said).unwrap())
+    }
+}
+
+/// The token that the stand-ins look for, and what one that asks GitHub does first: the
+/// token comes in on standard input and is no argument.
+const TOKEN: &str = "made-up-token";
+const ASKS: &str = r#"[[ $* != *made-up-token* ]] || { echo "the token is an argument" >&2; exit 90; }
+[ "$(cat)" = 'header = "Authorization: Bearer made-up-token"' ] || { echo "no token" >&2; exit 91; }
+"#;
+
+/// Where a tag stands: tag, commit, main, the branch of a minor and its commit, the
+/// published finals, and whether it goes on.
+type Place<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, bool);
+
+/// A commit on main has any tag, and one elsewhere none. On its minor's branch it has an
+/// alpha's or a beta's, and a patch's once main holds a candidate or a final of a higher
+/// minor and the patch holds the last published final of its own.
+#[test]
+fn a_release_is_of_a_commit_on_main_or_on_its_minors_branch() {
+    let at = Folder::new("workflows-stands");
+    let answers = r#"case "$*" in
+  *"/$REPO/collaborators/$ACTOR/permission") [ "$ROLE" != none ] || exit 22; printf '{"permission": "%s"}' "$ROLE" ;;
+  *"/$REPO/releases?per_page=100&page=1") [ "$FINALS" != none ] || exit 22; printf '%s' "$FINALS" ;;
+  *"/$REPO/releases?per_page=100&page=2") echo '[]' ;;
+  *) exit 22 ;;
+esac"#;
+    at.stand_in("curl", &format!("{ASKS}{answers}"));
+    let git = "git init -q . && git config user.name a && git config user.email a@example.com
+        new() { git commit -q --allow-empty -m \"$1\"; git update-ref \"refs/at/$1\" HEAD; [ $# = 1 ] || git tag -a -m x \"$2\"; }
+        on() { git checkout -q --detach \"refs/at/$1\"; }
+        new base; new first v2.3.0; new early v2.4.0-alpha.1; new candidate v2.4.0-rc.1
+        new second v2.4.0; new ninth v2.9.0; new tenth v2.10.0
+        on first; new patch v2.3.1; new next v2.3.10; on first; new again
+        on ninth; new patch-9; on tenth; new patch-10; on base; new other";
+    let (made, said) = at.runs(git, &[]);
+    assert!(made, "{said}");
+    let run = |look: &str, (tag, commit, main, branch, finals, _): Place, who: (&str, &str)| {
+        let (line, tip) = branch.split_once(' ').unwrap();
+        let put = format!(
+            "git for-each-ref --format='delete %(refname)' refs/remotes | git update-ref --stdin
+             git update-ref refs/remotes/origin/main refs/at/{main}
+             git update-ref refs/remotes/origin/{line} refs/at/{tip}
+             git checkout -q --detach refs/at/{commit}"
         );
+        let (out, said) = at.runs(&put, &[]);
+        assert!(out, "{said}");
+        let row = |t: &str| {
+            let pre = t.contains('-');
+            format!(r#"{{"tag_name": "{t}", "draft": false, "prerelease": {pre}}}"#)
+        };
+        let list = finals.split(' ').map(row).collect::<Vec<_>>().join(", ");
+        let list = match finals {
+            "none" | "{}" => finals.to_owned(),
+            "" => "[]".to_owned(),
+            _ => format!("[{list}]"),
+        };
+        let env = [
+            ("TAG", tag),
+            ("ACTOR", who.0),
+            ("ROLE", who.1),
+            ("REPO", "o/r"),
+            ("GH_TOKEN", TOKEN),
+            ("FINALS", &list),
+        ];
+        at.runs(look, &env)
+    };
+    let person = ("person-1", "admin");
+    let (own, both) = ("v2.3 next", "v2.3.0 v2.3.1 v2.4.0");
+    let places: [Place; 32] = [
+        ("v2.3.0", "first", "second", own, "none", true),
+        ("v2.4.0-rc.1", "candidate", "tenth", own, "none", true),
+        ("v2.4.0-alpha.1", "early", "second", own, "none", true),
+        ("v2.3.2-alpha.1", "next", "first", own, "none", true),
+        ("v2.3.2-beta.2", "next", "first", own, "none", true),
+        ("v2.4.0-alpha.1", "next", "first", own, "none", false),
+        ("v2.3.2-alpha.1", "other", "tenth", own, "none", false),
+        // A patch, once main holds a candidate or a final of a higher minor.
+        ("v2.3.1", "patch", "first", own, "v2.3.0", false),
+        ("v2.3.1", "patch", "early", own, "v2.3.0", false),
+        ("v2.3.1", "patch", "candidate", own, "v2.3.0", true),
+        ("v2.3.1-rc.1", "patch", "candidate", own, "v2.3.0", true),
+        ("v2.3.1", "patch", "second", own, "v2.3.0 v2.4.0", true),
+        (
+            "v2.9.1",
+            "patch-9",
+            "ninth",
+            "v2.9 patch-9",
+            "v2.9.0",
+            false,
+        ),
+        ("v2.9.1", "patch-9", "tenth", "v2.9 patch-9", "v2.9.0", true),
+        (
+            "v2.10.1",
+            "patch-10",
+            "ninth",
+            "v2.10 patch-10",
+            "v2.10.0",
+            false,
+        ),
+        (
+            "v2.10.1",
+            "patch-10",
+            "tenth",
+            "v2.10 patch-10",
+            "v2.10.0",
+            false,
+        ),
+        ("v2.3.1", "patch", "second", "v2.4 next", "v2.3.0", false),
+        // The first final of a minor stands on main alone.
+        ("v2.3.0", "patch", "second", own, "v2.3.0", false),
+        ("v2.3.0-rc.1", "patch", "second", own, "v2.3.0", false),
+        ("v2.4.1", "patch", "tenth", own, "v2.4.0", false),
+        ("v2.4.1", "patch", "tenth", "v2.4 second", "v2.4.0", false),
+        // It holds the last published final of its minor.
+        ("v2.3.1", "other", "second", "v2.3 other", "v2.3.0", false),
+        ("v2.3.2", "next", "second", own, both, true),
+        ("v2.3.2", "again", "second", "v2.3 again", both, false),
+        ("v2.3.1", "patch", "second", own, both, true),
+        ("v2.3.11", "next", "second", own, "v2.3.9 v2.3.10", true),
+        ("v2.3.1", "patch", "second", own, "v2.4.0", false),
+        ("v2.3.1", "patch", "second", own, "v2.3.0-rc.1", false),
+        // What cannot be read stops it.
+        ("v2.3.1", "patch", "second", own, "", false),
+        ("v2.3.1", "patch", "second", own, "none", false),
+        ("v2.3.1", "patch", "second", own, "{}", false),
+        ("v2.3.01", "patch", "second", own, "v2.3.0", false),
+    ];
+    let people = [
+        ("person-1", "write"),
+        ("person-1", "none"),
+        ("", "admin"),
+        ("made-up[bot]", "admin"),
+    ];
+    let flow = read("release.yml");
+    for job in [&flow.jobs[1], &flow.jobs[3]] {
+        let look = job.script(PLACE);
+        assert!(look.lines().any(|l| l.trim() == PLAIN), "{}", job.at);
+        for ask in ["git merge-base", "git tag"] {
+            assert!(!look.contains(ask), "{}: {ask} by itself", job.at);
+        }
+        for place in places {
+            let (ended, said) = run(&look, place, person);
+            assert_eq!(ended, place.5, "{}: {place:?}: {said}", job.at);
+        }
+        // The person who sees the tag stand there reads why it does not count.
+        let (_, said) = run(&look, places[26], person);
+        assert!(said.contains("v2.3.0 is not published"), "{said}");
+        for who in people {
+            let (ended, said) = run(&look, places[0], who);
+            assert!(!ended, "{}: {who:?}: {said}", job.at);
+        }
+        // What an earlier run left in the clone puts no commit on main.
+        let place = ("v9.0.0", "other", "second", own, "none", false);
+        for (forge, back) in [
+            (
+                "git replace --graft refs/at/second refs/at/other",
+                "git replace -d $(git rev-parse refs/at/second)",
+            ),
+            (
+                "echo $(git rev-parse refs/at/second refs/at/other) >.git/info/grafts",
+                "rm .git/info/grafts",
+            ),
+        ] {
+            let seen = "git merge-base --is-ancestor refs/at/other refs/at/second";
+            let (forged, said) = at.runs(&format!("{forge}\n{seen}"), &[]);
+            assert!(forged, "{forge}: {said}");
+            let (ended, said) = run(&look, place, person);
+            assert!(!ended, "{}: {forge}: {said}", job.at);
+            assert!(at.runs(back, &[]).0, "{back}");
+        }
+        assert!(at.runs("git tag -l 'v*' | xargs git tag -d", &[]).0);
+        let (ended, said) = run(&look, places[11], person);
+        assert!(!ended, "{}: a clone without tags: {said}", job.at);
+        let tags = "git tag -a -m x v2.3.0 refs/at/first; git tag -a -m x v2.4.0-rc.1 refs/at/candidate
+            git tag -a -m x v2.4.0-alpha.1 refs/at/early; git tag -a -m x v2.4.0 refs/at/second
+            git tag -a -m x v2.9.0 refs/at/ninth; git tag -a -m x v2.10.0 refs/at/tenth; git tag -a -m x v2.3.1 refs/at/patch; git tag -a -m x v2.3.10 refs/at/next";
+        assert!(at.runs(tags, &[]).0);
+    }
+}
+
+/// git as the look where the tag stands asks it: by the commits themselves.
+const PLAIN: &str = "GIT_GRAFT_FILE=/dev/null git --no-replace-objects -c core.commitGraph=false -c advice.graftFileDeprecated=false \"$@\"";
+
+/// Each call of curl goes where it says: none passes over a certificate, by a proxy or by
+/// settings kept in a file, and one that an answer may send on stays at https. In a
+/// release the token goes in on standard input, no answer sends it on, and each call
+/// begins with `-q`, the one place where it keeps curl from the file of settings in the
+/// home folder.
+#[test]
+fn the_calls_of_a_workflow_go_where_they_say() {
+    for flow in every_workflow() {
+        for job in &flow.jobs {
+            let text = job.lines.join("\n").replace("\\\n", " ");
+            for line in text.lines() {
+                let small = line.to_lowercase();
+                for word in ["prox", "curlrc", "curl_home", "--ins"] {
+                    assert!(!small.contains(word), "{}: {line}", job.at);
+                }
+                if flow.file == "release.yml" && line.contains("$GH_TOKEN") {
+                    let sent = r#"printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -q -sS "#;
+                    let one = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                    assert!(
+                        one.contains(sent) && one.contains(" -K - "),
+                        "{}: {line}",
+                        job.at
+                    );
+                    assert_eq!(line.matches("GH_TOKEN").count(), 1, "{}: {line}", job.at);
+                }
+                let words: Vec<&str> = line.split_whitespace().collect();
+                // Behind a `#` stands a comment.
+                let said = words.iter().take_while(|w| **w != "#");
+                for (at, word) in said.enumerate() {
+                    if flow.file == "release.yml"
+                        && word.rsplit(['(', '"', '`', '=', ';']).next() == Some("curl")
+                    {
+                        let next = words.get(at + 1);
+                        assert_eq!(next, Some(&"-q"), "{}: {line}", job.at);
+                    }
+                }
+                let call = |w: &&str| {
+                    ["curl", "github"]
+                        .iter()
+                        .any(|c| w.trim_start_matches(|c| "$(\"".contains(c)).ends_with(c))
+                };
+                let Some(from) = words.iter().position(call) else {
+                    continue;
+                };
+                let given = words[from..].iter().skip(1).take_while(|w| **w != "|");
+                let given: Vec<&str> = given.copied().collect();
+                let has = |letter: char| {
+                    let short = |w: &&str| w.starts_with('-') && !w.starts_with("--");
+                    given
+                        .iter()
+                        .filter(|w| short(w))
+                        .any(|w| w.contains(letter))
+                };
+                assert!(!has('k') && !has('x'), "{}: {line}", job.at);
+                let asks = ["api.github.com", "uploads.github.com", "$api"];
+                if flow.file == "release.yml" && asks.iter().any(|a| line.contains(a)) {
+                    let by =
+                        words[from].ends_with("github") || line.contains(r#""$GH_TOKEN" | curl "#);
+                    assert!(by, "{}: a question without `github`: {line}", job.at);
+                }
+                if has('L') || given.iter().any(|w| w.starts_with("--loc")) {
+                    let https = given.windows(2).any(|w| w == ["--proto", "'=https'"]);
+                    let token = has('K') || words[from].ends_with("github");
+                    let release = flow.file == "release.yml";
+                    assert!(https && !(release && token), "{}: {line}", job.at);
+                }
+            }
+        }
+    }
+}
+
+/// curl as the steps that copy and publish call it. GitHub says for the tag's commit
+/// the next line of `answers`; every other call that sends something is a line of
+/// `sent`, and the storage gives back what was put there.
+const SENDS: &str = r#"[[ $* != *made-up-token* ]] || exit 90
+asks() { [ "$(cat)" = 'header = "Authorization: Bearer made-up-token"' ] || exit 91; }
+all="$*" out='' put='' url='' code=''
+while [ $# -gt 0 ]; do
+  case $1 in -o) out=$2; shift ;; -T) put=$2; shift ;; -w) code=1; shift ;; https:*) url=$1 ;; esac
+  shift
+done
+case $url in
+  *"/$REPO/commits/refs/tags/$TAG")
+    asks; [[ $all == *application/vnd.github.sha* ]] || exit 22
+    answer=$(head -n 1 answers); sed -i 1d answers
+    [ "$answer" != none ] || exit 22
+    printf '%s' "$answer" ;;
+  https://storage/*)
+    kept=storage/$(tr / _ <<<"${url#https://storage/}")
+    if [ -n "$put" ]; then
+      cat >/dev/null; mkdir -p storage; cp "$put" "$kept"; echo "put ${url#https://storage/}" >>sent
+    elif [ -e "$kept" ]; then
+      cp "$kept" "$out"; [ -z "$code" ] || printf 200
+    else
+      [ -n "$code" ] || exit 22
+      printf 404
+    fi ;;
+  *) asks; echo $all >>sent; echo '{"id": 7}' ;;
+esac"#;
+
+/// GitHub is asked for the tag's commit before the first file is copied, before
+/// `latest` names the tag and before the draft is published. Without an answer that is
+/// the run's commit nothing goes on, and the words say what is left.
+#[test]
+fn a_release_goes_out_only_while_its_tag_names_the_commit_of_the_run() {
+    let flow = read("release.yml");
+    let release = &flow.jobs[3];
+    let (copy, publish) = (release.script(COPY), release.script(PUBLISH));
+    let run = |script: &str, answers: &[&str]| {
+        let at = Folder::new("workflows-sends");
+        at.stand_in("curl", SENDS);
+        std::fs::create_dir(at.0.join("dist")).unwrap();
+        std::fs::write(at.0.join("dist/one"), "one").unwrap();
+        std::fs::write(at.0.join("answers"), answers.join("\n") + "\n").unwrap();
+        let folder = at.0.display().to_string();
+        let dist = format!("{folder}/dist");
+        let env = [
+            ("TAG", "v2.3.0"),
+            ("REPO", "o/r"),
+            ("GH_TOKEN", TOKEN),
+            ("GITHUB_SHA", ONE),
+            ("GITHUB_ENV", "/dev/null"),
+            ("RUNNER_TEMP", &folder),
+            ("DIST", &dist),
+            ("RELEASES_ROOT", "https://storage"),
+            ("RELEASES_REGION", "here"),
+            ("INDUSTRY_RELEASES_S3_ACCESS_KEY", "made-up"),
+            ("INDUSTRY_RELEASES_S3_SECRET_KEY", "made-up"),
+            ("PRERELEASE", "false"),
+            ("MAKE_LATEST", "true"),
+        ];
+        let (ended, said) = at.runs(script, &env);
+        let sent = std::fs::read_to_string(at.0.join("sent")).unwrap_or_default();
+        (ended, said, sent)
+    };
+
+    let (ended, said, sent) = run(&copy, &[ONE, ONE]);
+    assert!(ended, "{said}");
+    assert_eq!(sent, "put v2.3.0/one\nput latest\n", "{said}");
+    let (ended, said, sent) = run(&publish, &[ONE]);
+    assert!(ended, "{said}");
+    assert!(!sent.contains("target_commitish"), "{sent}");
+    let sent: Vec<&str> = sent.lines().collect();
+    assert_eq!(
+        sent.len(),
+        3,
+        "a draft, its file and its publishing: {sent:?}"
+    );
+    // Nobody sees the release before its files are there.
+    assert!(sent[0].contains("-X POST") && sent[0].contains(r#""draft": true"#));
+    assert!(sent[1].contains("/releases/7/assets?name=one"));
+    assert!(sent[2].contains("-X PATCH") && sent[2].contains(r#""draft": false"#));
+    assert!(sent[2].contains(r#""make_latest": "true""#), "{}", sent[2]);
+
+    let long = format!("{ONE}1");
+    for answer in [TWO, "none", "", "1111111", &long, "no commit"] {
+        let named = if answer == TWO { TWO } else { "unknown" };
+        let words = format!("the commit of v2.3.0 is {named}, the run is of {ONE}; ");
+        let (ended, said, sent) = run(&copy, &[answer, ONE]);
+        assert!(!ended && sent.is_empty(), "{answer}: {sent}");
+        let left = "this run copied and published nothing; what an earlier run left still stands";
+        assert!(said.contains(&format!("{words}{left}")), "{said}");
+
+        let (ended, said, sent) = run(&copy, &[ONE, answer]);
+        assert!(!ended && sent == "put v2.3.0/one\n", "{answer}: {sent}");
+        let left = "the files of v2.3.0 stand in the storage, latest does not name it";
+        assert!(said.contains(&format!("{words}{left}")), "{said}");
+
+        let (ended, said, sent) = run(&publish, &[answer]);
+        assert!(!ended && !sent.contains("PATCH"), "{answer}: {sent}");
+        assert!(sent.contains("/releases/7/assets?name=one"), "{sent}");
+        assert!(
+            said.contains("the draft of v2.3.0 stays unpublished"),
+            "{said}"
+        );
+        assert!(said.contains(&words), "{said}");
     }
 }
 
@@ -773,7 +1266,8 @@ fn the_job_that_builds_hands_over_four_packs_and_the_sum_of_each() {
 }
 
 /// The gate and the build see the tag's name and nothing else of the run.
-/// The steps of the release that hold a key or the token come last.
+/// The steps of the release that hold a key or the token come last, but for the look
+/// where the tag stands, which reads with the token.
 #[test]
 fn a_job_of_a_release_reads_the_values_it_is_known_to_need() {
     let flow = read("release.yml");
@@ -794,8 +1288,14 @@ fn a_job_of_a_release_reads_the_values_it_is_known_to_need() {
         } else {
             steps.len()
         };
+        let place = format!("      - name: {PLACE}");
+        let (looks, before): (Vec<_>, Vec<_>) = steps[..keyed].iter().partition(|s| s[0] == place);
+        for look in looks {
+            let known = ["github.actor", "github.token", "github.repository"];
+            assert_eq!(expressions(look), known, "{}", job.at);
+        }
         let mut plain = own;
-        plain.extend(steps[..keyed].concat());
+        plain.extend(before.into_iter().flatten());
         for e in expressions(&plain) {
             let known = tag(&e)
                 || when.contains(&e)
