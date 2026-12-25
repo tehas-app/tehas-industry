@@ -410,6 +410,20 @@ impl Sites {
         })
     }
 
+    /// Whether the console socket of `repo`'s row takes a connection now.
+    /// One look, with nothing sent and no waiting for a host that starts.
+    pub fn takes_calls(&self, repo: &str) -> bool {
+        let want = repo.trim().to_lowercase();
+        self.inner.rows().is_ok_and(|rows| {
+            let mut rows = rows.rows.iter();
+            let row = rows.find(|row| row.repository.to_lowercase() == want);
+            row.is_some_and(|row| {
+                let sock = self.inner.sock_dir(&row.id).join(Socket::Console.name());
+                std::os::unix::net::UnixStream::connect(sock).is_ok()
+            })
+        })
+    }
+
     /// [`Self::credentials`] with its waiting told by an injected clock:
     /// each round asks `standing` whether the console socket answers a
     /// connect, and asks `clock` for the seconds gone so far. The
@@ -1643,6 +1657,23 @@ mod tests {
         let port = sites.credentials_for("acme/web", &shipped(), bound);
         assert!(port.is_err_and(|e| e.starts_with(super::UNITS)));
         assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A row takes calls while its host holds the console socket, under any
+    /// spelling of its repository.
+    #[test]
+    fn a_row_takes_calls_while_its_host_stands() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let sites = folder.sites();
+        assert!(!sites.takes_calls("acme/web"), "nothing stands");
+        let dir = sites.inner.sock_dir("1234abcd");
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = std::os::unix::net::UnixListener::bind(dir.join(Socket::Console.name()));
+        let host = host.unwrap();
+        assert!(sites.takes_calls("acme/web") && sites.takes_calls(" ACME/Web "));
+        assert!(!sites.takes_calls("acme/api"), "no row names it");
+        drop(host);
+        assert!(!sites.takes_calls("acme/web"), "its host is gone");
     }
 
     /// Each fail-closed line of its own: no row names the repository, the

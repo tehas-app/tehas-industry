@@ -1359,6 +1359,14 @@ impl web::CredentialOpener for HomeCredentials {
             SIGN_IN_OPEN,
         )?))
     }
+
+    fn home_row(&self) -> web::HomeRow {
+        match &self.repo {
+            None => web::HomeRow::None,
+            Some(repo) if self.sites.takes_calls(repo) => web::HomeRow::Takes,
+            Some(_) => web::HomeRow::Starting,
+        }
+    }
 }
 
 /// The reads, from `dir` as the settings' writes name them.
@@ -1520,6 +1528,32 @@ mod tests {
         people_s_listener, serve_refusal, until_the_end,
     };
     use std::collections::BTreeMap;
+
+    /// The home row takes a sign-in while its host holds the console socket. A
+    /// workshop with no factory has no home row.
+    #[test]
+    fn the_home_row_is_looked_at_where_its_host_stands() {
+        use workshop::web::{CredentialOpener as _, HomeRow};
+
+        let dir = testing::TestDir::new("main-home-row");
+        let rows = dir.path().join("rows.json");
+        let row = r#"{"id": "1234abcd", "place": "host", "repository": "acme/web"}"#;
+        std::fs::write(&rows, format!(r#"{{"api": 1, "rows": [{row}]}}"#)).unwrap();
+        let sites = port_site::sites::Sites::at(&rows, dir.path()).unwrap();
+        let of = |repo: Option<&str>| super::HomeCredentials {
+            sites: sites.clone(),
+            repo: repo.map(str::to_owned),
+        };
+        let home = of(Some("acme/web"));
+        assert_eq!(home.home_row(), HomeRow::Starting);
+        let sockets = dir.path().join("1234abcd/sock");
+        std::fs::create_dir_all(&sockets).unwrap();
+        let host = std::os::unix::net::UnixListener::bind(sockets.join("console.sock")).unwrap();
+        assert_eq!(home.home_row(), HomeRow::Takes);
+        assert_eq!(of(None).home_row(), HomeRow::None);
+        drop(host);
+        assert_eq!(home.home_row(), HomeRow::Starting);
+    }
 
     /// A socket that was handed over is answered, each as its own. The whole
     /// program cannot show it here: it serves two users a test is not.

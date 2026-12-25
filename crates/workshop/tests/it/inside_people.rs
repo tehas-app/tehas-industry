@@ -3,15 +3,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use interface_inside::{Call, Reads};
+use interface_inside::{Call, PeopleError, Reads, SignedIn as SignedInHere};
+use interface_model::hello::{Hello, OriginSite};
+use interface_model::people::Secret;
+use serde_json::json;
 use tehas_ports::fake::World;
-use tehas_ports::{AccountKind, At, Outcome, Passing, Pool, Sent, Standing};
+use tehas_ports::{
+    Account, AccountId, AccountKind, AppFacts, AppMade, At, Credentials, Got, Login, Minted,
+    Outcome, Passing, Pool, Realm, Report, Reports, Scope, Sent, SetupCode, SignInCode, SignedIn,
+    Standing, Token, WebLink,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use workshop::Moment;
-use workshop_auth::Person;
+use workshop::web::{CredentialOpener, HomeRow};
+use workshop_auth::{Person, TRADES_MAX};
 use workshop_sync::ticket_chat::Setup;
 
 use crate::inside::{FACTORY_SITE, PERSON, Workshop};
@@ -341,4 +351,526 @@ async fn without_its_socket_the_call_is_nowhere() {
     }
     // Nothing listens where its socket would be.
     assert!(!w.socket.exists());
+}
+
+/// What the home row's adapter answers a trade.
+type Answer = Box<dyn Fn(&str) -> Got<SignedIn> + Send + Sync>;
+
+/// The home row, whose adapter answers a code by `answer`, once `gate` lets it.
+struct Row {
+    takes: AtomicBool,
+    looks: AtomicU32,
+    answer: Answer,
+    gate: (Mutex<bool>, Condvar),
+    /// Each trade: the code, and the address it came back to.
+    asked: Mutex<Vec<(String, String)>>,
+}
+
+/// Lets every trade of a row go on when it is dropped.
+struct Gate(Arc<Row>);
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        *self.0.gate.0.lock().unwrap() = false;
+        self.0.gate.1.notify_all();
+    }
+}
+
+impl Row {
+    fn of(answer: impl Fn(&str) -> Got<SignedIn> + Send + Sync + 'static) -> Arc<Row> {
+        Arc::new(Row {
+            takes: AtomicBool::new(true),
+            looks: AtomicU32::new(0),
+            answer: Box::new(answer),
+            gate: Default::default(),
+            asked: Mutex::default(),
+        })
+    }
+
+    /// One that takes the code "good" for `login` and refuses each other.
+    fn good() -> Arc<Row> {
+        Row::of(|code| match code {
+            "good" => Ok(signed_in("person-3", Some("9"), FAR)),
+            _ => Err(Outcome::Forbidden),
+        })
+    }
+
+    fn shut(self: &Arc<Self>) -> Gate {
+        *self.gate.0.lock().unwrap() = true;
+        Gate(Arc::clone(self))
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+const FAR: i64 = 4_000_000_000;
+const TOKEN: &str = "hush-token";
+/// A state as the program makes it.
+const STATE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn signed_in(login: &str, account: Option<&str>, ends: i64) -> SignedIn {
+    let mut who = Account::new(Realm::CodeHost, Login::new(login), AccountKind::Person);
+    who.id = account.map(AccountId::new);
+    SignedIn::new(
+        who,
+        Token::new(tehas_ports::Secret::new(TOKEN), At::new(ends)),
+    )
+}
+
+/// The row as the workshop opens it.
+struct Opener(Arc<Row>);
+
+impl CredentialOpener for Opener {
+    fn open(&self) -> Result<Box<dyn Credentials>, String> {
+        if !self.0.takes.load(SeqCst) {
+            return Err("the row's sockets do not stand".to_owned());
+        }
+        Ok(Box::new(Port(Arc::clone(&self.0))))
+    }
+
+    fn home_row(&self) -> HomeRow {
+        self.0.looks.fetch_add(1, SeqCst);
+        match self.0.takes.load(SeqCst) {
+            true => HomeRow::Takes,
+            false => HomeRow::Starting,
+        }
+    }
+}
+
+struct Port(Arc<Row>);
+
+impl Reports for Port {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        Err(Outcome::Forbidden)
+    }
+}
+
+impl Credentials for Port {
+    fn app(&mut self) -> Got<AppFacts> {
+        Err(Outcome::Forbidden)
+    }
+    fn is_group(&mut self, _: &Login) -> Got<bool> {
+        Err(Outcome::Forbidden)
+    }
+    fn mint(&mut self, _: Scope) -> Got<Minted> {
+        Err(Outcome::Forbidden)
+    }
+    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
+        let asked = (code.as_str().to_owned(), back.as_str().to_owned());
+        self.0.asked.lock().unwrap().push(asked);
+        let shut = self.0.gate.0.lock().unwrap();
+        drop(self.0.gate.1.wait_while(shut, |shut| *shut).unwrap());
+        (self.0.answer)(code.as_str())
+    }
+    fn app_made(&mut self, _: &SetupCode) -> Got<AppMade> {
+        Err(Outcome::Forbidden)
+    }
+}
+
+/// A workshop that signs people in through `row`.
+async fn door(row: &Arc<Row>) -> Rig {
+    let r = rig(false).await;
+    // The made-up site knows no one who signs in here. It hides its
+    // repository from them, where it would refuse their token.
+    r.persons.hide(true);
+    r.w.app.sign_in_via("client-id".into());
+    r.w.app.credential_via(Arc::new(Opener(Arc::clone(row))));
+    r
+}
+
+/// The landing site, as `hello` names it.
+fn landing() -> String {
+    format!("https://{LANDING}")
+}
+
+impl Rig {
+    async fn exchange(&self, code: &str) -> Result<SignedInHere, PeopleError> {
+        let code = Secret::new(code);
+        self.inside.exchange(&landing(), &code, &Call::none()).await
+    }
+}
+
+/// The status and the title of a refusal.
+fn refused<T: std::fmt::Debug>(got: Result<T, PeopleError>) -> (u16, String) {
+    match got {
+        Err(PeopleError::Refused(r)) => (r.status().as_u16(), r.title().unwrap_or("").to_owned()),
+        got => panic!("no refusal: {got:?}"),
+    }
+}
+
+const FAILED: &str = "The sign-in did not finish. Try again.";
+const FULL: &str = "There is no room for another sign-in now. Try again later.";
+const BUSY: &str = "Many sign-ins are under way. Try again in a moment.";
+
+/// A person signs in with the pinned program's own calls, is known by the handle
+/// alone, and is nobody after the sign-out.
+#[tokio::test]
+async fn a_person_signs_in_and_out() {
+    let row = Row::good();
+    let r = door(&row).await;
+    let hello: Hello = serde_json::from_slice(&r.w.call("GET", "/v1/hello").await.1).unwrap();
+    let (host, site) = (&hello.adapter.web_host, landing());
+    let (state, call) = (Secret::new(STATE), Call::none());
+    let link = r.inside.sign_in_link(host, &site, &state, &call);
+    let link = link.await.unwrap();
+    let back = format!("{}/auth/callback", landing());
+    assert!(link.expose().contains(STATE));
+    let form = back.replace(':', "%3A").replace('/', "%2F");
+    assert!(link.expose().contains(&form), "the way back");
+
+    let who = r.exchange("good").await.unwrap();
+    assert_eq!((who.login.as_str(), who.ends_at), ("person-3", Some(FAR)));
+    assert_eq!(*row.asked.lock().unwrap(), [("good".to_owned(), back)]);
+    let people = r.w.app.people();
+    let person = people.person(who.handle.expose(), Moment::now()).unwrap();
+    assert_eq!((person.token(), person.account()), (TOKEN, "9"));
+    assert_ne!(person.key(), who.handle.expose());
+
+    let other = r.exchange("good").await.unwrap();
+    assert_ne!(other.handle.expose(), who.handle.expose());
+    let call = Call::none().person(who.handle.clone());
+    assert_eq!(r.inside.reads(FACTORY, &call).await, Reads::No);
+    for _ in 0..2 {
+        r.inside.sign_out(&call).await.unwrap();
+        assert_eq!(r.inside.reads(FACTORY, &call).await, Reads::SignedOut);
+    }
+    let call = Call::none().person(other.handle);
+    assert_eq!(r.inside.reads(FACTORY, &call).await, Reads::No);
+}
+
+/// A sign-out says nothing of the handle, and one that names none is refused.
+#[tokio::test]
+async fn a_sign_out_answers_the_same_for_every_handle() {
+    let r = door(&Row::good()).await;
+    let who = r.exchange("good").await.unwrap();
+    let handle = who.handle.expose();
+    let people = r.w.app.people();
+    let sent = async |lines: &str| {
+        let ask = format!(
+            "DELETE /v1/people HTTP/1.1\r\nhost: ui.sock\r\nconnection: close\r\n{lines}\r\n"
+        );
+        let mut s = tokio::net::UnixStream::connect(&r.w.socket).await.unwrap();
+        s.write_all(ask.as_bytes()).await.unwrap();
+        let mut got = String::new();
+        s.read_to_string(&mut got).await.unwrap();
+        got
+    };
+    assert!(sent("").await.starts_with("HTTP/1.1 401 "));
+    for odd in ["no-such", "", &handle.to_uppercase()] {
+        let said = sent(&format!("x-industry-person: {odd}\r\n")).await;
+        assert!(said.starts_with("HTTP/1.1 204 "), "{said}");
+    }
+    assert!(people.person(handle, Moment::now()).is_some());
+    let said = sent(&format!(
+        "x-industry-person: no-such\r\nx-industry-person: {handle}\r\n"
+    ))
+    .await;
+    assert!(said.starts_with("HTTP/1.1 204 "), "{said}");
+    assert!(people.person(handle, Moment::now()).is_none());
+}
+
+/// Only the two sites that sign in at the code host do, each spelled as `hello`
+/// spells it; and a state or a code is a word of letters and digits.
+#[tokio::test]
+async fn a_sign_in_begins_on_its_own_sites_alone() {
+    let row = Row::good();
+    let r = door(&row).await;
+    let ask = async |call: &str, body: String| {
+        let (status, body) = r.w.post(&format!("/v1/people/{call}"), body).await;
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    };
+    let of = |site: &str, word: &str, value: &str| json!({"site": site, word: value}).to_string();
+    let site = landing();
+    for odd in [
+        format!("{site}/"),
+        format!("{site}:443"),
+        format!("{site}:8443"),
+        format!("{site}.example.net"),
+        format!("https://person-1@{LANDING}"),
+        format!("http://{LANDING}"),
+        format!("https://{}", LANDING.to_uppercase()),
+        format!("https://{FACTORY_SITE}"),
+        format!("https://host-{FACTORY_SITE}"),
+        LANDING.to_owned(),
+        String::new(),
+    ] {
+        for (call, word, value) in [("link", "state", STATE), ("exchange", "code", "good")] {
+            let (status, said) = ask(call, of(&odd, word, value)).await;
+            assert_eq!(status, 400, "{odd}");
+            assert!(said.contains("This site signs nobody in."), "{said}");
+        }
+    }
+    let long = "a".repeat(256);
+    for (call, word, good) in [("link", "state", &STATE[..16]), ("exchange", "code", "x")] {
+        for odd in [
+            "",
+            "a b",
+            "a%20b0123456789abc",
+            "a&b=0123456789abc",
+            &format!("{long}a"),
+        ] {
+            let (status, said) = ask(call, of(&site, word, odd)).await;
+            assert_eq!(status, 400, "{word}");
+            assert!(odd.is_empty() || !said.contains(odd));
+        }
+        for fits in [good, &long] {
+            assert_ne!(ask(call, of(&site, word, fits)).await.0, 400, "{word}");
+        }
+    }
+    assert_eq!(ask("link", of(&site, "state", &STATE[..15])).await.0, 400);
+    let traded = row.asked();
+    for body in [
+        String::new(),
+        "{}".to_owned(),
+        format!(r#"{{"site":"{site}","code":7}}"#),
+        of(&site, "code", "good") + &" ".repeat(8 << 10),
+    ] {
+        let (status, said) = ask("exchange", body).await;
+        assert_eq!(
+            (status, said.contains("does not read")),
+            (400, true),
+            "{said}"
+        );
+    }
+    assert_eq!(row.asked(), traded);
+}
+
+/// Each site that signs in has its own way back, in the address of the code
+/// host and in the trade, and the state goes over whole.
+#[tokio::test]
+async fn each_site_signs_in_with_its_own_way_back() {
+    let row = Row::good();
+    let r = door(&row).await;
+    let hello: Hello = serde_json::from_slice(&r.w.call("GET", "/v1/hello").await.1).unwrap();
+    let mut backs = Vec::new();
+    for of in [OriginSite::Landing, OriginSite::Chat] {
+        let site = hello.origins.iter().find(|o| o.site == of);
+        let site = &site.expect("it has a site").origin;
+        let (state, code, call) = (Secret::new(STATE), Secret::new("good"), Call::none());
+        let host = &hello.adapter.web_host;
+        let link = r.inside.sign_in_link(host, site, &state, &call);
+        let link = link.await.unwrap();
+        let of = |name: &str| {
+            let (_, query) = link.expose().split_once('?').expect("a query");
+            let mut its = query.split('&').filter_map(|p| p.split_once('='));
+            let value = its.find(|(k, _)| *k == name).expect("it is there").1;
+            value.replace("%3A", ":").replace("%2F", "/")
+        };
+        let back = format!("{site}/auth/callback");
+        assert_eq!(
+            (of("redirect_uri"), of("state")),
+            (back.clone(), STATE.to_owned())
+        );
+        r.inside.exchange(site, &code, &call).await.unwrap();
+        backs.push(("good".to_owned(), back));
+    }
+    assert_ne!(backs[0], backs[1]);
+    assert_eq!(*row.asked.lock().unwrap(), backs);
+}
+
+/// Each way a sign-in fails has its status, and leaves nobody signed in.
+#[tokio::test]
+async fn a_sign_in_that_fails_says_why() {
+    let quiet = Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent: Sent::Maybe,
+    };
+    let soon = net::now() + 30;
+    let answers: [(Got<SignedIn>, u16); 6] = [
+        (Err(Outcome::Forbidden), 403),
+        (Err(quiet), 503),
+        (Ok(signed_in("person-3", None, FAR)), 503),
+        (Ok(signed_in("person-3", Some(""), FAR)), 503),
+        (Ok(signed_in("person 3", Some("9"), FAR)), 503),
+        (Ok(signed_in("person-3", Some("9"), soon)), 503),
+    ];
+    for (answer, status) in answers {
+        let r = door(&Row::of(move |_| answer.clone())).await;
+        let got = refused(r.exchange("good").await);
+        assert_eq!(got, (status, FAILED.to_owned()));
+        assert_eq!(r.w.app.people().count(), 0);
+    }
+}
+
+/// A row whose host is not up yet is said before anybody goes to the code host,
+/// from one look for all who ask.
+#[tokio::test]
+async fn a_sign_in_waits_for_its_row() {
+    let row = Row::good();
+    row.takes.store(false, SeqCst);
+    let r = door(&row).await;
+    let (site, state) = (landing(), Secret::new(STATE));
+    let call = Call::none();
+    let link = || r.inside.sign_in_link("github.com", &site, &state, &call);
+    let (one, two) = tokio::join!(link(), link());
+    for got in [one, two] {
+        let (status, said) = refused(got);
+        assert_eq!(
+            (status, said.contains("is starting")),
+            (503, true),
+            "{said}"
+        );
+    }
+    assert_eq!(row.looks.load(SeqCst), 1);
+    assert_eq!(refused(r.exchange("good").await), (503, FAILED.to_owned()));
+}
+
+/// The web and the program trade codes in the same places. A trade keeps
+/// its place until it ends, also when nobody waits for it any more, and whoever
+/// then comes keeps their code.
+#[tokio::test]
+async fn the_program_trades_in_the_places_of_the_web() {
+    let row = Row::good();
+    let r = Arc::new(door(&row).await);
+    let gate = row.shut();
+    let mut trades = tokio::task::JoinSet::new();
+    for _ in 0..TRADES_MAX {
+        let r = Arc::clone(&r);
+        trades.spawn(async move { r.exchange("good").await });
+    }
+    until(|| row.asked() == TRADES_MAX).await;
+    trades.shutdown().await;
+    assert_eq!(refused(r.exchange("good").await), (503, BUSY.to_owned()));
+    let auth = r.w.auth.clone().unwrap();
+    assert!(auth.trade(None).is_none(), "the web has no other");
+    assert_eq!(row.asked(), TRADES_MAX);
+    drop(gate);
+    until(|| auth.trade(None).is_some()).await;
+    assert_eq!(r.w.app.people().count(), 0, "nobody asked for them");
+    assert!(r.exchange("good").await.is_ok());
+}
+
+/// A trade is waited for forty seconds.
+#[tokio::test]
+async fn a_trade_is_waited_for_in_its_time() {
+    let row = Row::good();
+    let r = Arc::new(door(&row).await);
+    let gate = row.shut();
+    let asking = {
+        let r = Arc::clone(&r);
+        tokio::spawn(async move { r.exchange("good").await })
+    };
+    until(|| row.asked() == 1).await;
+    // The clock moves by this test alone while the trade waits.
+    tokio::time::pause();
+    settle().await;
+    tokio::time::advance(Duration::from_millis(39_000)).await;
+    settle().await;
+    assert!(!asking.is_finished());
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    settle().await;
+    assert!(asking.is_finished());
+    tokio::time::resume();
+    assert_eq!(refused(asking.await.unwrap()), (503, FAILED.to_owned()));
+    drop(gate);
+    let auth = r.w.auth.clone().unwrap();
+    let places = || {
+        (0..TRADES_MAX)
+            .map(|_| auth.trade(None))
+            .collect::<Option<Vec<_>>>()
+    };
+    until(|| places().is_some()).await;
+    assert_eq!(r.w.app.people().count(), 0);
+}
+
+/// With every sign-in the workshop holds taken, one more is refused before its
+/// code is sent.
+#[tokio::test]
+async fn a_full_house_keeps_the_code() {
+    let row = Row::good();
+    let r = door(&row).await;
+    let (people, now) = (r.w.app.people(), Moment::now());
+    let mut last = None;
+    for n in 0..8192 {
+        let person = Person::signed_in("person-4".into(), n.to_string(), "made-up".into(), FAR);
+        last = Some(people.open(person, now).unwrap());
+    }
+    assert_eq!(refused(r.exchange("good").await), (503, FULL.to_owned()));
+    assert_eq!(row.asked(), 0);
+    people.end(last.unwrap().expose());
+    assert!(r.exchange("good").await.is_ok());
+}
+
+/// An account that has as many sign-ins as it may changes its oldest for a new
+/// one, also when the workshop holds no more.
+#[tokio::test]
+async fn a_full_house_lets_an_account_change_its_oldest() {
+    let row = Row::good();
+    let r = door(&row).await;
+    let (people, now) = (r.w.app.people(), Moment::now());
+    let open = |account: String| {
+        let person = Person::signed_in("person-4".into(), account, "made-up".into(), FAR);
+        people.open(person, now).unwrap()
+    };
+    // Account 9 is the one of the code "good".
+    let its: Vec<_> = (0..32).map(|_| open("9".to_owned())).collect();
+    for n in 32..8192 {
+        open(format!("1{n}"));
+    }
+    let who = r.exchange("good").await.unwrap();
+    let live = |handle: &str| people.person(handle, Moment::now()).is_some();
+    assert!(live(who.handle.expose()));
+    assert_eq!(its.iter().filter(|h| live(h.expose())).count(), 31);
+    assert_eq!(people.count(), 8192);
+}
+
+/// With no factory there is no home row to sign in through, and the person is
+/// not told to wait for one that starts.
+#[tokio::test]
+async fn a_workshop_with_no_factory_says_so() {
+    let r = rig(false).await;
+    r.w.app.sign_in_via("client-id".into());
+    let (site, state, call) = (landing(), Secret::new(STATE), Call::none());
+    let link = r.inside.sign_in_link("github.com", &site, &state, &call);
+    let (status, said) = refused(link.await);
+    assert_eq!(
+        (status, said.contains("has no factory")),
+        (503, true),
+        "{said}"
+    );
+}
+
+/// The look at the home row and the trade have threads of their own: with the
+/// pool of the passes full, a person signs in through the program.
+#[tokio::test]
+async fn a_person_signs_in_while_the_passes_wait() {
+    let r = door(&Row::good()).await;
+    let (free, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    for _ in 0..600 {
+        let wait = Arc::clone(&wait);
+        tokio::task::spawn_blocking(move || {
+            let _ = wait.lock().unwrap().recv();
+        });
+    }
+    let pass = tokio::task::spawn_blocking(|| ());
+    let pass = tokio::time::timeout(Duration::from_millis(200), pass).await;
+    let (site, state, call) = (landing(), Secret::new(STATE), Call::none());
+    let link = r.inside.sign_in_link("github.com", &site, &state, &call);
+    let link = link.await.map(|_| ());
+    let who = r.exchange("good").await.map(|_| ());
+    drop(free);
+    assert!(pass.is_err(), "the pool is full");
+    assert!(link.is_ok() && who.is_ok(), "{link:?} {who:?}");
+}
+
+/// The first page's questions are under way when a sign-in is answered.
+#[tokio::test]
+async fn a_sign_in_begins_the_first_page_s_questions() {
+    let r = door(&Row::good()).await;
+    r.exchange("good").await.unwrap();
+    until(|| r.persons.facts_asked() > 0).await;
+}
+
+async fn until(what: impl Fn() -> bool) {
+    let met = async {
+        while !what() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), met)
+        .await
+        .expect("it comes");
 }

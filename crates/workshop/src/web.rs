@@ -104,6 +104,8 @@ mod view_page;
 pub use obeya::KEY_ON_WAY;
 pub(crate) use readable::Readable;
 pub(crate) use reader::Reads;
+pub use trade::HomeRow;
+pub(crate) use trade::NoTrade;
 /// What a release from the program is told that names no version.
 const NO_VERSION: &str = "The page did not say which version it showed. Load it again.";
 /// What the press of a wait is told whose row asks something else now.
@@ -318,6 +320,10 @@ pub trait CredentialOpener: Send + Sync {
     /// for the repository, this refusal is what the person hears, in the
     /// one plain sentence.
     fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String>;
+
+    /// How the row stands now, by one look that sends nothing and waits for
+    /// no host that starts.
+    fn home_row(&self) -> HomeRow;
 }
 
 impl std::ops::Deref for SignedIn {
@@ -393,7 +399,7 @@ struct Tickets {
 /// of the trade: a refusal of the port, and an answer without the
 /// account or its id, all say this, in our words. The row's own refusals
 /// never reach the person as themselves (I-P15b, #2926).
-const SIGN_IN_REFUSED: &str = "The sign-in did not finish. Try again.";
+pub(crate) const SIGN_IN_REFUSED: &str = "The sign-in did not finish. Try again.";
 
 /// The callback as the credential port takes one: a link, which is https
 /// alone. Of a workshop on plain http the gateway names GitHub the address
@@ -618,6 +624,8 @@ pub struct App {
     obeya_kept: ticket_acts::Kept,
     /// Who is being asked about now, for [`App::reads`].
     asking: reader::Asking,
+    /// The last look at the home row, for [`App::home_row`].
+    look: trade::Look,
     /// Whether each factory's repository is public, as last read.
     public_words: public_word::Kept,
     /// Who may see the pages of each factory without a chat, as last read.
@@ -2564,6 +2572,7 @@ impl App {
             annexes: OnceLock::new(),
             obeya_kept: ticket_acts::Kept::default(),
             asking: reader::Asking::default(),
+            look: trade::Look::default(),
             public_words: public_word::Kept::default(),
             labellers: labellers::Kept::default(),
             asked: streams::Asked::default(),
@@ -3216,6 +3225,14 @@ impl App {
         here: &str,
         back: &str,
     ) -> Result<auth::Started, String> {
+        ctx.auth.start(here, back, now(), ctx.from, |state| {
+            self.sign_in_link(here, state)
+        })
+    }
+
+    /// The address of GitHub's sign-in for someone on `here`, who comes back
+    /// there with `state`: the vetted entry's, made with the client id.
+    pub(crate) fn sign_in_link(&self, here: &str, state: &str) -> Result<String, String> {
         let Some(s) = self.sign_in.get() else {
             return Err("no one signs in here".to_owned());
         };
@@ -3223,14 +3240,37 @@ impl App {
             port_site::entry::SHIPPED_LIST,
             port_site::entry::SHIPPED_PIN,
             port_site::entry::SHIPPED_WORLD,
-        )
-        .map_err(|why| format!("the sign-in cannot start here: {why}"))?;
-        let (client_id, flow_site) = (s.client_id.clone(), here.to_owned());
-        ctx.auth.start(here, back, now(), ctx.from, move |state| {
-            let back = auth::callback(&flow_site);
-            tehas_ports::reach::pages::sign_in(&entry.reach, &client_id, &back, state)
-                .map_err(|why| format!("the sign-in cannot start here: {why}"))
-        })
+        );
+        entry
+            .and_then(|entry| {
+                let back = auth::callback(here);
+                tehas_ports::reach::pages::sign_in(&entry.reach, &s.client_id, &back, state)
+                    .map_err(|why| why.to_string())
+            })
+            .map_err(|why| format!("the sign-in cannot start here: {why}"))
+    }
+
+    /// How the home row stands to a sign-in now.
+    pub(crate) async fn home_row(&self) -> HomeRow {
+        match self.credential.get().cloned() {
+            Some(opener) => self.look.at(opener).await,
+            None => HomeRow::None,
+        }
+    }
+
+    /// The person of `code`, which came back to `here`, traded once in
+    /// `place` on the home row's credential port. Nothing is kept of it.
+    pub(crate) async fn trade(
+        &self,
+        place: auth::Trade,
+        here: &str,
+        code: String,
+    ) -> Result<auth::Person, NoTrade> {
+        let Some(opener) = self.credential.get().cloned() else {
+            return Err(NoTrade::Silent);
+        };
+        let back = https_back(&auth::callback(here));
+        trade::person(place, opener, code, back).await
     }
 
     /// GitHub's answer on `here`: the state checked by the sign-in, then
@@ -3256,42 +3296,8 @@ impl App {
             .trade(ctx.from)
             .ok_or_else(|| SIGN_IN_REFUSED.to_owned())?;
         let finished = auth.finish(here, code, state, cookie, now())?;
-        let Some(opener) = self.credential.get().cloned() else {
-            return Err(SIGN_IN_REFUSED.to_owned());
-        };
-        let back = https_back(&auth::callback(here));
-        // One connection, one instance of the port, the vendored caller's
-        // own deadline on the call: the trade waits on the row's host, not
-        // on this handler's task.
-        let traded = trade::run(place, move || {
-            let mut port = opener.open().map_err(|why| {
-                eprintln!("industry-workshop: the sign-in's row: {why}");
-                SIGN_IN_REFUSED.to_owned()
-            })?;
-            let link = tehas_ports::WebLink::new(back).map_err(|_| SIGN_IN_REFUSED.to_owned())?;
-            port.signed_in(&tehas_ports::SignInCode::new(finished.code), &link)
-                .map_err(|why| {
-                    eprintln!("industry-workshop: the sign-in's row: {}", why.line());
-                    SIGN_IN_REFUSED.to_owned()
-                })
-        })
-        .await
-        .ok_or_else(|| SIGN_IN_REFUSED.to_owned())??;
-        let login = traded.account.login.as_str().to_owned();
-        if !queue::login::is_login(&login) {
-            return Err("the sign-in's answer of who signed in has no login".to_owned());
-        }
-        // The account the person carries, as the lender lends it, and the
-        // token with its true end: nothing of them is kept or said beyond
-        // the ride into the session.
-        let account = traded
-            .account
-            .id
-            .map(|id| id.as_str().to_owned())
-            .ok_or_else(|| SIGN_IN_REFUSED.to_owned())?;
-        let token = traded.token.secret.expose().to_owned();
-        let ends = traded.token.until.secs();
-        let person = auth::Person::signed_in(login, account, token, ends);
+        let traded = self.trade(place, here, finished.code).await;
+        let person = traded.map_err(|_| SIGN_IN_REFUSED.to_owned())?;
         let id = auth.sign_in(here, person, cookie, now())?;
         Ok((id, finished.path))
     }

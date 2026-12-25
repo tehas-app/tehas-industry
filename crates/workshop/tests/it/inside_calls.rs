@@ -30,11 +30,7 @@ const CLIENT: &str = "v2.3.0-alpha.9";
 
 /// The calls of the client that the router does not answer yet, by the
 /// client's name of each, and the ticket each waits for.
-const NOT_SERVED: &[(&str, &str)] = &[
-    ("25 people link", "tehas-app/tehas-interface#115"),
-    ("26 people exchange", "tehas-app/tehas-interface#115"),
-    ("28 people sign-out", "tehas-app/tehas-interface#115"),
-];
+const NOT_SERVED: &[(&str, &str)] = &[];
 
 /// The lines of the router that the pinned client does not ask yet, each with
 /// the ticket it was made for. The pin that brings the client's functions

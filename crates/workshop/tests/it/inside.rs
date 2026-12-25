@@ -120,6 +120,8 @@ pub(crate) struct Workshop {
     /// The people a handle on the socket names, beside those the workshop
     /// has signed in: nobody, until a test says.
     pub(crate) people: Arc<Mutex<BTreeMap<String, Person>>>,
+    /// The web's sessions, of [`Workshop::at`].
+    pub(crate) auth: Option<Arc<Auth>>,
     /// Who the session cookie of [`Workshop::at`] is of.
     pub(crate) person: Option<Person>,
 }
@@ -162,7 +164,8 @@ impl Workshop {
         let port = Port::hold();
         let listen = port.at();
         let people: Arc<Mutex<BTreeMap<String, Person>>> = Arc::default();
-        let (named, signed_in) = (Arc::clone(&people), app.people());
+        let named = Arc::clone(&people);
+        let signed_in = workshop::handles_of(app.people());
         if let Some(uid) = uid {
             let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
             tokio::spawn(serve_program(
@@ -171,7 +174,7 @@ impl Workshop {
                 listen,
                 Arc::new(move |handle| {
                     let named = named.lock().unwrap().get(handle).cloned();
-                    named.or_else(|| signed_in.person(handle, workshop::Moment::now()))
+                    named.or_else(|| signed_in(handle))
                 }),
             ));
         }
@@ -185,6 +188,7 @@ impl Workshop {
             _port: port,
             agent,
             people,
+            auth: None,
             person: None,
         }
     }
@@ -265,6 +269,7 @@ impl Workshop {
         let id = auth.session_for(person.clone(), net::now()).unwrap();
         let cookie = format!("{}={id}", workshop_auth::cookie_names(&origin).0);
         w.person = Some(person);
+        w.auth = Some(auth);
         (self, cookie)
     }
 
@@ -313,6 +318,21 @@ impl Workshop {
         let headers = got.headers().clone();
         let body = got.into_body().collect().await.unwrap().to_bytes();
         (status, headers, body)
+    }
+
+    /// A `POST` on the socket with `body`: the status and the body.
+    pub(crate) async fn post(&self, path: &str, body: String) -> (u16, Bytes) {
+        let stream = UnixStream::connect(&self.socket).await.unwrap();
+        let io = TokioIo::new(stream);
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
+        tokio::spawn(conn);
+        let req = Request::post(path)
+            .header("host", "ui.sock")
+            .body(Full::new(Bytes::from(body)))
+            .unwrap();
+        let got = tx.send_request(req).await.unwrap();
+        let status = got.status().as_u16();
+        (status, got.into_body().collect().await.unwrap().to_bytes())
     }
 
     /// The answer of a call, as the program reads it.

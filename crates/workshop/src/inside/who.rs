@@ -55,6 +55,20 @@ impl Inside {
         person.map(Some).ok_or_else(|| Box::new(signed_out()))
     }
 
+    /// Ends the sign-in a call names, there or not. More than one handle and
+    /// each of them ends.
+    pub(super) fn sign_out(&self, headers: &HeaderMap) -> Result<(), Box<Response>> {
+        let mut handles = headers.get_all(PERSON).iter().peekable();
+        if handles.peek().is_none() {
+            return Err(sign_in());
+        }
+        let people = self.app.people();
+        handles
+            .filter_map(|h| h.to_str().ok())
+            .for_each(|h| people.end(h));
+        Ok(())
+    }
+
     /// The person of a call that is for somebody signed in.
     pub(super) fn person(&self, headers: &HeaderMap) -> Result<Person, Box<Response>> {
         self.asker(headers)?.ok_or_else(sign_in)
