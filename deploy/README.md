@@ -171,26 +171,52 @@ curl -s -o /dev/null -w '%{http_code}\n' http://chat.<suffix>/
 The `403` case needs the container to resolve the name through the bridge's
 dnsmasq.
 
-Caddy tells the workshop the address each request came from, in a header it
+### How Caddy names a visitor
+
+Caddy tells the workshop, and the Interface's program where that answers
+people, the address each request came from, in a header it
 writes itself (`x-industry-caller`). Beside it Caddy sends a word that it
 shares with the workshop, and the workshop reads the address only with that
 word and from the bridge's own address. The word is in
 `/etc/caddy/industry-workshop.word`, which root and Caddy alone read, and in
-the workshop's secrets. `init` and `workshop create` write it once and keep
-it, and put back a file that is lost: `init` puts back Caddy's file alone,
-`workshop create` the workshop's too. Where both are lost, `sudo industry
-workshop create` makes a new word. If you delete Caddy's file by hand, Caddy
-does not start again until one of the two has put it back. While `workshop
-create` gives the workshop its first word, or a new one for a lost one, and the
-answer `names` and `[workshop] url` have different suffixes, the pages opened
-under `names` read 404 until the workshop has it. The word helps to
-count sign-ins, and tells the workshop that a request came by a name Caddy
-serves. It gives no right to anything.
+the workshop's secrets. The Caddyfile has a `log` of its own that leaves the word
+out of what Caddy writes to the journal, at every level, and nothing else. A
+global `log` that somebody writes into the Caddyfile beside it has the word, unless
+it has the same `format filter`; it goes when industry next writes the file. What
+`caddy adapt` prints has the word too.
+
+`workshop create` makes the word. It keeps one whose file in `/etc/caddy` begins
+with the line that says Caddy's log leaves it out, and gives the workshop its
+file again where that is lost. In every other case it makes a new word: at the
+first upgrade to this release, where Caddy's file is lost, and where somebody
+wrote it. `init` writes Caddy's file where it is lost, with the word the
+workshop has, and `sudo industry doctor` then says that the word is to be made
+new. If you delete Caddy's file by hand, Caddy does not start again until one of
+the two has written it. While `workshop create` gives the workshop a new word,
+and the answer `names` and `[workshop] url` have different suffixes, the pages
+opened under `names` read 404 until the workshop has it. The word helps to count
+sign-ins, and tells the workshop that a request came by a name Caddy serves. It
+gives no right to anything. The program has the word from the workshop each time
+it starts, and writes it nowhere.
+
+To change the word, delete Caddy's file and make a new one:
+
+```sh
+sudo rm /etc/caddy/industry-workshop.word
+sudo industry workshop create
+```
+
+This starts the workshop again, so it signs everybody out.
+
+`sudo industry doctor` says when Caddy and the workshop do not have one word,
+when Caddy's file does not send it or has a log that does not leave it out, and
+when there is no record that the two started with the files that stand there. It
+compares files and records: neither can be asked which word it goes by.
 
 When Caddy failed to start after its file changed, the next run of `init` or
-`workshop create` starts it again. `/etc/industry/caddy-started` is the digest of
-what Caddy last started with, its files and the word. Where it is not there, or
-is of something else, Caddy is started once more, which drops the connections
+`workshop create` starts it again. `/etc/industry/caddy-started` is the digest
+of what Caddy last started with, its files and the word. Where it is not there,
+or is of something else, Caddy is started once more, which drops the connections
 open through it. `sudo industry upgrade` does that where the workshop stands. On
 a host with names and no workshop run `sudo industry init` once after the
 upgrade. A Caddy that does not start stops the run: `sudo journalctl -u caddy`
@@ -214,7 +240,19 @@ Such a proxy has to go through Caddy: everyone who comes through one that
 goes straight to the workshop's container has the share of one address between
 them. One that does so all the same has to send the `Host` of `[workshop]
 url`, or `chat.` or a host site under the same domain: any other name reads
-404 there.
+404 there. Where the Interface's program answers people, that holds for a factory's
+own site and an annex's view site too.
+
+Where the program answers people, `sudo industry doctor` has a line with the words
+`past industry's proxy` when the program wrote in the last day that a request
+came which it did not know as the proxy's. The line gives the program's words,
+and a few of the names that were asked for. Such a request came without Caddy, or
+while Caddy and the program did not have one word, as during `workshop create`:
+the program cannot tell the two apart. `doctor` says so when it could not read
+the program's log. While the workshop itself answers people, as in this release,
+nothing writes this down, and `doctor` does not say it.
+
+### Obeya and the annexes at Caddy's door
 
 With `[annex.obeya]` the door has one exception. Obeya's container, at its
 fixed address on the bridge (the third of the bridge's top addresses,
@@ -357,7 +395,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-interface` | The programs, from the release; `.prev` beside each after an upgrade. `industry-interface` is the Interface's program (tehas-app/tehas-interface), and nothing starts it yet |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-interface` | The programs, from the release; `.prev` beside each after an upgrade. `industry-interface` is the Interface's program (tehas-app/tehas-interface). This release leaves people's address with the workshop, so nothing starts it yet |
 | `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release and from the `[[skills]]` repositories; `skills.prev` beside it after an upgrade |
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |

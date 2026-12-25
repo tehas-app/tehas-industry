@@ -20,7 +20,7 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use interface_auth::{Exchange, Framed, Secret, Told};
 use interface_inside::{Call, Inside, READ_FAILED};
-use interface_model::hello::{Hello, OriginSite};
+use interface_model::hello::{Hello, OriginSite, Proxied};
 use interface_model::{Known as KnownModel, LineRows, activity, reading, status, usage};
 use interface_program::sessions::{Mount, default_bar};
 use serde_json::{Value, json};
@@ -487,6 +487,22 @@ async fn each_call_answers_its_model() {
     assert_eq!(got, [(FACTORY.to_owned(), 9, "start".to_owned())]);
 
     let hello: Hello = w.model("/v1/hello").await;
+    assert_eq!(hello.proxy, Proxied::Unnamed);
+    // A word that somebody wrote by hand is told apart from none, so that the
+    // program's log can name the cure, and it goes no further.
+    let (odd, _) = Workshop::open(State::Read).await;
+    odd.app
+        .behind([192, 0, 2, 1].into(), redact::Secret::new("n0t-hex"));
+    let hello: Hello = odd.model("/v1/hello").await;
+    assert_eq!(hello.proxy, Proxied::Odd);
+    let said: serde_json::Value = odd.model("/v1/hello").await;
+    assert!(!said.to_string().contains("n0t-hex"), "{said}");
+    w.app
+        .behind([192, 0, 2, 1].into(), redact::Secret::new("5ec2e7"));
+    let hello: Hello = w.model("/v1/hello").await;
+    let proxy = hello.proxy.proxy().expect("the proxy");
+    assert_eq!(proxy.address.to_string(), "192.0.2.1");
+    assert_eq!(proxy.word.expose(), "5ec2e7");
     assert_eq!(hello.listen, w.listen.to_string());
     assert_eq!(hello.factories, [FACTORY]);
     assert_eq!(hello.milestones, [FACTORY]);

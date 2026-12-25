@@ -15,8 +15,9 @@ use service_containers::workshop::{
 use crate::common::Fake;
 use crate::common::fake::APPLIED_BEFORE;
 use crate::workshop::{
-    CADDYS, WORKSHOPS, World, applied_is, fake, fix_repo_answers, fresh, full_world, host_answers,
-    made, position, run, written_on_the_host,
+    CADDYS, KEPT, NEVER_LOGGED, OTHER, WORKSHOPS, World, applied_is, apply, fake, fix_repo_answers,
+    fresh, full_world, host_answers, line_of, made, older_names, position, run, with_words,
+    written_on_the_host,
 };
 
 const APPLIED: &str = "/var/lib/industry-workshop.applied";
@@ -94,6 +95,360 @@ fn after(w: &World, applied: &str) -> Fake {
     made(&f);
     applied_is(&f, applied);
     f
+}
+
+/// Walks a run's steps where the program has the people's address. The program
+/// learns the word of the workshop when it starts, and starts and stops with it.
+/// `sends` is the word Caddy sends before the run, `in_file` the one its file
+/// has, `asks` the one the workshop
+/// goes by if it runs, `kept` the one in its file, and `program` whether the
+/// program answers people, or none where the container has no program yet:
+/// then only the run itself can start it, once its units are written. Whenever
+/// it answers, Caddy sends a word, and the program goes by that one or by none.
+/// At the end it goes by it.
+fn no_word_is_early(
+    f: &Fake,
+    [mut sends, mut in_file]: [Option<String>; 2],
+    mut asks: Option<String>,
+    mut kept: Option<String>,
+    program: Option<bool>,
+) {
+    let mut answers = program == Some(true);
+    let last = |text: String| text.split_whitespace().last().map(str::to_owned);
+    for line in f.ran() {
+        if line.contains(CADDYS) {
+            in_file = f.input_of(CADDYS).and_then(last);
+        }
+        if line.contains(&format!("rm -f -- {WORKSHOPS}")) {
+            kept = None;
+        }
+        if line.contains(&format!("put workshop:{WORKSHOPS}")) {
+            kept = f
+                .input_of(&format!("put workshop:{WORKSHOPS}"))
+                .and_then(last);
+        }
+        if line.contains(CADDY) {
+            sends.clone_from(&in_file);
+        }
+        if line.contains("systemctl stop industry-workshop.service") {
+            answers = false;
+        }
+        if line.contains(RESTART)
+            || (line == "start workshop" && program == Some(false) && !answers)
+        {
+            asks.clone_from(&kept);
+            answers = true;
+        }
+        if answers {
+            assert!(
+                sends.is_some(),
+                "people are answered before {CADDY}: {line}"
+            );
+            assert!(asks.is_none() || asks == sends, "after {line}");
+        }
+    }
+    assert!(answers && asks.is_some() && asks == sends, "at the end");
+}
+
+/// There is no step of a run at which the program answers and Caddy does not
+/// send the word yet: not when the program gets the address of an older
+/// release's workshop, not when a file is lost, and not with a new word.
+#[test]
+fn the_program_never_answers_before_caddy_sends_the_word() {
+    // The first run of this release: the workshop of before answers people until
+    // it is stopped, which no program does.
+    let (w, f) = older_names();
+    f.made(Service::Workshop, provision::create::ISOLATED);
+    run_on(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let ran = f.ran();
+    // It is stopped before that too, while its agent's files are carried over.
+    let stops = |line: &String| line.contains("systemctl stop industry-workshop.service");
+    let stop = ran.iter().rposition(stops).unwrap();
+    assert!(position(&ran, CADDY) < stop, "{ran:#?}");
+    assert!(position(&ran, CADDY) < position(&ran, "start industry-interface.socket"));
+    no_word_is_early(&f, [None, None], None, None, None);
+
+    let word = |w: Option<&str>| w.map(str::to_owned);
+    for (caddys, runs, theirs) in [
+        (Some(KEPT), true, Some(KEPT)),
+        (None, true, Some(KEPT)),
+        (Some(OTHER), true, Some(KEPT)),
+        (Some(KEPT), true, None),
+        (None, true, None),
+        (None, false, Some(KEPT)),
+        (Some(OTHER), false, Some(KEPT)),
+        (Some(KEPT), false, None),
+        (None, false, None),
+    ] {
+        let (w, f) = with_words(caddys, theirs);
+        if runs {
+            f.made(Service::Workshop, provision::create::ISOLATED);
+        } else {
+            f.there(Service::Workshop, Presence::Stopped);
+        }
+        // It is there before the run asks for it.
+        if let Some(theirs) = theirs {
+            f.seed(Service::Workshop, WORKSHOPS, &format!("{theirs}\n"));
+        }
+        run_on(&f, &w).unwrap_or_else(|e| panic!("{caddys:?} {runs} {theirs:?}: {e:?}"));
+        let asks = word(runs.then_some(KEPT));
+        no_word_is_early(
+            &f,
+            [Some(KEPT), caddys].map(word),
+            asks,
+            word(theirs),
+            Some(runs),
+        );
+    }
+}
+
+/// The program's lines of requests past the proxy, as the pinned Interface has
+/// them.
+const UNPROVEN: &str = "a request came from the address of the people's proxy and not with its \
+     word: all that come so count as one visitor. sudo industry doctor says whether the proxy is \
+     as it should be";
+const PAST: &str = "a request came past industry's proxy, from another address than the proxy's: \
+     all that come from there count as one visitor";
+const MISNAMED: &str = "a request came past industry's proxy, from this machine itself, but with \
+     the header for the proxy's word: if it was the proxy, it does not connect from the address \
+     that hello names, and all that come so count as one visitor. sudo industry doctor says \
+     whether the proxy is as it should be";
+const STRANGE: &str = "a request asked for {name}, which is not {own}, and did not come through a \
+     proxy this program knows: its pages are answered 404";
+const MORE: &str = " ({held} more in the last minute)";
+
+/// The program's code that this build pins, with each text on one line.
+fn pinned_program() -> String {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = std::process::Command::new(cargo)
+        .args(["metadata", "--locked", "--format-version", "1"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "cargo metadata: {said}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let packages = doc["packages"].as_array().unwrap();
+    let program = packages
+        .iter()
+        .find(|p| p["name"] == "tehas-interface-program")
+        .expect("the program is of this build");
+    let manifest = std::path::Path::new(program["manifest_path"].as_str().unwrap());
+    let src = manifest.with_file_name("src");
+    let mut code = String::new();
+    for file in ["visitor.rs", "serve.rs", "log.rs"] {
+        code.push_str(&std::fs::read_to_string(src.join(file)).unwrap());
+    }
+    let mut pieces = code.split("\\\n");
+    let first = pieces.next().unwrap().to_owned();
+    pieces.fold(first, |all, next| all + next.trim_start())
+}
+
+/// `doctor` finds the program's lines by their words, so a change of them in
+/// the Interface shows here once its tag is pinned.
+#[test]
+fn the_program_s_lines_are_those_of_the_pinned_interface() {
+    let code = pinned_program();
+    for line in [UNPROVEN, PAST, MISNAMED, STRANGE, MORE] {
+        assert!(code.contains(line), "{line}");
+    }
+}
+
+/// What the script says of `log`, with whether it ended well, and what it asked
+/// the journal, which ends as `ends` says.
+fn past_the_proxy(log: &str, ends: &str) -> (String, bool, String) {
+    let dir = testing::TestDir::new("past-proxy");
+    let at = |name: &str| dir.path().join(name).display().to_string();
+    std::fs::write(at("log"), log).unwrap();
+    let says = format!("echo \"$*\" > {}; cat {}; {ends}", at("asked"), at("log"));
+    let path = stand_ins(&dir.path().join("bin"), &[("journalctl", says)]);
+    let out = std::process::Command::new("sh")
+        .args(["-c", workshop::PAST_PROXY_SH])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    let asked = std::fs::read_to_string(at("asked")).unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    (said, out.status.success(), asked)
+}
+
+/// What the program wrote of requests past the proxy in the last day: each kind
+/// of line that tells how visitors count, whatever names were asked for and
+/// however many, and a few of those names. Neither what it wrote of anything
+/// else nor a line that only counts.
+#[test]
+fn what_came_past_the_proxy_is_read_from_the_log() {
+    let of = |line: &str| format!("industry-interface: {line}\n");
+    let strange = |n: usize| {
+        let line = STRANGE.replace("{name}", &format!("\"chat.x{n}\""));
+        of(&line.replace("{own}", "chat.tehas"))
+    };
+    let more = MORE.replace("{held}", "7");
+    let mut log = of("started");
+    log.extend((1..=6).map(strange));
+    log.push_str(&strange(1));
+    for line in [UNPROVEN, PAST, MISNAMED] {
+        log.push_str(&of(line));
+        log.push_str(&of(&format!("{line}{more}")));
+        log.push_str(&of(line));
+    }
+    let want =
+        [of(UNPROVEN), of(PAST), of(MISNAMED)].concat() + &(1..=3).map(strange).collect::<String>();
+    let (said, well, asked) = past_the_proxy(&log, "exit 0");
+    assert_eq!(said, want);
+    assert!(well);
+    assert_eq!(
+        asked,
+        "-q --no-pager -o cat --since=-1day _SYSTEMD_UNIT=industry-interface.service\n"
+    );
+    assert_eq!(
+        past_the_proxy(&of("started"), "exit 0").0,
+        "",
+        "nothing of the kind"
+    );
+    let (said, well, _) = past_the_proxy(&log, "exit 1");
+    assert_eq!((said, well), (want.clone(), false), "read in part");
+
+    let f = fake();
+    made(&f);
+    f.made(Service::Workshop, provision::create::ISOLATED);
+    f.answer(&["past-proxy"], 0, &want);
+    let came = workshop::came_past_the_proxy(&f, ServedBy::Program);
+    assert!(!came.unread);
+    assert_eq!(came.lines.len(), 6, "{came:?}");
+    for (line, whole) in came.lines.iter().zip([UNPROVEN, PAST, MISNAMED]) {
+        assert_eq!(*line, format!("\"industry-interface: {whole}\""));
+    }
+    assert!(came.lines[3].contains("'chat.x1'"), "{came:?}");
+}
+
+/// A log that cannot be read is no word that nobody came. A container that does
+/// not run is not asked, and neither is one whose workshop answers people.
+#[test]
+fn a_program_s_log_that_does_not_read_is_said() {
+    let f = fake();
+    f.made(Service::Workshop, provision::create::ISOLATED);
+    f.answer(&["past-proxy"], 1, "");
+    let came = |f: &Fake, by| workshop::came_past_the_proxy(f, by);
+    let unread = came(&f, ServedBy::Program);
+    assert!(unread.unread && unread.lines.is_empty(), "{unread:?}");
+    assert_eq!(came(&f, ServedBy::Workshop), workshop::PastProxy::default());
+    f.there(Service::Workshop, Presence::Stopped);
+    assert_eq!(came(&f, ServedBy::Program), workshop::PastProxy::default());
+}
+
+/// `doctor` says where Caddy and the workshop do not go by one word, as far as
+/// their files and the records of their starts tell, with what comes of it, and
+/// shows no word.
+#[test]
+fn doctor_says_where_the_word_is_off() {
+    let as_one = "count as one and share one part";
+    let cases: [(&str, &[&str]); 13] = [
+        ("all is well", &[]),
+        (
+            "no import",
+            &["does not have Caddy send the workshop's word", as_one],
+        ),
+        (
+            "no word file",
+            &[
+                "is not there",
+                "goes on with the word it has",
+                "nobody gets an answer",
+            ],
+        ),
+        ("a word file by hand", &["is not as industry wrote it"]),
+        ("two words", &["have two words", as_one]),
+        (
+            "no word there",
+            &["the workshop has no word", "nobody has a part"],
+        ),
+        (
+            "a short word there",
+            &["is not one as industry makes them", as_one],
+        ),
+        ("an older word", &["is to be made new"]),
+        ("a second log", &["does not leave out the word", "sudo rm "]),
+        ("no log", &["does not leave out the word", "sudo rm "]),
+        (
+            "a second log that leaves it out",
+            &["no record that Caddy started"],
+        ),
+        (
+            "Caddy not started",
+            &["no record that Caddy started", "may send another"],
+        ),
+        (
+            "a run cut short",
+            &["no record of a whole run", "may ask for another"],
+        ),
+    ];
+    for (case, words) in cases {
+        let (w, f) = with_words(Some(KEPT), None);
+        f.made(Service::Workshop, provision::create::ISOLATED);
+        apply(&f, &w).unwrap();
+        let theirs = match case {
+            "no word there" => None,
+            "two words" => Some(OTHER),
+            "a short word there" => Some("ab"),
+            _ => Some(KEPT),
+        };
+        if let Some(theirs) = theirs {
+            f.seed(Service::Workshop, WORKSHOPS, &format!("{theirs}\n"));
+        }
+        if case != "a run cut short" {
+            f.seed(Service::Workshop, APPLIED, "a digest\n");
+        }
+        let caddyfile = w.l.root.join("etc/caddy/Caddyfile");
+        let word = w.l.root.join(CADDYS);
+        let edit = |from: &str, to: &str| {
+            let text = std::fs::read_to_string(&caddyfile).unwrap();
+            assert!(text.contains(from), "{case}: {text}");
+            std::fs::write(&caddyfile, text.replacen(from, to, 1)).unwrap();
+        };
+        let filter = "request>headers>X-Industry-Caller-Word delete";
+        match case {
+            "all is well" | "two words" | "no word there" | "a short word there"
+            | "a run cut short" => (),
+            "no import" => {
+                let text = std::fs::read_to_string(&caddyfile).unwrap();
+                let text = text.replace("import industry-workshop.word", "");
+                std::fs::write(&caddyfile, text).unwrap();
+            }
+            "no word file" => std::fs::remove_file(&word).unwrap(),
+            "a word file by hand" => std::fs::write(&word, line_of("abab")).unwrap(),
+            "an older word" => {
+                let older = line_of(KEPT).replacen(NEVER_LOGGED, "", 1);
+                std::fs::write(&word, older).unwrap();
+            }
+            "a second log" => edit("{\n", "{\n    log mine {\n        output stderr\n    }\n"),
+            "no log" => edit(filter, ""),
+            "a second log that leaves it out" => edit(
+                "{\n",
+                &format!(
+                    "{{\n    log mine {{\n        format filter {{\n            {filter}\n        }}\n    }}\n"
+                ),
+            ),
+            "Caddy not started" => std::fs::remove_file(w.l.caddy_started()).unwrap(),
+            other => panic!("{other}"),
+        }
+        let s = provision::layout::load_settings(&w.l, &w.repo).unwrap_or_else(|p| panic!("{p}"));
+        let said = service_containers::names::word_off(&f, &w.l, &s.settings);
+        assert_eq!(said.is_none(), words.is_empty(), "{case}: {said:?}");
+        let said = said.unwrap_or_default();
+        for words in words {
+            assert!(said.contains(words), "{case}: {said}");
+        }
+        assert!(
+            words.is_empty() || said.contains("sudo industry workshop create"),
+            "{said}"
+        );
+        assert!(!said.contains(KEPT) && !said.contains(OTHER), "{said}");
+        f.there(Service::Workshop, Presence::Stopped);
+        let stopped = service_containers::names::word_off(&f, &w.l, &s.settings);
+        assert_eq!(stopped, None, "{case}: a container that does not run");
+    }
 }
 
 /// This release leaves the people's address with the workshop.

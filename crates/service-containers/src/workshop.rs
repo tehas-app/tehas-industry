@@ -54,11 +54,12 @@ use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
 pub(crate) use program::served_now;
 pub use program::{
-    AILS_SH, ANSWERS_SH, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers, PROGRAM,
-    PROGRAM_USER, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH, annexes_led_past,
-    annexes_unheard, annexes_unreached, nobody_answers, people_wait, program_down_command,
-    program_down_sh, program_is_out_sh, program_out, program_units, program_waits_sh, quoted,
-    say_holds, sockets_not_open, switch_down_sh, workshop_is_down,
+    AILS_SH, ANSWERS_SH, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers, PAST_PROXY_SH,
+    PROGRAM, PROGRAM_USER, PastProxy, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH,
+    annexes_led_past, annexes_unheard, annexes_unreached, came_past_the_proxy, nobody_answers,
+    people_wait, program_down_command, program_down_sh, program_is_out_sh, program_out,
+    program_units, program_waits_sh, quoted, say_holds, sockets_not_open, switch_down_sh,
+    workshop_is_down,
 };
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
@@ -157,7 +158,7 @@ pub const PULL_ADAPTER: &str = "/var/lib/industry-workshop/pull-adapter";
 pub const SCRATCH: &str = "/var/lib/industry-workshop/tmp";
 /// The digest of what the last run wrote, last of all: root's, in a folder
 /// of root's.
-const APPLIED: &str = "/var/lib/industry-workshop.applied";
+pub(crate) const APPLIED: &str = "/var/lib/industry-workshop.applied";
 /// Where a release before 2.2.0-beta.1 keeps its own digest, in the folder of
 /// the workshop's user. Each ends its run with that write, and from 2.1.0 on
 /// takes the file away before its first file. So the last run leaves
@@ -2568,6 +2569,11 @@ fn create_all<R: Runner>(
     // and nobody hears the annexes. Whatever Caddy's file says by now.
     let turns = names_of_init(l).filter(|_| on && !program::is_handed(r));
     let word = match &turns {
+        // The names of now, with a log that leaves the word out, before a new
+        // word stands beside them.
+        Some(_) if crate::names::logs_the_word(l) => {
+            names_served_by(ServedBy::Workshop, r, l, loaded, true, say)?
+        }
         Some(domain) => Some(crate::names::word_for(r, l, domain, loaded, say)?),
         None => names_served_by(served_by, r, l, loaded, true, say)?,
     };

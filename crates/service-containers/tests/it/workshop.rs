@@ -420,7 +420,7 @@ const WORKSHOPS_PUT: &str =
     "put workshop:/var/lib/industry-workshop/secrets/x-industry-caller-word";
 
 /// A host with names and a Caddyfile of an older release, and its machines.
-fn older_names() -> (World, Fake) {
+pub(crate) fn older_names() -> (World, Fake) {
     let w = full_world();
     let answers = provision::layout::Answers {
         settings_url: "git@github.com:acme/settings.git".to_owned(),
@@ -439,8 +439,9 @@ fn older_names() -> (World, Fake) {
 }
 
 /// The word in a line of Caddy's file.
-fn word_in(line: &str) -> &str {
-    let word = line.strip_prefix("header_up x-industry-caller-word ");
+fn word_in(text: &str) -> &str {
+    let word = text.strip_prefix(NEVER_LOGGED).expect("the word is new");
+    let word = word.strip_prefix("header_up x-industry-caller-word ");
     word.expect("the header's line").trim_end()
 }
 
@@ -483,32 +484,103 @@ fn create_writes_an_older_caddyfile_again() {
     );
 }
 
-/// The word is the workshop's own for as long as it has one, whatever became
-/// of Caddy's file, so the two agree at every moment.
+/// Both keep a word that no Caddy ever sent without the log that leaves it out,
+/// as its file says. Any other is made new, by the upgrade's own create, and the
+/// old one stands nowhere after it: one of a release before, one that is not
+/// what the workshop goes by, one that somebody wrote, and one whose file is
+/// gone.
 #[test]
-fn the_word_stays_while_the_workshop_has_it() {
-    let kept = "ab".repeat(32);
-    let line = |word: &str| format!("header_up x-industry-caller-word {word}\n");
-    for (caddys, wrote) in [
-        (line(&kept), false),
-        (String::new(), true),
-        (line(&"cd".repeat(32)), true),
-        (line("5ecre7 {"), true),
+fn a_word_that_a_log_may_have_is_made_new() {
+    let older = |word: &str| format!("header_up x-industry-caller-word {word}\n");
+    for (caddys, gets) in [
+        (Some(line_of(KEPT)), Some(KEPT)),
+        (Some(line_of(OTHER)), Some(OTHER)),
+        (Some(older(KEPT)), None),
+        (Some(older(OTHER)), None),
+        (Some(older("5ecre7 {")), None),
+        (Some(line_of("5ecre7 {")), None),
+        (None, None),
     ] {
         let (w, f) = older_names();
-        std::fs::write(w.l.root.join(CADDYS), &caddys).unwrap();
+        let caddy = w.l.root.join("etc/caddy/Caddyfile");
+        std::fs::write(caddy, "import industry-workshop.word\n").unwrap();
+        if let Some(text) = &caddys {
+            std::fs::write(w.l.root.join(CADDYS), text).unwrap();
+        }
         f.made(ON, provision::create::ISOLATED);
-        f.seed(ON, WORKSHOPS, &format!("{kept}\n"));
-        run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-        assert_eq!(f.input_of(CADDYS), wrote.then(|| line(&kept)), "{caddys}");
+        f.seed(ON, WORKSHOPS, &format!("{KEPT}\n"));
+        let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+        let file = f.input_of(CADDYS).or_else(|| caddys.clone()).unwrap();
+        let word = word_in(&file);
         let given = f.input_of(WORKSHOPS_PUT);
-        assert!(given.is_none_or(|w| w.trim_end() == kept), "{caddys}");
+        let given = given.as_deref().map_or(KEPT, str::trim_end);
+        assert_eq!(given, word, "{caddys:?}");
+        match gets {
+            Some(gets) => assert_eq!(word, gets, "{caddys:?}"),
+            None => assert!(word.len() == 64 && ![KEPT, OTHER].contains(&word), "{word}"),
+        }
+        let ran = f.ran();
+        for out in [&said, &ran, &f.asked()] {
+            assert!(out.iter().all(|l| !l.contains(word) && !l.contains(KEPT)));
+        }
     }
+}
+
+/// Caddy may start between two writes of a run. So the file whose log leaves
+/// the word out comes before a new word, and the word's file before a file that
+/// first sends it, as Caddy does not start without it.
+#[test]
+fn the_log_comes_before_a_new_word_and_a_first_word_before_its_line() {
+    for (names, word) in [
+        ("import industry-workshop.word\n", Some(KEPT)),
+        ("# of an older release\n", None),
+    ] {
+        let (w, f) = with_words(None, word);
+        let caddy = w.l.root.join("etc/caddy/Caddyfile");
+        std::fs::write(&caddy, names).unwrap();
+        if let Some(word) = word {
+            let older = format!("header_up x-industry-caller-word {word}\n");
+            std::fs::write(w.l.root.join(CADDYS), older).unwrap();
+        }
+        f.made(ON, provision::create::ISOLATED);
+        f.fail(CADDYS);
+        run(&f, &w).unwrap_err();
+        let names = std::fs::read_to_string(caddy).unwrap();
+        let logs_none = names.contains("X-Industry-Caller-Word delete");
+        assert_eq!(logs_none, word.is_some(), "{names}");
+        assert!(!f.ran().iter().any(|l| l.contains("restart caddy")));
+    }
+}
+
+/// A run that gives the workshop no word, such as the init of an upgrade,
+/// leaves the word of a release before as it is. Its file still says that it is
+/// to be made new, though Caddy's log leaves it out from here on, and `doctor`
+/// says so too. The create after it makes it.
+#[test]
+fn an_init_between_does_not_hide_a_word_that_is_to_be_made_new() {
+    let (w, f) = with_words(None, None);
+    let older = format!("header_up x-industry-caller-word {KEPT}\n");
+    std::fs::write(w.l.root.join(CADDYS), &older).unwrap();
+    f.made(ON, provision::create::ISOLATED);
+    f.seed(ON, WORKSHOPS, &format!("{KEPT}\n"));
+    apply(&f, &w).unwrap();
+    assert_eq!(f.input_of(CADDYS), None);
+    let names = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
+    assert!(names.contains("X-Industry-Caller-Word delete"), "{names}");
+    let s = provision::layout::load_settings(&w.l, &w.repo).unwrap_or_else(|p| panic!("{p}"));
+    let said = service_containers::names::word_off(&f, &w.l, &s.settings).unwrap();
+    assert!(said.contains("is to be made new"), "{said}");
+
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let file = f.input_of(CADDYS).unwrap();
+    let word = word_in(&file);
+    assert_ne!(word, KEPT);
+    assert_eq!(f.input_of(WORKSHOPS_PUT).unwrap().trim_end(), word);
 }
 
 /// A host that ran this release already: its Caddyfile sends a word. With
 /// `word` in Caddy's file and `theirs` in the workshop's.
-fn with_words(word: Option<&str>, theirs: Option<&str>) -> (World, Fake) {
+pub(crate) fn with_words(word: Option<&str>, theirs: Option<&str>) -> (World, Fake) {
     let (w, f) = older_names();
     let caddy = w.l.root.join("etc/caddy/Caddyfile");
     std::fs::write(caddy, "import industry-workshop.word\n").unwrap();
@@ -522,8 +594,64 @@ fn with_words(word: Option<&str>, theirs: Option<&str>) -> (World, Fake) {
 }
 
 /// Caddy's file with `word`.
-fn line_of(word: &str) -> String {
-    format!("header_up x-industry-caller-word {word}\n")
+pub(crate) fn line_of(word: &str) -> String {
+    format!("{NEVER_LOGGED}header_up x-industry-caller-word {word}\n")
+}
+
+/// What Caddy's file begins with where no log ever had its word.
+pub(crate) const NEVER_LOGGED: &str = "# Caddy's log leaves this word out.\n";
+
+/// The names written as `init` writes them, which gives the workshop nothing.
+pub(crate) fn apply(f: &Fake, w: &World) -> Result<bool, String> {
+    let sites = settings::view::Sites {
+        chat: Some(settings::view::WorkshopNames {
+            port: 8490,
+            factories: vec!["acme-web".into()],
+            host_sites: false,
+        }),
+        ..settings::view::Sites::default()
+    };
+    let bridge = (std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
+    service_containers::names::apply(f, &w.l, "tehas", bridge, &sites, &mut |_| {})
+}
+
+/// A way back to a release whose Caddy logs the word, and this release again.
+/// The earlier one keeps the word and writes its file and Caddy's its own way,
+/// without the line and without the log: the word is made new by the next
+/// `create`, as a log may have it, and by none after that.
+#[test]
+fn a_word_is_made_new_again_after_a_way_back() {
+    let (w, f) = older_names();
+    f.made(ON, provision::create::ISOLATED);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let first = f.input_of(CADDYS).unwrap();
+    let first = word_in(&first).to_owned();
+
+    let caddy = w.l.root.join("etc/caddy/Caddyfile");
+    let names = std::fs::read_to_string(&caddy).unwrap();
+    let log = names.find("    log {\n").unwrap();
+    let end = log + names[log..].find("\n}\n").unwrap() + 1;
+    let names = format!("{}{}", &names[..log], &names[end..]);
+    assert!(!names.contains("X-Industry-Caller-Word"), "{names}");
+    std::fs::write(&caddy, names).unwrap();
+    let theirs = format!("header_up x-industry-caller-word {first}\n");
+    std::fs::write(w.l.root.join(CADDYS), theirs).unwrap();
+
+    let again = |has: &str| {
+        let f = fake();
+        host_answers(&f);
+        fix_repo_answers(&f, &w);
+        made(&f);
+        f.made(ON, provision::create::ISOLATED);
+        f.seed(ON, WORKSHOPS, &format!("{has}\n"));
+        run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+        the_two_agree(&f, [Some(has); 2], [Some(has); 2]);
+        f.input_of(CADDYS)
+    };
+    let second = again(&first).expect("a new word");
+    let second = word_in(&second);
+    assert_ne!(second, first);
+    assert_eq!(again(second), None, "and that one is kept");
 }
 
 /// The same host at its next run, with nothing else to do: `f` applied all.
@@ -539,21 +667,21 @@ fn next_run(w: &World, f: &Fake, theirs: Option<&str>) -> Vec<String> {
         again.seed(ON, WORKSHOPS, &format!("{theirs}\n"));
     }
     run(&again, w).unwrap_or_else(|e| panic!("{e:?}"));
-    the_two_agree(&again, Some(KEPT), [Some(KEPT), theirs]);
+    the_two_agree(&again, [Some(KEPT); 2], [Some(KEPT), theirs]);
     again.ran()
 }
 
 /// The word these hosts keep, and another.
-const KEPT: &str = "abababababababababababababababababababababababababababababababab";
-const OTHER: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+pub(crate) const KEPT: &str = "abababababababababababababababababababababababababababababababab";
+pub(crate) const OTHER: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 
-/// Walks a run's steps. `caddy` is the word Caddy sends before it, and
+/// Walks a run's steps. `caddy` is the word Caddy sends before it and the one
+/// in its file, and
 /// `workshop` the one the program asks for and the one in its file. At every
 /// step the workshop asks for the word that Caddy sends, or for none, and at
 /// the end the two have one. A start of a container that runs changes nothing.
-fn the_two_agree(f: &Fake, caddy: Option<&str>, workshop: [Option<&str>; 2]) {
-    let mut sends = caddy.map(str::to_owned);
-    let mut sent_file = sends.clone();
+fn the_two_agree(f: &Fake, caddy: [Option<&str>; 2], workshop: [Option<&str>; 2]) {
+    let [mut sends, mut sent_file] = caddy.map(|w| w.map(str::to_owned));
     let [mut asks, mut asked_file] = workshop.map(|w| w.map(str::to_owned));
     let last = |text: String| text.split_whitespace().last().map(str::to_owned);
     for line in f.ran() {
@@ -588,7 +716,7 @@ fn at_every_step_the_workshop_asks_for_what_caddy_sends() {
     let (w, f) = older_names();
     f.made(ON, provision::create::ISOLATED);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    the_two_agree(&f, None, [None, None]);
+    the_two_agree(&f, [None; 2], [None; 2]);
 
     // What Caddy's file holds, whether the container runs, and what the
     // workshop's holds. Both programs still go by the kept word.
@@ -609,27 +737,19 @@ fn at_every_step_the_workshop_asks_for_what_caddy_sends() {
             f.there(ON, Presence::Stopped);
         }
         run(&f, &w).unwrap_or_else(|e| panic!("{caddys:?} {runs} {theirs:?}: {e:?}"));
-        the_two_agree(&f, Some(KEPT), [runs.then_some(KEPT), theirs]);
+        the_two_agree(&f, [Some(KEPT), caddys], [runs.then_some(KEPT), theirs]);
     }
 }
 
-/// With nothing else to do: where only Caddy's file is lost the workshop does
-/// not start again, which would sign everyone out. Where only the workshop's
-/// is lost it is given it again, though the record says all is applied. Then
-/// a run changes nothing.
+/// With nothing else to do: where the workshop's file is lost it is given the
+/// word again, though the record says all is applied. Then a run changes
+/// nothing.
 #[test]
 fn a_file_that_is_lost_is_put_back_and_then_nothing_changes() {
     let (w, f) = with_words(Some(KEPT), Some(KEPT));
     f.made(ON, provision::create::ISOLATED);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
 
-    std::fs::remove_file(w.l.root.join(CADDYS)).unwrap();
-    let ran = next_run(&w, &f, Some(KEPT));
-    position(&ran, "systemctl restart caddy");
-    assert!(!ran.iter().any(|l| l.contains("industry-workshop.service")));
-
-    // The fake host writes no file: it is put there as the run asked.
-    std::fs::write(w.l.root.join(CADDYS), line_of(KEPT)).unwrap();
     let ran = next_run(&w, &f, None);
     position(&ran, WORKSHOPS_PUT);
     let ran = next_run(&w, &f, Some(KEPT));
@@ -658,27 +778,15 @@ fn a_workshop_that_does_not_say_its_word_leaves_caddy_as_it_is() {
 /// workshop answers or not.
 #[test]
 fn a_run_without_the_workshops_files_makes_no_new_word_beside_it() {
-    let apply = |w: &World, f: &Fake| {
-        let sites = settings::view::Sites {
-            chat: Some(settings::view::WorkshopNames {
-                port: 8490,
-                factories: vec!["acme-web".into()],
-                host_sites: false,
-            }),
-            ..settings::view::Sites::default()
-        };
-        let bridge = (std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
-        service_containers::names::apply(f, &w.l, "tehas", bridge, &sites, &mut |_| {})
-    };
     let (w, f) = with_words(None, None);
     f.made(ON, provision::create::ISOLATED);
-    let e = apply(&w, &f).unwrap_err();
+    let e = apply(&f, &w).unwrap_err();
     assert!(e.contains("sudo industry workshop create"), "{e}");
     assert!(!f.ran().iter().any(|l| l.contains("restart caddy")));
 
     let (w, f) = with_words(None, Some(KEPT));
     f.there(ON, Presence::Stopped);
-    let e = apply(&w, &f).unwrap_err();
+    let e = apply(&f, &w).unwrap_err();
     assert!(
         e.contains("stays as it is") && e.contains("Start it with"),
         "{e}"
@@ -687,12 +795,12 @@ fn a_run_without_the_workshops_files_makes_no_new_word_beside_it() {
 
     let (w, f) = with_words(Some(KEPT), Some(KEPT));
     f.there(ON, Presence::Stopped);
-    apply(&w, &f).unwrap();
+    apply(&f, &w).unwrap();
     assert_eq!(f.input_of(CADDYS), None);
 
     // No container yet, as at a host's first init.
     let (w, f) = with_words(None, None);
-    apply(&w, &f).unwrap();
+    apply(&f, &w).unwrap();
     assert_eq!(word_in(&f.input_of(CADDYS).unwrap()).len(), 64);
 }
 

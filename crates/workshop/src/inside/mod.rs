@@ -46,7 +46,7 @@ mod tickets;
 mod who;
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
@@ -67,6 +67,7 @@ pub use who::{Handles, handles_of};
 
 use workshop_sync::Failure;
 
+use crate::ui::hello::{Proxied, Proxy, Word};
 use crate::ui::{self, hello};
 use crate::web::{App, as_problem, host_name};
 
@@ -235,11 +236,25 @@ async fn h_hello(State(s): State<Arc<Inside>>) -> Response {
         factories,
         milestones: s.app.milestone_factories(),
         adapter: ui::code_host(),
-        // Stands here until industry gives the people's proxy a word of its own.
-        // It has to be named before the program answers people: without it the
-        // program counts all visitors as one.
-        proxy: hello::Proxied::Unnamed,
+        proxy: s.app.behind_whom().map_or(Proxied::Unnamed, named),
     })
+}
+
+/// The people's proxy as the program is told of it, by the address and the word
+/// the workshop itself knows it by, so the two never go by another one. An
+/// address that is no machine's of its own is not named, since a caller in the
+/// container could have it.
+fn named((ip, word): (Ipv4Addr, &redact::Secret)) -> Proxied {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return Proxied::Unnamed;
+    }
+    match Word::new(word.expose()) {
+        Some(word) => Proxied::By(Proxy {
+            address: IpAddr::V4(ip),
+            word,
+        }),
+        None => Proxied::Odd,
+    }
 }
 
 /// `origin` as a browser writes it, and its host's name alone. A browser
@@ -306,6 +321,31 @@ mod tests {
     use super::*;
     use crate::web::ViewListAnnexes;
     use workshop_sync::Store;
+
+    /// The program is told of the proxy the workshop itself believes, and of
+    /// none where a caller in the container could have the address too.
+    #[test]
+    fn the_program_goes_by_the_workshop_s_own_proxy() {
+        let word = redact::Secret::new("5ecre7");
+        let bridge = Ipv4Addr::new(192, 0, 2, 1);
+        assert_eq!(
+            named((bridge, &word)),
+            Proxied::Odd,
+            "no word of industry's"
+        );
+        let word = redact::Secret::new("5ec2e7");
+        let told = named((bridge, &word));
+        let told = told.proxy().expect("the proxy");
+        assert_eq!(told.address, IpAddr::V4(bridge));
+        assert_eq!(told.word.expose(), "5ec2e7");
+        for none in [
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::new(127, 0, 0, 9),
+            Ipv4Addr::UNSPECIFIED,
+        ] {
+            assert_eq!(named((none, &word)), Proxied::Unnamed, "{none}");
+        }
+    }
 
     /// An origin goes over as a browser writes it, whatever the settings'
     /// url has of the scheme's own port or of capitals.

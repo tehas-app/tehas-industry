@@ -5,6 +5,7 @@
 use std::net::Ipv4Addr;
 
 use crate::common::Fake;
+use crate::workshop::{KEPT, line_of};
 use provision::layout::{Layout, Loaded};
 use provision::{Nic, Presence, Service, Target};
 use service_containers::names::{Annex, Split, caddyfile_of, caddyfile_split, caddyfile_with};
@@ -697,7 +698,7 @@ fn the_first_annex_in_and_the_last_one_out_change_the_file_once_each() {
     // The fake host writes no file: the word that the first run made.
     let word = l.root.join("etc/caddy/industry-workshop.word");
     std::fs::create_dir_all(word.parent().unwrap()).unwrap();
-    std::fs::write(&word, "header_up x-industry-caller-word 5ec0\n").unwrap();
+    std::fs::write(&word, line_of(KEPT)).unwrap();
     let run = |settings: &str| {
         std::fs::write(&toml, settings).unwrap();
         let f = Fake::default();
@@ -795,18 +796,25 @@ fn annexes_and_senders_go_to_their_own_port_where_the_program_has_the_peoples() 
     // annex's, goes to nobody, and is asked for before the people's.
     let nobody = "    @no_door path_regexp (?i)^/annex(/|$)\n    handle @no_door {\n";
     assert_eq!(c.matches(nobody).count(), 1, "{c}");
-    // The program and the port know neither header of the workshop's, so both
-    // are taken off on each way there, whoever wrote them, and neither is sent.
+    // The port knows neither header of the people's address, so both are taken
+    // off on each way there, whoever wrote them. The program is sent both.
+    let told = format!("header_up {CALLER_HEADER} {{remote_host}}\n");
+    let mut ways = [0, 0];
     for way in whole.split("reverse_proxy ").skip(1) {
         let block = way.split("\n}").next().unwrap();
         let ours = block.contains("name workshop.incus\n");
+        let keyed = ours && block.contains("port 811\n");
+        let people = ours && !keyed;
         for header in [CALLER_HEADER, CALLER_WORD] {
             let off = block.matches(&format!("header_up -{header}\n")).count();
-            assert_eq!(off, usize::from(ours), "{header}: {way}");
+            assert_eq!(off, usize::from(keyed), "{header}: {way}");
         }
-        assert_eq!(block.matches("header_up ").count(), 2 * usize::from(ours));
+        assert_eq!(block.contains(&told), people, "{way}");
+        let word = block.contains("import industry-workshop.word\n");
+        assert_eq!(word, people, "{way}");
+        ways[usize::from(keyed)] += usize::from(ours);
     }
-    assert!(!whole.contains("industry-workshop.word"), "{whole}");
+    assert!(ways.iter().all(|n| *n > 0), "{ways:?}");
     // Caddy's own two minutes for a connection that rests: the workshop's port
     // waits longer (`LIMITS` of its inside/door.rs).
     assert!(!whole.contains("keepalive"), "{c}");
@@ -850,13 +858,8 @@ fn annexes_and_senders_go_to_their_own_port_where_the_program_has_the_peoples() 
     assert!(parts[4].contains("respond 404"), "{c}");
     // Each way takes the proxy's mark out, and nothing else of the file changed.
     assert_eq!(c.matches("header_down -Proxy-Status").count(), 5, "{c}");
-    // Where the workshop has the address it is sent both, in the same places.
-    let off = format!("header_up -{CALLER_HEADER}\n");
-    let told = format!("header_up {CALLER_HEADER} {{remote_host}}\n");
-    let whole = whole.replace(&off, &told).replace(
-        &format!("header_up -{CALLER_WORD}\n"),
-        "import industry-workshop.word\n",
-    );
+    // Every way to the people is the same text as where the workshop has their
+    // address.
     let before = file(&s, &["memo"]);
     assert_eq!(
         whole.replace(site(&whole, WORKSHOP), ""),
@@ -866,7 +869,7 @@ fn annexes_and_senders_go_to_their_own_port_where_the_program_has_the_peoples() 
 
 /// A server that answers each request with `name`, on a port of its own.
 ///
-/// It says who it is, by which name it was asked, and whether it was told of a
+/// It says who it is, by which name it was asked, and what it was told of the
 /// caller.
 fn stand_in(name: &'static str) -> u16 {
     use std::io::{Read, Write};
@@ -879,10 +882,16 @@ fn stand_in(name: &'static str) -> u16 {
             let n = stream.read(&mut head).unwrap_or(0);
             let head = String::from_utf8_lossy(&head[..n]).into_owned();
             let asked = head.lines().find_map(|l| l.strip_prefix("Host: "));
-            let told = [CALLER_HEADER, CALLER_WORD]
+            let lines = head.to_ascii_lowercase();
+            let told: String = [CALLER_HEADER, CALLER_WORD]
                 .iter()
-                .any(|h| head.to_ascii_lowercase().contains(&format!("\n{h}:")));
-            let told = if told { " told" } else { "" };
+                .flat_map(|h| {
+                    let named = format!("{h}: ");
+                    lines
+                        .lines()
+                        .filter_map(move |l| Some(format!(" {}", l.strip_prefix(&named)?)))
+                })
+                .collect();
             let said = format!("{name}{told} {}", asked.unwrap_or("nobody"));
             let length = said.len();
             let answer = format!(
@@ -899,16 +908,158 @@ fn stand_in(name: &'static str) -> u16 {
 /// are put in as addresses, since no container answers here.
 #[test]
 fn a_real_caddy_sends_each_where_the_file_says() {
-    if std::process::Command::new("caddy")
-        .arg("version")
-        .output()
-        .is_err()
-    {
-        eprintln!("NOT RUN: no caddy in PATH, so the file is held by its text alone");
+    if no_caddy() {
         return;
     }
     for suffix in ["tehas", "people.example.org"] {
         sent_where_the_file_says(suffix);
+    }
+}
+
+fn no_caddy() -> bool {
+    let is_none = std::process::Command::new("caddy")
+        .arg("version")
+        .output()
+        .is_err();
+    if is_none {
+        eprintln!("NOT RUN: no caddy in PATH, so the file is held by its text alone");
+    }
+    is_none
+}
+
+/// A Caddy that runs on loopback, and its folder with its `log`.
+struct Caddy {
+    dir: testing::TestDir,
+    child: std::process::Child,
+    http: u16,
+    up: bool,
+}
+
+impl Caddy {
+    /// Starts it with the file `text` of a bridge at 127.0.0.1, the
+    /// workshop's own port at `people` and the annexes' at `keyed`.
+    fn start(text: &str, people: u16, keyed: u16) -> Caddy {
+        let held = testing::Port::hold();
+        let http = held.number();
+        let mut text = text.replace(
+            "    admin off\n",
+            &format!("    admin off\n    http_port {http}\n"),
+        );
+        for (port, at) in [(8490, people), (811, keyed)] {
+            for pad in ["        ", "    "] {
+                let named = format!(
+                    "{pad}    dynamic a {{\n{pad}        name workshop.incus\n{pad}        port {port}\n\
+                     {pad}        resolvers 127.0.0.1:53\n{pad}    }}\n"
+                );
+                text = text.replace(&named, &format!("{pad}    to 127.0.0.1:{at}\n"));
+            }
+        }
+        assert!(!text.contains("name workshop.incus"), "{text}");
+        let dir = testing::TestDir::new("real-caddy");
+        let at = dir.join("Caddyfile");
+        std::fs::write(&at, &text).unwrap();
+        std::fs::write(dir.join("industry-workshop.word"), line_of(KEPT)).unwrap();
+        let child = std::process::Command::new("caddy")
+            .args(["run", "--adapter", "caddyfile", "--config"])
+            .arg(&at)
+            .env("HOME", dir.path())
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .stderr(std::fs::File::create(dir.join("log")).unwrap())
+            .spawn()
+            .unwrap();
+        let up = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::net::TcpStream::connect(("127.0.0.1", http)).is_ok()
+        });
+        Caddy {
+            dir,
+            child,
+            http,
+            up,
+        }
+    }
+
+    /// Stops it, and gives what it wrote.
+    fn stop(mut self) -> String {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        std::fs::read_to_string(self.dir.join("log")).unwrap()
+    }
+}
+
+/// A stand-in for the workshop that sends the start of an answer: of a page
+/// that is cut off, of a stream that goes on, or of nothing.
+fn cuts_off() -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            std::thread::spawn(move || {
+                let mut head = [0; 8192];
+                let n = stream.read(&mut head).unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
+                assert!(
+                    head.contains(&format!("{CALLER_WORD}: {KEPT}\r\n")),
+                    "{head}"
+                );
+                if head.starts_with("get /cut ") {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nabc");
+                }
+                if head.starts_with("get /events ") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                          transfer-encoding: chunked\r\n\r\n",
+                    );
+                    while stream.write_all(b"3\r\n:\n\n\r\n").is_ok() {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// No line of a real Caddy has the word: not where an answer is cut off, where a
+/// visitor leaves a stream or where nobody answers, and not at the level
+/// `debug`, which an operator may put into the file. The other headers stay in
+/// its lines. Without the file's `log` the word is there, so the law sees it.
+#[test]
+fn a_real_caddy_writes_the_word_in_no_line() {
+    if no_caddy() {
+        return;
+    }
+    let (_d, s) = settings_with(&[("memo", 2)]);
+    let ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
+    let ours = split_file_under(&s, ip, &["memo"], "away", "tehas");
+    let debug = ours.replacen("    admin off\n", "    admin off\n    debug\n", 1);
+    // The file's own log ends where its block does.
+    let without = match debug.split_once("    log {\n") {
+        Some((before, log)) => format!("{before}{}", log.split_once("\n    }\n").unwrap().1),
+        None => debug.clone(),
+    };
+    for (text, has) in [(&ours, false), (&debug, false), (&without, true)] {
+        let caddy = Caddy::start(text, cuts_off(), cuts_off());
+        if caddy.up {
+            for path in ["cut", "none", "events"] {
+                let url = format!("http://127.0.0.1:{}/{path}", caddy.http);
+                std::process::Command::new("curl")
+                    .args(["-q", "-s", "-o", "/dev/null", "--max-time", "1"])
+                    .args(["--interface", "127.0.1.1", "-H", "Host: industry.tehas"])
+                    .args(["-H", "X-Other: stays", &url])
+                    .status()
+                    .unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let up = caddy.up;
+        let log = caddy.stop();
+        assert!(up, "{log}");
+        assert!(log.contains("X-Other"), "{log}");
+        assert_eq!(log.contains(KEPT), has, "{log}");
     }
 }
 
@@ -918,38 +1069,8 @@ fn sent_where_the_file_says(suffix: &str) {
     let text = split_file_under(&s, ip, &["memo"], "away", suffix);
     let people = stand_in("people");
     let keyed = stand_in("keyed");
-    let held = testing::Port::hold();
-    let http = held.number();
-    let mut text = text.replace(
-        "    admin off\n",
-        &format!("    admin off\n    http_port {http}\n"),
-    );
-    for (port, at) in [(8490, people), (811, keyed)] {
-        for pad in ["        ", "    "] {
-            let named = format!(
-                "{pad}    dynamic a {{\n{pad}        name workshop.incus\n{pad}        port {port}\n\
-                 {pad}        resolvers {ip}:53\n{pad}    }}\n"
-            );
-            text = text.replace(&named, &format!("{pad}    to 127.0.0.1:{at}\n"));
-        }
-    }
-    assert!(!text.contains("name workshop.incus"), "{text}");
-    let dir = testing::TestDir::new("real-caddy");
-    let at = dir.join("Caddyfile");
-    std::fs::write(&at, &text).unwrap();
-    let mut caddy = std::process::Command::new("caddy")
-        .args(["run", "--adapter", "caddyfile", "--config"])
-        .arg(&at)
-        .env("HOME", dir.path())
-        .env("XDG_DATA_HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path())
-        .stderr(std::fs::File::create(dir.join("log")).unwrap())
-        .spawn()
-        .unwrap();
-    let up = (0..100).any(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        std::net::TcpStream::connect(("127.0.0.1", http)).is_ok()
-    });
+    let caddy = Caddy::start(&text, people, keyed);
+    let (http, up) = (caddy.http, caddy.up);
     let ask = |from: &str, host: &str, method: &str, path: &str| {
         let out = std::process::Command::new("curl")
             .args([
@@ -962,7 +1083,8 @@ fn sent_where_the_file_says(suffix: &str) {
                 method,
             ])
             .args(["--interface", from, "-H", &format!("Host: {host}.tehas")])
-            // What the caller writes there reaches nobody.
+            // What the caller writes there reaches nobody: the people's end is
+            // told by Caddy, and the keyed one nothing.
             .args(["-H", &format!("{CALLER_HEADER}: 192.0.2.9")])
             .args(["-H", &format!("{CALLER_WORD}: 5ec0")])
             .args([
@@ -1056,14 +1178,13 @@ fn sent_where_the_file_says(suffix: &str) {
             .collect(),
         false => Vec::new(),
     };
-    let _ = caddy.kill();
-    let _ = caddy.wait();
-    assert!(up, "{}", std::fs::read_to_string(dir.join("log")).unwrap());
+    let log = caddy.stop();
+    assert!(up, "{log}");
     for (case, got) in cases.iter().zip(got) {
         // The workshop's own port is asked by the names of `[workshop] url`.
         let want = match case.4.split_once(' ') {
             Some(("keyed", code)) => format!("keyed {}.{suffix} {code}", case.1),
-            Some(("people", code)) => format!("people {}.tehas {code}", case.1),
+            Some(("people", code)) => format!("people {} {KEPT} {}.tehas {code}", case.0, case.1),
             _ => case.4.to_owned(),
         };
         assert_eq!(got, want, "{suffix}: {case:?}");

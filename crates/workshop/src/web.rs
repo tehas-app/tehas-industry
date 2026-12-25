@@ -3346,6 +3346,12 @@ impl App {
         let _ = self.report_site.set(site);
     }
 
+    /// The door's router is `seen`: what a test's request is behind it.
+    #[cfg(test)]
+    pub(crate) fn behind_the_door(&self, seen: Router<Arc<App>>) {
+        let _ = self.door.set(seen);
+    }
+
     /// From now on nothing is served without a GitHub sign-in.
     pub fn sign_in_with(&self, auth: Arc<Auth>) {
         let _ = self.auth.set(SignedIn { auth });
@@ -3502,6 +3508,11 @@ impl App {
     /// for a name of Caddy's list ([`App::site_of`]).
     pub fn behind(&self, ip: Ipv4Addr, word: redact::Secret) {
         let _ = self.behind.set(caller::Proxy { ip, word });
+    }
+
+    /// The proxy of [`App::behind`], for `hello` alone.
+    pub(crate) fn behind_whom(&self) -> Option<(Ipv4Addr, &redact::Secret)> {
+        self.behind.get().map(|proxy| (proxy.ip, &proxy.word))
     }
 
     /// GitHub's sign-in for someone on `here`, back to `back`: the state

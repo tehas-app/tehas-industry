@@ -2569,19 +2569,21 @@ fn the_doctor_does_not_say_the_proxys_word() {
     std::fs::write(l.settings().join("factories/acme-web/millwright.env"), env).unwrap();
     let s = settings::load(&l.settings()).unwrap();
     assert!(s.workshop.is_some());
+    let word = "5ec2e7".repeat(11)[..64].to_owned();
     let caddys = l.root.join("etc/caddy");
     std::fs::create_dir_all(&caddys).unwrap();
     let name = settings::bridge::CALLER_WORD;
+    std::fs::write(caddys.join("Caddyfile"), "import industry-workshop.word\n").unwrap();
     std::fs::write(
         caddys.join("industry-workshop.word"),
-        format!("header_up {name} 5ecre7\n"),
+        format!("header_up {name} {word}\n"),
     )
     .unwrap();
     let workshop = Target::Service(provision::Service::Workshop);
     let theirs = format!("{}/{name}", service_containers::workshop::SECRETS);
     let theirs = provision::GuestPath::new(&theirs).unwrap();
     h.port().machine(&workshop, Presence::Running);
-    h.port().file(&workshop, &theirs, b"5ecre7\n");
+    h.port().file(&workshop, &theirs, word.as_bytes());
     for fails in [false, true] {
         if fails {
             h.answer("systemctl", 1, "");
@@ -2593,9 +2595,85 @@ fn the_doctor_does_not_say_the_proxys_word() {
         assert!(!fails || failed.len() > 3, "{failed:#?}");
         said.extend(failed);
         assert!(!said.is_empty());
-        assert!(!said.iter().any(|x| x.contains("5ecre7")), "{said:#?}");
+        assert!(!said.iter().any(|x| x.contains(&word)), "{said:#?}");
     }
-    assert!(!h.calls.borrow().iter().any(|c| c.contains("5ecre7")));
+    assert!(!h.calls.borrow().iter().any(|c| c.contains(&word)));
+}
+
+/// The doctor says where Caddy and the workshop have two words, with the
+/// workshop or the program at the people's address, and what the program had of
+/// requests past the proxy where that has it. It fails for none of these. A
+/// container that does not run is asked neither, and the check that `init` and
+/// an upgrade end with says neither: the upgrade makes the word after it.
+#[test]
+fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
+    use service_containers::workshop::{PAST_PROXY_SH, ServedBy};
+
+    let (_r, l, h) = ready();
+    let mut a = answers();
+    a.names = Some("tehas".to_owned());
+    save(&l, &a).unwrap();
+    let toml = "[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+        model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+    add(&l, "industry.toml", toml);
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), env).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    let caddys = l.root.join("etc/caddy");
+    std::fs::create_dir_all(&caddys).unwrap();
+    std::fs::write(caddys.join("Caddyfile"), "import industry-workshop.word\n").unwrap();
+    let name = settings::bridge::CALLER_WORD;
+    let ours = format!("header_up {name} {}\n", "ab".repeat(32));
+    std::fs::write(caddys.join("industry-workshop.word"), ours).unwrap();
+    let workshop = Target::Service(provision::Service::Workshop);
+    let theirs = format!("{}/{name}", service_containers::workshop::SECRETS);
+    let theirs = provision::GuestPath::new(&theirs).unwrap();
+    h.port().machine(&workshop, Presence::Running);
+    let other = "cd".repeat(32);
+    h.port().file(&workshop, &theirs, other.as_bytes());
+    let log = |code: i32, line: &str| {
+        h.port().answer(
+            &workshop,
+            &provision::Who::Root,
+            &provision::GuestCommand::new("sh", &["-c", PAST_PROXY_SH, "past-proxy"]).unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(code),
+                stdout: line.as_bytes().to_vec(),
+                said: String::new(),
+            }],
+        );
+    };
+    let kinds = |said: &[String]| {
+        [
+            "have two words",
+            "past industry's proxy: ",
+            "could not be read",
+        ]
+        .map(|words| said.iter().any(|x| x.contains(words)))
+    };
+    let asked = |by| {
+        let mut said = Vec::new();
+        let done = industry_host::doctor_served_by(by, &h, &l, &s, &mut |x: &str| {
+            said.push(x.to_owned());
+        });
+        let failed = done.err().unwrap_or_default();
+        assert_eq!(kinds(&failed), [false; 3], "{failed:#?}");
+        kinds(&said)
+    };
+    let one = "a request came past industry's proxy, from another address";
+    log(0, one);
+    assert_eq!(asked(ServedBy::Program), [true, true, false]);
+    log(1, one);
+    assert_eq!(asked(ServedBy::Program), [true, true, true]);
+    assert_eq!(asked(ServedBy::Workshop), [true, false, false]);
+    let mut said = Vec::new();
+    let _ = doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    assert!(kinds(&said)[0], "{said:#?}");
+    said.clear();
+    let _ = check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    assert_eq!(kinds(&said), [false; 3], "{said:#?}");
+    h.port().machine(&workshop, Presence::Stopped);
+    assert_eq!(asked(ServedBy::Program), [false; 3], "it does not run");
 }
 
 /// The doctor asks the workshop's fence as each user behind it, and fails

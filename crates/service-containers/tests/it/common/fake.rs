@@ -522,7 +522,19 @@ impl Runner for Fake {
         let mut s = self.shared();
         s.inputs
             .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
-        Ok(Fake::out(s.run(&l)))
+        let out = s.run(&l);
+        // A file for Caddy stands from here on, for what the same run asks of it
+        // afterwards. The test writes the others.
+        if let ("sh", [_, _, name, at, ..], 0) = (program, args, out.0)
+            && name == "put"
+            && at.starts_with(&std::env::temp_dir().display().to_string())
+            && at.contains("/etc/caddy/")
+            && let Some(folder) = std::path::Path::new(at).parent()
+        {
+            std::fs::create_dir_all(folder)?;
+            std::fs::write(at, stdin)?;
+        }
+        Ok(Fake::out(out))
     }
 
     /// Whether a stranger is shown each of `repos`: those of

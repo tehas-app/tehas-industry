@@ -349,11 +349,13 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
     caddyfile_with(domain, ip, prefix, sites, &[])
 }
 
-/// [`proxy_with`] to the workshop, which is told the address the request
-/// came from, and the word it knows Caddy by. `header_up` sets each header
-/// over any the caller sent. The word stands in a file of its own, as
+/// [`proxy_with`] to the people's address, where the workshop or the Interface's
+/// program answers. It is told the address the request came from, and the word
+/// it knows Caddy by: the same lines whoever answers there, so a run that gives
+/// the address to the other changes nothing of this. `header_up` sets each
+/// header over any the caller sent. The word stands in a file of its own, as
 /// everyone on the host may read the Caddyfile.
-fn to_workshop(port: u16, ip: Ipv4Addr, pad: usize, marked: bool) -> String {
+fn to_people(port: u16, ip: Ipv4Addr, pad: usize, marked: bool) -> String {
     let told = format!("header_up {CALLER_HEADER} {{remote_host}}");
     proxy_with(
         CONTAINER,
@@ -370,17 +372,9 @@ fn taken_off(header: &str) -> String {
     format!("header_up -{header}")
 }
 
-/// [`proxy_with`] to the Interface's program at the people's address. It knows
-/// neither header of [`to_workshop`], so both are taken off: the word is for the
-/// workshop alone, and an address that the caller wrote there goes to nobody.
-fn to_program(port: u16, ip: Ipv4Addr, pad: usize, marked: bool) -> String {
-    let off = [CALLER_HEADER, CALLER_WORD].map(taken_off);
-    proxy_with(CONTAINER, port, ip, pad, marked, &off)
-}
-
 /// [`proxy_with`] to the port of the annexes and the senders, with the line that
 /// names the site as the workshop knows it, where one is needed. Nobody signs
-/// in there, so it goes without the headers of [`to_workshop`].
+/// in there, so it goes without the headers of [`to_people`].
 fn to_annexes(ip: Ipv4Addr, pad: usize, marked: bool, renamed: Option<String>) -> String {
     let off = [CALLER_HEADER, CALLER_WORD].map(taken_off);
     let lines: Vec<String> = off.into_iter().chain(renamed).collect();
@@ -391,35 +385,217 @@ fn to_annexes(ip: Ipv4Addr, pad: usize, marked: bool, renamed: Option<String>) -
 /// read through Caddy's group.
 const WORD_FILE: &str = "industry-workshop.word";
 
-/// The word that [`caller_word`] left in place in [`WORD_FILE`].
-pub(crate) struct CallerWord {
-    pub(crate) word: String,
-    /// The workshop's container holds no word, so it is to be given this one.
-    pub(crate) lacks: bool,
+/// The first line of [`WORD_FILE`] where no Caddy ever sent its word without
+/// [`log`]. It stands in the one file with the word, so a release that knows
+/// nothing of it takes it away as it writes the word its own way, and the next
+/// one that does makes a new word.
+const NEVER_LOGGED: &str = "# Caddy's log leaves this word out.\n";
+
+/// Caddy's log without [`CALLER_WORD`]. Caddy writes a request there with the
+/// headers it sent on: whose answer was cut off, and at the level `debug` each.
+/// `wrap json` is what it writes to the journal without this.
+fn log() -> String {
+    format!(
+        "    log {{
+        format filter {{
+            wrap json
+            fields {{
+                {}
+            }}
+        }}
+    }}
+",
+        leaves_out()
+    )
 }
 
-/// The word Caddy is to send, in place in [`WORD_FILE`]. At no moment may
-/// the workshop ask for another than Caddy sends. So its own word comes
-/// first, whatever stands in Caddy's file. Where it holds none, only a run
-/// that `gives` it one, `workshop create`, may take another word than
-/// Caddy's: the program may still ask for one it read before its file went,
-/// so it starts again first and asks for none.
+/// The line of a log's filter that leaves the word out. Caddy names a header
+/// there with a capital after each `-`.
+fn leaves_out() -> String {
+    let parts = CALLER_WORD.split('-').map(|part| {
+        let (first, rest) = part.split_at(1);
+        first.to_ascii_uppercase() + rest
+    });
+    let name = parts.collect::<Vec<_>>().join("-");
+    format!("request>headers>{name} delete")
+}
+
+/// The word that [`caller_word`] chose, for Caddy and the workshop.
+pub(crate) struct CallerWord {
+    pub(crate) word: String,
+    /// The workshop's container does not hold it, so it is to be given it.
+    pub(crate) lacks: bool,
+    /// What [`WORD_FILE`] is to hold, where it holds something else.
+    file: Option<String>,
+}
+
+/// The word in the `text` of [`WORD_FILE`], and whether it is one that
+/// [`NEVER_LOGGED`] is said of. None where industry did not write it so.
+fn word_in(text: &str) -> Option<(String, bool)> {
+    let (line, clean) = match text.strip_prefix(NEVER_LOGGED) {
+        Some(line) => (line, true),
+        None => (text, false),
+    };
+    let word = line.strip_prefix(&format!("header_up {CALLER_WORD} "))?;
+    good_word(word.trim_end()).map(|word| (word, clean))
+}
+
+/// The word in Caddy's file or the workshop's, where it is one as industry
+/// makes them: [`settings::secrets::random_id`]'s.
+fn good_word(word: &str) -> Option<String> {
+    let whole = word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit());
+    whole.then(|| word.to_owned())
+}
+
+/// What `doctor` says where Caddy and the workshop do not go by one word
+/// ([`CALLER_WORD`]), or by one that a log may have, without the word. None
+/// where all is well, on a host without `names` or a workshop, and where the
+/// workshop's container does not run.
+///
+/// The files are compared, and what Caddy and the workshop are recorded to
+/// have started with. Neither can be asked what it goes by.
+pub fn word_off<R: Runner>(r: &R, l: &Layout, s: &Settings) -> Option<String> {
+    s.workshop.as_ref()?;
+    provision::layout::load(l).ok().flatten()?.names?;
+    if !crate::workshop_runs(r) {
+        return None;
+    }
+    let path = word_file(l);
+    let at = path.display();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Some(format!("{at} cannot be read: {e}")),
+    };
+    let on = provision::Service::Workshop;
+    let theirs = match crate::machine::read(r, on, &format!("{SECRETS}/{CALLER_WORD}")) {
+        Ok(theirs) => theirs,
+        Err(e) => {
+            return Some(format!(
+                "the workshop does not say which word it knows Caddy by: {e}"
+            ));
+        }
+    };
+    let says = |what: String| Some(format!("{what}. This puts it right: {CREATES}"));
+    let as_one = "all who come through Caddy count as one and share one part of the places, and \
+                  a site answers by the names of [workshop] url alone";
+    let caddys = l.root.join("etc/caddy/Caddyfile");
+    if !sends_the_word(l) {
+        return says(format!(
+            "{} does not have Caddy send the workshop's word. With a Caddy that started with it \
+             so, {as_one}",
+            caddys.display()
+        ));
+    }
+    let Some(text) = text else {
+        return says(format!(
+            "{at} is not there. A Caddy that runs goes on with the word it has, but it does not \
+             start again without that file, and then nobody gets an answer through it"
+        ));
+    };
+    let ours = word_in(&text);
+    let (word, clean) = match (ours, theirs.map(|w| good_word(&w))) {
+        (Some((ours, clean)), Some(Some(theirs))) if ours == theirs => (ours, clean),
+        (Some(_), Some(Some(_))) => {
+            return says(format!(
+                "Caddy and the workshop have two words. So {as_one}"
+            ));
+        }
+        (Some(_), Some(None)) => {
+            return says(format!(
+                "the workshop's word for Caddy is not one as industry makes them. So {as_one}"
+            ));
+        }
+        (Some(_), None) => {
+            return says(
+                "the workshop has no word to know Caddy by. So nobody has a part of the places of \
+                 their own, only the bound for all holds, and a site answers by the names of \
+                 [workshop] url alone"
+                    .to_owned(),
+            );
+        }
+        (None, _) => return says(format!("{at} is not as industry wrote it")),
+    };
+    let text = caddyfile(l);
+    if !clean {
+        return Some(format!(
+            "Caddy and the workshop go by a word that is to be made new. This does it: {CREATES}"
+        ));
+    }
+    if a_log_has_the_word(&text) {
+        return Some(format!(
+            "{} has a log that does not leave out the word by which the workshop knows Caddy. \
+             This writes the file as industry wants it, with a new word, and signs everybody \
+             out: sudo rm {at} && {CREATES}",
+            caddys.display()
+        ));
+    }
+    let dropin = std::fs::read_to_string(dropin(l)).unwrap_or_default();
+    let with = started_with(&text, &dropin, &word);
+    if !std::fs::read_to_string(l.caddy_started()).is_ok_and(|had| had == with) {
+        return Some(format!(
+            "there is no record that Caddy started with the files it has now, so it may send \
+             another word than the workshop asks for, or none. If no industry workshop create runs \
+             now, this starts it again: {CREATES}"
+        ));
+    }
+    let applied = crate::machine::read(r, on, crate::workshop::APPLIED);
+    matches!(applied, Ok(None)).then(|| {
+        format!(
+            "there is no record of a whole run of industry workshop create, so the workshop may \
+             ask for another word than Caddy sends, or for none. If none runs now, this makes \
+             one: {CREATES}"
+        )
+    })
+}
+
+/// The command that gives Caddy and the workshop one word.
+const CREATES: &str = "sudo industry workshop create";
+
+/// Whether a log of the Caddyfile `text` for all sites, in its block of global
+/// options, does not say that it leaves the word out, or there is none: then
+/// Caddy has one of its own, which leaves nothing out.
+fn a_log_has_the_word(text: &str) -> bool {
+    let block = text.split_once("\n{\n").map_or("", |(_, rest)| rest);
+    let block = block.split_once("\n}").map_or(block, |(block, _)| block);
+    let left_out = leaves_out();
+    let mut depth = 0usize;
+    // Whether each leaves the word out.
+    let mut logs = Vec::new();
+    for line in block.lines().map(str::trim) {
+        if depth == 0 && line.split_whitespace().next() == Some("log") {
+            logs.push(false);
+        }
+        if let (Some(log), true) = (logs.last_mut(), line == left_out) {
+            *log = depth > 0;
+        }
+        if line.ends_with('{') {
+            depth += 1;
+        } else if line == "}" {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    logs.is_empty() || logs.contains(&false)
+}
+
+/// The word Caddy is to send. At no moment may the workshop ask for another
+/// than Caddy sends.
+///
+/// Only a run that `gives` the workshop its word, `workshop create`, may choose
+/// another than the workshop's. It does so unless Caddy's file says that no log
+/// ever had it ([`NEVER_LOGGED`]): the workshop starts again first and asks for
+/// none, as the program may go by one it read before its file went. Any other
+/// run leaves the workshop's own word, whatever stands in Caddy's file.
 fn caller_word<R: Runner>(
     r: &R,
     l: &Layout,
     gives: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<CallerWord, String> {
-    let etc = l.root.join("etc/caddy");
-    let path = etc.join(WORD_FILE);
-    let at = path.display().to_string();
-    let head = format!("header_up {CALLER_WORD} ");
-    let good = |w: &str| {
-        let hex = !w.is_empty() && w.bytes().all(|b| b.is_ascii_hexdigit());
-        hex.then(|| w.to_owned())
-    };
+    let path = word_file(l);
+    let at = path.display();
     let had = std::fs::read_to_string(&path).unwrap_or_default();
-    let ours = had.strip_prefix(&head).and_then(|w| good(w.trim_end()));
+    let ours = word_in(&had);
     let on = provision::Service::Workshop;
     let in_workshop = format!("{SECRETS}/{CALLER_WORD}");
     let stands = has_container(r).map_err(|e| e.to_string())?;
@@ -429,8 +605,8 @@ fn caller_word<R: Runner>(
         Ok(None)
     };
     let theirs = match theirs {
-        Ok(theirs) => theirs.and_then(|w| good(&w)),
-        Err(_) if !gives && ours.is_some() => ours.clone(),
+        Ok(theirs) => theirs.and_then(|w| good_word(&w)),
+        Err(_) if !gives && ours.is_some() => ours.clone().map(|(word, _)| word),
         Err(e) => {
             return Err(format!(
                 "the workshop's container does not say which word it knows Caddy by, so Caddy \
@@ -440,38 +616,62 @@ fn caller_word<R: Runner>(
             ));
         }
     };
-    let lacks = theirs.is_none();
-    if lacks && stands && sends_the_word(l) {
-        if gives {
-            let unit = "industry-workshop.service";
-            let script = format!(
-                "rm -f -- {in_workshop} && if {}; then {}; fi",
-                argv_owners::systemd_argv("is-active", &["--quiet"], unit).join(" "),
-                argv_owners::systemd_argv("restart", &[], unit).join(" ")
-            );
-            let what = "the workshop: ask for no word until it has the new one";
-            let step = crate::machine::in_root(what, on, &["sh", "-c", &script])?;
-            run_steps(r, &[step], say)?;
-        } else if ours.is_none() {
-            return Err(format!(
-                "{at}: not there, or not as industry wrote it, and the workshop does not hold \
-                 the word either, so Caddy stays as it is: sudo industry workshop create gives \
-                 both a new one"
-            ));
-        }
+    if !gives && theirs.is_none() && ours.is_none() && stands && sends_the_word(l) {
+        return Err(format!(
+            "{at}: not there, or not as industry wrote it, and the workshop does not hold \
+             the word either, so Caddy stays as it is: sudo industry workshop create gives \
+             both a new one"
+        ));
     }
-    let word = match theirs.or(ours) {
-        Some(word) => word,
-        None => settings::secrets::random_id()?,
+    let clean = |word: &String| ours.as_ref().is_some_and(|(w, clean)| w == word && *clean);
+    // Nobody goes by a word where there is no container.
+    let word = match (&theirs, &ours) {
+        (Some(theirs), _) if !gives => Some(theirs.clone()),
+        (None, Some((ours, _))) if !gives && stands => Some(ours.clone()),
+        (_, Some((ours, true))) => Some(ours.clone()),
+        _ => None,
     };
-    let text = format!("{head}{word}\n");
-    if had != text {
-        forget_start(l)?;
-        let what = "Caddy: the word the workshop knows it by";
-        let put = host_put(what, &at, "root:caddy", "0640").input(text);
-        run_steps(r, &[put], say)?;
+    let (word, clean) = match word {
+        Some(word) => (word.clone(), clean(&word)),
+        None => (settings::secrets::random_id()?, true),
+    };
+    let lacks = theirs.as_ref() != Some(&word);
+    if gives && lacks && stands && (theirs.is_some() || sends_the_word(l)) {
+        let unit = "industry-workshop.service";
+        let script = format!(
+            "rm -f -- {in_workshop} && if {}; then {}; fi",
+            argv_owners::systemd_argv("is-active", &["--quiet"], unit).join(" "),
+            argv_owners::systemd_argv("restart", &[], unit).join(" ")
+        );
+        let what = "the workshop: ask for no word until it has the new one";
+        let step = crate::machine::in_root(what, on, &["sh", "-c", &script])?;
+        run_steps(r, &[step], say)?;
     }
-    Ok(CallerWord { word, lacks })
+    let mark = if clean { NEVER_LOGGED } else { "" };
+    let text = format!("{mark}header_up {CALLER_WORD} {word}\n");
+    let file = (had != text).then_some(text);
+    Ok(CallerWord { word, lacks, file })
+}
+
+fn word_file(l: &Layout) -> std::path::PathBuf {
+    l.root.join("etc/caddy").join(WORD_FILE)
+}
+
+/// Writes the word where Caddy reads it. The record of its start goes first.
+fn put_word<R: Runner>(
+    r: &R,
+    l: &Layout,
+    word: &CallerWord,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let Some(text) = word.file.clone() else {
+        return Ok(());
+    };
+    forget_start(l)?;
+    let what = "Caddy: the word the workshop knows it by";
+    let at = word_file(l).display().to_string();
+    let put = host_put(what, &at, "root:caddy", "0640").input(text);
+    run_steps(r, &[put], say)
 }
 
 /// The Caddyfile of `sites` and the annexes the settings register, each with
@@ -515,10 +715,7 @@ pub fn caddyfile_split(
         .collect();
     let marked = !annexes.is_empty();
     let to = |machine: &str, port, pad| proxy(machine, port, ip, pad, marked);
-    let to_people = |port, pad| match split {
-        None => to_workshop(port, ip, pad, marked),
-        Some(_) => to_program(port, ip, pad, marked),
-    };
+    let to_people = |port, pad| to_people(port, ip, pad, marked);
     let shut =
         |programs: &[(Ipv4Addr, String)], pad| refuse_bridge(ip, prefix, programs, pad, marked);
     let guard = |pad: usize| {
@@ -548,9 +745,10 @@ pub fn caddyfile_split(
             n = d.name
         ));
     }
+    let log = chat.map_or_else(String::new, |_| log());
     let mut out = format!(
         "# Written by industry init: the factories' names on the tailnet.\n\
-         {{\n    auto_https off\n    admin off\n    default_bind {ip}\n}}\n\n{snippet}{}\n{}",
+         {{\n    auto_https off\n    admin off\n    default_bind {ip}\n{log}}}\n\n{snippet}{}\n{}",
         site("*", 8080),
         site("*.*", 8081)
     );
@@ -898,12 +1096,22 @@ pub(crate) fn write_for<R: Runner>(
 /// Whether Caddy sends the word: the workshop answers people, and knows
 /// Caddy by it.
 pub(crate) fn sends_the_word(l: &Layout) -> bool {
-    std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile"))
-        .is_ok_and(|text| text.contains(&format!("import {WORD_FILE}")))
+    caddyfile(l).contains(&format!("import {WORD_FILE}"))
+}
+
+/// Whether Caddy sends the word by a file without [`log`].
+pub(crate) fn logs_the_word(l: &Layout) -> bool {
+    sends_the_word(l) && !caddyfile(l).contains(&log())
+}
+
+/// Caddy's file as it stands, empty where there is none.
+fn caddyfile(l: &Layout) -> String {
+    std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile")).unwrap_or_default()
 }
 
 /// The word [`write_for`] will give a run that `gives` it, before the names
-/// are written.
+/// are written. Not where Caddy [`logs_the_word`]: a new one is for a file that
+/// leaves it out.
 pub(crate) fn word_for<R: Runner>(
     r: &R,
     l: &Layout,
@@ -912,7 +1120,21 @@ pub(crate) fn word_for<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<CallerWord, Stop> {
     let _alone = settled(l, Some(domain), loaded, say)?;
-    caller_word(r, l, true, say).map_err(Stop::Failed)
+    let word = caller_word(r, l, true, say).map_err(Stop::Failed)?;
+    put_word(r, l, &word, say).map_err(Stop::Failed)?;
+    Ok(word)
+}
+
+/// Systemd's drop-in for Caddy, [`DROPIN`].
+fn dropin(l: &Layout) -> std::path::PathBuf {
+    l.units().join("caddy.service.d/industry.conf")
+}
+
+/// What stands at [`Layout::caddy_started`] once Caddy started with these: a
+/// digest, as the word is a secret.
+fn started_with(caddyfile: &str, dropin: &str, word: &str) -> String {
+    let all = format!("{caddyfile}{dropin}{word}");
+    format!("{:x}\n", Sha256::digest(all))
 }
 
 /// Takes away the record of what Caddy last started with.
@@ -967,15 +1189,16 @@ fn put_names<R: Runner>(
         false => None,
     };
     let caddyfile = l.root.join("etc/caddy/Caddyfile");
-    let dropin = l.units().join("caddy.service.d/industry.conf");
+    let dropin = dropin(l);
     // The record goes before either file or the word's changes and comes back
     // as soon as Caddy has started with them. It is a digest, as the word is a
     // secret. A host that comes from an older version has none.
     let started = l.caddy_started();
     let sent = word.as_ref().map_or("", |w| &w.word);
-    let with = format!("{:x}\n", Sha256::digest(format!("{text}{DROPIN}{sent}")));
+    let with = started_with(text, DROPIN, sent);
     let is = |path: &Path, text: &str| std::fs::read_to_string(path).is_ok_and(|t| t == text);
-    let new = !is(&caddyfile, text) || !is(&dropin, DROPIN);
+    let new_word = word.as_ref().is_some_and(|w| w.file.is_some());
+    let new = new_word || !is(&caddyfile, text) || !is(&dropin, DROPIN);
     let start = new || !is(&started, &with);
     if start {
         forget_start(l)?;
@@ -985,6 +1208,15 @@ fn put_names<R: Runner>(
                  starting Caddy again",
             );
         }
+    }
+    // Caddy may start at any moment, with what stands there then. So the file
+    // that keeps the word out of the log comes before a new word. Where no word
+    // stands the word comes first: without its file Caddy does not start.
+    if word_file(l).exists() {
+        put(&caddyfile, text)?;
+    }
+    if let Some(word) = &word {
+        put_word(r, l, word, say)?;
     }
     put(&caddyfile, text)?;
     put(&dropin, DROPIN)?;
