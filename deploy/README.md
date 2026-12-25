@@ -1503,14 +1503,20 @@ and its unit asks for `LimitNOFILE=2048`. `incus exec workshop -- journalctl
 -u industry-workshop` says when it takes fewer.
 
 Every browser reaches the workshop through Caddy on the host, so there is no
-share for one person here: 384 calls at once are the limit for everybody
-together. A page that is live holds one of them while it is open, and Caddy may
-keep the connection of somebody signed in for up to 150 seconds after its last
-answer. One call more reads 503 and `too many connections are open here`, or an
-error of the proxy where the workshop closed the connection without a word.
-Nothing was done then: the person loads the page again, and it answers once a
-place is free. The container's journal names a refusal at most once a minute, and
-the address in it is Caddy's.
+share for one address here: 384 calls at once are the limit for everybody
+together. A page that is live holds one of them while it is open. Those of
+people who are signed in are at most 192, and 24 of one account. From 144 on,
+only an account with no live page open gets one more. Those of everybody else
+are 64 together. A page past these says so and asks again by itself. So 128
+connections are left for all other calls, 64 of them at the most for the files
+of the annexes' views. Where the workshop may open fewer files than its unit
+asks for, it takes fewer connections, and every share above is smaller in the
+same measure. Caddy may keep the connection of somebody signed in for up to 150
+seconds after its last answer. One call more reads 503 and `too many
+connections are open here`, or an error of the proxy where the workshop closed
+the connection without a word. Nothing was done then: the person loads the page
+again, and it answers once a place is free. The container's journal names a
+refusal at most once a minute, and the address in it is Caddy's.
 
 A caller past a limit reads a 503, or finds its connection closed with no
 answer, and may send its request again; `journalctl -u industry-gateway` names

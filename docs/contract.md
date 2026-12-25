@@ -679,6 +679,12 @@ plain text, as its other refusals), or finds its connection closed with no
 answer when many are refused at once. In both cases nothing of its request
 was read as a call: it may send the same request again.
 
+The live streams of the workshop's web server have a share of its connections;
+the sizes of the shares are internal. A stream past the share of its account, of
+all signed-in people or of everybody else reads a `503` with one sentence and a
+`retry-after`; through the relay the answer is a `503` with `down`. It may be
+asked for again.
+
 ## What is internal
 
 Internal names may change in any release. Each ships in the same release as

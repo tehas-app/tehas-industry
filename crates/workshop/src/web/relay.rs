@@ -444,6 +444,13 @@ impl App {
         let Some(person) = signed_in() else {
             return refused(StatusCode::UNAUTHORIZED, "sign in first");
         };
+        let place = match checked.stream.then(|| self.stream_place(Some(&person))) {
+            None => None,
+            Some(Ok(place)) => Some(place),
+            Some(Err(full)) => {
+                return said(Said::Down, StatusCode::SERVICE_UNAVAILABLE, full.why());
+            }
+        };
         let Some(session) = self.relay_session(auth, checked.plant.seat, &person) else {
             return said(
                 Said::Down,
@@ -451,7 +458,11 @@ impl App {
                 "no session can be made",
             );
         };
-        answer_of(self.relay_send(checked, &session, None, body).await)
+        let answer = answer_of(self.relay_send(checked, &session, None, body).await);
+        match place {
+            Some(place) => places::placed(answer, place),
+            None => answer,
+        }
     }
 
     /// The checks of a call that wait for nothing: the annex, the method, the
@@ -1004,6 +1015,53 @@ mod tests {
         assert_eq!(more.expect("its connection is open").unwrap(), 0);
     }
 
+    /// A view's stream has one of its person's places, from before the annex is
+    /// asked until it is over. With none left the call is `down`, and the page may
+    /// ask again; a read needs none.
+    #[tokio::test]
+    async fn a_views_stream_has_a_place_of_its_persons() {
+        let stream =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: x\n\n"
+                .to_vec();
+        let r = rig(stream).await;
+        let subscribe = async || {
+            let path = "/relay/obeya/f/1/live";
+            let asked = call(&r, Method::GET, path).header(header::ACCEPT, "text/event-stream");
+            ask(&r, asked, Vec::new()).await
+        };
+        let person = r.auth.person(Some(&r.cookie), now()).unwrap();
+        let place = || r.app.stream_place(Some(&person));
+        let _others: Vec<_> = (0..23).map(|_| place().ok().unwrap()).collect();
+        let last = subscribe().await;
+        assert_eq!(last.status(), StatusCode::OK);
+        let heard = r.heard.lock().unwrap().len();
+        let refused = subscribe().await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(word(&refused), Some("down"));
+        assert_eq!(
+            r.heard.lock().unwrap().len(),
+            heard,
+            "the annex is not asked"
+        );
+        ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/1/board"),
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(r.heard.lock().unwrap().len(), heard + 1, "a read is");
+        drop(last);
+        // The stream's task sees soon that nobody reads.
+        let free = async {
+            while place().is_err() {
+                tokio::task::yield_now().await
+            }
+        };
+        let free = tokio::time::timeout(Duration::from_secs(5), free).await;
+        assert!(free.is_ok(), "a stream that is over left its place");
+        assert_eq!(subscribe().await.status(), StatusCode::OK);
+    }
+
     /// A 409 with the word `refused` tells the page that somebody else is
     /// signed in now, and it loads anew: an annex's own 409 never has the word,
     /// whatever the annex says beside it.
@@ -1478,7 +1536,7 @@ mod tests {
         let (_comes, rest) = mpsc::channel(1);
         let late = call(&r, Method::POST, "/relay/obeya/f/1/drafts")
             .header(METHOD_HEADER, "POST")
-            .body(axum::body::Body::new(Sse(rest, None)))
+            .body(axum::body::Body::new(Sse(rest)))
             .unwrap();
         let a = Arc::clone(&r.app).ask_door(late).await;
         assert_eq!(a.status(), StatusCode::BAD_REQUEST);

@@ -123,7 +123,8 @@ const LARGEST: u64 = 16 * 1024 * 1024;
 
 /// The most answers of the view sites under way at once, far under the
 /// workshop's connections ([`net::WORKSHOP_MOST`]), so the pages and the
-/// sign-in always have the rest. A file that fits in the system's buffers is
+/// sign-in always have the rest; as much fewer where it takes fewer of those
+/// ([`App::fit`]). A file that fits in the system's buffers is
 /// under way for a moment only, however slowly it is read.
 pub(crate) const UNDER_WAY: usize = 64;
 
@@ -2056,6 +2057,11 @@ mod tests {
     /// A workshop served on loopback, whose view site has [`BIN`] of `size`
     /// bytes.
     async fn workshop(d: &Path, size: usize) -> std::net::SocketAddr {
+        served_app(d, size).await.1
+    }
+
+    /// [`workshop`], and its app.
+    async fn served_app(d: &Path, size: usize) -> (Arc<App>, std::net::SocketAddr) {
         let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(16);
         let app = App::new(store, notify, Vec::new());
@@ -2071,8 +2077,8 @@ mod tests {
         app.sign_in_via("client".to_owned());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
-        tokio::spawn(app.serve(listener));
-        at
+        tokio::spawn(Arc::clone(&app).serve(listener));
+        (app, at)
     }
 
     const BIN: &str = "/plugin/room/dist/view/wasm/main.wasm";
@@ -2112,6 +2118,7 @@ mod tests {
     /// makes room.
     #[tokio::test]
     async fn view_files_under_way_leave_the_rest_of_the_workshop_its_places() {
+        testing::needs_files(2048);
         let d = testing::TestDir::new("workshop-annex-view-under-way");
         let at = workshop(d.path(), 8 << 20).await;
         let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
@@ -2140,6 +2147,58 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("the place of a caller that went is not free");
+    }
+
+    /// The web server that takes the fewest connections, 16. While all the streams
+    /// of the people and of nobody are open, and as many view files under way as
+    /// it gives, a page and the sign-in answer.
+    #[tokio::test]
+    async fn a_page_and_a_sign_in_answer_while_all_shares_are_taken() {
+        const ME: &str =
+            "web::annex_view::tests::a_page_and_a_sign_in_answer_while_all_shares_are_taken";
+        if !testing::again_with_files(256 + 3 * net::CONNECTIONS_LEAST, ME) {
+            return;
+        }
+        let d = testing::TestDir::new("workshop-annex-view-all-shares");
+        let (app, at) = served_app(d.path(), 8 << 20).await;
+        // It runs once it answers.
+        slowly(asked(at, "industry.tehas", "/health").await).await;
+        let mut held = Vec::new();
+        for n in 0..8 {
+            let one = auth::Person::signed_in(
+                format!("person-{n}"),
+                n.to_string(),
+                "made-up".into(),
+                i64::MAX,
+            );
+            held.push(app.stream_place(Some(&one)).unwrap());
+        }
+        held.extend((0..2).map(|_| app.stream_place(None).unwrap()));
+        assert!(app.stream_place(None).is_err());
+        // Each of those streams has a connection, which waits here for its request.
+        let mut open = Vec::new();
+        for _ in 0..held.len() {
+            open.push(tokio::net::TcpStream::connect(at).await.unwrap());
+        }
+        let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
+        let mut files = Vec::new();
+        for _ in 0..UNDER_WAY {
+            let (s, start) = asked(at, &host, BIN).await;
+            if start != b"HTTP/1.1 200" {
+                break;
+            }
+            files.push(s);
+        }
+        for (path, status) in [("/", "200"), ("/auth/signin", "303")] {
+            let got = slowly(asked(at, "industry.tehas", path).await).await;
+            let start = format!("HTTP/1.1 {status} ");
+            assert!(
+                got.starts_with(&start),
+                "{} files, {path}: {got}",
+                files.len()
+            );
+        }
+        assert_eq!(files.len(), 2);
     }
 
     /// Two people open a view of 46 files at the same time, the largest size

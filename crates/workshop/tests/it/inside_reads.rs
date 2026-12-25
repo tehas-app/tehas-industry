@@ -1008,6 +1008,80 @@ async fn the_program_s_streams_take_no_place_of_the_others() {
     assert_eq!((live.len(), chats.len()), (70, 70));
 }
 
+/// Asks `path` of `host` at `addr` with `cookie`: the connection, and how the
+/// answer begins.
+async fn opened(
+    addr: std::net::SocketAddr,
+    (host, path): (&str, &str),
+    cookie: &str,
+) -> (tokio::net::TcpStream, String) {
+    let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let ask = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {cookie}\r\n\r\n");
+    c.write_all(ask.as_bytes()).await.unwrap();
+    let mut buf = [0; 1024];
+    let n = tokio::time::timeout(SOON, c.read(&mut buf)).await;
+    let n = n.expect("an answer in time").unwrap();
+    (c, String::from_utf8_lossy(&buf[..n]).into_owned())
+}
+
+/// The program holds a stream for each page of each person and counts them
+/// itself. So it has every one it asks for, also for one person, and while that
+/// person has their whole share at the people's address, where the streams of
+/// all kinds are one count.
+#[tokio::test]
+async fn the_program_s_streams_are_in_no_account_s_share() {
+    testing::needs_files(2048);
+    let r = rig(true).await;
+    set_live(&r.w.app, 1);
+    let factory = format!("/factory/{FACTORY}/live");
+    let chat = format!("/api/{FACTORY}/events?viewer=v");
+    let ticket = format!("/api/{FACTORY}/ticket/9/events");
+    let kinds = [
+        (LANDING, "/live"),
+        (LANDING, &factory),
+        (CHAT, &chat),
+        (CHAT, &ticket),
+    ];
+    let mut held = Vec::new();
+    for n in 0..24 {
+        let (c, got) = opened(r.w.addr, kinds[n % 4], &r.cookie).await;
+        assert!(got.starts_with("HTTP/1.1 200 "), "{n}: {got}");
+        held.push(c);
+    }
+    for kind in kinds {
+        let got = opened(r.w.addr, kind, &r.cookie).await.1;
+        assert!(got.starts_with("HTTP/1.1 503 "), "{kind:?}: {got}");
+        assert!(got.contains("Close one."), "{kind:?}: {got}");
+    }
+    let call = of(READER).window(WINDOW);
+    let (mut live, mut events) = (Vec::new(), Vec::new());
+    for n in 0..200 {
+        let i = &r.inside;
+        match n % 4 {
+            0 => live.push(i.live(None, None, &call).await.unwrap()),
+            1 => live.push(i.live(Some(FACTORY), None, &call).await.unwrap()),
+            2 => events.push(i.events(FACTORY, None, None, &call).await.unwrap()),
+            _ => events.push(i.ticket_events(FACTORY, 9, None, &call).await.unwrap()),
+        }
+    }
+    assert_eq!(live.len() + events.len(), 200);
+    // The first and the last are open: each has something to say.
+    for one in [0, 99] {
+        let said = tokio::time::timeout(SOON, live[one].next()).await;
+        assert!(said.expect("a line in time").unwrap().is_some());
+    }
+    // One that ends leaves its place to the same person.
+    held.pop();
+    for _ in 0..500 {
+        let (_c, got) = opened(r.w.addr, kinds[0], &r.cookie).await;
+        if got.starts_with("HTTP/1.1 200 ") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the place did not come back");
+}
+
 /// A line too old to draw is none: the stream opens with no line.
 #[tokio::test]
 async fn an_old_live_line_is_not_sent() {

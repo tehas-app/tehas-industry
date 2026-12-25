@@ -94,6 +94,7 @@ mod nobody;
 pub(crate) use nobody::To;
 mod obeya;
 mod passed_on;
+mod places;
 pub use labellers::{Chatless, NOT_A_LABELLER};
 mod public_word;
 mod readable;
@@ -678,8 +679,8 @@ pub struct App {
     annex_names: OnceLock<BTreeSet<String>>,
     /// A place for each file of them under way.
     view_places: Arc<Semaphore>,
-    /// A place for each stream of a caller with no session.
-    stream_places: Arc<Semaphore>,
+    /// The places of the event streams at the people's address.
+    stream_places: Arc<places::Places>,
     /// What the relay of the annexes' framed views keeps: its client and
     /// each person's frame session for it.
     relay: relay::Kept,
@@ -1409,15 +1410,7 @@ fn lower_first(s: &str) -> String {
 /// An SSE body fed from a channel: the stream's task writes, hyper reads.
 /// When the window goes, hyper drops this and the task sees the channel
 /// closed.
-struct Sse(
-    mpsc::Receiver<Bytes>,
-    #[expect(dead_code, reason = "a place, held while the stream is")] Option<OwnedSemaphorePermit>,
-);
-
-/// The most streams of callers with no session at once, far under the
-/// workshop's connections ([`net::WORKSHOP_MOST`]): a stream may last for
-/// days, so the pages and the sign-in always have the rest.
-const STREAMS_SIGNED_OUT: usize = 64;
+struct Sse(mpsc::Receiver<Bytes>);
 
 /// The answer past a number of the workshop's own.
 fn try_again(why: &str) -> Response<Out> {
@@ -2649,26 +2642,26 @@ async fn h_usage_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response
 /// The landing site's stream, from the table: it rides axum as a plain
 /// response, as every arm answers one (#2090).
 async fn h_landing_live(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let place = match app.stream_place(&req) {
-        Ok(place) => place,
-        Err(r) => return *r,
-    };
     let person = app.person(&req);
     // Asked here, so that the first block has what they may read.
     if app.seen_here(person.as_ref()).await.is_err() {
         return error(StatusCode::UNAUTHORIZED, "sign in first");
     }
     // The door ends it with the sign-in (`streams.rs`).
-    app.each_second(place, move |app, came| {
-        if !came {
-            return Tick::Quiet;
-        }
-        let seen = app.seen_here_now(person.as_ref());
-        Tick::of(
-            seen.live_view(|view, _| usage::live_parts(view))
-                .map(second),
-        )
-    })
+    let whose = person.clone();
+    let open = || {
+        Arc::clone(&app).each_second(move |app, came| {
+            if !came {
+                return Tick::Quiet;
+            }
+            let seen = app.seen_here_now(person.as_ref());
+            Tick::of(
+                seen.live_view(|view, _| usage::live_parts(view))
+                    .map(second),
+            )
+        })
+    };
+    app.in_place(whose.as_ref(), open)
 }
 
 /// A factory's page. The handler reads the raw path again, not the
@@ -2842,7 +2835,7 @@ impl App {
             view_annexes: OnceLock::new(),
             annex_names: OnceLock::new(),
             view_places: Arc::new(Semaphore::new(annex_view::UNDER_WAY)),
-            stream_places: Arc::new(Semaphore::new(STREAMS_SIGNED_OUT)),
+            stream_places: Arc::default(),
             relay: relay::Kept::default(),
             millwright_apart: OnceLock::new(),
             tickets: OnceLock::new(),
@@ -4055,6 +4048,7 @@ impl App {
                 &site::problem_text(StatusCode::SERVICE_UNAVAILABLE, net::TOO_MANY),
             ),
         );
+        self.fit(limits.all);
         net::serve(listener, limits, |peer| {
             let app = Arc::clone(&self);
             hyper::service::service_fn(move |req: Request<Incoming>| {
@@ -4657,14 +4651,11 @@ impl App {
                     (&Method::GET, "lines") => self.lines(&f, query, "after"),
                     (&Method::GET, "events") => {
                         let viewer = param(query, "viewer");
-                        match self.stream_place(&req) {
-                            Ok(place) => {
-                                let person = self.person(&req);
-                                let viewer = (viewer, person.as_ref());
-                                Arc::clone(&self).events(&f, viewer, query, req.headers(), place)
-                            }
-                            Err(r) => *r,
-                        }
+                        let person = self.person(&req);
+                        let person = person.as_ref();
+                        self.in_place(person, || {
+                            Arc::clone(&self).events(&f, (viewer, person), query, req.headers())
+                        })
                     }
                     (&Method::GET, "queue") => self.queue_answer(&f),
                     (&Method::GET, "waits") => self.waits_answer(&f),
@@ -4855,7 +4846,13 @@ impl App {
         match (method, rest) {
             (&Method::GET, "events") => {
                 let asker = self.asker(f, &req);
-                self.ticket_events(f, n, asker)
+                let person = asker.as_ref().ok().map(|a| a.person.clone());
+                let open = || Arc::clone(&self).ticket_events(f, n, asker);
+                match person {
+                    Some(person) => self.in_place(Some(&person), open),
+                    // A refusal, and no stream.
+                    None => open(),
+                }
             }
             (&Method::POST, "act") => self.ticket_act(f, n, req).await,
             _ => not_found(),
@@ -6574,7 +6571,7 @@ impl App {
                 }
             }
         });
-        let mut r = Response::new(axum::body::Body::new(Sse(rx, None)));
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -6737,50 +6734,31 @@ impl App {
         json_answer(StatusCode::OK, &json!({ "panel": panel }))
     }
 
-    /// The place of a new stream that `req` asks for: none for somebody
-    /// signed in, who is never counted, and one of [`STREAMS_SIGNED_OUT`] for
-    /// anybody else, or the answer when all are taken.
-    fn stream_place<B>(
-        &self,
-        req: &Request<B>,
-    ) -> Result<Option<OwnedSemaphorePermit>, Box<Response<Out>>> {
-        if self.person(req).is_some() {
-            return Ok(None);
-        }
-        let place = Arc::clone(&self.stream_places).try_acquire_owned();
-        place.map(Some).map_err(|_| {
-            Box::new(try_again(
-                "Too many live pages are open. Try again in a moment, or sign in.",
-            ))
-        })
-    }
-
     /// `name`'s live stream: the blocks of requests in flight and tokens per
     /// second each time a live line comes, and a comment when none has for a
     /// while, so a proxy does not close a quiet stream.
     fn live_stream<B>(self: Arc<Self>, name: String, req: &Request<B>) -> Response<Out> {
-        let place = match self.stream_place(req) {
-            Ok(place) => place,
-            Err(r) => return *r,
-        };
-        let to = self.to(self.person(req).as_ref());
-        self.each_second(place, move |app, came| match came {
-            true => Tick::of(app.factory_view(&name, to, usage::live_parts).map(second)),
-            false => Tick::Quiet,
+        let person = self.person(req);
+        let to = self.to(person.as_ref());
+        self.in_place(person.as_ref(), || {
+            Arc::clone(&self).each_second(move |app, came| match came {
+                true => Tick::of(app.factory_view(&name, to, usage::live_parts).map(second)),
+                false => Tick::Quiet,
+            })
         })
     }
 
     /// The gate's live lines as they come, each as the pages read it, with the
     /// rows of `factory` alone as `to` may see them, for as long as `goes_on`. It is for the
-    /// Interface's program, which counts its own callers, so it takes none of
-    /// [`STREAMS_SIGNED_OUT`].
+    /// Interface's program, which counts its own callers, so it has none of the
+    /// [`places`].
     pub(crate) fn live_lines(
         self: Arc<Self>,
         factory: String,
         to: To,
         goes_on: impl Fn(&Arc<App>) -> bool + Send + Sync + 'static,
     ) -> Response<Out> {
-        self.each_second(None, move |app, came| {
+        self.each_second(move |app, came| {
             if !goes_on(app) {
                 return Tick::End;
             }
@@ -6803,7 +6781,7 @@ impl App {
         seen: impl Fn(&Arc<App>) -> Option<Seen> + Send + Sync + 'static,
     ) -> Response<Out> {
         let mut last = String::new();
-        self.each_second(None, move |app, came| {
+        self.each_second(move |app, came| {
             let Some(seen) = seen(app) else {
                 return Tick::End;
             };
@@ -6825,11 +6803,9 @@ impl App {
     }
 
     /// A stream of what `block` makes of the board: now, each time a live line
-    /// comes, and each second none does. It hears whether one came,
-    /// and holds `place` for as long as it is.
+    /// comes, and each second none does. It hears whether one came.
     fn each_second(
         self: Arc<Self>,
-        place: Option<OwnedSemaphorePermit>,
         mut block: impl FnMut(&Arc<App>, bool) -> Tick + Send + 'static,
     ) -> Response<Out> {
         let mut lines = self.board.live.subscribe();
@@ -6864,7 +6840,7 @@ impl App {
                 };
             }
         });
-        let mut r = Response::new(axum::body::Body::new(Sse(rx, place)));
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -7560,15 +7536,13 @@ impl App {
 
     /// The stream of `f`'s chat for the window `viewer` of a person or of
     /// nobody, which is here for
-    /// as long as it is open: from where `headers` or `query` say. It holds
-    /// `place` for as long, which the program's window has none of.
+    /// as long as it is open: from where `headers` or `query` say.
     pub(crate) fn events(
         self: Arc<Self>,
         f: &str,
         (viewer, person): (Option<&str>, Option<&auth::Person>),
         query: &str,
         headers: &HeaderMap,
-        place: Option<OwnedSemaphorePermit>,
     ) -> Response<Out> {
         let Some(viewer) = viewer.filter(|v| is_viewer(v)) else {
             return error(
@@ -7623,7 +7597,7 @@ impl App {
             tx,
         };
         tokio::spawn(stream.run(lines, changes));
-        let mut r = Response::new(axum::body::Body::new(Sse(rx, place)));
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -8935,7 +8909,7 @@ mod tests {
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let app = App::new(store, broadcast::channel(1).0, Vec::new());
         let made = std::sync::atomic::AtomicU32::new(0);
-        let r = app.each_second(None, move |app, came| {
+        let r = app.each_second(move |app, came| {
             assert!(came, "not for a second that brought none");
             let n = made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if n == 0 {

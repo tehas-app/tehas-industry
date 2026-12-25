@@ -57,7 +57,7 @@ pub(super) async fn h_events(
         let one = headers.get_all(VIEWER).iter().count() == 1;
         let viewer = headers.get(VIEWER).filter(|_| one);
         let viewer = viewer.and_then(|v| v.to_str().ok());
-        Arc::clone(&s.app).events(&f, (viewer, Some(&person)), &query, &headers, None)
+        Arc::clone(&s.app).events(&f, (viewer, Some(&person)), &query, &headers)
     }));
     s.held(stream, headers, &f)
 }

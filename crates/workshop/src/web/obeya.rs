@@ -293,13 +293,21 @@ impl App {
             (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
             (&Method::POST, ["file"]) => self.obeya_file(f, &person, req).await,
             (&Method::GET, ["events"]) => {
-                let events = Arc::clone(&self).obeya_events(f, session.clone());
-                let who = Some((person, Session::Frame(session)));
-                let page = FactoryPage {
-                    factory: f.to_owned(),
-                    signed_in: true,
+                let whose = person.clone();
+                let open = || {
+                    let events = Arc::clone(&self).obeya_events(f, session.clone());
+                    let who = Some((person, Session::Frame(session)));
+                    let page = FactoryPage {
+                        factory: f.to_owned(),
+                        signed_in: true,
+                    };
+                    Arc::clone(&self).watched(events, who, Some(page))
                 };
-                Arc::clone(&self).watched(events, who, Some(page))
+                // The annexes' port counts its own connections.
+                match req.extensions().get::<Peer>() {
+                    Some(_) => self.in_place(Some(&whose), open),
+                    None => open(),
+                }
             }
             _ => not_found(),
         };
@@ -2573,7 +2581,7 @@ impl App {
                 }
             }
         });
-        let mut r = Response::new(axum::body::Body::new(Sse(rx, None)));
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,

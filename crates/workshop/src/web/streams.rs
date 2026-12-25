@@ -188,8 +188,7 @@ impl App {
             page,
         };
         tokio::spawn(Arc::new(watch).pass_on(body, tx));
-        // A place the stream holds is in `body`, and goes back with it.
-        Response::from_parts(parts, Out::new(Sse(rx, None)))
+        Response::from_parts(parts, Out::new(Sse(rx)))
     }
 
     /// `answer` to a call of the program, an event stream of factory `f`, for
@@ -217,7 +216,7 @@ impl App {
         let (parts, body) = answer.into_parts();
         let (tx, rx) = mpsc::channel(1);
         tokio::spawn(Arc::clone(&watch).pass_on(body, tx));
-        let last = Sse(rx, None);
+        let last = Sse(rx);
         Response::from_parts(parts, Out::new(LastLook { last, watch }))
     }
 }
@@ -537,7 +536,7 @@ mod tests {
         /// A stream at `path` that says what the test sends.
         fn fed(&self, path: &str) -> (mpsc::Sender<Bytes>, Out) {
             let (tx, rx) = mpsc::channel(1);
-            let mut answer = Response::new(Out::new(Sse(rx, None)));
+            let mut answer = Response::new(Out::new(Sse(rx)));
             let kind = HeaderValue::from_static("text/event-stream");
             answer.headers_mut().insert(header::CONTENT_TYPE, kind);
             let held = Arc::clone(&self.app).held(
@@ -1337,7 +1336,7 @@ mod tests {
             let person = auth.person(Some(cookie), now()).unwrap();
             let lives = Arc::new(AtomicBool::new(true));
             let (says, rx) = mpsc::channel(1);
-            let answer = Response::new(Out::new(Sse(rx, None)));
+            let answer = Response::new(Out::new(Sse(rx)));
             let still = Arc::clone(&lives);
             let app = Arc::clone(&r.app);
             let held = app.held_for(answer, person, move || still.load(Relaxed), WEB);

@@ -3614,6 +3614,7 @@ const OK: &str = "HTTP/1.1 200 OK\r\n";
 /// sign-in and the health go on, and somebody signed in has a stream.
 #[tokio::test]
 async fn streams_with_no_session_leave_the_others_their_places() {
+    testing::needs_files(2048);
     let (s, auth, cookie, jules) = signed_server().await;
     in_public(&s, &jules).await;
     s.app.sign_in_via("client-id".into());
@@ -3678,6 +3679,87 @@ async fn streams_with_no_session_leave_the_others_their_places() {
         }
     }
     panic!("only {} places came back", again.len());
+}
+
+/// The streams of one account have a number of their own, however many browsers
+/// it is signed in with. With as many asked for as the web server takes
+/// connections, the sign-in and the pages answer the others, and each of them
+/// has streams.
+#[tokio::test]
+async fn the_streams_of_one_account_leave_the_others_their_places() {
+    testing::needs_files(2048);
+    let (s, auth, _, jules) = signed_server().await;
+    let person = |login: &str, account: &str| {
+        Person::signed_in(login.into(), account.into(), "made-up".into(), i64::MAX)
+    };
+    // Two browsers of one account, whose login was changed between the two, and
+    // another account.
+    let people = [
+        person("person-1", "101"),
+        person("person-one", "101"),
+        person("person-2", "102"),
+    ];
+    // The code host knows them all, so none of their sign-ins ends.
+    let mut world = tehas_ports::fake::World::new();
+    for p in &people {
+        let (kind, may) = (
+            tehas_ports::AccountKind::Person,
+            tehas_ports::Standing::Read,
+        );
+        world = world
+            .with_account(&p.login, kind, may)
+            .person(p.key(), &p.login);
+    }
+    in_world(&s, &jules, world, Some(&["jules"])).await;
+    s.app.sign_in_via("client-id".into());
+    let [one, again, other] = people.map(|p| {
+        let id = auth.open_session(p, net::now()).unwrap();
+        format!("industry_session={id}")
+    });
+    let browsers = [one, again];
+    let live = format!("/factory/{FACTORY}/live");
+    let paths = ["/live", &live];
+    let (mut held, mut past) = (Vec::new(), String::new());
+    for n in 0..net::WORKSHOP_MOST {
+        let (c, got) = stream(&s, LANDING, paths[n % 2], &browsers[n / 2 % 2]).await;
+        match got.starts_with(OK) {
+            true => held.push(c),
+            false => past = got,
+        }
+    }
+    let got = stream(&s, LANDING, "/auth/signin", "").await.1;
+    assert!(
+        got.starts_with("HTTP/1.1 303 "),
+        "one account has {} streams open, and the sign-in answers: {got}",
+        held.len()
+    );
+    assert_eq!(held.len(), 24, "{past}");
+    assert!(past.starts_with("HTTP/1.1 503 "), "{past}");
+    assert!(past.contains("\r\nretry-after: 5\r\n"), "{past}");
+    for path in paths {
+        let (c, got) = stream(&s, LANDING, path, &other).await;
+        assert!(got.starts_with(OK), "{path}: {got}");
+        held.push(c);
+    }
+}
+
+/// Where the web server may open 1024 files, as one started by hand, it takes 256
+/// connections and one account has 16 streams of them.
+#[tokio::test]
+async fn a_server_with_fewer_descriptors_has_smaller_shares_of_streams() {
+    let me = "web::a_server_with_fewer_descriptors_has_smaller_shares_of_streams";
+    if !testing::again_with_files(1024, me) {
+        return;
+    }
+    let (s, _, mina, _) = signed_server().await;
+    let mut held = Vec::new();
+    for n in 0..16 {
+        let (c, got) = stream(&s, LANDING, "/live", &mina).await;
+        assert!(got.starts_with(OK), "{n}: {got}");
+        held.push(c);
+    }
+    let got = stream(&s, LANDING, "/live", &mina).await.1;
+    assert!(got.starts_with("HTTP/1.1 503 "), "{got}");
 }
 
 /// A script of the pages, about as large as their files get.

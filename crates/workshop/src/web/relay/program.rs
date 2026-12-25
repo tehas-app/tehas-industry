@@ -174,7 +174,7 @@ impl App {
                 };
                 let (tx, rx) = mpsc::channel(1);
                 tokio::spawn(async move { pass(body, tx, || watch.lives(), || watch.may()).await });
-                let mut r = Response::new(Out::new(Sse(rx, None)));
+                let mut r = Response::new(Out::new(Sse(rx)));
                 r.headers_mut().insert(
                     header::CONTENT_TYPE,
                     HeaderValue::from_static("text/event-stream"),
