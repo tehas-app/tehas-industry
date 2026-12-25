@@ -225,6 +225,40 @@ fn only_the_machine_s_own_absence_is_no_failure() {
     assert_eq!(read(&r).unread.len(), 1);
 }
 
+/// A machine that Incus says is stopped is asked nothing after its state, and
+/// what it holds is kept. Any other word of its state, or none, is asked on.
+#[test]
+fn a_stopped_machine_is_asked_nothing_after_its_state() {
+    for (rest, held) in [
+        (r#","disk":{"root":{"usage":7}}"#, Some(7)),
+        (r#","disk":null"#, None),
+        ("", None),
+    ] {
+        let state = format!(r#"{{"status":"Stopped"{rest}}}"#);
+        let r = host(50).with(STATE, 0, &state, "");
+        let f = read(&r);
+        assert!(f.unread.is_empty(), "{state}: {:?}", f.unread);
+        assert_eq!(f.factories[0].held, held, "{state}");
+        assert_eq!(r.take(), the_read()[..3], "{state}");
+        assert!(
+            f.lines
+                .iter()
+                .any(|l| l.starts_with("a: its machine is stopped"))
+        );
+    }
+    for state in [
+        r#"{"status":"Frozen"}"#,
+        r#"{"status":"Error"}"#,
+        r#"{"status":7}"#,
+        "{}",
+    ] {
+        let r = host(50).with(STATE, 0, state, "");
+        let f = read(&r);
+        assert_eq!(r.take(), the_read(), "{state}");
+        assert!(!f.lines.iter().any(|l| l.contains("is stopped")), "{state}");
+    }
+}
+
 /// With a project in the settings the state is asked with it in the address,
 /// since Incus refuses its flag on `query` (#3394), and each answer reads as
 /// without one: only the machine's own absence is no failure.
@@ -307,7 +341,7 @@ fn a_malformed_root_figure_does_not_read() {
         ("not json", None),
     ] {
         let r = Rec::default().with(STATE, 0, stdout, "");
-        match (over_runner(&r).root_disk_used(&a), want) {
+        match (over_runner(&r).root_disk(&a).map(|d| d.used), want) {
             (Ok(got), Some(want)) => assert_eq!(got, want, "{stdout}"),
             (Err(Fault::Unread { .. }), None) => {}
             (got, _) => panic!("{stdout}: {got:?}"),
@@ -317,7 +351,7 @@ fn a_malformed_root_figure_does_not_read() {
     // on its way back.
     let r = Rec::default().with_bytes(STATE, 0, b"\xff");
     assert!(matches!(
-        over_runner(&r).root_disk_used(&a),
+        over_runner(&r).root_disk(&a).map(|d| d.used),
         Err(Fault::Lost { .. })
     ));
 }

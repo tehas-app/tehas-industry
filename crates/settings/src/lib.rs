@@ -398,7 +398,8 @@ pub mod view;
 mod tests;
 
 pub use edit::{
-    FactoryChange, adapter_cert_set, add, look, plugin_off, plugin_put, plugin_words, pool_set, set,
+    FactoryChange, adapter_cert_set, add, look, only_the_tag, plugin_off, plugin_put, plugin_words,
+    pool_set, set,
 };
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};

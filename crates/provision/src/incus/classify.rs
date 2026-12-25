@@ -11,7 +11,8 @@ use serde::Deserialize;
 use super::argv::PROGRAM;
 use super::factory::Output;
 use crate::machines::{
-    Fault, GuestPath, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Status, Version,
+    Fault, GuestPath, NameSuffix, Op, Presence, Refusal, RootDisk, RootUsage, Said, Sent, Status,
+    Version,
 };
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
@@ -80,6 +81,14 @@ pub(crate) fn root_usage(stdout: &[u8]) -> Result<RootUsage, String> {
         Some(Figure::Signed(-1)) => Ok(RootUsage::NotKnown),
         Some(Figure::Signed(n)) => Err(format!("a root disk usage of {n}")),
     }
+}
+
+/// [`root_usage`], and whether the same document says the machine is stopped.
+pub(crate) fn root_disk(stdout: &[u8]) -> Result<RootDisk, String> {
+    Ok(RootDisk {
+        used: root_usage(stdout)?,
+        stopped: parse_state(stdout)?.status() == Some(Status::Stopped),
+    })
 }
 
 /// The state document, or why it does not read.

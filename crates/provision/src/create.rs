@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::bounds::guest_limit;
 use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
@@ -435,6 +435,11 @@ pub trait Runner {
     fn pause(&self, time: Duration) {
         let _ = time;
     }
+    /// [`Runner::pause`], ended early by an interrupt where the runner hears
+    /// one while it waits. The caller asks [`Runner::interrupted`] after it.
+    fn pause_or_stop(&self, time: Duration) {
+        self.pause(time);
+    }
     /// Where industry's releases are downloaded from with no credential:
     /// [`crate::downloads::ROOT`]. A test gives its own.
     fn downloads_root(&self) -> String {
@@ -727,6 +732,18 @@ impl Runner for OnProject {
 
     fn pause(&self, time: Duration) {
         System.pause(time);
+    }
+
+    fn pause_or_stop(&self, time: Duration) {
+        const LOOK: Duration = Duration::from_millis(200);
+        let until = Instant::now() + time;
+        while !self.interrupted() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            System.pause(left.min(LOOK));
+        }
     }
 }
 
@@ -5528,15 +5545,43 @@ fn newer_on<R: Runner>(runner: &R, m: &Machine<'_>, tag: &str) -> Result<Option<
     Ok((before(tag, &runs) && instance_there(runner, m.name, m.user)?).then_some(runs))
 }
 
-/// Why a create at `tag` stops before a factory that runs the newer `runs`,
-/// and both ways out. `changed` says what the create did until then.
-pub fn no_create_back(name: &str, tag: &str, runs: &str, changed: &str) -> String {
-    format!(
-        "{name}: its settings have the tag {tag} and it runs tehas {runs}, which is newer: a \
-         create would install the older release over settings that it may not read; {changed}. To \
-         go back, commit that tag and run sudo industry factory upgrade {name} --tag {tag}; to \
-         stay, set the tag to {runs}"
-    )
+/// Why a create at `tag` stops before a machine with the newer `runs`, and the
+/// ways out. `changed` says what the create did until then, `said` which release
+/// the factory says it runs. An upgrade asks the factory first, so where it
+/// names none, a create at `runs` comes before the way back. Where it names
+/// another one the upgrade goes at once, and nothing sends the factory to
+/// `runs`, which it may never have run.
+pub fn no_create_back(
+    name: &str,
+    tag: &str,
+    runs: &str,
+    said: Option<&str>,
+    changed: &str,
+) -> String {
+    match said {
+        None => format!(
+            "{name}: its settings have the tag {tag} and its machine holds tehas {runs}, which is \
+             newer, but the factory does not say that it runs it: a create would install the older \
+             release over settings that it may not read; {changed}. First put {runs} right: take \
+             any line that it refuses out of the settings and commit that, drain the factory if it \
+             answers (sudo industry factory drain {name}), set the tag to {runs}, run sudo industry \
+             factory create {name} and then, unless you had drained it yourself, sudo industry \
+             factory undrain {name}. To go back after that, set the tag to {tag} again and run \
+             sudo industry factory upgrade {name} --tag {tag}"
+        ),
+        Some(said) if said != runs => format!(
+            "{name}: its settings have the tag {tag} and its machine holds tehas {runs}, which is \
+             newer, but the factory says that it runs {said}: a create would install the older \
+             release over settings that it may not read; {changed}. Run sudo industry factory \
+             upgrade {name} --tag {tag}, which moves it from {said} to {tag}"
+        ),
+        Some(_) => format!(
+            "{name}: its settings have the tag {tag} and it runs tehas {runs}, which is newer: a \
+             create would install the older release over settings that it may not read; {changed}. \
+             To go back, run sudo industry factory upgrade {name} --tag {tag}; to stay, set the tag \
+             to {runs}"
+        ),
+    }
 }
 
 /// Whether the factory's instance directory is on the machine
@@ -6428,10 +6473,12 @@ pub fn install<R: Runner>(
                      industry factory stop {name} stops it)"
                 );
                 let newer = newer_on(runner, &m, &f.tag);
-                if let Some(runs) = newer.map_err(|e| format!("{name}: {changed}: {e}"))?
-                    && !crate::lifecycle::runs_on(runner, &m, &f.tag)
-                {
-                    return Err(no_create_back(name, &f.tag, &runs, &changed));
+                if let Some(runs) = newer.map_err(|e| format!("{name}: {changed}: {e}"))? {
+                    let said = crate::lifecycle::says_it_runs(runner, &m);
+                    let said = said.as_deref();
+                    if said != Some(f.tag.as_str()) {
+                        return Err(no_create_back(name, &f.tag, &runs, said, &changed));
+                    }
                 }
                 if plugins.is_some() {
                     crate::lifecycle::started_takes_a_drain(runner, settings, &m)?;

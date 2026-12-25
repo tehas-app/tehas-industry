@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::io;
 use std::ops::Deref;
 use std::time::Duration;
@@ -16,8 +17,9 @@ use testing::fake_host::{self, Reply};
 /// The example tree, loaded from a copy of its own whose gateway names a
 /// listener certificate that reads ([`testing::give_example_listener_cert`]):
 /// the example names it at a host path no test host has. The folder outlives
-/// this value on purpose: a loaded `Settings` names the copied files, and a
-/// test reads a factory's files from it. It has no `[fleet]` or `[obeya]`,
+/// this value: a loaded `Settings` names the copied files, and a test reads a
+/// factory's files from it. It goes with the test's thread, or in
+/// [`drop_loaded`]. It has no `[fleet]` or `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 pub fn loaded() -> settings::Settings {
@@ -36,8 +38,19 @@ pub fn loaded_with(more: &str) -> settings::Settings {
     let s = settings::load(&dir).unwrap();
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());
-    std::mem::forget(dir);
+    LOADED.with_borrow_mut(|all| all.push(dir));
     s
+}
+
+thread_local! {
+    /// The folders [`loaded_with`] made for the test on this thread.
+    static LOADED: RefCell<Vec<testing::TestDir>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Removes the folders of all that this thread has [`loaded`], for a test that
+/// loads them by the hundred and is done with those it has.
+pub fn drop_loaded() {
+    LOADED.with_borrow_mut(Vec::clear);
 }
 
 /// The fake host.

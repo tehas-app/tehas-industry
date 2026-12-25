@@ -555,6 +555,103 @@ fn a_machine_that_is_not_there_is_no_failed_read() {
     assert_eq!(f.writer.unwrap().factory, "acme-web");
 }
 
+/// What the guard says of a factory whose machine is stopped.
+const STOPPED: &str = "acme-docs: its machine is stopped: it was asked nothing";
+
+/// [`at`], with the machine of acme-docs stopped.
+fn docs_stopped(percent: u64) -> OnPort {
+    let h = at(percent);
+    h.port.machine(&machine("acme-docs"), Presence::Stopped);
+    h
+}
+
+/// A stopped machine is a plain line and no failed read. Nothing runs in it,
+/// what it holds of the disk is counted as ever, and the other factory is
+/// read as ever.
+#[test]
+fn a_stopped_machine_is_no_failed_read() {
+    let h = docs_stopped(50);
+    let (f, ok) = turn(&h, &settings(), T, None);
+    assert!(ok && f.unread.is_empty(), "{:#?}", f.unread);
+    assert!(f.lines.iter().any(|l| l == STOPPED), "{:#?}", f.lines);
+    let of_docs = f.lines.iter().filter(|l| l.contains("acme-docs")).count();
+    assert_eq!(of_docs, 1, "{:#?}", f.lines);
+    assert!(!said(&f, "unknown"), "{:#?}", f.lines);
+    assert!(!ran(&h, &tehas("acme-docs", "")), "{:#?}", h.all());
+    assert!(said(&f, "the factories hold 200.0 GiB of the 500.0 GiB"));
+    assert_eq!(f.writer.unwrap().factory, "acme-web");
+}
+
+/// Of a stopped machine whose share of the disk is not known the guard says
+/// that, and it is still no failed read.
+#[test]
+fn a_stopped_machine_of_no_known_share_is_no_failed_read() {
+    let h = docs_stopped(50);
+    h.port.disk_used(&machine("acme-docs"), RootUsage::NotKnown);
+    let (f, ok) = turn(&h, &settings(), T, None);
+    assert!(ok && f.unread.is_empty(), "{:#?}", f.unread);
+    assert!(said(&f, "is unknown: no usage for acme-docs"));
+    assert!(f.lines.iter().any(|l| l == STOPPED), "{:#?}", f.lines);
+}
+
+/// A machine that runs and whose `tehas api` does not answer is a failed
+/// read, beside a stopped one too.
+#[test]
+fn a_running_machine_that_does_not_answer_is_still_a_failure() {
+    let h = docs_stopped(50);
+    says(&h, &tehas("acme-web", "api --json"), 255, "");
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(f.unread.len(), 1, "{:#?}", f.unread);
+    assert!(f.unread[0].starts_with("acme-web: tehas api --json: "));
+    assert!(f.lines.iter().any(|l| l == STOPPED), "{:#?}", f.lines);
+}
+
+/// On a disk over its lines the guard cleans the others and not the stopped
+/// machine, and that fails nothing. The stopped factory keeps its place in
+/// its history and the clean it owes, which runs once its machine is started.
+#[test]
+fn a_stopped_machine_is_not_cleaned_and_owes_on() {
+    let s = settings();
+    let mut last = with_cursors(&s);
+    last.owed = vec![Owed {
+        factory: "acme-docs".to_owned(),
+        since: T - 60,
+        tried: None,
+    }];
+    for percent in [50, 80, 95] {
+        let h = docs_stopped(percent);
+        let (f, ok) = turn(&h, &s, T, Some(&last));
+        assert!(ok && f.unread.is_empty(), "{percent}: {:#?}", f.lines);
+        assert_eq!(f.actions.len(), usize::from(percent > 50));
+        assert_eq!(cleaned(&h, "acme-docs"), 0, "{percent}");
+        assert_eq!(f.owed, last.owed, "{percent}: kept while stopped");
+        assert_eq!(f.cursors["acme-docs"], "1-1-1", "{percent}");
+        let back = at(percent);
+        let (after, _) = turn(&back, &s, T + 60, Some(&f));
+        assert_eq!(cleaned(&back, "acme-docs"), 1, "{percent}");
+        assert!(after.owed.is_empty(), "{percent}");
+    }
+}
+
+/// With every machine stopped the prune step has had no turn: it runs as soon
+/// as one is started, and not again within the hour once it ran.
+#[test]
+fn a_turn_with_every_machine_stopped_is_no_turn_of_the_prune_step() {
+    let s = settings();
+    let h = docs_stopped(95);
+    h.port.machine(&machine("acme-web"), Presence::Stopped);
+    let (f, ok) = turn(&h, &s, T, Some(&with_cursors(&s)));
+    assert!(ok && f.actions.is_empty(), "{:#?}", f.lines);
+    assert_eq!(f.acted, None);
+    let h = docs_stopped(95);
+    let (f, _) = turn(&h, &s, T + 60, Some(&f));
+    assert_eq!(cleaned(&h, "acme-web"), 1);
+    assert_eq!(f.acted, Some(T + 60));
+    let h = at(95);
+    turn(&h, &s, T + 120, Some(&f));
+    assert_eq!(cleaned(&h, "acme-web"), 0);
+}
+
 /// Beside a machine that is not there, one whose state fails is still a
 /// failed read, and the only one named as such.
 #[test]

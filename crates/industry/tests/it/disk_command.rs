@@ -30,7 +30,8 @@ fn the_command_takes_once_and_fails_closed() {
 }
 
 /// A stand-in `incus`: its pool is `/srv/pool`, acme-web answers all it is
-/// asked, and the state of acme-api's machine is `state`.
+/// asked, and the state of acme-api's machine is what the shell line `state`
+/// answers.
 fn stand_in(state: &str) -> String {
     let api = serde_json::json!({"api": 1, "tehas": "v2.0.0", "repo": "acme/web",
         "features": factory_api::NEEDED});
@@ -40,7 +41,7 @@ echo "$*" >> "$0.asked"
 case "$*" in
 *--project*query*) echo 'Error: --project cannot be used with the query command' >&2; exit 1 ;;
 *"storage get"*) echo /srv/pool ;;
-*instances/acme-api/state*) echo '{state}' >&2; exit 1 ;;
+*instances/acme-api/state*) {state} ;;
 *acme-api*) echo 'Error: asked of a machine that is not there' >&2; exit 1 ;;
 *instances/acme-web/state*) echo '{{"status":"Running","disk":{{"root":{{"usage":1024}}}}}}' ;;
 *"api --json"*) echo '{api}' ;;
@@ -74,9 +75,22 @@ impl Host {
         Host { d, repo }
     }
 
+    /// One turn of the guard, the state of acme-api's machine being what the
+    /// shell line `state` answers.
+    fn guard_of(&self, state: &str) -> (Option<i32>, String, String) {
+        let (repo, at) = (self.repo.to_str().unwrap(), self.d.path().to_str().unwrap());
+        let words = ["disk", "guard", "--once", "--repo", repo, "--state", at];
+        self.run_of(state, &words)
+    }
+
+    /// [`Host::run_of`] with a state that fails with `state`.
+    fn run(&self, state: &str, words: &[&str]) -> (Option<i32>, String, String) {
+        self.run_of(&format!("echo '{state}' >&2; exit 1"), words)
+    }
+
     /// `industry <words> --repo <repo>` with the stand-ins first on its PATH:
     /// its exit code, what it said and what `incus` was asked.
-    fn run(&self, state: &str, words: &[&str]) -> (Option<i32>, String, String) {
+    fn run_of(&self, state: &str, words: &[&str]) -> (Option<i32>, String, String) {
         use std::os::unix::fs::PermissionsExt as _;
         let (bin, _) = crate::gate::fake_bin_with(&self.d, &stand_in(state));
         let df = bin.join("df");
@@ -99,9 +113,7 @@ impl Host {
 
     /// One turn of the guard.
     fn guard(&self, state: &str) -> (Option<i32>, String, String) {
-        let (repo, at) = (self.repo.to_str().unwrap(), self.d.path().to_str().unwrap());
-        let words = ["disk", "guard", "--once", "--repo", repo, "--state", at];
-        self.run(state, &words)
+        self.guard_of(&format!("echo '{state}' >&2; exit 1"))
     }
 }
 
@@ -120,6 +132,25 @@ fn a_machine_not_made_yet_is_said_and_exits_0() {
     assert_eq!(code, Some(1), "{said}");
     let line = "could not read: acme-api: its machine's state: exit 1: Error: Project not found";
     assert!(said.contains(line), "{said}");
+}
+
+/// A factory whose machine is stopped is said and the guard exits 0, however
+/// often it runs; a machine that runs and does not answer exits 1.
+#[test]
+fn a_stopped_machine_is_said_and_exits_0() {
+    let stopped = r#"echo '{"status":"Stopped","disk":{"root":{"usage":1024}}}'; exit 0"#;
+    let h = Host::new(None);
+    for _ in 0..2 {
+        let (code, said, asked) = h.guard_of(stopped);
+        assert_eq!(code, Some(0), "{said}");
+        let line = "industry disk: acme-api: its machine is stopped: it was asked nothing";
+        assert!(said.contains(line), "{said}");
+        assert!(!said.contains("could not read"), "{said}");
+        assert!(!asked.contains("exec acme-api"), "{asked}");
+    }
+    let (code, said, _) = h.guard_of(&stopped.replace("Stopped", "Running"));
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("could not read: acme-api: "), "{said}");
 }
 
 /// With `[backend] project` the state is asked with the project in the

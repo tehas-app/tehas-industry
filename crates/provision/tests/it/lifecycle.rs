@@ -4,6 +4,10 @@
 
 use crate::common;
 
+mod cut_back;
+mod ways;
+mod words;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -104,6 +108,8 @@ struct Fake {
     /// interrupted at the last of them.
     cut_after: Mutex<Option<usize>>,
     interrupted: Arc<AtomicBool>,
+    /// The factory's own state, which answers before the scripted answers.
+    state: Mutex<Option<ways::State>>,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site, public as the release
@@ -145,6 +151,7 @@ impl Default for Fake {
             cut: Mutex::new(None),
             cut_after: Mutex::new(None),
             interrupted: Arc::default(),
+            state: Mutex::new(None),
         }
     }
 }
@@ -186,6 +193,10 @@ impl Fake {
             && machine_env(self).contains(refused)
         {
             return out(78, "", &format!("tehas: {refused} is refused"));
+        }
+        let state = self.state.lock().unwrap().clone();
+        if let Some(answer) = state.and_then(|s| s.answers(&line, &machine_env(self))) {
+            return answer;
         }
         let mut answers = self.answers.lock().unwrap();
         let Some((_, queue)) = answers
@@ -3278,6 +3289,7 @@ async fn an_undrain_says_that_the_install_did_not_finish() {
     ] {
         let f = Fake::default();
         f.answer("tehas@a limit --json", &[a_drain()]);
+        f.answer("tehas@a api --json", &[api("v2.31.0")]);
         if !waits {
             f.answer("tehas@a status --json", &[stale(no_status_limit())]);
         }
@@ -10549,7 +10561,7 @@ async fn an_update_that_fails_after_the_reads_says_to_leave_the_factory_drained(
     );
     assert!(!e.contains("undrain"), "{e}");
     let again = format!(
-        "commit that change and run sudo industry factory upgrade a --tag {BACK_TO_TWO_ONE}"
+        "to go on with {BACK_TO_TWO_ONE}, run sudo industry factory upgrade a --tag {BACK_TO_TWO_ONE}"
     );
     assert!(said.iter().any(|l| l.contains(&again)), "{said:#?}");
     assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());

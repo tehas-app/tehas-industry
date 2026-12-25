@@ -117,6 +117,6 @@ pub use machines::{
     GuestCommand, GuestFile, GuestPath, HostCommand, HostName, HostPath, Ids, Image, Invalid, Keep,
     Kind, Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
     NameSuffix, Nic, Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach,
-    Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status, Target, UserName,
-    Version, Who,
+    Refusal, RootDisk, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status, Target,
+    UserName, Version, Who,
 };

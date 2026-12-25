@@ -242,6 +242,15 @@ pub enum RootUsage {
     NotKnown,
 }
 
+/// What one look at a machine's state says of its root disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootDisk {
+    pub used: RootUsage,
+    /// Whether the same state says that the machine is stopped. Any other
+    /// word, or none, is not that.
+    pub stopped: bool,
+}
+
 /// A machine's own network device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Nic {
