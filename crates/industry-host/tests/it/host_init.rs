@@ -2384,6 +2384,41 @@ fn units_only_puts_the_command_of_a_moved_pin_there() {
     said_once(&said, "v9.9.10");
 }
 
+/// The three faults that the check names `init --units-only` for: no
+/// command, that of another release, and one that does not read right. It
+/// ends each of them, on a host that runs the release already.
+#[test]
+fn units_only_lays_the_command_anew_where_the_check_refuses_it() {
+    let (_r, l, h) = new_host("v9.9.9");
+    run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let pin = tehas("v9.9.9").front;
+    let refused = || industry_host::refused(&l, &pin, "x86_64");
+    let link = l.bin().join("tehas");
+    let front = |tag| provision::layout::tehas_front(tag);
+    let missing = || std::fs::remove_file(&link).unwrap();
+    let another = || {
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(industry_host::dir(&l).join(front("v9.9.8")), "older").unwrap();
+        let to = Path::new("../lib/industry").join(front("v9.9.8"));
+        std::os::unix::fs::symlink(to, &link).unwrap();
+    };
+    let broken = || std::fs::write(industry_host::dir(&l).join(front("v9.9.9")), "cut").unwrap();
+    let faults: [(&str, &dyn Fn()); 3] = [
+        ("is missing", &missing),
+        ("is not the front of", &another),
+        ("does not read as", &broken),
+    ];
+    for (says, fault) in faults {
+        assert_eq!(refused(), None, "before: {says}");
+        fault();
+        let why = refused().unwrap_or_default();
+        assert!(why.contains(says), "{says}: {why}");
+        units_only(&h, &l, Some(OWN), &mut quiet()).unwrap();
+        assert_eq!(refused(), None, "after: {says}");
+        has_command(&l, "v9.9.9");
+    }
+}
+
 /// The adapter hosts that run are told of files put in place under them,
 /// also when the run that put them there ended waiting and told nobody.
 #[test]
