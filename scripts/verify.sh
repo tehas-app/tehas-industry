@@ -193,7 +193,7 @@ failures_of() { # run-log
         if (pkg == "") pkg = bin
         next
       }
-      /^test .* FAILED$/ && NF >= 4 { print pkg " " $2 }
+      $1 == "test" && $NF == "FAILED" && NF >= 4 { print pkg " " $2 }
     ' "$1"
   fi | sort -u
 }
