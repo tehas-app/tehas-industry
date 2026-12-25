@@ -20,7 +20,7 @@ use crate::inside::{
     ACCOUNT, NOW, PERSON, Program, Workshop, cookie_of, cut_run, cut_seen, fixture,
 };
 use crate::inside_public::send;
-use crate::inside_reads::{Rig, SECOND, rig_unread};
+use crate::inside_reads::{Rig, SECOND, rig_reached};
 use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING, OFF, REPO};
 
@@ -408,16 +408,18 @@ struct Both {
 
 impl Both {
     async fn of(who: Who) -> Both {
-        let both = Both::unread(who).await;
+        let both = Both::reached(who, true).await;
         let view = crate::web::milestone_view(true);
         both.r.w.app.milestones_read(FACTORY, Ok(view));
         both
     }
 
-    /// The two, where the milestones were not read yet.
-    async fn unread(who: Who) -> Both {
+    /// The two, where the milestones were not read yet, and where the workshop has a
+    /// way to the code host for the factory only if that is `reached`.
+    async fn reached(who: Who, reached: bool) -> Both {
         let markers = BTreeSet::from([PERSON.to_owned()]);
-        let r = rig_unread(Workshop::read().await, who == Who::Visitor, true, markers).await;
+        let read = Workshop::read().await;
+        let r = rig_reached(read, (who == Who::Visitor, true), markers, reached).await;
         r.w.app.sign_in_via("client-id".into());
         r.persons.hide(who == Who::Stranger);
         if who == Who::Operator {
@@ -1042,4 +1044,79 @@ async fn the_page_of_a_visitor_says_nothing_of_rights() {
         assert!(!got.body.contains("shell-few"), "{path}: {got:?}");
     }
     both.program.stop().await;
+}
+
+/// Why it is not found out whether a person may read a factory, where asking
+/// again tells no more.
+#[derive(Clone, Copy, Debug)]
+enum Doubt {
+    /// The code host refuses the person the question.
+    Forbidden,
+    /// The workshop has no way to the code host for this factory.
+    NotReached,
+}
+
+/// Every read of the factory at the program, asked by who is signed in while
+/// `doubt` stands: none opens, and none leads to the sign-in, whether or not
+/// the program knows the refusal that the workshop's socket gives it.
+async fn in_doubt_the_program_opens_nothing(doubt: Doubt) {
+    let both = Both::reached(Who::Operator, !matches!(doubt, Doubt::NotReached)).await;
+    let mut cookies = Vec::new();
+    for site in Site::ALL {
+        cookies.push(both.cookies(site).await);
+    }
+    if let Doubt::Forbidden = doubt {
+        let forbidden = Some(tehas_ports::Outcome::Forbidden);
+        both.r.persons.facts_fail(forbidden);
+    }
+    let status = match doubt {
+        Doubt::Forbidden => 403,
+        Doubt::NotReached => 503,
+    };
+    // The state is there: the workshop says so itself.
+    let cookie = both.landing[0].clone();
+    let path = format!("/factory/{FACTORY}");
+    let own = ask(
+        both.addrs()[0],
+        ("GET", LANDING, &path),
+        &[("cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(own.status, status, "{doubt:?}: {}", own.body);
+    let mut asked = 0;
+    for (site, cookies) in Site::ALL.into_iter().zip(&cookies) {
+        let at = host(site, FACTORY);
+        let cookie = cookies[1].as_deref().unwrap();
+        for route in core_routes(site) {
+            let of_f = route.registration.prefix.as_str().contains("{factory}");
+            let (method, path) = request_of(&route, FACTORY);
+            if method != "GET" || !of_f {
+                continue;
+            }
+            let got = ask(both.addrs()[1], (method, &at, &path), &[("cookie", cookie)]).await;
+            let what = format!("{doubt:?}: {at}{path}: {got:?}");
+            assert!(matches!(got.status, 403 | 404 | 502 | 503), "{what}");
+            asked += 1;
+        }
+    }
+    assert!(asked > 5, "only {asked} were asked");
+    let cookie = both.landing[1].clone();
+    let landing = ask(
+        both.addrs()[1],
+        ("GET", LANDING, "/"),
+        &[("cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(landing.status, 200, "{doubt:?}: {landing:?}");
+    both.program.stop().await;
+}
+
+#[tokio::test]
+async fn whom_the_code_host_refuses_is_let_in_by_no_program() {
+    in_doubt_the_program_opens_nothing(Doubt::Forbidden).await;
+}
+
+#[tokio::test]
+async fn a_factory_that_is_not_reached_is_opened_by_no_program() {
+    in_doubt_the_program_opens_nothing(Doubt::NotReached).await;
 }

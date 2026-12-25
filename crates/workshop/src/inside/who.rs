@@ -74,12 +74,18 @@ impl Inside {
         self.asker(headers)?.ok_or_else(sign_in)
     }
 
-    /// Refuses a call for whoever may not read `f`'s repository. Nobody
-    /// signed in may read a public one: this is for what is shown of it to
-    /// anybody, and [`Inside::reader`] for its chat and its tickets.
+    /// Refuses a call for whoever may not read `f`'s repository. A public one
+    /// anybody may read, signed in or not and whatever the code host says of
+    /// the person: this is for what is shown of it to anybody, and
+    /// [`Inside::reader`] for its chat and its tickets.
     pub(super) async fn may_read(&self, headers: &HeaderMap, f: &str) -> Result<(), Box<Response>> {
         match self.asker(headers)? {
-            Some(person) => self.reads(&person, f).await,
+            Some(person) => match self.reads(&person, f).await {
+                Err(r) if r.status() != StatusCode::UNAUTHORIZED && self.app.open_to_anyone(f) => {
+                    Ok(())
+                }
+                read => read,
+            },
             None if self.app.open_to_anyone(f) => Ok(()),
             None => Err(sign_in()),
         }

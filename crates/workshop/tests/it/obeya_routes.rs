@@ -55,6 +55,7 @@ mod logbook;
 pub(crate) mod moves;
 mod named;
 mod refiled;
+mod refused;
 mod socket_headers;
 mod who;
 

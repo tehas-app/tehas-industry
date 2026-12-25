@@ -14,6 +14,7 @@
 //! reply.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use port_site::{callers, entry, pass};
@@ -263,11 +264,25 @@ struct Standing {
     id: Option<AccountId>,
 }
 
+/// The question about a person and a repository that began last among those the
+/// code host has answered. A question without an answer is none of them.
+struct Answered {
+    began: u64,
+    at: i64,
+    /// What it was refused with, where no word on the person came of it.
+    refused: Option<Reply>,
+}
+
 /// What the workshop keeps between requests.
 #[derive(Default)]
 pub struct Kept {
     /// By factory and the key of the person's sign-in.
     who: Mutex<HashMap<(String, String), (i64, Standing)>>,
+    /// How many questions about a person were begun: the place of the next.
+    begun: AtomicU64,
+    /// Of each of those, the one that began last among the answered. Locked
+    /// while `who` is.
+    answered: Mutex<HashMap<(String, String), Answered>>,
     /// Held from reading the filed draft to writing it, so two calls with
     /// one draft file one issue.
     filing: tokio::sync::Mutex<()>,
@@ -440,6 +455,12 @@ pub(crate) fn site_of(env: &Env<'_>, factory: &str) -> Result<Arc<dyn Site>, Rep
         })
 }
 
+/// What a person is told whose account the code host does not find.
+fn no_account() -> String {
+    let adapter = entry::label();
+    format!("{adapter} finds no account for your sign-in")
+}
+
 /// The key of the person's session, which the sites act for them by. The
 /// workshop's lender knows the session by it and lends its token for the
 /// pass alone; a key of no session answers signed out with nothing sent.
@@ -546,6 +567,7 @@ async fn standing_within(
     let site = site_of(env, factory)?;
     let me = person_actor(person);
     let (view, until) = (Arc::clone(&site), At::new(env.now + LIMIT));
+    let began = env.kept.begun.fetch_add(1, Ordering::Relaxed);
     let got = pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
         // Made in here: the view may wait for a place at the adapter.
         let site = view.until(until);
@@ -567,8 +589,30 @@ async fn standing_within(
     })
     .await;
     let mut who = env.kept.who.lock().unwrap_or_else(|e| e.into_inner());
-    if matches!(got, Ok(Err(_))) {
+    let mut answered = env.kept.answered.lock().unwrap_or_else(|e| e.into_inner());
+    // An answer that comes late no longer replaces a newer one.
+    if got.is_ok()
+        && let Some(newer) = answered.get(&key).filter(|newer| newer.began > began)
+    {
+        if let Some(refused) = &newer.refused {
+            return Err(refused.clone());
+        }
+        if let Some((_, s)) = who.get(&key) {
+            return Ok(s.clone());
+        }
+    }
+    // The clock is read under the lock: others were answered during the wait.
+    let swept = net::now();
+    let mut answers = |refused| {
+        answered.retain(|_, a| within(a.at, swept, CANNOT_TELL));
+        let at = swept;
+        answered.insert(key.clone(), Answered { began, at, refused });
+    };
+    if let Ok(Err(o)) = &got {
         who.remove(&key);
+        let refused = not_read(o, "read the repository");
+        answers(Some(refused.clone()));
+        return Err(refused);
     }
     let got = got.and_then(|own| own);
     let s = match got {
@@ -590,10 +634,11 @@ async fn standing_within(
             triage: false,
             id: None,
         },
+        // The repository is there: it is the account that is not.
+        Err(Outcome::NotFound) => return Err(fail(404, &no_account())),
         Err(o) => return Err(not_read(&o, "read the repository")),
     };
-    // The clock is read under the lock: others were answered during the wait.
-    let swept = net::now();
+    answers(None);
     who.retain(|_, (at, _)| within(*at, swept, CANNOT_TELL));
     who.insert(key, (env.now, s.clone()));
     Ok(s)
@@ -1335,5 +1380,89 @@ mod tests {
         }
         assert!(!filed_by(None, &seven), "a deleted account");
         assert!(!filed_by(None, &person("")), "neither is known");
+    }
+
+    /// The factory of the presses below.
+    const WEB: &str = "acme-web";
+
+    /// Each press that this module makes, as `person` on a public repository whose
+    /// facts are answered or, where `refused`, not told to them: the answers, and what was
+    /// written there.
+    async fn pressed(refused: bool) -> (Vec<(&'static str, Reply)>, String) {
+        use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+        let dir = testing::TestDir::new("workshop-second-gate");
+        let store = Store::open(&dir.path().join("s.db")).unwrap();
+        let (notify, _) = tokio::sync::broadcast::channel(1);
+        let board = workshop_sync::Board::new(notify, Vec::new(), Default::default());
+        let person = Person::signed_in(
+            "person-1".into(),
+            "id-person-1".into(),
+            "made-up".into(),
+            i64::MAX,
+        );
+        let world = World::new()
+            .with_account("person-1", AccountKind::Person, Rank::Write)
+            .person(person.key(), "person-1")
+            .ticket(9, |t| {
+                t.title("Issue 9").text("What it asks.").author("person-1")
+            });
+        let site: Arc<dyn Site> = match refused {
+            true => {
+                let facts = Op::CodeHost(CodeHostOp::Facts);
+                Arc::new(Faulty::new(FakeSite::new(&world)).on(facts, Fault::Forbidden))
+            }
+            false => Arc::new(FakeSite::new(&world)),
+        };
+        let access = workshop_sync::obeya::ObeyaAccess::new(String::new(), "key".into());
+        let env = Env {
+            kept: &Kept::default(),
+            store: &store,
+            board: &board,
+            repos: &[(WEB.to_owned(), "acme/acme-web".to_owned())].into(),
+            sites: Some(&[(WEB.to_owned(), site)].into()),
+            access: &access.with_factories([WEB.to_owned()]),
+            now: net::now(),
+        };
+        let new = json!({"factory": WEB, "draft": "d1", "title": "Export", "body": "The list."});
+        let text = json!({"factory": WEB, "number": 9, "title": "T", "body": "B"});
+        let text = text.to_string();
+        let ends = json!({"factory": WEB, "number": 9, "reason": "filed twice"}).to_string();
+        let got = vec![
+            ("file", file(&env, &new, &person).await),
+            (
+                "change",
+                walk(&env, Walk::Change, text.as_bytes(), &person).await,
+            ),
+            (
+                "append",
+                append(&env, WEB, 9, "Round to cents.", &person).await,
+            ),
+            (
+                "withdraw",
+                walk(&env, Walk::Withdraw, ends.as_bytes(), &person).await,
+            ),
+        ];
+        (got, format!("{:?}", world.wrote()))
+    }
+
+    /// Each of these presses asks by itself what the person may do, whoever let it
+    /// come this far: whom the code host refuses gets none of them, and the same
+    /// person whom it answers gets each.
+    #[tokio::test]
+    async fn whom_the_code_host_refuses_presses_nothing_behind_the_door_either() {
+        let nothing = format!("{:?}", tehas_ports::fake::World::new().wrote());
+        let (refused, done) = (403, 200);
+        let (got, wrote) = pressed(true).await;
+        let through: Vec<_> = got.iter().filter(|(_, r)| r.status != refused).collect();
+        assert!(through.is_empty(), "{through:?}\n{wrote}");
+        let why = format!("{} does not let you read the repository", entry::label());
+        for (what, r) in &got {
+            assert_eq!(r.error(), Some(&*why), "{what}");
+        }
+        assert_eq!(wrote, nothing);
+        let (got, wrote) = pressed(false).await;
+        let not: Vec<_> = got.iter().filter(|(_, r)| r.status != done).collect();
+        assert!(not.is_empty(), "{not:?}");
+        assert_ne!(wrote, nothing);
     }
 }

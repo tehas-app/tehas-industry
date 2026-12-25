@@ -332,7 +332,7 @@ async fn the_words_reach_who_is_signed_in_alone(public: bool) {
     both.program.stop().await;
 
     // The same before the milestones are read, and where they did not read.
-    let both = Both::unread(who).await;
+    let both = Both::reached(who, true).await;
     no_view(&all_of(&both, false).await, public);
     let mut planted = fill(&both, false);
     let why = sentence("unread");

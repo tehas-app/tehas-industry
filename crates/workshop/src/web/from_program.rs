@@ -23,6 +23,10 @@ use super::{
 /// a doubt, and no word on the person.
 pub(crate) const UNSURE: &str = "unsure";
 
+/// The kind of an answer that it cannot be found out who may read a factory,
+/// and that asking again does not help.
+const NO_WAY_TO_TELL: &str = "no-way-to-tell";
+
 /// What a press is told that left no word of what came of it.
 pub(crate) const LOOK_FIRST: &str =
     "It is not known whether this was done. Look before you press again.";
@@ -30,16 +34,32 @@ pub(crate) const LOOK_FIRST: &str =
 /// The program itself waits 150 seconds.
 pub(super) const PRESS_WAIT: u64 = 120_000;
 
-/// The refusal `r` as one that says nothing of the person, with its sentence.
-async fn unsure(r: Response<Out>) -> Response<Out> {
-    let why = logbook::sentence(r, readable::NO_ANSWER).await;
-    kit(site::problem(StatusCode::SERVICE_UNAVAILABLE, UNSURE, &why))
+/// Whether a doubt of this status says itself why there is no word on the
+/// person: the code host refuses them the question, or the workshop does not
+/// reach it for the factory. The page has the same status and sentence.
+fn says_why(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::FORBIDDEN | StatusCode::SERVICE_UNAVAILABLE
+    )
 }
 
-/// The refusal `r` of a gate as the program reads it.
+/// The doubt `r` with its sentence, as a problem of `status` and `kind`.
+async fn doubt(r: Response<Out>, status: StatusCode, kind: &str) -> Response<Out> {
+    let why = logbook::sentence(r, readable::NO_ANSWER).await;
+    kit(site::problem(status, kind, &why))
+}
+
+/// The refusal `r` of a gate as the program reads it: of a doubt that asking
+/// again does not help, its page's own word or [`NO_WAY_TO_TELL`].
 async fn told(r: Response<Out>) -> Response<Out> {
+    let status = r.status();
     match reader::is_doubt(&r) {
-        true => unsure(r).await,
+        true if says_why(status) => doubt(r, status, site::kind_of(status)).await,
+        true if status == StatusCode::NOT_FOUND => {
+            doubt(r, StatusCode::SERVICE_UNAVAILABLE, NO_WAY_TO_TELL).await
+        }
+        true => doubt(r, StatusCode::SERVICE_UNAVAILABLE, UNSURE).await,
         false => r,
     }
 }
@@ -199,9 +219,10 @@ impl App {
     }
 
     /// Why `person` may not read `f`'s repository, or None when they may, as
-    /// the program reads it: a 403 only where that is known, and [`UNSURE`]
-    /// where it could not be found out, whatever the code host said instead. A
-    /// factory without a chat refuses as its page does.
+    /// the program reads it: where it could not be found out, the page's own
+    /// refusal if the code host lets the person ask for nothing or is not
+    /// reached for `f`, [`NO_WAY_TO_TELL`] if it finds no account of theirs,
+    /// and else [`UNSURE`], whatever the code host said instead. A factory without a chat refuses as its page does.
     pub(crate) async fn program_gate(
         self: &Arc<Self>,
         person: &auth::Person,
@@ -211,6 +232,17 @@ impl App {
             return Some(refused);
         }
         Some(told(self.read_gate(person, f).await?).await)
+    }
+
+    /// What the program is told in place of [`reader::Reads::Unsure`] where
+    /// asking again about `person` and `f` tells no more
+    /// ([`reader::Reads::Shut`]), or None where it may.
+    pub(crate) async fn shut(
+        &self,
+        person: Option<&auth::Person>,
+        f: &str,
+    ) -> Option<Response<Out>> {
+        Some(told(self.shut_page(person?, f)?).await)
     }
 
     /// How long the program's call is kept for its press.

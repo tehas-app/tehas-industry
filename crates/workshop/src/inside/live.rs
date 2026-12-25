@@ -56,6 +56,9 @@ pub(super) async fn h_live(
         Reads::Yes => {}
         Reads::SignedOut => return signed_out(),
         Reads::Unsure | Reads::Shut => {
+            if let Some(refused) = s.app.shut(person.as_ref(), &f).await {
+                return refused;
+            }
             let title = "Industry could not find out who may read this factory. Try again.";
             let status = StatusCode::SERVICE_UNAVAILABLE;
             return site::problem(status, UNSURE, title).map(Body::new);

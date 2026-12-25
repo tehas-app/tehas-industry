@@ -90,7 +90,7 @@ struct Watch {
     /// The signed-in person and their session. None: nobody was signed in.
     person: Option<(auth::Person, Session)>,
     /// The page the stream belongs to; None when the session alone
-    /// decides.
+    /// decides. The factory's live stream alone may be had without a sign-in.
     page: Option<FactoryPage>,
 }
 
@@ -170,6 +170,10 @@ impl App {
         // the repository is public: every other stream is for somebody.
         let live = site == Site::Industry && matches!(parts[..], ["factory", _, "live"]);
         let page = page.filter(|_| person.is_some() || live);
+        let page = page.map(|page| FactoryPage {
+            signed_in: !live,
+            ..page
+        });
         self.watched(answer, person, page)
     }
 
@@ -310,9 +314,15 @@ impl Watch {
         if !self.signed_in(person, session) {
             return false;
         }
-        let Some(FactoryPage { factory: f, .. }) = &self.page else {
+        let Some(page) = &self.page else {
             return true;
         };
+        // What anybody may have goes on for this person too, whatever the code
+        // host says of them.
+        if self.app.answers_anyone(page) {
+            return true;
+        }
+        let f = &page.factory;
         if !self.has_chat(f) {
             // A name the gate does not know keeps the sign-in alone.
             let named = lock(&self.app.board.known).factories.contains(f);
@@ -375,18 +385,46 @@ mod tests {
         fn input(&self, _: Input) {}
     }
 
+    /// What a person's questions are answered from now on, whichever wait at the
+    /// site under it already.
+    #[derive(Default)]
+    struct Meanwhile {
+        says: Mutex<Option<Outcome>>,
+        /// Whether these answers wait, and how many questions there were.
+        waits: Mutex<(bool, u32)>,
+        goes: std::sync::Condvar,
+    }
+
+    impl Meanwhile {
+        fn waits(&self, waits: bool) {
+            lock(&self.waits).0 = waits;
+            self.goes.notify_all();
+        }
+    }
+
     /// The site under it, which hides the repository from a person while
     /// the flag is set, as the code host does.
-    struct Hiding(Arc<dyn Site>, Arc<AtomicBool>);
+    struct Hiding(Arc<dyn Site>, Arc<AtomicBool>, Arc<Meanwhile>);
     impl Site for Hiding {
         fn code_host(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
             if self.1.load(Relaxed) && matches!(by, Actor::Person(_)) {
                 return Err(Outcome::NotFound);
             }
+            let says = lock(&self.2.says).clone();
+            if let Some(o) = says.filter(|_| matches!(by, Actor::Person(_))) {
+                let mut waits = lock(&self.2.waits);
+                waits.1 += 1;
+                drop(self.2.goes.wait_while(waits, |(waits, _)| *waits).unwrap());
+                return Err(o);
+            }
             self.0.code_host(by, c)
         }
         fn until(&self, until: At) -> Arc<dyn Site> {
-            Arc::new(Hiding(self.0.until(until), Arc::clone(&self.1)))
+            Arc::new(Hiding(
+                self.0.until(until),
+                Arc::clone(&self.1),
+                Arc::clone(&self.2),
+            ))
         }
         fn tickets(&self, by: &Actor, c: Caller) -> Got<Box<dyn tehas_ports::Tickets + Send>> {
             self.0.tickets(by, c)
@@ -448,6 +486,7 @@ mod tests {
         world: World,
         site: Arc<Faulty<FakeSite>>,
         hidden: Arc<AtomicBool>,
+        meanwhile: Arc<Meanwhile>,
         headers: HeaderMap,
     }
 
@@ -484,7 +523,12 @@ mod tests {
         let site = Faulty::new(FakeSite::new(&world));
         let site = Arc::new(site.on(op, fault).after(answers));
         let hidden = Arc::new(AtomicBool::new(false));
-        let port: Arc<dyn Site> = Arc::new(Hiding(site.clone(), Arc::clone(&hidden)));
+        let meanwhile = Arc::<Meanwhile>::default();
+        let port: Arc<dyn Site> = Arc::new(Hiding(
+            site.clone(),
+            Arc::clone(&hidden),
+            Arc::clone(&meanwhile),
+        ));
         app.keep_tickets(Vec::new(), [(WEB.to_owned(), port)].into());
         assert!(app.right_to(&jules, WEB).await.is_ok_and(|r| r.is_some()));
         let id = auth.session_for(jules, now()).unwrap();
@@ -498,6 +542,7 @@ mod tests {
             world,
             site,
             hidden,
+            meanwhile,
             headers,
         }
     }
@@ -650,6 +695,62 @@ mod tests {
         };
         assert!(ticket_acts::triage(&env, &other, WEB).await.is_ok());
         assert_eq!(r.site.calls(FACTS), asked, "it was asked again");
+    }
+
+    /// An answer that comes late no longer replaces a newer one.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_comes_late_no_longer_replaces_a_newer_one() {
+        let away = Outcome::Unavailable {
+            why: tehas_ports::Passing::Timeout,
+            sent: tehas_ports::Sent::Maybe,
+        };
+        for (newer, waits, said) in [
+            (Outcome::NotFound, false, Reads::No),
+            (Outcome::NotFound, true, Reads::No),
+            (Outcome::Forbidden, false, Reads::Unsure),
+            (Outcome::Forbidden, true, Reads::Unsure),
+            (away, false, Reads::Yes),
+        ] {
+            let case = format!("{newer:?}, {waits}");
+            let gate = Gate::new();
+            let r = rig_with(1, FACTS, Fault::Held(gate)).await;
+            let access = workshop_sync::obeya::ObeyaAccess::new(String::new(), "key".into());
+            r.app.obeya_with(access.with_factories([WEB.to_owned()]));
+            let cookie = r.headers[header::COOKIE].to_str().unwrap();
+            let jules = r.app.auth.get().unwrap().person(Some(cookie), now());
+            let jules = jules.unwrap();
+            r.older(ticket_acts::KEEP);
+
+            let (app, who) = (Arc::clone(&r.app), jules.clone());
+            let first = tokio::spawn(async move { app.obeya_triage(&who, WEB).await });
+            tokio::task::spawn_blocking(move || gate.arrived())
+                .await
+                .unwrap();
+            *lock(&r.meanwhile.says) = Some(newer);
+            r.meanwhile.waits(waits);
+            let (app, who) = (Arc::clone(&r.app), jules.clone());
+            let second = tokio::spawn(async move { app.right_to(&who, WEB).await });
+            while lock(&r.meanwhile.waits).1 == 0 {
+                tokio::task::yield_now().await;
+            }
+            if waits {
+                gate.open();
+                assert!(first.await.unwrap().is_some(), "{case}");
+                r.meanwhile.waits(false);
+                let _ = second.await.unwrap();
+            } else {
+                let _ = second.await.unwrap();
+                gate.open();
+                assert_eq!(first.await.unwrap().is_some(), said == Reads::Yes, "{case}");
+            }
+            let kept = r.app.obeya_kept.may_read(WEB, jules.key());
+            assert_eq!(
+                kept.is_some_and(|(_, may)| may),
+                said == Reads::Yes,
+                "{case}"
+            );
+            assert_eq!(r.app.reads(Some(&jules), WEB, None).await, said, "{case}");
+        }
     }
 
     /// The windows of one sign-in ask the code host once between them when
@@ -1306,6 +1407,50 @@ mod tests {
             r.headers.remove(header::COOKIE);
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The repository being public, the factory's live stream goes on for whom
+    /// the code host refuses as for nobody signed in, and ends with their
+    /// sign-in. What is for a person ends, and Obeya has no live stream for them.
+    #[tokio::test(start_paused = true)]
+    async fn whom_the_code_host_refuses_keeps_the_live_stream_of_a_public_repository() {
+        for (host, path, stays) in [
+            ("industry", "/factory/acme-web/live", true),
+            ("industry", "/api/acme-web/ticket/9/events", false),
+            ("chat", "/api/acme-web/events", false),
+        ] {
+            let mut r = rig_with(1, FACTS, Fault::Forbidden).await;
+            let site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
+            r.app
+                .read_public_words(&[(WEB.to_owned(), site)].into())
+                .await;
+            assert!(r.app.open_to_anyone(WEB));
+            let name = format!("{host}.example.org");
+            r.headers.insert(header::HOST, name.parse().unwrap());
+            let (_tx, mut body) = r.fed(path);
+            r.older(ticket_acts::KEEP);
+            assert_eq!(ends(&mut body, 60).await, !stays, "{path}");
+            let cookie = r.headers[header::COOKIE].to_str().unwrap();
+            r.app.auth.get().unwrap().sign_out(Some(cookie), now());
+            assert!(ends(&mut body, 16).await, "it went on: {path}");
+        }
+
+        let r = rig_with(1, FACTS, Fault::Forbidden).await;
+        let site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
+        r.app
+            .read_public_words(&[(WEB.to_owned(), site)].into())
+            .await;
+        r.older(ticket_acts::KEEP);
+        let access = workshop_sync::obeya::ObeyaAccess::new(String::new(), "key".into());
+        r.app.obeya_with(access.with_factories([WEB.to_owned()]));
+        let auth = r.app.auth.get().unwrap();
+        let cookie = r.headers[header::COOKIE].to_str().unwrap();
+        let jules = auth.person(Some(cookie), now()).unwrap();
+        let req = Request::new(Full::new(Bytes::new()));
+        let path = format!("{WEB}/events");
+        let app = Arc::clone(&r.app);
+        let got = app.obeya_factory(&Method::GET, &path, req, jules, String::new());
+        assert_eq!(got.await.status(), StatusCode::FORBIDDEN);
     }
 
     /// An open stream is no use of the session: it ends with it.

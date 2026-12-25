@@ -55,7 +55,7 @@ pub(crate) enum Reads {
     NoFactory,
     /// It cannot be found out, and asking again tells no more: the code host
     /// refuses the question, or nothing reaches it. [`App::reads`] says
-    /// `Unsure` of it.
+    /// `Unsure` of it, and [`App::shut`] why.
     Shut,
     /// The code host takes the person's token no more, and the sign-in that
     /// held it has ended.
@@ -167,6 +167,13 @@ fn needs_a_sign_in(site: &Site, parts: &[&str]) -> bool {
         Site::Chat => !matches!(parts, [_, "ticket", _] | ["api", _, "ticket", _, ..]),
         _ => matches!(parts, ["chat", ..]),
     }
+}
+
+/// Whether what is at `parts`, of a factory, is for a person alone: its chat, and
+/// each call of a page for a person's own view, as a ticket's data. Whatever else
+/// follows the repository anybody reads of a public one.
+fn for_a_person(parts: &[&str]) -> bool {
+    matches!(parts, ["chat" | "api", ..])
 }
 
 /// The factory a view opened as a page is told by its `factory` query, read
@@ -446,7 +453,12 @@ impl App {
             Some(&("events" | "live")) => self.right_shared(&person, f).await,
             _ => self.right_to(&person, f).await,
         };
-        Self::shown(read).err().map(|refused| *refused)
+        let ended = read.as_ref().is_err_and(|r| r.signed_out);
+        let refused = Self::shown(read).err()?;
+        // What anybody reads this person reads too, whatever the code host says
+        // of them.
+        let opens = !ended && !for_a_person(&parts) && self.answers_anyone(&page);
+        (!opens).then_some(*refused)
     }
 
     /// `req` as it goes on from the door, once [`App::page_gate`] let it by. A
@@ -610,7 +622,25 @@ impl App {
     /// goes on when none of them waits any more, so a slow answer is there
     /// for the next one. One that got no word is asked again after
     /// [`readable::UNSURE`].
+    ///
+    /// For the workshop itself a person hears `Yes` of a public repository
+    /// whatever the code host says of them, as nobody signed in does. That `Yes`
+    /// is of the same pages: the chat, a ticket and every press ask for the
+    /// person's own right ([`App::press_gate`]).
     pub(crate) async fn reads(
+        self: &Arc<Self>,
+        person: Option<&auth::Person>,
+        f: &str,
+        access: Option<&AnnexAccess>,
+    ) -> Reads {
+        match self.own_right(person, f, access).await {
+            Reads::No | Reads::Unsure if access.is_none() && self.open_to_anyone(f) => Reads::Yes,
+            own => own,
+        }
+    }
+
+    /// [`App::reads`] by the code host's word on the person alone.
+    async fn own_right(
         self: &Arc<Self>,
         person: Option<&auth::Person>,
         f: &str,
@@ -697,6 +727,16 @@ impl App {
             tell.send_replace(Some(said));
         });
         answer
+    }
+
+    /// The refusal of `f`'s page where the last question about `person` told
+    /// that asking again does not help ([`Reads::Shut`]).
+    pub(super) fn shut_page(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
+        let last = self.rights.unsure(f, person, readable::UNSURE)?;
+        if doubt_of(last.status) != Reads::Shut {
+            return None;
+        }
+        Self::shown(Err(last)).err().map(|r| *r)
     }
 
     /// What a read of `f` on the program's socket is refused with where `f` has
@@ -1258,8 +1298,8 @@ pub(super) mod tests {
         assert!(kept.is_none());
     }
 
-    /// What the code host says in place of a word is a doubt, whatever its
-    /// status, and the program is told so.
+    /// A person whom the code host refuses the question is in doubt and no
+    /// reader who was looked up. The program is told what the page says.
     #[tokio::test]
     async fn a_question_without_a_word_is_a_doubt() {
         let d = testing::TestDir::new("reader-second");
@@ -1271,7 +1311,11 @@ pub(super) mod tests {
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
         assert!(is_doubt(&refused));
         let told = app.program_gate(&person, "acme-web").await.unwrap();
-        assert_eq!(told.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(told.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            logbook::sentence(told, "").await,
+            logbook::sentence(refused, "none").await
+        );
     }
 
     /// A name that is no factory is said to a person alone, and not before

@@ -169,7 +169,9 @@ pub(super) async fn h_sign_out(State(s): State<Arc<Inside>>, headers: HeaderMap)
 /// Endpoint 27: whether the person of the call, or anybody for a call with
 /// none, may read `f`'s repository. A person hears `none` of a name that is
 /// no factory; nobody hears `no` of it, as of a private one. A handle that names nobody is refused
-/// before the factory is looked at.
+/// before the factory is looked at. Where the code host refuses the person the
+/// question, or is not reached for `f`, the answer is the refusal of `f`'s
+/// page: asking again tells no more.
 pub(super) async fn h_reads(
     State(s): State<Arc<Inside>>,
     Path(f): Path<String>,
@@ -183,7 +185,10 @@ pub(super) async fn h_reads(
     let reads = match s.app.reads(person.as_ref(), &f, None).await {
         Reads::Yes => ReadsWord::Yes,
         Reads::No => ReadsWord::No,
-        Reads::Unsure | Reads::Shut => ReadsWord::Unsure,
+        Reads::Unsure | Reads::Shut => match s.app.shut(person.as_ref(), &f).await {
+            Some(refused) => return refused,
+            None => ReadsWord::Unsure,
+        },
         // The pinned model has no word for it yet.
         Reads::NoFactory => return answer(&serde_json::json!({"reads": "none"})),
         Reads::SignedOut => return signed_out(),

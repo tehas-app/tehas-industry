@@ -73,17 +73,18 @@ pub(crate) async fn rig_with(
     heard: bool,
     markers: BTreeSet<String>,
 ) -> Rig {
-    let r = rig_unread(read, public, heard, markers).await;
+    let r = rig_reached(read, (public, heard), markers, true).await;
     r.w.app.milestones_read(FACTORY, Ok(milestone_view(true)));
     r
 }
 
-/// [`rig_with`], whose milestones were not read yet.
-pub(crate) async fn rig_unread(
+/// [`rig_with`], whose milestones were not read yet, and where the workshop has a way
+/// to the code host for its first factory only if that is `reached`.
+pub(crate) async fn rig_reached(
     (w, cookie): (Workshop, String),
-    public: bool,
-    heard: bool,
+    (public, heard): (bool, bool),
     markers: BTreeSet<String>,
+    reached: bool,
 ) -> Rig {
     let world = World::new().with_account(PERSON, AccountKind::Person, Standing::Read);
     let world = world.with_account("stranger", AccountKind::Person, Standing::None);
@@ -111,6 +112,10 @@ pub(crate) async fn rig_unread(
     let reader = w.person.as_ref().unwrap();
     let of_second = of_second.private().person(reader.key(), PERSON);
     let second = PersonSite::new(Counted::new(&of_second).site());
+    let mut sites = BTreeMap::from([(SECOND.to_owned(), second.site())]);
+    if reached {
+        sites.insert(FACTORY.to_owned(), persons.site());
+    }
     w.app.keep_tickets(
         vec![Setup {
             factory: FACTORY.into(),
@@ -119,10 +124,7 @@ pub(crate) async fn rig_unread(
             markers,
             machine: Default::default(),
         }],
-        BTreeMap::from([
-            (FACTORY.to_owned(), persons.site()),
-            (SECOND.to_owned(), second.site()),
-        ]),
+        sites,
     );
     // Read ahead, and not by the person's site, which counts what is asked.
     let ahead = BTreeMap::from([(FACTORY.to_owned(), site.site())]);
@@ -453,6 +455,89 @@ async fn nobody_reads_a_public_repository_alone() {
     }
 }
 
+/// The status of a page or a call, whose body is not read: it may be a stream.
+async fn status_of(r: &Rig, host: Option<&str>, path: &str, with: &[(&str, &str)]) -> u16 {
+    let nothing = Full::new(Bytes::new());
+    let got = match host {
+        None => {
+            let stream = UnixStream::connect(&r.w.socket).await.unwrap();
+            send(stream, ("GET", "ui.sock", path), with, nothing).await
+        }
+        Some(host) => {
+            let stream = tokio::net::TcpStream::connect(r.w.addr).await.unwrap();
+            send(stream, ("GET", host, path), with, nothing).await
+        }
+    };
+    got.status().as_u16()
+}
+
+/// A person has of a public repository what nobody signed in has, whatever the
+/// code host says of them, at the first try as at each after it. Its chat, a
+/// ticket's data and their streams ask for the person's own right. The chat's
+/// queue is not among the pages here: this host's own millwright reads it.
+#[tokio::test]
+async fn a_public_repository_is_shown_to_a_person_as_to_nobody() {
+    let away = Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent: Sent::Maybe,
+    };
+    for (o, strict, page) in [
+        (Outcome::Forbidden, "403 forbidden", 403),
+        (Outcome::NotFound, "403 not-a-reader", 403),
+        (away, "503 unsure", 502),
+    ] {
+        // Each door is the first one that is tried.
+        for first in 0..4 {
+            let r = rig(true).await;
+            r.persons.facts_fail(Some(o.clone()));
+            for at in 0..12 {
+                let said = format!("{o:?}, try {at} from {first}");
+                match (first + at) % 4 {
+                    0 => {
+                        let word = r.inside.reads(FACTORY, &of(READER)).await;
+                        assert_eq!(word, interface_inside::Reads::Yes, "{said}");
+                    }
+                    1 => {
+                        let as_a_person = [("x-industry-person", READER)];
+                        let path = "/v1/live?factory=acme-web";
+                        let live = status_of(&r, None, path, &as_a_person).await;
+                        assert_eq!(live, 200, "{said}");
+                    }
+                    2 => {
+                        let open = [(9, "answered"), (10, "answered"), (11, "answered")];
+                        let got = every(&r, FACTORY, &of(READER)).await;
+                        assert_eq!(got, all_but(strict, &open), "{said}");
+                    }
+                    _ => {
+                        let cookie = [("cookie", r.cookie.as_str())];
+                        for (host, path, nobody, person) in [
+                            (LANDING, "/factory/acme-web", 200, 200),
+                            (LANDING, "/factory/acme-web/milestones", 200, 200),
+                            (LANDING, "/factory/acme-web/milestones.json", 200, 200),
+                            (LANDING, "/factory/acme-web/releases", 200, 200),
+                            (LANDING, "/factory/acme-web/releases.json", 200, 200),
+                            (LANDING, "/factory/acme-web/live", 200, 200),
+                            (LANDING, "/f/acme-web/t/9", 200, 200),
+                            (CHAT, "/acme-web/ticket/9", 200, 200),
+                            (LANDING, "/api/acme-web/ticket/9", 401, page),
+                            (LANDING, "/api/acme-web/ticket/9/events", 401, page),
+                            (CHAT, "/api/acme-web/lines", 401, page),
+                            (CHAT, "/api/acme-web/events?viewer=w1", 401, page),
+                            (CHAT, "/api/acme-web/waits", 401, page),
+                        ] {
+                            let got = [
+                                status_of(&r, Some(host), path, &[]).await,
+                                status_of(&r, Some(host), path, &cookie).await,
+                            ];
+                            assert_eq!(got, [nobody, person], "{said}: {host}{path}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A person reads a private repository when the code host lets them.
 #[tokio::test]
 async fn a_person_reads_what_they_may_read() {
@@ -597,7 +682,8 @@ async fn two_windows_are_none() {
 /// Where the code host does not say who may read, nobody reads: a failure of
 /// its own opens a repository to no person, and its silence to nobody signed
 /// in, though the repository is public. A person hears that it is not known,
-/// whatever was answered in the word's place, and never that they may not.
+/// whatever was answered in the word's place, and that they may not only where
+/// it refuses the person themselves.
 #[tokio::test]
 async fn a_code_host_that_does_not_answer_lets_nobody_in() {
     let away = |why| Outcome::Unavailable {
@@ -613,6 +699,7 @@ async fn a_code_host_that_does_not_answer_lets_nobody_in() {
         (Outcome::Refused(Refusal::Invalid), 422),
     ];
     let unsure = all_but("503 unsure", &[(9, "answered")]);
+    let forbidden = all_but("403 forbidden", &[(9, "answered")]);
     let answered = all_but("answered", &[]);
     for (o, page) in no_word {
         let read = Workshop::read().await;
@@ -620,11 +707,15 @@ async fn a_code_host_that_does_not_answer_lets_nobody_in() {
         r.persons.facts_fail(Some(o.clone()));
         let want = all_but("401 sign-in", &[]);
         assert_eq!(every(&r, FACTORY, &Call::none()).await, want, "{o:?}");
-        assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure, "{o:?}");
+        let (want, live) = match o {
+            Outcome::Forbidden => (&forbidden, (403, json!("urn:tehas:industry:forbidden"))),
+            _ => (&unsure, (503, json!(UNSURE))),
+        };
+        assert_eq!(&every(&r, FACTORY, &of(READER)).await, want, "{o:?}");
         let path = "/v1/live?factory=acme-web";
         let (status, _, body) = r.w.call_as(READER, "GET", path).await;
         let kind = json(&body)["type"].clone();
-        assert_eq!((status, kind), (503, json!(UNSURE)), "{o:?}");
+        assert_eq!((status, kind), live, "{o:?}");
 
         // The sentence is the page's, which keeps its status.
         let cookie = [("cookie", r.cookie.as_str())];
@@ -645,8 +736,11 @@ async fn a_code_host_that_does_not_answer_lets_nobody_in() {
     }
     // Whose sign-in it is, is not found; and the App's own was refused.
     let r = rig(true).await;
+    let open = [(9, "answered"), (10, "answered"), (11, "answered")];
+    let unsure = all_but("503 unsure", &open);
     r.persons.me_fails(Some(Outcome::NotFound));
-    assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure);
+    let no_way = all_but("503 no-way-to-tell", &open);
+    assert_eq!(every(&r, FACTORY, &of(READER)).await, no_way);
     r.persons.me_fails(None);
     r.persons.standing_fails(Some(Outcome::SignedOut));
     assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure);
