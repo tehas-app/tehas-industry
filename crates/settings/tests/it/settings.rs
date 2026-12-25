@@ -619,7 +619,7 @@ fn a_factory_may_run_a_release_candidate() {
     assert_eq!(s.factories["acme-web"].tag, "v0.22.0-rc.1");
 }
 
-const SSH_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample millwright@teddy";
+const SSH_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample millwright@host";
 
 /// A token budget (spec, "Limits, later"): a factory or a pool spends at
 /// most this many tokens of industry's models in one UTC day, or in one
