@@ -160,7 +160,7 @@ impl App {
 
     /// Whether annex `annex` is on for factory `f`: a factory this
     /// workshop runs that the annex, one whose door this run holds, serves.
-    fn annex_on_for(&self, annex: &str, f: &str) -> bool {
+    pub(super) fn annex_on_for(&self, annex: &str, f: &str) -> bool {
         self.board.tabs.contains_key(f) && self.door(annex).is_some_and(|d| d.access.serves(f))
     }
 }

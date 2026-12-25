@@ -13,8 +13,9 @@
 //!
 //! What writes is a person's presses ([`presses`]), the public addresses that
 //! are passed on ([`public`]), and a person's sign-in and sign-out
-//! ([`people`]): the first two do what they do at the people's address. The
-//! code for an annex's page is kept in memory alone ([`frame`]).
+//! ([`people`]): the first two do what they do at the people's address. A call
+//! of an annex's framed view goes to that annex, which may write ([`relay`]).
+//! The code for an annex's page is kept in memory alone ([`frame`]).
 //! The chat's stream has its window here while it is held, and a ticket is read
 //! from the code host when what is kept of it is old. A sign-in whose token the
 //! code host takes no more, or whose time is over, ends with the call that
@@ -40,6 +41,7 @@ mod people;
 mod plans;
 mod presses;
 mod public;
+mod relay;
 mod tickets;
 mod who;
 
@@ -105,6 +107,8 @@ fn router(state: Arc<Inside>) -> Router {
         .route("/v1/line", get(board::of(board::line)))
         .route("/v1/annexes", get(board::of(annexes::answered)))
         .route("/v1/public/{*rest}", any(public::h_public))
+        .route("/v1/relay/", any(relay::h_relay))
+        .route("/v1/relay/{*rest}", any(relay::h_relay))
         .route("/v1/people", delete(people::h_sign_out))
         .route("/v1/people/link", post(people::h_link))
         .route("/v1/people/exchange", post(people::h_exchange))

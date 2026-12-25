@@ -31,12 +31,15 @@ const CLIENT: &str = "v2.3.0-alpha.11";
 
 /// The calls of the client that the router does not answer yet, by the
 /// client's name of each, and the ticket each waits for.
-const NOT_SERVED: &[(&str, &str)] = &[("33 relay", "tehas-app/tehas-interface#141")];
+const NOT_SERVED: &[(&str, &str)] = &[];
 
 /// The lines of the router that the pinned client does not ask yet, each with
 /// the ticket it was made for. The pin that brings the client's functions
 /// takes them off, and puts the functions into [`every_call`].
-const AHEAD: &[(&str, &str, &str)] = &[];
+const AHEAD: &[(&str, &str, &str)] = &[
+    // No call: it is refused in the form of the relay's.
+    ("ANY", "/v1/relay/", "tehas-app/tehas-interface#141"),
+];
 
 /// What the router says of a path or a method it does not have.
 const NO_CALL: &str = "urn:tehas:industry:no-such-call";

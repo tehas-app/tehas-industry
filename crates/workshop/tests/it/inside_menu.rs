@@ -112,7 +112,7 @@ fn lists() -> BTreeMap<String, String> {
 async fn with_lists(dir: &TestDir) -> Rig {
     let settings = settings_with(dir, &["memo", "notes", "plans"], None);
     let annexes = ViewListAnnexes::of(&settings, &dir.join("repo"));
-    let r = Workshop::read_with_lists(annexes, door(lists()).await).await;
+    let r = Workshop::read_with_lists(&[FACTORY], annexes, door(lists()).await).await;
     let r = rig_of(r, false).await;
     r.w.app
         .annexes_with(BTreeMap::from(["memo", "notes"].map(|n| {
