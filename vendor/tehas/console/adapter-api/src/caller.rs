@@ -25,6 +25,7 @@ use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::sockets::{Port, Serve};
+use crate::words::Cause;
 
 /// The seconds a caller waits for what the host answers by itself, with
 /// nobody asked: the questions of the site, the realms among them, the
@@ -63,6 +64,14 @@ pub const SINK_QUIET: Duration = Duration::from_secs(30);
 /// What a caller waits past the host's own bound, so the host's word of a
 /// call it cut arrives before the caller gives the host up.
 const GRACE: Duration = Duration::from_secs(2);
+
+/// The most the host works at giving one frame to its caller: as long as a
+/// caller waits for the whole of a served call. A frame is written after its
+/// call came, so a caller that is still there has read it by then, however
+/// slow it is: the longest `end`, 16 MiB, is then half a MiB a second, and a
+/// host on one CPU gives sixteen of them side by side in five seconds. Past
+/// it nobody is left who waits for the frame.
+pub(crate) const SEND_WAIT: Duration = SERVED_CALL_CAP.saturating_add(GRACE);
 
 /// How often a wait looks whether the program was told to stop.
 const LOOK: Duration = Duration::from_millis(100);
@@ -613,6 +622,9 @@ impl Connection {
                         bytes,
                         most: self.most as u64,
                     }));
+                    if frame.body.text("cause") == Some(Cause::Query.to_string().as_str()) {
+                        QUERY_REFUSED.store(true, Ordering::Relaxed);
+                    }
                     return Ok((read_end(&frame.body), bytes));
                 }
                 Kind::Callback => {
@@ -938,6 +950,18 @@ thread_local! {
 /// how much, for the line a person reads.
 pub fn too_long() -> Option<TooLong> {
     TOO_LONG.get()
+}
+
+/// Whether an answer since the last ask said [`Cause::Query`].
+static QUERY_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// What to do about a query of this release that the upstream did not take,
+/// where a call of this program met one since this was last asked: the
+/// program says it once, however many calls met it.
+pub fn query_refused() -> Option<String> {
+    QUERY_REFUSED
+        .swap(false, Ordering::Relaxed)
+        .then(|| Cause::Query.to_string())
 }
 
 /// One of the ports' outcomes as the `end` frame's body: the words

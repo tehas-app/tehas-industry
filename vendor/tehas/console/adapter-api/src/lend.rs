@@ -51,7 +51,7 @@ use tehas_ports::{
     At, BlueprintNo, Got, Links, Outcome, SameItem, Secret, TicketKey, Token, Unread,
 };
 
-use crate::caller::ANSWER_WAIT;
+use crate::caller::{ANSWER_WAIT, SEND_WAIT};
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::room;
 use crate::typed::{decode, encode};
@@ -69,6 +69,8 @@ struct Inner {
     renew: Duration,
     live: Mutex<Option<Live>>,
     line: Mutex<Option<Line>>,
+    /// How long one frame may take to reach the caller.
+    send: Duration,
     /// The tokens lent on the connection, each until it expires: an
     /// answer that carries one is refused.
     watch: Mutex<Vec<Token>>,
@@ -101,6 +103,12 @@ const WATCHED: usize = 64;
 /// The least time an owed renewal answer is read for as its call ends,
 /// though it was due before: one already come in whole is read then.
 const SETTLE_FLOOR: Duration = Duration::from_millis(100);
+
+/// The most bytes of one write, and the longest it waits for room: the
+/// system counts the wait anew for each part it takes, so a write of a whole
+/// long frame would keep no time.
+const PIECE: usize = 64 * 1024;
+const STALL: Duration = Duration::from_millis(500);
 
 /// A token with less than this left is renewed before it is sent. 10.4,
 /// as the adapter host's caps say: the desk's window and the gate's caps
@@ -232,8 +240,10 @@ struct Line {
     out: Direction,
     in_bound: Direction,
     calls: Calls,
-    /// A renewal left the connection out of step: it is closed after the
-    /// call.
+    /// How long one frame may take to reach the caller.
+    send: Duration,
+    /// A renewal, or a frame the caller did not take whole, left the
+    /// connection out of step: it is closed after the call.
     broken: bool,
     /// A renewal whose answer had not begun in its time: the call it was
     /// asked in, and when its answer is due at the latest.
@@ -442,7 +452,37 @@ impl Line {
         // The bytes alone are held while the caller reads them.
         drop(frame);
         room::built();
-        self.stream.write_all(&bytes).ok()
+        let by = Instant::now() + self.send;
+        let sent = self.give_by(&bytes, by);
+        self.broken |= sent.is_none();
+        sent
+    }
+
+    /// `bytes` out, whole by `by`, however slowly the caller reads: the time
+    /// is the frame's and not each write's, so one that takes a little at a
+    /// time holds the connection no longer than one that takes nothing.
+    fn give_by(&mut self, bytes: &[u8], by: Instant) -> Option<()> {
+        for piece in bytes.chunks(PIECE) {
+            let mut rest = piece;
+            while !rest.is_empty() {
+                let left = by.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return None;
+                }
+                self.stream.set_write_timeout(Some(left.min(STALL))).ok()?;
+                match self.stream.write(rest) {
+                    Ok(0) => return None,
+                    Ok(n) => rest = &rest[n..],
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                        ) => {}
+                    Err(_) => return None,
+                }
+            }
+        }
+        Some(())
     }
 
     /// The bytes of a stream as `chunk` frames, each within the profile's
@@ -558,9 +598,16 @@ impl Desk {
     /// The desk of one connection, renewing a token with less than
     /// `renew` left.
     pub fn new(renew: Duration) -> Desk {
+        Desk::sending(renew, SEND_WAIT)
+    }
+
+    /// As [`Desk::new`], each frame out within `send`. A law sets a short
+    /// one.
+    pub(crate) fn sending(renew: Duration, send: Duration) -> Desk {
         Desk {
             inner: Arc::new(Inner {
                 renew,
+                send,
                 live: Mutex::new(None),
                 line: Mutex::new(None),
                 watch: Mutex::new(Vec::new()),
@@ -586,6 +633,7 @@ impl Desk {
             out: Direction::new(),
             in_bound: Direction::new(),
             calls: Calls::new(),
+            send: self.inner.send,
             broken: false,
             owed: None,
             asked_app: false,
@@ -1116,6 +1164,86 @@ mod tests {
         desk.open(2, None, None, None, Stamp::default(), None);
         assert_eq!(bot.bot_id(), None, "a call of none");
         desk.close();
+    }
+
+    /// What came of a long `end` to a caller that `reads`, how long it took,
+    /// and whether the connection is to be closed. The caller stays connected
+    /// until the host is done, or for ten seconds more.
+    fn long_end(
+        send: Duration,
+        reads: impl FnOnce(&mut UnixStream) + Send,
+    ) -> (bool, Duration, bool) {
+        let (ours, mut theirs) = UnixStream::pair().expect("a pair");
+        let desk = Desk::sending(RENEW, send);
+        desk.attach(ours);
+        let mut calls = Calls::new();
+        let call = Frame {
+            v: frame::PROTOCOL_V,
+            seq: 0,
+            call: 1,
+            kind: Kind::Call,
+            body: Body::map(vec![]),
+        };
+        Direction::new()
+            .take(&call, &mut calls)
+            .expect("in profile");
+        theirs.write_all(&frame::encode(&call)).expect("the call");
+        // The host closes nothing here: a read of a caller let go ends too.
+        let some_time = Some(Duration::from_millis(200));
+        theirs.set_read_timeout(some_time).expect("a time");
+        desk.recv(Duration::from_secs(5)).expect("the call arrives");
+        let words = Item::Text("w".repeat(8 << 20));
+        let end = Body::map(vec![("answer".to_string(), words)]);
+        let (done, over) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                reads(&mut theirs);
+                let _ = over.recv_timeout(Duration::from_secs(10));
+            });
+            let began = Instant::now();
+            let sent = desk.send(Kind::End, 1, end).is_some();
+            let took = began.elapsed();
+            drop(done);
+            (sent, took, desk.broken())
+        })
+    }
+
+    /// A caller that never reads its answer loses the connection when the
+    /// frame's time is over.
+    #[test]
+    fn a_caller_that_never_reads_is_let_go() {
+        let (sent, took, broken) = long_end(Duration::from_secs(1), |_| {});
+        assert!(!sent && broken);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    /// One that takes a little at a time has the same time and no more.
+    #[test]
+    fn a_caller_that_reads_in_drips_is_let_go_as_soon() {
+        let (sent, took, broken) = long_end(Duration::from_secs(1), |theirs| {
+            let mut some = vec![0; 32 * 1024];
+            for _ in 0..60 {
+                let _ = theirs.read(&mut some);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        assert!(!sent && broken);
+        assert!(took < Duration::from_secs(4), "{took:?}");
+    }
+
+    /// A slow caller that reads all of it has the whole frame.
+    #[test]
+    fn a_slow_caller_has_the_whole_answer() {
+        let mut got = 0;
+        let (sent, _, broken) = long_end(Duration::from_secs(20), |theirs| {
+            std::thread::sleep(Duration::from_millis(1200));
+            let mut some = vec![0; 1 << 20];
+            while got < 8 << 20 {
+                got += theirs.read(&mut some).expect("the bytes come");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        assert!(sent && !broken);
     }
 
     /// Many drops on one connection leave no call in flight: a drop is

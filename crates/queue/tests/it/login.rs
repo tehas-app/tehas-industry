@@ -1,7 +1,9 @@
 //! Two GitHub logins are one account when they differ only in case or in the
 //! App's `[bot]`. Every crate that compares logins asks these functions.
 
-use queue::login::{is_login, is_repo, login_fold, login_slug, same_login};
+use queue::login::{
+    is_app_slug, is_login, is_login_or_bot, is_repo, login_fold, login_slug, same_login,
+};
 
 #[test]
 fn same_login_is_one_account() {
@@ -42,21 +44,36 @@ fn login_fold_is_lower_case_without_the_suffix() {
 
 #[test]
 fn logins() {
-    for good in ["a", "tehas", "tehas-app", "Tehas1", &"a".repeat(39)] {
-        assert!(is_login(good), "{good}");
+    let long = "a".repeat(39);
+    for good in ["a", "1", "tehas", "tehas-app", "Tehas1", &long] {
+        assert!(is_login(good) && is_app_slug(good), "{good}");
     }
+    // A managed user, the first of an enterprise, and an old account.
+    let managed = format!("{}_acme", "a".repeat(34));
+    for good in ["person-1_acme", "acme_admin", "a_b", "a-", "a--b", &managed] {
+        assert!(is_login(good) && is_login_or_bot(good), "{good}");
+        assert!(!is_app_slug(good), "{good}");
+        assert!(!is_login_or_bot(&format!("{good}[bot]")), "{good}");
+    }
+    assert!(is_login_or_bot("tehas-app[bot]") && !is_login_or_bot("tehas[bot][bot]"));
     for bad in [
         "",
         "-a",
-        "a-",
-        "a--b",
-        "a_b",
+        "_a",
         "a.b",
+        "..",
         "a b",
+        "a/b",
+        "a\\b",
+        "a\n",
+        "a\u{1b}[2J",
+        "a\0",
+        "å",
         "tehas[bot]",
         &"a".repeat(40),
+        &format!("{}_acme", "a".repeat(35)),
     ] {
-        assert!(!is_login(bad), "{bad}");
+        assert!(!is_login(bad) && !is_app_slug(bad), "{bad:?}");
     }
 }
 

@@ -15,10 +15,20 @@ pub const GATE: &str = "industry-millwright-gate";
 /// host.
 pub const FACTORY: &str = "industry-factory";
 
+/// The most of the text that goes into the journal's line, in bytes: far under
+/// what one argument of `logger` may hold.
+const TEXT_MAX: usize = 4 * 1024;
+
 /// The journal's line: the UTC time, then what was asked and how it ended.
 /// The journal keeps its own time too; this one stays with the text when the
-/// line is copied out of it.
+/// line is copied out of it. A machine's words are in the text: it is one
+/// line without control characters, cut to [`TEXT_MAX`].
 pub fn line(at: DateTime<Utc>, text: &str) -> String {
+    let mut text = bounded::plain(text).replace('\n', " ");
+    if text.len() > TEXT_MAX {
+        text.truncate(text.floor_char_boundary(TEXT_MAX));
+        text.push_str(" ... (cut)");
+    }
     format!("{} {text}", at.to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 

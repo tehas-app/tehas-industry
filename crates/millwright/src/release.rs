@@ -15,7 +15,9 @@ mod tracker;
 
 use std::io::Write;
 
-use tehas_ports::{Act, At, Mark, State};
+use crate::by_hand;
+
+use tehas_ports::{Act, At, Mark, Outcome, State};
 
 pub use tracker::{
     Closer, Edited, Failed, MERGED_COUNTED, MERGED_MAX, Merged, Part, Published, Stands, Text,
@@ -624,6 +626,7 @@ fn rewrite(
             Plan::Stop(exit) => return Ok(Rewrote::Stopped(exit)),
             Plan::Already => return Ok(Rewrote::Already),
         };
+        let (new_title, new_body) = (title.clone(), body.clone());
         match gh.edit(n, title, body, text.revision.clone()) {
             Ok(Edited::Done) => return Ok(Rewrote::Done),
             Ok(Edited::Changed) => continue,
@@ -636,7 +639,17 @@ fn rewrite(
                     ),
                 ));
             }
-            Err(f) => return Err(failed(io, &f.line())),
+            Err(f) => {
+                if f.outcome == Outcome::Forbidden
+                    && let Some(repo) = gh.shut()
+                {
+                    let body = new_body.unwrap_or(text.body);
+                    let words = by_hand::edit(&repo, n, new_title.as_deref(), &body);
+                    return Err(by_hand::hand(&words, &repo, io.out, io.err));
+                }
+                let why = format!("{}{}", f.line(), by_hand::nothing(&f.outcome));
+                return Err(failed(io, &why));
+            }
         }
     }
     Err(failed(

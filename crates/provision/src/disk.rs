@@ -59,6 +59,12 @@
 //! wrote nothing. A history that could not be read keeps its cursor, so the
 //! next turn asks for the same lines again.
 //!
+//! A factory of the settings whose machine is not there, not made yet or
+//! destroyed, is no failed read (issue #3393). It is said with the Incus
+//! project it was asked for in, since a wrong one reads the same. It is asked
+//! nothing and left out of the finding's factories, so no share, writer or
+//! cleaner counts it. Its cursor goes with the machine; a clean it owes waits.
+//!
 //! The prune step's cleaner runs only when the step is on, never when it is
 //! unknown. Every run of the cleaner goes only to a factory whose `tehas api`
 //! names a factory industry manages. It is bounded by [`STEP_TIMEOUT`] inside the
@@ -84,7 +90,9 @@ use crate::incus::factory::{Incus, Output};
 // for the transport, so the clock in the machine ends the command first.
 use crate::bounds::STEP_BOUND;
 use crate::create::{Runner, exec_on, strings};
-use crate::machines::{Ended, MachineHost, Machines, Pool, RootUsage, Run};
+use crate::machines::{
+    Ended, Fault, HISTORY_MAX, Keep, MachineHost, Machines, Pool, RootUsage, Run,
+};
 
 /// The finding, in the guard's state directory.
 pub const FINDING: &str = "disk.json";
@@ -298,7 +306,15 @@ pub struct Finding {
     /// The pool's file system, or None when it could not be read.
     pub fs: Option<Fs>,
     pub steps: Steps,
+    /// The factories whose machine is there, or could not be asked for.
     pub factories: Vec<Factory>,
+    /// The factories of the settings whose machine is not there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub absent: Vec<String>,
+    /// The Incus project they were asked for in, when one is absent and the
+    /// settings or the client name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absent_in: Option<String>,
     pub writer: Option<Writer>,
     /// Everything that could not be read, one line each. Empty when the
     /// whole host answered.
@@ -500,7 +516,9 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
                 .to_owned(),
         );
     }
-    if let Some(fs) = &finding.fs {
+    // With every machine absent no share was read, so none is said.
+    let shares = finding.absent.is_empty() || !finding.factories.is_empty();
+    if let Some(fs) = finding.fs.as_ref().filter(|_| shares) {
         let unknown: Vec<&str> = finding
             .factories
             .iter()
@@ -528,6 +546,14 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             ));
         }
     }
+    let project = finding.absent_in.as_deref();
+    let project = project.unwrap_or("its client selected");
+    out.extend(finding.absent.iter().map(|name| {
+        format!(
+            "{name}: no machine yet in the Incus project {project}, or it was destroyed: \
+             it was asked nothing"
+        )
+    }));
     let blind: Vec<(&str, String)> = finding
         .factories
         .iter()
@@ -642,26 +668,35 @@ fn read_fs<R: Runner>(r: &R, pool: &str) -> Result<Fs, String> {
     parse_df(&source, &text)
 }
 
+/// The machine asked for is not there, by the port's own word for it.
+struct NoMachine;
+
 /// Bytes `name`'s machine holds of the pool, when its pool keeps a figure.
 /// A state that names no figure is none, an unknown share as the guard has
 /// always read it: never room. A figure that does not read is none too, and
 /// is said, so a malformed state is kept apart from an absent one. Any other
 /// failure, an answer that is not text among them, is said.
-fn held<R: Runner>(r: &R, name: &str, unread: &mut Vec<String>) -> Option<u64> {
-    let got = crate::hold::machine(name).and_then(|m| match r.machines().root_disk_used(&m) {
-        Ok(RootUsage::Known(bytes)) => Ok(Some(bytes)),
-        Ok(RootUsage::NotKnown) => Ok(None),
-        Err(f) => Err(f.to_string()),
-    });
-    got.unwrap_or_else(|e| {
-        unread.push(format!("{name}: its machine's state: {e}"));
-        None
-    })
+fn held<R: Runner>(r: &R, name: &str, unread: &mut Vec<String>) -> Result<Option<u64>, NoMachine> {
+    let why = match crate::hold::machine(name).map(|m| r.machines().root_disk_used(&m)) {
+        Ok(Ok(RootUsage::Known(bytes))) => return Ok(Some(bytes)),
+        Ok(Ok(RootUsage::NotKnown)) => return Ok(None),
+        Ok(Err(Fault::NotFound(_))) => return Err(NoMachine),
+        Ok(Err(f)) => f.to_string(),
+        Err(e) => e,
+    };
+    unread.push(format!("{name}: its machine's state: {why}"));
+    Ok(None)
 }
 
-/// One factory's machine, read as its user. Every failure is put in `unread`.
-fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<String>) -> Factory {
-    let held = held(r, name, unread);
+/// One factory's machine, read as its user, and asked nothing more when it
+/// is not there. Every failure is put in `unread`.
+fn read_factory<R: Runner>(
+    r: &R,
+    incus: &Incus,
+    name: &str,
+    unread: &mut Vec<String>,
+) -> Result<Factory, NoMachine> {
+    let held = held(r, name, unread)?;
     let api = api_of(r, incus, name);
     let mut f = Factory {
         name: name.to_owned(),
@@ -678,7 +713,7 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
         }
         Err((_, e)) => unread.push(format!("{name}: {e}")),
     }
-    f
+    Ok(f)
 }
 
 /// What each running cycle writes, by `tehas disk --cycles --json` at
@@ -782,7 +817,9 @@ fn read_history<R: Runner>(
         None => factory_api::history_all(),
     };
     let shown = factory_api::factory::shown(&args);
-    match tehas(r, incus, &f.name, &args).and_then(|t| History::read(&shown, &t)) {
+    match tehas(r, incus, &f.name, &args, Keep::UpTo(HISTORY_MAX))
+        .and_then(|t| History::read(&shown, &t))
+    {
         Ok(h) => {
             let stops = disk_stops(&f.name, &h, cursor.is_some(), at);
             (stops, h.next.or_else(|| cursor.cloned()))
@@ -850,11 +887,18 @@ pub fn read_after<R: Runner>(
             None
         }
     };
-    let factories: Vec<Factory> = s
-        .factories
-        .keys()
-        .map(|name| read_factory(r, &incus, name, &mut unread))
-        .collect();
+    let (mut factories, mut absent) = (Vec::new(), Vec::new());
+    for name in s.factories.keys() {
+        match read_factory(r, &incus, name, &mut unread) {
+            Ok(f) => factories.push(f),
+            Err(NoMachine) => absent.push(name.clone()),
+        }
+    }
+    let absent_in = match (absent.is_empty(), project) {
+        (true, _) => None,
+        (false, Some(named)) => Some(named.clone()),
+        (false, None) => r.machine_host().project().ok().flatten(),
+    };
     let mut cursors = BTreeMap::new();
     let mut stops = Vec::new();
     for f in &factories {
@@ -870,7 +914,7 @@ pub fn read_after<R: Runner>(
         .map(|p| p.owed.clone())
         .unwrap_or_default()
         .into_iter()
-        .filter(|o| factories.iter().any(|f| f.name == o.factory))
+        .filter(|o| s.factories.contains_key(&o.factory))
         .collect();
     let owed = owe(&was_owed, &stops, at);
     let steps = steps(&s.disk, fs.as_ref(), was.as_ref());
@@ -881,6 +925,8 @@ pub fn read_after<R: Runner>(
         fs,
         steps,
         factories,
+        absent,
+        absent_in,
         writer,
         unread,
         actions: Vec::new(),
@@ -923,13 +969,9 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
         Ok(ran) => ran,
         Err(e) => return Outcome::Failed(format!("{shown}: {e}")),
     };
-    let last = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim()
-        .to_owned();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let last = said.lines().rev().find(|l| !l.trim().is_empty());
+    let last = bounded::plain(last.unwrap_or("").trim());
     match out.ended {
         Ended::Exit(0) if last.is_empty() => Outcome::Done("the cleaner said nothing".to_owned()),
         Ended::Exit(0) => Outcome::Done(last),
@@ -1023,19 +1065,21 @@ pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
     ok
 }
 
-/// `tehas <args>` as the factory's user, at the bound on a question: its
-/// output when it exited 0, or why not. tehas exits 1 when the request could
-/// not be written, 64 on a bad argument and 78 without an instance.
+/// `tehas <args>` as the factory's user, at the bound on a question, its
+/// answer kept as `keep` says: its output when it exited 0, or why not. tehas
+/// exits 1 when the request could not be written, 64 on a bad argument and 78
+/// without an instance.
 fn tehas<R: Runner>(
     r: &R,
     incus: &Incus,
     factory: &str,
     args: &[String],
+    keep: Keep,
 ) -> Result<Vec<u8>, String> {
     let shown = factory_api::factory::shown(args);
     incus
         .tehas_run(args, crate::create::ASK_BOUND)
-        .and_then(|run| ask_in(r, factory, &run))
+        .and_then(|run| ask_in(r, factory, &Run { keep, ..run }))
         .map_err(|e| format!("{shown}: {e}"))
 }
 
@@ -1044,7 +1088,7 @@ fn tehas<R: Runner>(
 fn api_of<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<Api, String> {
     let args = factory_api::factory::api_args();
     let shown = factory_api::factory::shown(&args);
-    let stdout = tehas(r, incus, factory, &args)?;
+    let stdout = tehas(r, incus, factory, &args, Keep::FirstLine)?;
     Api::read(&shown, &stdout)
 }
 

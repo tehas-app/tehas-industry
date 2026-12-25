@@ -4,6 +4,8 @@
 //! client.
 
 mod auth;
+mod caller;
 pub mod presence;
 
 pub use auth::*;
+pub use caller::Caller;

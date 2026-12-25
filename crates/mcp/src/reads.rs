@@ -121,6 +121,22 @@ impl Client {
         self.read(FactoryTool::Log, args).await
     }
 
+    /// The size in bytes of the run `id`'s whole masked log `file`. Asked of
+    /// `factory_log` as the whole log gzipped, the one read that always gives
+    /// it. The log comes with the answer and is not kept, and one at a time
+    /// is asked for, so a client never holds two.
+    pub async fn log_size(&self, id: &str, file: &str) -> Result<u64, McpError> {
+        let _one = self.whole_log.lock().await;
+        let args = json!({"id": id, "file": file, "gzip": true});
+        let whole: LogChunk = self.read(FactoryTool::Log, args).await?;
+        whole.size.ok_or_else(|| {
+            McpError::Unreadable(format!(
+                "{}: the gzipped log has no size",
+                FactoryTool::Log.name()
+            ))
+        })
+    }
+
     /// A page of `factory_events` after the cursor `after`, or the newest
     /// when none.
     pub async fn events(&self, after: Option<&str>) -> Result<Events, McpError> {

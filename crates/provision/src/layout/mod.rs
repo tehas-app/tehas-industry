@@ -33,6 +33,7 @@ pub use release::{
     signed_tehas_release, signed_tehas_release_of_key, signed_tehas_release_under_comment,
     signed_tehas_release_with_sum, tehas_fixture_key,
 };
+pub(crate) use root_settings::as_root;
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
 pub use units::{
     ADAPTER_DROPIN_NAME, ADAPTER_TEMPLATE, AdapterSpec, ENABLE, INSTANCE_ONLY, adapter_dropin,
@@ -112,6 +113,12 @@ impl Layout {
         self.at(&format!("var/lib/industry-{annex}"))
     }
 
+    /// The lock of `project`'s creates and upgrades. Its folder is root's
+    /// alone, and gone at a reboot, as the work is.
+    pub fn factory_lock(&self, project: &str) -> PathBuf {
+        self.at(&format!("run/industry-factory/{project}.lock"))
+    }
+
     /// The gate user's home, which holds only its `authorized_keys`.
     pub fn gate_home(&self) -> PathBuf {
         self.at("var/lib/industry-gate")
@@ -166,6 +173,16 @@ impl Layout {
     /// or `deploy/install` put a newer program in its place.
     pub fn gateway_stale(&self) -> PathBuf {
         self.at("etc/industry/gateway-stale")
+    }
+
+    /// The digest of what Caddy last started with: its file, its drop-in and
+    /// the word it sends the workshop. Gone from before one of them changes
+    /// until it has started with them, so without it nobody knows what runs,
+    /// and Caddy is started again. It tells of industry's own starts alone: a
+    /// person who starts Caddy with another file leaves it, and so does a
+    /// release from before the record.
+    pub fn caddy_started(&self) -> PathBuf {
+        self.at("etc/industry/caddy-started")
     }
 
     /// There while the shared secrets changed since the running loop read

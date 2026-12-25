@@ -18,6 +18,7 @@ use tehas_ports::{
 use crate::check::{self, Decision, Plan};
 use crate::comment;
 use crate::facts::{self, ESCALATED, Factory, Facts, Read};
+use crate::hold;
 use crate::marker::Action;
 use crate::site::{self, BATCH, Said};
 use crate::tickets::{BLUEPRINTS, CHANGES, Index, MORE, TICKETS, Ticket, TicketComment};
@@ -183,8 +184,10 @@ async fn read_issue(
             let mut board = h.board(&BATCH)?;
             let item = board.work_item(&key, &site::whole());
             reports.extend(site::taken(PortName::Board, &mut *board));
-            let item = item?;
+            let mut item = item?;
             let mut who = h.identity(&BATCH)?;
+            let strangers = hold::strangers(&item, &factory.allowed, &mut *who);
+            queue::ticket::settle(&mut item, &strangers);
             let mut writers = BTreeSet::new();
             let mut each = || -> Got<()> {
                 for login in facts::answer_candidates(&item, &factory) {

@@ -20,6 +20,7 @@
 
 mod approvals;
 mod audit_agent;
+mod by_hand;
 pub mod check;
 mod comment;
 // The process environment as text (IND-G10 N8-1).
@@ -62,6 +63,7 @@ pub use audit_agent::{
     dropped as audit_agent_dropped, environment, forbidden, passed_names, probe, probe_at,
     refused as audit_agent_refused, run as audit_agent_run,
 };
+pub use by_hand::NOT_POSTED;
 pub use comment::{markers, question_of, render};
 pub use factory::read::{
     Follow, Found as ReadFound, Listed, Part as ReadPart, cycle_lines, cycles, disk_lines, epic,

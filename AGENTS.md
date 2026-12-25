@@ -31,9 +31,11 @@ priority between them. tehas is a separate product in its own repository.
 ## Releasing industry
 
 A release of industry is a tag `vX.Y.Z` on a commit of main. Pushing the tag
-runs `.github/workflows/release.yml`, which builds, signs and publishes the
-release. `millwright-release` is about a factory's product, not this. The
-steps, in order:
+runs `.github/workflows/release.yml`: its job `gate` runs the checks, `build`
+builds the programs and packs them, and `release` signs the packs and publishes
+them. The release is built on one machine and signed and published on another.
+`millwright-release` is about a factory's product, not this. The steps, in
+order:
 
 1. **Bump pull request.** Change the version in `crates/industry/Cargo.toml`
    and `Cargo.lock`, run `scripts/verify.sh`, open the pull request and wait
@@ -49,7 +51,9 @@ steps, in order:
    final runs the Kani proofs first, and nothing is published without them.
    When a proof is red, cure the code and tag the next candidate; a tag is
    never moved. When the job waits or runs out of time, look at its runner,
-   then rerun the failed job.
+   then rerun the failed job. Rerun `release` by itself: it takes the packs of
+   the same build, which are kept for seven days. Once files of a tag stand in
+   the storage, the packs of a new build are refused there.
 4. **Host upgrades are the owner's.** An agent never runs `industry upgrade`
    or `industry factory upgrade` on a host.
 5. **Re-read the pull request before every push.** After any long local step

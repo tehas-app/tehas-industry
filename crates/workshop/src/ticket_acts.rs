@@ -21,8 +21,9 @@ use queue::ticket::{self, Ticket};
 use serde_json::{Value, json};
 use site::param;
 use tehas_ports::{
-    ALL_MAX, AccountId, Actor, At, Body, Bound, CloseReason, Item, MarkerEdit, NewTicket, Outcome,
-    PersonKey, Priority, Revision, Scope, Sent, Site, Standing as Rank, Step, Unread, WorkItem,
+    ALL_MAX, Account, AccountId, AccountKind, Actor, At, Body, Bound, CloseReason, Item,
+    MarkerEdit, NewTicket, Outcome, PersonKey, Priority, Realm, Revision, Scope, Sent, Site,
+    Standing as Rank, Step, Unread, WorkItem,
 };
 use workshop_sync::ticket_chat;
 
@@ -39,6 +40,16 @@ pub const SHAPED: &str = "Shaped with the ticket wizard.";
 pub const PRESS_WAITS: &str = "Wait a few minutes, then press File again.";
 /// How long what GitHub said of a person and a repository is kept, in seconds.
 pub(crate) const KEEP: i64 = 5 * 60;
+/// How long the last answer about a person counts for an open stream while
+/// it cannot be read again, in seconds. No answer is kept longer.
+pub(crate) const CANNOT_TELL: i64 = 15 * 60;
+/// Whether what was asked at `at` is less than `secs` old. A time ahead of
+/// `now` counts as too old: the clock was set back, and nobody knows its age.
+pub(crate) fn within(at: i64, now: i64, secs: i64) -> bool {
+    (0..secs).contains(&(now - at))
+}
+/// The deadline of a read that a page or its stream waits for, in seconds.
+pub(crate) const LIMIT: i64 = 28;
 /// How long a press with no answer is taken to be still under way, in
 /// seconds. Past it, a press GitHub shows no issue for is taken as lost.
 const PRESS_LOST: i64 = 300;
@@ -55,6 +66,7 @@ const READER: Actor = Actor::Ours(Scope::Read);
 /// An answer: a status and a JSON body, and whether GitHub no longer took
 /// the person's sign-in, which ends their sessions. The routes read that
 /// from here, never from the status.
+#[derive(Clone)]
 pub struct Reply {
     pub status: u16,
     pub body: Value,
@@ -254,12 +266,8 @@ struct Standing {
 /// What the workshop keeps between requests.
 #[derive(Default)]
 pub struct Kept {
+    /// By factory and the key of the person's sign-in.
     who: Mutex<HashMap<(String, String), (i64, Standing)>>,
-    /// Whether GitHub said each factory's repository is public, kept
-    /// [`KEEP`]: the read gate's one word on answering a page without a
-    /// sign-in (tehas-app/tehas-industry#2943). Only a read that reached
-    /// GitHub is kept: no answer is no page, never a guess.
-    pub(crate) public: Mutex<HashMap<String, (i64, bool)>>,
     /// Held from reading the filed draft to writing it, so two calls with
     /// one draft file one issue.
     filing: tokio::sync::Mutex<()>,
@@ -269,15 +277,42 @@ pub struct Kept {
     adding: tokio::sync::Mutex<()>,
 }
 
-#[cfg(test)]
 impl Kept {
-    /// What GitHub said of each person and each repository, `secs` older.
+    /// When the code host said last whether the person of the sign-in `key`
+    /// may read the repository of `factory`, in seconds since the epoch, and
+    /// what it said. It may be older than [`KEEP`].
+    pub(crate) fn may_read(&self, factory: &str, key: &str) -> Option<(i64, bool)> {
+        let key = (factory.to_owned(), key.to_owned());
+        let who = self.who.lock().unwrap_or_else(|e| e.into_inner());
+        who.get(&key).map(|(at, s)| (*at, s.can_read))
+    }
+
+    /// The code host has just said that the person of `key` may read.
+    #[cfg(test)]
+    pub(crate) fn let_in(&self, factory: &str, key: &str) {
+        let may = Standing {
+            can_read: true,
+            can_file: false,
+            private: true,
+            triage: false,
+            id: None,
+        };
+        let of = (factory.to_owned(), key.to_owned());
+        self.who.lock().unwrap().insert(of, (net::now(), may));
+    }
+
+    /// Everything the code host said is `secs` older.
     pub(crate) fn age(&self, secs: i64) {
         for (at, _) in self.who.lock().unwrap().values_mut() {
             *at -= secs;
         }
-        for (at, _) in self.public.lock().unwrap().values_mut() {
-            *at -= secs;
+    }
+
+    /// The code host has just said of everybody whether they may read.
+    #[cfg(test)]
+    pub(crate) fn answered(&self, may: bool) {
+        for (at, s) in self.who.lock().unwrap().values_mut() {
+            (*at, s.can_read) = (net::now(), may);
         }
     }
 }
@@ -286,6 +321,7 @@ impl Kept {
 pub struct Env<'a> {
     pub kept: &'a Kept,
     pub store: &'a Store,
+    pub board: &'a workshop_sync::Board,
     /// Each factory's repository, `owner/name`.
     pub repos: &'a BTreeMap<String, String>,
     /// Each factory's site on tehas's ports: every call for a person goes
@@ -300,6 +336,18 @@ pub struct Env<'a> {
 /// them triage. Pure, so the rule has its own test.
 pub fn may_close(is_author: bool, triage: bool) -> bool {
     is_author || triage
+}
+
+/// Whether `person` filed the ticket of `author`: the same account of the code
+/// host by its number, which stays when its login changes. An author whose
+/// number is not known is nobody, as a deleted account is, and an App is no
+/// person.
+fn filed_by(author: Option<&Account>, person: &Person) -> bool {
+    let number = author
+        .filter(|a| a.realm == Realm::CodeHost)
+        .filter(|a| !matches!(a.kind, AccountKind::Ours | AccountKind::Bot))
+        .and_then(|a| a.id.as_ref());
+    number.is_some_and(|n| !n.as_str().is_empty() && n.as_str() == person.account())
 }
 
 /// A reason in one line, or the plain sentence that says why not.
@@ -428,77 +476,86 @@ fn refused(o: &Outcome, what: &str) -> Reply {
             &format!("the issue changed meanwhile, so it was not asked to {what}. Look again."),
         ),
         Outcome::Refused(_) => fail(422, &format!("{adapter} would not {what}")),
-        o => fail(
-            502,
-            &format!(
-                "{adapter} was asked to {what}: {}",
-                outcome_clause(o, Speaker::Operator)
-            ),
-        ),
+        o => not_known(o, what),
     }
 }
 
-/// What an outcome of a call `what` made as the App means to the person: the
-/// App's sign-in is not theirs, so no such outcome ends their sessions, and
-/// one GitHub no longer takes leaves the question open, as an outage does.
-fn app_refused(o: &Outcome, what: &str) -> Reply {
+/// [`refused`] of a call with the App's own credential. A credential that is
+/// refused says nothing of the person: the answer is not known, and their
+/// sign-in stays.
+fn unread(o: &Outcome, what: &str) -> Reply {
     match o {
-        Outcome::SignedOut => fail(
-            502,
-            &format!(
-                "{} was asked to {what}: {}",
-                entry::label(),
-                outcome_clause(o, Speaker::Operator)
-            ),
-        ),
+        Outcome::SignedOut | Outcome::Forbidden => not_known(o, what),
         o => refused(o, what),
     }
 }
 
+fn not_known(o: &Outcome, what: &str) -> Reply {
+    fail(
+        502,
+        &format!(
+            "{} was asked to {what}: {}",
+            entry::label(),
+            outcome_clause(o, Speaker::Operator)
+        ),
+    )
+}
+
 /// What GitHub says the person may do with the repository, kept five
-/// minutes: the repository's facts and the person's account as the person,
-/// then their standing as the App. A repository GitHub hides from them is
-/// one they may not read, and private.
+/// minutes for this sign-in alone: the repository's facts and the person's
+/// account as the person, then their standing as the App. A repository
+/// GitHub hides from them is one they may not read, and private. When it refuses the person, what it
+/// said before of them is forgotten. The read ends within [`LIMIT`].
 async fn standing(env: &Env<'_>, person: &Person, factory: &str) -> Result<Standing, Reply> {
-    let key = (factory.to_owned(), person.login.to_ascii_lowercase());
+    let key = (factory.to_owned(), person.key().to_owned());
     if let Some((at, s)) = env
         .kept
         .who
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
-        && env.now - at < KEEP
+        && within(*at, net::now(), KEEP)
     {
         return Ok(s.clone());
     }
     let site = site_of(env, factory)?;
     let me = person_actor(person);
+    let (view, until) = (Arc::clone(&site), At::new(env.now + LIMIT));
     let got = pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
-        let facts = match h.code_host(&me).and_then(|mut c| c.facts()) {
+        // Made in here: the view may wait for a place at the adapter.
+        let site = view.until(until);
+        let facts = site.code_host(&me, h.caller()).and_then(|mut c| c.facts());
+        let facts = match facts {
             Ok(f) => f,
-            Err(Outcome::NotFound) => return Ok(None),
+            Err(Outcome::NotFound) => return Ok(Ok(None)),
+            Err(Outcome::Forbidden) => return Ok(Err(Outcome::Forbidden)),
             Err(o) => return Err(o),
         };
-        let id = h
-            .identity(&me)?
-            .me()?
-            .id
-            .ok_or(Outcome::Unread(Unread::Malformed))?;
-        // The App's own answer, kept apart from the person's above.
-        let rank = h.identity(&READER).and_then(|mut i| match i.standing(&id) {
-            Err(Outcome::NotFound) => Ok(Rank::None),
-            r => r,
-        });
-        Ok(Some((facts, id, rank)))
+        let account = match site.identity(&me, h.caller()).and_then(|mut i| i.me()) {
+            Err(Outcome::Forbidden) => return Ok(Err(Outcome::Forbidden)),
+            a => a?,
+        };
+        let id = account.id.ok_or(Outcome::Unread(Unread::Malformed))?;
+        let reader = site.identity(&READER, h.caller());
+        let rank = reader.and_then(|mut i| i.standing(&id));
+        Ok(Ok(Some((facts, id, rank))))
     })
     .await;
+    let mut who = env.kept.who.lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(got, Ok(Err(_))) {
+        who.remove(&key);
+    }
+    let got = got.and_then(|own| own);
     let s = match got {
-        Ok(Some((_, _, Err(o)))) => return Err(app_refused(&o, "read the repository")),
-        Ok(Some((facts, id, Ok(rank)))) => Standing {
+        Ok(Some((facts, id, rank))) => Standing {
             can_read: true,
             can_file: facts.tracker_on && !facts.archived,
             private: !facts.public,
-            triage: rank >= Rank::Triage,
+            triage: match rank {
+                Ok(rank) => rank >= Rank::Triage,
+                Err(Outcome::NotFound) => false,
+                Err(o) => return Err(unread(&o, "read the repository")),
+            },
             id: Some(id),
         },
         Ok(None) => Standing {
@@ -510,18 +567,17 @@ async fn standing(env: &Env<'_>, person: &Person, factory: &str) -> Result<Stand
         },
         Err(o) => return Err(refused(&o, "read the repository")),
     };
-    env.kept
-        .who
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, (env.now, s.clone()));
+    // The clock is read under the lock: others were answered during the wait.
+    let swept = net::now();
+    who.retain(|_, (at, _)| within(*at, swept, CANNOT_TELL));
+    who.insert(key, (env.now, s.clone()));
     Ok(s)
 }
 
 /// What a walk back needs of an issue to decide.
 struct Seen {
     open: bool,
-    author: String,
+    author: Option<Account>,
     title: String,
     /// The issue's text, without our markers: an edit keeps them.
     body: String,
@@ -545,7 +601,12 @@ struct Seen {
 async fn seen(env: &Env<'_>, factory: &str, n: u64) -> Result<Seen, Reply> {
     let site = site_of(env, factory)?;
     let item = match ticket_port::work_item(&site, n).await {
-        Ok(Some(item)) => item,
+        Ok(Some(mut item)) => {
+            env.board.settle(factory, &mut item, env.now);
+            let kept = env.store.recall(factory, &mut item);
+            kept.map_err(|e| fail(500, &e))?;
+            item
+        }
         Ok(None) | Err(Outcome::NotFound) => {
             let number = std::num::NonZeroU64::new(n).ok_or_else(|| fail(404, "no such issue"))?;
             let what = pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
@@ -555,10 +616,10 @@ async fn seen(env: &Env<'_>, factory: &str, n: u64) -> Result<Seen, Reply> {
             return Err(match what {
                 Ok(Item::Change(_)) => fail(404, "that is a pull request, not an issue"),
                 Ok(_) | Err(Outcome::NotFound) => refused(&Outcome::NotFound, "read the issue"),
-                Err(o) => app_refused(&o, "read the issue"),
+                Err(o) => unread(&o, "read the issue"),
             });
         }
-        Err(o) => return Err(app_refused(&o, "read the issue")),
+        Err(o) => return Err(unread(&o, "read the issue")),
     };
     Ok(seen_of(&item))
 }
@@ -570,11 +631,7 @@ fn seen_of(item: &WorkItem) -> Seen {
     let now = ticket::read(&d.marks, &[], false, hold.as_ref());
     Seen {
         open: ticket_chat::is_open(item),
-        author: d
-            .author
-            .as_ref()
-            .map_or("", |a| a.login.as_str())
-            .to_owned(),
+        author: d.author.clone(),
         title: d.title.clone(),
         body: item.ticket.text.clone(),
         url: d.link.as_str().to_owned(),
@@ -615,19 +672,14 @@ fn cycle_started(item: &WorkItem) -> bool {
         )
 }
 
-/// Whether `login` may withdraw the issue and change it, as the ticket page
+/// Whether `person` may withdraw the issue and change it, as the ticket page
 /// shows it: from the board's read of the ticket and the state the page
 /// derived from it, so the page reads the ticket once. `triage` is what
 /// GitHub said of the person and the repository. Pure, so the rule has its
 /// own test. A press reads the issue again as the person before it acts.
-pub fn walk_back(item: &WorkItem, now: &Ticket, login: &str, triage: bool) -> (bool, bool) {
-    let author = item
-        .ticket
-        .digest
-        .author
-        .as_ref()
-        .map_or("", |a| a.login.as_str());
-    if !ticket_chat::is_open(item) || !may_close(author.eq_ignore_ascii_case(login), triage) {
+pub fn walk_back(item: &WorkItem, now: &Ticket, person: &Person, triage: bool) -> (bool, bool) {
+    let filed = filed_by(item.ticket.digest.author.as_ref(), person);
+    if !ticket_chat::is_open(item) || !may_close(filed, triage) {
         return (false, false);
     }
     (
@@ -638,7 +690,7 @@ pub fn walk_back(item: &WorkItem, now: &Ticket, login: &str, triage: bool) -> (b
 
 impl Seen {
     fn closable_by(&self, person: &Person, s: &Standing) -> bool {
-        may_close(self.author.eq_ignore_ascii_case(&person.login), s.triage)
+        may_close(filed_by(self.author.as_ref(), person), s.triage)
     }
 
     fn may_withdraw(&self, person: &Person, s: &Standing) -> bool {
@@ -769,6 +821,7 @@ pub(crate) fn may_have_filed(o: &Outcome) -> bool {
 }
 
 /// Each issue of an Obeya filing: one issue as the person, once per draft.
+/// The answer to a draft whose issue an earlier press made has `found`.
 pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let (Some(factory), Some(draft), Some(title), Some(body)) = (
         text(v, "factory"),
@@ -806,7 +859,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let login = person.login.as_str();
     let body = format!("{SHAPED}\n\n{}", body.trim_start());
     match env.store.filed(factory, login, draft) {
-        Ok(Some(Filed::Issue { number, url })) => return filed(number, &url),
+        Ok(Some(Filed::Issue { number, url })) => return found_again(number, &url),
         Ok(Some(Filed::Pending { at })) => {
             // A press began and nothing was recorded: GitHub may have made
             // the issue. Look before filing again.
@@ -817,7 +870,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
                         url: url.clone(),
                     };
                     return match env.store.set_filed(factory, login, draft, &row) {
-                        Ok(()) => filed(number, &url),
+                        Ok(()) => found_again(number, &url),
                         Err(e) => fail(500, &e),
                     };
                 }
@@ -903,6 +956,11 @@ fn filed(number: u64, url: &str) -> Reply {
     ok(json!({ "number": number, "url": url }))
 }
 
+/// The answer to a press whose issue `number` an earlier one made.
+fn found_again(number: u64, url: &str) -> Reply {
+    ok(json!({ "number": number, "url": url, "found": true }))
+}
+
 /// The issue a press that never answered did make: the newest of the person's
 /// since `since` with this title and this first line that no draft has
 /// recorded as its own, if GitHub lists one. Every filing's first line is the
@@ -929,7 +987,7 @@ async fn found(
         )
     })
     .await
-    .map_err(|o| app_refused(&o, "look for the issue"))?;
+    .map_err(|o| unread(&o, "look for the issue"))?;
     let first = body.lines().next().unwrap_or("");
     let others = env
         .store
@@ -1151,5 +1209,68 @@ pub async fn append(env: &Env<'_>, factory: &str, n: u64, point: &str, person: &
     match save(env, n, &t, &t.title, &body, person, factory).await {
         Ok(url) => ok(json!({ "ok": true, "url": url.unwrap_or(t.url) })),
         Err(r) => r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(realm: Realm, login: &str, kind: AccountKind, id: Option<&str>) -> Account {
+        let mut a = Account::new(realm, tehas_ports::Login::new(login), kind);
+        a.id = id.map(tehas_ports::AccountId::new);
+        a
+    }
+
+    /// A ticket is its author's by their number and by nothing else.
+    #[test]
+    fn a_ticket_is_filed_by_an_account_and_not_by_a_login() {
+        use AccountKind::{Bot, Ours, Person as Human, Unknown};
+        use Realm::{CodeHost, Issues, Tickets};
+        let person = |number: &str| {
+            Person::signed_in("person-1".into(), number.into(), "made-up".into(), i64::MAX)
+        };
+        let seven = person("7");
+        let rows = [
+            ("their own", CodeHost, "person-1", Human, Some("7"), true),
+            (
+                "another login",
+                CodeHost,
+                "person-2",
+                Human,
+                Some("7"),
+                true,
+            ),
+            ("no kind", CodeHost, "person-1", Unknown, Some("7"), true),
+            (
+                "the login's next",
+                CodeHost,
+                "person-1",
+                Human,
+                Some("8"),
+                false,
+            ),
+            ("no number", CodeHost, "person-1", Human, None, false),
+            (
+                "an empty number",
+                CodeHost,
+                "person-1",
+                Human,
+                Some(""),
+                false,
+            ),
+            ("an App", CodeHost, "person-1", Bot, Some("7"), false),
+            ("our App", CodeHost, "person-1", Ours, Some("7"), false),
+            ("another site", Issues, "person-1", Human, Some("7"), false),
+            ("a third site", Tickets, "person-1", Human, Some("7"), false),
+        ];
+        for (what, realm, login, kind, id, theirs) in rows {
+            let author = account(realm, login, kind, id);
+            assert_eq!(filed_by(Some(&author), &seven), theirs, "{what}");
+            let unknown = filed_by(Some(&author), &person(""));
+            assert!(!unknown, "{what}, for somebody whose number is not known");
+        }
+        assert!(!filed_by(None, &seven), "a deleted account");
+        assert!(!filed_by(None, &person("")), "neither is known");
     }
 }

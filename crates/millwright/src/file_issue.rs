@@ -17,6 +17,7 @@
 //! so it is never sent again, and the stop says to search the backlog
 //! first.
 
+use crate::by_hand::{self, NOT_POSTED};
 use std::io::Write;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -25,8 +26,8 @@ use std::sync::Arc;
 use port_site::pass::{self, ASKABLE, Marked, marked};
 use queue::ticket;
 use tehas_ports::{
-    Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, PortName, Priority,
-    Report, Sent, Site, TicketKey, TicketState, Unread, Within,
+    Actor, Body, Caller, Colour, Facts, Got, MarkName, MarkSpec, NewTicket, Outcome, PortName,
+    Priority, Report, Sent, Site, TicketKey, TicketState, Unread, Within,
 };
 
 /// The verb's usage, as the script's header says it.
@@ -81,8 +82,6 @@ pub fn refused_in_audit(verb: &Verb, var: impl Fn(&str) -> Option<String>) -> Op
         "millwright: an audit's agent files nothing (MW_AUDIT is set): return the finding as text, and the pass that started the audit files it".to_owned()
     })
 }
-
-pub const SEVERITIES: [&str; 4] = ["critical", "high", "medium", "low"];
 
 /// The settings the verb runs on, read from the environment the script's
 /// `mw_load` set.
@@ -304,7 +303,7 @@ fn issue_number(n: &str) -> Option<u64> {
 /// `text` looks like it holds a secret, as redact's gate says: exit
 /// [`TOKEN`], naming the shape and never the value. Every verb refuses
 /// through this one check, so they cannot drift apart.
-fn secret(place: &str, text: &str, not: &str) -> Option<Stop> {
+pub(crate) fn secret(place: &str, text: &str, not: &str) -> Option<Stop> {
     redact::holds_secret(text).map(|shape| Stop {
         code: TOKEN,
         why: format!("{place}: looks like a token or key ({shape:?}); not {not}"),
@@ -493,7 +492,7 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
             why: format!("not a component: {} (MW_COMPONENTS)", f.component),
         });
     }
-    if !SEVERITIES.contains(&f.severity.as_str()) || f.title.is_empty() {
+    if !ticket::SEVERITIES.contains(&f.severity.as_str()) || f.title.is_empty() {
         return Err(Stop {
             code: BAD_USAGE,
             why: USAGE.to_owned(),
@@ -564,13 +563,22 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
     };
     match filed {
         Ok(posted) => Ok(posted.link.as_str().to_owned()),
+        Err((Outcome::Forbidden, _)) if by_hand::shut(&facts(at, &site).await) => Err(Stop {
+            code: NOT_POSTED,
+            why: by_hand::issue(backlog, &f.title, &labels, &f.text, f.security),
+        }),
         Err((o, true)) => Err(Stop::gh(format!(
-            "{backlog}: the label {}: {}",
+            "{backlog}: the label {}: {}{}",
             labels[0],
-            o.line()
+            o.line(),
+            by_hand::nothing(&o)
         ))),
         Err((o, false)) if uncertain(&o) => Err(may_have_filed(backlog, &o)),
-        Err((o, false)) => Err(Stop::gh(format!("{backlog}: the filing: {}", o.line()))),
+        Err((o, false)) => Err(Stop::gh(format!(
+            "{backlog}: the filing: {}{}",
+            o.line(),
+            by_hand::nothing(&o)
+        ))),
     }
 }
 
@@ -618,13 +626,18 @@ pub async fn comment(
     .await;
     match posted {
         Ok(p) => Ok(p.link.as_str().to_owned()),
+        Err(Outcome::Forbidden) if by_hand::shut(&facts(at, &site).await) => Err(Stop {
+            code: NOT_POSTED,
+            why: by_hand::comment(backlog, issue, text),
+        }),
         Err(o) if uncertain(&o) => Err(Stop::gh(format!(
             "{backlog}#{issue}: the comment: {}; it may have been posted: read the issue before posting again",
             o.line()
         ))),
         Err(o) => Err(Stop::gh(format!(
-            "{backlog}#{issue}: the comment: {}",
-            o.line()
+            "{backlog}#{issue}: the comment: {}{}",
+            o.line(),
+            by_hand::nothing(&o)
         ))),
     }
 }
@@ -633,15 +646,19 @@ pub async fn comment(
 /// not be read.
 async fn private(at: &impl Places, repo: &str) -> Result<bool, String> {
     let site = at.site(repo)?;
-    on(at, &site, |h, by, reports| {
+    let facts = facts(at, &site).await;
+    facts.map(|f| !f.public).map_err(|o| o.line().to_owned())
+}
+
+/// The facts `site` gives of its repository.
+async fn facts(at: &impl Places, site: &Arc<dyn Site>) -> Got<Facts> {
+    on(at, site, |h, by, reports| {
         let mut c = h.code_host(by)?;
         let got = c.facts();
         reports.extend(crate::site::taken(PortName::CodeHost, &mut *c));
         got
     })
     .await
-    .map(|f| !f.public)
-    .map_err(|o| o.line().to_owned())
 }
 
 /// Runs one verb: what it prints goes to `out`, what it says to `err`, and
@@ -694,7 +711,7 @@ pub async fn run(
                 );
                 return BAD_USAGE;
             }
-            if !SEVERITIES.contains(&severity.as_str()) || title.is_empty() {
+            if !ticket::SEVERITIES.contains(&severity.as_str()) || title.is_empty() {
                 return usage(err);
             }
             let Some(text) = read_body(body) else {
@@ -721,6 +738,7 @@ pub async fn run(
                     let _ = writeln!(out, "{link}");
                     0
                 }
+                Err(why) if why.code == NOT_POSTED => by_hand::hand(&why.why, &s.backlog, out, err),
                 Err(why) => stop(err, why),
             }
         }
@@ -742,6 +760,7 @@ pub async fn run(
                     let _ = writeln!(out, "{link}");
                     0
                 }
+                Err(why) if why.code == NOT_POSTED => by_hand::hand(&why.why, &s.backlog, out, err),
                 Err(why) => stop(err, why),
             }
         }

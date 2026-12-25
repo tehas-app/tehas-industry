@@ -18,6 +18,8 @@ pub enum How {
     Ask,
     /// [`How::Ask`] within another bound.
     AskWithin(Duration),
+    /// [`How::AskWithin`], neither end read further than a cap.
+    AskUpTo(Duration, usize),
     /// Its output on the terminal, nothing kept, within a bound.
     RunWithin(Duration),
     /// The last line of standard error kept, within a bound.
@@ -33,6 +35,7 @@ impl How {
     pub fn bound(self) -> Duration {
         match self {
             How::AskWithin(d)
+            | How::AskUpTo(d, _)
             | How::InputWithin(d)
             | How::RunWithin(d)
             | How::RunLastErrorWithin(d) => d,
@@ -45,9 +48,9 @@ impl How {
 pub trait Transport {
     fn call(&self, line: &Line, stdin: Option<&[u8]>, how: How) -> io::Result<Output>;
 
-    /// Ask `line`, reading neither end further than one byte past `cap`:
-    /// an answer that keeps coming on either end is cut short and the
-    /// command is stopped, so it is never buffered whole. A transport
+    /// Ask `line`, reading neither end further than `cap`: at an answer
+    /// that keeps coming on either end the command is stopped and the ask
+    /// fails, so it is never buffered whole. A transport
     /// that reads everything keeps `call`; the reader of the answer
     /// checks the cap either way.
     fn ask_capped(&self, line: &Line, cap: usize) -> io::Result<Output> {
@@ -77,6 +80,7 @@ impl<R: Runner + ?Sized> Transport for OverRunner<'_, R> {
         match (how, stdin) {
             (How::Ask, None) => self.0.ask(p, a),
             (How::AskWithin(d), None) => self.0.ask_within(p, a, d),
+            (How::AskUpTo(d, cap), None) => self.0.ask_capped_within(p, a, d, cap),
             (How::RunWithin(d), None) => self.0.run_env_within(p, a, &[], d),
             (How::RunLastErrorWithin(d), None) => self.0.run_last_error_within(p, a, &[], d),
             (How::Input, Some(s)) => self.0.input(p, a, s),
@@ -290,8 +294,8 @@ mod tests {
 
     /// The cap reads as the answer arrives: a stub that prints past it and
     /// then holds its pipe open stands for a guest whose file never ends.
-    /// The run stops it one byte past the cap, without reading the answer
-    /// into memory and without waiting out the bound on a question.
+    /// The run stops it there and gives no answer, without waiting out the
+    /// bound on a question.
     #[test]
     fn local_stops_an_answer_that_keeps_coming_past_the_cap() {
         let cap = 4096usize;
@@ -303,12 +307,8 @@ mod tests {
             ],
         };
         let began = std::time::Instant::now();
-        let out = Local.ask_capped(&line, cap).expect("the run answers");
-        assert_eq!(
-            out.stdout.len(),
-            cap + 1,
-            "the cap must keep exactly a byte past it, nothing more"
-        );
+        let e = Local.ask_capped(&line, cap).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::FileTooLarge, "{e}");
         assert!(
             began.elapsed() < Duration::from_secs(10),
             "the run waited out the bound instead of stopping at the cap"

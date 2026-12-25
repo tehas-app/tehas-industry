@@ -25,6 +25,7 @@ mod activity;
 mod board;
 mod fields;
 mod flow;
+mod holders;
 mod liveness;
 mod news;
 mod ports;
@@ -32,6 +33,7 @@ mod progress;
 mod store;
 mod tickets;
 mod watch;
+mod whose_text;
 
 pub use achievements::{
     Card, Cards, Closed, DAYS, Factory, Head, History, IssueTokens, KEEP_DAYS,
@@ -51,13 +53,14 @@ pub use flow::{
     ANSWER_MAX, BODY_MAX, CUT, Event, answer, epoch, factory_events, merge, press_events,
     state_events, state_now, timeline_events,
 };
+pub use holders::{ASKED_MAX, Holders, Judged, judge, standing_of};
 pub use liveness::due;
 pub use news::{News, REPEAT_WINDOW};
 pub use ports::{AnswerFault, Answering, Floor, Orders, Reads};
 pub use progress::{
     Change as ProgressChange, Facts, Place, change_of_link, doing, line, ordinal, place_of,
 };
-pub use store::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store};
+pub use store::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store, Whose};
 pub use tickets::{LabelEvent, Read, history, record, unsure};
 pub use watch::{
     Features, Gate, GateFloor, GateOrders, Hub, NO_WATCH, Ordering, PullKeeper, SiteOf,
@@ -66,3 +69,4 @@ pub use watch::{
     keep_status, keep_usage, noted_path, pull_keeper_step, pull_want, queue_pass, read_mark,
     refreshes_asked, unsure_lines, watch, write_mark,
 };
+pub use whose_text::Epics;

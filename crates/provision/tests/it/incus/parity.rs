@@ -37,6 +37,7 @@ enum Answer {
 pub(super) struct Rec {
     asked: RefCell<Vec<Asked>>,
     answers: Vec<(String, Answer)>,
+    project: Option<String>,
 }
 
 impl Rec {
@@ -80,6 +81,12 @@ impl Rec {
         self
     }
 
+    /// The runner of a run that names the Incus project `name`.
+    pub(super) fn in_project(mut self, name: &str) -> Rec {
+        self.project = Some(name.to_owned());
+        self
+    }
+
     fn keep(
         &self,
         how: &str,
@@ -88,6 +95,16 @@ impl Rec {
         stdin: Option<&[u8]>,
     ) -> io::Result<Output> {
         let line = format!("{program} {}", args.join(" "));
+        // As Incus 7.8 refuses it, whatever the test answers.
+        let flagged = args.iter().any(|a| a.starts_with("--project"));
+        if program == "incus" && flagged && args.iter().any(|a| a == "query") {
+            self.asked.borrow_mut().push((how.to_owned(), line, None));
+            return Ok(Output {
+                status: Some(1),
+                stderr: "Error: --project cannot be used with the query command".to_owned(),
+                ..Output::default()
+            });
+        }
         let answer = self
             .answers
             .iter()
@@ -119,7 +136,7 @@ impl Rec {
 
 impl Runner for Rec {
     fn machines(&self) -> impl provision::Machines + '_ {
-        provision::over_runner(self)
+        provision::over_runner(self).with_project(self.project.clone())
     }
 
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
@@ -1351,7 +1368,10 @@ fn a_workshop_file_is_read_as_the_doctor_did() {
     assert_eq!(got.as_deref(), Some(&b"0.11 Ruskea Ilves\n"[..]));
     assert_eq!(
         r.take(),
-        asked(&[&format!("incus exec workshop -- cat {path}")])
+        by(&[(
+            "ask_within 25s",
+            format!("incus exec workshop -- cat {path}").as_str()
+        )])
     );
 }
 

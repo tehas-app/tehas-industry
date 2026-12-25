@@ -176,6 +176,7 @@ pub(crate) async fn pass_over(
     let queue = workshop_sync::open_work::QueueSite {
         site: Arc::new(tehas_ports::fake::FakeSite::new(world)),
         me: workshop_sync::open_work::Me::known(),
+        holders: Default::default(),
     };
     let (ordering, _) = ordering(features);
     let watched = Watched {
@@ -184,7 +185,7 @@ pub(crate) async fn pass_over(
         project: FACTORY.into(),
         lanes: 2,
         reserved: Default::default(),
-        markers: Default::default(),
+        markers: ["acme-owner".to_owned()].into(),
         tickets: Tickets::Managed,
         milestones: settings::Milestones::Industry,
         login: APP_LOGIN.into(),

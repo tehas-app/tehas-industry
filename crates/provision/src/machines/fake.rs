@@ -46,6 +46,7 @@ pub enum Call {
     InstallProgram(Target, HostPath, ProgramName),
     Read(Target, GuestPath),
     Remove(Target, GuestPath),
+    RemoveFile(Target, GuestPath),
     Pull(Target, GuestPath, HostPath, bool, Duration),
     Ids(Target, UserName),
     RootDiskUsed(MachineName),
@@ -85,7 +86,7 @@ impl Call {
             Call::Put(..) => Op::Put,
             Call::InstallProgram(..) => Op::InstallProgram,
             Call::Read(..) => Op::Read,
-            Call::Remove(..) => Op::Remove,
+            Call::Remove(..) | Call::RemoveFile(..) => Op::Remove,
             Call::Pull(..) => Op::Pull,
             Call::Ids(..) => Op::Ids,
             Call::RootDiskUsed(_) => Op::RootDiskUsed,
@@ -947,6 +948,22 @@ impl Machines for FakeMachines {
                 m.files
                     .retain(|at, _| at != p && !at.as_str().starts_with(&under));
                 Ok(())
+            })
+        })
+    }
+
+    fn remove_file(&self, t: &Target, p: &GuestPath) -> Got<bool> {
+        self.apply(|| -> Got<bool> {
+            self.call(Call::RemoveFile(t.clone(), p.clone()))?;
+            let under = format!("{}/", p.as_str());
+            self.there(t, |m| {
+                if m.files.keys().any(|at| at.as_str().starts_with(&under)) {
+                    return Err(Fault::Refused(
+                        Refusal::Invalid,
+                        said(t, "directory not empty"),
+                    ));
+                }
+                Ok(m.files.remove(p).is_some())
             })
         })
     }

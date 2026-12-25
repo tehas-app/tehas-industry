@@ -81,6 +81,7 @@ fn with_workshop() -> settings::Settings {
         model: "qwen3.8-flash-next".to_owned(),
         pool: "main".to_owned(),
         vision_model: None,
+        public_text: false,
         url: None,
         tickets: settings::Tickets::Labels,
         senders: Default::default(),
@@ -223,6 +224,7 @@ fn the_units_and_the_read_name_one_state() {
         "/etc/industry",
         "http://127.0.0.1:1",
         "https://code.example",
+        [192, 0, 2, 1].into(),
     );
     let unit = units
         .iter()

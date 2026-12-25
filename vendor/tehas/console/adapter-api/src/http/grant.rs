@@ -197,7 +197,7 @@ pub enum Type {
     /// At most 50 bytes of letters, digits, `:`, `-`, `_`, `.`, `/` and
     /// the space. As a path segment it is one segment: the slash written
     /// `%2F`, the space `%20`, the dot plain, and a part that is empty,
-    /// `.` or `..` refused (`rules::label_segment`).
+    /// `.` or `..` refused (`tehas_ports::reach::label_segment`).
     Label,
     /// A supplier account name.
     Login,

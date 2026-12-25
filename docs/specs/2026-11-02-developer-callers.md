@@ -150,7 +150,8 @@ route gains nothing over the name.
 
 ### The gateway
 
-`Config::from_settings` adds a caller for each person, with `may_wait: true`.
+`Config::from_settings` adds a caller for each person. A person with no
+usable key yet is left out, as any caller is, and the others are served.
 `Caller` gains `project: Option<String>`, `None` for the callers there are
 today.
 

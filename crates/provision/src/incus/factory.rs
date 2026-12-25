@@ -7,11 +7,15 @@ use std::io;
 use std::process::Stdio;
 use std::time::Duration;
 
+use bounded::plain;
 use factory_api::factory::REFRESH_TIMEOUT;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 
 use super::argv::{Line, PROGRAM, RUNUSER};
-use crate::machines::{GuestCommand, GuestPath, Invalid, Run, UserName, Who};
+use crate::machines::{
+    ANSWER_MAX, GuestCommand, GuestPath, HISTORY_MAX, Invalid, Run, UserName, Who,
+};
 
 pub use factory_api::factory::{Backend, Factory, Output};
 
@@ -270,7 +274,7 @@ impl Incus {
     }
 
     /// The words that name the run's project, when it names one: `incus`
-    /// takes `--project` before the verb of every command.
+    /// takes `--project` before `exec`, the one verb these lines run.
     fn project_flag(&self) -> Vec<String> {
         self.project
             .as_ref()
@@ -281,11 +285,22 @@ impl Incus {
 
 impl Backend for Incus {
     async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
-        incus(&self.args(factory, args), RUN_TIMEOUT).await
+        // A history grows with its factory, and has a size of its own.
+        let most = match args.first() {
+            Some(word) if word == "history" => HISTORY_MAX,
+            _ => ANSWER_MAX,
+        };
+        incus_with(&self.args(factory, args), RUN_TIMEOUT, None, most).await
     }
 
     async fn run_input(&self, factory: &str, args: &[String], input: &[u8]) -> io::Result<Output> {
-        incus_with(&self.args(factory, args), RUN_TIMEOUT, Some(input)).await
+        incus_with(
+            &self.args(factory, args),
+            RUN_TIMEOUT,
+            Some(input),
+            ANSWER_MAX,
+        )
+        .await
     }
 
     async fn refresh(&self, factory: &str, pr: u64) -> io::Result<Output> {
@@ -332,20 +347,45 @@ impl Incus {
 }
 
 async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {
-    incus_with(args, timeout, None).await
+    incus_with(args, timeout, None, ANSWER_MAX).await
+}
+
+/// What `pipe` brings, when it is no longer than `cap` bytes.
+async fn read_to(pipe: Option<impl AsyncRead + Unpin>, cap: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(pipe) = pipe {
+        pipe.take(cap as u64 + 1).read_to_end(&mut bytes).await?;
+    }
+    if bytes.len() > cap {
+        let why = bounded::too_long(PROGRAM, cap);
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, why));
+    }
+    Ok(bytes)
 }
 
 /// [`incus`] with `input` on the command's standard input, which `incus
 /// exec` passes on to the factory's user. With none it is null, as for
-/// every command but an answer in words.
+/// every command but an answer in words. The answer is read up to
+/// `most` bytes; past it, as past `timeout`, the command is ended and
+/// reaped and there is no answer.
 async fn incus_with(
     args: &[String],
     timeout: Duration,
     input: Option<&[u8]>,
+    most: usize,
 ) -> io::Result<Output> {
-    use tokio::io::AsyncWriteExt as _;
-    let mut child = Command::new(PROGRAM)
-        .args(args)
+    let mut command = Command::new(PROGRAM);
+    command.args(args);
+    answered(command, timeout, input, most).await
+}
+
+async fn answered(
+    mut command: Command,
+    timeout: Duration,
+    input: Option<&[u8]>,
+    most: usize,
+) -> io::Result<Output> {
+    let mut child = command
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -362,22 +402,75 @@ async fn incus_with(
             // Closed, so the command reads to its end.
             drop(stdin);
         }
-        child.wait_with_output().await
+        let (out, err) = (child.stdout.take(), child.stderr.take());
+        let (stdout, stderr) = tokio::try_join!(read_to(out, most), read_to(err, ANSWER_MAX))?;
+        Ok(Output {
+            status: child.wait().await?.code(),
+            stdout,
+            stderr: first_line(&stderr),
+            stderr_bytes: stderr.len(),
+        })
     };
     let out = tokio::time::timeout(timeout, run)
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))??;
-    Ok(Output {
-        status: out.status.code(),
-        stdout: out.stdout,
-        stderr: first_line(&out.stderr),
-        stderr_bytes: out.stderr.len(),
-    })
+        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "no answer in time")));
+    if out.is_err() {
+        let _ = child.kill().await;
+    }
+    out
 }
 
-/// The first line of `bytes`, cut to `STDERR_MAX` characters.
+/// The first line of `bytes`, cut to `STDERR_MAX` characters, with a space
+/// for each control character: what is quoted of a machine reaches a terminal.
 pub fn first_line(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    line.trim().chars().take(STDERR_MAX).collect()
+    plain(line.trim()).chars().take(STDERR_MAX).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn said(script: &str, timeout: Duration) -> io::Result<Output> {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        answered(command, timeout, None, ANSWER_MAX).await
+    }
+
+    /// An answer that does not end is ended past what is read, on either
+    /// end, with the command reaped and nothing of it given on.
+    #[tokio::test]
+    async fn an_answer_without_end_is_ended_and_not_used() {
+        let dir = testing::TestDir::new("answer-without-end");
+        let pid = dir.path().join("pid");
+        for end in [1, 2] {
+            let script = format!(
+                "trap '' PIPE; echo $$ > {}; while :; do echo {:0999}; done >&{end}",
+                pid.display(),
+                0
+            );
+            let e = said(&script, Duration::from_secs(60)).await.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::FileTooLarge, "{e}");
+            assert_eq!(
+                e.to_string(),
+                "incus: its answer was longer than the 8388608 bytes that are read of it"
+            );
+            let pid = std::fs::read_to_string(&pid).unwrap();
+            assert!(pid.trim().parse::<u32>().is_ok(), "{pid}");
+            let left = std::path::Path::new("/proc").join(pid.trim());
+            assert!(!left.exists(), "not reaped");
+        }
+    }
+
+    /// The longest honest answer is read whole, and one that does not come
+    /// is still ended in its time.
+    #[tokio::test]
+    async fn a_long_answer_is_read_whole_and_a_late_one_is_ended() {
+        let script = format!("head -c {ANSWER_MAX} /dev/zero");
+        let out = said(&script, Duration::from_secs(60)).await.unwrap();
+        assert_eq!((out.status, out.stdout.len()), (Some(0), ANSWER_MAX));
+        let e = said("exec sleep 60", Duration::from_millis(100)).await;
+        assert_eq!(e.unwrap_err().to_string(), "no answer in time");
+    }
 }

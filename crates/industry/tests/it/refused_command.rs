@@ -21,7 +21,7 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// The example settings with acme-api beside acme-web.
-fn two_factories(d: &TestDir) -> PathBuf {
+pub(super) fn two_factories(d: &TestDir) -> PathBuf {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let repo = d.path().join("repo");
     copy_tree(&example, &repo);

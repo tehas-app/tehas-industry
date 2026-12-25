@@ -33,7 +33,7 @@ fn plugin_answer(adapter: Option<Value>) -> Output {
     ok(&v)
 }
 
-/// An adapter row as the kit prints it, every field of the closed schema.
+/// An adapter row as the kit prints it, every field of tehas's schema.
 fn row_json() -> Value {
     json!({
         "name": "github",
@@ -276,9 +276,10 @@ async fn a_reason_of_a_megabyte_is_cut() {
 
 #[tokio::test]
 async fn a_reason_cannot_forge_a_status_line() {
-    let mut r = row_json();
-    r["x\n  fake line: everything fine"] = json!(1);
-    let (why, text) = kept_reason(plugin_answer(Some(r))).await;
+    let (why, text) = kept_reason(changed_row(|r| {
+        r["state"] = "x\n  fake line: everything fine".into()
+    }))
+    .await;
     one_clean_line(&why);
     assert!(
         why.contains("x\\n  fake line"),
@@ -304,14 +305,25 @@ async fn a_reason_carries_no_escape_sequence() {
     assert!(why.contains("\\u{1b}[2J"), "the escape is shown: {why}");
 }
 
+/// A field industry does not know is passed over, and nothing of its name
+/// is shown (#3360).
 #[tokio::test]
-async fn a_key_with_control_bytes_is_shown_not_kept() {
-    let mut r = row_json();
-    r["\n\u{1b}[31mspoof\u{202e}"] = json!(true);
-    let (why, _) = kept_reason(plugin_answer(Some(r))).await;
-    one_clean_line(&why);
-    assert!(why.contains("unknown field"), "{why}");
-    assert!(why.contains("spoof"), "{why}");
+async fn a_field_nobody_knows_is_passed_over_and_not_shown() {
+    let (fake, s, mut m) = one();
+    fake.adapter(
+        "a",
+        changed_row(|r| {
+            r["external"] = json!(true);
+            r["\n\u{1b}[31mspoof\u{202e}"] = json!(true);
+        }),
+    );
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let snap = industry_loop::status::snapshot(&s, &m, T);
+    let a = &snap.pools[0].factories[0].adapter;
+    assert_eq!((a.read, &a.why), (AdapterRead::Row, &None));
+    let view = industry_loop::status::View::new(snap, vec![]);
+    let text = industry_loop::status::render(&view, view.at, None);
+    assert!(!text.contains("spoof"), "{text:?}");
 }
 
 /// A refused exit whose message holds an escape and runs long is kept the

@@ -111,6 +111,7 @@ fn managed() -> workshop_sync::milestones::Setup {
         }),
         mode: settings::Milestones::Industry,
         control: None,
+        allowed: Default::default(),
     }
 }
 
@@ -225,22 +226,28 @@ impl Rig {
         // I-P15b: the rig names its client id, as web.rs does, and the
         // authorize link is the shipped reach table's (tehas-app/tehas-industry#2926).
         app.sign_in_via("client-id".into());
-        let id = auth.session_for(person, net::now()).unwrap();
+        let id = auth.session_for(person.clone(), net::now()).unwrap();
         let cookie = format!("{SESSION}={id}");
+        // The person's other browser, whose hand-off the take case takes: a
+        // sign-in holds one session on a site.
+        let id = auth.session_for(person, net::now()).unwrap();
+        let other_cookie = format!("{SESSION}={id}");
+        // Who signs out in a case is another account: a sign-out ends the
+        // frames of its own.
+        let out = |login: &str, account: &str| {
+            Person::signed_in(login.into(), account.into(), "gho".into(), i64::MAX)
+        };
         let out_cookie = format!(
             "{SESSION}={}",
-            auth.session_for(Person::new(PERSON_OUT.into(), "gho".into()), net::now())
-                .unwrap()
+            auth.session_for(out(PERSON_OUT, "2"), net::now()).unwrap()
         );
         let out2_cookie = format!(
             "{SESSION}={}",
-            auth.session_for(Person::new(PERSON_OUT2.into(), "gho".into()), net::now())
-                .unwrap()
+            auth.session_for(out(PERSON_OUT2, "3"), net::now()).unwrap()
         );
         let out3_cookie = format!(
             "{SESSION}={}",
-            auth.session_for(Person::new(PERSON_OUT3.into(), "gho".into()), net::now())
-                .unwrap()
+            auth.session_for(out(PERSON_OUT3, "4"), net::now()).unwrap()
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -273,7 +280,7 @@ impl Rig {
         let host_cookie = take_hand_off(addr, HOST_SITE, &nonce, &code).await;
         let (nonce, code) = hand_off(addr, &out3_cookie, HOST_SITE, "/ticket/42").await;
         let host_cookie3 = take_hand_off(addr, HOST_SITE, &nonce, &code).await;
-        let (host_nonce, host_code) = hand_off(addr, &cookie, HOST_SITE, "/ticket/42").await;
+        let (host_nonce, host_code) = hand_off(addr, &other_cookie, HOST_SITE, "/ticket/42").await;
         let (chat_nonce, chat_code) = hand_off(addr, &cookie, CHAT, "/nonsense").await;
         let obeya_code = fresh_code(addr, &cookie, OBEYA).await;
         // Two host-site hand-off states kept for the pass cases: the one

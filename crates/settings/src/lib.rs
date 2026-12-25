@@ -159,6 +159,9 @@
 //! vision_model = "qwen3.8-vl"    # optional, a model of models.json whose input
 //!                                # has "image": it reads images attached in the
 //!                                # ticket chats; unset, OCR reads them alone
+//! public_text = true             # optional, false by default: the chat may
+//!                                # write text on a public repository though
+//!                                # another of the workshop is private
 //! url = "http://industry.tehas"  # optional, the landing site as a browser
 //!                                # reaches it: an origin named `industry`
 //! tickets = "managed"            # optional, "labels" (the default) or
@@ -397,7 +400,7 @@ use std::path::{Path, PathBuf};
 
 use decision::Priority;
 use net::safe_hosts::{self, is_server_url};
-use queue::login::{is_login, is_repo};
+use queue::login::{is_app_slug, is_repo};
 use queue::milestone::{Tag, is_tag};
 use serde::{Deserialize, Serialize};
 
@@ -933,6 +936,9 @@ pub struct Workshop {
     /// The model that reads an image attached in a ticket chat, through
     /// `pool`, when set. OCR reads it when this is unset or does not answer.
     pub vision_model: Option<String>,
+    /// Whether the chat may write text on a public repository while another
+    /// project, backlog or component of the workshop is private.
+    pub public_text: bool,
     /// The landing site as a browser reaches it, when set: an origin whose
     /// first label is `industry`.
     pub url: Option<String>,
@@ -1358,7 +1364,7 @@ pub(crate) fn secret_notice(which: AppSecret) -> bool {
     if !said.insert(old) {
         return false;
     }
-    eprintln!("{}", which.notice());
+    bounded::tell(std::io::stderr(), &format!("{}\n", which.notice()));
     true
 }
 
@@ -1917,6 +1923,14 @@ fn secret_owners(
 /// A gateway key is at least this long, so it cannot be guessed. The key
 /// the workshop takes from Obeya is held to it too.
 pub const GATEWAY_KEY_MIN: usize = 32;
+
+/// Why `key` is no gateway key, None when it is one. It never says the key.
+pub fn gateway_key_fault(key: &str) -> Option<String> {
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Some("is empty or has spaces".to_owned());
+    }
+    (key.len() < GATEWAY_KEY_MIN).then(|| format!("is shorter than {GATEWAY_KEY_MIN} characters"))
+}
 
 /// The settings of a factory's MCP server, which industry sets for a
 /// factory in `[workshop]` (tehas `host/docs/mcp-server.md`,
@@ -2597,6 +2611,8 @@ struct WorkshopFile {
     model: String,
     pool: String,
     vision_model: Option<String>,
+    #[serde(default)]
+    public_text: bool,
     url: Option<String>,
     tickets: Option<String>,
     /// The 2.0 ticket wizard's switch (#2745). Deprecated: ignored through
@@ -5516,7 +5532,7 @@ fn factory(
                 "{at}/factory.toml: [adapter] app_id {id} is industry's own app; take [adapter] out to act as it"
             ));
         }
-        if !is_login(&g.slug) {
+        if !is_app_slug(&g.slug) {
             problems.push(format!(
                 "{at}/factory.toml: [adapter] slug {:?} is not an app's slug: the name in https://github.com/apps/<slug>",
                 g.slug
@@ -6228,7 +6244,7 @@ fn adapter_listener(g: &GatewayFile, problems: &mut Vec<String>) -> Option<std::
 }
 
 /// A model id, as industry's own settings name one.
-pub fn is_model(s: &str) -> bool {
+fn is_model(s: &str) -> bool {
     !s.is_empty()
         && s.bytes().all(|b| {
             b.is_ascii_alphanumeric()
@@ -6461,6 +6477,7 @@ fn workshop(
         model: c.model,
         pool: c.pool,
         vision_model: c.vision_model,
+        public_text: c.public_text,
         url: c.url,
         tickets,
         annexes: c.annexes,

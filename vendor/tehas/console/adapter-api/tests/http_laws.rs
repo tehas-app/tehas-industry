@@ -2532,6 +2532,63 @@ fn a_redirect_off_the_grant_or_its_routes_is_refused_after_the_send() {
 }
 
 #[test]
+fn a_removal_is_never_redirected() {
+    let grant = Grant::with_reach(
+        vec![Origin::new(
+            "api",
+            "https://api.example.com",
+            true,
+            &["GET", "DELETE"],
+            Body::None,
+        )
+        .unwrap()],
+        &[],
+        &[],
+        tehas_ports::Reach {
+            chosen: vec![tehas_ports::Chosen {
+                method: s("DELETE"),
+                path: s("/spaces/{owner}/{name}/items/{item}/marks/{mark}"),
+                carried: None,
+            }],
+            ..reach()
+        },
+    )
+    .unwrap();
+    let route = Route {
+        method: s("DELETE"),
+        body: None,
+        ..label_route()
+    };
+    for (mark, to) in [("x", "y"), ("kind/bug", "kind%2Ffix")] {
+        for status in [301, 302, 303, 307, 308] {
+            let mut g = Gate::new(
+                "adapter",
+                "tehas-tehas",
+                None,
+                grant.clone(),
+                Limits::default(),
+                FakeWire::default(),
+                FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew),
+            );
+            let call = call(Credential::Factory, vec![route.clone()], 2);
+            g.begin(call, soon(), None).unwrap();
+            let at = format!("/spaces/acme/widgets/items/7/marks/{to}");
+            let answer = answer(status, &[("Location", &at)], b"");
+            g.wire_mut().script.push_back(Ok(answer));
+            let asked = Outbound {
+                method: s("DELETE"),
+                headers: vec![],
+                body: None,
+                ..label(mark)
+            };
+            assert_eq!(after_send(g.request(asked)), Rule::Redirect, "{status}");
+            assert_eq!(g.wire().seen.len(), 1, "{status}: one request went out");
+            assert_eq!(g.wire().seen[0].method, "DELETE");
+        }
+    }
+}
+
+#[test]
 fn a_redirect_is_held_to_the_fill_rules_and_the_routes_query() {
     let items = "https://api.example.com/spaces/acme/widgets/items";
     for to in [

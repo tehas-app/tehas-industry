@@ -776,6 +776,12 @@ fn an_answer_with_no_cycles_has_no_lines_rather_than_none_to_read() {
         }
         other => panic!("{other:?}"),
     }
+    // One longer than another answer may be is read as well.
+    let long = format!("{}{}", r#"{"api":1,"runs":[]}"#, " ".repeat(9 << 20));
+    assert!(matches!(
+        history_answer_of(&out(0, &long, "")),
+        Read::Lines { .. }
+    ));
 }
 
 #[test]
@@ -830,12 +836,12 @@ fn an_answer_far_too_long_is_no_answer() {
     // printed a gigabyte is not a factory that finished a lot of work.
     let big = format!(
         r#"{{"api":1,"runs":[],"filler":"{}"}}"#,
-        "x".repeat(9 << 20)
+        "x".repeat(64 << 20)
     );
-    assert!(matches!(
-        history_answer_of(&out(0, &big, "")),
-        Read::NoAnswer(_)
-    ));
+    match history_answer_of(&out(0, &big, "")) {
+        Read::NoAnswer(why) => assert!(why.contains("longer than this reads"), "{why}"),
+        Read::Lines { .. } => panic!("it was read"),
+    }
 }
 
 #[test]

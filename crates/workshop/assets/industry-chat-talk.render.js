@@ -16,16 +16,23 @@ import {
 } from "../../../vendor/tehas/host/fun/kit/vendor/solid.js";
 import { view } from "../../../vendor/tehas/host/fun/kit/parts.js";
 import { Swap } from "./swap.js";
-import { useChat, useEnv } from "./industry-chat.state.js";
-import { WARNING, answerText, presenceView, reasonOf } from "./industry-chat-talk.model.js";
+import { followed, useChat, useEnv } from "./industry-chat.state.js";
+import { WARNING, answerText, offText, presenceView, reasonOf } from "./industry-chat-talk.model.js";
 import { waitUrl } from "./industry-chat-queue.model.js";
 import { post } from "./industry-chat.wire.js";
+
+// The longest message the box takes, and keeps.
+const TEXT_MAX = 4000;
+// How long a refused stream waits before it is asked for again.
+const AGAIN_MS = 30000;
 
 export const mount = view((_props, ctx) => {
   const { state, actions } = useChat();
   const { env } = useEnv();
   const who = createMemo(() => presenceView(state.presence, state.current));
   const reader = () => who().reader;
+  // The box takes no words while no tab is open: they would be for no factory.
+  const shut = () => reader() || state.current === null;
   const factory = () => state.factories.find((f) => f.name === state.current);
   // A press on its way: its button greys out and turns (theme-industry.css),
   // and a second press does nothing until the answer is back.
@@ -106,6 +113,27 @@ export const mount = view((_props, ctx) => {
     if (fonts && fonts.ready) fonts.ready.then(() => following && toEnd());
   };
 
+  // --- the stream, when it is off (the kit asks again unless refused) ------
+
+  let again = 0;
+  onCleanup(() => clearTimeout(again));
+  createEffect(
+    () => {
+      const live = state.follows ? followed() : null;
+      return live && { live, now: live.state(), error: live.error() };
+    },
+    (s) => {
+      clearTimeout(again);
+      if (s?.now === "open") actions.off(null);
+      if (s?.now === "error") actions.off({ status: 0, title: "" });
+      if (s?.now !== "closed") return;
+      const { status = 0, data } = /** @type {{ status?: number, data?: unknown }} */ (s.error || {});
+      const { title } = /** @type {{ title?: unknown }} */ (data && typeof data === "object" ? data : {});
+      actions.off({ status, title: typeof title === "string" ? title : "" });
+      again = window.setTimeout(s.live.reconnect, AGAIN_MS);
+    },
+  );
+
   // --- talking to the server ----------------------------------------------
 
   const send = (path, body) => post(state.current, path, body);
@@ -166,13 +194,51 @@ export const mount = view((_props, ctx) => {
     box.style.setProperty("--industry-box-height", "auto");
     box.style.setProperty("--industry-box-height", box.scrollHeight + box.offsetHeight - box.clientHeight + "px");
   };
+  // What is typed and not sent is kept in this browser tab alone, with its
+  // chat and who typed it. It is there again after a sign-in for the same
+  // person on the same chat, and another person's sign-in drops it.
+  const login = env.root.getAttribute("data-login") || "";
+  // Who, the chat and the text, each on a line of its own; the text may have
+  // more.
+  const draft = () => {
+    let kept = "";
+    try {
+      kept = env.session.getItem("draft") || "";
+    } catch (_) {
+      // No storage, no draft.
+    }
+    const [who, chat, ...lines] = kept.split("\n");
+    return { who, chat, text: lines.join("\n") };
+  };
+  const keep = (d) => {
+    try {
+      env.session.setItem("draft", d);
+    } catch (_) {
+      // Without storage the text lasts while the page is open.
+    }
+  };
+  const typed = () => {
+    fitBox();
+    if (login) keep(box.value ? [login, state.current, box.value.slice(0, TEXT_MAX)].join("\n") : "");
+  };
+  createEffect(
+    () => state.current,
+    (now) => {
+      const { who, chat, text } = draft();
+      if (login && text && who !== login) keep("");
+      else if (now && text && who === login && chat === now && !box.value) {
+        box.value = text;
+        env.frame(fitBox);
+      }
+    },
+  );
   // Enter sends. Shift+Enter makes a line on its own, Ctrl+Enter does not.
   const onKey = (e) => {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     e.preventDefault();
     if (e.ctrlKey) {
       box.setRangeText("\n", box.selectionStart, box.selectionEnd, "end");
-      fitBox();
+      typed();
     } else if (!reader() && !sending()) {
       compose.requestSubmit();
     }
@@ -183,7 +249,7 @@ export const mount = view((_props, ctx) => {
     if (!text || reader() || sending()) return;
     if (await now(say(text))) {
       box.value = "";
-      fitBox();
+      typed();
     }
   };
 
@@ -308,19 +374,23 @@ export const mount = view((_props, ctx) => {
       <p class="label">What waits on you: press a choice, and millwright acts on the next pass</p>
       <div class="waits" aria-live="polite"><${For} each=${() => state.waits} keyed=${(r) => r.issue}>${Wait}<//></div>
     </section>
+    <p class="usage-note off" role="status" hidden=${() => !state.off}><${Show}
+        when=${() => state.off?.status === 401}
+        fallback=${() => offText(state.off)}
+      ><a href=${() => "/chat/" + encodeURIComponent(state.current)}>${() => offText(state.off)}</a><//></p>
     <form class="compose" ref=${(el) => (compose = el)} onSubmit=${onSubmit}>
       <textarea
         rows="1"
         aria-label="Message"
         autocomplete="off"
-        maxlength="4000"
+        maxlength=${TEXT_MAX}
         ref=${(el) => (box = el)}
-        disabled=${reader}
+        disabled=${shut}
         placeholder=${() => who().placeholder}
-        onInput=${fitBox}
+        onInput=${typed}
         onKeyDown=${onKey}
       ></textarea>
-      <button type="submit" disabled=${() => reader() || sending()} aria-busy=${() => (sending() ? "true" : undefined)}>Send</button>
+      <button type="submit" disabled=${() => shut() || sending()} aria-busy=${() => (sending() ? "true" : undefined)}>Send</button>
     </form>
   </section>`;
 });

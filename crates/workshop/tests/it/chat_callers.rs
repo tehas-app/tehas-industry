@@ -69,6 +69,25 @@ async fn rig() -> Rig {
         origin: format!("http://{LANDING}"),
     }));
     app.sign_in_with(Arc::clone(&auth));
+    app.set_known(workshop_sync::Known {
+        factories: [FACTORY.to_owned()].into(),
+        repos: BTreeMap::from([(FACTORY.to_owned(), "acme/acme-web".to_owned())]),
+        endpoints: Vec::new(),
+    });
+    let person = |login: &str| Person::new(login.into(), format!("gho_{login}"));
+    let (operator, stranger) = (person(OPERATOR), person(STRANGER));
+    let world =
+        [&operator, &stranger]
+            .into_iter()
+            .fold(tehas_ports::fake::World::new(), |world, p| {
+                world
+                    .with_account(
+                        &p.login,
+                        tehas_ports::AccountKind::Person,
+                        tehas_ports::Standing::Read,
+                    )
+                    .person(p.key(), &p.login)
+            });
     app.keep_tickets(
         vec![workshop_sync::ticket_chat::Setup {
             factory: FACTORY.into(),
@@ -77,24 +96,17 @@ async fn rig() -> Rig {
             markers: [OPERATOR.to_owned()].into(),
             machine: Default::default(),
         }],
-        // Tickets no test here reads: an empty World, which has none.
+        // Tickets no test here reads: a World of two people, which has none.
         BTreeMap::from([(
             FACTORY.to_owned(),
-            Arc::new(tehas_ports::fake::FakeSite::new(
-                &tehas_ports::fake::World::new(),
-            )) as Arc<dyn tehas_ports::Site>,
+            Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
         )]),
     );
-    let cookie = |login: &str| {
-        let id = auth
-            .session_for(
-                Person::new(login.into(), format!("gho_{login}")),
-                net::now(),
-            )
-            .unwrap();
+    let cookie = |person: Person| {
+        let id = auth.session_for(person, net::now()).unwrap();
         format!("industry_session={id}")
     };
-    let (operator, stranger) = (cookie(OPERATOR), cookie(STRANGER));
+    let (operator, stranger) = (cookie(operator), cookie(stranger));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.serve(listener));

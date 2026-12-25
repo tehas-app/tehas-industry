@@ -73,10 +73,14 @@ fn kill_after() -> String {
 
 /// The project the run's machine lines name, from `[backend] project` or a
 /// command's `--project`. None writes the lines exactly as they were: the
-/// client's own selected project answers, as today. The flag is written
-/// here and nowhere else (R1): `incus` takes `--project` before the verb of
-/// every command, so one word in front of the subcommand moves the whole
-/// question into the project.
+/// client's own selected project answers, as today. How a line names it is
+/// written here (R1): one word in front of the subcommand, `--project`, moves
+/// the whole question into the project, but for `query`, which refuses the
+/// flag and takes the project in the address it asks (#3394).
+///
+/// The name goes into that address as it is. It is lowercase letters, digits
+/// and `-` by `settings::is_name`, held where it is read: `[backend] project`
+/// by the settings, a run's `--project` by industry's `check_project`.
 ///
 /// The host's own questions ask no project: `version` and `project list`
 /// read the client and its selected project, and the storage, the bridge
@@ -94,6 +98,14 @@ impl Project {
     /// The flag as one word, when a project is named.
     fn flag(&self) -> Option<String> {
         self.0.as_ref().map(|p| format!("--project={p}"))
+    }
+
+    /// The address `path` of a `query`, in the project when one is named.
+    fn address(&self, path: String) -> String {
+        match &self.0 {
+            Some(p) => format!("{path}?project={p}"),
+            None => path,
+        }
     }
 
     /// `args` with the flag first: for a line whose program is `incus`.
@@ -185,10 +197,10 @@ pub(crate) fn whole_secs(d: Duration) -> Option<u64> {
 }
 
 pub(crate) fn state(p: &Project, n: &str) -> Line {
-    Line::incus(p.first(vec![
+    Line::incus(vec![
         "query".to_owned(),
-        format!("/1.0/instances/{n}/state"),
-    ]))
+        p.address(format!("/1.0/instances/{n}/state")),
+    ])
 }
 
 /// `incus list`, filtered to the name `n`: it prints the name when the
@@ -660,6 +672,16 @@ pub(crate) fn file_delete(p: &Project, n: &str, at: &GuestPath) -> Line {
     ]))
 }
 
+/// The one file `at` of `n` deleted: a link is taken away itself, and a
+/// folder that holds anything is refused.
+pub(crate) fn file_delete_one(p: &Project, n: &str, at: &GuestPath) -> Line {
+    Line::incus(p.first(vec![
+        "file".to_owned(),
+        "delete".to_owned(),
+        format!("{n}{}", at.as_str()),
+    ]))
+}
+
 /// `from` in `n` copied to the host's `to`, bounded by `timeout` on the
 /// host. Incus names a file of an instance as `<instance>/<path>`;
 /// `<name>:` would be a remote. None for a bound under one second. The
@@ -868,18 +890,14 @@ pub(crate) mod tests {
     }
 
     /// A run named by a project moves every machine question into it, one
-    /// word in front of the subcommand.
+    /// word in front of the subcommand, or in the address of a `query`.
     #[test]
     fn the_project_names_every_machine_line() {
         let p = lab();
         assert_eq!(
             state(&p, "a").argv(),
-            [
-                "incus",
-                "--project=tehas-lab",
-                "query",
-                "/1.0/instances/a/state"
-            ]
+            ["incus", "query", "/1.0/instances/a/state?project=tehas-lab"],
+            "query takes no flag"
         );
         assert_eq!(
             exists(&p, "a").argv(),

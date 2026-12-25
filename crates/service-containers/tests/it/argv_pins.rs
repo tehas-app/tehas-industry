@@ -125,6 +125,7 @@ fn secs(b: Bound) -> String {
 fn how(run: &Run) -> String {
     let keep = match run.keep {
         Keep::FirstLine => "ask",
+        Keep::UpTo(_) => "ask to a bound",
         Keep::LastLine => "last line",
         Keep::Stream => "stream",
     };
@@ -280,6 +281,8 @@ fn with_workshop<T>(f: impl FnOnce(&WorkshopMachine<'_>) -> T) -> T {
         ],
         url: Some("http://industry.lan"),
         start_settings: Vec::new(),
+        behind: vec![workshop::AGENT_USER.to_owned()],
+        bridge: "192.0.2.1".parse().unwrap(),
     };
     f(&c)
 }
@@ -385,7 +388,7 @@ say refresh the package index
 exec obeya: apt-get update -q [stream, within 1800s, limit 1710s]
 exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt [ask, within 25s]
 say install the trusted roots
-exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends ca-certificates [stream, within 1800s, limit 1710s]
+exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ca-certificates [stream, within 1800s, limit 1710s]
 say leave no setuid file in the container
 exec obeya: find / -xdev -path /var/lib/tehas-obeya -prune -o -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
 exec obeya: id -u obeya [ask, within 25s]
@@ -458,7 +461,10 @@ exec obeya: find /etc/tehas-obeya/secrets -mindepth 1 -maxdepth 1 ! -name TOKEN 
 fn the_workshop_container_is_made_by_these_steps() {
     pin(
         "workshop-container",
-        &with_workshop(|c| Pins::of(&workshop::container_steps(c).unwrap())),
+        &with_workshop(|c| {
+            let steps = workshop::container_steps(c).unwrap();
+            Pins::of(&steps.into_iter().flatten().collect::<Vec<_>>())
+        }),
         r##"launch workshop images:ubuntu/24.04 cpus=2 memory=4096MiB isolated Service
 say make the container workshop
 exec workshop: true [ask, within 25s]
@@ -470,6 +476,55 @@ nic workshop
 say give the container its own network device: already done
 nic workshop
 say isolate it from the factories: already done
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+say refresh the package index
+exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+say install the tools
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
+exec workshop: sh -c command -v nft [ask, within 25s]
+say refresh the package index
+exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
+exec workshop: sh -c command -v nft [ask, within 25s]
+say install nftables
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold nftables [stream, within 1800s, limit 1710s]
+exec workshop: sh -c printf %s "$1" | nft -c -f - sh # Written by industry workshop create: an edit here is lost.
+table inet industry_fence {
+}
+delete table inet industry_fence
+table inet industry_fence {
+  # any
+  chain uid-1 {
+    ip daddr 127.0.0.1 tcp dport 80 accept
+    counter reject
+  }
+  chain out {
+    type filter hook output priority 0; policy accept;
+    meta skuid 1 jump uid-1
+    meta skuid 0-4294967295 accept
+    tcp flags & (fin|syn|rst|ack) == syn counter reject
+  }
+}
+ [ask, within 25s]
+say check that nftables takes the rules of the network fence
+exec workshop: sh -c printf %s "$1" | nft -c -f - sh # Written by industry workshop create: an edit here is lost.
+table inet industry_fence {
+}
+delete table inet industry_fence
+table inet industry_fence {
+  # any
+  chain uid-1 {
+    ip daddr 127.0.0.1 tcp dport 80 accept
+    counter reject
+  }
+  chain out {
+    type filter hook output priority 0; policy accept;
+    meta skuid 1 jump uid-1
+    meta skuid 0-4294967295 accept
+    tcp flags & (fin|syn|rst|ack) == syn counter reject
+  }
+}
+ [stream, within 1800s, limit 1710s]
 exec workshop: id -u millwright [ask, within 25s]
 say make the workshop's user
 exec workshop: useradd --create-home --shell /bin/bash millwright [stream, within 1800s, limit 1710s]
@@ -542,6 +597,9 @@ exec workshop: install -d -m 2750 -o millwright -g workshop-agent /var/lib/indus
 exec workshop: test -d /etc/systemd/system/industry-agent@.service.d [ask, within 25s]
 say make /etc/systemd/system/industry-agent@.service.d
 exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent@.service.d [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-workshop-relay.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-workshop-relay.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-workshop-relay.service.d [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.ssh [ask, within 25s]
 say make /home/millwright/.ssh
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.ssh [stream, within 1800s, limit 1710s]
@@ -560,12 +618,6 @@ exec workshop as millwright in /home/millwright with HOME=/home/millwright with 
 exec workshop: test -d /home/millwright/.pi/agent/skills [ask, within 25s]
 say make /home/millwright/.pi/agent/skills
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0755 -- /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
-say refresh the package index
-exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
-say install the tools
-exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
 say install node 26.15.0
 exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/node.tar.xz" https://nodejs.example/node-v1-linux-x64.tar.xz && echo "aa11  $d/node.tar.xz" | sha256sum -c --quiet && tar -xJf "$d/node.tar.xz" -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -rf "$d" && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]
@@ -718,6 +770,12 @@ say write /etc/systemd/system/industry-workshop.service
 put workshop:/etc/systemd/system/industry-workshop.service root:root 0644 <<< "[Service]\n"
 say systemd: read the units
 exec workshop: systemctl daemon-reload [stream, within 1800s, limit 1710s]
+say load the network fence at boot
+exec workshop: systemctl enable industry-fence.service [stream, within 1800s, limit 1710s]
+say load the network fence
+exec workshop: systemctl restart industry-fence.service [stream, within 1800s, limit 1710s]
+say see the network fence hold for workshop-agent
+exec workshop as workshop-agent in /: /usr/local/bin/industry-workshop fence --refused 192.0.2.1 [stream, within 1800s, limit 1710s]
 say pull the settings every five minutes
 exec workshop: systemctl enable --now industry-workshop-pull.timer [stream, within 1800s, limit 1710s]
 say bring the settings clone up to date
@@ -790,7 +848,7 @@ say refresh the package index
 exec obeya: apt-get update -q [stream, within 1800s, limit 1710s]
 exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt [ask, within 25s]
 say install the trusted roots
-exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends ca-certificates [stream, within 1800s, limit 1710s]
+exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ca-certificates [stream, within 1800s, limit 1710s]
 say leave no setuid file in the container
 exec obeya: find / -xdev -path /var/lib/tehas-obeya -prune -o -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
 exec obeya: id -u obeya [ask, within 25s]
@@ -812,6 +870,7 @@ exec obeya: install -d -m 0750 -o root -g obeya /etc/tehas-obeya/secrets [stream
 #[test]
 fn the_workshop_container_made_by_hand_is_kept_by_these_steps() {
     let steps = with_workshop(|c| workshop::container_steps(c).unwrap());
+    let steps: Vec<_> = steps.into_iter().flatten().collect();
     pin(
         "workshop-by-hand",
         &Pins::there(Service::Workshop, &steps),
@@ -827,6 +886,55 @@ say give the container its own network device
 set nic workshop isolated
 nic workshop
 say isolate it from the factories: already done
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+say refresh the package index
+exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+say install the tools
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
+exec workshop: sh -c command -v nft [ask, within 25s]
+say refresh the package index
+exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
+exec workshop: sh -c command -v nft [ask, within 25s]
+say install nftables
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold nftables [stream, within 1800s, limit 1710s]
+exec workshop: sh -c printf %s "$1" | nft -c -f - sh # Written by industry workshop create: an edit here is lost.
+table inet industry_fence {
+}
+delete table inet industry_fence
+table inet industry_fence {
+  # any
+  chain uid-1 {
+    ip daddr 127.0.0.1 tcp dport 80 accept
+    counter reject
+  }
+  chain out {
+    type filter hook output priority 0; policy accept;
+    meta skuid 1 jump uid-1
+    meta skuid 0-4294967295 accept
+    tcp flags & (fin|syn|rst|ack) == syn counter reject
+  }
+}
+ [ask, within 25s]
+say check that nftables takes the rules of the network fence
+exec workshop: sh -c printf %s "$1" | nft -c -f - sh # Written by industry workshop create: an edit here is lost.
+table inet industry_fence {
+}
+delete table inet industry_fence
+table inet industry_fence {
+  # any
+  chain uid-1 {
+    ip daddr 127.0.0.1 tcp dport 80 accept
+    counter reject
+  }
+  chain out {
+    type filter hook output priority 0; policy accept;
+    meta skuid 1 jump uid-1
+    meta skuid 0-4294967295 accept
+    tcp flags & (fin|syn|rst|ack) == syn counter reject
+  }
+}
+ [stream, within 1800s, limit 1710s]
 exec workshop: id -u millwright [ask, within 25s]
 say make the workshop's user
 exec workshop: useradd --create-home --shell /bin/bash millwright [stream, within 1800s, limit 1710s]
@@ -899,6 +1007,9 @@ exec workshop: install -d -m 2750 -o millwright -g workshop-agent /var/lib/indus
 exec workshop: test -d /etc/systemd/system/industry-agent@.service.d [ask, within 25s]
 say make /etc/systemd/system/industry-agent@.service.d
 exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent@.service.d [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-workshop-relay.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-workshop-relay.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-workshop-relay.service.d [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.ssh [ask, within 25s]
 say make /home/millwright/.ssh
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.ssh [stream, within 1800s, limit 1710s]
@@ -917,12 +1028,6 @@ exec workshop as millwright in /home/millwright with HOME=/home/millwright with 
 exec workshop: test -d /home/millwright/.pi/agent/skills [ask, within 25s]
 say make /home/millwright/.pi/agent/skills
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0755 -- /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
-say refresh the package index
-exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
-say install the tools
-exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
 say install node 26.15.0
 exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/node.tar.xz" https://nodejs.example/node-v1-linux-x64.tar.xz && echo "aa11  $d/node.tar.xz" | sha256sum -c --quiet && tar -xJf "$d/node.tar.xz" -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -rf "$d" && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]

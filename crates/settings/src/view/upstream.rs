@@ -1280,7 +1280,7 @@ pub(crate) fn pins_value(pins: &[[u8; 32]]) -> Result<String, String> {
 /// the login the gateway's minted tokens act as and the factory's pushes
 /// therefore carry. Refused, naming the login, is one that does not end in
 /// `[bot]` with before it a slug the queue's rule takes
-/// ([`queue::login::is_login`]): the mint answers only such logins, and a
+/// ([`queue::login::is_app_slug`]): the mint answers only such logins, and a
 /// login it could not answer as never reaches a factory's instance.env.
 /// [`instance_env`](crate::view::instance_env) quotes the value as it does
 /// the four above; the line reaches a factory only beside them, and only
@@ -1289,7 +1289,7 @@ pub(crate) fn bot_login_line(login: &str) -> Result<String, String> {
     let slug = login.strip_suffix("[bot]").ok_or_else(|| {
         format!("{login:?} is not a bot login: a login a mint acts as ends [bot]")
     })?;
-    if !queue::login::is_login(slug) {
+    if !queue::login::is_app_slug(slug) {
         return Err(format!(
             "{login:?} is not a login a mint acts as: its slug is not one the queue takes"
         ));

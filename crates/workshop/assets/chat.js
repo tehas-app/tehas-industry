@@ -24,6 +24,7 @@ export const Chat = (() => {
   // Said while the workshop does not know yet what the person may read.
   const ASKING = "Industry is still finding out which factories you may read. What is missing comes by itself.";
   const NONE = "There is no chat here that you may read.";
+  const here = (name) => "The chat of " + name + " is here now. Press its tab to open it.";
   const ISLANDS = ["industry-chat-bar", "industry-chat-talk", "industry-chat-queue"];
 
   // Resolves when every island in `root` has drawn.
@@ -91,6 +92,30 @@ export const Chat = (() => {
     // after the page's next turn.
     let listed = [];
 
+    // Whether the person has begun something in the open tab: a press, a key or
+    // the focus in the conversation's panel, the log scrolled up, or an item
+    // being dragged. From then on the page does not change the tab by itself. A
+    // focus counts only after a key or a press, so one that the page itself
+    // sets does not. While no tab is open nothing counts.
+    let acted = false;
+    let begun = false;
+    const touch = (e) => {
+      if (state.current === null || (e.type === "wheel" && e.deltaY >= 0)) return;
+      if (e.type !== "focusin") acted = true;
+      const on = e.target instanceof Element && e.target.closest("industry-chat-talk");
+      if (e.type === "dragstart" || (acted && on)) begun = true;
+    };
+    for (const type of ["pointerdown", "keydown", "click", "focusin", "wheel", "dragstart"]) {
+      document.addEventListener(type, touch, { capture: true, passive: true });
+    }
+    // A text in the box counts however it came there, but for the one that
+    // stood in it as the tab was opened: that was not written for this tab.
+    const text = () => /** @type {HTMLTextAreaElement | null} */ (root.querySelector(".compose textarea"))?.value ?? "";
+    let stood = "";
+    const inUse = () => begun || text() !== stood;
+    // The tab that the address names, once it was said to be there.
+    let told = "";
+
     // Opens tab `name`, at line `seq` when one is given. A tab the person
     // opens adds an address to the history (`push`); an open the address
     // itself asked for (the first one at boot, back or forward, a pasted
@@ -138,6 +163,10 @@ export const Chat = (() => {
       listed = [...got.list, ...had];
       if (had.length) listed.sort((a, b) => (a.name < b.name ? -1 : 1));
       actions.factories(listed);
+      if (told && !listed.some((f) => f.name === told)) {
+        actions.unnote(here(told));
+        told = "";
+      }
     }
 
     async function refreshDots() {
@@ -181,6 +210,7 @@ export const Chat = (() => {
         else if (all.includes(named)) open(named);
         else {
           instead = all.includes(kept) ? kept : all[0];
+          stood = text();
           open(instead);
         }
       };
@@ -193,9 +223,13 @@ export const Chat = (() => {
           take(now);
           if (!asking) actions.unnote(ASKING);
           const all = names();
-          const wanted = [linked.name, named].some((n) => n && n !== instead && all.includes(n));
-          if (all.length > 0 && (state.current === null || (state.current === instead && wanted))) openFirst();
+          const come = [linked.name, named].find((n) => n && n !== instead && all.includes(n));
+          if (all.length > 0 && (state.current === null || (state.current === instead && come && !inUse()))) openFirst();
           else if (!all.length && !asking) actions.note(NONE);
+          else if (come && come !== told && state.current === instead) {
+            told = come;
+            actions.note(here(come));
+          }
         } catch (_) {
           // The next look reads it.
         }

@@ -141,10 +141,11 @@ fn how(run: &Run) -> Result<How, Fault> {
     match (run.stdin.is_some(), run.keep) {
         (true, Keep::FirstLine) => Ok(ask(d, How::InputWithin(d), How::Input)),
         (false, Keep::FirstLine) => Ok(ask(d, How::AskWithin(d), How::Ask)),
+        (false, Keep::UpTo(cap)) => Ok(How::AskUpTo(d, cap)),
         (false, Keep::Stream) => Ok(How::RunWithin(d)),
         (false, Keep::LastLine) => Ok(How::RunLastErrorWithin(d)),
         _ => Err(invalid(
-            "a run that streams or keeps its last line takes no input",
+            "a run that streams, keeps its last line or is read to a bound takes no input",
         )),
     }
 }
@@ -613,6 +614,22 @@ impl<T: Transport> Machines for IncusMachines<T> {
             Ok(())
         } else {
             Err(what.failed(&out))
+        }
+    }
+
+    fn remove_file(&self, t: &Target, p: &GuestPath) -> Got<bool> {
+        let what = What::exit(format!("{PROGRAM} file delete"));
+        let out = self.ask(
+            Op::Remove,
+            &what,
+            &argv::file_delete_one(&self.project, t.name(), p),
+        )?;
+        if out.ok() {
+            Ok(true)
+        } else if classify::one_file_absent(&out, p) {
+            Ok(false)
+        } else {
+            Err(classify::one_file_failed(&out, what.exit.as_deref()))
         }
     }
 

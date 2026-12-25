@@ -3606,6 +3606,7 @@ fn workshop_loads() {
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
             vision_model: None,
+            public_text: false,
             url: None,
             tickets: settings::Tickets::Labels,
             senders: Default::default(),
@@ -4059,6 +4060,22 @@ fn a_vision_model_must_see_images() {
                 .to_owned()
         ]
     );
+}
+
+/// `[workshop] public_text` is a bool, and no other word stands for it.
+#[test]
+fn public_text_is_true_or_false() {
+    for (value, reads) in [
+        ("true", Some(true)),
+        ("false", Some(false)),
+        ("\"yes\"", None),
+    ] {
+        let repo = workshop_repo();
+        let line = format!("pool = \"main\"\npublic_text = {value}");
+        rewrite_industry(&repo, "pool = \"main\"", &line);
+        let got = repo.load().ok().map(|s| s.workshop.unwrap().public_text);
+        assert_eq!(got, reads, "{value}");
+    }
 }
 
 #[test]
@@ -8256,6 +8273,8 @@ fn a_factorys_app_is_an_id_and_a_slug_and_not_industrys() {
     refused(&repo, "[adapter] app_id 1 is industry's own app");
     github("app_id = 77\nslug = \"acme web\"\n");
     refused(&repo, "[adapter] slug \"acme web\" is not an app's slug");
+    github("app_id = 77\nslug = \"acme_web\"\n");
+    refused(&repo, "[adapter] slug \"acme_web\" is not an app's slug");
     github("app_id = 77\n");
     refused(&repo, "slug");
     github("app_id = 77\nslug = \"acme-web\"\ninstallation = 3\n");

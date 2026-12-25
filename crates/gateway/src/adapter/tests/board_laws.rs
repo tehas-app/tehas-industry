@@ -169,7 +169,7 @@ async fn a_released_query_walks_the_persisted_address_to_the_wire() {
 /// and a list among them — walks the persisted address to the wire: the
 /// board reads the whole shape the host composes and refuses none of the
 /// release for the kinds its variables carry. The fixture is the
-/// operations file of tehas-app/tehas-plugin-github@v2.0.0-beta.1,
+/// operations file of tehas-app/tehas-plugin-github@v2.0.3,
 /// the release the vendored pin names, byte for byte as that release
 /// composes it, and the entry's map is its only authority: each text
 /// must hash to the hash the entry holds for its name before a byte

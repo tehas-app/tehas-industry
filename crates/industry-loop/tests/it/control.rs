@@ -2,7 +2,9 @@
 
 use decision::{Allowance, Priority, Why};
 use factory_api::Status;
-use industry_loop::control::{Answer, LIMIT_FOR, Sent, limit_to_send, observe};
+use industry_loop::control::{
+    Answer, LIMIT_FOR, ReadFrom, Sent, Stands, limit_to_send, observe, stands, theirs,
+};
 use serde_json::{Value, json};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
@@ -224,5 +226,96 @@ fn a_disk_hold_is_sent_as_a_limit_of_0_that_expires() {
             "--reason",
             "industry: the host's disk is over its hold line",
         ]
+    );
+}
+
+fn limit_of(v: &serde_json::Value) -> factory_api::Limit {
+    serde_json::from_value(v.clone()).unwrap()
+}
+
+/// What stands against the loop, for a limit the factory shows itself and
+/// for the copy in its status, which holds no reason.
+#[test]
+fn a_limit_stands_unless_it_is_the_loop_s_or_over() {
+    const NOW: i64 = 1_800_000_000;
+    let until = |secs: i64| wire::stamp(NOW + secs);
+    let timed = |secs: i64| json!({"state": "ok", "cycles": 1, "plan": true, "until": until(secs)});
+    let said = |secs: i64, reason: &str| {
+        let mut v = timed(secs);
+        v["reason"] = json!(reason);
+        v
+    };
+    let ends = |secs: i64| Some(Stands::Until(limit_of(&timed(secs)).until.unwrap()));
+    let own = Why::Given.reason();
+    let cases = [
+        (json!({"state": "none"}), None, None),
+        (json!({"state": "expired", "reason": "demo"}), None, None),
+        (
+            json!({"state": "ok", "cycles": 0}),
+            Some(Stands::Cleared),
+            Some(Stands::Cleared),
+        ),
+        // Until cleared it stands with industry's words too: the loop sends
+        // none without an end.
+        (
+            json!({"state": "ok", "cycles": 0, "reason": own}),
+            Some(Stands::Cleared),
+            Some(Stands::Cleared),
+        ),
+        (
+            json!({"state": "unreadable"}),
+            Some(Stands::Unreadable),
+            Some(Stands::Unreadable),
+        ),
+        (
+            json!({"state": "frozen", "reason": own}),
+            Some(Stands::Unknown),
+            Some(Stands::Unknown),
+        ),
+        (said(90, own), None, None),
+        (said(3600, own), None, None),
+        (said(30, "demo"), ends(30), ends(30)),
+        (said(30, "industry: demo"), ends(30), ends(30)),
+        (timed(30), ends(30), None),
+        (timed(120), ends(120), None),
+        (timed(121), ends(121), ends(121)),
+    ];
+    for (v, shown, copy) in cases {
+        let l = limit_of(&v);
+        assert_eq!(stands(&l, ReadFrom::Factory, NOW), shown, "{v}");
+        assert_eq!(stands(&l, ReadFrom::Copy, NOW), copy, "copy: {v}");
+    }
+}
+
+/// What a factory may start under such a limit: what the limit, its own caps
+/// and its line leave, whichever is least.
+#[test]
+fn what_a_limit_industry_did_not_set_lets_start_is_what_the_factory_can_use() {
+    let starts = |cycles: u32, change: fn(&mut serde_json::Value)| {
+        let s = status(|v| {
+            v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+            v["demand"]["waiting"] = json!(5);
+            v["room"] = json!({"cycles": 4, "maxAwaiting": 9, "slice": 9});
+            v["limit"] = json!({"state": "ok", "cycles": cycles, "plan": false,
+                "until": "2030-01-01T00:00:00Z"});
+            change(v);
+        });
+        let t = theirs(&s);
+        assert!(!t.plan);
+        t.starts
+    };
+    assert_eq!(starts(3, |_| {}), 2);
+    assert_eq!(starts(0, |_| {}), 0, "what runs goes on");
+    assert_eq!(starts(9999, |_| {}), 4, "its own caps");
+    assert_eq!(starts(9999, |v| v["demand"]["waiting"] = json!(2)), 2);
+    assert_eq!(starts(3, |v| v["paused"]["local"] = json!(true)), 0);
+    // A stale line and pause say nothing of now.
+    assert_eq!(
+        starts(3, |v| {
+            v["stale"] = json!(true);
+            v["demand"]["waiting"] = json!(0);
+            v["paused"]["local"] = json!(true);
+        }),
+        2
     );
 }

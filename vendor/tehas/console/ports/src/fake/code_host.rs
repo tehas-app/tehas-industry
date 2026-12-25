@@ -211,24 +211,31 @@ impl CodeHost for Handle {
     /// In the order of their numbers.
     fn changes(&mut self, filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>> {
         self.run(Pool::Calls, |s, ctx| {
+            if s.bodies_by_number && filter.bodies && filter.numbers.is_empty() {
+                return Err(Outcome::Unread(Unread::Malformed));
+            }
             let mut all: Vec<&ChangeRec> = s
                 .changes
                 .iter()
                 .filter(|c| taken(s, ctx, c, filter))
                 .collect();
             all.sort_by_key(|c| c.no);
-            whole(
-                all.into_iter()
-                    .map(|c| change_digest(s, c, filter.bodies))
-                    .collect(),
-                bound,
-            )
+            let lean = s.lean_lists && !filter.bodies && filter.numbers.is_empty();
+            let digest = |c: &ChangeRec| {
+                let mut d = change_digest(s, c, filter.bodies);
+                if lean {
+                    (d.merge_state, d.size) = (Mergeable::Unknown, None);
+                }
+                d
+            };
+            whole(all.into_iter().map(digest).collect(), bound)
         })
     }
 
     fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
         self.run(Pool::Calls, |s, _| {
             let c = &s.changes[at_change(s, no)?];
+            s.readable(no.get())?;
             Ok(Change {
                 digest: change_digest(s, c, true),
                 body: c.body.clone(),

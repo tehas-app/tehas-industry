@@ -297,14 +297,20 @@ fn arg<T: DeserializeOwned>(args: &Item) -> Result<T, p::Outcome> {
 /// cut, and a longer frame would only break the connection, which tells the
 /// caller nothing of why. Of a write the word says as much as the broken
 /// line did: it may have reached the site.
-fn fitting(call: u64, item: Item) -> Result<Body, p::Outcome> {
+fn fitting(call: u64, item: Item, cause: Option<Cause>) -> Result<Body, p::Outcome> {
+    let mut entries = vec![("ok".to_string(), item)];
+    // What a part of the answer could not be read for, where the cure is the
+    // upstream's: a caller that does not know it passes it over.
+    if let Some(cause) = cause.filter(|c| *c == Cause::Query) {
+        entries.push(("cause".to_string(), Item::Text(cause.to_string())));
+    }
     let frame = Frame {
         v: frame::PROTOCOL_V,
         // The longest number a frame may have, so any fits that does here.
         seq: u64::MAX,
         call,
         kind: Kind::End,
-        body: Body::map(vec![("ok".to_string(), item)]),
+        body: Body::map(entries),
     };
     if !room::fits(frame.size()) {
         return Err(p::Outcome::Unread(p::Unread::Cut));
@@ -1708,7 +1714,7 @@ impl Peer<'_> {
             // into the frame.
             let answer = answer.and_then(|(item, bytes)| {
                 let failed = failed(&item);
-                Ok((fitting(call, item)?, bytes, failed))
+                Ok((fitting(call, item, cause)?, bytes, failed))
             });
             if self.desk.broken() || self.stream_broke {
                 // A renewal left the connection out of step, or a live
@@ -1747,6 +1753,7 @@ impl Peer<'_> {
                             p::Outcome::Unavailable { .. } => true,
                             p::Outcome::Forbidden => c.refuses(),
                             p::Outcome::Refused(p::Refusal::Unsupported) => *c == Cause::NotServed,
+                            p::Outcome::Unread(_) => *c == Cause::Query,
                             _ => false,
                         })
                         .map(|c| c.to_string());
@@ -2432,6 +2439,71 @@ mod tests {
         let did: p::Did = decode(&item).expect("the method's answer");
         assert_eq!(did, Ok(()), "the answer is the download's own");
         assert!(!peer.stream_broke, "the line held to the end");
+    }
+
+    /// The thread of a connection whose caller asks and does not read ends
+    /// with the time of the frame, and its place on the socket is free.
+    #[test]
+    fn a_connection_whose_caller_does_not_read_ends() {
+        let world = World::same_item().ticket(7, |t| t.text(&"w".repeat(400_000)));
+        let site = FakeSite::new(&world);
+        let (host, theirs) = UnixStream::pair().expect("a pair");
+        let desk = Desk::sending(RENEW, std::time::Duration::from_secs(1));
+        desk.attach(host);
+        let mut peer = Peer {
+            desk: &desk,
+            socket: sockets::Serve::Caller(Socket::Dispatch),
+            site: &site,
+            minter: None,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: Default::default(),
+            stream_broke: false,
+            record: None,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+        };
+        let by = p::Actor::Ours(p::Scope::Full);
+        let handle = site
+            .tickets(&by, p::Caller::new("test.serve"))
+            .expect("a handle");
+        peer.open.insert(0, opened(&by, Open::Tickets(handle)));
+        let mut caller = Caller {
+            stream: theirs,
+            out: Direction::new(),
+            in_bound: Direction::new(),
+            calls: Calls::new(),
+            next: 0,
+        };
+        let key = p::TicketKey::Number(std::num::NonZeroU64::new(7).expect("a number"));
+        let args = encode(&(key, p::Depth::All, None::<p::Window>)).expect("an ask");
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                peer.serve();
+                let _ = ended.send(());
+            });
+            let members = vec![("args".to_string(), args)];
+            caller.put(Kind::Call, 1, call_body("tickets", "ticket", 0, members));
+            // The first bytes show that the whole answer is on its way.
+            let mut head = [0u8; 4];
+            caller.stream.read_exact(&mut head).expect("an answer");
+            let long = u32::from_be_bytes(head) as usize;
+            if long < 700_000 {
+                let mut rest = vec![0u8; long];
+                let _ = caller.stream.read_exact(&mut rest);
+                let _ = caller.stream.shutdown(std::net::Shutdown::Both);
+                panic!("no long answer: {}", String::from_utf8_lossy(&rest));
+            }
+            let over = end.recv_timeout(std::time::Duration::from_secs(10));
+            drop(caller);
+            assert!(over.is_ok(), "the connection's thread waits on");
+        });
     }
 
     /// The same handle answers a later good call after a panic in its method.

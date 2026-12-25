@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use factory_api::Status;
 use factory_api::factory::{Backend, Output};
 use industry_loop::alerts::{self, Alert, Change, Kind, Links, Watch};
+use industry_loop::control::{ReadFrom, stands};
 use industry_loop::tick::Memory;
 use serde_json::{Value, json};
 
@@ -84,7 +85,8 @@ impl Run {
     }
 
     fn turn(&mut self, s: &Status, now: i64) -> &[Alert] {
-        let next = alerts::observe(&self.watch, s, "web", &self.set, &LINKS, now);
+        let left = stands(&s.limit, ReadFrom::Factory, now);
+        let next = alerts::observe(&self.watch, s, left, "web", &self.set, &LINKS, now);
         for c in alerts::changes(&self.watch.alerts, &next.alerts) {
             self.lines.push(c.line("web"));
         }
@@ -157,6 +159,19 @@ fn the_host_flag_is_the_only_pause_switch() {
         "Takes no new work: paused by the flag tehas pause wrote: weekend. To end it: tehas resume on the factory."
     );
 
+    // The factory's words are one line of the alert.
+    let lines = status(|v| {
+        v["paused"] = json!({"local": true, "label": false});
+        v["hold"] = json!({"why": "pause", "text": "weekend\n  other  up\r\n"});
+    });
+    let mut r = Run::new(defaults());
+    r.turn(&lines, T0);
+    let a = r.turn(&lines, T0 + 2 * HOUR).to_vec();
+    assert_eq!(
+        a[0].text,
+        "Takes no new work: weekend   other  up. To end it: tehas resume on the factory."
+    );
+
     // A label alone pauses nothing: the loop keeps the factory running and
     // says nothing about a pause.
     let label = status(|v| v["paused"] = json!({"local": false, "label": true}));
@@ -184,13 +199,49 @@ fn a_limit_industry_sets_is_not_a_pause() {
     // Industry's own limits of 0 expire: a factory held for priority or a
     // budget is not paused, however long.
     let held = status(|v| {
-        v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false, "until": at(T0 + 90)});
+        v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false, "until": at(T0 + 90),
+            "reason": "industry: token budget spent"});
     });
     let mut r = Run::new(defaults());
     for t in 0..10 {
         r.turn(&held, T0 + t * HOUR);
     }
     assert!(r.kinds().is_empty());
+}
+
+/// A limit of 0 cycles that industry did not set is a pause, not a freeze,
+/// and so is a limit file the factory cannot read: each says its way out.
+#[test]
+fn a_limit_industry_leaves_alone_is_a_pause_when_nothing_starts() {
+    let timed = |cycles: u32| {
+        json!({"state": "ok", "cycles": cycles, "plan": true, "until": at(T0 + 9 * HOUR),
+            "reason": "for the demo"})
+    };
+    for (limit, text) in [
+        (
+            timed(0),
+            Some(format!(
+                "Takes no new work: a limit of 0 cycles that industry did not set stands until {}. To end it: tehas limit clear on the factory.",
+                at(T0 + 9 * HOUR)
+            )),
+        ),
+        (
+            json!({"state": "unreadable"}),
+            Some(
+                "Takes no new work: it cannot read its limit file, and industry leaves that file alone. To end it: tehas limit clear on the factory."
+                    .to_owned(),
+            ),
+        ),
+        (timed(1), None),
+    ] {
+        let s = status(|v| v["limit"] = limit.clone());
+        let mut r = Run::new(defaults());
+        r.turn(&s, T0);
+        let a = r.turn(&s, T0 + 2 * HOUR).to_vec();
+        let said: Vec<(Kind, String)> = a.into_iter().map(|a| (a.kind, a.text)).collect();
+        let want: Vec<(Kind, String)> = text.map(|t| (Kind::Paused, t)).into_iter().collect();
+        assert_eq!(said, want, "{limit}");
+    }
 }
 
 #[test]

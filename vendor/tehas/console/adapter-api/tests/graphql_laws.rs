@@ -17,7 +17,8 @@ use tehas_adapter_api::http::grant::{
 };
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
 use tehas_adapter_api::http::{Begin, Gate};
-use tehas_ports::{At, Secret, Token};
+use tehas_adapter_api::words::{Cause, Stamp};
+use tehas_ports::{At, Scope, Secret, Sent, Token};
 
 const EXTRAS: &str = "query TicketExtras($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { id title } } }";
 
@@ -36,6 +37,8 @@ struct FakeWire {
     urls: Vec<String>,
     /// The answers given before the plain one, in order.
     script: VecDeque<Incoming>,
+    /// Whether it stands as the way through an industry's gateway.
+    upstream: bool,
 }
 
 impl Wire for FakeWire {
@@ -51,13 +54,20 @@ impl Wire for FakeWire {
         }))
     }
     fn upstream(&self) -> bool {
-        false
+        self.upstream
     }
 }
 
 struct FakeKeys;
 
 impl Keys for FakeKeys {
+    fn stamp(&self) -> Stamp {
+        Stamp {
+            request: Some([9; 16]),
+            scope: Some(Scope::Full),
+            resolved: vec![(s("api.example.com"), vec![[192, 0, 2, 1].into()])],
+        }
+    }
     fn factory(&mut self, _call: &str, _by: std::time::Instant) -> Option<Token> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -2193,4 +2203,115 @@ fn a_variable_named_by_the_reachs_locators_never_comes_from_the_port_call() {
     let mut g = gate();
     g.begin(call(routes, 0), soon(), None)
         .expect("the same name is none of the host's locator words");
+}
+
+/// An answer of the site, of `status`.
+fn site(status: u16) -> Incoming {
+    Incoming {
+        status,
+        headers: vec![],
+        body: b"{\"data\":{}}".to_vec(),
+        peer: None,
+    }
+}
+
+const DENIED: u16 = 403;
+const BAD: u16 = 502;
+
+/// A gateway's refusal by `word`, as it writes one.
+fn gateway(word: &str) -> Incoming {
+    Incoming {
+        status: DENIED,
+        headers: vec![
+            (s("content-type"), s("text/plain")),
+            (s("tehas-upstream-error"), s(word)),
+        ],
+        body: b"a line\n".to_vec(),
+        peer: None,
+    }
+}
+
+/// A call of the two queries, by a gateway or not, whose answers are
+/// `script`: what the second query came back as, and its record.
+fn second(upstream: bool, script: Vec<Incoming>) -> (Result<(u16, Vec<u8>), Error>, Decision) {
+    let mut g = gate();
+    g.wire_mut().upstream = upstream;
+    g.wire_mut().script.extend(script);
+    g.begin(reads(), soon(), None).unwrap();
+    let first = g.request(post(&named("TicketExtras")));
+    let got = match first {
+        Ok(_) => g.request(post(&named("Labels"))),
+        first => first,
+    };
+    let last = g.records().last().expect("a record").decision;
+    (got.map(|a| (a.status, a.body)), last)
+}
+
+const UNKNOWN_QUERY: Decision = Decision::Failed(Fault::Upstream(Sent::Maybe, Cause::Query));
+
+/// A gateway older than the release does not take its newer queries. The
+/// call ends as the older query left it: a failure of the site with its
+/// status, any other answer as one that is too large.
+#[test]
+fn a_query_the_gateway_does_not_take_leaves_the_answer_before_it() {
+    for told in [500, BAD, 503, 504] {
+        let (got, last) = second(true, vec![site(told), gateway("board")]);
+        assert_eq!(
+            got.map_err(|e| format!("{e:?}")),
+            Ok((told, b"{}".to_vec()))
+        );
+        assert_eq!(last, UNKNOWN_QUERY, "{told}");
+    }
+    let (got, last) = second(true, vec![site(200), gateway("board")]);
+    assert!(matches!(got, Err(Error::TooLarge)), "{got:?}");
+    assert_eq!(last, UNKNOWN_QUERY);
+}
+
+/// A query not taken is asked of the gateway once in a call, and again in
+/// the next.
+#[test]
+fn a_query_not_taken_is_sent_once_in_a_call() {
+    let mut g = gate();
+    g.wire_mut().upstream = true;
+    for _ in 0..2 {
+        g.wire_mut().seen.clear();
+        g.wire_mut().script.extend([site(BAD), gateway("board")]);
+        g.begin(reads(), soon(), None).unwrap();
+        for name in ["TicketExtras", "Labels", "Labels", "Labels"] {
+            let got = g.request(post(&named(name))).map(|a| a.status);
+            assert_eq!(got.ok(), Some(BAD), "{name}");
+        }
+        assert_eq!(g.wire().seen.len(), 2);
+        g.end();
+    }
+}
+
+/// The word is a gateway's for more than an unknown query. On a call's
+/// first query it stays a refusal like one nobody knows, and so does any
+/// other word on a later one.
+#[test]
+fn the_word_on_a_calls_first_query_names_no_query() {
+    let (got, last) = second(true, vec![gateway("board")]);
+    assert!(matches!(got, Err(Error::Unavailable(_))), "{got:?}");
+    let other = Decision::Failed(Fault::Upstream(Sent::Maybe, Cause::Other));
+    assert_eq!(last, other);
+    let (got, last) = second(true, vec![site(BAD), gateway("boards")]);
+    assert!(matches!(got, Err(Error::Unavailable(_))), "{got:?}");
+    assert_eq!(last, other);
+}
+
+/// The site's own refusal, and the word from anyone but a gateway, are the
+/// answer as it came.
+#[test]
+fn a_refusal_of_the_site_itself_is_the_sites_answer() {
+    for (upstream, refusal) in [
+        (true, site(DENIED)),
+        (false, gateway("board")),
+        (false, site(DENIED)),
+    ] {
+        let body = refusal.body.clone();
+        let (got, last) = second(upstream, vec![site(BAD), refusal]);
+        assert_eq!(got.map_err(|e| format!("{e:?}")), Ok((DENIED, body)));
+        assert_eq!(last, Decision::Answered, "{upstream}");
+    }
 }

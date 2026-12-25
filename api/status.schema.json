@@ -46,7 +46,7 @@
         "running": {"type": "integer", "minimum": 0},
         "cycles": {"type": ["integer", "null"], "minimum": 0, "description": "The allowance; null before the factory's first decision."},
         "plan": {"type": ["boolean", "null"]},
-        "why": {"type": ["string", "null"], "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard."},
+        "why": {"type": ["string", "null"], "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard, under a limit industry did not set."},
         "held": {"type": "integer", "description": "Seconds held for priority."},
         "passed_over": {"type": "boolean"},
         "waiting": {"type": ["integer", "null"], "minimum": 0},

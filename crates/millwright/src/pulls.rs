@@ -24,6 +24,7 @@ use tehas_ports::{
     Site, State, TicketDigest, TicketKey, Unread, Window,
 };
 
+use crate::by_hand;
 use crate::site::{self, OPERATOR, Said};
 
 /// The mark of the label whose newest event is when a cycle stopped,
@@ -56,7 +57,7 @@ pub fn api_of(api: &str, repo: &str) -> Result<(), String> {
 
 /// A login: `<name>`, or `<slug>[bot]` for an app.
 pub fn is_login(login: &str) -> bool {
-    queue::login::is_login(queue::login::login_slug(login))
+    queue::login::is_login_or_bot(login)
 }
 
 /// The factory's open pull requests, read once for a verb, with the
@@ -332,10 +333,14 @@ pub async fn keep(site: &Arc<dyn Site>, said: &Said, f: &Factorys) -> Vec<String
             }
             if let Some(title) = title {
                 let did = w.edit_change(change, Some(&title), None, &MarkerEdit::default());
+                let facts = || h.code_host(&OPERATOR).and_then(|mut c| c.facts());
                 out.push((
                     no,
                     match did {
                         Ok(_) => format!("titled #{no} {title}"),
+                        Err(Outcome::Forbidden) if by_hand::shut(&facts()) => {
+                            format!("left #{no} its title: the repository is public")
+                        }
                         Err(o) => format!("failed #{no} {}", o.line()),
                     },
                 ));

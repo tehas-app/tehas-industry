@@ -1270,7 +1270,7 @@ fn every_chat_item_carries_its_text() {
         ),
     ];
     let others = [row(6, "mallory", ChatKind::Press, "mallory held this")];
-    let items = workshop_sync::ticket_chat::thread(&own, &others, &[], "jules");
+    let items = workshop_sync::ticket_chat::thread(&own, &others, &[]);
     assert_eq!(items.len(), 6, "{items:?}");
     for item in &items {
         assert!(
@@ -1300,7 +1300,7 @@ fn a_mixed_case_person_s_own_press_shows_once() {
         row(2, "JuleS", ChatKind::Press, "JuleS assigned this"),
         row(6, "mallory", ChatKind::Press, "mallory held this"),
     ];
-    let items = workshop_sync::ticket_chat::thread(&own, &presses, &[], "jules");
+    let items = workshop_sync::ticket_chat::thread(&own, &presses, &[]);
     let texts: Vec<&str> = items.iter().filter_map(|i| i["text"].as_str()).collect();
     assert_eq!(
         texts,

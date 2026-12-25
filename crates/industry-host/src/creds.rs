@@ -442,7 +442,8 @@ pub fn set<R: Runner>(
 /// mostly for. Every name is checked before anything is written: one bad
 /// name refuses them all. The layer is written once and each unit restarted
 /// once, however many names go, so a run of removals does not hit systemd's
-/// start limit.
+/// start limit. When the layer sets none of the names, the copies that an
+/// earlier unset left in the workshop's container go ([`take_what_is_left`]).
 pub fn unset<R: Runner>(
     r: &R,
     l: &Layout,
@@ -457,6 +458,7 @@ pub fn unset<R: Runner>(
     let mut text = read(r, l, &layer)?;
     let there = names(&text);
     let mut problems = Vec::new();
+    let mut absent: Vec<&str> = Vec::new();
     for (i, name) in names_out.iter().enumerate() {
         if names_out[..i].contains(name) {
             continue;
@@ -464,12 +466,24 @@ pub fn unset<R: Runner>(
         match without(&text, name) {
             Err(e) => problems.push(e),
             Ok(_) if !there.iter().any(|n| n == name) => {
-                problems.push(format!("{name} is not set in {layer}"));
+                problems.push(not_set(name, &layer));
+                absent.push(name);
             }
             Ok(t) => text = t,
         }
     }
     if !problems.is_empty() {
+        if names_out.iter().all(|n| absent.contains(n)) {
+            return take_what_is_left(r, l, &layer, &text, &absent, say);
+        }
+        let left = service_containers::workshop::given(&absent);
+        if workshop_reads(&layer) && !left.is_empty() {
+            problems.push(format!(
+                "nothing was changed. If an earlier unset left a copy in the workshop, {}, with \
+                 no name that is set, takes it out",
+                unset_command(&left.join(" "), &layer)
+            ));
+        }
         return Err(problems.join("\n"));
     }
     let mut gone: Vec<&str> = Vec::new();
@@ -481,10 +495,303 @@ pub fn unset<R: Runner>(
     take_out(r, l, &layer, &text, &gone, "names", say)
 }
 
-/// Whether `workshop create` reads `layer`: the shared one with
-/// millwright's over it ([`elevate_workshop`]).
+fn not_set(name: &str, layer: &str) -> String {
+    format!("{name} is not set in {layer}")
+}
+
+/// The layers `workshop create` reads: the shared one with millwright's over
+/// it ([`elevate_workshop`]).
+fn workshop_layers() -> [String; 2] {
+    [layer(None), layer(Some(settings::MILLWRIGHT))]
+}
+
+/// Whether `workshop create` reads `layer`.
 fn workshop_reads(layer: &str) -> bool {
-    layer == self::layer(None) || layer == self::layer(Some(settings::MILLWRIGHT))
+    workshop_layers().iter().any(|l| l == layer)
+}
+
+/// The command that takes `names` out of `layer`, one the workshop reads.
+fn unset_command(names: &str, layer: &str) -> String {
+    let of = if layer == self::layer(None) {
+        String::new()
+    } else {
+        format!(" --factory {}", settings::MILLWRIGHT)
+    };
+    format!("sudo industry secrets unset {names}{of}")
+}
+
+/// Those of `names` that `workshop create` would give the workshop
+/// ([`still_set`]).
+fn still_given<'a, R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    text: &str,
+    names: &[&'a str],
+) -> Result<Vec<(&'a str, String)>, String> {
+    let names: Vec<&'a str> = names
+        .iter()
+        .copied()
+        .filter(|n| service_containers::workshop::given_by_create(n))
+        .collect();
+    still_set(r, l, layer, text, &names)
+}
+
+/// Those of `names` that a layer `workshop create` reads sets, each with
+/// that layer: `text` is what `layer` holds.
+fn still_set<'a, R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    text: &str,
+    names: &[&'a str],
+) -> Result<Vec<(&'a str, String)>, String> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let [shared, own] = workshop_layers();
+    let other = if layer == shared { own } else { shared };
+    let there = [
+        (self::names(text), layer.to_owned()),
+        (self::names(&read(r, l, &other)?), other),
+    ];
+    Ok(names
+        .iter()
+        .filter_map(|n| {
+            let (_, of) = there.iter().find(|(set, _)| set.iter().any(|s| s == n))?;
+            Some((*n, of.clone()))
+        })
+        .collect())
+}
+
+/// Every name of each of `names`, each once.
+fn all_spellings<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    let mut out: Vec<&'a str> = Vec::new();
+    for n in names
+        .iter()
+        .flat_map(|n| service_containers::workshop::spellings(n))
+    {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// What [`service_containers::workshop::forget_copies`] could not do, with
+/// the unset that goes on for those of `asked` a copy of which may still
+/// stand. A secret with two names is named once. A name that a layer still
+/// sets is never in that command, which would take it out of the layer: the
+/// words say which files may stand and what the next create does. Where the
+/// layers cannot be read, only what was asked for is in it.
+fn held<R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    text: &str,
+    e: &service_containers::workshop::Held,
+    asked: &[&str],
+) -> String {
+    use service_containers::workshop::{files_of, given_by_create, spellings};
+    let mut out = e.why.clone();
+    let set = still_set(r, l, layer, text, &e.left);
+    if let Ok(set) = &set {
+        for (n, of) in set {
+            let then = if given_by_create(n) {
+                "writes it again from the secrets"
+            } else {
+                "takes it out"
+            };
+            out.push_str(&format!(
+                "\n{n} is still set in {of}: its copy may still stand at {}, and the next sudo \
+                 industry workshop create {then}",
+                files_of(n).join(" or ")
+            ));
+        }
+    }
+    let safe = |s: &str, n: &str| match &set {
+        Ok(set) => !set.iter().any(|(t, _)| *t == s),
+        Err(_) => s == n,
+    };
+    let again: Vec<&str> = asked
+        .iter()
+        .filter_map(|n| {
+            let names = spellings(n);
+            names
+                .into_iter()
+                .find(|s| e.again.contains(s) && safe(s, n))
+        })
+        .collect();
+    if !again.is_empty() {
+        out.push_str(&format!(
+            "\nonce that is mended, run {} again: it takes away what is left in the workshop, \
+             though {layer} no longer sets it, and exits 1 when nothing is",
+            unset_command(&again.join(" "), layer)
+        ));
+    }
+    out
+}
+
+/// ", and if its file was removed by hand" with the command, for a secret
+/// `n` no copy was found of while its program runs on; else nothing.
+fn if_removed_by_hand(n: &str, done: &service_containers::workshop::Forgotten) -> String {
+    if !done.idle.contains(&n) {
+        return String::new();
+    }
+    service_containers::workshop::restart_command(n).map_or_else(String::new, |c| {
+        format!(". If its file was removed by hand, restart the program that read it: {c}")
+    })
+}
+
+/// What the workshop waits for, for each of `asked` that no copy is left
+/// of: the next create when a layer gives the secret under one of its names
+/// (`set`), else a new value. Where no copy was `found` nothing is said,
+/// unless the secret `was_set` until now and no layer gives it any more. The
+/// settings are not read here, so each line says that it holds while they
+/// ask for the secret.
+fn say_what_it_waits_for(
+    asked: &[&str],
+    found: &[&str],
+    left: &[&str],
+    set: &[(&str, String)],
+    was_set: bool,
+    say: &mut impl FnMut(&str),
+) {
+    use service_containers::workshop::{given_by_create, spellings};
+    let relays = settings::gateway_key_env(settings::MILLWRIGHT);
+    for n in asked.iter().filter(|n| given_by_create(n)) {
+        let names = spellings(n);
+        let taken = names.iter().any(|s| found.contains(s));
+        if !(taken || was_set) || names.iter().any(|s| left.contains(s)) {
+            continue;
+        }
+        let program = if **n == *relays {
+            "the workshop's relay"
+        } else {
+            "the workshop"
+        };
+        if let Some((t, _)) = set.iter().find(|(s, _)| names.contains(s)) {
+            if taken {
+                say(&format!(
+                    "while the settings ask for {n}, {program} does not start until sudo \
+                     industry workshop create has run, which gives it {t}"
+                ));
+            }
+        } else {
+            say(&format!(
+                "while the settings ask for {n}, {program} does not start without it, and sudo \
+                 industry workshop create stops with 78: set a new value with sudo industry \
+                 secrets set {n}, or take what asks for it out of the settings, then run sudo \
+                 industry workshop create"
+            ));
+        }
+    }
+}
+
+/// The words for a host whose workshop has no container.
+const NO_WORKSHOP: &str = "no workshop container here, so nothing was taken out of one";
+
+/// The workshop's copies of `absent` taken away, names that `layer`, which
+/// holds `text`, does not set: an unset before this one took them out of the
+/// layer and could not take the copies, or was an earlier release's, which
+/// left them. It ends well only when a copy of every secret was found and is
+/// gone. A name with none is the error it is anywhere, so a typo is not
+/// taken for a removal. A name that a layer still sets keeps its copy, since
+/// the workshop has it from there.
+fn take_what_is_left<R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    text: &str,
+    absent: &[&str],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    use service_containers::workshop::{forget_copies, given, spellings};
+    let copied = if workshop_reads(layer) {
+        given(absent)
+    } else {
+        Vec::new()
+    };
+    let mut problems: Vec<String> = absent
+        .iter()
+        .filter(|n| !copied.contains(n))
+        .map(|n| not_set(n, layer))
+        .collect();
+    let mut rest = Vec::new();
+    let mut set = Vec::new();
+    match still_given(r, l, layer, text, &all_spellings(&copied)) {
+        Ok(still) => {
+            set = still;
+            let of = |n: &str| set.iter().find(|(s, _)| *s == n);
+            problems.extend(copied.iter().filter_map(|n| of(n)).map(|(n, other)| {
+                format!(
+                    "{}, but in {other}, and the next sudo industry workshop create gives the \
+                     workshop that one: if it has to go too, run {}",
+                    not_set(n, layer),
+                    unset_command(n, other)
+                )
+            }));
+            rest = copied.into_iter().filter(|n| of(n).is_none()).collect();
+        }
+        Err(e) => {
+            problems.extend(copied.iter().map(|n| not_set(n, layer)));
+            problems.push(format!(
+                "the workshop's copies are left as they are, since it may have them from its \
+                 other layer: {e}"
+            ));
+        }
+    }
+    let take: Vec<&str> = all_spellings(&rest)
+        .into_iter()
+        .filter(|n| !set.iter().any(|(s, _)| s == n))
+        .collect();
+    if !take.is_empty() {
+        match forget_copies(r, &take, say) {
+            Ok(done) => {
+                for n in rest {
+                    let twin = set.iter().find(|(s, _)| spellings(n).contains(s));
+                    let kept = twin.map(|(t, of)| {
+                        format!(
+                            "{t} is set in {of}, and the next sudo industry workshop create \
+                             gives the workshop that one: if it has to go too, run {}",
+                            unset_command(t, of)
+                        )
+                    });
+                    if spellings(n).iter().any(|s| done.found.contains(s)) {
+                        say(&format!(
+                            "{}: what an earlier unset left in the workshop is taken away now",
+                            not_set(n, layer)
+                        ));
+                        match kept {
+                            Some(kept) => say(&kept),
+                            None => say_what_it_waits_for(&[n], &done.found, &[], &[], false, say),
+                        }
+                        continue;
+                    }
+                    let none = if done.here {
+                        "the workshop's container holds no copy of it"
+                    } else {
+                        NO_WORKSHOP
+                    };
+                    let mut line = format!("{}, and {none}", not_set(n, layer));
+                    if let Some(kept) = kept {
+                        line.push_str(&format!("; {kept}"));
+                    }
+                    line.push_str(&if_removed_by_hand(n, &done));
+                    problems.push(line);
+                }
+            }
+            Err(e) => {
+                problems.extend(rest.iter().map(|n| not_set(n, layer)));
+                problems.push(held(r, l, layer, text, &e, &rest));
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
 }
 
 /// Remove line `n` of one layer, as [`unset`] removes a name: for a line that
@@ -530,8 +837,10 @@ fn unset_layer(factory: Option<&str>) -> Result<String, String> {
 
 /// Write the layer, which is there, as `text`, which no longer holds `gone`,
 /// and restart its readers once. `what` is the word for what went. When the
-/// workshop reads the layer, its container then loses its copy of each
-/// sign-in that went, so none is left there (tehas-app/tehas-industry#3162).
+/// workshop reads the layer, its container then loses its copies of each
+/// secret that went, so none is left there (tehas-app/tehas-industry#3162,
+/// tehas-app/tehas-industry#3202), also when a reader did not restart: the
+/// error says all that went wrong.
 fn take_out<R: Runner>(
     r: &R,
     l: &Layout,
@@ -545,10 +854,12 @@ fn take_out<R: Runner>(
     for g in gone {
         say(&format!("{g} removed from {layer}"));
     }
-    restart_readers(r, layer, say).map_err(|e| kept_at(e, layer, kept.as_deref()))?;
+    let mut problems: Vec<String> = restart_readers(r, layer, say).err().into_iter().collect();
     if workshop_reads(layer) {
-        service_containers::workshop::forget_sign_in(r, gone, say)
-            .map_err(|e| kept_at(e, layer, kept.as_deref()))?;
+        problems.extend(take_copies(r, l, layer, text, gone, say).err());
+    }
+    if !problems.is_empty() {
+        return Err(kept_at(problems.join("\n"), layer, kept.as_deref()));
     }
     // A name is often removed because it leaked; the copy still holds it.
     if let Some(k) = kept {
@@ -557,6 +868,63 @@ fn take_out<R: Runner>(
         ));
     }
     Ok(())
+}
+
+/// The workshop's copies of the secrets among `gone` taken away, which
+/// `layer`, holding `text` now, no longer sets: a secret with two names
+/// loses the copies under both. A word on each name that a layer still
+/// gives the workshop.
+fn take_copies<R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    text: &str,
+    gone: &[&str],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    use service_containers::workshop::{forget_copies, given, spellings};
+    let given = given(gone);
+    if given.is_empty() {
+        return Ok(());
+    }
+    let every = all_spellings(&given);
+    let done = forget_copies(r, &every, say);
+    match &done {
+        Ok(done) if !done.here => say(NO_WORKSHOP),
+        Ok(done) => {
+            for n in &given {
+                if !spellings(n).iter().any(|s| done.found.contains(s)) {
+                    say(&format!(
+                        "the workshop's container held no copy of {n}{}",
+                        if_removed_by_hand(n, done)
+                    ));
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    match still_given(r, l, layer, text, &every) {
+        Ok(still) => {
+            let (found, left, here): (&[&str], &[&str], bool) = match &done {
+                Ok(done) => (&done.found, &[], done.here),
+                Err(e) => (&e.found, &e.left, true),
+            };
+            say_what_it_waits_for(&given, found, left, &still, here, say);
+            for (n, of) in still {
+                say(&format!(
+                    "{n} is still set in {of}, and the next sudo industry workshop create gives \
+                     it to the workshop again: if it has to go too, run {}",
+                    unset_command(n, &of)
+                ));
+            }
+        }
+        Err(e) => say(&format!(
+            "cannot tell whether the workshop's other layer still sets {}: {e}",
+            every.join(" or ")
+        )),
+    }
+    done.map(|_| ())
+        .map_err(|e| held(r, l, layer, text, &e, &given))
 }
 
 /// Restart the running units that read `layer`, so they see it changed.
@@ -800,18 +1168,67 @@ pub fn end(code: Option<i32>) -> End {
     }
 }
 
+/// The unit a factory command runs in, alone its own: `rest` as [`elevate`]
+/// has it, and `pid` of the command that waits for it.
+pub fn factory_unit(rest: &[String], pid: u32) -> String {
+    let mut words = rest[..rest.len().min(2)].join("-");
+    words.retain(|c| c.is_ascii_alphanumeric() || c == '-');
+    format!("industry-factory-{words}-{pid}.service")
+}
+
 /// What to say when a factory command on the elevated line was stopped:
-/// the same command run again finishes the work. An upgrade left the
-/// factory drained, and says so (#2942). `rest` is what
-/// [`elevate`] was given.
+/// the same command run again finishes the work. A create or an upgrade said
+/// itself what it left, a drained factory too (#2942); any other command
+/// hears no signal and is [`cut_factory`]. `rest` is what [`elevate`] was
+/// given.
 pub fn stopped_factory(rest: &[String]) -> String {
-    let left = if rest.first().map(String::as_str) == Some("upgrade") {
-        "the factory stays drained; "
-    } else {
-        ""
-    };
+    if let Some(cut) = cut_factory(rest) {
+        return format!("the run was stopped by a signal before its end: {cut}");
+    }
     format!(
-        "the run was stopped by a termination signal: {left}run sudo industry factory {} again",
+        "the run was stopped by a signal before its end; its lines above say how far it came, what it put back and whether the factory stands drained. Run sudo industry factory {} again to go on",
+        rest.join(" ")
+    )
+}
+
+/// What an end by a signal leaves of the command `rest`: none for a create or
+/// an upgrade, which end in order.
+fn cut_factory(rest: &[String]) -> Option<String> {
+    let word = |n: usize| rest.get(n).map_or("", String::as_str);
+    let drained = match word(0) {
+        "create" | "upgrade" => return None,
+        "drain" => format!(
+            " The factory may stand drained: sudo industry factory undrain {} lets it go on.",
+            word(1)
+        ),
+        // A stop starts only on a factory that is drained.
+        "stop" => format!(
+            " The factory is still drained and its machine may be stopped: sudo industry factory start {0}, then sudo industry factory undrain {0}, lets it go on.",
+            word(1)
+        ),
+        _ => String::new(),
+    };
+    Some(format!(
+        "it was cut where it stood; nothing was put back.{drained} sudo industry factory {} run again goes on, or says what to put right first",
+        rest.join(" ")
+    ))
+}
+
+/// The command that ends `unit`, that one alone, and returns once it has ended.
+pub fn stop_unit(unit: &str) -> std::process::Command {
+    let words = argv_owners::systemd_argv("stop", &[], unit);
+    let mut stop = std::process::Command::new(words[0]);
+    stop.args(&words[1..]);
+    stop
+}
+
+/// What to say when the work did not end in the time it had for it.
+pub fn killed_factory(rest: &[String]) -> String {
+    if let Some(cut) = cut_factory(rest) {
+        return format!("the run was asked to end but did not end in order: {cut}");
+    }
+    format!(
+        "the run was asked to end but did not end in order: what it had begun may not be put back, an upgrade's factory may stand drained and its timers may be off. Run sudo industry factory {} again: it goes on, or says what to put right first",
         rest.join(" ")
     )
 }

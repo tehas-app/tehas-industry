@@ -15,7 +15,7 @@ use std::io;
 use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
@@ -33,14 +33,17 @@ use queue::{BlockedLink, Held, Linked, Note, Notice, Says, held_by, last_marker,
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use redact::Known;
 use tehas_ports::{
-    Account, Actor, At, BlockerState, BoardAsk, Bound, ChangeNo, ChangeStates, Credentials, Depth,
-    GitRemote, Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref, Scope, Site,
-    TicketKey, TicketState, Unread, Window, WorkItem,
+    Account, AccountKind, Actor, At, BlockerState, BoardAsk, Bound, ChangeNo, ChangeStates,
+    Comment, CommentId, Credentials, Depth, GitRemote, Happened, HappenedKind, Item as PortItem,
+    Login, Mark, OpenWork, Outcome, Realm, Ref, Scope, Site, TicketKey, TicketState, Unread,
+    Window, WorkItem,
 };
 
+use crate::holders::{self, Holders, Judged};
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
 use crate::watch::SiteOf;
+use crate::whose_text::{self, Epics, NO_EPIC, NO_LIST};
 
 use queue::ticket::{EPIC, READY, RUNNING};
 
@@ -120,6 +123,7 @@ pub fn open_bound() -> Bound {
 pub struct QueueSite {
     pub site: Arc<dyn Site>,
     pub me: Me,
+    pub holders: Holders,
 }
 
 impl QueueSite {
@@ -129,6 +133,7 @@ impl QueueSite {
         QueueSite {
             site,
             me: Me::known(),
+            holders: Holders::default(),
         }
     }
 }
@@ -143,7 +148,7 @@ type Hand = Arc<dyn Fn(u64, &str) + Send + Sync>;
 /// App's, which fails closed.
 #[derive(Clone)]
 pub struct Me {
-    known: Arc<std::sync::Mutex<bool>>,
+    known: Arc<Mutex<bool>>,
     hand: Hand,
 }
 
@@ -151,7 +156,7 @@ impl Me {
     /// The site knows it.
     pub fn known() -> Me {
         Me {
-            known: Arc::new(std::sync::Mutex::new(true)),
+            known: Arc::new(Mutex::new(true)),
             hand: Arc::new(|_, _| ()),
         }
     }
@@ -161,7 +166,7 @@ impl Me {
     /// login the login, once a sync reads them.
     pub fn unread(hand: impl Fn(u64, &str) + Send + Sync + 'static) -> Me {
         Me {
-            known: Arc::new(std::sync::Mutex::new(false)),
+            known: Arc::new(Mutex::new(false)),
             hand: Arc::new(hand),
         }
     }
@@ -286,7 +291,7 @@ pub fn number_of(key: &TicketKey) -> Option<u64> {
     }
 }
 
-fn number(item: &WorkItem) -> Option<u64> {
+pub(crate) fn number(item: &WorkItem) -> Option<u64> {
     number_of(&item.ticket.digest.key)
 }
 
@@ -397,7 +402,8 @@ fn sub_tickets(item: &WorkItem) -> Vec<u64> {
 /// An epic's parts in order, by the rule the adapter's `chain` uses: its
 /// sub-issues, else the numbers of its last blocked marker, else the `#N`
 /// of its text's list items. As in `chain`, a marker by any account gives
-/// the parts: this is the epic's shape, not a hold.
+/// the parts, once [`Epics::settle`] left those that count: this is the
+/// epic's shape, not a hold.
 pub fn parts(epic: &WorkItem) -> Vec<u64> {
     let sub = sub_tickets(epic);
     if !sub.is_empty() {
@@ -409,9 +415,13 @@ pub fn parts(epic: &WorkItem) -> Vec<u64> {
         .ticket_comments()
         .items
         .iter()
-        .map(|c| c.markers.as_slice());
+        .map(|c| c.markers.as_slice())
+        .filter(|m| whose_text::on(m, NO_LIST).is_none());
     if let Says::On(mark) = last_marker(texts) {
         return unique(mark);
+    }
+    if whose_text::on(&epic.ticket.markers, NO_LIST).is_some() {
+        return Vec::new();
     }
     unique(list_items(&epic.ticket.text))
 }
@@ -654,7 +664,9 @@ pub fn epic_read(item: &WorkItem) -> queue::Read<'_> {
 
 /// Whether industry marks this open ticket `epic` now.
 pub fn epic_to_label(item: &WorkItem) -> bool {
-    is_open(item) && queue::to_label(&epic_read(item))
+    is_open(item)
+        && whose_text::on(&item.ticket.markers, NO_EPIC).is_none()
+        && queue::to_label(&epic_read(item))
 }
 
 /// Whether a ticket is an epic: sub-tickets, the mark `epic`, or a title
@@ -664,7 +676,9 @@ pub fn epic_to_label(item: &WorkItem) -> bool {
 /// other. A ticket being marked is an epic already, so none of its parts
 /// starts on its own in the sync that writes the mark.
 pub fn is_epic(item: &WorkItem) -> bool {
-    has_sub_issues(item) || item.ticket.digest.marks.contains(&Mark::Epic) || epic_to_label(item)
+    let labelled = item.ticket.digest.marks.contains(&Mark::Epic)
+        && whose_text::on(&item.ticket.markers, NO_EPIC).is_none();
+    has_sub_issues(item) || labelled || epic_to_label(item)
 }
 
 /// The queue's view of a factory's open tickets. An epic is an open ticket
@@ -681,8 +695,9 @@ pub fn view(
 }
 
 /// [`view`], each state read by [`state_live`] against `live`. `unread`
-/// are open tickets whose read failed: none of them is in the view, and a
-/// marker that names one still holds, as on an open ticket.
+/// are open tickets whose read failed: none of them is placed in the view
+/// ([`View::unread`] names them), and a marker that names one still holds,
+/// as on an open ticket.
 pub fn view_live(
     items: &[WorkItem],
     repo: &str,
@@ -755,12 +770,18 @@ pub fn view_live(
             Some((n, pr.no.get()))
         })
         .collect();
+    let part_of = |n: &u64| {
+        let names = |e: &&u64| parts(by_number[*e]).contains(n);
+        epic_numbers.iter().find(names).copied()
+    };
+    let unread = unread.iter().map(|n| (*n, part_of(n))).collect();
     View {
         epics,
         loose,
         releases,
         working,
         refreshing,
+        unread,
     }
 }
 
@@ -915,7 +936,7 @@ pub fn hold_of(item: &WorkItem) -> Option<(Hold, i64)> {
         .collect();
     let ready_at = label_events(item)
         .iter()
-        .filter(|e| e.added && e.label == READY)
+        .filter(|e| e.added && e.label == READY && ticket::releases(e.actor.as_ref()))
         .map(|e| e.at)
         .max()
         .and_then(|t| u64::try_from(t).ok());
@@ -927,6 +948,139 @@ pub fn hold_of(item: &WorkItem) -> Option<(Hold, i64)> {
         .max()
         .and_then(|t| i64::try_from(t).ok())?;
     Some((hold, posted))
+}
+
+/// Of each ticket the syncs read: its hold with when its comment was posted,
+/// if it has one, and when a sync read its notes last with none missed. None
+/// where only an older workshop did, which kept no such time.
+pub type KeptHolds = BTreeMap<u64, (Option<(Hold, i64)>, Option<i64>)>;
+
+/// The id of the note [`recall`] puts on a ticket. No site gives it.
+pub const RECALLED: &str = "industry:kept-hold";
+
+/// Whether the read of `item` left out some of its notes.
+pub fn notes_cut(item: &WorkItem) -> bool {
+    let notes = item.ticket_comments();
+    notes.more || notes.items.len() >= COMMENTS_READ
+}
+
+/// Puts the hold among `kept` back on `item` when its notes were cut and
+/// those read hold nothing: the note that holds it may be one of the rest. A
+/// `tehas:ready` put on since releases it, as any hold.
+pub fn recall(item: &mut WorkItem, kept: &KeptHolds) {
+    let held = number(item).and_then(|n| kept.get(&n)?.0.as_ref());
+    let Some((hold, posted)) = held.filter(|_| notes_cut(item) && hold_of(item).is_none()) else {
+        return;
+    };
+    let digest = &item.ticket.digest;
+    let mut note = Comment::new(
+        CommentId::new(RECALLED),
+        At::new(*posted),
+        digest.revision.clone(),
+        digest.link.clone(),
+    );
+    let (body, marker) = ticket::hold(&hold.by, &hold.reason, &hold.waited_on);
+    note.author = Some(Account::new(
+        Realm::CodeHost,
+        Login::new(&hold.by),
+        AccountKind::Unknown,
+    ));
+    note.body = body;
+    note.markers = vec![marker];
+    let same = item.ticket.digest.key.same_item();
+    let own = item.blueprints.iter_mut().find(|b| Some(b.no) == same);
+    match own {
+        Some(b) => b.comments.items.insert(0, note),
+        None => item.notes.items.insert(0, note),
+    }
+}
+
+/// The most tickets one sync reads again with all of their notes, those
+/// untried the longest first. The rest wait for the next.
+const WHOLE_MAX: usize = 5;
+/// How long before a sync kept what it read the read may have been made, in
+/// seconds, the difference of the two hosts' clocks with it.
+const READ_SLACK: i64 = 10 * 60;
+
+/// Reads again, with all of their notes, those of `items` whose read left out
+/// notes no sync has seen: one of those may hold the ticket. Gives those it
+/// did not come to or could not reach, for the next sync.
+async fn missed(q: &QueueSite, items: &mut [WorkItem], kept: &KeptHolds) -> BTreeSet<u64> {
+    let unseen = |item: &WorkItem, n| {
+        let read = kept.get(&n).and_then(|(_, at)| *at);
+        let first = item.ticket_comments().items.first();
+        let since = read
+            .zip(first)
+            .map(|(at, c)| (at - READ_SLACK, c.created.secs()));
+        notes_cut(item) && since.is_none_or(|(at, first)| first > at)
+    };
+    let open: BTreeSet<u64> = items.iter().filter_map(number).collect();
+    let numbered = items.iter_mut().filter_map(|i| Some((number(i)?, i)));
+    let mut due: Vec<(u64, _)> = numbered.filter(|(n, i)| unseen(i, *n)).collect();
+    let mut left: BTreeSet<u64> = due.iter().map(|(n, _)| *n).collect();
+    {
+        let mut tried = q.holders.tried();
+        tried.retain(|n, _| open.contains(n));
+        due.sort_by_key(|(n, _)| (tried.get(n).copied(), *n));
+        due.truncate(WHOLE_MAX);
+        tried.extend(due.iter().map(|(n, _)| (*n, net::now())));
+    }
+    if let Some(line) = waiting(left.len() - due.len()) {
+        eprintln!("industry-workshop: {line}");
+    }
+    let keys: Vec<_> = due
+        .iter()
+        .map(|(_, i)| i.ticket.digest.key.clone())
+        .collect();
+    if keys.is_empty() {
+        return left;
+    }
+    let got = blocking(&q.site, WORKSHOP_SYNC, move |h| {
+        let mut board = h.board(&QUEUE_ACTOR)?;
+        let mut ask = queue_ask();
+        ask.depth = Depth::All;
+        Ok(keys.iter().map(|k| board.work_item(k, &ask)).collect())
+    });
+    let got: Vec<_> = got.await.unwrap_or_else(|o| vec![Err(o)]);
+    for ((n, item), got) in due.into_iter().zip(got) {
+        // One past what a read takes will not read on the next sync either.
+        let past = matches!(got, Err(Outcome::Unread(Unread::Cut | Unread::TooLarge)));
+        if past || got.is_ok() {
+            left.remove(&n);
+        }
+        match got {
+            Ok(whole) => *item = whole,
+            Err(o) => {
+                eprintln!(
+                    "industry-workshop: {}",
+                    outcome_says(&unlooked(n, past), &o)
+                );
+            }
+        }
+    }
+    left
+}
+
+/// What the log says of #`n`, whose older comments did not read. `past`: they
+/// are more than a read takes, or something beside them is, and will be on
+/// the next sync too. A hold that a sync saw before stands either way.
+fn unlooked(n: u64, past: bool) -> String {
+    let then = match past {
+        true => "a hold among them that no sync has seen holds nothing",
+        false => "the next syncs look again for a hold among them",
+    };
+    format!("#{n}: its older comments could not all be read, so {then}")
+}
+
+/// What the log says of the `n` tickets that a sync did not come to.
+fn waiting(n: usize) -> Option<String> {
+    let wait = match n {
+        0 => return None,
+        1 => "1 ticket waits".to_owned(),
+        n => format!("{n} tickets wait"),
+    };
+    let look = "until a sync looks for a hold among older comments";
+    Some(format!("{wait} {look}"))
 }
 
 /// What a sync reads of each open ticket for a managed factory's ticket
@@ -948,6 +1102,7 @@ pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
             let unnamed = crate::ticket_chat::unnamed_of(view, n);
             let mut read = Read::new(n, labels_of(i), events, waits, unnamed, hold);
             read.cut = cut_windows(i);
+            read.notes_cut = notes_cut(i);
             Some(read)
         })
         .collect()
@@ -1051,6 +1206,10 @@ pub struct SyncReport {
     /// Each open ticket as read, by number: a ticket page paints first from
     /// it, before it reads the ticket again.
     pub open: BTreeMap<u64, WorkItem>,
+    /// Whose hold counts (`holders::judge`).
+    pub judged: Judged,
+    /// Which epics' texts do not count.
+    pub epics: Epics,
     /// Each open ticket whose read failed, with how: it is in no view, and
     /// keeps its kept state (never read as closed). [`outcome_clause`] says
     /// it to a person.
@@ -1087,6 +1246,8 @@ pub struct Rules<'a> {
     /// What the last sync learnt of the issues the factory keeps refusing
     /// (`queue::stall`).
     pub stalls: &'a queue::Stalls,
+    /// The holds the last sync kept (`Store::holds`), for [`recall`].
+    pub holds: &'a KeptHolds,
 }
 
 /// How many cycles the factory says are running, from `factory_status`.
@@ -1256,28 +1417,12 @@ async fn send_order(
     Ok(shown)
 }
 
-/// The epics among the open work, as the milestones read them. A ticket
-/// that did not read fails the read: the milestones never place a release
-/// on epics they could not all see.
-pub(crate) fn epics_of(work: &OpenWork) -> Result<Vec<crate::milestones::Epic>, String> {
-    let mut out = Vec::new();
-    for (key, got) in work.items.items() {
-        let item = match got {
-            Ok(item) => item,
-            Err(Outcome::NotFound) => continue,
-            Err(o) => {
-                let n = number_of(key).map_or_else(String::new, |n| format!(" #{n}"));
-                return Err(outcome_says(&format!("the epics' read of{n}"), o));
-            }
-        };
-        let Some(number) = number(item) else {
-            continue;
-        };
-        if !is_open(item) || !is_epic(item) {
-            continue;
-        }
-        out.push(crate::milestones::Epic {
-            number,
+/// The epics among the open `items`, as the milestones read them.
+pub(crate) fn epics_of(items: &[WorkItem]) -> Vec<crate::milestones::Epic> {
+    let epics = items.iter().filter(|i| is_open(i) && is_epic(i));
+    let epic = |item: &WorkItem| {
+        Some(crate::milestones::Epic {
+            number: number(item)?,
             title: title(item),
             milestone: item
                 .ticket
@@ -1286,9 +1431,9 @@ pub(crate) fn epics_of(work: &OpenWork) -> Result<Vec<crate::milestones::Epic>, 
                 .as_ref()
                 .and_then(|t| milestone_of(&t.id)),
             parts: parts(item),
-        });
-    }
-    Ok(out)
+        })
+    };
+    epics.filter_map(epic).collect()
 }
 
 /// The open tickets of an answer that read, and the numbers of those whose
@@ -1513,7 +1658,22 @@ pub async fn sync(
     let (work, read_at) = open_work(q, OPEN_REUSE)
         .await
         .map_err(|o| outcome_says("the open tickets' read", &o))?;
-    let (items, unread) = split_work(&work);
+    let (mut items, unread) = split_work(&work);
+    let missed = match rules.managed {
+        Some(_) => missed(q, &mut items, rules.holds).await,
+        None => BTreeSet::new(),
+    };
+    let judged = holders::judge(q, &items, rules.markers, net::now()).await;
+    let mut epics = Epics::default();
+    for item in &mut items {
+        ticket::settle(item, &judged.strangers);
+        recall(item, rules.holds);
+        epics.settle(item, &judged, rules.markers);
+    }
+    // One that an epic which counts names too moves with that epic.
+    for part in items.iter().filter(|i| is_epic(i)).flat_map(parts) {
+        epics.left_out.remove(&part);
+    }
     let unread_numbers: BTreeSet<u64> = unread.keys().copied().collect();
     let mut view = view_live(
         &items,
@@ -1585,10 +1745,13 @@ pub async fn sync(
     )
     .await?;
     let next = picked.first(rules.lanes, running);
-    let tickets = match rules.managed {
+    let mut tickets = match rules.managed {
         Some(_) => ticket_reads(&items, &view),
         None => Vec::new(),
     };
+    for t in &mut tickets {
+        t.missed = missed.contains(&t.issue);
+    }
     let created = items
         .iter()
         .filter_map(|i| Some((number(i)?, created(i))))
@@ -1607,6 +1770,8 @@ pub async fn sync(
         decisions_unread,
         files_unread,
         order: shown,
+        judged,
+        epics,
         labelled,
         unlabelled,
         tickets,
@@ -1807,4 +1972,27 @@ pub fn pull_pass(
         return stood(format!("{e}"));
     }
     PullPass::Holds(token.to_owned(), minted.token.until, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{unlooked, waiting};
+
+    /// The log names no cause that it does not know, and says nothing of a
+    /// hold that a sync saw before.
+    #[test]
+    fn the_log_says_what_no_sync_has_looked_at() {
+        assert_eq!(
+            unlooked(7, true),
+            "#7: its older comments could not all be read, so a hold among them that no sync has seen holds nothing"
+        );
+        assert_eq!(
+            unlooked(7, false),
+            "#7: its older comments could not all be read, so the next syncs look again for a hold among them"
+        );
+        let wait = "until a sync looks for a hold among older comments";
+        assert_eq!(waiting(0), None);
+        assert_eq!(waiting(1), Some(format!("1 ticket waits {wait}")));
+        assert_eq!(waiting(45), Some(format!("45 tickets wait {wait}")));
+    }
 }

@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use millwright::{ItemSettings, item_parse, item_refused_in_audit, item_run};
 use std::num::NonZeroU64;
-use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World, Wrote};
+use tehas_ports::fake::{
+    BlueprintsOp, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World, Wrote,
+};
 
 use tehas_ports::{
     Act, At, Body, ChangeState, Check, CheckStatus, CloseReason, Conclusion, Happened, Mark,
@@ -34,6 +36,21 @@ fn checks_faulty(w: &World) -> Arc<dyn Site> {
 
 fn project(label: &str) -> Mark {
     Mark::Project(MarkName::new(label).unwrap())
+}
+
+/// A site of `w` where the chat's writes of text and its marks are refused.
+fn takes_no_text(w: &World) -> Faulty<FakeSite> {
+    [
+        Op::Blueprints(BlueprintsOp::Open),
+        Op::Blueprints(BlueprintsOp::Edit),
+        Op::Blueprints(BlueprintsOp::Comment),
+        Op::Tickets(TicketsOp::Close),
+        Op::Tickets(TicketsOp::Mark),
+    ]
+    .into_iter()
+    .fold(Faulty::new(FakeSite::new(w)), |site, op| {
+        site.on(op, Fault::Forbidden)
+    })
 }
 
 /// Runs the verb `args` names on `w`'s site: its exit code, what it
@@ -439,6 +456,97 @@ async fn mark_puts_a_word_on_an_item_and_takes_it_off() {
     );
 }
 
+/// A write refused on a public repository exits 76 and prints for the
+/// person what to do by hand, whole: the sentence, where it goes, and the
+/// text as it was given. Standard error says it was not sent.
+#[tokio::test(flavor = "current_thread")]
+async fn a_text_refused_on_a_public_repository_is_handed_to_the_person() {
+    let dir = TestDir::new("millwright-item-verbs-by-hand");
+    let file = body_file(&dir, "note.md", "one line\n\nand one more\n");
+    let w = World::new()
+        .named(REPO)
+        .blueprint(7, |b| b.title("Export").body("a body\n"));
+    const POSTS: &str = "This repository is public, and this workshop also holds private ones, so the chat posts nothing there. Here is the text, to post yourself.\n\n";
+    const ENDS: &str = "\n\none line\n\nand one more\n";
+    for (args, says) in [
+        (
+            vec!["comment", "7", &file],
+            format!(
+                "{POSTS}Post it as a comment on o/r#7. Where the factory's planner waits for an answer there, your own comment answers it, and so does your press on the ticket's page in the workshop.{ENDS}"
+            ),
+        ),
+        (
+            vec!["open", "A new thing", &file],
+            format!("{POSTS}Open a new issue in o/r with it. Its title: A new thing{ENDS}"),
+        ),
+        (
+            vec!["edit", "7", "--body-file", &file],
+            format!(
+                "This repository is public, and this workshop also holds private ones, so the chat changes nothing there. Here is the text, to put in yourself.\n\nIt takes the place of the whole text of o/r#7.{ENDS}"
+            ),
+        ),
+        (
+            vec!["close", "7", "done"],
+            "This repository is public, and this workshop also holds private ones, so the chat closes nothing there. Close o/r#7 yourself, as completed.\n".to_owned(),
+        ),
+        (
+            vec!["close", "7", "dropped"],
+            "This repository is public, and this workshop also holds private ones, so the chat closes nothing there. Close o/r#7 yourself, as not planned.\n".to_owned(),
+        ),
+    ] {
+        let site: Arc<dyn Site> = Arc::new(takes_no_text(&w));
+        let (code, out, err) = run_at(&site, &args).await;
+        assert_eq!(code, 76, "{args:?}: {err}");
+        assert_eq!(out, says, "{args:?}");
+        assert!(err.contains("not sent, and not to be tried again"), "{err}");
+    }
+    assert!(writes(&w).is_empty(), "nothing was written");
+}
+
+/// On a repository that is private, is archived or gives no facts a refusal
+/// is another's: the write fails, and its line says nothing was written. So
+/// does a mark's on any.
+#[tokio::test(flavor = "current_thread")]
+async fn any_other_refusal_is_a_failed_write() {
+    let dir = TestDir::new("millwright-item-verbs-refused");
+    let file = body_file(&dir, "note.md", "one note\n");
+    let private = World::new()
+        .named(REPO)
+        .private()
+        .blueprint(7, |b| b.title("Export").body("a body\n"));
+    let of = |name: &str| {
+        World::new().named(name).blueprint(7, |b| {
+            b.title("Export").body(
+                "a body
+",
+            )
+        })
+    };
+    let no_facts = takes_no_text(&of(REPO)).on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden);
+    for site in [
+        takes_no_text(&private),
+        takes_no_text(&of(REPO).archived()),
+        no_facts,
+    ] {
+        let site: Arc<dyn Site> = Arc::new(site);
+        for args in [&["comment", "7", &*file][..], &["close", "7", "done"]] {
+            let (code, out, err) = run_at(&site, args).await;
+            assert_eq!((code, out.as_str()), (1, ""), "{args:?}");
+            assert!(
+                err.contains(
+                    "; nothing was written
+"
+                ),
+                "{args:?}: {err}"
+            );
+        }
+    }
+    let public = World::new().named(REPO).ticket(7, |t| t.title("an item"));
+    let site: Arc<dyn Site> = Arc::new(takes_no_text(&public));
+    let (code, out, _) = run_at(&site, &["mark", "7", "+urgent"]).await;
+    assert_eq!((code, out.as_str()), (1, ""), "a mark");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_word_that_is_not_there_is_refused() {
     let w = World::new().named(REPO).ticket(7, |t| t.title("an item"));
@@ -750,5 +858,70 @@ fn env(pairs: &[(&'static str, &str)]) -> impl Fn(&str) -> Option<String> {
             .iter()
             .find(|(key, _)| key == k)
             .map(|(_, v)| v.clone())
+    }
+}
+
+/// A text that holds what looks like a key is not written, by any of the
+/// three verbs that write one, in the title too: the verb ends with 65 and
+/// names the shape, never the value.
+#[tokio::test(flavor = "current_thread")]
+async fn a_text_that_looks_like_a_key_is_not_written() {
+    let w = World::new()
+        .named(REPO)
+        .blueprint(7, |b| b.title("Export").body("the old body\n"));
+    let d = TestDir::new("item-key");
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let held = body_file(&d, "held.md", &format!("a line\nsee {key}\nmore\n"));
+    let plain = body_file(&d, "plain.md", "a plain text\n");
+    let title = format!("the key {key}");
+    for args in [
+        ["edit", "7", "--body-file", held.as_str()].as_slice(),
+        &["comment", "7", &held],
+        &["open", "a title", &held],
+        &["open", &title, &plain],
+    ] {
+        let (code, out, err) = run(&w, args).await;
+        assert_eq!(code, 65, "{args:?}: {err}");
+        assert!(out.is_empty(), "{out}");
+        assert!(err.contains("looks like a token or key"), "{err}");
+        assert!(!err.contains(&key), "{err}");
+        let line = if args[1] == title { 1 } else { 2 };
+        assert!(err.contains(&format!(", line {line}: ")), "{err}");
+    }
+    assert!(writes(&w).is_empty(), "{:?}", writes(&w));
+}
+
+/// An edit is refused for what it brings in alone: a line that the item held
+/// before, whatever it looks like, does not stand in the way of the rest.
+#[tokio::test(flavor = "current_thread")]
+async fn an_edit_is_refused_only_for_a_line_the_item_did_not_hold() {
+    let pem = |body: &str| {
+        let edge = |w: &str| format!("-----{w} PRIVATE KEY-----");
+        format!("{}\n{body}\n{}\n", edge("BEGIN"), edge("END"))
+    };
+    let had = "cache key: v2-linux-x64-node22\r\nAPI_KEY=changeme1\r\n";
+    let old = format!("{had}{}", pem(&"QUJD".repeat(12)));
+    let d = TestDir::new("item-key-edit");
+    for (n, (text, line)) in [
+        (format!("a new line\n{old}and one more\n"), None),
+        (format!("{old}token: a1B2c3D4e5\n"), Some(6)),
+        (format!("{had}{}", pem(&"WFla".repeat(12))), Some(3)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let w = World::new()
+            .named(REPO)
+            .blueprint(7, |b| b.title("Export").body(&old));
+        let file = body_file(&d, &format!("{n}.md"), &text);
+        let (code, _, err) = run(&w, &["edit", "7", "--body-file", &file]).await;
+        match line {
+            None => assert_eq!(code, 0, "{err}"),
+            Some(line) => {
+                assert_eq!(code, 65, "{err}");
+                assert!(err.contains(&format!("the body, line {line}: ")), "{err}");
+                assert!(writes(&w).is_empty());
+            }
+        }
     }
 }

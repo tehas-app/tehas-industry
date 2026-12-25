@@ -36,7 +36,7 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn host() -> (testing::TestDir, Layout, Host) {
+pub(crate) fn host() -> (testing::TestDir, Layout, Host) {
     let r = testing::TestDir::new("industry-upgrade");
     let l = Layout::under(&r);
     copy(
@@ -68,7 +68,7 @@ fn host() -> (testing::TestDir, Layout, Host) {
 
 /// The upgrade's work folder: the release's download, `new` with what it
 /// unpacked, and the skills repositories' copies.
-fn work(l: &Layout) -> std::path::PathBuf {
+pub(crate) fn work(l: &Layout) -> std::path::PathBuf {
     l.upgrade().join("release")
 }
 
@@ -78,7 +78,7 @@ fn work(l: &Layout) -> std::path::PathBuf {
 /// stands in it the host itself unpacks, through the walk, at 0755 and
 /// 0644 of its own, a file at 0755 when its tar header gives it an
 /// execute bit.
-fn work_of_roots(l: &Layout) {
+pub(crate) fn work_of_roots(l: &Layout) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(work(l).join("new")).unwrap();
     let mode = |p: &Path, m: u32| {
@@ -111,7 +111,7 @@ fn make_owned(l: &Layout, p: &Path) {
 /// for a law that runs the second half alone through [`carry_on`]: each
 /// member of [`release_members`] at its own name, directories 0755 and
 /// files at their mode, as the host's own walk writes them.
-fn stand_unpack(l: &Layout, tag: &str) {
+pub(crate) fn stand_unpack(l: &Layout, tag: &str) {
     use std::os::unix::fs::PermissionsExt;
     for (name, bytes, mode) in release_members(tag) {
         let at = work(l).join("new").join(&name);
@@ -130,7 +130,7 @@ fn released(h: &Host, tag: &str) {
 
 /// The release `tag` carrying `tarball` as its tarball, with the `.sha256`
 /// that holds it and a signature.
-fn release_package_bytes(h: &Host, tag: &str, tarball: &[u8]) {
+pub(crate) fn release_package_bytes(h: &Host, tag: &str, tarball: &[u8]) {
     let [tar, sha, sig] = provision::layout::files(tag, "x86_64");
     h.2.put(&format!("{tag}/{tar}"), tarball);
     h.2.put(
@@ -182,7 +182,7 @@ fn downloads(l: &Layout, tag: &str) -> Vec<String> {
         .collect()
 }
 
-fn signed(_: &Path, _: &str, _: &str) -> Result<(), String> {
+pub(crate) fn signed(_: &Path, _: &str, _: &str) -> Result<(), String> {
     Ok(())
 }
 
@@ -1596,7 +1596,7 @@ fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
 }
 
 /// The settings with a `[workshop]` for acme-web.
-fn with_workshop_settings(l: &Layout) {
+pub(crate) fn with_workshop_settings(l: &Layout) {
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
@@ -1772,6 +1772,74 @@ fn a_bring_up_that_fails_by_code_keeps_its_old_words() {
              then sudo industry workshop create brings it up to date again"
         )
     );
+}
+
+/// An upgrade has nftables in the workshop before it replaces a program:
+/// where that fails, the host and the workshop stay as they were.
+#[test]
+fn an_upgrade_installs_nftables_before_it_replaces_a_program() {
+    let lacks = |code: i32| {
+        let (r, l, h) = host();
+        with_workshop_settings(&l);
+        nftables_ends(&h, code);
+        let done = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet());
+        let bin = l.bin().display().to_string();
+        let placed =
+            h.calls.borrow().iter().any(|c| {
+                c.starts_with("install -m 0755") && c.contains(&format!("{bin}/industry"))
+            });
+        drop(r);
+        (done, placed)
+    };
+    let (done, placed) = lacks(100);
+    let e = done.unwrap_err();
+    assert!(
+        e.contains("nftables") && e.contains("this run changed nothing"),
+        "{e}"
+    );
+    assert!(!placed, "a program was replaced");
+    let (done, placed) = lacks(0);
+    done.unwrap();
+    assert!(placed);
+}
+
+/// A guest in which nftables is asked for and ends with `code`.
+pub(crate) fn nftables_ends(h: &Host, code: i32) {
+    containers(h, &["workshop"]);
+    h.port().guest(move |_, run, _, _| {
+        let args = run.cmd.args();
+        let has = |w: &str| args.iter().any(|a| a.contains(w));
+        let ended = match (has("command -v nft"), has("nftables")) {
+            (true, _) => 1,
+            (_, true) => code,
+            _ => return None,
+        };
+        Some(provision::Ran {
+            ended: provision::Ended::Exit(ended),
+            stdout: Vec::new(),
+            said: "E: no such package".to_owned(),
+        })
+    });
+}
+
+/// Where nftables cannot be had the run changed nothing on the host, as it
+/// says: the settings that a good run rewrites are as they were.
+#[test]
+fn an_upgrade_without_nftables_rewrites_no_setting() {
+    for code in [100, 0] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        with_an_old_millwright_name(&l);
+        nftables_ends(&h, code);
+        let env = l.settings().join("factories/acme-web/instance.env");
+        let before = std::fs::read_to_string(&env).unwrap();
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        assert_eq!(done.is_err(), code == 100, "{done:?}");
+        let rewrote = said.iter().any(|s| s.starts_with("settings rewritten: "));
+        assert_eq!(rewrote, code == 0, "{said:#?}");
+        let same = std::fs::read_to_string(&env).unwrap() == before;
+        assert_eq!(same, code == 100);
+    }
 }
 
 #[test]
@@ -2371,7 +2439,7 @@ fn in_files(l: &Layout, programs: &[String], new: &Path, carried: &[String], rel
 /// Run an upgrade's command lines for real on the files of a host, the
 /// units step as this release's program does it. Every line must work: an
 /// upgrade stops at the first that does not.
-fn replay(l: &Layout, lines: &[String]) {
+pub(crate) fn replay(l: &Layout, lines: &[String]) {
     let units = format!("{}/industry init --units-only", l.bin().display());
     for line in lines {
         if *line == units {
@@ -4340,7 +4408,7 @@ pub(crate) fn pinned_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
 
 /// `tag`'s release tarball as bytes, with the adapter files of
 /// [`pinned_members`] beside the programs and the skills.
-fn pinned_package(tag: &str) -> Vec<u8> {
+pub(crate) fn pinned_package(tag: &str) -> Vec<u8> {
     let made = pinned_members(tag);
     let members: Vec<(&str, &[u8], u32)> = made
         .iter()
@@ -4352,7 +4420,7 @@ fn pinned_package(tag: &str) -> Vec<u8> {
 /// The host's own files stood before an upgrade: the programs in the
 /// programs folder and the skills beside them, the way an installed host
 /// has them and the keeps of the swap copy them.
-fn stand_host_files(l: &Layout) {
+pub(crate) fn stand_host_files(l: &Layout) {
     std::fs::create_dir_all(l.bin()).unwrap();
     for p in industry_host::host_programs().unwrap() {
         std::fs::write(l.bin().join(p), "old").unwrap();
@@ -5152,6 +5220,46 @@ fn the_way_back_to_2_1_names_a_factory_file_alone() {
     assert!(downloads(&l, BACK_TO).is_empty(), "nothing was downloaded");
 }
 
+/// The way back to a release that does not read `[workshop] public_text`
+/// names the line that comes out before it downloads anything, whatever the
+/// line says, and nothing is changed. Without the line, and to a release
+/// that reads it, the upgrade goes on.
+#[test]
+fn the_way_back_names_the_public_text_line_first() {
+    for (to, line, refused) in [
+        ("v2.2.2", "public_text = true\n", true),
+        ("v2.2.2", "public_text = false\n", true),
+        ("v2.2.2-rc.2", "public_text = true\n", true),
+        ("v2.2.2", "", false),
+        ("v2.2.3-rc.1", "public_text = true\n", false),
+    ] {
+        let (_r, l, h) = host();
+        with_adapter_hosts(&l, &h);
+        with_workshop_settings(&l);
+        released(&h, to);
+        let toml = l.settings().join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let text = text.replacen("\n[workshop]\n", &format!("\n[workshop]\n{line}"), 1);
+        std::fs::write(&toml, &text).unwrap();
+        let got = run(&h, &l, "2.2.3", Some(to), true, signed, &mut quiet());
+        if !refused {
+            assert!(!downloads(&l, to).is_empty(), "{to}: {line:?}: {got:?}");
+            continue;
+        }
+        let e = got.unwrap_err();
+        for want in [
+            "industry.toml",
+            "take out the line public_text under [workshop]",
+            "industry-pull.service",
+            "nothing was changed",
+        ] {
+            assert!(e.contains(want), "{to}: {want}: {e}");
+        }
+        assert!(downloads(&l, to).is_empty(), "nothing was downloaded");
+        assert_eq!(std::fs::read_to_string(&toml).unwrap(), text);
+    }
+}
+
 /// A way back whose check fails puts 2.2 back whole: its adapter hosts
 /// are never stopped.
 #[test]
@@ -5239,12 +5347,8 @@ fn the_way_back_names_client_files_the_older_release_can_delete() {
         })
         .unwrap();
         assert!(at.join("client.key").exists(), "{from} to {to}");
-        let moves = format!(
-            "sudo mv {} /root/acme-web-client-files. While they stay there and adapter_spki is \
-             still named, each settings pull of {to} fails",
-            at.display()
-        );
-        said.iter().filter(|e| e.contains(&moves)).count()
+        let moves = format!("sudo mv {} /root/acme-web-client-files", at.display());
+        said.iter().filter(|e| e.ends_with(&moves)).count()
     };
     let silent = |to: &&&str| said_of("2.2.3", to, false) != 1;
     let silent: Vec<_> = MAKE_PAIRS.iter().filter(silent).collect();
@@ -5260,6 +5364,189 @@ fn the_way_back_names_client_files_the_older_release_can_delete() {
     assert_eq!(said_of("2.2.2", "v2.2.1", true), 0, "the settings name it");
     assert_eq!(said_of("2.2.2", BACK_TO, false), 0, "2.1 has no such pair");
     assert_eq!(said_of("2.2.1", "v2.2.2", false), 0, "forward");
+}
+
+/// What a way back finds: the factory's tag, the pin its `adapter_spki`
+/// names, whether it has an app of its own, whether another factory names the
+/// key too, the files in the folder, and what reading the key ends with.
+struct Found {
+    tag: &'static str,
+    names: char,
+    own_app: bool,
+    other_names_it: bool,
+    files: &'static [&'static str],
+    read: i32,
+}
+
+/// The factory's key, `aaaa...`, stands and reads, and `adapter_spki` names
+/// it.
+const NAMED: Found = Found {
+    tag: "v2.2.1",
+    names: 'a',
+    own_app: false,
+    other_names_it: false,
+    files: &["client.key", "client.pem"],
+    read: 0,
+};
+
+/// The way back to `to`: its refusal, and what was said of the folder.
+/// A refusal comes before anything is fetched or cleared.
+fn way_back(to: &str, f: &Found) -> (Option<String>, String) {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    released(&h, to);
+    let at = industry_host::adapter::upstream_dir(&l, "acme-web");
+    std::fs::create_dir_all(&at).unwrap();
+    for file in f.files {
+        std::fs::write(at.join(file), "the operator's").unwrap();
+    }
+    let pem = at.join("client.pem").display().to_string();
+    h.answer_containing(&pem, f.read, &format!("{}\n", "a".repeat(64)));
+    let web = l.settings().join("factories/acme-web");
+    let text = std::fs::read_to_string(web.join("factory.toml")).unwrap();
+    let kept = |line: &&str| !line.starts_with("adapter_") && !line.starts_with("tag = ");
+    let text: Vec<&str> = text.lines().filter(kept).collect();
+    let toml = |tag: &str, names: char, more: &str| {
+        let pin = names.to_string().repeat(64);
+        let text = text.join("\n");
+        format!("tag = \"{tag}\"\nadapter_spki = [\"{pin}\"]\n{text}\n{more}")
+    };
+    let app = "[adapter]\napp_id = 7\nslug = \"acme\"\n";
+    let own = toml(f.tag, f.names, if f.own_app { app } else { "" });
+    std::fs::write(web.join("factory.toml"), own).unwrap();
+    if f.other_names_it {
+        let api = l.settings().join("factories/acme-api");
+        std::fs::create_dir_all(&api).unwrap();
+        let env = std::fs::read_to_string(web.join("instance.env")).unwrap();
+        std::fs::write(
+            api.join("instance.env"),
+            env.replace("acme-web", "acme-api"),
+        )
+        .unwrap();
+        std::fs::write(api.join("factory.toml"), toml(f.tag, 'a', "")).unwrap();
+    }
+    // One pin named by two factories: these settings do not load.
+    let twice = f.other_names_it && f.names == 'a';
+    assert_eq!(settings::load(&l.settings()).is_err(), twice);
+    let mut said = Vec::new();
+    let done = run(&h, &l, "2.2.3", Some(to), true, signed, &mut |e| {
+        said.push(e.to_owned())
+    });
+    let mv = format!("sudo mv {} /root/acme-web-client-files", at.display());
+    if let Err(e) = &done {
+        assert!(e.contains(&mv) && e.ends_with("nothing was changed"), "{e}");
+        assert!(!said.iter().any(|e| e.starts_with("download ")), "{to}");
+        assert!(!h.ran("rm -rf"), "{to}");
+    }
+    said.retain(|e| e.contains(&mv));
+    (done.err(), said.join("\n"))
+}
+
+/// Client files that no setting names, with `adapter_spki` still naming
+/// their key: a release that refuses a pin in two places would fail on them
+/// after the swap, so the way back to it stops first, with the command that
+/// moves them away. The first five that make pairs do not refuse it: said.
+#[test]
+fn a_way_back_that_the_older_release_would_fail_stops_before_the_download() {
+    let first = MAKE_PAIRS.iter().position(|t| *t == "v2.2.0-alpha.10");
+    let (before, since) = MAKE_PAIRS.split_at(first.unwrap());
+    for to in since {
+        let e = way_back(to, &NAMED).0;
+        let e = e.unwrap_or_else(|| panic!("went on to {to}"));
+        assert!(e.contains("adapter_spki of acme-web still names"), "{e}");
+    }
+    for to in before {
+        let (e, said) = way_back(to, &NAMED);
+        assert_eq!(e, None, "{to}");
+        assert!(said.ends_with("-client-files"), "{to}: {said}");
+    }
+    assert_eq!(way_back("v2.2.2", &NAMED).0, None, "it makes no pair");
+}
+
+/// The older release pins these files for a factory of 2.2 with no app of
+/// its own, by that factory's key. Any other goes back, and is told of them.
+#[test]
+fn a_way_back_that_the_older_release_would_pass_goes_on() {
+    for (why, found) in [
+        (
+            "another key",
+            Found {
+                names: 'b',
+                ..NAMED
+            },
+        ),
+        (
+            "an app of its own",
+            Found {
+                own_app: true,
+                ..NAMED
+            },
+        ),
+        (
+            "a tag below 2.2",
+            Found {
+                tag: "v2.1.9",
+                ..NAMED
+            },
+        ),
+        (
+            "named by another factory",
+            Found {
+                names: 'b',
+                other_names_it: true,
+                ..NAMED
+            },
+        ),
+    ] {
+        let (e, said) = way_back("v2.2.1", &found);
+        assert_eq!(e, None, "{why}");
+        assert!(said.ends_with("-client-files"), "{why}: {said}");
+    }
+}
+
+/// A key that does not read may be the one `adapter_spki` names, and the
+/// older release writes over the files: every way back to one stops first.
+#[test]
+fn a_way_back_stops_at_client_files_that_do_not_read() {
+    for to in MAKE_PAIRS {
+        for (files, read) in [(NAMED.files, 1), (&["client.key"][..], 0)] {
+            let found = Found {
+                files,
+                read,
+                ..NAMED
+            };
+            let e = way_back(to, &found).0;
+            let e = e.unwrap_or_else(|| panic!("went on to {to}"));
+            assert!(e.contains("could not be read"), "{e}");
+        }
+    }
+    let own_app = Found {
+        read: 1,
+        own_app: true,
+        ..NAMED
+    };
+    assert_eq!(
+        way_back("v2.2.1", &own_app).0,
+        None,
+        "it touches no such files"
+    );
+    let next = Found {
+        files: &["client-next.key"],
+        ..NAMED
+    };
+    assert_eq!(way_back("v2.2.1", &next).0, None, "nor writes this one");
+}
+
+/// Settings that do not load tell nothing of the key: said, and it goes on.
+#[test]
+fn a_way_back_with_settings_that_do_not_load_says_the_key_is_not_known() {
+    let twice = Found {
+        other_names_it: true,
+        ..NAMED
+    };
+    let (e, said) = way_back("v2.2.1", &twice);
+    assert_eq!(e, None);
+    assert!(said.contains("their key is not known"), "{said}");
 }
 
 /// In the workshop's container the adapter hosts stop once 2.1's own

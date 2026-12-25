@@ -8,5 +8,6 @@ mod free_port;
 mod node;
 mod one_of_each;
 mod test_dir;
+mod workflows;
 mod workspace_members;
 mod write_exe;

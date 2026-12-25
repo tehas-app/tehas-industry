@@ -23,6 +23,7 @@ use port_site::entry::web_host;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
+use crate::control::Stands;
 use crate::tick::Memory;
 use factory_api::factory::{Backend, Factory, Output};
 
@@ -105,36 +106,50 @@ impl Links<'_> {
 ///
 /// Paused is the host's pause flag: tehas 2.0 pauses on it alone. Drained is
 /// a limit of 0 cycles that lasts until cleared, which is what `tehas drain`
-/// sets. A limit in a state industry does not know may hold it, and the loop
-/// sends it none, so it counts too. A limit that expires is industry's own,
-/// set every turn, and holding a factory for priority or a budget is not a
-/// pause.
-fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
-    // The factory's own words for its hold, when they are about this.
+/// sets, or of 0 cycles with an end time that industry did not set. A limit
+/// in a state industry does not know may hold it, and one the factory cannot
+/// read does; the loop sends it none, so both count too. Industry's own
+/// limit is set every turn, and holding a factory for priority or a budget
+/// is not a pause.
+fn stopped(status: &Status, stands: Option<Stands>, name: &str) -> Option<(String, String)> {
+    // The factory's own words for its hold, when they are about this, as one
+    // line: the alert has one row in the status.
     let said = |why: &str| {
         status
             .hold
             .as_ref()
             .filter(|h| h.why == why)
-            .map(|h| h.text.clone())
+            .map(|h| message_text(&h.text))
     };
     if status.paused.local {
         let reason =
             said("pause").unwrap_or_else(|| "paused by tehas pause on the factory".to_owned());
         return Some((reason, "tehas resume on the factory".to_owned()));
     }
-    if !crate::control::limit_known(&status.limit) {
-        return Some((
+    let none = status.limit.cycles == Some(0);
+    match stands? {
+        Stands::Unknown => Some((
             "its limit is in a state industry does not know, so industry sends it none".to_owned(),
             "an industry that reads the state, or tehas limit clear on the factory".to_owned(),
-        ));
+        )),
+        Stands::Unreadable => Some((
+            "it cannot read its limit file, and industry leaves that file alone".to_owned(),
+            "tehas limit clear on the factory".to_owned(),
+        )),
+        Stands::Cleared if none => {
+            let reason = said("limit")
+                .unwrap_or_else(|| "draining: a limit of 0 cycles until cleared".into());
+            Some((reason, format!("industry factory undrain {name}")))
+        }
+        Stands::Until(until) if none => Some((
+            format!(
+                "a limit of 0 cycles that industry did not set stands until {}",
+                wire::stamp(until.timestamp())
+            ),
+            "tehas limit clear on the factory".to_owned(),
+        )),
+        Stands::Cleared | Stands::Until(_) => None,
     }
-    if status.limit.lasts() && status.limit.cycles == Some(0) {
-        let reason =
-            said("limit").unwrap_or_else(|| "draining: a limit of 0 cycles until cleared".into());
-        return Some((reason, format!("industry factory undrain {name}")));
-    }
-    None
 }
 
 fn plural(n: u32, one: &str, many: &str) -> String {
@@ -155,10 +170,12 @@ fn plural(n: u32, one: &str, many: &str) -> String {
 ///   `freeze_after` while others wait. While one ticket holds the factory it
 ///   is said as that and not as `frozen` too.
 ///
+/// `stands` is why the loop leaves the limit of `status` alone, if it does.
 /// An alert that held before keeps its `since`.
 pub fn observe(
     prev: &Watch,
     status: &Status,
+    stands: Option<Stands>,
     name: &str,
     set: &settings::Alerts,
     links: &Links,
@@ -202,7 +219,7 @@ pub fn observe(
     }
     w.starts.retain(|_, s| !s.is_empty());
 
-    let stop = stopped(status, name);
+    let stop = stopped(status, stands, name);
     w.stopped_since = stop.as_ref().map(|_| prev.stopped_since.unwrap_or(now));
 
     // A poll that could not read the queue says nothing about it: the last
@@ -378,7 +395,7 @@ fn fnv(text: &str) -> u32 {
 
 /// `text` as tehas keeps a host message's text, cut with an ellipsis when it
 /// is longer than tehas takes. An alert's text is never empty.
-fn message_text(text: &str) -> String {
+pub(crate) fn message_text(text: &str) -> String {
     let max = factory_api::HOST_MESSAGE_TEXT_MAX;
     let folded: String = text
         .chars()

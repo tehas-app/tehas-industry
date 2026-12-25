@@ -913,12 +913,16 @@ fn items_or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
 /// when it is left out or does not read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct LogChunk {
-    /// The size of the whole masked log, in bytes.
+    /// The size of the whole masked log, in bytes. A read that does not get
+    /// to the log's end may leave it out.
     #[serde(default, deserialize_with = "readable")]
     pub size: Option<u64>,
     /// Where the chunk starts.
     #[serde(default, deserialize_with = "readable")]
     pub offset: Option<u64>,
+    /// Where the rest starts; none at the log's end.
+    #[serde(default, deserialize_with = "readable")]
+    pub next: Option<u64>,
     #[serde(default, deserialize_with = "readable")]
     pub text: Option<String>,
 }

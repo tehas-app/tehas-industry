@@ -1186,10 +1186,33 @@ impl World {
         self.lock().broken_comments.push(number);
     }
 
+    /// What is asked of the item of number `number` alone cannot be read: its
+    /// comments, the edits of its body, and the change it is. A question of
+    /// several edit histories with it among them cannot be read whole.
+    pub fn unread_item(self, number: u64) -> Self {
+        self.lock().unread_items.push(number);
+        self
+    }
+
     /// Stand down every refused read: a case that seeds twice must not hold
     /// the first run's refusals into the second.
     pub fn clear_broken_comments(&self) {
         self.lock().broken_comments.clear();
+    }
+
+    /// A list of changes gives their bodies only where its filter names the
+    /// changes: any other list asked with bodies is `Unread(Malformed)`.
+    pub fn bodies_by_number(self) -> Self {
+        self.lock().bodies_by_number = true;
+        self
+    }
+
+    /// A list of changes without bodies gives no size and says of no change
+    /// whether it can merge, as a site's smaller pages do. A change asked
+    /// for by its number has both.
+    pub fn lean_lists(self) -> Self {
+        self.lock().lean_lists = true;
+        self
     }
 
     /// The App installed on `project`, the site recording its id as `id`:

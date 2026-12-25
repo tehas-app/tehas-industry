@@ -505,7 +505,7 @@ pub(crate) fn bring_up<R: Runner>(
         let done = machine::put_in(r.service, &done).map_err(Stop::Failed)?;
         run_steps(run, &[done], say).map_err(Stop::Failed)?;
     }
-    crate::workshop::names_again(run, l, s, say)
+    crate::workshop::names_again(run, l, s, false, say).map(|_| ())
 }
 
 /// The factories the running workshop serves this service for, asked in its

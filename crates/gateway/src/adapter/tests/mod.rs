@@ -18,7 +18,6 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, HandshakeKind, SignatureScheme, version};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 
 use super::*;
@@ -99,6 +98,11 @@ async fn start() -> Running {
 /// letter maps to the named factory, whose repository is its name with
 /// `web`.
 async fn start_with(bind: &[(&str, &str)]) -> Running {
+    start_behind(bind, Door::new(DOOR_MAX)).await
+}
+
+/// [`start_with`], with the places of `door`.
+async fn start_behind(bind: &[(&str, &str)], door: Arc<Door>) -> Running {
     let dir = testing::TestDir::new("gateway-adapter");
     let mut pins = Pins::new();
     for (letter, factory) in bind {
@@ -137,7 +141,9 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
     let folder = dir.path().to_path_buf();
     let listener = TcpListener::bind(ready.listen).await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(serve(ready, listener));
+    let (queue, rx) = Queue::channel();
+    let writer = tokio::spawn(write(records.clone(), rx));
+    tokio::spawn(serve_with(ready, listener, door, queue, Some(writer)));
     Running {
         addr,
         records,
@@ -295,6 +301,7 @@ struct Seen {
     supplier_request_id: Option<String>,
     status: u16,
     cause: Option<String>,
+    visibility: Option<String>,
 }
 
 /// The adapter records once they hold `n` lines, each with its text. The
@@ -603,6 +610,7 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
             supplier_request_id: None,
             status: 403,
             cause: None,
+            visibility: None,
         }
     );
     let core = Request::builder()
@@ -806,6 +814,7 @@ fn queue_line(i: usize) -> Line {
         supplier_request_id: None,
         status: 503,
         cause: None,
+        visibility: None,
     }
 }
 
@@ -852,14 +861,16 @@ async fn the_refusal_of_a_full_queue_names_itself_and_holds_no_value() {
     }
 }
 
-#[test]
-fn the_door_admits_the_two_rooms_and_no_more() {
-    let limits = Limits::new();
+#[tokio::test]
+async fn the_door_admits_the_two_rooms_and_no_more() {
+    let door = Door::new(DOOR_MAX);
+    let from = Ipv4Addr::LOCALHOST.into();
     let mut held = Vec::new();
     for i in 0..DOOR_MAX {
-        let permit = limits.acquire_door();
-        assert!(permit.is_some(), "a door place was refused at {i}");
-        held.push(permit.unwrap());
+        let place = door.enter(from).await;
+        let place = place.unwrap_or_else(|| panic!("a door place was refused at {i}"));
+        place.kept_after(async {}).await.expect("its own place");
+        held.push(place);
     }
     assert_eq!(
         DOOR_MAX,
@@ -867,12 +878,12 @@ fn the_door_admits_the_two_rooms_and_no_more() {
         "the door holds the two rooms"
     );
     assert!(
-        limits.acquire_door().is_none(),
+        door.enter(from).await.is_none(),
         "the door admitted past both rooms' number"
     );
     drop(held);
     assert!(
-        limits.acquire_door().is_some(),
+        door.enter(from).await.is_some(),
         "closed connections freed nothing"
     );
 }
@@ -1134,7 +1145,13 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
     // A queue the writer never reads: once its four places are taken, the
     // listener refuses rather than answer and lose a line.
     let (tx, mut rx) = mpsc::channel(4);
-    tokio::spawn(serve_with(ready, listener, Queue { tx }, None));
+    tokio::spawn(serve_with(
+        ready,
+        listener,
+        Door::new(DOOR_MAX),
+        Queue { tx },
+        None,
+    ));
     for i in 0..4 {
         let got = send(addr, client(&[&version::TLS13], Some("a"), ALPN_H1), GOOD)
             .await
@@ -3659,12 +3676,14 @@ async fn a_sinks_stream_that_goes_silent_is_ended() {
 mod app_laws;
 mod bench;
 mod board_laws;
+mod door_laws;
 mod full_laws;
 mod limit_laws;
 mod mint_laws;
 mod open_changes_laws;
 mod person_laws;
 mod public_files_laws;
+mod public_text_laws;
 mod release_laws;
 mod rows_laws;
 mod shown_laws;

@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use provision::Output;
 use provision::{
-    BridgeProbe, Fault, GuestFile, GuestPath, HostName, HostPath, How, IncusMachines, Kind, Line,
-    MachineName, MachineSpec, Machines, Nic, Op, ProgramName, Reach, Sent, Size, Target, Transport,
-    times_out,
+    BridgeProbe, Fault, GuestCommand, GuestFile, GuestPath, HostName, HostPath, How, IncusMachines,
+    Keep, Kind, Line, MachineName, MachineSpec, Machines, Nic, Op, ProgramName, Reach, Run, Sent,
+    Size, Target, Transport, Who, times_out,
 };
 
 /// Never answers a line that holds `wedge`; answers every other one, a
@@ -98,6 +98,21 @@ fn asked_within(m: &IncusMachines<Wedged>, secs: u64) {
     let (line, how) = hows.last().unwrap();
     assert!(line.contains(m.transport().wedge), "{line}");
     assert_eq!(*how, How::RunWithin(Duration::from_secs(secs)), "{line}");
+}
+
+/// A run read to a bound is asked so, with its own time beside it.
+#[test]
+fn a_run_read_to_a_bound_is_asked_with_the_bound() {
+    let m = Wedged::new("no line", 0);
+    let within = Duration::from_secs(600);
+    let cmd = GuestCommand::new("true", &[]).unwrap();
+    let run = Run {
+        keep: Keep::UpTo(1000),
+        ..Run::new(Who::Root, cmd, within)
+    };
+    m.exec(&beta(), &run).unwrap();
+    let hows = m.transport().hows.lock().unwrap();
+    assert_eq!(hows.last().unwrap().1, How::AskUpTo(within, 1000));
 }
 
 #[test]

@@ -203,11 +203,19 @@ pub(crate) struct State {
     /// Issues whose comments the site refuses to give: the read of
     /// them fails, as a refused read of one issue fails.
     pub broken_comments: Vec<u64>,
+    /// The numbers whose own reads cannot be read (`World::unread_item`).
+    pub unread_items: Vec<u64>,
     /// Whether a same-item ticket answers its notes as the item's
     /// comments, as the site that wires both faces of one issue does.
     /// Off by default: a same-item ticket answers none.
     pub same_item_notes: bool,
     pub changes: Vec<ChangeRec>,
+    /// Whether a list of changes gives bodies only where its filter names
+    /// the changes. Off by default.
+    pub bodies_by_number: bool,
+    /// Whether a list of changes without bodies gives no size and does not
+    /// say whether a change can merge. Off by default.
+    pub lean_lists: bool,
     pub accounts: Vec<AccountRec>,
     pub targets: Vec<Target>,
     pub kinds: Vec<Kind>,
@@ -503,6 +511,15 @@ impl State {
         }
     }
 
+    /// The answer of a read of `n` alone, or of several with it, where the
+    /// world was told it cannot be read.
+    pub(crate) fn readable(&self, n: u64) -> crate::Got<()> {
+        match self.unread_items.contains(&n) {
+            true => Err(crate::Outcome::Unread(crate::Unread::TooLarge)),
+            false => Ok(()),
+        }
+    }
+
     pub(crate) fn new(layout: Layout) -> Self {
         let (blueprints, changes) = match layout {
             Layout::SameItem => (1, 1),
@@ -519,8 +536,11 @@ impl State {
             items: Vec::new(),
             comments: Vec::new(),
             broken_comments: Vec::new(),
+            unread_items: Vec::new(),
             same_item_notes: false,
             changes: Vec::new(),
+            bodies_by_number: false,
+            lean_lists: false,
             accounts: Vec::new(),
             targets: Vec::new(),
             kinds: vec![Kind::Feature, Kind::Bug, Kind::Task, Kind::Epic],

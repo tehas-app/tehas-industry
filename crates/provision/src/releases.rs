@@ -16,7 +16,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::child::Child;
 use tehas_adapter_api::credential::AdapterCredentials;
@@ -75,7 +75,7 @@ pub struct Unanswered {
 
 impl Unanswered {
     /// The words with `f` over them, the mark kept.
-    fn reworded(self, f: impl FnOnce(String) -> String) -> Unanswered {
+    pub(crate) fn reworded(self, f: impl FnOnce(String) -> String) -> Unanswered {
         Unanswered {
             said: f(self.said),
             passing: self.passing,
@@ -103,6 +103,33 @@ impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.said)
     }
+}
+
+/// How long [`crate::create::Runner::public`] asks for all its repositories.
+pub const SHOWN_WITHIN: Duration = Duration::from_secs(20);
+
+/// What `ask` answers for each of `repos`, one after the other, in `bound`
+/// for all: one with no answer by then is unanswered. The asks run on a
+/// thread of their own, which a slow one keeps past the bound.
+pub fn shown_within(
+    repos: &[String],
+    bound: Duration,
+    ask: impl Fn(&str) -> Result<bool, Unanswered> + Send + 'static,
+) -> Vec<Result<bool, Unanswered>> {
+    let until = Instant::now() + bound;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let asked = repos.to_vec();
+    std::thread::spawn(move || {
+        for repo in asked {
+            if Instant::now() >= until || tx.send(ask(&repo)).is_err() {
+                return;
+            }
+        }
+    });
+    let left = || until.saturating_duration_since(Instant::now());
+    let late = |_| Err(format!("no answer within {} s for all", bound.as_secs()).into());
+    let answer = |_| rx.recv_timeout(left()).unwrap_or_else(late);
+    repos.iter().map(answer).collect()
 }
 
 /// The waits before the second, third and fourth try of a create's first
@@ -379,6 +406,29 @@ pub fn app_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<AppFacts, Unan
         let what = format!("the adapter's app of the gateway road on {repo}");
         road_failed(what, &o, port.cause())
     })
+}
+
+/// Whether `key`, which the factory `f` is about to be given with the App
+/// `id`, gets a token for its repository: the factory's own `tehas update`
+/// asks for one with that key before it moves anything. Asked over a child
+/// host ([`crate::create::Runner::app_port`]) that signs with that very key,
+/// and not over the factory's row, which is the road through the gateway.
+/// The token is used for nothing.
+pub(crate) fn key_gets_a_token<R: Runner + ?Sized>(
+    r: &R,
+    f: &settings::Factory,
+    id: u64,
+    key: &str,
+) -> Result<(), String> {
+    let proof = Proof::default();
+    proof.sign(id, key)?;
+    r.app_port(&Layout::system(), &f.repo, &proof)?
+        .mint(ROAD_SCOPE)
+        .map(drop)
+        .map_err(|o| {
+            let what = format!("a token of the adapter's app for {}", f.repo);
+            road_words(&what, &o)
+        })
 }
 
 /// The login of industry's App, the millwright a factory with an App of
@@ -1583,13 +1633,7 @@ fn stranger_tag<R: Runner + ?Sized>(r: &R, repo: &str, tag: &str) -> Result<Stri
     .map(|(k, v)| (k.to_owned(), v.to_owned()));
     let out = r
         .ask_git(words[0], &args, &env, TOLD_MAX)
-        .map_err(|e| format!("{what}: git: {e}"))?;
-    // Before the exit: a git that tells more is ended at the bound.
-    if out.stdout.len() > TOLD_MAX {
-        return Err(format!(
-            "{what}: git's answer is longer than {TOLD_MAX} bytes"
-        ));
-    }
+        .map_err(|e| format!("{what}: {e}"))?;
     if !out.ok() {
         return Err(format!("{what}: git could not ask it: {}", out.failure()));
     }
@@ -1969,12 +2013,31 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str, table: &str) -> Res
 mod tests {
     use super::{
         ACCOUNT_FILE, Lent, NOBODY, account_from, accounts_at, child_account_from, files_actor,
-        files_site_with, shown_to_stranger,
+        files_site_with, shown_to_stranger, shown_within,
     };
     use std::sync::Arc;
     use tehas_adapter_api::site::Lender;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{Actor, At, Scope, Secret, Site, Token};
+
+    /// The bound holds for all the repositories together: the answers that
+    /// came stand, and the one that is slow and each after it have none.
+    #[test]
+    fn what_a_stranger_is_shown_is_asked_within_one_bound() {
+        let repos = ["o/a", "o/b", "o/slow", "o/c"].map(str::to_owned);
+        let started = std::time::Instant::now();
+        let bound = std::time::Duration::from_secs(1);
+        let got = shown_within(&repos, bound, |repo| {
+            if repo == "o/slow" {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+            }
+            Ok(repo == "o/a")
+        });
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        let got: Vec<_> = got.into_iter().map(|a| a.map_err(String::from)).collect();
+        let late = || Err("no answer within 1 s for all".to_owned());
+        assert_eq!(got, [Ok(true), Ok(false), late(), late()]);
+    }
 
     /// The line of the name is the one whose first field is the whole
     /// name: its third and fourth fields give the uid and the gid.

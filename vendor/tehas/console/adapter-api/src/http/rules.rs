@@ -3,6 +3,7 @@
 //! No effect: each takes text and answers whether it keeps its rule.
 
 use super::grant::{Type, Var};
+use tehas_ports::reach::{label_segment, segment_of};
 
 /// Whether `path` keeps 10.3's path rules, raw and once percent-decoded:
 /// `^/[!-~]*$`, no `?`, `#` or `\`, no `%2F` or `%5C` in either case, no
@@ -293,44 +294,6 @@ pub fn query_once(query: &[(String, String)]) -> bool {
     query.iter().enumerate().all(|(n, (k, v))| {
         !query[..n].iter().any(|(j, _)| j == k) && !v.chars().any(char::is_control)
     })
-}
-
-/// `value` percent-encoded as one segment, every byte but the unreserved
-/// ones of RFC 3986; None where it is empty, `.` or `..`, or holds a `/`,
-/// a `%`, a control character or NUL.
-pub fn segment_of(value: &str) -> Option<String> {
-    let refused = value.is_empty()
-        || value == "."
-        || value == ".."
-        || value.contains(['/', '%'])
-        || value.chars().any(char::is_control);
-    if refused {
-        return None;
-    }
-    let mut out = String::with_capacity(value.len());
-    for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    Some(out)
-}
-
-/// `value` percent-encoded as one segment for the label kind: the slash
-/// of a mark's name speaks its percent form inside the one segment and
-/// the space its, the dot stands; every other byte as `segment_of`
-/// speaks it. A value with an empty part, or a part that is a dot or two
-/// dots (a leading or trailing slash is an empty part), is None.
-pub fn label_segment(value: &str) -> Option<String> {
-    Some(
-        value
-            .split('/')
-            .map(segment_of)
-            .collect::<Option<Vec<String>>>()?
-            .join("%2F"),
-    )
 }
 
 /// Whether a type may fill a path segment: text and a branch name may not

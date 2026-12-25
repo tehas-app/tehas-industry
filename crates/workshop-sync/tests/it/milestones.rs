@@ -43,6 +43,7 @@ fn setup(release: bool) -> Setup {
         }),
         mode: settings::Milestones::Industry,
         control: None,
+        allowed: Default::default(),
     }
 }
 
@@ -82,7 +83,7 @@ async fn released(
     s: &Store,
     kind: Kind,
 ) -> Result<workshop_sync::milestones::Released, Refused> {
-    release_bump(&r.sites(), at, s, key(ALICE), kind).await
+    release_bump(&r.sites(), at, s, key(ALICE), kind, None).await
 }
 
 /// The titles of current 0.9, next 0.10 and the backlog 0.11.
@@ -183,15 +184,21 @@ async fn a_project_without_a_release_tag_starts_at_0_1() {
     r.clear();
     keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
     assert!(r.wrote().is_empty(), "{:?}", r.wrote());
-    let patch = pressed(&r, &setup(true), &s, &Press::Patch, 1150).await;
+    let patch = pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1150).await;
     assert!(
         matches!(patch, Err(Refused::Conflict(ref w)) if w.contains("no release yet")),
         "{patch:?}"
     );
     // The first release press makes 0.1.0.
-    pressed(&r, &setup(true), &s, &Press::Release, 1200)
-        .await
-        .unwrap();
+    pressed(
+        &r,
+        &setup(true),
+        &s,
+        &Press::Release { version: None },
+        1200,
+    )
+    .await
+    .unwrap();
     let bumps = r.bumps();
     let [(_, branch, bump_title, _)] = bumps.as_slice() else {
         panic!("{bumps:?}");
@@ -257,7 +264,10 @@ async fn a_prerelease_makes_its_minor_current_and_offers_no_release_press() {
     assert!(got.own_releases);
     assert_eq!(got.buttons, Buttons::default());
     r.clear();
-    for p in [Press::Patch, Press::Release] {
+    for p in [
+        Press::Patch { version: None },
+        Press::Release { version: None },
+    ] {
         let got = pressed(&r, &setup(true), &s, &p, 1100).await;
         assert!(
             matches!(got, Err(Refused::Conflict(ref w)) if w.contains("its own releases")),
@@ -318,12 +328,12 @@ async fn the_closed_read_starts_after_the_last_one() {
     let s = store(&d);
     let r = project();
     keep(&r.sites(), &setup(true), &s, 1000).await.unwrap();
-    // A busy factory: 100 bugs close between passes. Each pass reads from
+    // A busy factory: 90 bugs close between passes. Each pass reads from
     // the last one, less the margin, never from the first pass on.
     let gap = 2 * READ_MARGIN;
     for pass in 1..=9 {
         let at = 1000 + pass * gap;
-        for i in 0..100 {
+        for i in 0..90 {
             let number = 1000 + (pass as u64) * 100 + i;
             r.closed_at(number, &format!("fix: crash {number}"), None, at - 1);
         }
@@ -341,7 +351,7 @@ async fn the_closed_read_starts_after_the_last_one() {
         .iter()
         .filter(|w| matches!(w, Wrote::Placed { .. }))
         .count();
-    assert_eq!(placed, 900);
+    assert_eq!(placed, 810);
     // An issue closed before industry started still stays where it is, a
     // read from before `since` or not.
     r.closed_at(3, "fix: long ago", None, 999);
@@ -353,7 +363,7 @@ async fn the_closed_read_starts_after_the_last_one() {
             .iter()
             .filter(|w| matches!(w, Wrote::Placed { .. }))
             .count(),
-        900
+        810
     );
 }
 
@@ -392,6 +402,581 @@ async fn pulling_an_epic_in_moves_it_and_its_parts_as_the_person() {
     )
     .await;
     assert!(matches!(refused, Err(Refused::Conflict(_))));
+}
+
+/// Epic 60 that `who` filed by its title, naming 61 in its list, and the
+/// same of alice, 70 and 71.
+fn by_title(r: &Repo, who: &str) {
+    for (n, who) in [(60, who), (70, ALICE)] {
+        r.ticket(n + 1, &format!("part {n}"), None, None);
+        let text = format!("- #{}", n + 1);
+        r.ticket_with(n, "Epic: export", None, None, |t| t.author(who).text(&text));
+    }
+}
+
+/// An epic whose text does not count is pulled nowhere, and one whose text
+/// is not known to count waits.
+#[tokio::test]
+async fn an_epic_is_pulled_in_when_its_text_counts() {
+    use tehas_ports::fake::{IdentityOp, World};
+    use tehas_ports::{AccountKind, Standing};
+    let pull = |epic| Press::Pull {
+        epic,
+        into: Target::Next,
+    };
+    let world = || World::new().with_account("rhea", AccountKind::Person, Standing::Read);
+    let d = dir("pull-text");
+    // The author's account is not read; the standing of the person who presses
+    // is.
+    let down = |w: &World| -> Arc<dyn tehas_ports::Site> {
+        let op = Op::Identity(IdentityOp::AccountByLogin);
+        Arc::new(Faulty::new(FakeSite::new(w)).on(op, Fault::Unreachable))
+    };
+    let up = |w: &World| -> Arc<dyn tehas_ports::Site> { Arc::new(FakeSite::new(w)) };
+    for (site, why) in [
+        (Repo::of(world(), up), "#60 is not an open epic"),
+        (
+            Repo::of(world(), down),
+            "whose text makes #60 an epic could not be read; try again in a minute",
+        ),
+    ] {
+        let r = site;
+        r.tags(&["v0.1.0"]);
+        keep(&r.sites(), &setup(false), &store(&d), 1000)
+            .await
+            .unwrap();
+        by_title(&r, "rhea");
+        r.clear();
+        let got = pressed(&r, &setup(false), &store(&d), &pull(60), 1000).await;
+        assert!(
+            matches!(&got, Err(Refused::Conflict(w)) if w == why),
+            "{got:?}"
+        );
+        assert_eq!(r.wrote(), vec![]);
+        // One of a person of the list asks nobody.
+        let mut listed = setup(false);
+        listed.allowed = [ALICE.to_owned()].into();
+        pressed(&r, &listed, &store(&d), &pull(70), 1000)
+            .await
+            .unwrap();
+        assert_eq!(r.wrote().len(), 2);
+    }
+}
+
+/// While a sync cannot tell whether an epic's text counts, the pass moves,
+/// makes and opens nothing, and what closed since is read again.
+#[tokio::test]
+async fn a_pass_waits_while_an_epic_is_not_known() {
+    let d = dir("unknown-epic");
+    let s = store(&d);
+    let r = three(&s).await;
+    let read_from = s.releases("acme-web").unwrap().read_from;
+    r.closed_at(8, "fix: a crash", None, 1200);
+    r.ticket(50, "feat: part 50", Some(2), Some(CloseReason::Done));
+    r.file("Cargo.toml", "version = \"0.9.0\"\n");
+    open_tickets(&r, [5], None);
+    let at = Setup {
+        control: Some(CONTROL),
+        ..rolling()
+    };
+    let mut l = lineup(&[(5, None)], 1250);
+    l.unknown = true;
+    keep_with(&r.sites(), &at, &s, 1300, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!(r.wrote(), vec![]);
+    let kept = s.releases("acme-web").unwrap();
+    assert_eq!((kept.read_from, kept.pending), (read_from, None));
+    l.unknown = false;
+    keep_with(&r.sites(), &at, &s, 1300, Some(&l))
+        .await
+        .unwrap();
+    let placed = r.wrote();
+    for issue in [5, 8] {
+        assert!(
+            placed
+                .iter()
+                .any(|w| matches!(w, Wrote::Placed { issue: n, .. } if *n == issue)),
+            "{placed:?}"
+        );
+    }
+    assert!(s.releases("acme-web").unwrap().pending.is_some());
+}
+
+/// A bug closed as done, #n, filed by `author`, as `closer` closed it.
+fn closed_bug(r: &Repo, n: u64, author: &str, closer: Option<tehas_ports::Closer>) {
+    closed_bug_at(r, 1200, n, author, closer);
+}
+
+fn closed_bug_at(r: &Repo, at: i64, n: u64, author: &str, closer: Option<tehas_ports::Closer>) {
+    let then = r.world.now();
+    r.world.set_now(At::new(at));
+    r.ticket_with(n, "fix: a crash", None, None, |t| {
+        let t = t.author(author);
+        match closer {
+            Some(c) => t.closed_by(CloseReason::Done, c),
+            None => t.closed(CloseReason::Done),
+        }
+    });
+    r.world.set_now(then);
+}
+
+/// A repository with wanda, who may write, tom, who may sort tickets, and
+/// rhea, who may read, after its first pass, its site with `faults`.
+async fn with_people(
+    s: &Store,
+    faults: impl Fn(Faulty<FakeSite>) -> Faulty<FakeSite>,
+) -> (Repo, Arc<Faulty<FakeSite>>) {
+    use tehas_ports::{AccountKind, Standing};
+    let people = [
+        ("wanda", Standing::Write),
+        ("tom", Standing::Triage),
+        ("rhea", Standing::Read),
+    ];
+    let world = people
+        .into_iter()
+        .fold(tehas_ports::fake::World::new(), |w, (login, s)| {
+            w.with_account(login, AccountKind::Person, s)
+        });
+    let mut site = None;
+    let r = Repo::of(world, |w| {
+        let made = Arc::new(faults(Faulty::new(FakeSite::new(w))));
+        site = Some(Arc::clone(&made));
+        made
+    });
+    r.world.set_now(At::new(900));
+    r.tags(&["v0.9.0"]);
+    keep_with(&r.sites(), &rolling(), s, 1000, None)
+        .await
+        .unwrap();
+    r.clear();
+    (r, site.unwrap())
+}
+
+fn by_person(r: &Repo, login: &str) -> Option<tehas_ports::Closer> {
+    let a = r.world.account(login, tehas_ports::Realm::CodeHost);
+    Some(tehas_ports::Closer::Account(a))
+}
+
+const CLOSERS: Op = Op::Tickets(tehas_ports::fake::TicketsOp::SeveralWithClosers);
+
+/// A merged change of another project.
+fn elsewhere() -> tehas_ports::Closer {
+    use tehas_ports::{ItemName, ProjectName, WebLink};
+    tehas_ports::Closer::change_elsewhere(
+        ProjectName::new("acme/other"),
+        ItemName::new("acme/other#7"),
+        WebLink::new("https://github.com/acme/other/pull/7").unwrap(),
+    )
+}
+
+/// A closed ticket joins the current release on its own when who filed it or
+/// who closed it may write to the repository, or when a merged change or a
+/// commit closed it. Who closed it is asked for only when who filed it may
+/// not, and once.
+#[tokio::test]
+async fn a_closed_ticket_joins_by_who_closed_it() {
+    use tehas_ports::{ChangeNo, ChangeState, Closer, CommitId};
+    let d = dir("closed-own");
+    let s = store(&d);
+    let (r, site) = with_people(&s, |f| f).await;
+    let no = ChangeNo::from(std::num::NonZeroU64::new(90).unwrap());
+    let change = |merged| Some(Closer::Change { no, merged });
+    let commit = Closer::Commit(CommitId::new("a".repeat(40)).unwrap());
+    closed_bug(&r, 10, "wanda", by_person(&r, "rhea"));
+    let sites = r.sites();
+    keep_with(&sites, &rolling(), &s, 1210, None).await.unwrap();
+    assert_eq!(placed(&r), [10]);
+    assert_eq!(site.calls(CLOSERS), 0, "who filed it may");
+    r.clear();
+    for (n, by) in [
+        (11, by_person(&r, "rhea")),
+        (12, by_person(&r, "tom")),
+        (13, by_person(&r, "wanda")),
+        (14, change(true)),
+        (15, change(false)),
+        (16, Some(commit)),
+        (17, by_person(&r, "rhea")),
+        (18, by_person(&r, "rhea")),
+        (19, Some(elsewhere())),
+    ] {
+        closed_bug(&r, n, "rhea", by);
+    }
+    // A pull request that names the ticket, merged, and one left open.
+    for (no, n, state) in [
+        (
+            91,
+            17,
+            ChangeState::Merged {
+                commit: None,
+                by: None,
+                at: At::new(1200),
+            },
+        ),
+        (92, 18, ChangeState::Open),
+    ] {
+        let world = r.world.clone();
+        world.change(no, &format!("b{no}"), |c| c.closes(n).state(state));
+    }
+    for now in [1220, 1230] {
+        keep_with(&sites, &rolling(), &s, now, None).await.unwrap();
+        assert_eq!(placed(&r), [13, 14, 16, 17], "#19 waits for a person");
+        assert_eq!(site.calls(CLOSERS), 1);
+    }
+    // One of a person of the list asks nobody.
+    let mut listed = rolling();
+    listed.allowed = ["Rhea".to_owned()].into();
+    keep_with(&sites, &listed, &s, 1240, None).await.unwrap();
+    assert_eq!(placed(&r), [13, 14, 16, 17, 11, 12, 15, 18, 19]);
+    assert_eq!(site.calls(CLOSERS), 1);
+}
+
+/// While it cannot be told who closed a ticket, or whether they may write,
+/// the pass moves, makes and opens nothing; the pass that can tell does all
+/// of it, however much later.
+#[tokio::test]
+async fn a_pass_waits_while_a_closed_ticket_is_not_known() {
+    use tehas_ports::fake::IdentityOp;
+    for op in [CLOSERS, Op::Identity(IdentityOp::Standing)] {
+        let d = dir("closed-waits");
+        let s = store(&d);
+        let (r, _) = with_people(&s, |f| f.on(op, Fault::Unreachable).times(4)).await;
+        r.ticket(50, "feat: part 50", Some(2), Some(CloseReason::Done));
+        r.file("Cargo.toml", "version = \"0.9.0\"\n");
+        closed_bug(&r, 11, "rhea", by_person(&r, "wanda"));
+        // A milestone to close and one to make.
+        r.milestone(9, "0.8 Old", true);
+        r.clear();
+        let sites = r.sites();
+        let read_from = s.releases("acme-web").unwrap().read_from;
+        keep_with(&sites, &rolling(), &s, 1210, None).await.unwrap();
+        assert_eq!(r.wrote(), vec![], "{op:?}");
+        let k = s.releases("acme-web").unwrap();
+        assert_eq!((k.read_from, k.pending), (read_from, None), "{op:?}");
+        for pass in 0..5 {
+            keep_with(&sites, &rolling(), &s, 90_000 + pass, None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(placed(&r), [11], "{op:?}");
+        assert!(s.releases("acme-web").unwrap().pending.is_some());
+    }
+}
+
+/// One pass asks who closed twenty tickets, and the next goes on with the
+/// rest, however many join nothing; they hold up nothing else.
+#[tokio::test]
+async fn many_closed_tickets_are_told_of_in_a_few_passes() {
+    let d = dir("closed-many");
+    let s = store(&d);
+    let (r, site) = with_people(&s, |f| f).await;
+    r.ticket(50, "feat: part 50", Some(2), Some(CloseReason::Done));
+    r.file("Cargo.toml", "version = \"0.9.0\"\n");
+    for n in 100..145 {
+        let by = if n < 140 { "rhea" } else { "wanda" };
+        closed_bug(&r, n, "rhea", by_person(&r, by));
+    }
+    let sites = r.sites();
+    let mut seen = Vec::new();
+    for pass in 0..4 {
+        keep_with(&sites, &rolling(), &s, 1210 + pass * READ_MARGIN, None)
+            .await
+            .unwrap();
+        seen.push((placed(&r).len(), site.calls(CLOSERS)));
+        assert!(s.releases("acme-web").unwrap().pending.is_some());
+    }
+    assert_eq!(seen, [(0, 1), (0, 2), (5, 3), (5, 3)]);
+}
+
+/// A ticket opened again and closed by somebody else is asked about for its
+/// new close.
+#[tokio::test]
+async fn a_ticket_closed_again_is_told_of_anew() {
+    let d = dir("closed-again");
+    let s = store(&d);
+    let (r, _) = with_people(&s, |f| f).await;
+    let sites = r.sites();
+    for (at, by, joins) in [(1200, "rhea", vec![]), (1300, "wanda", vec![11])] {
+        closed_bug_at(&r, at, 11, "rhea", by_person(&r, by));
+        keep_with(&sites, &rolling(), &s, at + 10, None)
+            .await
+            .unwrap();
+        assert_eq!(placed(&r), joins, "closed by {by}");
+    }
+}
+
+/// An answer on who closed the tickets that does not read is no answer: they
+/// wait and the pass goes on. They are asked about again however much later,
+/// those asked about least often first.
+#[tokio::test]
+async fn an_answer_that_does_not_read_is_asked_for_again() {
+    for fault in [Fault::Malformed, Fault::Inconsistent, Fault::TooLarge] {
+        let d = dir("closed-unread");
+        let s = store(&d);
+        let (r, site) = with_people(&s, |f| f.on(CLOSERS, fault).times(3)).await;
+        let sites = r.sites();
+        r.ticket(50, "feat: part 50", Some(2), Some(CloseReason::Done));
+        r.file("Cargo.toml", "version = \"0.9.0\"\n");
+        for n in 100..145 {
+            let by = if n < 140 { "rhea" } else { "wanda" };
+            closed_bug(&r, n, "rhea", by_person(&r, by));
+        }
+        let read_from = s.releases("acme-web").unwrap().read_from;
+        let mut seen = Vec::new();
+        for pass in 0..6 {
+            keep_with(&sites, &rolling(), &s, 90_000 + pass, None)
+                .await
+                .unwrap();
+            let k = s.releases("acme-web").unwrap();
+            assert!(k.pending.is_some(), "{fault:?}: the pass goes on");
+            let held = k.read_from == read_from;
+            seen.push((placed(&r).len(), site.calls(CLOSERS), held));
+        }
+        let waits = [(0, 1, true), (0, 2, true), (0, 3, true), (0, 4, true)];
+        assert_eq!(seen[..4], waits, "{fault:?}");
+        assert_eq!(seen[4..], [(5, 5, true), (5, 6, false)], "{fault:?}");
+    }
+}
+
+/// A ticket with more changes than its read takes will not read later
+/// either: it is asked about once, and who filed it decides.
+#[tokio::test]
+async fn a_closed_ticket_cut_at_its_bound_is_asked_about_once() {
+    let d = dir("closed-cut");
+    let s = store(&d);
+    let (r, site) = with_people(&s, |f| f.on(CLOSERS, Fault::Cut).times(1)).await;
+    let sites = r.sites();
+    closed_bug(&r, 11, "rhea", by_person(&r, "wanda"));
+    for now in [1210, 1220] {
+        keep_with(&sites, &rolling(), &s, now, None).await.unwrap();
+        assert_eq!((placed(&r), site.calls(CLOSERS)), (vec![], 1));
+        assert_eq!(s.releases("acme-web").unwrap().read_from, Some(now));
+    }
+}
+
+/// Who filed a ticket not being known stays not known beside a closer who
+/// may not write; beside one who may, the ticket joins.
+#[tokio::test]
+async fn an_author_who_is_not_known_keeps_the_pass_unless_the_closer_may() {
+    use tehas_ports::fake::IdentityOp;
+    for (closer, joins) in [("tom", false), ("wanda", true)] {
+        let d = dir("author-unread");
+        let s = store(&d);
+        let standing = Op::Identity(IdentityOp::Standing);
+        let (r, _) = with_people(&s, |f| f.on(standing, Fault::Unreachable).times(1)).await;
+        let sites = r.sites();
+        closed_bug(&r, 11, "rhea", by_person(&r, closer));
+        r.milestone(9, "0.8 Old", true);
+        r.clear();
+        let read_from = s.releases("acme-web").unwrap().read_from;
+        keep_with(&sites, &rolling(), &s, 1210, None).await.unwrap();
+        let went = s.releases("acme-web").unwrap().read_from != read_from;
+        assert_eq!((went, r.wrote().is_empty()), (joins, !joins), "{closer}");
+        keep_with(&sites, &rolling(), &s, 90_000, None)
+            .await
+            .unwrap();
+        let want: &[u64] = if joins { &[11] } else { &[] };
+        assert_eq!(placed(&r), want, "{closer}");
+    }
+}
+
+const CLOSED: Op = Op::Board(tehas_ports::fake::BoardOp::ClosedWork);
+
+/// More closed tickets than one read takes: the newest that fit are read and
+/// join, the older ones are left out, and the pass goes on. The next pass
+/// reads from there, those that wait among them, and so do the ones after it
+/// when none wait: none looks for the start again.
+#[tokio::test]
+async fn more_closed_tickets_than_a_read_takes_do_not_stop_the_pass() {
+    let d = dir("closed-over");
+    let s = store(&d);
+    let (r, site) = with_people(&s, |f| f).await;
+    let sites = r.sites();
+    for n in 1000..2000 {
+        closed_bug_at(&r, 1100, n, "wanda", None);
+    }
+    for n in 100..125 {
+        closed_bug(&r, n, "rhea", by_person(&r, "wanda"));
+    }
+    r.milestone(9, "0.8 Old", true);
+    r.clear();
+    keep_with(&sites, &rolling(), &s, 1210, None).await.unwrap();
+    assert_eq!(placed(&r), (100..120).collect::<Vec<_>>());
+    assert!(r.wrote().len() > 20, "the old milestone is closed");
+    let reads = site.calls(CLOSED);
+    keep_with(&sites, &rolling(), &s, 1220, None).await.unwrap();
+    assert_eq!(placed(&r), (100..125).collect::<Vec<_>>());
+    assert_eq!(site.calls(CLOSED), reads + 1);
+    for (now, more) in [(1230, 2), (1240, 3), (1250, 4)] {
+        keep_with(&sites, &rolling(), &s, now, None).await.unwrap();
+        assert_eq!(site.calls(CLOSED), reads + more);
+    }
+}
+
+/// The shorter reads find the earliest start that fits, wherever in the time
+/// in question the many were closed. Those that wait are still read by the
+/// next pass, though they were closed long before this one.
+#[tokio::test]
+async fn the_closed_tickets_are_read_from_the_earliest_time_that_fits() {
+    for many in [20_000, 60_000] {
+        let d = dir("closed-earliest");
+        let s = store(&d);
+        let (r, _) = with_people(&s, |f| f).await;
+        let sites = r.sites();
+        for n in 1000..2000 {
+            closed_bug_at(&r, many, n, "wanda", None);
+        }
+        for n in 100..125 {
+            closed_bug_at(&r, many + 500, n, "rhea", by_person(&r, "wanda"));
+        }
+        for (now, last) in [(100_000, 120), (100_010, 125)] {
+            keep_with(&sites, &rolling(), &s, now, None).await.unwrap();
+            assert_eq!(placed(&r), (100..last).collect::<Vec<_>>(), "{many}");
+        }
+    }
+}
+
+/// The closed tickets join the current milestone only while its own read
+/// takes it with room to spare, its open tickets counted too; the pass goes
+/// on without the rest.
+#[tokio::test]
+async fn closed_tickets_do_not_fill_a_milestone_past_its_read() {
+    for some_open in [false, true] {
+        let d = dir("closed-full");
+        let s = store(&d);
+        let (r, _) = with_people(&s, |f| f).await;
+        let sites = r.sites();
+        r.file("Cargo.toml", "version = \"0.9.0\"\n");
+        for n in 1000..1895 {
+            let done = (!some_open || n % 2 == 0).then_some(CloseReason::Done);
+            r.ticket(n, "feat: part", Some(1), done);
+        }
+        for n in 100..110 {
+            closed_bug(&r, n, "wanda", None);
+        }
+        for now in [1210, 1220] {
+            keep_with(&sites, &rolling(), &s, now, None).await.unwrap();
+            assert_eq!(placed(&r), [100, 101, 102, 103, 104]);
+            let k = s.releases("acme-web").unwrap();
+            // No release is made ready while a ticket of it is open.
+            let ready = k.pending.is_some();
+            assert_eq!((k.read_from, ready), (Some(now), !some_open));
+        }
+    }
+}
+
+/// A closed ticket that a person placed while the pass runs takes no room of
+/// those that join.
+#[tokio::test]
+async fn a_closed_ticket_left_alone_takes_no_room() {
+    let d = dir("closed-room");
+    let s = store(&d);
+    let (r, _) = with_people(&s, |f| f).await;
+    for n in 1000..1898 {
+        r.ticket(n, "feat: part", Some(1), Some(CloseReason::Done));
+    }
+    for n in 100..104 {
+        closed_bug(&r, n, "wanda", None);
+    }
+    let r2 = r.clone();
+    r.before("ticket_writes", 1, move || {
+        r2.closed_at(100, "fix: a crash", Some(2), 1200);
+    });
+    keep_with(&r.sites(), &rolling(), &s, 1210, None)
+        .await
+        .unwrap();
+    assert_eq!(by_app(&r), [(101, 1), (102, 1)]);
+}
+
+/// A read of the closed tickets that failed is not one that is cut: the pass
+/// stops there and changes nothing, at the first read and at a shorter one.
+#[tokio::test]
+async fn a_failed_read_of_the_closed_tickets_stops_the_pass() {
+    for (cut, after) in [(false, 1), (true, 2)] {
+        let d = dir("closed-fails");
+        let s = store(&d);
+        let faults = |f: Faulty<FakeSite>| {
+            // The first pass of all reads them once.
+            let f = f.on(CLOSED, Fault::Unreachable).after(after).times(1);
+            if cut {
+                f.on(CLOSED, Fault::Cut).after(1).times(1)
+            } else {
+                f
+            }
+        };
+        let (r, _) = with_people(&s, faults).await;
+        let sites = r.sites();
+        closed_bug(&r, 11, "wanda", None);
+        r.milestone(9, "0.8 Old", true);
+        r.clear();
+        let read_from = s.releases("acme-web").unwrap().read_from;
+        let got = keep_with(&sites, &rolling(), &s, 1210, None).await;
+        assert!(got.is_err(), "cut {cut}");
+        assert_eq!(r.wrote(), vec![], "cut {cut}");
+        assert_eq!(s.releases("acme-web").unwrap().read_from, read_from);
+        keep_with(&sites, &rolling(), &s, 1220, None).await.unwrap();
+        assert_eq!(placed(&r), [11], "cut {cut}");
+    }
+}
+
+/// The pass reads the epics itself too: while it cannot tell of one that the
+/// sync could, it prepares no release. One with no label is no epic yet, and
+/// keeps nothing waiting.
+#[tokio::test]
+async fn a_pass_that_cannot_tell_of_an_epic_prepares_no_release() {
+    use tehas_ports::fake::{IdentityOp, World};
+    use tehas_ports::{AccountKind, Mark, Standing};
+    for labelled in [true, false] {
+        let d = dir("untold-epic");
+        let s = store(&d);
+        let world = World::new().with_account("rhea", AccountKind::Person, Standing::Read);
+        let r = Repo::of(world, |w| {
+            let op = Op::Identity(IdentityOp::Standing);
+            Arc::new(Faulty::new(FakeSite::new(w)).on(op, Fault::Unreachable))
+        });
+        r.world.set_now(At::new(900));
+        r.tags(&["v0.9.0"]);
+        let at = Setup {
+            control: Some(CONTROL),
+            ..rolling()
+        };
+        keep_with(&r.sites(), &at, &s, 1000, None).await.unwrap();
+        r.ticket(50, "feat: part 50", Some(2), Some(CloseReason::Done));
+        r.file("Cargo.toml", "version = \"0.9.0\"\n");
+        r.ticket_with(60, "Epic: export", Some(3), None, |t| match labelled {
+            true => t.author("rhea").mark(Mark::Epic),
+            false => t.author("rhea"),
+        });
+        let l = lineup(&[], 1250);
+        keep_with(&r.sites(), &at, &s, 1300, Some(&l))
+            .await
+            .unwrap();
+        let pending = s.releases("acme-web").unwrap().pending;
+        assert_eq!(pending.is_none(), labelled, "{pending:?}");
+    }
+}
+
+/// A refill that waited for an epic not known yet is not stored as done: the
+/// pass that knows makes it.
+#[tokio::test]
+async fn a_refill_that_waited_is_made_later() {
+    let d = dir("refill-waited");
+    let s = store(&d);
+    let r = rolled_three(&s, 2, 30..33).await;
+    let before = s.releases("acme-web").unwrap();
+    let tickets: Vec<(u64, Option<&str>)> = (30..33).map(|n| (n, Some("0.12.0"))).collect();
+    let mut l = lineup(&tickets, 2050);
+    l.unknown = true;
+    let (_, got) = keep_with(&r.sites(), &kept(), &s, 2100, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!((got, r.wrote()), (None, vec![]));
+    assert_eq!(s.releases("acme-web").unwrap().refilled, before.refilled);
+    l.unknown = false;
+    let (_, got) = keep_with(&r.sites(), &kept(), &s, 2200, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!(got.unwrap().tickets, vec![30, 31]);
 }
 
 /// A press acts on the epics as GitHub holds them now: a part a person
@@ -464,9 +1049,15 @@ async fn a_major_a_person_made_is_left_alone() {
     .await;
     assert!(matches!(refused, Err(Refused::Conflict(_))), "{refused:?}");
     // The release of the next one is a minor.
-    pressed(&r, &setup(true), &s, &Press::Release, 1100)
-        .await
-        .unwrap();
+    pressed(
+        &r,
+        &setup(true),
+        &s,
+        &Press::Release { version: None },
+        1100,
+    )
+    .await
+    .unwrap();
     let kept = s.releases("acme-web").unwrap().pending.unwrap();
     assert_eq!((kept.version.as_str(), kept.kind), ("0.10.0", Kind::Minor));
 }
@@ -477,7 +1068,7 @@ async fn a_release_press_opens_a_bump_pull_request_as_the_person() {
     let s = store(&d);
     let r = project();
     let base = r.world.head("main").unwrap();
-    let said = pressed(&r, &setup(true), &s, &Press::Patch, 1000)
+    let said = pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1000)
         .await
         .unwrap();
     let no = pull(&r);
@@ -519,7 +1110,7 @@ async fn a_release_press_opens_a_bump_pull_request_as_the_person() {
         &s,
         BOB,
         key(BOB),
-        &Press::Patch,
+        &Press::Patch { version: None },
         1001,
     )
     .await;
@@ -546,8 +1137,14 @@ async fn a_press_during_a_pass_is_kept() {
         let (r2, s2) = (r.clone(), Arc::clone(&s));
         let rt = tokio::runtime::Handle::current();
         r.before("board", 1, move || {
-            rt.block_on(pressed(&r2, &setup(true), &s2, &Press::Patch, 1100))
-                .unwrap();
+            rt.block_on(pressed(
+                &r2,
+                &setup(true),
+                &s2,
+                &Press::Patch { version: None },
+                1100,
+            ))
+            .unwrap();
         });
     }
     let shown = keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
@@ -573,8 +1170,16 @@ async fn two_presses_at_once_open_one_bump() {
     let at = setup(true);
     let sites = r.sites();
     let (a, b) = tokio::join!(
-        pressed(&r, &at, &s, &Press::Patch, 1000),
-        press(&sites, &at, &s, BOB, key(BOB), &Press::Release, 1000),
+        pressed(&r, &at, &s, &Press::Patch { version: None }, 1000),
+        press(
+            &sites,
+            &at,
+            &s,
+            BOB,
+            key(BOB),
+            &Press::Release { version: None },
+            1000
+        ),
     );
     // Whichever takes the press lock first opens its bump; the other is
     // refused for the press in hand.
@@ -594,7 +1199,7 @@ async fn two_presses_at_once_open_one_bump() {
         &s,
         BOB,
         key(BOB),
-        &Press::Release,
+        &Press::Release { version: None },
         1001,
     )
     .await;
@@ -611,7 +1216,14 @@ async fn the_minor_waits_for_its_open_issues() {
     for n in [51, 52, 53] {
         r.ticket(n, "feat: open", Some(2), None);
     }
-    let got = pressed(&r, &setup(true), &store(&d), &Press::Release, 1000).await;
+    let got = pressed(
+        &r,
+        &setup(true),
+        &store(&d),
+        &Press::Release { version: None },
+        1000,
+    )
+    .await;
     assert!(
         matches!(got, Err(Refused::Conflict(ref w)) if w.contains("3 open issues")),
         "{got:?}"
@@ -625,9 +1237,15 @@ async fn the_tag_follows_a_merge_after_a_restart() {
     let r = project();
     {
         let s = store(&d);
-        pressed(&r, &setup(true), &s, &Press::Release, 1000)
-            .await
-            .unwrap();
+        pressed(
+            &r,
+            &setup(true),
+            &s,
+            &Press::Release { version: None },
+            1000,
+        )
+        .await
+        .unwrap();
     }
     // Workshop restarts: a new store on the same file. Meanwhile a person
     // merged the pull request.
@@ -680,7 +1298,7 @@ async fn a_pull_request_closed_unmerged_tags_nothing_and_the_next_press_opens_an
     let d = dir("closed");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Patch, 1000)
+    pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1000)
         .await
         .unwrap();
     let first = pull(&r);
@@ -691,7 +1309,7 @@ async fn a_pull_request_closed_unmerged_tags_nothing_and_the_next_press_opens_an
     assert_eq!(got.buttons.patch.as_deref(), Some("0.9.3"));
     // The same version can be pressed again: a new pull request on the
     // same branch, which the bump's own left commit is moved from.
-    let said = pressed(&r, &setup(true), &s, &Press::Patch, 2100)
+    let said = pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 2100)
         .await
         .unwrap();
     let second = pull(&r);
@@ -715,7 +1333,10 @@ async fn a_factory_without_release_settings_shows_no_buttons() {
     // The milestones are still there, and an epic can still be pulled in.
     assert!(got.current.is_some() && got.next.is_some() && got.backlog.is_some());
     assert_eq!(got.epics.len(), 1);
-    for p in [Press::Patch, Press::Release] {
+    for p in [
+        Press::Patch { version: None },
+        Press::Release { version: None },
+    ] {
         let got = pressed(&r, &setup(false), &s, &p, 1000).await;
         assert!(
             matches!(got, Err(Refused::Conflict(ref w)) if w.contains("[release]")),
@@ -787,14 +1408,25 @@ fn the_view_shows_epics_in_neither_and_each_milestone_s_own() {
 #[test]
 fn a_press_reads_as_the_page_sends_it() {
     let p = |s: &str| serde_json::from_str::<Press>(s);
-    assert_eq!(p(r#"{"action":"patch"}"#).unwrap(), Press::Patch);
-    assert_eq!(p(r#"{"action":"release"}"#).unwrap(), Press::Release);
+    assert_eq!(
+        p(r#"{"action":"patch"}"#).unwrap(),
+        Press::Patch { version: None }
+    );
+    assert_eq!(
+        p(r#"{"action":"release"}"#).unwrap(),
+        Press::Release { version: None }
+    );
     assert_eq!(
         p(r#"{"action":"pull","epic":4,"into":"current"}"#).unwrap(),
         Press::Pull {
             epic: 4,
             into: Target::Current
         }
+    );
+    let version = Some("0.9.3".to_owned());
+    assert_eq!(
+        p(r#"{"action":"patch","version":"0.9.3"}"#).unwrap(),
+        Press::Patch { version }
     );
     // The presses industry 1.0 retired read as no press at all.
     for bad in [
@@ -1079,6 +1711,7 @@ fn lineup(loose: &[(u64, Option<&str>)], read_from: i64) -> Lineup {
         view,
         urgent: Default::default(),
         skip: Default::default(),
+        unknown: false,
         read_from,
     }
 }
@@ -1139,8 +1772,8 @@ async fn kept_by_hand_a_pass_only_reads() {
         assert!(workshop_sync::obeya::releases_of(&got).is_none());
     }
     for p in [
-        Press::Patch,
-        Press::Release,
+        Press::Patch { version: None },
+        Press::Release { version: None },
         Press::Drop { milestone: 1 },
         Press::Pull {
             epic: 40,
@@ -1560,8 +2193,9 @@ async fn strays_go_to_the_backlog_but_not_the_control_issue_or_what_is_skipped()
         control: None,
         ..kept()
     };
+    open_tickets(&r, [9], None);
     let mut l2 = lineup(
-        &[(CONTROL, None), (5, None), (7, None), (8, Some("0.10.0"))],
+        &[(CONTROL, None), (5, None), (9, None), (8, Some("0.10.0"))],
         2500,
     );
     l2.skip.insert(5);
@@ -1578,7 +2212,7 @@ async fn strays_go_to_the_backlog_but_not_the_control_issue_or_what_is_skipped()
             },
             Wrote::Placed {
                 who: APP.into(),
-                issue: 7,
+                issue: 9,
                 milestone: 3
             }
         ]
@@ -1600,6 +2234,275 @@ fn placed(r: &Repo) -> Vec<u64> {
             _ => None,
         })
         .collect()
+}
+
+/// What the pass put where, as the App: each ticket with its milestone.
+fn by_app(r: &Repo) -> Vec<(u64, u64)> {
+    let of = |w: Wrote| match w {
+        Wrote::Placed {
+            who,
+            issue,
+            milestone,
+        } if who == APP => Some((issue, milestone)),
+        _ => None,
+    };
+    r.wrote().into_iter().filter_map(of).collect()
+}
+
+/// The read of [`three`]'s queue at 1500: the epic #40 with its parts #41
+/// and #42, and #5 and #7, all in no release.
+fn before_the_press(r: &Repo) -> Lineup {
+    r.epic(40, "epic: the board", None, &[41, 42]);
+    open_tickets(r, [5, 7], None);
+    let mut l = lineup(&[(5, None), (7, None)], 1500);
+    let epic = queue::Epic {
+        epic: 40,
+        title: "epic: the board".into(),
+        parts: vec![item(41), item(42)],
+    };
+    l.view.epics.insert(40, epic);
+    l
+}
+
+/// A ticket or an epic that a person put in a release after the queue was
+/// read stays there, by whichever way they did it: a pull on the milestones
+/// page, a move from Obeya, or a milestone set on GitHub. The others are
+/// placed.
+#[tokio::test]
+async fn what_a_person_placed_since_the_read_stays() {
+    let d = dir("placed-since");
+    for (way, left) in [
+        ("pull", vec![(5, 3), (7, 3)]),
+        ("obeya", vec![(7, 3), (40, 3), (41, 3), (42, 3)]),
+        ("github", vec![(7, 3), (40, 3), (41, 3), (42, 3)]),
+        ("own", vec![(7, 3), (40, 3), (41, 3), (42, 3)]),
+    ] {
+        let s = Store::open(&d.path().join(format!("{way}.db"))).unwrap();
+        let r = three(&s).await;
+        let l = before_the_press(&r);
+        r.milestone(9, "The summer fair", true);
+        r.clear();
+        match way {
+            "pull" => {
+                let (epic, into) = (40, Target::Next);
+                pressed(&r, &kept(), &s, &Press::Pull { epic, into }, 1700)
+                    .await
+                    .unwrap();
+            }
+            "obeya" => place(&r.sites(), key(ALICE), 5, 2).await.unwrap(),
+            "github" => r.ticket(5, "issue 5", Some(1), None),
+            _ => r.ticket(5, "issue 5", Some(9), None),
+        }
+        keep_with(&r.sites(), &kept(), &s, 2000, Some(&l))
+            .await
+            .unwrap();
+        let mut got = by_app(&r);
+        got.sort_unstable();
+        assert_eq!(got, left, "{way}");
+    }
+}
+
+/// So does one a person places while the pass runs, before the write.
+#[tokio::test]
+async fn what_a_person_places_during_the_pass_stays() {
+    let d = dir("placed-during");
+    let s = store(&d);
+    let r = three(&s).await;
+    open_tickets(&r, [5, 7], None);
+    r.clear();
+    let r2 = r.clone();
+    r.before("ticket_writes", 2, move || {
+        r2.ticket(7, "issue 7", Some(2), None);
+    });
+    let l = lineup(&[(5, None), (7, None)], 1500);
+    keep_with(&r.sites(), &kept(), &s, 2000, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!(by_app(&r), [(5, 3)]);
+}
+
+/// The refill takes no ticket that a person moved out of the backlog since
+/// the read, and tells of none.
+#[tokio::test]
+async fn the_refill_leaves_what_a_person_moved() {
+    let d = dir("refill-moved");
+    let s = store(&d);
+    let r = rolled_three(&s, 2, 30..33).await;
+    let tickets: Vec<(u64, Option<&str>)> = (30..33).map(|n| (n, Some("0.12.0"))).collect();
+    let l = lineup(&tickets, 2050);
+    r.clear();
+    place(&r.sites(), key(ALICE), 30, 2).await.unwrap();
+    let (_, got) = keep_with(&r.sites(), &kept(), &s, 2100, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!(by_app(&r), [(31, 4)]);
+    assert_eq!(got.unwrap().tickets, vec![31]);
+}
+
+/// A closed ticket in no milestone joins the current release, unless a person
+/// put it in a milestone while the pass runs, an old release's too.
+#[tokio::test]
+async fn a_closed_ticket_a_person_placed_joins_no_release() {
+    let d = dir("joins-placed");
+    for to in [2, 9] {
+        let s = Store::open(&d.path().join(format!("{to}.db"))).unwrap();
+        let r = three(&s).await;
+        r.milestone(9, "0.8 Suulas Suokukko", false);
+        r.closed_at(5, "fix: a crash", None, 1200);
+        r.closed_at(7, "fix: another", None, 1200);
+        r.clear();
+        let r2 = r.clone();
+        r.before("ticket_writes", 2, move || {
+            r2.closed_at(7, "fix: another", Some(to), 1200);
+        });
+        keep_with(&r.sites(), &kept(), &s, 1300, None)
+            .await
+            .unwrap();
+        assert_eq!(by_app(&r), [(5, 1)], "{to}");
+    }
+}
+
+/// A ticket gone since the queue was read is left alone, and the pass goes on
+/// with the others. An open one in a closed milestone is in no release, so it
+/// is placed.
+#[tokio::test]
+async fn a_ticket_that_is_gone_ends_no_pass() {
+    let d = dir("gone");
+    let s = store(&d);
+    let r = three(&s).await;
+    r.milestone(9, "0.8 Suulas Suokukko", false);
+    open_tickets(&r, [5], None);
+    open_tickets(&r, [7], Some(9));
+    r.clear();
+    let l = lineup(&[(5, None), (6, None), (7, None)], 1500);
+    keep_with(&r.sites(), &kept(), &s, 2000, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!(by_app(&r), [(5, 3), (7, 3)]);
+}
+
+/// A refill of which every ticket was moved or is gone since the read is
+/// told to nobody, and is done.
+#[tokio::test]
+async fn a_refill_that_moved_nothing_is_not_told() {
+    let d = dir("refill-nothing");
+    let s = store(&d);
+    let r = rolled_three(&s, 2, 30..31).await;
+    let backlog = Some("0.12.0");
+    let l = lineup(&[(30, backlog), (31, backlog)], 2050);
+    place(&r.sites(), key(ALICE), 30, 2).await.unwrap();
+    r.clear();
+    let (_, got) = keep_with(&r.sites(), &kept(), &s, 2100, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!((got, by_app(&r)), (None, vec![]));
+    let kept = s.releases("acme-web").unwrap();
+    assert_eq!(kept.refilled.as_deref(), Some("0.10.0"));
+}
+
+/// A project whose release of 0.10 is due a refill of three from #30 to #33
+/// in the backlog, its site with `faults`.
+async fn due_a_refill(s: &Store, faults: impl Fn(Faulty<FakeSite>) -> Faulty<FakeSite>) -> Repo {
+    let r = Repo::of(tehas_ports::fake::World::new(), |w| {
+        Arc::new(faults(Faulty::new(FakeSite::new(w))))
+    });
+    r.world.set_now(At::new(900));
+    r.tags(&["v0.9.0"]);
+    let at = kept();
+    keep_with(&r.sites(), &at, s, 1000, None).await.unwrap();
+    for n in 11..14 {
+        r.ticket(n, "feat: shipped", Some(2), Some(CloseReason::Done));
+    }
+    open_tickets(&r, 30..34, Some(3));
+    r.tags(&["v0.10.0"]);
+    keep_with(&r.sites(), &at, s, 2000, None).await.unwrap();
+    r.clear();
+    r
+}
+
+const SET: Op = Op::Tickets(tehas_ports::fake::TicketsOp::SetTarget);
+
+/// The queue of [`due_a_refill`], with `placed` in the next release already.
+fn waiting(placed: &[u64], read_from: i64) -> Lineup {
+    let of = |n| match placed.contains(&n) {
+        true => (n, Some("0.11.0")),
+        false => (n, Some("0.12.0")),
+    };
+    lineup(&[30, 31, 32, 33].map(of), read_from)
+}
+
+/// A ticket that a refill did not come to, since the pass failed halfway, and
+/// that a person then put in another release, stays there.
+#[tokio::test]
+async fn after_a_refill_that_failed_what_a_person_moved_stays() {
+    let d = dir("refill-between");
+    for fresh in [false, true] {
+        let s = Store::open(&d.path().join(format!("{fresh}.db"))).unwrap();
+        let once = |f: Faulty<FakeSite>| f.on(SET, Fault::Unreachable).after(1).times(1);
+        let r = due_a_refill(&s, once).await;
+        let old = waiting(&[], 2050);
+        let failed = keep_with(&r.sites(), &kept(), &s, 2100, Some(&old)).await;
+        assert!(failed.is_err(), "{failed:?}");
+        place(&r.sites(), key(ALICE), 31, 2).await.unwrap();
+        r.clear();
+        let mut l = waiting(&[30], 2150);
+        l.view.releases.insert(31, v("0.10.0"));
+        let l = if fresh { l } else { old };
+        keep_with(&r.sites(), &kept(), &s, 2200, Some(&l))
+            .await
+            .unwrap();
+        assert_eq!(by_app(&r), [], "{fresh}");
+    }
+}
+
+/// An epic with no ticket of its own to tell of is placed without a word.
+#[tokio::test]
+async fn a_refill_of_an_epic_alone_is_not_told() {
+    let d = dir("refill-epic");
+    let s = store(&d);
+    let r = rolled_three(&s, 1, 0..0).await;
+    r.epic(40, "epic: the board", Some(3), &[]);
+    let mut l = lineup(&[], 2050);
+    let epic = queue::Epic {
+        epic: 40,
+        title: "epic: the board".into(),
+        parts: vec![],
+    };
+    l.view.epics.insert(40, epic);
+    l.view.releases.insert(40, v("0.12.0"));
+    l.order.epics.push(40);
+    r.clear();
+    let (_, got) = keep_with(&r.sites(), &kept(), &s, 2100, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!((got, by_app(&r)), (None, vec![(40, 4)]));
+}
+
+/// The refill goes by where a person put a ticket that the queue read in no
+/// release: one put in the backlog is not taken from it, and one put in the
+/// next release, while the pass runs, keeps it from being filled.
+#[tokio::test]
+async fn the_refill_sees_where_a_person_put_a_stray() {
+    let d = dir("refill-stray");
+    for (to, refill) in [(3, vec![(30, 4), (31, 4)]), (4, vec![])] {
+        let s = Store::open(&d.path().join(format!("{to}.db"))).unwrap();
+        let r = rolled_three(&s, 2, 30..33).await;
+        open_tickets(&r, [5], None);
+        r.clear();
+        let r2 = r.clone();
+        r.before("ticket_writes", 1, move || {
+            r2.ticket(5, "issue 5", Some(to), None);
+        });
+        let backlog = Some("0.12.0");
+        let l = lineup(
+            &[(5, None), (30, backlog), (31, backlog), (32, backlog)],
+            2050,
+        );
+        keep_with(&r.sites(), &kept(), &s, 2100, Some(&l))
+            .await
+            .unwrap();
+        assert_eq!(by_app(&r), refill, "{to}");
+    }
 }
 
 #[tokio::test]
@@ -2038,9 +2941,15 @@ async fn prepare_then_release_merges_the_bump_as_the_person_and_the_pass_tags_it
         refused,
         Err(Refused::Conflict("Prepare the release first.".into()))
     );
-    let pressed_minor = pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    let pressed_minor = pressed(
+        &r,
+        &setup(true),
+        &s,
+        &Press::Release { version: None },
+        1000,
+    )
+    .await
+    .unwrap();
     let p = pressed_minor.pending.unwrap();
     let no = pull(&r);
     assert_eq!(
@@ -2109,9 +3018,15 @@ async fn a_bump_pushed_to_since_it_was_prepared_is_refused_by_the_gate() {
     let d = dir("pushed");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(
+        &r,
+        &setup(true),
+        &s,
+        &Press::Release { version: None },
+        1000,
+    )
+    .await
+    .unwrap();
     r.push_to("release-v0.10.0");
     let refused = released(&r, &setup(true), &s, Kind::Minor).await;
     assert_eq!(
@@ -2130,9 +3045,15 @@ async fn a_head_moved_since_the_gate_is_a_conflict() {
     let d = dir("moved");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(
+        &r,
+        &setup(true),
+        &s,
+        &Press::Release { version: None },
+        1000,
+    )
+    .await
+    .unwrap();
     let r2 = r.clone();
     r.before("code_host_writes", 1, move || {
         r2.push_to("release-v0.10.0");
@@ -2154,9 +3075,15 @@ async fn checks_pending_or_failed_refuse_the_release() {
     let d = dir("checks");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(
+        &r,
+        &setup(true),
+        &s,
+        &Press::Release { version: None },
+        1000,
+    )
+    .await
+    .unwrap();
     let head = r.head_of(pull(&r));
     r.check(&head, None);
     let checks = Err(Refused::Conflict(
@@ -2190,7 +3117,7 @@ async fn a_same_shape_branch_is_taken_over_and_any_other_refused() {
     let s = store(&d);
     let r = project();
     r.world.push("release-v0.9.3", "release v0.9.3", BOB);
-    pressed(&r, &setup(true), &s, &Press::Patch, 1000)
+    pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1000)
         .await
         .expect("taken over");
     assert_eq!(r.bumps().len(), 1);
@@ -2199,7 +3126,7 @@ async fn a_same_shape_branch_is_taken_over_and_any_other_refused() {
     let s = store(&held);
     let r = project();
     r.world.push("release-v0.9.3", "bob's own work", BOB);
-    let got = pressed(&r, &setup(true), &s, &Press::Patch, 1000).await;
+    let got = pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1000).await;
     assert!(
         matches!(&got, Err(Refused::Failed(w)) if w.contains("release-v0.9.3")),
         "{got:?}"
@@ -2212,7 +3139,7 @@ async fn a_same_shape_branch_is_taken_over_and_any_other_refused() {
     r.world
         .clone()
         .change(90, "release-v0.9.3", |c| c.title("bob's"));
-    let got = pressed(&r, &setup(true), &s, &Press::Patch, 1000).await;
+    let got = pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1000).await;
     assert!(
         matches!(&got, Err(Refused::Failed(w)) if w.contains("open pull request")),
         "{got:?}"
@@ -2228,7 +3155,7 @@ async fn prepare_pressed_twice_answers_the_open_pull_request() {
     let d = dir("twice");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Patch, 1000)
+    pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1000)
         .await
         .unwrap();
     let first = pull(&r);
@@ -2237,7 +3164,7 @@ async fn prepare_pressed_twice_answers_the_open_pull_request() {
         Ok(())
     })
     .unwrap();
-    pressed(&r, &setup(true), &s, &Press::Patch, 1001)
+    pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1001)
         .await
         .unwrap();
     assert_eq!(r.pulls(), vec![first]);
@@ -2251,9 +3178,15 @@ async fn a_tag_on_the_same_commit_is_done_and_on_another_is_said() {
     let d = dir("tag-there");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(
+        &r,
+        &setup(true),
+        &s,
+        &Press::Release { version: None },
+        1000,
+    )
+    .await
+    .unwrap();
     let sha = r.merge(pull(&r));
     r.world
         .clone()
@@ -2264,9 +3197,15 @@ async fn a_tag_on_the_same_commit_is_done_and_on_another_is_said() {
     let held = dir("tag-elsewhere");
     let s = store(&held);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(
+        &r,
+        &setup(true),
+        &s,
+        &Press::Release { version: None },
+        1000,
+    )
+    .await
+    .unwrap();
     let older = r.world.head("main").unwrap();
     r.merge(pull(&r));
     r.world.clone().tag("v0.10.0", &older);
@@ -2324,7 +3263,7 @@ async fn a_signed_out_press_is_read_from_the_outcome() {
                     .await
                     .map(|_| ())
             }
-            "prepare" => pressed(&r, &at, &s, &Press::Release, 1000)
+            "prepare" => pressed(&r, &at, &s, &Press::Release { version: None }, 1000)
                 .await
                 .map(|_| ()),
             "release" => {
@@ -2351,6 +3290,161 @@ async fn a_signed_out_press_is_read_from_the_outcome() {
         };
         assert!(matches!(got, Err(Refused::SignedOut(_))), "{what}: {got:?}");
     }
+}
+
+/// The person's sign-in refused at the first question of a press, who
+/// they are, is theirs, and nothing is written.
+#[tokio::test]
+async fn a_press_of_a_person_who_is_signed_out_says_so() {
+    let d = dir("signed-out-first");
+    let s = store(&d);
+    let r = Repo::of(World::new(), |w| {
+        Arc::new(
+            Faulty::new(FakeSite::new(w))
+                .on(Op::Identity(IdentityOp::Me), Fault::SignedOut)
+                .by(tehas_ports::Actor::Person(key(ALICE))),
+        )
+    });
+    let bump = project_on(&r);
+    pending_bump(&r, &s, bump);
+    let (at, wrote) = (setup(true), r.wrote());
+    let first = pressed(&r, &at, &s, &Press::Patch { version: None }, 1000).await;
+    let second = released(&r, &at, &s, Kind::Minor).await;
+    let [pull, ..] = pulls();
+    let third = pressed(&r, &at, &s, &pull, 1000).await;
+    for got in [first.map(|_| ()), second.map(|_| ()), third.map(|_| ())] {
+        let theirs = matches!(
+            got,
+            Err(Refused::Unasked {
+                signed_out: true,
+                ..
+            })
+        );
+        assert!(theirs, "{got:?}");
+    }
+    assert_eq!(r.wrote(), wrote);
+}
+
+/// The code host refusing the factory's app on one call of a press is no word
+/// on the person's sign-in: the press failed, in a sentence that names whose
+/// it was, and it wrote nothing. Pressed again once the app is taken, it is
+/// done, and a third press does nothing over.
+#[tokio::test]
+async fn a_press_whose_app_call_is_refused_is_not_done_and_signs_nobody_out() {
+    use tehas_ports::fake::{BoardOp, CodeHostOp, TicketsOp};
+    let tags = Op::CodeHost(CodeHostOp::Tags);
+    let targets = Op::Tickets(TicketsOp::Targets);
+    let held = Op::Board(BoardOp::TargetWork);
+    let minor = Press::Release { version: None };
+    let patch = Press::Patch { version: None };
+    let pull = Press::Pull {
+        epic: 40,
+        into: Target::Next,
+    };
+    // `None` is the second step, the release of the prepared bump; `gained`
+    // is one whose release holds an open ticket since.
+    let mut wrong = Vec::new();
+    for (what, op, step, gained) in [
+        ("the tags", tags, Some(&pull), false),
+        ("the milestones", targets, Some(&pull), false),
+        (
+            "the epics",
+            Op::Board(BoardOp::OpenWork),
+            Some(&pull),
+            false,
+        ),
+        ("a patch's tickets", held, Some(&patch), false),
+        ("a minor's tickets", held, Some(&minor), false),
+        (
+            "the default branch",
+            Op::CodeHost(CodeHostOp::Facts),
+            Some(&minor),
+            false,
+        ),
+        (
+            "a release file",
+            Op::CodeHost(CodeHostOp::File),
+            Some(&minor),
+            false,
+        ),
+        ("the bump", Op::CodeHost(CodeHostOp::Changes), None, false),
+        ("the bump's milestones", targets, None, true),
+        ("the bump's tickets", held, None, true),
+        (
+            "the bump's close",
+            Op::CodeHost(CodeHostOp::CloseChange),
+            None,
+            true,
+        ),
+    ] {
+        let d = dir("app-refused");
+        let s = store(&d);
+        let r = Repo::of(World::new(), |w| {
+            Arc::new(
+                Faulty::new(FakeSite::new(w))
+                    .on(op, Fault::SignedOut)
+                    .by(tehas_ports::Actor::Ours(tehas_ports::Scope::Full))
+                    .times(1),
+            )
+        });
+        let mut bump = 0;
+        if step.is_none() {
+            bump = project_on(&r);
+            pending_bump(&r, &s, bump);
+        } else {
+            fill(&r);
+        }
+        if gained {
+            s.update_releases("acme-web", |k| {
+                k.pending.as_mut().unwrap().auto = true;
+                Ok(())
+            })
+            .unwrap();
+            r.ticket(60, "feat: late", Some(2), None);
+        }
+        let at = if gained { rolling() } else { setup(true) };
+        let go = async || match step {
+            Some(p) => pressed(&r, &at, &s, p, 1000).await.map(|_| ()),
+            None => released(&r, &at, &s, Kind::Minor).await.map(|_| ()),
+        };
+        let (wrote, kept) = (r.wrote(), s.releases("acme-web").unwrap().pending);
+        let got = go().await;
+        let says = "GitHub no longer takes the adapter's app's token";
+        match &got {
+            Err(Refused::Failed(said)) if said.contains(says) => {
+                if what == "the bump's close" {
+                    assert_eq!(
+                        said,
+                        &format!(
+                            "0.10 gained a ticket since the bump was prepared, so it is not \
+                             released. The close of pull request #{bump}: {says}"
+                        )
+                    );
+                }
+            }
+            _ => wrong.push(format!("{what}: {got:?}")),
+        }
+        assert_eq!(r.wrote(), wrote, "{what}: nothing is written");
+        assert_eq!(s.releases("acme-web").unwrap().pending, kept, "{what}");
+        let done = go().await;
+        assert_eq!(
+            matches!(done, Err(Refused::Closed(_))),
+            gained,
+            "{what}: {done:?}"
+        );
+        assert_eq!(done.is_ok(), !gained, "{what}: {done:?}");
+        let after = r.wrote();
+        assert!(after.len() > wrote.len(), "{what}: the next press writes");
+        if step != Some(&pull) {
+            let third = go().await;
+            assert!(
+                matches!(third, Err(Refused::Conflict(_))),
+                "{what}: {third:?}"
+            );
+            assert_eq!(r.wrote(), after, "{what}: nothing twice");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// [`project`] on `r`'s World, with an open bump of 0.10.0 opened by the
@@ -2689,7 +3783,7 @@ async fn the_requests_of_a_pass_are_pinned() {
     // closed tickets; no write.
     assert_eq!(pass(&before), (2, 1, 3, 0));
     // With a bump pending, its pull request and its checks besides.
-    pressed(&r, &setup(true), &s, &Press::Patch, 1150)
+    pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1150)
         .await
         .unwrap();
     let before = r.handles_made();
@@ -2920,7 +4014,7 @@ async fn a_press_and_the_pass_at_once_open_one_bump() {
     let at = rolling();
     let sites = r.sites();
     let (got, pass) = tokio::join!(
-        pressed(&r, &at, &s, &Press::Release, 1100),
+        pressed(&r, &at, &s, &Press::Release { version: None }, 1100),
         keep(&sites, &at, &s, 1100),
     );
     assert!(pass.is_ok(), "{pass:?}");
@@ -2978,7 +4072,7 @@ async fn a_person_may_prepare_a_declined_release() {
     keep(&r.sites(), &rolling(), &s, 1000).await.unwrap();
     r.close_pull(pull(&r));
     keep(&r.sites(), &rolling(), &s, 1100).await.unwrap();
-    let said = pressed(&r, &rolling(), &s, &Press::Release, 1200)
+    let said = pressed(&r, &rolling(), &s, &Press::Release { version: None }, 1200)
         .await
         .unwrap();
     let second = pull(&r);
@@ -3063,7 +4157,7 @@ async fn a_bump_stays_as_it_is_for_a_person_who_may_not_write() {
     let prepared = s.releases("acme-web").unwrap().pending;
     assert!(prepared.as_ref().is_some_and(|p| p.auto));
     let wrote = r.wrote();
-    let got = release_bump(&r.sites(), &rolling(), &s, key(CAROL), Kind::Minor).await;
+    let got = release_bump(&r.sites(), &rolling(), &s, key(CAROL), Kind::Minor, None).await;
     assert_eq!(r.wrote(), wrote);
     assert_eq!(s.releases("acme-web").unwrap().pending, prepared);
     may_not(got);
@@ -3079,13 +4173,66 @@ async fn a_release_press_asks_first_whether_the_person_may_write() {
     with_a_reader(&r);
     let _another = s.pressing("acme-web").unwrap();
     let (sites, at) = (r.sites(), setup(true));
-    for what in [&Press::Patch, &Press::Release] {
+    for what in [
+        &Press::Patch { version: None },
+        &Press::Release { version: None },
+    ] {
         may_not(press(&sites, &at, &s, CAROL, key(CAROL), what, 900).await);
     }
     for kind in [Kind::Minor, Kind::Patch] {
-        may_not(release_bump(&sites, &at, &s, key(CAROL), kind).await);
+        may_not(release_bump(&sites, &at, &s, key(CAROL), kind, None).await);
     }
     assert_eq!(r.wrote(), []);
+}
+
+/// Every way to name the release an epic is pulled into.
+fn pulls() -> [Press; 3] {
+    [Target::Current, Target::Next, Target::Milestone(3)].map(|into| Press::Pull { epic: 40, into })
+}
+
+/// An epic is pulled into a release by a person who may write to the
+/// repository; for another nothing is written.
+#[tokio::test]
+async fn a_pull_asks_whether_the_person_may_write() {
+    let d = dir("reader-pull");
+    let s = store(&d);
+    let r = project();
+    with_a_reader(&r);
+    let (sites, at) = (r.sites(), setup(false));
+    for what in &pulls() {
+        let got = press(&sites, &at, &s, CAROL, key(CAROL), what, 900).await;
+        let said = "Your account cannot write to this repository.";
+        assert_eq!(got, Err(Refused::Conflict(said.into())), "{what:?}");
+        assert_eq!(r.wrote(), [], "{what:?}");
+    }
+    for what in &pulls() {
+        pressed(&r, &at, &s, what, 900).await.unwrap();
+    }
+    assert_eq!(r.wrote().len(), 9);
+}
+
+/// Where it cannot be read whether the person may write, a pull writes
+/// nothing and says so, and the person's sign-in stands.
+#[tokio::test]
+async fn a_pull_does_nothing_while_the_standing_is_not_known() {
+    for fault in [
+        Fault::Malformed,
+        Fault::Timeout,
+        Fault::Unreachable,
+        Fault::SignedOut,
+    ] {
+        let d = dir("standing-pull");
+        let s = store(&d);
+        let r = finished_with(fault);
+        for what in &pulls() {
+            let got = pressed(&r, &setup(false), &s, what, 900).await;
+            let Err(Refused::Unasked { why, signed_out }) = &got else {
+                panic!("{fault:?}: {got:?}");
+            };
+            assert!(!signed_out && why.contains("could not be read"), "{why}");
+            assert_eq!(r.wrote(), [], "{fault:?}");
+        }
+    }
 }
 
 /// The finished project behind a site whose word on a standing is `fault`.
@@ -3107,7 +4254,9 @@ async fn a_standing_that_does_not_read_leaves_the_press_to_the_person_s_own_writ
     let s = store(&d);
     let r = finished_with(Fault::Malformed);
     let at = setup(true);
-    pressed(&r, &at, &s, &Press::Release, 900).await.unwrap();
+    pressed(&r, &at, &s, &Press::Release { version: None }, 900)
+        .await
+        .unwrap();
     released(&r, &at, &s, Kind::Minor).await.unwrap();
     assert!(r.wrote().iter().any(|w| matches!(w, Wrote::Merged { .. })));
     let wrote = r.world.wrote();
@@ -3152,7 +4301,7 @@ async fn a_release_press_does_nothing_while_the_standing_is_not_known() {
             ),
             "{got:?}"
         );
-        let got = pressed(&r, &rolling(), &s, &Press::Patch, 1100).await;
+        let got = pressed(&r, &rolling(), &s, &Press::Patch { version: None }, 1100).await;
         assert!(
             matches!(
                 got,
@@ -3174,7 +4323,7 @@ async fn a_person_s_patch_is_not_held_to_an_empty_current() {
     let s = store(&d);
     let r = project();
     r.ticket(8, "fix: open still", Some(1), None);
-    pressed(&r, &setup(true), &s, &Press::Patch, 1000)
+    pressed(&r, &setup(true), &s, &Press::Patch { version: None }, 1000)
         .await
         .unwrap();
     released(&r, &setup(true), &s, Kind::Patch).await.unwrap();
@@ -3226,14 +4375,48 @@ async fn a_minor_merged_on_github_with_a_new_ticket_is_tagged_and_the_ticket_mov
     assert!(s.releases("acme-web").unwrap().carry.is_empty());
 }
 
+/// A ticket carried over from a released minor goes to the new next; one a
+/// person put in another release meanwhile stays there.
+#[tokio::test]
+async fn a_carried_ticket_a_person_placed_stays() {
+    let d = dir("carry-placed");
+    let s = store(&d);
+    let r = three(&s).await;
+    r.ticket(50, "feat: part 50", Some(2), Some(CloseReason::Done));
+    r.file("Cargo.toml", "version = \"0.9.0\"\n");
+    let at = Setup {
+        control: Some(CONTROL),
+        ..rolling()
+    };
+    keep_with(&r.sites(), &at, &s, 1100, None).await.unwrap();
+    open_tickets(&r, [61, 62], Some(2));
+    r.merge(pull(&r));
+    keep_with(&r.sites(), &at, &s, 2000, None).await.unwrap();
+    assert_eq!(s.releases("acme-web").unwrap().carry, vec![61, 62]);
+    place(&r.sites(), key(ALICE), 61, 3).await.unwrap();
+    r.clear();
+    let l = lineup(&[(61, Some("0.10.0")), (62, Some("0.10.0"))], 2100);
+    keep_with(&r.sites(), &at, &s, 2200, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!(by_app(&r), [(62, 4)]);
+    assert!(s.releases("acme-web").unwrap().carry.is_empty());
+}
+
 #[tokio::test]
 async fn a_person_s_minor_is_released_as_today_while_roll_is_off() {
     let d = dir("roll-off-person-minor");
     let s = store(&d);
     let r = finished();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(
+        &r,
+        &setup(true),
+        &s,
+        &Press::Release { version: None },
+        1000,
+    )
+    .await
+    .unwrap();
     // A ticket is put in 0.10 after a person prepared it.
     r.ticket(60, "feat: late", Some(2), None);
     released(&r, &setup(true), &s, Kind::Minor).await.unwrap();
@@ -3241,4 +4424,97 @@ async fn a_person_s_minor_is_released_as_today_while_roll_is_off() {
     keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
     let kept = s.releases("acme-web").unwrap();
     assert!(kept.carry.is_empty(), "{:?}", kept.carry);
+}
+
+// --- The version the page showed --------------------------------------------
+
+/// What a person is told whose page `showed` a version, but it is not next.
+fn outdated<T>(showed: &str, now: &str) -> Result<T, Refused> {
+    Err(Refused::Outdated(format!(
+        "The page showed {showed}, but {now}. Load the page again."
+    )))
+}
+
+#[tokio::test]
+async fn a_release_of_another_version_than_shown_merges_nothing() {
+    let d = dir("shown-release");
+    let s = store(&d);
+    let r = project();
+    let (sites, at) = (r.sites(), setup(true));
+    let release = |kind, shown| release_bump(&sites, &at, &s, key(ALICE), kind, shown);
+    pressed(&r, &at, &s, &Press::Release { version: None }, 1000)
+        .await
+        .unwrap();
+    let kept = s.releases("acme-web").unwrap();
+    let wrote = r.wrote();
+    let now = "0.10.0 waits to be released";
+    for (shown, said) in [
+        ("0.9.3", "0.9.3"),
+        ("0.11.0", "0.11.0"),
+        ("0.10", "another version"),
+        ("", "another version"),
+        ("<b>", "another version"),
+    ] {
+        let got = release(Kind::Minor, Some(shown)).await;
+        assert_eq!(got, outdated(said, now), "{shown}");
+        assert!(workshop_sync::milestones::wants_a_pass(&got), "{shown}");
+    }
+    // A bump of the other kind keeps its own sentence.
+    assert_eq!(
+        release(Kind::Patch, Some("0.9.3")).await,
+        Err(Refused::Conflict(
+            "Another version bump waits to be released.".into()
+        ))
+    );
+    assert_eq!(s.releases("acme-web").unwrap(), kept);
+    assert_eq!(r.wrote(), wrote);
+    let done = release(Kind::Minor, Some("0.10.0")).await.unwrap();
+    assert_eq!(done.version, "0.10.0");
+}
+
+/// An automatic bump that gained a ticket is closed by a press, but not by
+/// one whose page showed another version.
+#[tokio::test]
+async fn a_release_of_another_version_than_shown_closes_no_bump() {
+    let d = dir("shown-gained");
+    let s = store(&d);
+    let r = finished();
+    keep(&r.sites(), &rolling(), &s, 1000).await.unwrap();
+    r.ticket(60, "feat: late", Some(2), None);
+    let (sites, at, wrote) = (r.sites(), rolling(), r.wrote());
+    let got = release_bump(&sites, &at, &s, key(ALICE), Kind::Minor, Some("0.9.3")).await;
+    assert_eq!(got, outdated("0.9.3", "0.10.0 waits to be released"));
+    assert_eq!(r.wrote(), wrote);
+    // It is told before the pull request is read: this one is closed.
+    r.close_pull(pull(&r));
+    let got = release_bump(&sites, &at, &s, key(ALICE), Kind::Minor, Some("0.9.3")).await;
+    assert_eq!(got, outdated("0.9.3", "0.10.0 waits to be released"));
+}
+
+#[tokio::test]
+async fn a_prepare_of_another_version_than_shown_opens_nothing() {
+    let d = dir("shown-prepare");
+    let s = store(&d);
+    let r = project();
+    let at = setup(true);
+    let patch = |v: &str| Press::Patch {
+        version: Some(v.to_owned()),
+    };
+    let minor = |v: &str| Press::Release {
+        version: Some(v.to_owned()),
+    };
+    for (what, showed, now) in [
+        (patch("0.9.2"), "0.9.2", "0.9.3"),
+        (patch("0.10.0"), "0.10.0", "0.9.3"),
+        (minor("0.9.3"), "0.9.3", "0.10.0"),
+        (minor("0.10"), "another version", "0.10.0"),
+    ] {
+        let got = pressed(&r, &at, &s, &what, 1000).await;
+        let now = format!("the next release is {now}");
+        assert_eq!(got, outdated(showed, &now), "{what:?}");
+    }
+    assert!(r.wrote().is_empty(), "{:?}", r.wrote());
+    assert_eq!(s.releases("acme-web").unwrap().pending, None);
+    let done = pressed(&r, &at, &s, &patch("0.9.3"), 1000).await.unwrap();
+    assert_eq!(done.pending.unwrap().version, "0.9.3");
 }

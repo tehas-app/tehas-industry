@@ -253,6 +253,23 @@ pub fn read_agent_line(line: &str) -> Result<AgentStart, String> {
     Ok(start)
 }
 
+/// The one line the agent itself writes on the stream before pi's, for a
+/// person to read in the chat: why it starts no pi, or what pi will miss.
+pub fn agent_told_line(why: &str) -> String {
+    format!("{}\n", serde_json::json!({ AGENT_TELLS: why }))
+}
+
+const AGENT_TELLS: &str = "industry-workshop";
+
+/// What the agent tells, where `raw` is its line.
+fn agent_told(raw: &str) -> Option<String> {
+    if !raw.starts_with("{\"industry-workshop\":") {
+        return None;
+    }
+    let mut told: BTreeMap<String, String> = serde_json::from_str(raw).ok()?;
+    told.remove(AGENT_TELLS)
+}
+
 /// A millwright pass that settled, and the shift it ran in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Passed {
@@ -511,6 +528,7 @@ impl Session {
             unsettled: Vec::new(),
             stopped_on: Vec::new(),
             heard: false,
+            agent_told: None,
             dropped: Vec::new(),
             steers: Vec::new(),
             queue: Vec::new(),
@@ -624,6 +642,8 @@ struct Keeper {
     /// pi took a prompt or a steer since it last settled. A pi that stops
     /// with this unset read nothing, so no message stopped it.
     heard: bool,
+    /// What the agent itself last told the chat.
+    agent_told: Option<String>,
     /// Those not sent again. Their stored lines are left out of every
     /// summary while they are among the recent lines, so no later pi reads
     /// them either.
@@ -1249,6 +1269,14 @@ impl Keeper {
             return;
         };
         self.raw(&raw);
+        if let Some(why) = agent_told(&raw) {
+            // Each start says it again: the chat shows it once.
+            if self.agent_told.as_ref() != Some(&why) {
+                self.note(&why);
+                self.agent_told = Some(why);
+            }
+            return;
+        }
         self.count_skill_read(&raw);
         self.count_guard_hold(&raw);
         if let Some(t) = self.tool_size(&raw) {

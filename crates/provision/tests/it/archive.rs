@@ -1042,7 +1042,8 @@ fn the_export_is_asked_and_not_run_to_the_terminal() {
         .into_iter()
         .find(|r| words(r).contains("tehas export"))
         .expect("the export ran");
-    assert_eq!(export.keep, Keep::FirstLine);
+    // Its size grows with the factory: a bound of its own, 64 MiB.
+    assert_eq!(export.keep, Keep::UpTo(64 << 20));
     assert_eq!(export.within, Bound::Within(Duration::from_secs(25)));
     assert!(f.ran("pull: --recursive"), "{:?}", f.calls());
 }

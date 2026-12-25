@@ -8,6 +8,7 @@ mod adapter_app_setup;
 mod adapter_handshake;
 mod bootstrap_download;
 mod client_pairs;
+mod cut_upgrade;
 mod host_annexes;
 mod host_check;
 mod host_creds;

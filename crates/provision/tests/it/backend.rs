@@ -39,6 +39,8 @@ fn stderr_is_kept_to_its_first_line() {
     assert_eq!(first_line(b"\n  tehas: bad\nmore\n"), "tehas: bad");
     assert_eq!(first_line(&[b'x'; 500]).len(), 200);
     assert_eq!(first_line(b""), "");
+    // What a machine says is quoted on a terminal.
+    assert_eq!(first_line(b"\x1b[2Jbad\x07\tend"), " [2Jbad \tend");
 }
 
 #[test]

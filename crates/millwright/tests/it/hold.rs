@@ -184,6 +184,14 @@ fn a_ready_before_the_hold_does_not_release_it() {
     assert!(live(&item::item(&i, &factory())).is_some());
 }
 
+/// A program's `tehas:ready` is no person's word, so the hold stands.
+#[test]
+fn a_ready_of_an_app_does_not_release_a_hold() {
+    let mut i = parked_and_held();
+    i.events.push(ready("tehas-bot", 30));
+    assert!(live(&item::item(&i, &factory())).is_some());
+}
+
 /// Anyone who may comment may hold in their own name, so a hold in another's
 /// name holds as its author's, and says so (#1269).
 #[test]

@@ -30,7 +30,7 @@ import { resetPage } from "../../../vendor/tehas/host/fun/kit/state.js";
 import { stream } from "../../../vendor/tehas/host/fun/kit/stream.js";
 import { Kit } from "./kit.js";
 import { Swap } from "./swap.js";
-import { HIDE_KEY, PARTS, SEND, refusal, size, takeFiles, took, when } from "./industry-ticket.model.js";
+import { HIDE_KEY, PARTS, SEND, offText, refusal, size, takeFiles, took, when } from "./industry-ticket.model.js";
 import { call, events, pressBody } from "./industry-ticket.wire.js";
 
 function readHidden(local) {
@@ -459,13 +459,21 @@ function page(deps) {
     kept = null;
   }
 
+  // A refusal once the ticket is shown is a line; the page stays as it is.
+  function endLive(message) {
+    root.removeAttribute("aria-busy");
+    const line = /** @type {Node} */ (html`<p class="tk-error" role="alert">${message}</p>`);
+    root.querySelector(".tk-grid")?.before(line);
+  }
+
   // Follows the ticket's stream (kit/stream.js), in a root of its own so a
   // refusal ends it. The server sends each part as HTML in an event of its
   // name, the first view at once, and `failed` when it could not build the
   // first. The kit connects again when the stream ends or breaks, slower
   // each time, and ends it on a refusal (industry-ticket.wire.js). A
-  // refusal (sign in, no such ticket) is shown in the server's words; a
-  // server failure before any view is shown and tried again.
+  // refusal (sign in, no such ticket) is shown in the server's words, in the
+  // page's place before the first view and in a line after it; a server
+  // failure before any view is shown and tried again.
   function follow() {
     unfollow();
     createRoot((dispose) => {
@@ -478,7 +486,8 @@ function page(deps) {
           if (!status) return;
           if (status < 500) {
             unfollow();
-            fail(refusal(status, data));
+            if (s.shown) endLive(offText(status, data));
+            else fail(refusal(status, data));
           } else if (!s.shown) fail(refusal(status, data));
         },
       );

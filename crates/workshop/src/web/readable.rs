@@ -3,7 +3,7 @@
 //! holds the factories the person may read and no other, made here before
 //! anything is drawn.
 //!
-//! A public repository is read by the word the read gate keeps, any other
+//! A public repository is read by the word [`public_word`] keeps, any other
 //! by the person's right as [`App::reads`] keeps it, and a factory without a
 //! chat by its labellers. A right that is not known yet is asked in a task
 //! of its own, which goes on when the page has waited [`WAIT`] for it. What
@@ -29,7 +29,7 @@ const UNSURE: Duration = Duration::from_secs(30);
 /// What a page that waited beside a question without an end is told.
 const NO_ANSWER: &str = "The code host gave no answer in time. Try again in a moment.";
 
-/// A factory and a login in lower case.
+/// A factory and the key of a sign-in.
 type Key = (String, String);
 
 /// A question that gave no yes and no no: when it ended, and its answer.
@@ -42,8 +42,8 @@ struct Unsure {
 /// What the questions about rights keep.
 #[derive(Default)]
 pub(super) struct Kept {
-    /// Held while a question is under way: one at a time for each person
-    /// and factory.
+    /// Held while a question is under way: one at a time for each sign-in
+    /// and factory. Those with nobody in line go with the next question.
     turns: Mutex<HashMap<Key, Arc<tokio::sync::Mutex<()>>>>,
     unsure: Mutex<HashMap<Key, Unsure>>,
 }
@@ -55,7 +55,11 @@ impl Kept {
         f: &str,
         person: &auth::Person,
     ) -> tokio::sync::OwnedMutexGuard<()> {
-        let turn = Arc::clone(lock(&self.turns).entry(key(f, person)).or_default());
+        let turn = {
+            let mut turns = lock(&self.turns);
+            turns.retain(|_, t| Arc::strong_count(t) > 1);
+            Arc::clone(turns.entry(key(f, person)).or_default())
+        };
         turn.lock_owned().await
     }
 
@@ -108,7 +112,7 @@ impl Kept {
 }
 
 fn key(f: &str, person: &auth::Person) -> Key {
-    (f.to_owned(), person.login.to_ascii_lowercase())
+    (f.to_owned(), person.key().to_owned())
 }
 
 /// What `/usage.json` answers.
@@ -137,7 +141,7 @@ enum Word {
     Open,
 }
 
-/// The word a refusal of [`App::reads`] stands for. The code host lets the
+/// The word a refusal of [`App::may_read`] stands for. The code host lets the
 /// person read nothing, the repository has no name, or nothing reaches it:
 /// asking again tells no more. Anything else is not found out.
 fn word_of(status: StatusCode) -> Word {
@@ -246,7 +250,7 @@ impl App {
                 {
                     only.insert(f);
                 }
-            } else if self.known_public(&f) {
+            } else if self.open_to_anyone(&f) {
                 only.insert(f);
             } else if let Some(p) = &person {
                 let (app, p, of) = (Arc::clone(self), p.clone(), f.clone());
@@ -272,7 +276,7 @@ impl App {
 
     /// Whether `person` may read `f`, from what is kept or by asking.
     async fn word(&self, f: &str, person: &auth::Person) -> Word {
-        match tokio::time::timeout(ASK_MAX, self.reads_within(f, person, UNSURE)).await {
+        match tokio::time::timeout(ASK_MAX, self.may_read_within(f, person, UNSURE)).await {
             Ok(Ok(())) => Word::Yes,
             Ok(Err(r)) => word_of(r.status()),
             Err(_) => {

@@ -1,4 +1,6 @@
-use queue::{Move, Order, Pin, State, View, apply, describe, held_back, reconcile, settle};
+use queue::{
+    Move, Order, Pin, State, View, apply, describe, held_back, keep, put_back, reconcile, settle,
+};
 
 use super::support::view;
 
@@ -503,4 +505,104 @@ fn an_issue_in_a_plugins_phase_is_kept_and_named_by_its_label() {
     };
     assert_eq!(settle(&o, &v).priority, vec![Pin::Issue(7)]);
     assert_eq!(queue::line::counts(&v).running, 2);
+}
+
+/// [`sample`] in which #8 and #3, a part of epic 1, did not read.
+fn some_unread() -> View {
+    let mut v = sample();
+    v.loose.remove(&8);
+    v.epics.get_mut(&1).unwrap().parts.pop();
+    v.unread = [(8, None), (3, Some(1))].into();
+    v
+}
+
+/// A place counts what a person sees, so a move lands beside the same
+/// ticket whether or not one that did not read stands between.
+#[test]
+fn a_move_counts_only_what_is_shown() {
+    let v = some_unread();
+    let o = keep(&order(vec![], vec![1, 4], vec![8, 7, 9]), &v);
+    assert_eq!(o.loose, [8, 7, 9]);
+    assert_eq!(reconcile(&o, &v).loose, [7, 9]);
+    for (issue, at, loose, says) in [
+        (9, 0, [9, 8, 7], 1),
+        (7, 0, [7, 8, 9], 1),
+        (7, 1, [8, 9, 7], 2),
+        (9, 5, [8, 7, 9], 2),
+    ] {
+        let m = Move::Loose { issue, at };
+        let after = apply(&o, &v, &m).unwrap();
+        assert_eq!(after.loose, loose, "{m:?}");
+        assert_eq!(
+            describe(&m, &after, &v),
+            format!("Moved #{issue} to place {says} in Bugs and chores")
+        );
+    }
+}
+
+/// A part of an epic that did read has no place among the loose issues,
+/// and a pin of its own stays.
+#[test]
+fn a_part_that_did_not_read_is_not_kept_as_loose() {
+    let v = some_unread();
+    let o = order(vec![Pin::Issue(3)], vec![1, 4], vec![3, 8, 7, 9]);
+    let kept = settle(&keep(&o, &v), &v);
+    assert_eq!(kept, order(vec![Pin::Issue(3)], vec![1, 4], vec![8, 7, 9]));
+}
+
+/// What did not read is never in the ranking, wherever it is kept.
+#[test]
+fn what_did_not_read_is_not_ranked() {
+    let v = some_unread();
+    let pins = vec![Pin::Issue(8), Pin::Issue(3)];
+    let o = keep(&order(pins, vec![1, 4], vec![8, 7, 9]), &v);
+    assert_eq!(o.priority.len(), 2);
+    let picked = queue::rank(&o, &v, 2, &Default::default(), &Default::default());
+    assert!(!picked.ranked.contains(&8) && !picked.ranked.contains(&3));
+    assert!(picked.ranked.contains(&7), "{:?}", picked.ranked);
+}
+
+#[test]
+fn what_did_not_read_is_put_back_at_its_index() {
+    let mut v = sample();
+    v.unread = [(4, None), (8, None)].into();
+    v.epics.remove(&4);
+    v.loose.remove(&8);
+    let kept = order(vec![Pin::Epic(4)], vec![4, 1], vec![7, 8, 9]);
+    let planned = order(vec![], vec![1], vec![9, 7]);
+    let want = order(vec![Pin::Epic(4)], vec![4, 1], vec![9, 8, 7]);
+    assert_eq!(put_back(&kept, planned, &v, None), want);
+}
+
+/// A plan made while the ticket still read names it; it stands once.
+#[test]
+fn what_the_plan_still_names_is_put_back_once() {
+    let mut v = sample();
+    v.unread = [(8, None)].into();
+    v.loose.remove(&8);
+    let kept = order(vec![], vec![1, 4], vec![7, 8, 9]);
+    let planned = order(vec![], vec![1, 4], vec![8, 9, 7]);
+    let want = order(vec![], vec![1, 4], vec![9, 8, 7]);
+    assert_eq!(put_back(&kept, planned, &v, None), want);
+}
+
+/// What a person moved to the top is first, and what did not read right
+/// behind it; moved elsewhere, it moves nothing that did not read.
+#[test]
+fn what_is_moved_to_the_top_stands_before_what_did_not_read() {
+    let mut v = sample();
+    v.unread = [(7, None), (1, None)].into();
+    v.loose.remove(&7);
+    v.epics.remove(&1);
+    let kept = order(vec![], vec![1, 4], vec![7, 8, 9]);
+    let put = |epics: &[u64], loose: &[u64], top: u64| {
+        let planned = order(vec![], epics.to_vec(), loose.to_vec());
+        put_back(&kept, planned, &v, Some(top))
+    };
+    let first = put(&[4], &[9, 8], 9);
+    assert_eq!(first, order(vec![], vec![1, 4], vec![9, 7, 8]));
+    let epic = put(&[4], &[8, 9], 4);
+    assert_eq!(epic, order(vec![], vec![4, 1], vec![7, 8, 9]));
+    let second = put(&[4], &[8, 9], 9);
+    assert_eq!(second, order(vec![], vec![1, 4], vec![7, 8, 9]));
 }

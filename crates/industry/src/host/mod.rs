@@ -2,4 +2,7 @@
 //! host's parts are industry-host's, and cli gives them what only the
 //! binary has, such as this program's version.
 
+mod attended;
 pub mod cli;
+
+pub use attended::{Attended, attend, told};

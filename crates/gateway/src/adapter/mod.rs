@@ -90,7 +90,8 @@
 //! Each request is one line of `adapter.jsonl` beside the records file:
 //! the time, the factory, the class, the host, the path without its query,
 //! `Tehas-Request-Id`, the supplier's request id when it answered with
-//! one, and the status. Never another header's value, a
+//! one, the status, and on a write of the chat where the visibility of the
+//! repository was said ([`public_text`]). Never another header's value, a
 //! credential, a token or a body. The records file and its lines are not
 //! touched. A forwarded request whose factory closes its connection before
 //! the answer is known still leaves its line, with the status
@@ -101,9 +102,11 @@
 //! once, of which one factory holds
 //! [`CONNECTIONS_PER_FACTORY_MAX`] at most, and the rows hold
 //! [`ROWS_MAX`] at once, of which one row holds [`ROWS_PER_ROW_MAX`] at
-//! most — neither pays for the other. Past both rooms' number a
-//! connection is closed at the door, before its bytes are read; past a
-//! room or a share of one, after the handshake and before the first line,
+//! most — neither pays for the other. The door ([`door`]) has both rooms'
+//! number of places: past it a connection that has not finished its
+//! handshake gives its place to the new one, and with none of those the new
+//! one is closed before its bytes are read. Past a room or a share of one a
+//! connection is closed after the handshake and before the first line,
 //! without an answer. The record queue holds
 //! [`RECORDS_QUEUE`] lines: a request whose line finds no room is refused
 //! with a `503` and `Tehas-Upstream-Error: busy` rather than answered with
@@ -118,6 +121,7 @@
 mod addr;
 mod app;
 mod board;
+mod door;
 mod first_line;
 mod forward;
 mod gate;
@@ -130,6 +134,7 @@ mod mint;
 #[cfg(test)]
 mod open;
 mod person;
+mod public_text;
 mod shown;
 mod signin;
 mod tls;
@@ -153,10 +158,12 @@ use port_site::entry::Origin;
 use serde::Serialize;
 use tehas_ports::{Asked, Class as ReachClass, Exact, Fit as ReachFit, Reach as ReachTable};
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_rustls::TlsAcceptor;
+use tokio_rustls::server::TlsStream;
 
+use door::{Door, Place};
 use forward::{Failure, Outgoing, Supplier};
 use gate::{Class, Core, Permissions, Route, Version};
 use holder::Holder;
@@ -186,9 +193,9 @@ const ROWS_MAX: usize = 64;
 /// of the pinned tehas serves callers, each with a connection of its own
 /// (16 from tehas v2.2.1, 8 before; tehas-app/tehas-factory#5719).
 const ROWS_PER_ROW_MAX: usize = 16;
-/// The most connections at the door, before any of them is known: the
-/// two rooms' number together, so a flood cannot eat the host and the
-/// rooms are what bind a served connection.
+/// The most connections open at once, those in their handshake among them:
+/// the two rooms' number together, so the rooms are what bind a served
+/// connection.
 const DOOR_MAX: usize = CONNECTIONS_MAX + ROWS_MAX;
 // The model listener leaves the descriptors of this many free.
 const _: () = assert!(DOOR_MAX == gateway::proxy::ADAPTER_DOOR);
@@ -482,14 +489,15 @@ pub(crate) struct Ready {
 pub(crate) async fn serve(ready: Ready, listener: TcpListener) -> Result<(), String> {
     let (queue, rx) = Queue::channel();
     let writer = tokio::spawn(write(ready.records.clone(), rx));
-    serve_with(ready, listener, queue, Some(writer)).await
+    serve_with(ready, listener, Door::new(DOOR_MAX), queue, Some(writer)).await
 }
 
-/// The accept loop, over a queue whose receiver the caller holds: None
-/// for no writer, which only the tests give.
+/// The accept loop, with the places of `door`, over a queue whose receiver
+/// the caller holds: None for no writer, which only the tests give.
 async fn serve_with(
     ready: Ready,
     listener: TcpListener,
+    door: Arc<Door>,
     queue: Queue,
     writer: Option<tokio::task::JoinHandle<()>>,
 ) -> Result<(), String> {
@@ -500,17 +508,17 @@ async fn serve_with(
         if writer.as_ref().is_some_and(|w| w.is_finished()) {
             return Err("adapter records writer stopped".to_owned());
         }
-        let tcp = match listener.accept().await {
-            Ok((tcp, _)) => tcp,
+        let (tcp, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
             Err(e) => {
                 eprintln!("adapter listener: accept: {e}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
         };
-        // The door holds the two rooms' number: past it the connection is
+        // With every place in use by a served connection the new one is
         // closed before any of its bytes are read.
-        let Some(door) = limits.acquire_door() else {
+        let Some(place) = door.enter(peer.ip()).await else {
             drop(tcp);
             continue;
         };
@@ -529,9 +537,9 @@ async fn serve_with(
             entry_origins: ready.entry_origins.clone(),
             operations: ready.operations.clone(),
         };
-        tokio::spawn(
-            async move { connection(acceptor, &live, &limits, door, queue, reach, tcp).await },
-        );
+        tokio::spawn(async move {
+            connection(acceptor, &live, &limits, place, queue, reach, tcp).await
+        });
     }
 }
 
@@ -548,13 +556,12 @@ struct Reach {
     operations: Option<Arc<BTreeMap<String, String>>>,
 }
 
-/// The listener's caps on open connections (#2487): the door, and the two
-/// rooms the connections are gathered into once they are known — the
+/// The listener's caps on the connections that are known (#2487), beside
+/// the door's on all of them: the two rooms they are gathered into — the
 /// factories' and the rows', each whole and with one member's share, apart
 /// from the other's. A permit lives as long as its connection task, so the
 /// caps count open connections, not answered requests.
 struct Limits {
-    door: Arc<Semaphore>,
     factory_room: Arc<Semaphore>,
     factories: Mutex<HashMap<String, Arc<Semaphore>>>,
     row_room: Arc<Semaphore>,
@@ -564,18 +571,11 @@ struct Limits {
 impl Limits {
     fn new() -> Limits {
         Limits {
-            door: Arc::new(Semaphore::new(DOOR_MAX)),
             factory_room: Arc::new(Semaphore::new(CONNECTIONS_MAX)),
             factories: Mutex::new(HashMap::new()),
             row_room: Arc::new(Semaphore::new(ROWS_MAX)),
             rows: Mutex::new(HashMap::new()),
         }
-    }
-
-    /// A place at the door, or None when both rooms' number is open
-    /// already.
-    fn acquire_door(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.door).try_acquire_owned().ok()
     }
 
     /// The room and the share of one factory, or None when either is full.
@@ -639,29 +639,27 @@ impl Queue {
     }
 }
 
-/// One connection: the rows looked at again, the handshake, the binding to
-/// its factory or row, a room of its own, its first line, then its one
-/// request over HTTP/1.1. A handshake that fails or takes too long ends it
-/// with nothing answered, and so does a client gone before its first line
-/// ends. A first line too long or too slow is answered `400` and recorded,
-/// without a request. A pin that left the rows between the handshake and
-/// the request ends the connection without an answer: it stands for
-/// nothing anymore.
+/// One connection: its first byte, the rows looked at again, the handshake,
+/// the binding to its factory or row, a room of its own, its first line,
+/// then its one request over HTTP/1.1. A handshake that fails or takes too long ends it
+/// with nothing answered, and so do a client gone before its first line
+/// ends and a place asked back before the handshake is done. A first line
+/// too long or too slow is answered `400` and recorded, without a request. A
+/// pin that left the rows between the handshake and the request ends the
+/// connection without an answer: it stands for nothing anymore.
 async fn connection(
     acceptor: TlsAcceptor,
     live: &LivePins,
     limits: &Limits,
-    door: OwnedSemaphorePermit,
+    place: Place,
     records: Queue,
     reach: Reach,
-    tcp: tokio::net::TcpStream,
+    tcp: TcpStream,
 ) {
-    // The door permit is held until this function ends: the caps count
-    // open connections, so closing frees the room.
-    let _door = door;
-    // The rows are read again rather than trusted from an earlier read.
-    live.refresh();
-    let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(tcp)).await else {
+    // `place` is an argument, so it is dropped after the socket, whichever
+    // way this ends: the caps count open connections.
+    let shaken = tokio::time::timeout(HANDSHAKE, handshake(&place, live, acceptor, tcp));
+    let Some(Ok(Ok(stream))) = place.kept_after(shaken).await else {
         return;
     };
     // The verifier took the certificate by its pin, so it is bound; one
@@ -709,6 +707,7 @@ async fn connection(
                 supplier_request_id: None,
                 status: StatusCode::BAD_REQUEST.as_u16(),
                 cause: None,
+                visibility: None,
             });
             return;
         }
@@ -738,6 +737,23 @@ async fn connection(
         .await;
 }
 
+/// The handshake of `tcp`, which says at `place` that the client has begun.
+/// The rows are read again then rather than trusted from an earlier read; a
+/// client that sends nothing has no file looked at for it.
+async fn handshake(
+    place: &Place,
+    live: &LivePins,
+    acceptor: TlsAcceptor,
+    tcp: TcpStream,
+) -> std::io::Result<TlsStream<TcpStream>> {
+    if tcp.peek(&mut [0]).await? == 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    place.began();
+    live.refresh();
+    acceptor.accept(tcp).await
+}
+
 /// One record line of the adapter listener.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Line {
@@ -758,9 +774,15 @@ struct Line {
     supplier_request_id: Option<String>,
     status: u16,
     /// The cause the answer owes beside its state: GitHub's word of a
-    /// suspended installation, when a suspension answered not-installed.
+    /// suspended installation, when a suspension answered not-installed,
+    /// [`public_text::CAUSE`] or [`public_text::COMMENT_CAUSE`].
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<&'static str>,
+    /// Where the visibility of the repository was said, on a write of the
+    /// chat: [`public_text::MINT`], [`public_text::ASKED`] or
+    /// [`public_text::UNKNOWN`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visibility: Option<&'static str>,
 }
 
 /// A body of an answer: whole pieces, or a stream, so every way an answer
@@ -838,6 +860,9 @@ async fn handle(
     let reply = match work {
         Work::Forward(out) => forwarded(&mut held, supplier, out, req.into_body(), now).await,
         Work::Adapter(mut out, asks) => {
+            let chat = bound.workshop
+                && matches!(&asks, Asks::Scope(word) if word == mint::AGENT_SCOPE)
+                && !public_text::reads(&out);
             let credential = ask_token(
                 reach,
                 supplier,
@@ -848,9 +873,40 @@ async fn handle(
             .await;
             match credential {
                 Ok(credential) => {
+                    let deadline = out.deadline;
+                    let shut = if chat {
+                        let minter = &reach.minter;
+                        let (shut, source) = minter
+                            .shut(supplier, &bound.repo, &credential, deadline)
+                            .await;
+                        held.visibility(source);
+                        shut
+                    } else {
+                        None
+                    };
                     out.credential = Some(Box::new(credential));
                     // The mint took its time: the forward's bound starts now.
-                    forwarded(&mut held, supplier, out, req.into_body(), Utc::now()).await
+                    match shut {
+                        None => {
+                            forwarded(&mut held, supplier, out, req.into_body(), Utc::now()).await
+                        }
+                        Some(components) => {
+                            let max = supplier.request_max();
+                            let body =
+                                forward::read_request_body(req.into_body(), &out.headers, max);
+                            match forward::bounded(deadline, Utc::now(), body).await {
+                                Ok(body) if public_text::marks(&out, &body, &components) => {
+                                    let body = Full::new(body);
+                                    forwarded(&mut held, supplier, out, body, Utc::now()).await
+                                }
+                                Ok(_) => {
+                                    held.cause(public_text::CAUSE);
+                                    public_text::SHUT.response().map(boxed_body)
+                                }
+                                Err(failure) => failure.response().map(boxed_body),
+                            }
+                        }
+                    }
                 }
                 Err(refused) => {
                     held.supplier_request_id(refused.supplier_request_id);
@@ -981,13 +1037,17 @@ async fn handle(
 /// The supplier's answer to `out`, or the upstream's failure, with the
 /// supplier's request id put on its line. A sink call's answer rides on as
 /// a stream; every other answer comes whole.
-async fn forwarded(
+async fn forwarded<B>(
     held: &mut Held,
     supplier: &Supplier,
     out: Outgoing,
-    body: hyper::body::Incoming,
+    body: B,
     now: DateTime<Utc>,
-) -> Response<BoxBody> {
+) -> Response<BoxBody>
+where
+    B: hyper::body::Body<Data = Bytes> + Send,
+    B::Error: Into<BoxError>,
+{
     let answer = if out.sink {
         forward::forward_stream(supplier, out, body, now).await
     } else {
@@ -1144,6 +1204,12 @@ impl Held {
     fn cause(&mut self, word: &'static str) {
         if let Some(line) = self.line.as_mut() {
             line.cause = Some(word);
+        }
+    }
+
+    fn visibility(&mut self, word: &'static str) {
+        if let Some(line) = self.line.as_mut() {
+            line.visibility = Some(word);
         }
     }
 
@@ -1435,6 +1501,7 @@ fn line_of(
         supplier_request_id: None,
         status,
         cause: None,
+        visibility: None,
     }
 }
 
@@ -1616,6 +1683,15 @@ fn answer<B>(
                 // query's and the paths'.
                 (Class::Adapter, _, Some(scope)) if !reach.minter.may_ask(bound, scope) => {
                     refuse(mint::SCOPE)
+                }
+                // Before a token is minted, and whatever the settings lift.
+                (Class::Adapter, _, Some(scope))
+                    if scope == mint::AGENT_SCOPE
+                        && public_text::on_a_comment(req.method(), path) =>
+                {
+                    let mut line = line(public_text::COMMENT.status.as_u16());
+                    line.cause = Some(public_text::COMMENT_CAUSE);
+                    Answer::Done(public_text::COMMENT.response(), line)
                 }
                 (Class::Adapter, _, Some(scope))
                     if *version == Version::Two
