@@ -12,7 +12,7 @@
 //! second protocol: what the host answers is the host's word alone, and
 //! a host that is down, silent or unreadable is never read as allow.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -25,6 +25,7 @@ use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::sockets::{Port, Serve};
+use crate::words::Cause;
 
 /// The seconds a caller waits for what the host answers by itself, with
 /// nobody asked: the questions of the site, the realms among them, the
@@ -62,7 +63,15 @@ pub const SINK_QUIET: Duration = Duration::from_secs(30);
 
 /// What a caller waits past the host's own bound, so the host's word of a
 /// call it cut arrives before the caller gives the host up.
-const GRACE: Duration = Duration::from_secs(2);
+pub const GRACE: Duration = Duration::from_secs(2);
+
+/// The most the host works at giving one frame to its caller: as long as a
+/// caller waits for the whole of a served call. A frame is written after its
+/// call came, so a caller that is still there has read it by then, however
+/// slow it is: the longest `end`, 16 MiB, is then half a MiB a second, and a
+/// host on one CPU gives sixteen of them side by side in five seconds. Past
+/// it nobody is left who waits for the frame.
+pub(crate) const SEND_WAIT: Duration = SERVED_CALL_CAP.saturating_add(GRACE);
 
 /// How often a wait looks whether the program was told to stop.
 const LOOK: Duration = Duration::from_millis(100);
@@ -241,6 +250,9 @@ pub struct Connection {
     /// Whether the host has sent a byte on this connection: one it
     /// closed before any is a connection it closed unread.
     heard: bool,
+    /// The most bytes of an `end` on this socket, which each call names
+    /// where it is more than one frame.
+    most: usize,
 }
 
 /// The wall clock, seconds since the epoch.
@@ -315,7 +327,8 @@ impl Connection {
         socket: impl Into<Serve>,
         now: fn() -> i64,
     ) -> Result<Connection, (Down, bool)> {
-        let path = sock_dir.join(socket.into().name());
+        let socket = socket.into();
+        let path = sock_dir.join(socket.name());
         let stream = dial(&path, Instant::now() + QUIET).map_err(|why| {
             let none = matches!(
                 why.kind(),
@@ -334,7 +347,9 @@ impl Connection {
             };
             (down, false)
         })?;
-        Ok(Connection::over(stream, now))
+        let mut conn = Connection::over(stream, now);
+        conn.most = socket.most();
+        Ok(conn)
     }
 
     /// A fresh connection over `stream`.
@@ -351,6 +366,7 @@ impl Connection {
             dropped: BTreeSet::new(),
             taken: false,
             heard: false,
+            most: frame::MAX_FRAME,
         }
     }
 
@@ -369,6 +385,13 @@ impl Connection {
     /// minute.
     pub fn waiting(mut self, waits: Waits) -> Connection {
         self.waits = waits;
+        self
+    }
+
+    /// The same connection with an `end` of one frame at most, whatever its
+    /// socket gives: for a caller that passes each answer on in one frame.
+    pub fn within_a_frame(mut self) -> Connection {
+        self.most = frame::MAX_FRAME;
         self
     }
 
@@ -524,6 +547,7 @@ impl Connection {
                 sent: Sent::No,
             });
         }
+        TOO_LONG.set(None);
         let call = self.next_call;
         self.next_call += 1;
         let mut entries = vec![
@@ -531,6 +555,10 @@ impl Connection {
             ("method".to_string(), Item::Text(method.to_string())),
         ];
         entries.extend(args);
+        if self.most > frame::MAX_FRAME {
+            let most = i64::try_from(self.most).unwrap_or(i64::MAX);
+            entries.push((frame::MOST.to_string(), Item::Int(most)));
+        }
         if let Some(until) = until {
             entries.push(("until".to_string(), Item::Int(until.secs())));
         }
@@ -628,6 +656,14 @@ impl Connection {
             match frame.kind {
                 Kind::End => {
                     self.taken = frame.body.get(TAKEN) == Some(Item::Bool(true));
+                    let long = frame.body.int(BYTES).and_then(|n| u64::try_from(n).ok());
+                    TOO_LONG.set(long.map(|bytes| TooLong {
+                        bytes,
+                        most: self.most as u64,
+                    }));
+                    if frame.body.text("cause") == Some(Cause::Query.to_string().as_str()) {
+                        QUERY_REFUSED.store(true, Ordering::Relaxed);
+                    }
                     return Ok((read_end(&frame.body), bytes));
                 }
                 Kind::Callback => {
@@ -760,7 +796,7 @@ impl Connection {
         let mut head = [0u8; 4];
         self.read_exact(&mut head, by)?;
         let len = u32::from_be_bytes(head) as usize;
-        if len > frame::MAX_FRAME {
+        if len > self.most {
             return Err(broken("the host sent a frame past the profile's bound"));
         }
         // The codec reads its own 4-byte head, so the head rides with
@@ -768,8 +804,9 @@ impl Connection {
         let mut buffer = vec![0u8; 4 + len];
         buffer[..4].copy_from_slice(&head);
         self.read_exact(&mut buffer[4..], by)?;
-        let frame = frame::decode(&buffer)
+        let frame = frame::decode_within(&buffer, self.most)
             .map_err(|_| broken("the host sent bytes that are not one frame"))?;
+        drop(buffer);
         self.in_bound
             .take(&frame, &mut self.inflight)
             .map_err(|_| broken("the host broke the profile's numbering"))?;
@@ -918,6 +955,55 @@ pub fn taken_end_of(outcome: &Outcome, cause: Option<&str>) -> Body {
         }
         other => Body::item(other),
     }
+}
+
+/// The word of an `end` under which the host says how many bytes the answer
+/// had at the least that it cut for its length. An older caller passes it
+/// over.
+const BYTES: &str = "bytes";
+
+/// [`end_of`], for an answer of at least `bytes` that was longer than its
+/// call takes.
+pub(crate) fn long_end_of(outcome: &Outcome, bytes: usize) -> Body {
+    let mut entries = match end_of(outcome, None).item_of() {
+        Item::Map(entries) => entries,
+        other => return Body::item(other),
+    };
+    let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+    entries.push((BYTES.to_string(), Item::Int(bytes)));
+    Body::map(entries)
+}
+
+/// An answer the host cut for its length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLong {
+    /// How long it was, at the least.
+    pub bytes: u64,
+    /// The most its call takes.
+    pub most: u64,
+}
+
+thread_local! {
+    static TOO_LONG: Cell<Option<TooLong>> = const { Cell::new(None) };
+}
+
+/// What the last call of this thread was cut for, where that was the length
+/// of its answer: the port's outcome says that it was cut, and this says by
+/// how much, for the line a person reads.
+pub fn too_long() -> Option<TooLong> {
+    TOO_LONG.get()
+}
+
+/// Whether an answer since the last ask said [`Cause::Query`].
+static QUERY_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// What to do about a query of this release that the upstream did not take,
+/// where a call of this program met one since this was last asked: the
+/// program says it once, however many calls met it.
+pub fn query_refused() -> Option<String> {
+    QUERY_REFUSED
+        .swap(false, Ordering::Relaxed)
+        .then(|| Cause::Query.to_string())
 }
 
 /// One of the ports' outcomes as the `end` frame's body: the words

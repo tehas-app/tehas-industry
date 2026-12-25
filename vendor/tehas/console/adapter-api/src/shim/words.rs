@@ -47,8 +47,10 @@ pub(super) fn numbers(nos: &[String]) -> Option<Words> {
 
 /// The kinds of a whole history: every kind the caller's rule makes that
 /// a history's item types give, in the order the caller's rule lists
-/// them. The priority and the unknown give none: no table names a row
-/// for them, and a call that asks them leaves the route out, fail closed.
+/// them. The priority gives none, and a call that asks it leaves the route
+/// out, fail closed. The unknown, which a ticket's move comes as, is read
+/// only where a caller names it: an older table has no row for it, and a
+/// whole history that asked it would be refused there.
 const HISTORY_KINDS: [HappenedKind; 11] = [
     HappenedKind::Marked,
     HappenedKind::Unmarked,
@@ -64,14 +66,18 @@ const HISTORY_KINDS: [HappenedKind; 11] = [
 ];
 
 /// The words the caller's rule spells: every kind a history's item types
-/// give, in the order the caller's rule lists them. The host's fill
-/// turns a call's words through a table's words rows for these kinds
-/// alone: the priority and the unknown spell no row word, and a kind of
-/// a newer ports answers only the catch-all's word below, so a row that
-/// happens to carry such a word answers no call. The fill refuses the
-/// kind, fail closed, as a word no row names already is.
-pub fn spelled_kind_words() -> [&'static str; HISTORY_KINDS.len()] {
-    HISTORY_KINDS.map(|k| kind_word(&k))
+/// give, in the order the caller's rule lists them, and the unknown. The
+/// host's fill turns a call's words through a table's words rows for these
+/// kinds alone: the priority spells no row word, and a kind of a newer
+/// ports answers only the catch-all's word below, so a row that happens to
+/// carry such a word answers no call. The fill refuses the kind, fail
+/// closed, as a word no row names already is.
+pub fn spelled_kind_words() -> [&'static str; HISTORY_KINDS.len() + 1] {
+    let mut words = [kind_word(&HappenedKind::Unknown); HISTORY_KINDS.len() + 1];
+    for (word, kind) in words.iter_mut().zip(&HISTORY_KINDS) {
+        *word = kind_word(kind);
+    }
+    words
 }
 
 /// The kind word of the caller's rule: the word of `happened-kind` in
@@ -92,7 +98,7 @@ fn kind_word(kind: &HappenedKind) -> &'static str {
         HappenedKind::Closed => "closed",
         HappenedKind::Reopened => "reopened",
         HappenedKind::Unknown => "unknown",
-        _ => "unknown",
+        _ => "",
     }
 }
 
@@ -102,8 +108,8 @@ fn kind_word(kind: &HappenedKind) -> &'static str {
 /// `types`, and are refused. The words are the caller's own: the route's
 /// words rows turn each into the item type names the site holds, at the
 /// host's fill and in the table's order. A kind no row names, the
-/// priority and the unknown among them, leaves the route out of the
-/// call, fail closed as the held reads already do.
+/// priority among them, leaves the route out of the call, fail closed as
+/// the held reads already do.
 pub(super) fn history_types(only: Option<&[HappenedKind]>) -> Words {
     let types: Option<Vec<String>> = match only {
         None => Some(
@@ -210,6 +216,13 @@ pub(super) fn open_work(a: &BoardAsk) -> Option<Words> {
 /// ask's history names its `types` beside it ([`with_types`]).
 pub(super) fn board_ask(a: &BoardAsk) -> Option<Words> {
     filter(&a.filter).map(|words| with_types(words, a))
+}
+
+/// The words of a board's ask of several tickets by their keys: its
+/// history's alone. The read answers every key asked and applies no filter
+/// (`work-items` in `api/adapter/adapter.wit`), so none holds the call.
+pub(super) fn keyed_ask(a: &BoardAsk) -> Words {
+    with_types(Words::new(), a)
 }
 
 /// `words` with the `types` of the ask's own history: the kinds of
@@ -319,8 +332,8 @@ fn states_and_head(f: &ChangeFilter) -> Words {
 #[cfg(test)]
 mod laws {
     use super::{
-        board_ask, change_ask, change_filter, history_types, list_filter, numbers, open_work,
-        search_filter, states_and_head, Words,
+        board_ask, change_ask, change_filter, history_types, keyed_ask, list_filter, numbers,
+        open_work, search_filter, states_and_head, Words,
     };
     use std::num::NonZeroU64;
     use tehas_ports::{
@@ -558,6 +571,36 @@ mod laws {
         for f in by_marks_and_kind() {
             assert_eq!(board_ask(&asked(&f)), None, "{f:?} is held");
         }
+    }
+
+    /// The read of several tickets by their keys applies no filter, so none
+    /// holds the call that goes to the host, and its history's words go in it
+    /// as they are.
+    #[test]
+    fn a_read_by_keys_is_held_by_no_filter() {
+        let keys = [number(7)];
+        for f in by_marks_and_kind() {
+            let entry = super::super::reads::en_work_items(&keys, &asked(&f));
+            assert!(!entry.held, "{f:?}");
+            let beside = entry.values.into_iter().filter(|(word, _)| *word != "keys");
+            assert_eq!(Some(beside.collect()), history_alone(), "{f:?}");
+        }
+    }
+
+    /// The unknown is spelled where a caller names it, and a whole history
+    /// does not ask it. A priority stays unspelled.
+    #[test]
+    fn the_unknown_kind_is_spelled_and_never_in_a_whole_history() {
+        let spelled = super::spelled_kind_words();
+        assert!(spelled.contains(&"unknown") && !spelled.contains(&"priority"));
+        assert!(!spelled.contains(&""), "{spelled:?}");
+        let whole = history_types(None);
+        assert_eq!(whole[0].1.len(), super::HISTORY_KINDS.len());
+        assert!(!whole[0].1.contains(&"unknown".to_string()));
+        let mut ask = asked(&Filter::default());
+        ask.history_by_kind = Vec::new();
+        ask.history = Some(Window::Whole(ALL_MAX));
+        assert_eq!(keyed_ask(&ask), whole);
     }
 
     /// The narrowings of a list of changes that the plugin keeps itself.

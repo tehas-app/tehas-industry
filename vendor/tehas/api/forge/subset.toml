@@ -4,8 +4,7 @@
 #
 # Frozen for release 1. The gh face serves the rows of phase 1 and nothing
 # else; a row of phase 4 is refused with exit 64 until phase 4 serves it. Any
-# line outside this file is refused with exit 64 too. The row label-list ends
-# 10 and asks nothing until the adapter's interface gives the labels' names.
+# line outside this file is refused with exit 64 too.
 #
 # The lines are measured in three groups:
 #   builders  the forge adapter's command builders and the guards' own reads,
@@ -27,7 +26,9 @@
 #              line, as path:line from the root of the pi-rukas tree at the
 #              tag; tests are not counted
 #   count      the number of those places, as measured
-#   port       the port method the line maps to
+#   port       the port method the line maps to. `untold` is served for its
+#              line and not asked yet: on the factory's own account, which a
+#              container's calls go by, it is empty
 #   phase      1, served in release 1; or 4, deferred to phase 4
 #   refused    for a phase 4 row only: the exit code it is refused with, 64
 #
@@ -50,7 +51,7 @@ prompts = [
   "extension/src/work-driver-prompts-late.ts:439",
 ]
 count = 6
-port = "blueprints.blueprint; tickets.ticket for labels"
+port = "blueprints.blueprint, untold; tickets.ticket for labels"
 phase = 1
 
 [[line]]
@@ -137,7 +138,7 @@ builders = ["extension/src/forge-commands.ts:254"]
 driver = []
 prompts = []
 count = 1
-port = "tickets.marks"
+port = "tickets.label-names, marks"
 phase = 1
 
 [[line]]
@@ -172,7 +173,7 @@ driver = [
 ]
 prompts = ["extension/src/work-driver-prompts-late.ts:437"]
 count = 12
-port = "code-host.change, reviews, conversation"
+port = "code-host.change, reviews, conversation, untold"
 phase = 1
 
 [[line]]
@@ -322,7 +323,7 @@ prompts = [
   "extension/src/work-driver-prompts-late.ts:485",
 ]
 count = 2
-port = "runs.list-runs (new)"
+port = "runs.recent (new)"
 phase = 1
 
 [[line]]
@@ -349,7 +350,7 @@ phase = 1
 
 [[line]]
 id = "api-graphql"
-line = "api graphql [--hostname H] -f FIELD=V... -f query=Q, with pi-rukas's two fixed own-comment queries only"
+line = "api graphql [--hostname H] -f FIELD=V... [-F number=N] -f query=Q, with pi-rukas's two fixed own-comment queries only"
 group = "builders"
 builders = [
   "extension/src/forge-own-comments.ts:74",

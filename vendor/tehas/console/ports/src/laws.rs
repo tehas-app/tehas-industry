@@ -4440,6 +4440,18 @@ pub mod identity {
 /// Laws of the runs port.
 pub mod runs;
 
+/// Laws of when a ticket became a part of its parent.
+pub mod parts;
+
+/// Laws of a project's label names.
+pub mod labels;
+
+/// Laws of what a handle's reads do not tell, and of its links.
+pub mod untold;
+
+/// Laws of several tickets read whole at once.
+pub mod items;
+
 /// Laws of health: `health::next` takes every attempt the adapter made to
 /// reach the site, one that could not connect included, and never an answer
 /// it made without trying, so such an answer raises nothing.

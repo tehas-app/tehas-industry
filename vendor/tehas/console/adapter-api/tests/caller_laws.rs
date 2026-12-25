@@ -683,6 +683,46 @@ fn the_hosts_diagnostic_cause_is_kept_apart_from_the_outcome() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A query the gateway does not take is said once by the program, however
+/// many answers, whole or not, came with it.
+#[test]
+fn a_query_the_gateway_does_not_take_is_said_once() {
+    let (dir, listener) = listening("query", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let words = tehas_adapter_api::words::Cause::Query.to_string();
+    let answer = std::thread::spawn(move || {
+        for _ in 0..3 {
+            conn.call(
+                Port::Tickets,
+                "peek",
+                Vec::new(),
+                None,
+                None,
+                &mut refused(),
+            )
+            .expect("the call returns");
+        }
+    });
+    let cause = ("cause", Item::Text(words.clone()));
+    for end in [
+        vec![("ok", Item::Null), cause.clone()],
+        vec![
+            ("outcome", Item::Text("unread".into())),
+            ("why", Item::Text("too-large".into())),
+            cause,
+        ],
+        vec![("ok", Item::Null)],
+    ] {
+        let frame = host.recv();
+        host.end_outcome(frame.call, end);
+    }
+    answer.join().expect("three answers");
+    let said = tehas_adapter_api::caller::query_refused;
+    assert_eq!((said(), said()), (Some(words), None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_passed_deadline_stops_the_call_before_a_frame_is_sent() {
     // The ports' deadline law on the plugin as on the built-in adapter:
@@ -1733,6 +1773,83 @@ fn a_sink_stream_is_written_as_it_is_read() {
     );
     drop(host);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The bytes one call answered with a site whose host is in the test.
+type Bytes = tehas_ports::Got<Vec<u8>>;
+
+/// Runs `ask` against a host that streams four bytes, and holds the call
+/// it sent to `method` and `args`.
+fn crosses(method: &str, args: Item, ask: fn(&AdapterSite) -> Bytes) {
+    eprintln!("the call {method}");
+    let (dir, listener) = listening("wide-limit", Socket::Dispatch);
+    let at = dir.clone();
+    let caller = std::thread::spawn(move || {
+        let site = AdapterSite::connect(&at, Socket::Dispatch, Ok(None))
+            .expect("the host answers the realms");
+        ask(&site)
+    });
+    let mut host = Host::accept(&listener);
+    let call = open_handle(&mut host, method);
+    assert_eq!(call.body.get("args"), Some(args));
+    host.send(Kind::Chunk, call.call, Body::bytes(b"abcd".to_vec()));
+    assert_eq!(host.recv().kind, Kind::Ack);
+    let did = encode(&tehas_ports::Did::Ok(())).expect("an answer in the subset");
+    host.end_ok(call.call, did);
+    assert_eq!(
+        caller.join().expect("the call returns"),
+        Ok(b"abcd".to_vec())
+    );
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A caller that wants the whole of a file names the widest limit the
+/// ports have. It is wider than a number of a frame, and each call with a
+/// limit is made all the same, with the widest number a frame has.
+#[test]
+fn the_widest_limit_of_the_ports_crosses_the_socket() {
+    use tehas_ports::{Actor, AttachmentId, Caller, ChangeNo, CommitId, RepoPath, Rev, Scope};
+    const BY: Actor = Actor::Ours(Scope::Full);
+    fn read(ask: impl FnOnce(&mut Vec<u8>) -> tehas_ports::Did) -> Bytes {
+        let mut into = Vec::new();
+        ask(&mut into).map(|()| into)
+    }
+    fn code(site: &AdapterSite) -> Box<dyn tehas_ports::CodeHost + Send> {
+        site.code_host(&BY, Caller::new("test.caller"))
+            .expect("the host gives a handle")
+    }
+    let picture = AttachmentId::new("a1");
+    let path = RepoPath::new("VERSION").expect("a path");
+    let commit = CommitId::new("abc1234").expect("a commit");
+    let no = ChangeNo::new(7).expect("a number");
+    let item = |args: Result<Item, String>| args.expect("an item");
+    let wide = i64::MAX;
+    crosses("fetch", item(encode(&(&picture, wide))), |site| {
+        let mut h = site
+            .blueprints(&BY, Caller::new("test.caller"))
+            .expect("the host gives a handle");
+        read(|into| h.fetch(&AttachmentId::new("a1"), u64::MAX, into))
+    });
+    let at = Rev::Commit(commit.clone());
+    crosses("file", item(encode(&(&path, at, wide))), |site| {
+        let path = RepoPath::new("VERSION").expect("a path");
+        let at = Rev::Commit(CommitId::new("abc1234").expect("a commit"));
+        code(site).file(&path, &at, u64::MAX)
+    });
+    let asset = (tag_name("v1"), file_name("README"), wide);
+    crosses("download", item(encode(&asset)), |site| {
+        let (tag, file) = (tag_name("v1"), file_name("README"));
+        read(|into| code(site).download(&tag, &file, u64::MAX, into))
+    });
+    crosses("archive", item(encode(&(&commit, wide))), |site| {
+        let at = CommitId::new("abc1234").expect("a commit");
+        read(|into| code(site).archive(&at, u64::MAX, into))
+    });
+    crosses("diff", item(encode(&(no, wide))), |site| {
+        let no = ChangeNo::new(7).expect("a number");
+        read(|into| code(site).diff(no, u64::MAX, into))
+    });
 }
 
 /// A host that streams past the limit the call named is cut where the
@@ -2913,6 +3030,8 @@ fn a_drop_on_the_lending_site_carries_nothing_but_its_name() {
 /// port, its method and its handle alone. The request id is fixed
 /// out by taking it away (`unrequested`): it is fresh by its own law,
 /// and nothing else moves.
+/// On the three sockets that give a long `end` each call but a drop also
+/// names the most it takes, last of its entries.
 /// A frame that grew an empty `resolved` or `scope` entry, a
 /// request id or a token on a drop, or any other byte, is red here.
 #[test]
@@ -2945,21 +3064,29 @@ fn the_direct_frames_are_these_fixed_bytes() {
         Socket::Mcp,
     ] {
         let frames = stamped_frames_on(socket, None);
+        let named = |call: Item| match (call, socket) {
+            (call, Socket::Mcp) => call,
+            (Item::Map(mut entries), _) => {
+                entries.push(("most".to_string(), Item::Int(16 << 20)));
+                Item::Map(entries)
+            }
+            (other, _) => other,
+        };
         assert_eq!(
             unrequested(&frames[0]),
-            preflight(),
+            named(preflight()),
             "{socket:?}: the preflight"
         );
         for open in &frames[1..3] {
             assert_eq!(
                 unrequested(open),
-                want_open("tickets"),
+                named(want_open("tickets")),
                 "{socket:?}: the open"
             );
         }
         assert_eq!(
             unrequested(&frames[3]),
-            meter(),
+            named(meter()),
             "{socket:?}: the site question"
         );
         assert_eq!(

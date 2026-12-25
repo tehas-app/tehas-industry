@@ -855,6 +855,28 @@ fn board_changes_past_their_window_cut_the_item_alone() {
     }
 }
 
+/// A ticket whose open changes alone are asked for has them whole or is
+/// cut: an answer that gives some and says that more wait is that item cut
+/// alone, in every read of the queue and in the read of one ticket. Handed
+/// on as it came, it lets a cycle start on a ticket that an open change
+/// nobody saw closes. Asked for every state, `more` stands: it tells of
+/// ended changes left out.
+#[test]
+fn board_open_changes_that_say_more_wait_cut_the_item_alone() {
+    for w in both() {
+        let w = windows(w);
+        let more = Over::More(List::Changes);
+        for window in [Window::Last(n32(20)), Window::Whole(b(20))] {
+            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+            ask.changes = Some((ChangeStates::Open, window));
+            cut_alone(&w, &ask, 2, more, "open alone, more");
+        }
+        let mut every = BoardAsk::new(Depth::Cut { notes: 0 });
+        every.changes = Some((ChangeStates::All, Window::Last(n32(20))));
+        passes(&w, &every, 2, more, "every state, more");
+    }
+}
+
 /// The open changes of the `windows` world asked `ask`, through the
 /// component, the host lying as `lie` says.
 fn changes_of(w: &World, ask: &ChangeAsk, lie: Lie) -> Got<Whole<ChangeItem>> {

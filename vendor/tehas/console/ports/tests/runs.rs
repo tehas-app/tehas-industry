@@ -39,7 +39,7 @@ fn run(n: u64, workflow: &str, branch: Option<&str>, at: char, status: CheckStat
     let mut r = Run::new(id(n), status, commit(at));
     r.branch = branch.map(|b| Branch::new(b).unwrap());
     r.workflow = workflow.to_string();
-    r.url = Some(WebLink::new(format!("https://example.test/runs/{n}")).unwrap());
+    r.link = Some(WebLink::new(format!("https://example.test/runs/{n}")).unwrap());
     r
 }
 
@@ -113,16 +113,16 @@ fn runs_a_page_is_the_newest_first() {
     let site = FakeSite::new(&world());
     let mut h = site.runs(&full(), C).unwrap();
     let main = filter(None, Some("main"), None);
-    let one = h.runs(&main, n(1)).unwrap();
+    let one = h.recent(&main, n(1)).unwrap();
     assert_eq!(ids(&one), [15]);
     assert!(one.more);
-    let two = h.runs(&main, n(2)).unwrap();
+    let two = h.recent(&main, n(2)).unwrap();
     assert_eq!(ids(&two), [15, 14]);
     assert!(two.more);
-    let three = h.runs(&main, n(3)).unwrap();
+    let three = h.recent(&main, n(3)).unwrap();
     assert_eq!(ids(&three), [15, 14, 11]);
     assert!(!three.more);
-    let past = h.runs(&main, n(50)).unwrap();
+    let past = h.recent(&main, n(50)).unwrap();
     assert_eq!(ids(&past), [15, 14, 11]);
     assert!(!past.more);
 }
@@ -137,8 +137,8 @@ fn runs_a_page_that_leaves_one_out_breaks_the_law() {
         }
     }
     impl Runs for Skips {
-        fn runs(&mut self, f: &RunFilter, first: std::num::NonZeroU32) -> Got<Took<Run>> {
-            let mut page = self.0.runs(f, first)?;
+        fn recent(&mut self, f: &RunFilter, first: std::num::NonZeroU32) -> Got<Took<Run>> {
+            let mut page = self.0.recent(f, first)?;
             if !page.items.is_empty() {
                 page.items.remove(0);
             }
@@ -158,10 +158,10 @@ fn runs_a_page_that_leaves_one_out_breaks_the_law() {
 #[test]
 fn runs_a_failure_is_never_no_runs() {
     let w = world();
-    let faulty = Faulty::new(FakeSite::new(&w)).on(Op::Runs(RunsOp::Runs), Fault::Timeout);
+    let faulty = Faulty::new(FakeSite::new(&w)).on(Op::Runs(RunsOp::Recent), Fault::Timeout);
     let mut down = faulty.runs(&full(), C).unwrap();
     ok(laws::runs::a_failure_is_never_no_runs(down.as_mut()));
-    assert_eq!(faulty.calls(Op::Runs(RunsOp::Runs)), 1);
+    assert_eq!(faulty.calls(Op::Runs(RunsOp::Recent)), 1);
     // The fault is on the list alone: one run still reads.
     assert_eq!(down.run(id(13)).map(|r| r.status), Ok(CheckStatus::Running));
     assert_eq!(faulty.calls(Op::Runs(RunsOp::Run)), 1);
@@ -181,7 +181,7 @@ fn runs_failing_on_a_signed_out_person_is_never_no_runs() {
 
 #[test]
 fn a_run_op_is_a_read_of_the_runs_port() {
-    for op in [Op::Runs(RunsOp::Runs), Op::Runs(RunsOp::Run)] {
+    for op in [Op::Runs(RunsOp::Recent), Op::Runs(RunsOp::Run)] {
         assert_eq!(op.port(), PortName::Runs);
         assert!(!op.is_write());
         assert_eq!(op.pool(), Pool::Calls);
@@ -193,7 +193,7 @@ fn runs_are_read_only_and_metered_as_runs() {
     let w = world();
     let site = FakeSite::new(&w);
     let mut h = site.runs(&full(), C).unwrap();
-    h.runs(&RunFilter::default(), n(10)).unwrap();
+    h.recent(&RunFilter::default(), n(10)).unwrap();
     h.run(id(11)).unwrap();
     assert!(w.wrote().is_empty());
     let meter = site.meter();
@@ -214,7 +214,7 @@ fn a_run_given_again_takes_its_place() {
     ));
     let site = FakeSite::new(&w);
     let mut h = site.runs(&full(), C).unwrap();
-    let all = h.runs(&RunFilter::default(), n(10)).unwrap();
+    let all = h.recent(&RunFilter::default(), n(10)).unwrap();
     assert_eq!(ids(&all), [15, 14, 13, 12, 11]);
     assert!(!all.more);
     assert_eq!(
@@ -248,7 +248,10 @@ fn who_may_read_runs() {
 fn an_anonymous_read_of_a_private_project_finds_no_run() {
     let site = FakeSite::new(&world().private());
     let mut h = site.runs(&Actor::Anonymous, C).unwrap();
-    assert_eq!(h.runs(&RunFilter::default(), n(10)), Err(Outcome::NotFound));
+    assert_eq!(
+        h.recent(&RunFilter::default(), n(10)),
+        Err(Outcome::NotFound)
+    );
     assert_eq!(h.run(id(11)), Err(Outcome::NotFound));
 }
 

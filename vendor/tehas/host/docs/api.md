@@ -251,19 +251,19 @@ tehas status --json
 | `testFeatures.read` | `true` when this build reads the variable, which only a lab build does; `false` on a release, where it does nothing |
 | `testFeatures.features` | The building features the variable names, in the registry's order |
 | `testFeatures.lab` | `true` on a lab build (`install.sh --lab-build`), whether the variable is set or not; `false` on any other. Left out by a release before it |
-| `pushFault` | The sandbox cannot push: a start's push check was refused, so no new cycle starts (see [the sandbox cannot push](/troubleshooting#the-sandbox-cannot-push)). Each field is `null` when the record does not say. Left out when the sandbox can push, and by a release before it |
-| `pushFault.at` | When the fault was found, or when the poll last asked and the push was still refused |
+| `pushFault` | The sandbox cannot push: a start's push check was refused, so no new cycle and no refresh starts (see [the sandbox cannot push](/troubleshooting#the-sandbox-cannot-push)). Each field is `null` when the record does not say. Left out when the sandbox can push, and by a release before it |
+| `pushFault.at` | When the fault was found, or when a push probe last asked and the push was still refused |
 | `pushFault.login` | The bot whose token was tried |
 | `pushFault.line` | git's first line of why the push was refused |
-| `limit` | The limit, as [`tehas limit --json`](#tehas-limit) prints it without `api` and `reason`: `{"state": "none"}` when none is set |
+| `limit` | The limit, as [`tehas limit --json`](#tehas-limit) prints it without `api` and `reason`: `{"state": "none"}` when none is set. It is the limit that was in force when the health file was last written, after a poll had decided or at the end of a cycle, so one set while a poll runs can be here before a poll has acted on it. `outdated`, always `true`, is there when another limit was set since, when the limit was cleared, or when it is shown as `expired` and is in force again, and `tehas limit --json` prints the one in force; `changedAt` beside it is the `set` of that one, left out when it has none, as after a clear, and for a limit in force again. The same limit set again with another end is no change otherwise. Both are left out while the limit is the one in force, and by a release before v2.2.2 |
 | `order` | The start order, as [`tehas order --json`](#tehas-order) prints it without `api` and `starts`, or `{"state": "unreadable"}` when the store did not answer. Left out by a factory that predates `start-order` |
 | `running` | The running cycles: `issue`, `title` (the issue's title, as the queue's own file `live/status.json` last wrote it in the first of its lists that names the issue, running, queued, stopped, awaiting, completed, then planned; left out when none names it or the file is not there, cannot be read, or is not valid JSON), `cycle` (the cycle id, `<issue>-<attempt>` such as `12-3`, which the cycle's line in [`tehas history`](#tehas-history) carries too, unique within one `store` of [`tehas api`](#tehas-api)), `since` (when it started, the second the cycle's history line prints as `started`; null when the health file's start does not read as a time), `how` and `by` (how and by whom it was asked for, in the words of `tehas history`; `by` is left out for a cycle run by hand), `status` (the word the cycle's view reports for it, when it reports one; the word of a cycle still at work says it is not an end), `statusText` (that word in a line), `updatedAt` (when the cycle last reported), `console` (the file of the cycle's console among the host's live files, by name; `tehas console` reads it), `attempt` (the start's attempt, the second number of the cycle id) and `workOrder` (the work order the cycle serves, given by the program that ordered the work, as `api/work-order.schema.json` says: the feature `work-orders` is still being built and nothing fills it yet, so it is left out), and `progress`, where the cycle is as its driver reports it: `step`, `stepNumber` (the step the cycle is on, from 1, as the driver counts it), `stepTotal` (how many steps the cycle has), `round` (the round of a step that has run before in this cycle, from 2, or the round the driver gave), `roundLimit` (the most rounds the step may run, when the driver gives a limit) and `stepSince` (when the step started). Each is left out when not known yet, and `progress` is left out when none is known. `stepNumber`, `stepTotal` and `roundLimit` are there only when the driver puts them on its `step-started` lines. `progress` is driver-specific and may change in a minor release: show it, do not decide on it. A row whose `issue` is not a whole number of at least 1 is left out |
 | `last` | The factory's last start, its ending once the cycle ended, in a running cycle's row shape: the same fields as one of the `running` rows. Left out when the health file names no last, as the files written before tehas 2.1 did, and when its number is not a whole number of at least 1 |
 | `planning` | The planning turns in flight: `issue`, `turn` (the session's turn that runs, from 1) and `since` (when it started; left out for a turn started before this was kept). A session whose last turn ended in error and waits for a person is not in flight and is not here; the text summary has a line for it |
-| `demand.waiting` | Open issues that would start if there were room, approved the way a start reads it: `tehas start` on the host, an approval comment where `TEHAS_COMMENT_APPROVAL` is on, `tehas:ready` applied last by an account in `TEHAS_ALLOWED_LABELERS` or the millwright, or a `tehas:blocked` applied last by an account in `TEHAS_ALLOWED_LABELERS` whose blockers are all closed, with no cycle and no planning session open, the parked issues where an allowed labeller answered `retry` to the park comment, by a reply or through `tehas answer`, and the refresh requests waiting, unless refreshes are held |
+| `demand.waiting` | Open issues that would start if there were room, approved the way a start reads it: `tehas start` on the host, an approval comment where `TEHAS_COMMENT_APPROVAL` is on, `tehas:ready` applied last by an account in `TEHAS_ALLOWED_LABELERS` or the millwright, unless the approval the millwright's label rests on ended when `tehas:ready` was taken off the issue or a comment held it, or a `tehas:blocked` applied last by an account in `TEHAS_ALLOWED_LABELERS` whose blockers are all closed, with no cycle and no planning session open, the parked issues where an allowed labeller answered `retry` to the park comment, by a reply or through `tehas answer`, and the refresh requests waiting, unless refreshes are held |
 | `demand.oldestWait` | Seconds since the oldest of them was approved or asked for; left out when none waits |
 | `demand.labelAlone` | The issues `tehas:blocked` holds by the label alone, by number, at most 50: the label counts, and no comment of an allowed labeller or the millwright names their blockers, so they never start until one does or a person takes the label off. A marker in the issue's body is not read. Left out when there are none |
-| `demand.refreshHold` | Why refresh requests start nothing on this host, for a person: the sandbox image cannot continue a pull request. Left out when nothing holds them or there are none |
+| `demand.refreshHold` | Why refresh requests start nothing on this host, for a person: the sandbox image cannot continue a pull request, or `tehas:ready` was taken off the issue, or off the epic it was approved through, or a comment holds it after the approval a refresh rests on, or whether either did could not be read, or the issue changed after its epic was approved again. Left out when nothing holds them or there are none |
 | `demand` | `null` when no poll counted it in the last ten minutes, or the last poll could not read the queue |
 | `hold.why` | One word for what holds new cycles back: `pause`, `slice`, `unreadable`, `resources`, `disk`, `limit`, `red`, `unknown-gate`, `count`, `awaiting`, `room`, `pressure`, `full` or `lane`. Treat it as an open list: later releases add words |
 | `hold.text` | The same for a person. Do not parse it |
@@ -526,9 +526,12 @@ and, if not, why not. `set` and `clear` print no `starts`.
 
 The reasons are the poll's own: every real poll writes what it decided of
 each issue of the order and each ready issue to `state/starts.json`, from the
-lines it logged as it held them, and `tehas order` reads that file. Nothing
-about which issues start changes. `starts` is left out when no poll has
-written the file, or it cannot be read, or the order is not `ok`.
+lines it logged as it held them, and `tehas order` reads that file. A poll
+with no room for a new cycle asks the same rules of each issue of the order,
+with nothing done and nothing more read from the code host, and writes the
+first reason that would refuse it. Nothing about which issues start changes.
+`starts` is left out when no poll has written the file, or it cannot be read,
+or the order is not `ok`.
 
 | Field | Meaning |
 | --- | --- |
@@ -546,10 +549,10 @@ logged that no code names, with its line in `text`.
 
 | Code | The issue |
 | --- | --- |
-| `not-ready` | Is not a ready issue: no `tehas:ready` or `tehas:blocked` of an allowed account and no [`tehas start`](#tehas-start) |
+| `not-ready` | Nothing asks for a cycle of it: no `tehas:ready` or `tehas:blocked` of an allowed account, no [`tehas start`](#tehas-start), no Retry answered on its park or owed after a provider outage, and no refresh of its pull request. An issue that asks for a planning session alone is `not-ready` too |
 | `not-in-order` | Is ready, outside an order with `only` |
 | `no-room` | Is ready, but the poll had no room left when it came to it, so its own holds were not read |
-| `held` | Was not looked at: the factory held every start, as `hold` of [`tehas status --json`](#tehas-status---json) says |
+| `held` | Would start if there were room, by its label, by `tehas start`, by a Retry or as a refresh: the factory held every start, as `hold` of [`tehas status --json`](#tehas-status---json) says. With `TEHAS_WORK_IMAGES` on, such a poll does not ask whether the sandbox and the model read an attachment, so an issue only that would hold is `held` too |
 | `paused` | Was not looked at: the factory is paused |
 | `unseen` | Was ranked after the last poll |
 | `running` | Has a cycle running |
@@ -733,6 +736,22 @@ approval on record, and the next poll tries again. When the cycle's unit does
 not come up, the approval is taken off and the issue's comment says to run
 `tehas start N` again.
 
+An issue whose approval was taken off it is refused: `tehas:ready` came off by
+any account but the factory's own, and no account of `TEHAS_ALLOWED_LABELERS`
+has put it on again since. The command ends 1 with one line on standard error
+that says so and names the way, a fresh `tehas:ready` on the issue, and records
+nothing. The poll asks the same before the start, so an approval that waits
+starts nothing once the label was taken off, and goes on after a fresh one.
+A person's `tehas:blocked` is read the same way, and one of the two stands in
+for the other: a swap of them is no approval taken off. The label the factory
+takes off as it starts an issue, and one put on by an account that may not
+authorise work, are none either. Where a label came off and the login of the
+factory's own app is not known, the approval is refused too, and the line says
+so. On a host that a program manages,
+[a hold comment](/operating#a-hold-comment) on the issue refuses the approval
+as a removal does, however old it is. While a removal or the comments could not
+be read, nothing is recorded and nothing starts.
+
 `--clear` takes back an approval that has not started a cycle, and answers
 it, or `null` with `cleared: false` when none waited.
 
@@ -761,7 +780,8 @@ next poll ends the record as `lost`, with its line in
 [`tehas history`](#tehas-history). The
 millwright may ask for its finish as for one a person's label started.
 
-Exit 0 recorded, taken back or nothing to take back; 1 the adapter did not
+Exit 0 recorded, taken back or nothing to take back; 1 the issue's approval
+was taken off it or whether it was could not be read, the adapter did not
 answer, or the store refused; 3 the code host has no open issue of that number
 (none, a pull request or a closed issue); 64 on a bad argument, which writes
 nothing; 78 without an instance.

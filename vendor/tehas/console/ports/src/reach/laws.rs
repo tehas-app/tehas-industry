@@ -1388,18 +1388,6 @@ fn a_barred_word_or_an_escape_past_the_root_is_refused() {
     let asked = Asked {
         origin: "depot",
         method: "GET",
-        path: "/v9/other/../ask",
-        query: None,
-    };
-    assert!(
-        reach()
-            .filled(REPO, Class::Factory, &asked)
-            .contains(&Fit::Persisted),
-        "a dot segment is taken at its word"
-    );
-    let asked = Asked {
-        origin: "depot",
-        method: "GET",
         path: "/../etc",
         query: None,
     };
@@ -1407,6 +1395,45 @@ fn a_barred_word_or_an_escape_past_the_root_is_refused() {
         reach().filled(REPO, Class::Factory, &asked).is_empty(),
         "no path goes above the top"
     );
+}
+
+/// A path is asked in its whole segments: with an empty or a dot part in
+/// its decoded form it fits no row, no document and no root.
+#[test]
+fn a_path_with_an_empty_or_a_dot_part_fits_no_route() {
+    let r = reach();
+    let marks = "/v9/yards/acme/sheds/widgets/marks";
+    for (class, plain) in [
+        (Class::Person, "/v9/seek"),
+        (Class::Factory, marks),
+        (Class::Factory, "/v9/ask"),
+        (Class::Factory, "/v9/yards/acme/sheds/widgets"),
+    ] {
+        let f = |path: &str| {
+            let asked = Asked {
+                origin: "depot",
+                method: "GET",
+                path,
+                query: None,
+            };
+            r.filled(REPO, class, &asked)
+        };
+        assert!(!f(plain).is_empty(), "{plain} fits");
+        // One slash may close a path on a root, and no other.
+        let closed = f(&format!("{plain}/"));
+        let on_root = f(plain).contains(&Fit::Root);
+        assert_eq!(closed, vec![Fit::Root; usize::from(on_root)], "{plain}/");
+        for part in ["/", ".", "..", "%2E", "%2e", ".%2e", "%2E%2E", "a/..", "./"] {
+            for n in 1..=plain.matches('/').count() {
+                let (at, _) = plain.match_indices('/').nth(n - 1).expect("a slash");
+                let part = part.trim_matches('/');
+                let path = format!("{}/{part}{}", &plain[..at], &plain[at..]);
+                assert_eq!(f(&path), vec![], "{path}");
+            }
+            let path = format!("{plain}/{part}");
+            assert_eq!(f(&path), vec![], "{path}");
+        }
+    }
 }
 
 #[test]

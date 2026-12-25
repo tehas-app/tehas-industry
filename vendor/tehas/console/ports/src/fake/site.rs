@@ -560,6 +560,8 @@ pub(crate) struct Ctx {
     /// The handle is the factory's own (`Actor::Ours`): the one handle
     /// `BlueprintWrites::edit_comment` edits through.
     pub ours: bool,
+    /// What the blueprint and code host reads do not tell this handle.
+    pub untold: Vec<crate::Untold>,
 }
 
 impl Ctx {
@@ -693,6 +695,7 @@ impl Handle {
             below_write,
             scope: self.scope,
             ours: matches!(self.actor, Actor::Ours(_)),
+            untold: s.untold_of(&self.actor),
         }
     }
 

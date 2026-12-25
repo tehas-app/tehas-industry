@@ -659,6 +659,7 @@ fn the_blueprints_resource_holds_its_reads_in_the_designs_order() {
                 &[("what", "cite")],
                 "option<web-link>"
             ),
+            m(r.to_string() + "untold", &[], "list<untold>"),
             m(
                 r.to_string() + "blueprint",
                 &[no, ("depth", "depth")],
@@ -1034,7 +1035,7 @@ fn the_runs_resource_holds_a_page_of_runs_and_one_run() {
             ),
             m(r.to_string() + "take-reports", &[], "list<report>"),
             m(
-                r.to_string() + "list-runs",
+                r.to_string() + "recent",
                 &[("filter", "run-filter"), ("first", "u32")],
                 "result<took-run, outcome>"
             ),
@@ -1089,6 +1090,11 @@ fn the_board_resource_holds_the_joined_reads_in_the_designs_order() {
                 b.to_string() + "work-item",
                 &[("key", "ticket-key"), ("ask", "board-ask")],
                 "result<work-item, outcome>"
+            ),
+            m(
+                b.to_string() + "work-items",
+                &[("keys", "list<ticket-key>"), ("ask", "board-ask")],
+                "list<tuple<ticket-key, result<work-item, outcome>>>"
             ),
             m(
                 b.to_string() + "closed-work",

@@ -166,6 +166,23 @@ pub fn bound(scope: p::Scope, port: Option<Port>) -> &'static [(&'static str, &'
     }
 }
 
+/// The narrower bound a container's call of `scope` on `port` may go under
+/// where the upstream refuses the supervisor's lend for its permissions or
+/// does not know its word: a cycle's, a turn's and a session's own table, the
+/// lend without its reads of checks, statuses and actions, whose word every
+/// upstream knows. None where that table is no part of [`bound`], as on a
+/// cycle's issue writes, and None for the merge grant, reads included, whose
+/// calls never go under another word.
+pub fn narrower(
+    scope: p::Scope,
+    port: Option<Port>,
+) -> Option<&'static [(&'static str, &'static str)]> {
+    let falls = matches!(scope, p::Scope::Cycle | p::Scope::Session)
+        && of_container(scope, port)
+        && bound(scope, port) == CYCLE_LEND;
+    falls.then_some(CYCLE)
+}
+
 /// Whether a call of `scope` on `port` is one the supervisor asks for a
 /// container: a cycle's, a turn's or a session's, on a port with a handle.
 pub fn of_container(scope: p::Scope, port: Option<Port>) -> bool {
@@ -601,6 +618,74 @@ mod tests {
                 Some(Port::Credential),
             ] {
                 assert_eq!(bound(scope, port), other, "{scope:?} {port:?}");
+            }
+        }
+    }
+
+    /// The bound a refused call may go under next, for every scope and port:
+    /// a cycle's and a session's own table where the lend is theirs, and none
+    /// anywhere else. Pair for pair it is a part of the first bound, and less
+    /// than it, so no call gains anything by a refusal.
+    #[test]
+    fn the_second_bound_is_a_part_of_the_first_for_every_scope_and_port() {
+        let rank = |level: &str| match level {
+            "read" => 1,
+            "write" => 2,
+            other => panic!("a level of the tables: {other}"),
+        };
+        // Every port, by a match the compiler holds whole: a new one is named.
+        let ports = std::iter::successors(Some(Port::Site), |port| {
+            Some(match port {
+                Port::Site => Port::Tickets,
+                Port::Tickets => Port::TicketWrites,
+                Port::TicketWrites => Port::Blueprints,
+                Port::Blueprints => Port::BlueprintWrites,
+                Port::BlueprintWrites => Port::CodeHost,
+                Port::CodeHost => Port::CodeHostWrites,
+                Port::CodeHostWrites => Port::Identity,
+                Port::Identity => Port::Board,
+                Port::Board => Port::Runs,
+                Port::Runs => Port::Mint,
+                Port::Mint => Port::Credential,
+                Port::Credential => return None,
+            })
+        });
+        let ports: Vec<Port> = ports.collect();
+        assert_eq!(ports.len(), 12);
+        let issues = [Port::BlueprintWrites, Port::TicketWrites];
+        let none = [Port::Site, Port::Mint, Port::Credential];
+        for scope in [
+            p::Scope::Full,
+            p::Scope::Agent,
+            p::Scope::Cycle,
+            p::Scope::CycleMerge,
+            p::Scope::Session,
+            p::Scope::Read,
+            p::Scope::Files,
+            p::Scope::Unknown,
+        ] {
+            assert_eq!(narrower(scope, None), None, "{scope:?}");
+            for &port in &ports {
+                let falls = !none.contains(&port)
+                    && match scope {
+                        p::Scope::Cycle => !issues.contains(&port),
+                        p::Scope::Session => true,
+                        _ => false,
+                    };
+                let less = narrower(scope, Some(port));
+                assert_eq!(less.is_some(), falls, "{scope:?} {port:?}");
+                let Some(less) = less else { continue };
+                assert_eq!(less, permissions(p::Scope::Session, false));
+                let first = bound(scope, Some(port));
+                for (name, level) in less {
+                    assert!(
+                        first
+                            .iter()
+                            .any(|(n, l)| n == name && rank(l) >= rank(level)),
+                        "{scope:?} {port:?} would gain {name} {level}"
+                    );
+                }
+                assert!(less.len() < first.len(), "{scope:?} {port:?}");
             }
         }
     }

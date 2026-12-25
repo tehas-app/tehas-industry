@@ -104,8 +104,10 @@ pub trait Site: Send + Sync {
         let _ = remote;
         None
     }
-    /// The address of a page; None for a page the site has not, or a
-    /// filter its page cannot say.
+    /// The address of a page; None for a page the site has not, or a filter
+    /// its page cannot say. Made from what the adapter is set to, never from
+    /// an answer of the site or from a text. None where it cannot be made
+    /// without a request: the adapter never sends one.
     fn page(&self, page: &SitePage) -> Option<WebLink> {
         self.read_page(page).unwrap_or(None)
     }

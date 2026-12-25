@@ -152,6 +152,11 @@ pub enum Cause {
     ScopeCut,
     /// The upstream does not serve the request.
     NotServed,
+    /// The upstream does not take a stored query of this release (`board`):
+    /// it is older than the release, or knows the query with another text.
+    /// The gate alone says it, of such a query (`http::upstream_fault`):
+    /// [`Cause::named`] reads the word as `Other`.
+    Query,
     /// The upstream is busy.
     Busy,
     /// The upstream could not reach the supplier.
@@ -246,6 +251,9 @@ impl fmt::Display for Cause {
             Cause::ScopeNotServed => "the upstream does not serve this call yet",
             Cause::ScopeCut => "the upstream served a part of this call alone",
             Cause::NotServed => "upstream does not serve it",
+            Cause::Query => {
+                "industry's gateway does not take a query of this release: update industry"
+            }
             Cause::Busy => "upstream busy",
             Cause::Supplier => "upstream could not reach the supplier",
             Cause::MintFailed => "mint failed",

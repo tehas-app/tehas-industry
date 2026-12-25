@@ -11,11 +11,11 @@ use super::state::{nz, split_key, ItemRec, Layout, State};
 use crate::{
     AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeDigest, ChangeState, CloseReason,
     Closed, ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got,
-    Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey,
-    MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step, StepPart,
-    Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within,
-    Write,
+    Happened, HappenedKind, Item, Kind, LabelNames, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit,
+    MarkerKey, MarkerKind, NewTicket, Outcome, Part, PartSince, Pool, Posted, Priority, Ref,
+    Refusal, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
+    Window, WithCloser, Within, Write,
 };
 
 fn at_ticket(s: &State, key: &TicketKey) -> Got<usize> {
@@ -441,6 +441,14 @@ impl Tickets for Handle {
         })
     }
 
+    fn parts_since(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)> {
+        if !self.world.lock().part_events_on {
+            let no = Outcome::Refused(Refusal::Unsupported);
+            return keys.iter().map(|k| (k.clone(), Err(no.clone()))).collect();
+        }
+        self.each(keys, |s, _, k| s.part_since(k))
+    }
+
     fn closed_since(
         &mut self,
         filter: &Filter,
@@ -523,31 +531,11 @@ impl Tickets for Handle {
     /// The marks any item carries, the factory's once prepared, and each
     /// project mark ensured, by word.
     fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
-        self.run(Pool::Calls, |s, _| {
-            let mut all: Vec<Mark> = s.items.iter().flat_map(|i| i.marks.clone()).collect();
-            all.extend(s.changes.iter().flat_map(|c| c.marks.clone()));
-            if s.prepared {
-                all.extend(crate::laws::marks::factory_marks());
-            }
-            all.extend(s.prepared_marks.iter().cloned());
-            all.extend(
-                s.project_marks
-                    .iter()
-                    .map(|m| Mark::Project(m.name.clone())),
-            );
-            let mut named: Vec<MarkHeld> = Vec::new();
-            for m in all {
-                if let Some(id) = s.mark_id(&m) {
-                    if !named.iter().any(|n| n.mark == m) {
-                        let mut held = MarkHeld::new(m, id);
-                        held.created = s.mark_made_at(&held.mark);
-                        named.push(held);
-                    }
-                }
-            }
-            named.sort_by(|a, b| a.id.cmp(&b.id));
-            whole(named, bound)
-        })
+        self.run(Pool::Calls, |s, _| whole(s.marks_named(), bound))
+    }
+
+    fn label_names(&mut self, bound: Bound) -> Got<LabelNames> {
+        self.run(Pool::Calls, |s, _| s.label_names(bound))
     }
 
     fn kinds(&mut self) -> Got<Whole<Kind>> {
@@ -898,6 +886,10 @@ impl TicketWrites for Handle {
             }
             if let Some(p) = parent {
                 s.items[p].parts.push(key.clone());
+                if let Some(of) = s.items[p].ticket.clone() {
+                    let by = Some(ctx.me(s));
+                    s.record_part(&of, &key, true, by, ctx.now);
+                }
             }
             ctx.wrote(s, Write::FileTicket(new.clone()));
             let link = s.ticket_link(&key);
@@ -1083,6 +1075,8 @@ impl TicketWrites for Handle {
             }
             if !s.items[at].parts.contains(child) {
                 s.items[at].parts.push(child.clone());
+                let by = Some(ctx.me(s));
+                s.record_part(parent, child, true, by, ctx.now);
                 s.touch(at, ctx.now);
             }
             ctx.wrote(

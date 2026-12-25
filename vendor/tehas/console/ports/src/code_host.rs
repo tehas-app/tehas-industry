@@ -11,7 +11,7 @@ use crate::{
     unknown, Account, AccountId, Applied, At, Blobs, BlueprintNo, Body, Bound, Branch, ChangeNo,
     Cites, Comment, CommentId, CommitId, Cursor, Did, FileName, GitRemote, Got, Login, Mark,
     Marker, MarkerEdit, Outcome, Posted, ProjectId, ProjectName, Ref, Refusal, Relation, ReleaseId,
-    RepoPath, Reports, Rev, Secret, Sum, TagName, Token, Took, WebLink, Whole, Window,
+    RepoPath, Reports, Rev, Secret, Sum, TagName, Token, Took, Untold, WebLink, Whole, Window,
 };
 
 /// What the code host says of the project. `tracker-on`: the code host's
@@ -868,6 +868,21 @@ pub enum GitCredential {
 /// The code host port's reads. A handle is bound to one project, one actor
 /// and one caller name.
 pub trait CodeHost: Reports + Cites {
+    /// What the reads of this handle do not tell, for the actor it was
+    /// opened by, with no request: the same answer as long as the handle
+    /// lives. A field named here says nothing where it stands empty: a
+    /// caller tells it as not known, never as none, and takes no text for
+    /// unedited by it. Empty when the reads tell all their records hold. A
+    /// handle of the factory's own account, `ours` or `given`, answers
+    /// empty: a site whose reads cannot tell such a handle all of it has no
+    /// reads for it. Where one names anything, the host refuses its reads,
+    /// `refused` of `unsupported`, so no decision stands on a field that is
+    /// not told. For a component without this function, the host takes a
+    /// person's handle as one that names both `text-edits` and `closes`.
+    /// Added 2026-12-24.
+    fn untold(&self) -> Vec<Untold> {
+        Untold::unsaid()
+    }
     /// What the code host says of the project.
     fn facts(&mut self) -> Got<Facts>;
     /// The commit a branch points at; None when there is no such branch.
@@ -1041,7 +1056,9 @@ pub trait CodeHostWrites: CodeHost {
     fn close_change(&mut self, no: ChangeNo) -> Did;
     /// Merge only if the head is still `head`: `conflict` of `head-moved` if
     /// not. A change already merged at `head` is done: nothing more is
-    /// merged. It is not held to a base: `merge-as` is.
+    /// merged. It is not held to a base: `merge-as` is. Retiring: a caller
+    /// asks `merge-as` where the site serves it, and `merge` leaves with the
+    /// world's next major.
     fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did;
     /// The whole bump, idempotent by its inputs while its change is open
     /// or merged (see `proposal`). A branch already there is handled by

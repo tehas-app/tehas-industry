@@ -15,7 +15,8 @@ use tehas_ports::{
     MarkerKey, RepoPath, RunFilter, RunId, State, TagName, TargetId, TicketKey, Window,
 };
 
-use super::runs::{en_list_runs, en_run};
+use super::reads::{en_label_names, en_parts_since, en_work_items};
+use super::runs::{en_recent, en_run};
 
 use super::{
     en_account_by_login, en_activity, en_add_part, en_apply, en_archive, en_as_blockers, en_assign,
@@ -163,6 +164,12 @@ pub fn law_entries() -> Vec<LawEntry> {
         &en_several_with_closers(&[seven.clone(), key.clone()])
             .with(super::words::numbers(&[n.get().to_string()])),
     );
+    push(
+        "tickets.parts_since",
+        &en_parts_since(&[seven.clone(), key.clone()])
+            .with(super::words::numbers(&[n.get().to_string()])),
+    );
+    push("tickets.label_names", &en_label_names(bound));
     push("tickets.history", &en_history(&seven, None));
     push(
         "tickets.history",
@@ -438,13 +445,10 @@ pub fn law_entries() -> Vec<LawEntry> {
             );
         }
     }
+    push("runs.recent", &en_recent(&RunFilter::default(), first));
     push(
-        "runs.list_runs",
-        &en_list_runs(&RunFilter::default(), first),
-    );
-    push(
-        "runs.list_runs",
-        &en_list_runs(
+        "runs.recent",
+        &en_recent(
             &RunFilter {
                 head_commit: Some(commit.clone()),
                 branch: Some(branch.clone()),
@@ -461,6 +465,16 @@ pub fn law_entries() -> Vec<LawEntry> {
     push("board.work_item", &en_work_item(&seven, &plain_ask));
     push("board.work_item", &en_work_item(&seven, &history_ask));
     push("board.work_item", &en_work_item(&seven, &ask));
+    push(
+        "board.work_items",
+        &en_work_items(&[seven.clone(), key.clone()], &plain_ask)
+            .with(super::words::numbers(&[n.get().to_string()])),
+    );
+    push(
+        "board.work_items",
+        &en_work_items(&[seven.clone(), key.clone()], &history_ask)
+            .with(super::words::numbers(&[n.get().to_string()])),
+    );
     push("board.closed_work", &en_closed_work(&ask, at3, bound));
     push(
         "board.target_work",

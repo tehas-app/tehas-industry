@@ -242,7 +242,7 @@ async fn a_person_is_served_the_named_methods_alone() {
             "POST",
             format!("{own}/issues/7/labels"),
         ),
-        ask("board.work-item", "GET", format!("{own}/issues/7")),
+        ask("runs.run", "GET", format!("{own}/actions/runs/7")),
         ask("tickets.what-is", "GET", format!("{own}/issues/7")),
         ask("tickets.filed-by", "GET", format!("{own}/issues")),
         ask("identity.me", "GET", own.clone()),

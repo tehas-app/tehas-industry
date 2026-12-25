@@ -700,6 +700,15 @@ pub enum Lie {
     /// `several` answers the fake's answers without the first key asked,
     /// and with a key that was not asked.
     Several,
+    /// `parts-since` and `work-items` answer the first key asked twice, the
+    /// second time what the second key answers, and leave the second out.
+    RowTwice,
+    /// `work-items` answers the first key asked with the item of the
+    /// second, and `work-item` answers ticket 4 with the item of ticket 3.
+    RowOfAnother,
+    /// The read handles of the blueprints and the code host do not open:
+    /// `refused(unsupported)`.
+    NoReads,
     /// `new-ticket-link` answers this text.
     NewTicketLink(String),
     /// `file` answers these bytes.
@@ -779,7 +788,7 @@ pub enum Lie {
     /// call the shim holds names no port method, so its request is
     /// `refused(invalid)`.
     Gated,
-    /// `list-runs` answers these runs, and no more, whatever was asked:
+    /// `recent` answers these runs, and no more, whatever was asked:
     /// a component lying about a page of runs.
     Runs(Vec<w::Run>),
     /// `merge-as` merges as asked, and names this text as the branch that

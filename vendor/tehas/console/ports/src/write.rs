@@ -416,6 +416,106 @@ impl Write {
         }
     }
 
+    /// True for a write that only sets a state: made twice it leaves what it
+    /// leaves made once, so the same one may go again while the end of the
+    /// first is unknown (`Sent::Maybe`).
+    pub fn sets_state(&self) -> bool {
+        matches!(
+            self,
+            Write::Mark { .. }
+                | Write::Unmark { .. }
+                | Write::MarkChange { .. }
+                | Write::UnmarkChange { .. }
+                | Write::Close { .. }
+                | Write::CloseChange { .. }
+                | Write::SetDraft { .. }
+                | Write::SetKind { .. }
+                | Write::SetTarget { .. }
+                | Write::Assign { .. }
+                | Write::WaitOn { .. }
+                | Write::StopWaiting { .. }
+                | Write::AddPart { .. }
+        )
+    }
+
+    /// True for a write that changes the text, title or markers of an item.
+    pub fn edits(&self) -> bool {
+        matches!(
+            self,
+            Write::EditTicket { .. }
+                | Write::EditBlueprint { .. }
+                | Write::EditComment { .. }
+                | Write::EditChange { .. }
+        )
+    }
+
+    /// True when this write sets otherwise the state that `earlier` sets on
+    /// the same item: sent while the end of `earlier` is unknown, it could be
+    /// undone by it landing late. Two edits of one item do that whatever
+    /// their text or revision, the same edit too. No write opens a ticket again or takes an
+    /// assignee or a part off, so nothing undoes those three; a closed ticket
+    /// keeps its reason.
+    pub fn undoes(&self, earlier: &Write) -> bool {
+        match (self, earlier) {
+            (
+                Write::Mark { ticket, mark },
+                Write::Unmark {
+                    ticket: on,
+                    mark: was,
+                },
+            )
+            | (
+                Write::Unmark { ticket, mark },
+                Write::Mark {
+                    ticket: on,
+                    mark: was,
+                },
+            ) => ticket == on && mark == was,
+            (Write::MarkChange { no, mark }, Write::UnmarkChange { no: on, mark: was })
+            | (Write::UnmarkChange { no, mark }, Write::MarkChange { no: on, mark: was }) => {
+                no == on && mark == was
+            }
+            (Write::SetDraft { no, draft }, Write::SetDraft { no: on, draft: was }) => {
+                no == on && draft != was
+            }
+            (
+                Write::SetKind { ticket, kind },
+                Write::SetKind {
+                    ticket: on,
+                    kind: was,
+                },
+            ) => ticket == on && kind != was,
+            (
+                Write::SetTarget { ticket, target },
+                Write::SetTarget {
+                    ticket: on,
+                    target: was,
+                },
+            ) => ticket == on && target != was,
+            (
+                Write::WaitOn { ticket, on },
+                Write::StopWaiting {
+                    ticket: of,
+                    on: was,
+                },
+            )
+            | (
+                Write::StopWaiting { ticket, on },
+                Write::WaitOn {
+                    ticket: of,
+                    on: was,
+                },
+            ) => ticket == of && on == was,
+            (Write::EditTicket { ticket, .. }, Write::EditTicket { ticket: on, .. }) => {
+                ticket == on
+            }
+            (Write::EditBlueprint { no, .. }, Write::EditBlueprint { no: on, .. }) => no == on,
+            (Write::EditComment { id, .. }, Write::EditComment { id: on, .. }) => id == on,
+            (Write::EditChange { no, .. }, Write::EditChange { no: on, .. }) => no == on,
+            _ => false,
+        }
+    }
+
     /// The same write with every `Body::Text` as `Body::Summed`: what the
     /// journal's row keeps. The ports never hash; the caller gives the sum:
     /// `sha256` answers the sha-256 of a body's text, as an adapter computes
@@ -603,5 +703,83 @@ impl Writes for ReadOnly {
 
     fn read_only(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::State;
+
+    fn ticket(n: u64) -> TicketKey {
+        TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
+    }
+
+    /// The pairs that set one state two ways, each on one item. Every write
+    /// of a pair undoes the other, none undoes itself, and none a write of
+    /// another item.
+    #[test]
+    fn a_write_undoes_the_one_that_sets_the_same_state_otherwise() {
+        let pairs = |n: u64| {
+            let (t, no) = (ticket(n), ChangeNo::new(n).unwrap());
+            let mark = Mark::State(State::Running);
+            let on = Item::Ticket(ticket(90));
+            let target = |id: &str| Write::SetTarget {
+                ticket: ticket(n),
+                target: Some(TargetId::new(id)),
+            };
+            [
+                (
+                    Write::Mark {
+                        ticket: t.clone(),
+                        mark: mark.clone(),
+                    },
+                    Write::Unmark {
+                        ticket: t.clone(),
+                        mark: mark.clone(),
+                    },
+                ),
+                (
+                    Write::MarkChange {
+                        no,
+                        mark: mark.clone(),
+                    },
+                    Write::UnmarkChange { no, mark },
+                ),
+                (
+                    Write::SetDraft { no, draft: true },
+                    Write::SetDraft { no, draft: false },
+                ),
+                (
+                    Write::WaitOn {
+                        ticket: t.clone(),
+                        on: on.clone(),
+                    },
+                    Write::StopWaiting { ticket: t, on },
+                ),
+                (target("1"), target("2")),
+            ]
+        };
+        for ((a, b), (far, _)) in pairs(7).into_iter().zip(pairs(8)) {
+            assert!(a.undoes(&b) && b.undoes(&a), "{a:?}");
+            assert!(!a.undoes(&a) && !b.undoes(&b), "{a:?}");
+            assert!(!far.undoes(&b), "{far:?}");
+            assert!(a.sets_state() && b.sets_state(), "{a:?}");
+        }
+        let running = Write::Mark {
+            ticket: ticket(7),
+            mark: Mark::State(State::Running),
+        };
+        let parked = Write::Unmark {
+            ticket: ticket(7),
+            mark: Mark::State(State::NeedsPerson),
+        };
+        assert!(!parked.undoes(&running), "another mark");
+        let note = Write::TicketNote {
+            ticket: ticket(7),
+            body: Body::Text("x".into()),
+            markers: vec![],
+        };
+        assert!(!note.sets_state() && !note.undoes(&running));
     }
 }

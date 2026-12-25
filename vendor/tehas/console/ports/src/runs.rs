@@ -54,7 +54,7 @@ pub struct Run {
     /// site names none.
     pub workflow: String,
     /// Where a person opens it; None where the site gives no page.
-    pub url: Option<WebLink>,
+    pub link: Option<WebLink>,
 }
 
 new!(
@@ -65,7 +65,7 @@ new!(
     },
     branch,
     workflow,
-    url
+    link
 );
 
 /// The runs of one project, read only.
@@ -74,7 +74,7 @@ pub trait Runs: Reports {
     /// site made each, with `more` when it holds more: one page, as a
     /// site's own list of runs reads it. A caller that wants older runs
     /// asks a larger `first`.
-    fn runs(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>>;
+    fn recent(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>>;
     /// One run, by its number. `not-found` when the project has none of
     /// that number.
     fn run(&mut self, id: RunId) -> Got<Run>;
@@ -135,6 +135,6 @@ mod tests {
         );
         assert_eq!(r.branch, None);
         assert_eq!(r.workflow, "");
-        assert_eq!(r.url, None);
+        assert_eq!(r.link, None);
     }
 }

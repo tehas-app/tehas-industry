@@ -121,10 +121,13 @@ fn is_write(port: Port) -> bool {
 }
 
 /// Whether `by` may open a handle on `port`. A token handed in (`Given`)
-/// names no scope to the host, so the token itself is its bound.
+/// names no scope to the host, so the token itself is its bound. A person
+/// opens no board, whatever credential the open carries
+/// (`lend::PERSON_METHODS`).
 pub(crate) fn opens(by: &Actor, port: Port) -> bool {
     match by {
-        Actor::Operator | Actor::Person(_) | Actor::Given(_) => true,
+        Actor::Operator | Actor::Given(_) => true,
+        Actor::Person(_) => port != Port::Board,
         Actor::Anonymous => !is_write(port),
         Actor::Deploy(_) => !is_write(port) && port != Port::Identity,
         Actor::Ours(scope) => match scope {
@@ -246,15 +249,7 @@ mod tests {
         all.extend_from_slice(TICKET_WRITE_WORDS);
         all.extend_from_slice(BLUEPRINT_WRITE_WORDS);
         all.extend_from_slice(CODE_HOST_WRITE_WORDS);
-        all.extend([
-            "change",
-            "facts",
-            "diff",
-            "blueprint",
-            "recent",
-            "me",
-            "list-runs",
-        ]);
+        all.extend(["change", "facts", "diff", "blueprint", "recent", "me"]);
         all.extend(["", "open", "drop", "Merge", "merge_as", "nothing"]);
         all
     }

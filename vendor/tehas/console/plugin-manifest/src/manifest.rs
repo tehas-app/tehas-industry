@@ -372,6 +372,11 @@ pub struct Adapter {
     pub kit_names: Option<Vec<String>>,
     /// The shapes of the adapter's tokens.
     pub token_shapes: Option<Vec<crate::shapes::TokenShape>>,
+    /// How long, in whole seconds from the end of a write's call, a write
+    /// of the site may still land or stay out of its reads. None where the
+    /// adapter does not say: a reader then takes
+    /// [`crate::shapes::SETTLE_SECONDS_MOST`].
+    pub settle_seconds: Option<u64>,
 }
 
 /// A tool: a run of the plugin's image the chats it names may call. 1.x
@@ -2180,6 +2185,7 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
             "kit_sha256",
             "kit_names",
             "token_shapes",
+            "settle_seconds",
         ],
         "adapter.",
         out,
@@ -2370,6 +2376,10 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
             }
         },
     };
+    let settle_seconds = o.get("settle_seconds").and_then(|v| {
+        let bounds = (1, crate::shapes::SETTLE_SECONDS_MOST);
+        seconds(v, "adapter.settle_seconds", bounds, out)
+    });
     Some(Adapter {
         world: world?,
         component: component?,
@@ -2383,6 +2393,7 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
         kit_sha256,
         kit_names,
         token_shapes,
+        settle_seconds,
     })
 }
 
@@ -3807,6 +3818,21 @@ mod tests {
                 adapter_field_null("token_shapes"),
                 false,
             ),
+            (
+                "an adapter settle time stood null",
+                adapter_field_null("settle_seconds"),
+                false,
+            ),
+            ("a settle time of 1", settle_seconds("1"), true),
+            ("a settle time of 600", settle_seconds("600"), true),
+            ("a settle time of 0", settle_seconds("0"), false),
+            ("a settle time of 601", settle_seconds("601"), false),
+            ("a settle time of 1.5", settle_seconds("1.5"), false),
+            (
+                "a settle time in a string",
+                settle_seconds(r#""60""#),
+                false,
+            ),
         ];
         for (what, m, accepts) in cases {
             let m: Value = serde_json::from_str(&m).unwrap();
@@ -4529,6 +4555,7 @@ mod tests {
                 kit_sha256: None,
                 kit_names: None,
                 token_shapes: None,
+                settle_seconds: None,
             })
         );
     }
@@ -4573,7 +4600,29 @@ mod tests {
             "token_shapes".into(),
             json!([{"prefix": "fix_", "rest": "base64url", "least": 20}]),
         );
+        b.insert("settle_seconds".into(), json!(60));
         Value::Object(b).to_string()
+    }
+
+    /// An adapter's manifest whose block says this settle time.
+    fn settle_seconds(n: &str) -> String {
+        let mut b: Map<String, Value> = serde_json::from_str(&adapter_block()).unwrap();
+        b.insert("settle_seconds".into(), serde_json::from_str(n).unwrap());
+        set(&adapter(), "adapter", Value::Object(b))
+    }
+
+    /// The settle time is whole seconds, 1 to 600, and a block that does
+    /// not say it reads as one that does not.
+    #[test]
+    fn an_adapters_settle_time_is_whole_seconds_within_its_bounds() {
+        let read = |m: &String| reads(m).adapter.expect("the block").settle_seconds;
+        for n in [1, 60, 600] {
+            assert_eq!(read(&settle_seconds(&n.to_string())), Some(n));
+        }
+        assert_eq!(read(&adapter()), None);
+        for bad in ["0", "601", r#""60""#, "1.5", "-1"] {
+            refuses(&settle_seconds(bad), "adapter.settle_seconds");
+        }
     }
 
     fn declared() -> String {

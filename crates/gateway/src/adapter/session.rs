@@ -223,13 +223,12 @@ const IN_THE_BROWSER: &str =
 const EDIT: &str =
     "not served to a factory: a session behind industry edits an issue's text in the browser";
 const PROPOSE: &str = "not served to a factory: a session's branch comes by git, and its pull request by the method that opens one";
-const RELEASE: &str =
-    "not served to a factory: not in the release of the adapter this industry has";
+const NOT_WITH_A_PERSONS: &str =
+    "not served to a factory: industry does not serve it with a person's token";
 
 /// The other port methods of the contract's list for a person, each with why
 /// it is not served to a factory. The reason is what the refusal says.
-pub(super) const LEFT_OUT: [(&str, &str); 27] = [
-    ("board.work-item", PRESS),
+pub(super) const LEFT_OUT: [(&str, &str); 29] = [
     ("tickets.what-is", PRESS),
     ("tickets.filed-by", PRESS),
     ("ticket-writes.file", PRESS),
@@ -251,11 +250,14 @@ pub(super) const LEFT_OUT: [(&str, &str); 27] = [
     ("code-host-writes.merge-as", IN_THE_BROWSER),
     ("blueprint-writes.edit", EDIT),
     ("code-host-writes.propose", PROPOSE),
-    ("code-host.diff", RELEASE),
-    ("code-host.merge-ways", RELEASE),
-    ("code-host-writes.set-draft", RELEASE),
-    ("runs.list-runs", RELEASE),
-    ("runs.run", RELEASE),
+    ("code-host.diff", NOT_WITH_A_PERSONS),
+    ("code-host.merge-ways", NOT_WITH_A_PERSONS),
+    ("code-host.untold", NOT_WITH_A_PERSONS),
+    ("code-host-writes.set-draft", NOT_WITH_A_PERSONS),
+    ("blueprints.untold", NOT_WITH_A_PERSONS),
+    ("runs.recent", NOT_WITH_A_PERSONS),
+    ("runs.run", NOT_WITH_A_PERSONS),
+    ("tickets.label-names", NOT_WITH_A_PERSONS),
 ];
 
 /// The entry's own word for the method that opens an issue, which no
