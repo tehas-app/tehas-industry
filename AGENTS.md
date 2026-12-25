@@ -56,7 +56,12 @@ order:
    never moved. When the job waits or runs out of time, look at its runner,
    then rerun the failed job. Rerun `release` by itself: it takes the packs of
    the same build, which are kept for seven days. Once files of a tag stand in
-   the storage, the packs of a new build are refused there.
+   the storage, the packs of a new build are refused there: after the seven
+   days a person takes the files of a tag that was never published out of the
+   storage, or the next version is tagged. A publication that failed can
+   leave a draft on GitHub's page: delete it, then rerun `release`. For a
+   final, `latest` in the storage names the tag before GitHub's page does, so
+   finish such a release and do not leave it.
 4. **Host upgrades are the owner's.** An agent never runs `industry upgrade`
    or `industry factory upgrade` on a host.
 5. **Re-read the pull request before every push.** After any long local step
