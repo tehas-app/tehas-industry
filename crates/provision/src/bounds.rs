@@ -13,25 +13,25 @@ use crate::machines::GUEST_KILL_AFTER;
 
 /// tehas's installer, `install.sh`, its check and `tehas update`: they build
 /// tehas's programs and its sandbox image, on a host that may be busy.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const INSTALL_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// `bootstrap.sh`, which builds the pinned tools.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const BOOTSTRAP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// `tehas setup`, which builds the sandbox image.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const SETUP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// `apt-get`: a refresh of the index, or the factory's packages from a slow
 /// mirror.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const APT_BOUND: Duration = Duration::from_secs(30 * 60);
 
 /// Any other run of the install: a few files, units or containers changed,
 /// with room for a loaded host and the edge router's image.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const STEP_BOUND: Duration = Duration::from_secs(30 * 60);
 
 /// What a run's limit in the machine leaves under its bound past the
