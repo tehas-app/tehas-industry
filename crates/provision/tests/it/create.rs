@@ -653,6 +653,17 @@ fn push_text(on: &str, from: &HostPath, to: &GuestFile, tree: bool) -> String {
     )
 }
 
+/// A put on machine `on` as these tests show it: `port put <on><to> as
+/// <user>:<group> mode <mode>`.
+fn put_text(on: &str, to: &provision::PutFile) -> String {
+    let owner = owner_text(&to.owner);
+    format!(
+        "port put {on}{} as {owner} mode {:04o}",
+        to.path.as_str(),
+        to.mode.bits()
+    )
+}
+
 /// What a step does, shown as `calls` shows it: a command on the host as
 /// its line, a run or a push on the machine as the port is asked it.
 fn shown(step: &Step) -> String {
@@ -666,6 +677,10 @@ fn shown(step: &Step) -> String {
             on,
             act: MachineAct::Push { from, to, tree },
         } => push_text(on, from, to, *tree),
+        Act::Machine {
+            on,
+            act: MachineAct::Put { to, .. },
+        } => put_text(on, to),
         Act::Machine { on, act } => format!("port {act:?} {on}"),
     }
 }
@@ -682,6 +697,7 @@ fn told(c: &Call) -> String {
             exec_text(t.name(), &shown)
         }
         Call::Push(t, from, to, tree) => push_text(t.name(), from, to, *tree),
+        Call::Put(t, to, _) => put_text(t.name(), to),
         Call::Launch(t, _) => format!("port launch {}", t.name()),
         Call::Start(t) => format!("port start {}", t.name()),
         Call::Resize(t, to) => format!(
@@ -771,7 +787,7 @@ impl Fake {
             .collect()
     }
 
-    /// What the last push to each text file carried, by where it went,
+    /// What the last push or put to each text file carried, by where it went,
     /// the machine's name in front. A recursive push of a release feeds
     /// this map the tarball's bytes too, which are not text: those go
     /// unread here, and a law that needs a member's bytes reads them
@@ -780,6 +796,7 @@ impl Fake {
         self.port
             .pushed()
             .into_iter()
+            .chain(self.port.bodies())
             .filter_map(|(t, p, b)| {
                 let text = String::from_utf8(b).ok()?;
                 Some((format!("{}{}", t.name(), p.as_str()), text))
@@ -3621,8 +3638,9 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
     let mut setup = setup();
     setup.app_id = Some(APP_ID);
     setup.app_key = Some(provision::create::app_key_for_setup("tehas"));
+    let key = provision::Secret::new(APP_KEY);
     let mut src = sources(&files, From::Release { setup: &setup });
-    src.app_key = Some(Path::new("/tmp/x/github-app.pem"));
+    src.app_key = Some(&key);
     let steps = install_steps(
         &machine(),
         Ids {
@@ -3658,7 +3676,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
         .unwrap();
     assert_eq!(
         args(push),
-        "port push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem.setup \
+        "port put acme-web/home/tehas/.config/tehas/github-app.pem.setup \
          as tehas:tehas mode 0600"
     );
     let rm = steps
@@ -3694,8 +3712,9 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
 #[test]
 fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
     let files = ["instance.env".to_owned()];
+    let key = provision::Secret::new(APP_KEY);
     let mut src = sources(&files, checkout());
-    src.app_key = Some(Path::new("/tmp/x/github-app.pem"));
+    src.app_key = Some(&key);
     let steps = install_steps(
         &machine(),
         Ids {
@@ -3711,7 +3730,7 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
         .unwrap();
     assert_eq!(
         args(push),
-        "port push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem \
+        "port put acme-web/home/tehas/.config/tehas/github-app.pem \
          as tehas:tehas mode 0600"
     );
     assert!(
@@ -3878,7 +3897,7 @@ fn create_writes_only_the_app_id() {
     let calls = fake.calls();
     let key = calls
         .iter()
-        .find(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup"))
+        .find(|c| c.starts_with("port put ") && c.contains("github-app.pem.setup"))
         .expect("the key is pushed");
     assert!(key.ends_with("mode 0600"), "{key}");
 }
@@ -3972,38 +3991,241 @@ fn a_factory_without_a_good_key_touches_nothing() {
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
-/// A create that dies after the key was staged leaves no key behind on
-/// this host: neither the staging file nor a half written one, and a
-/// second create goes through. The scratch the key is staged in is the
-/// run's own and dies with it, Ok or Err: the create dies here at the
-/// installer's own check, its last step, with the key long staged.
+/// A create gives the machine the app's key whole and byte for byte. While it
+/// runs, and once it is over or has died at its last step, no file of the
+/// host's temporary folder holds a part of the key, and no file that holds it
+/// is pushed. Nothing the create says or asks shows it.
 #[test]
-fn a_create_that_dies_after_the_key_is_staged_leaves_no_key_behind() {
-    let d = Dirs::new();
-    let fake = fresh_release_machine();
-    fake.exits("./install.sh --check", 1, "");
-    run_create(&fake, &d, &d.release()).expect_err("the staged create dies at its last step");
-    let staged = fake
-        .pushed()
-        .keys()
-        .find(|k| k.ends_with("github-app.pem.setup"))
-        .expect("the key stood staged and pushed before the death")
-        .clone();
-    // The scratch of this run alone, read out of the recorded push: the
-    // factory's name and the run's own counter stand in it, and no other
-    // create beside this one, in this process or any other, can trip it.
-    let scratch = staged
-        .strip_prefix("acme-web")
-        .and_then(|s| s.strip_suffix("/github-app.pem.setup"))
-        .expect("the staged push rides the scratch of its own run");
-    assert!(
-        !std::path::Path::new(scratch)
-            .join("github-app.pem")
-            .exists(),
-        "{scratch}: a staged key outlived the create"
-    );
-    let fake = fresh_release_machine();
-    run_create(&fake, &d, &d.release()).expect("the second create goes through");
+fn a_create_keeps_the_app_key_out_of_every_file_here() {
+    if !common::alone("create::a_create_keeps_the_app_key_out_of_every_file_here") {
+        return;
+    }
+    let to = "acme-web/home/tehas/.config/tehas/github-app.pem";
+    for (release, dies) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("from a release {release}, dies {dies}");
+        let d = Dirs::new();
+        let own = d.repo.parent().unwrap();
+        let (fake, s, to) = match release {
+            true => (fresh_release_machine(), d.release(), format!("{to}.setup")),
+            false => (fresh_machine(), d.settings(), to.to_owned()),
+        };
+        if dies {
+            fake.exits("./install.sh --check", 1, "");
+        }
+        let looks = common::look_for_key(&fake.port, own, APP_KEY);
+        let r = run_create(&fake, &d, &s);
+        assert_eq!(r.is_err(), dies, "{case}: {r:?}");
+        let (all, with_key, found) = looks.lock().unwrap().clone();
+        assert!(found.is_empty(), "{case}: the key is in {found:#?}");
+        let left = common::files_with_key(&std::env::temp_dir(), own, APP_KEY);
+        assert!(left.is_empty(), "{case}: the key is left in {left:#?}");
+        for (_, to, body) in fake.port.pushed() {
+            let from_a_file = common::holds_key(&body, APP_KEY);
+            assert!(!from_a_file, "{case}: pushed from a file: {to:?}");
+        }
+        let whole = fake.pushed().get(&to).is_some_and(|k| k == APP_KEY);
+        assert!(whole, "{case}: {to} is the whole key and nothing more");
+        assert!(
+            all > with_key && with_key > 0,
+            "{case}: {all} looks, {with_key}"
+        );
+        let shown = format!("{r:?} {:?} {:?}", fake.calls(), fake.port.calls());
+        let is_shown = common::holds_key(shown.as_bytes(), APP_KEY);
+        assert!(!is_shown, "{case}: the key is shown");
+        if dies {
+            // The next create goes through, and gives the whole key again.
+            let again = if release {
+                fresh_release_machine()
+            } else {
+                fresh_machine()
+            };
+            let r = run_create(&again, &d, &s);
+            assert!(r.is_ok(), "{case}: the create after it: {r:?}");
+            let whole = again.pushed().get(&to).is_some_and(|k| k == APP_KEY);
+            assert!(whole, "{case}: the create after it gives the whole key");
+            let left = common::files_with_key(&std::env::temp_dir(), own, APP_KEY);
+            assert!(left.is_empty(), "{case}: the key is left in {left:#?}");
+        }
+    }
+}
+
+/// A machine that refuses the app's key, or whose answer to it is lost, has
+/// its previous files back byte for byte, the key it had among them, and the
+/// create's words name the step and show no key.
+#[test]
+fn a_machine_that_refuses_the_app_key_has_the_one_it_had() {
+    for (release, lost) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("from a release {release}, the answer lost {lost}");
+        let d = Dirs::new();
+        let fake = running_factory();
+        fake.file(&format!("{CONFIG}/github-app.pem"), "the key it had\n");
+        let before = fake.files_under(CONFIG);
+        // What a put that was killed left goes with the files of this run.
+        for part in [".github-app.pem.new", ".github-app.pem.setup.new"] {
+            fake.file(&format!("{CONFIG}/{part}"), APP_KEY);
+        }
+        if lost {
+            let how = LostAs::NoAnswer;
+            fake.port.lose_answer(MachineOp::Put, Times::Once, how);
+        } else {
+            let full = MachineFault::Refused(Refusal::Invalid, Said::new("the disk is full"));
+            fake.port.fail(MachineOp::Put, Times::Once, full);
+        }
+        let s = if release { d.release() } else { d.settings() };
+        let e = run_create(&fake, &d, &s).unwrap_err();
+        assert!(e.starts_with("push the app's key: "), "{case}: {e}");
+        let slow = "no answer in 120s, the bound on a put of a user's file";
+        assert_eq!(e.contains(slow), lost, "{case}: {e}");
+        assert!(e.contains("previous files are back"), "{case}: {e}");
+        assert_eq!(fake.files_under(CONFIG), before, "{case}");
+        assert!(!common::holds_key(e.as_bytes(), APP_KEY), "{case}: shown");
+    }
+}
+
+/// The steps of an install show no part of the app's key.
+#[test]
+fn the_steps_of_an_install_show_no_app_key() {
+    let files = ["instance.env".to_owned()];
+    let key = provision::Secret::new(APP_KEY);
+    let mut src = sources(&files, checkout());
+    src.app_key = Some(&key);
+    let ids = Ids {
+        uid: 1001,
+        gid: 1002,
+    };
+    let steps = install_steps(&machine(), ids, &src).unwrap();
+    let shown = format!("{:?} {steps:?}", src.app_key);
+    assert!(shown.contains("Secret(..)"), "the key is among them");
+    assert!(!common::holds_key(shown.as_bytes(), APP_KEY), "it is shown");
+}
+
+/// The line that writes [`APP_KEY`] at `at` from standard input, from its `sh`
+/// on: who runs it in the machine is cut out, and the rest runs here.
+fn user_put_line(at: &std::path::Path) -> Vec<String> {
+    let port = FakeMachines::new();
+    port.machine(&target(), Presence::Running);
+    let to = provision::PutFile {
+        path: GuestPath::new(at.to_str().unwrap()).unwrap(),
+        owner: Owner::User(tehas()),
+        mode: provision::Mode::new(0o600).unwrap(),
+    };
+    port.put(&target(), &to, &provision::Secret::new(APP_KEY))
+        .unwrap();
+    let mut line = common::guest_lines(&port).remove(0);
+    let sh = line.iter().position(|w| w == "sh").unwrap();
+    line.split_off(sh)
+}
+
+/// A user's file that cannot be written whole, on a disk that takes no more,
+/// or that has a folder in its place, is refused: what was there stays as it
+/// was, and nothing of the new one is left, beside it or in the folder.
+#[test]
+fn a_put_that_cannot_be_done_leaves_no_part_of_the_file() {
+    let names = |dir: &std::path::Path| -> Vec<_> {
+        let all = std::fs::read_dir(dir).unwrap();
+        all.map(|e| e.unwrap().file_name()).collect()
+    };
+    for folder in [false, true] {
+        let dir = testing::TestDir::new("industry-user-put-refused");
+        let home = std::fs::canonicalize(&dir).unwrap();
+        let (at, input) = (
+            home.join("key"),
+            testing::TestDir::new("industry-user-put-in"),
+        );
+        let input = input.path().join("in");
+        std::fs::write(&input, APP_KEY).unwrap();
+        // With the signal ignored, a write past the limit fails as one on a
+        // full disk does.
+        let limit = if folder {
+            std::fs::create_dir(&at).unwrap();
+            ""
+        } else {
+            std::fs::write(&at, "the key it had\n").unwrap();
+            "trap '' XFSZ; ulimit -f 1; "
+        };
+        let out = Command::new("sh")
+            .args(["-c", &format!("{limit}exec \"$@\""), "sh"])
+            .args(user_put_line(&at))
+            .stdin(std::fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(names(&home), ["key"], "folder {folder}: {said}");
+        if folder {
+            assert!(names(&at).is_empty(), "it is put in the folder");
+        } else {
+            assert_eq!(std::fs::read_to_string(&at).unwrap(), "the key it had\n");
+            let why = format!("not the {} bytes expected", APP_KEY.len());
+            assert!(said.contains(&why), "{said}");
+        }
+        assert!(!out.status.success(), "folder {folder}: {said}");
+    }
+}
+
+/// The line that writes a user's file from standard input, as a plain user
+/// runs it: what is written is readable by its owner alone from the first
+/// byte, the file that is there stays whole until all of the new one is
+/// there, and stays for good when the input ends early, at nothing or half
+/// way. A link at the place is replaced, and what it points to is not
+/// touched.
+#[test]
+fn a_put_that_ends_early_leaves_the_file_that_was_there() {
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = testing::TestDir::new("industry-user-put-cut");
+    let home = std::fs::canonicalize(&dir).unwrap();
+    let mine = std::fs::metadata(&home).unwrap().uid();
+    let (at, beside) = (home.join("key"), home.join(".key.new"));
+    let elsewhere = home.join("elsewhere");
+    let line = user_put_line(&at);
+    for (sent, link) in [
+        (0, false),
+        (APP_KEY.len() / 2, false),
+        (APP_KEY.len(), true),
+    ] {
+        std::fs::write(&elsewhere, "the key it had\n").unwrap();
+        let _ = std::fs::remove_file(&at);
+        if link {
+            std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+        } else {
+            std::fs::write(&at, "the key it had\n").unwrap();
+        }
+        let mut child = Command::new("sh")
+            .args(&line[1..])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(&APP_KEY.as_bytes()[..sent]).unwrap();
+        let there = |len: usize| std::fs::metadata(&beside).is_ok_and(|m| m.len() == len as u64);
+        for _ in 0..1000 {
+            if there(sent) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let meta = std::fs::metadata(&beside).unwrap();
+        assert_eq!((meta.mode() & 0o7777, meta.uid()), (0o600, mine), "{sent}");
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "the key it had\n");
+        drop(pipe);
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let whole = sent == APP_KEY.len();
+        let now = std::fs::read_to_string(&at).unwrap();
+        let want = if whole { APP_KEY } else { "the key it had\n" };
+        assert!(now == want, "{sent} bytes came: {} are there", now.len());
+        assert_eq!(out.status.success(), whole, "{sent}: {said}");
+        let why = format!("not the {} bytes expected", APP_KEY.len());
+        assert_eq!(said.contains(&why), !whole, "{said}");
+        assert!(!beside.exists(), "nothing is left beside it");
+        if whole {
+            let meta = std::fs::symlink_metadata(&at).unwrap();
+            assert_eq!((meta.mode() & 0o7777, meta.uid()), (0o600, mine));
+        }
+        let other = std::fs::read_to_string(&elsewhere).unwrap();
+        assert_eq!(other, "the key it had\n", "what a link points to stays");
+    }
 }
 
 #[test]
@@ -4796,6 +5018,7 @@ fn an_odd_state_stops_the_create_before_the_machine_is_touched() {
                 | Call::Start(_)
                 | Call::Resize(..)
                 | Call::Push(..)
+                | Call::Put(..)
                 | Call::SetNic(..)
         )),
         "{:#?}",
@@ -7556,7 +7779,7 @@ fn with_the_upstream_word_closed_a_create_keeps_the_app_key_path() {
         assert!(
             calls
                 .iter()
-                .any(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup")),
+                .any(|c| c.starts_with("port put ") && c.contains("github-app.pem.setup")),
             "the key is pushed: {calls:#?}"
         );
         assert!(
@@ -7760,19 +7983,23 @@ fn with_the_upstream_word_open_a_machine_moved_from_the_key_path_ends_with_no_ke
 
 /// The step that removes the App key on the upstream path: both files an
 /// earlier setup can leave, the key it installed and the copy it was
-/// given.
+/// given, and what a killed put can leave beside them.
 fn key_removal() -> String {
-    format!(": rm -f -- {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup")
+    format!(
+        ": rm -f -- {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup \
+         {CONFIG}/.github-app.pem.new {CONFIG}/.github-app.pem.setup.new"
+    )
 }
 
 /// With the word open, a machine that holds the copy of the key an
-/// earlier setup was given, alone or beside the key, ends the create
-/// with neither: the step that removes the key removes both.
+/// earlier setup was given, alone or beside the key, or a part of either
+/// that a killed put left, ends the create with none of them.
 #[test]
 fn with_the_upstream_word_open_a_machine_holding_either_key_file_or_both_ends_with_none() {
     for files in [
         &["github-app.pem.setup"][..],
         &["github-app.pem", "github-app.pem.setup"],
+        &[".github-app.pem.new", ".github-app.pem.setup.new"],
     ] {
         let d = Dirs::new();
         let fake = running_factory();
@@ -7911,7 +8138,7 @@ fn a_create_of_a_factory_that_names_neither_pair_part_keeps_the_app_key_path() {
         assert!(
             calls
                 .iter()
-                .any(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup")),
+                .any(|c| c.starts_with("port put ") && c.contains("github-app.pem.setup")),
             "the key is pushed: {calls:#?}"
         );
         assert!(

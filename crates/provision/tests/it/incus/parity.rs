@@ -177,6 +177,20 @@ impl Runner for Rec {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         self.keep("input", program, args, Some(stdin))
     }
+    fn input_within(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: &[u8],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.keep(
+            &format!("input_within {bound:?}"),
+            program,
+            args,
+            Some(stdin),
+        )
+    }
     fn run_last_error_within(
         &self,
         program: &str,

@@ -608,6 +608,18 @@ fn told(c: &Call) -> String {
                 to.path.as_str()
             )
         }
+        Call::Put(t, to, _) => {
+            let Owner::User(u) = &to.owner else {
+                panic!("a put of a user's file: {to:?}");
+            };
+            format!(
+                "port put {}{} as {2}:{2} mode {3:04o}",
+                t.name(),
+                to.path.as_str(),
+                u.as_str(),
+                to.mode.bits()
+            )
+        }
         other => format!("port {other:?}"),
     }
 }
@@ -2771,7 +2783,22 @@ async fn run_clocked_as(
     clock: impl FnOnce() -> i64,
 ) -> (Result<(), Stop>, Vec<String>) {
     let mut said = Vec::new();
-    let r = upgrade(
+    let r = run_saying(f, d, (no_drain, tag, me), clock, &mut |l: &str| {
+        said.push(l.to_owned());
+    })
+    .await;
+    (r, said)
+}
+
+/// The run of [`run_clocked_as`] that gives each line to `say` as it is said.
+async fn run_saying(
+    f: &Fake,
+    d: &Dirs,
+    (no_drain, tag, me): (bool, Option<&str>, Option<u32>),
+    clock: impl FnOnce() -> i64,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    upgrade(
         f,
         f,
         &d.settings,
@@ -2790,11 +2817,10 @@ async fn run_clocked_as(
             if *f.mark_check.lock().unwrap() && l.starts_with("check the tarball of tehas") {
                 f.keep(format!("said: {l}"));
             }
-            said.push(l.to_owned());
+            say(l);
         },
     )
-    .await;
-    (r, said)
+    .await
 }
 
 /// The command with `--tag`, with the process given as `me`.
@@ -6901,7 +6927,7 @@ async fn to_a_release_before_the_kit_no_push_writes_the_pair() {
 }
 
 /// The step that removes both App key files on the upstream path.
-const KEY_REMOVAL: &str = "rm -f -- /home/tehas/.config/tehas/github-app.pem /home/tehas/.config/tehas/github-app.pem.setup";
+const KEY_REMOVAL: &str = "rm -f -- /home/tehas/.config/tehas/github-app.pem /home/tehas/.config/tehas/github-app.pem.setup /home/tehas/.config/tehas/.github-app.pem.new /home/tehas/.config/tehas/.github-app.pem.setup.new";
 
 /// With the word open, from a release that takes the upstream: the push
 /// before `tehas update` writes the pair, so it removes the App key with
@@ -6995,6 +7021,7 @@ async fn upgraded_with_the_pair_taken_out(
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         calls: f.calls(),
@@ -7192,7 +7219,7 @@ async fn own_app_stops(f: &Fake, d: &Dirs, tag: Option<&str>) -> String {
     assert_eq!(code, 1, "{e}");
     assert_eq!(std::fs::read(&file).unwrap(), before, "no bump");
     let calls = f.calls();
-    let changes = ["drain", "archive", "update", "port push"];
+    let changes = ["drain", "archive", "update", "port push", "port put"];
     assert!(
         !calls.iter().any(|c| changes.iter().any(|w| c.contains(w))),
         "nothing is changed: {calls:#?}"
@@ -7336,9 +7363,9 @@ async fn the_upgrade_before_the_kit_pushes_no_app_key() {
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert!(
-        !u.calls.iter().any(|c| {
-            c.starts_with("port push") && c.contains(APP_KEY) && !c.contains(".setup")
-        }),
+        !u.calls
+            .iter()
+            .any(|c| { c.starts_with("port pu") && c.contains(APP_KEY) && !c.contains(".setup") }),
         "no App key of the upgrade reaches the machine: {:#?}",
         u.calls
     );
@@ -7353,9 +7380,9 @@ async fn the_upgrade_of_a_factory_that_names_the_pair_gets_no_app_key_before_the
     let up = update_cmd("v2.31.0");
     let at = calls.iter().position(|c| c.contains(&up)).unwrap();
     assert!(
-        !calls[..at].iter().any(|c| {
-            c.starts_with("port push") && c.contains(APP_KEY) && !c.contains(".setup")
-        }),
+        !calls[..at]
+            .iter()
+            .any(|c| { c.starts_with("port pu") && c.contains(APP_KEY) && !c.contains(".setup") }),
         "the factory that names its pair is given no key: {calls:#?}"
     );
     assert!(
@@ -8166,6 +8193,7 @@ async fn upgraded_on(f: Fake, to: &str, current: Option<&str>) -> Upgraded {
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         calls: f.calls(),
@@ -8537,6 +8565,7 @@ async fn upgraded_no_pair_on(f: Fake, to: &str, current: Option<&str>) -> Upgrad
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         calls: f.calls(),
@@ -9130,7 +9159,7 @@ async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
                 update_takes_the_key_away(f, BACK_TO_TWO_ONE);
                 if let Some(n) = fails_after {
                     f.port().fail(
-                        Op::Push,
+                        Op::Put,
                         Times::Nth(n),
                         Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
                     );
@@ -9140,12 +9169,12 @@ async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
         )
         .await
     };
-    // The pushes before the update, as a run that works makes them: the next
+    // The puts before the update, as a run that works makes them: the next
     // one is the key's.
     let works = way_back(None).await;
     assert_eq!(works.code, 0, "{}", works.e);
     let update = at_each(&works.calls, &update_cmd(BACK_TO_TWO_ONE))[0];
-    let before = at_each(&works.calls[..update], "port push ").len();
+    let before = at_each(&works.calls[..update], "port put ").len();
 
     let u = way_back(Some(before)).await;
     assert_eq!(u.code, 1, "{}", u.e);
@@ -9163,6 +9192,167 @@ async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
     stopped_at_the_key(&u.calls, BACK_TO_TWO_ONE);
     assert!(u.marked);
     assert_eq!(u.key, None);
+}
+
+/// The upgrade of a way back gives the key three times, before the update,
+/// after it and to the setup, each time whole and byte for byte. In all that
+/// time no file of the host's temporary folder holds a part of it, nor does
+/// one once the run is over, and no file that holds it is pushed.
+#[tokio::test]
+async fn an_upgrade_keeps_the_app_key_out_of_every_file_here() {
+    if !common::alone("lifecycle::an_upgrade_keeps_the_app_key_out_of_every_file_here") {
+        return;
+    }
+    const PEM: &str = include_str!("../../fixtures/test-app-key.pem");
+    let (f, d) = before_the_way_back(&upstream_block(), BACK_TO_TWO_ONE);
+    update_takes_the_key_away(&f, BACK_TO_TWO_ONE);
+    let own = d.repo.parent().unwrap();
+    let looks = common::look_for_key(f.port(), own, PEM);
+    // Each step is said before it runs, the pushes before the update too.
+    let (mut said, mut staged) = (Vec::new(), Vec::new());
+    let how = (false, Some(BACK_TO_TWO_ONE), Some(0));
+    let r = run_saying(&f, &d, how, || NOW, &mut |l: &str| {
+        let found = common::files_with_key(&std::env::temp_dir(), own, PEM);
+        staged.extend(found.into_iter().map(|at| format!("{at}, at {l}")));
+        said.push(l.to_owned());
+    })
+    .await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 0, "{e}");
+    let said_at = |what: &str| said.iter().position(|l| l == what);
+    let first = said_at("push the app's key");
+    let after = said_at("push the app's key under the name the older release reads");
+    assert!(first.is_some() && first < after, "{said:#?}");
+    assert!(staged.is_empty(), "the key is in {staged:#?}");
+    let (all, with_key, found) = looks.lock().unwrap().clone();
+    assert!(found.is_empty(), "the key is in {found:#?}");
+    let left = common::files_with_key(&std::env::temp_dir(), own, PEM);
+    assert!(left.is_empty(), "the key is left in {left:#?}");
+    for (_, to, body) in f.port().pushed() {
+        let to = to.as_str();
+        assert!(!common::holds_key(&body, PEM), "pushed from a file: {to}");
+    }
+    let put: Vec<_> = f
+        .port()
+        .bodies()
+        .into_iter()
+        .map(|(_, to, body)| (to.as_str().to_owned(), body))
+        .collect();
+    let whole = |to: &str| (to.to_owned(), PEM.as_bytes().to_vec());
+    let want = [
+        whole(APP_KEY),
+        whole(APP_KEY),
+        whole(&format!("{APP_KEY}.setup")),
+    ];
+    assert!(put == want, "each put is the whole key and nothing more");
+    assert!(all > with_key && with_key > 0, "{all} looks, {with_key}");
+    let shown = format!("{said:?} {:?} {:?}", f.calls(), f.port().calls());
+    assert!(
+        !common::holds_key(shown.as_bytes(), PEM),
+        "the key is shown"
+    );
+}
+
+/// A runner that takes each step of a machine and looks meanwhile, through the
+/// whole temporary folder, for the key it is given.
+#[derive(Default)]
+struct Looks(Mutex<Vec<Look>>);
+
+/// A line asked, what it was given, and the files that held the key then.
+type Look = (String, Vec<u8>, Vec<String>);
+
+impl Runner for Looks {
+    fn machines(&self) -> impl Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let pem = std::str::from_utf8(stdin).unwrap();
+        let tmp = std::env::temp_dir();
+        let found = common::files_with_key(&tmp, Path::new(""), pem);
+        let line = format!("{program} {}", args.join(" "));
+        self.0.lock().unwrap().push((line, stdin.to_vec(), found));
+        Ok(out(0, "", ""))
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        panic!("only the key is put: {program} {args:?}")
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        panic!("only the key is put: {program} {args:?}")
+    }
+}
+
+/// While the machine takes a key that is put back, no file here holds it: it
+/// is on the standard input of the one line that is asked, and nowhere else in
+/// it.
+#[test]
+fn a_key_put_back_is_in_no_file_here_while_the_machine_takes_it() {
+    if !common::alone("lifecycle::a_key_put_back_is_in_no_file_here_while_the_machine_takes_it") {
+        return;
+    }
+    const PEM: &str = include_str!("../../fixtures/test-app-key.pem");
+    let m = provision::create::Machine {
+        name: "a",
+        user: "tehas",
+        image: "images:ubuntu/24.04",
+        cpus: 4,
+        memory_gib: 8,
+    };
+    let (looks, mut said) = (Looks::default(), Vec::new());
+    provision::create::put_app_key_back(&looks, &m, PEM, &mut |l: &str| said.push(l.to_owned()))
+        .unwrap();
+    let asked = looks.0.lock().unwrap();
+    let [(line, stdin, found)] = asked.as_slice() else {
+        panic!("one line is asked, not {}", asked.len());
+    };
+    assert!(found.is_empty(), "the key is in {found:#?}");
+    assert!(stdin == PEM.as_bytes(), "it is given whole");
+    let shown = format!("{line} {said:?}");
+    assert!(
+        !common::holds_key(shown.as_bytes(), PEM),
+        "the key is shown"
+    );
+    let end = format!(" put {APP_KEY} 0600 {}", PEM.len());
+    assert!(line.ends_with(&end), "{line}");
+}
+
+/// A machine that refuses the key keeps the one it had, whole, before the
+/// update of a way back and after it, and no word of the run holds the key.
+#[tokio::test]
+async fn a_machine_that_refuses_the_app_key_keeps_the_one_it_had() {
+    const PEM: &str = include_str!("../../fixtures/test-app-key.pem");
+    for nth in [0, 1] {
+        let (f, d) = before_the_way_back(&upstream_block(), BACK_TO_TWO_ONE);
+        let key = GuestPath::new(APP_KEY).unwrap();
+        f.port().file(&a(), &key, b"the key it had\n");
+        // The machine carries out a removal.
+        f.port().guest(|_, run, _, files| {
+            if run.cmd.program() == "rm" {
+                files.retain(|p, _| !run.cmd.args().iter().any(|a| a == p.as_str()));
+            }
+            None
+        });
+        f.port().fail(
+            Op::Put,
+            Times::Nth(nth),
+            Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
+        );
+        let (r, said) = run_tag(&f, &d, BACK_TO_TWO_ONE).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{nth}: {e}");
+        assert!(e.contains("push the app's key"), "{nth}: {e}");
+        assert!(e.contains("the disk is full"), "{nth}: {e}");
+        let had: &[u8] = [b"the key it had\n", PEM.as_bytes()][nth];
+        assert!(key_at_end(&f).as_deref() == Some(had), "{nth}: {e}");
+        let shown = format!("{e} {said:?} {:?}", f.port().calls());
+        assert!(!common::holds_key(shown.as_bytes(), PEM), "{nth}: shown");
+    }
 }
 
 /// A run that holds no key of the adapter's app pushes no empty one after the
@@ -9232,6 +9422,7 @@ fn as_it_was(f: &Fake, d: &Dirs, toml: &[u8], env: &str, case: &str) {
         "tehas@a drain",
         "limit clear",
         "port push",
+        "port put",
         "set note",
         "clear note",
     ] {
@@ -9431,6 +9622,7 @@ async fn cut_everywhere(tag: &str, ready: impl Fn() -> (Fake, Dirs)) -> Vec<Cut>
     let ops = [
         (Op::Exec, 45),
         (Op::Push, 20),
+        (Op::Put, 5),
         (Op::SetNote, 5),
         (Op::ClearNote, 3),
         (Op::Note, 12),
@@ -10200,6 +10392,7 @@ async fn the_second_run_of_a_cut_way_back_names_no_undrain() {
     let cuts = [
         (Op::Exec, 45),
         (Op::Push, 20),
+        (Op::Put, 5),
         (Op::SetNote, 5),
         (Op::ClearNote, 3),
         (Op::Note, 12),
@@ -10441,7 +10634,7 @@ async fn the_second_run_brings_a_key_that_the_first_could_not_put_back() {
         let (code, e) = outcome(run_tag(&f, &d, to).await.0);
         assert_eq!(code, 0, "{to}: {e}");
         let update = at(&f.calls(), &update_cmd(to));
-        let pushes = at_each(&f.calls()[..update], "port push ").len();
+        let puts = at_each(&f.calls()[..update], "port put ").len();
 
         let (f, d) = before_the_way_back(&upstream_block(), to);
         let taken = Mutex::new(false);
@@ -10457,8 +10650,8 @@ async fn the_second_run_brings_a_key_that_the_first_could_not_put_back() {
             })
         });
         f.port().fail(
-            Op::Push,
-            Times::Nth(pushes),
+            Op::Put,
+            Times::Nth(puts),
             Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
         );
         let (code, e) = outcome(run_tag(&f, &d, to).await.0);
@@ -12555,6 +12748,7 @@ async fn crossing(file: Option<&str>) -> Crossing {
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         cred_calls: f.cred_calls.lock().unwrap().clone(),
@@ -12591,6 +12785,7 @@ async fn crossing_at(file: Option<&str>) -> Crossing {
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         cred_calls: f.cred_calls.lock().unwrap().clone(),
@@ -12900,6 +13095,7 @@ async fn asked_for(
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         cred_calls: f.cred_calls.lock().unwrap().clone(),

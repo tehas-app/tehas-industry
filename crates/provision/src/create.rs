@@ -38,6 +38,7 @@ use crate::incus::IncusMachines;
 use crate::incus::factory::{Output, first_line};
 use crate::incus::transport::Local;
 use crate::installed::{self, Install};
+pub use crate::machines::USER_BOUND;
 use crate::machines::{
     Boot as MachineBoot, Bound, CpuLimit, Ended, EnvName, Fault, GIB, GuestCommand, GuestFile,
     GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineName,
@@ -1231,6 +1232,19 @@ fn push_private(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<St
     push_step(m, what, from, to, Some(own(m, what)?), Some(0o600), false)
 }
 
+/// `body` written at `to` on the machine by the factory's user, mode 0600,
+/// from this process's memory: no file of the host holds it.
+fn put_private(m: &Machine<'_>, what: &str, body: &Secret, to: &str) -> Result<Step, String> {
+    let bad = |e: Invalid| format!("{what}: {e}");
+    let to = PutFile {
+        path: GuestPath::new(to).map_err(bad)?,
+        owner: own(m, what)?,
+        mode: Mode::new(0o600).map_err(bad)?,
+    };
+    let body = body.clone();
+    Ok(Step::machine(what, m.name, MachineAct::Put { to, body }))
+}
+
 /// The factory's user as the owner of a file.
 fn own(m: &Machine<'_>, what: &str) -> Result<Owner, String> {
     UserName::new(m.user)
@@ -1260,10 +1274,6 @@ fn push_step(
         MachineAct::Push { from, to, tree },
     ))
 }
-
-/// How long making the factory user may take: `useradd` with a new home
-/// finishes in a second; this leaves room for a loaded host and a slow disk.
-pub const USER_BOUND: Duration = Duration::from_secs(120);
 
 /// How long systemd's reload may take: seconds, even with many units.
 pub const RELOAD_BOUND: Duration = Duration::from_secs(120);
@@ -2046,8 +2056,8 @@ pub struct Setup {
 /// read by [`FactoryApp::of`] through the settings' own readers and
 /// checked by [`pem_of_base64`], as the built-in client's reader checked
 /// it: a key of the wrong shape stops the run before anything is
-/// touched, with the reader's own words. The text travels only into the
-/// staged file of mode 0600. The type carries no `Debug` at all, so no
+/// touched, with the reader's own words. The text travels only to the
+/// machine, on standard input. The type carries no `Debug` at all, so no
 /// formatter can print the pem.
 #[derive(Clone)]
 pub struct App {
@@ -2062,7 +2072,7 @@ const KEY_WHAT: &str = "the app's private key";
 
 /// The PEM file whose base64 the tokens hold, checked to be an RSA key:
 /// the reader the built-in client carried, in its own words. The answer
-/// is the decoded text, for the staged file of mode 0600 alone: it
+/// is the decoded text, for the file on the machine alone: it
 /// never stands in an argument, a log or an error.
 pub(crate) fn pem_of_base64(b64: &str) -> Result<String, String> {
     use base64::Engine as _;
@@ -2137,9 +2147,9 @@ impl FactoryApp {
     /// whether the key is that App's ([`crate::releases::key_is_of_its_app`]),
     /// and then industry's App's facts through the credential port, the
     /// millwright's login. A refusal of either stops the run where the old
-    /// direct ask stopped it. The key travels to the factory by the same
-    /// push it took in 2.1, staged as a file of mode 0600, and never
-    /// stands in an argument, a log or an error. The gateway road needs
+    /// direct ask stopped it. The key travels to the factory over standard
+    /// input ([`put_private`]), and never stands in a file of the host, an
+    /// argument, a log or an error. The gateway road needs
     /// no key of provision's: a factory paired to the upstream is handed
     /// none ([`app_key_removal`]), a factory with an App of its own stays
     /// on the direct path and its key, and one off the road is handed its
@@ -2287,8 +2297,9 @@ pub struct Sources<'a> {
     pub instance_dir: &'a Path,
     /// The factory's tokens: its `~/.config/tehas/env`.
     pub env: &'a Path,
-    /// The private key of the factory's GitHub App, when it names one.
-    pub app_key: Option<&'a Path>,
+    /// The private key of the factory's GitHub App, when it names one. It
+    /// goes to the machine on standard input, never through a file here.
+    pub app_key: Option<&'a Secret>,
     /// What the install does with the adapter upstream: on its path the
     /// pushed `instance.env` carries the four lines, the factory reaches
     /// GitHub through the gateway, the App key an earlier setup installed
@@ -2382,13 +2393,21 @@ pub fn app_key_for_setup(user: &str) -> String {
     format!("{}.setup", app_key_on_machine(user))
 }
 
+/// What a put of the app key that was killed can leave beside each of its two
+/// places.
+fn app_key_parts(user: &str) -> [String; 2] {
+    ["", ".setup"].map(|end| format!("/home/{user}/.config/tehas/.github-app.pem{end}.new"))
+}
+
 /// The step that goes with every push that writes the adapter upstream's
 /// pair, the one place it is made: it removes, as the factory's user, both
 /// files of the App key an earlier setup can leave, the key it installed
 /// ([`app_key_on_machine`]) and the copy it was given
-/// ([`app_key_for_setup`]), since a factory given the pair reaches GitHub
-/// through the gateway and its files carry no key.
+/// ([`app_key_for_setup`]), and what a killed put can leave beside them,
+/// since a factory given the pair reaches GitHub through the gateway and its
+/// files carry no key.
 fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
+    let [key_part, setup_part] = app_key_parts(m.user);
     as_user(
         m,
         ids,
@@ -2400,6 +2419,8 @@ fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
             "--",
             &app_key_on_machine(m.user),
             &app_key_for_setup(m.user),
+            &key_part,
+            &setup_part,
         ],
     )
 }
@@ -2603,9 +2624,10 @@ pub struct UpgradeFiles {
     /// The pushed `instance.env` carries the adapter upstream's pair, so
     /// the pushes remove the App key with it ([`app_key_removal`]).
     upstream: bool,
-    /// The staged App key the pushes give to a factory leaving the
-    /// adapter upstream's path, when this run owes one ([`upgrade_files`]).
-    app_key: Option<PathBuf>,
+    /// The App key the pushes give to a factory leaving the adapter
+    /// upstream's path, when this run owes one ([`upgrade_files`]). It is
+    /// in no file of the host's scratch.
+    app_key: Option<Secret>,
 }
 
 /// What the push before `tehas update` hands to the machine beyond the
@@ -2712,21 +2734,6 @@ pub fn upgrade_files(
         .open(&tokens_file)
         .and_then(|mut file| file.write_all(tokens.as_bytes()))
         .map_err(|e| format!("{}: {e}", tokens_file.display()))?;
-    // Only the owner can read the key, as the install's copy does.
-    let key_file = match app_key {
-        Some(pem) => {
-            let path = work.0.join("github-app.pem");
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .and_then(|mut file| file.write_all(pem.as_bytes()))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            Some(path)
-        }
-        None => None,
-    };
     // The copy goes to the factory before `tehas update`, which builds its
     // image on it and sources it as shell, so this is the only check it gets
     // before the machine reads it: the install's own comes after. The size
@@ -2758,7 +2765,7 @@ pub fn upgrade_files(
         dir: f.dir.clone(),
         files: settings::view::files(f, false),
         upstream: upstream.is_some(),
-        app_key: key_file,
+        app_key: app_key.map(Secret::new),
     })
 }
 
@@ -2802,7 +2809,7 @@ impl UpgradeFiles {
             // The same key pushed twice does no harm, and the copy this
             // push writes names no upstream, so `tehas update` reads the
             // machine on the App key path and wants it there.
-            steps.push(push_private(
+            steps.push(put_private(
                 m,
                 "push the app's key",
                 key,
@@ -3037,7 +3044,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             From::Release { .. } => app_key_for_setup(m.user),
             From::Checkout { .. } => app_key_on_machine(m.user),
         };
-        steps.push(push_private(m, "push the app's key", key, &to)?);
+        steps.push(put_private(m, "push the app's key", key, &to)?);
     }
     if !client_first(src) {
         steps.extend(client_push_steps(m, src.upstream)?);
@@ -3334,6 +3341,7 @@ pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<S
     let mut rm = vec!["rm".to_owned(), "-rf".to_owned(), "--".to_owned()];
     rm.extend(REPLACED.iter().map(|k| format!("{config}/{k}")));
     rm.push(app_key_for_setup(m.user));
+    rm.extend(app_key_parts(m.user));
     let rm: Vec<&str> = rm.iter().map(String::as_str).collect();
     let mut steps = vec![as_user(
         m,
@@ -3888,11 +3896,11 @@ pub fn already_done(what: &str) -> String {
 /// takes it after its `tehas update`, so whatever the update of the
 /// release it left did with the file, the key stands there before that
 /// run's install starts the units of the older release
-/// (tehas-app/tehas-industry#3191). The key travels as a file of the run's
-/// own, never in an argument, a log or an error. A push that fails stops
-/// the caller with its words, and so does an empty `pem`: the run read the
-/// factory as behind the gateway, which holds no key, and its settings have
-/// left the gateway since.
+/// (tehas-app/tehas-industry#3191). The key travels on standard input,
+/// never in a file here, an argument, a log or an error. A push that fails
+/// stops the caller with its words, and so does an empty `pem`: the run read
+/// the factory as behind the gateway, which holds no key, and its settings
+/// have left the gateway since.
 pub fn put_app_key_back<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -3905,15 +3913,11 @@ pub fn put_app_key_back<R: Runner>(
             m.name, m.name
         ));
     }
-    let work = Scratch::new(m.name).map_err(|e| format!("a scratch directory: {e}"))?;
-    let file = work.0.join("app-key.pem");
-    write_private(&file, pem.as_bytes())?;
-    let to = app_key_on_machine(m.user);
-    let step = push_private(
+    let step = put_private(
         m,
         "push the app's key under the name the older release reads",
-        &file,
-        &to,
+        &Secret::new(pem),
+        &app_key_on_machine(m.user),
     )?;
     run_steps(runner, &[step], say)
 }
@@ -6248,7 +6252,6 @@ pub fn install<R: Runner>(
         }
         None => None,
     };
-    let app_key_file = work.0.join("github-app.pem");
     if gives_key && app.pem.is_empty() {
         // The answer this run holds came from the gateway road, which
         // reads no key: a push that now wants one contradicts it, and
@@ -6258,16 +6261,7 @@ pub fn install<R: Runner>(
              the factory is on the gateway road and its settings name no adapter upstream"
         ));
     }
-    if gives_key {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&app_key_file)
-            .and_then(|mut file| file.write_all(app.pem.as_bytes()))
-            .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
-    }
-    let app_key = gives_key.then_some(app_key_file.as_path());
+    let app_key = gives_key.then(|| Secret::new(app.pem.clone()));
     // The client's files as read and checked, staged where only the owner
     // can read them, before the machine is touched: the bytes pushed are
     // the bytes the settings checked against the pins.
@@ -6354,7 +6348,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key,
+                app_key: app_key.as_ref(),
                 upstream: client,
                 mcp,
             };
@@ -6662,7 +6656,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key,
+                app_key: app_key.as_ref(),
                 upstream: client,
                 mcp,
             };

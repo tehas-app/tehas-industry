@@ -48,8 +48,14 @@ pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\")
 
 /// [`PUT_SH`] for a file of a user, run as that user: `$1` is the file and
 /// `$2` its mode. What a run that was cut left beside the file goes first.
+/// `$3`, where it is given, is how many bytes there are: a process that ends
+/// early closes its pipe as one that is done does. A run that fails leaves the
+/// file that was there, and nothing beside it. A folder at `$1` is refused.
 pub const PUT_AS_USER_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
-    && rm -f \"$t\" && cat > \"$t\" && chmod \"$2\" \"$t\" && mv -f \"$t\" \"$1\"";
+    && rm -f \"$t\" && { { cat > \"$t\" \
+    && { [ -z \"$3\" ] || [ \"$(wc -c < \"$t\")\" -eq \"$3\" ]; } \
+    || { echo \"$1: not the ${3:+$3 }bytes expected\" >&2; false; }; } \
+    && chmod \"$2\" \"$t\" && mv -fT \"$t\" \"$1\" || { rm -f \"$t\"; exit 1; }; }";
 
 /// The throwaway container the bridge probe makes and removes, and its image.
 pub(crate) const PROBE: &str = "industry-check";
@@ -647,13 +653,18 @@ fn put_as_user(p: &Project, n: &str, user: &UserName, at: &str, mode: &str) -> L
 }
 
 /// The put of `to` in `n`, its body on standard input: [`PUT_SH`] as root,
-/// or [`PUT_AS_USER_SH`] as the user it belongs to.
-pub(crate) fn put(p: &Project, n: &str, to: &PutFile) -> Line {
+/// or [`PUT_AS_USER_SH`] as the user it belongs to, told that the body has
+/// `len` bytes.
+pub(crate) fn put(p: &Project, n: &str, to: &PutFile, len: usize) -> Line {
     let mode = format!("{:04o}", to.mode.bits());
     let owner = match &to.owner {
         Owner::Root => "root:root".to_owned(),
         Owner::Group(g) => format!("root:{}", g.as_str()),
-        Owner::User(u) => return put_as_user(p, n, u, to.path.as_str(), &mode),
+        Owner::User(u) => {
+            let mut line = put_as_user(p, n, u, to.path.as_str(), &mode);
+            line.args.push(len.to_string());
+            return line;
+        }
     };
     root(
         p,

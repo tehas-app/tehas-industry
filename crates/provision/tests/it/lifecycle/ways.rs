@@ -720,12 +720,13 @@ async fn cut_and_follow(
 ) {
     let mut seen = BTreeSet::new();
     let mut shut = Vec::new();
-    let kinds: [Kind; 7] = [
+    let kinds: [Kind; 8] = [
         ("after", How::After),
         ("halfway", |_| How::Halfway),
         ("ends", How::Ends),
         ("exec", |n| How::Fails(Op::Exec, n - 1)),
         ("push", |n| How::Fails(Op::Push, n - 1)),
+        ("put", |n| How::Fails(Op::Put, n - 1)),
         ("set note", |n| How::Fails(Op::SetNote, n - 1)),
         ("clear note", |n| How::Fails(Op::ClearNote, n - 1)),
     ];
