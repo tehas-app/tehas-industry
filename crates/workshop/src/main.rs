@@ -1080,6 +1080,7 @@ async fn serve(
         let ordering = workshop_sync::Ordering::new(Arc::new(workshop_sync::GateOrders {
             gate: gate.clone(),
             project: project.clone(),
+            factory: c.name.clone(),
         }));
         let queue = queues[&c.repo].clone();
         watched.push((
@@ -1208,13 +1209,14 @@ async fn serve(
             .collect(),
         ticket_sites,
     );
-    app.keep_floor(Arc::new(workshop_sync::GateFloor {
+    let floor = workshop_sync::GateFloor {
         gate: gate.clone(),
         projects: watched
             .iter()
             .map(|(w, _)| (w.name.clone(), w.project.clone()))
             .collect(),
-    }));
+    };
+    app.keep_floor(Arc::new(floor), Arc::clone(gate.places()));
     app.keep_consoles(
         watched
             .iter()

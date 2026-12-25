@@ -19,9 +19,9 @@ use tokio::time::Instant;
 #[cfg(not(test))]
 use net::now;
 
-use super::reader::Reads;
 #[cfg(test)]
 use super::reader::tests::now;
+use super::reader::{READS_ASKING, Reads};
 use super::{
     App, Arc, Duration, Mutex, OnceLock, StatusCode, Value, auth, json, lock, problem_body,
 };
@@ -41,9 +41,11 @@ pub(super) const NO_ANSWER: &str = "The code host gave no answer in time. Try ag
 /// A factory and the key of a sign-in.
 type Key = (String, String);
 
-/// A question that gave no yes and no no: when it ended, and its answer.
+/// A question that gave no yes and no no: when it ended, how long it took, and
+/// its answer.
 struct Unsure {
     at: Instant,
+    took: Duration,
     status: u16,
     body: Value,
 }
@@ -55,6 +57,8 @@ pub(super) struct Kept {
     /// and factory. Those with nobody in line go with the next question.
     turns: Mutex<HashMap<Key, Arc<tokio::sync::Mutex<()>>>>,
     unsure: Mutex<HashMap<Key, Unsure>>,
+    /// How long the last of all took that gave no yes and no no.
+    last: Mutex<Duration>,
 }
 
 impl Kept {
@@ -71,6 +75,24 @@ impl Kept {
             Arc::clone(turns.entry(key(f, person)).or_default())
         };
         turn.lock_owned().await
+    }
+
+    /// The turns of the questions about `person` that are under way.
+    pub(super) fn under_way(&self, person: &auth::Person) -> Vec<Arc<tokio::sync::Mutex<()>>> {
+        let turns = lock(&self.turns);
+        let own = turns.iter().filter(|((_, key), _)| key == person.key());
+        own.filter(|(_, turn)| turn.try_lock().is_err())
+            .map(|(_, turn)| Arc::clone(turn))
+            .collect()
+    }
+
+    /// How long the last question about `person` took that gave no yes and no
+    /// no, or where none of theirs is kept the last about anybody.
+    pub(super) fn took(&self, person: &auth::Person) -> Duration {
+        let kept = lock(&self.unsure);
+        let own = kept.iter().filter(|((_, key), _)| key == person.key());
+        let own = own.max_by_key(|(_, u)| u.at).map(|(_, u)| u.took);
+        own.unwrap_or_else(|| *lock(&self.last))
     }
 
     /// The answer of the last question, when it gave no yes and no no and
@@ -92,19 +114,23 @@ impl Kept {
         })
     }
 
-    /// Keeps how a question ended: a yes or a no ends what was not known.
+    /// Keeps how a question ended that took so long: a yes or a no ends what was
+    /// not known.
     pub(super) fn ended(
         &self,
         f: &str,
         person: &auth::Person,
+        took: Duration,
         got: Result<(), &ticket_acts::Reply>,
     ) {
         let mut kept = lock(&self.unsure);
         kept.retain(|_, u| u.at.elapsed() < UNSURE);
         match got {
             Err(r) if !r.signed_out => {
+                *lock(&self.last) = took;
                 let u = Unsure {
                     at: Instant::now(),
+                    took,
                     status: r.status,
                     body: r.body.clone(),
                 };
@@ -124,7 +150,7 @@ impl Kept {
             body: json!(problem_body(StatusCode::GATEWAY_TIMEOUT, NO_ANSWER, &())),
             signed_out: false,
         };
-        self.ended(f, person, Err(&late));
+        self.ended(f, person, READS_ASKING, Err(&late));
         late
     }
 }

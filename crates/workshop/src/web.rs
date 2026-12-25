@@ -58,12 +58,12 @@ use workshop_auth::presence::{Act, Window};
 use workshop_auth::{self as auth, Auth, Seat};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 
-use workshop_sync::Floor;
 use workshop_sync::milestones::{self, Press, Refused, Setup};
 use workshop_sync::obeya::Admit;
 use workshop_sync::{
     Board, BoardChange as Change, BoardLines as Lines, Book, Failure, Known, Tab, Usage,
 };
+use workshop_sync::{By, FactoryReads, Floor, Unread};
 
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 use workshop_sync::{ChatKind, Sent, Store, Whose};
@@ -75,6 +75,7 @@ mod debug_output;
 mod fragments;
 mod framed;
 mod from_program;
+mod in_doubt;
 pub(crate) use framed::NoFrame;
 pub(crate) use from_program::{Call, LOOK_FIRST, Pressed, UNSURE};
 use logbook::untouched;
@@ -445,21 +446,21 @@ type Last = Option<(Arc<What>, Value)>;
 /// Who presses, and what.
 #[derive(PartialEq)]
 struct What {
-    by: By,
+    by: Presser,
     asked: Value,
 }
 
 /// The person of a press, told by the account's number, and by the login only
 /// where there is no number, as [`auth::Person::is`] tells them.
 #[derive(PartialEq)]
-struct By {
+struct Presser {
     account: String,
     login: String,
 }
 
-impl By {
-    fn of(person: &auth::Person) -> By {
-        By {
+impl Presser {
+    fn of(person: &auth::Person) -> Presser {
+        Presser {
             account: person.account().to_owned(),
             login: match person.account() {
                 "" => person.login.to_ascii_lowercase(),
@@ -498,6 +499,11 @@ impl Presses {
             what,
             behind_an_equal,
         }
+    }
+
+    /// Whether a press equal to `what` is on its way.
+    fn is_there(&self, what: &What) -> bool {
+        lock(&self.there).iter().any(|p| **p == *what)
     }
 }
 
@@ -648,6 +654,8 @@ pub struct App {
     asked: streams::Asked,
     /// The questions whether a person may read a factory.
     rights: readable::Kept,
+    /// The presses that wait for one of them.
+    waiting: in_doubt::Waiting,
     /// Each factory's last good bridge fragment from Obeya, which the poll
     /// keeps and the bridge answer merges while it is fresh.
     fragments: Mutex<BTreeMap<String, fragment::Kept>>,
@@ -689,7 +697,7 @@ pub struct App {
     /// The factories' own reads for the progress line, once `serve` sets
     /// them, and what they said last. Without them the line shows what the
     /// state and GitHub say alone.
-    floor: OnceLock<Arc<dyn Floor>>,
+    factory_reads: OnceLock<FactoryReads>,
     /// Each factory's runs and their consoles, through its MCP server.
     consoles: OnceLock<BTreeMap<String, Arc<dyn crate::console::Consoles>>>,
     /// The senders, once `serve` sets them. Without them every message is
@@ -1252,6 +1260,91 @@ fn call_path(path: &str) -> bool {
 /// `error`, boxed: what a helper returns when it refuses the request.
 fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
     Box::new(error(status, why))
+}
+
+/// What a call is told when there was no place to read the factory for it.
+const BUSY: &str = ticket_chat::NO_PLACE;
+/// The same for a press, which sent nothing.
+const BUSY_UNSENT: &str =
+    "There is no place to read the factory just now. Nothing was sent. Try again in a moment.";
+
+/// There was no place to read a factory ([`FactoryReads`]). A view that lacks
+/// what the read says is not shown for it: the caller is told to come again.
+#[derive(Debug)]
+struct Busy;
+
+impl Busy {
+    fn said(self) -> Box<Response<Out>> {
+        untouched(StatusCode::SERVICE_UNAVAILABLE, BUSY)
+    }
+
+    fn unsent(self) -> Box<Response<Out>> {
+        untouched(StatusCode::SERVICE_UNAVAILABLE, BUSY_UNSENT)
+    }
+}
+
+/// What a view has of a read of the factory.
+enum Drawn<T> {
+    Read(T),
+    /// It was asked and gave nothing.
+    Unread,
+    /// There was no place to ask it, or only so late that it could not answer in
+    /// time. The view says so, and it is no answer to keep.
+    NotAsked,
+}
+
+impl<T> Drawn<T> {
+    fn of(kept: Option<T>) -> Drawn<T> {
+        kept.map_or(Drawn::Unread, Drawn::Read)
+    }
+
+    fn is_not_asked(&self) -> bool {
+        matches!(self, Drawn::NotAsked)
+    }
+
+    fn got(&self) -> Option<&T> {
+        match self {
+            Drawn::Read(got) => Some(got),
+            Drawn::Unread | Drawn::NotAsked => None,
+        }
+    }
+
+    fn read(self) -> Option<T> {
+        match self {
+            Drawn::Read(got) => Some(got),
+            Drawn::Unread | Drawn::NotAsked => None,
+        }
+    }
+}
+
+/// One person's view of a ticket, and what it was made from.
+struct TicketView {
+    json: Value,
+    issue: WorkItem,
+    now_is: queue::ticket::Ticket,
+    /// It says that there was no place to read the factory, for a part of it.
+    lacks: bool,
+    /// The factory's status and the ticket's history, where they were read.
+    status: Option<factory_api::Status>,
+    history: Option<Lines>,
+}
+
+/// What a read of the question ticket `n` of `f` waits on says for its page.
+fn asked_of(
+    f: &str,
+    n: u64,
+    read: Result<factory_api::factory::QuestionOutcome, Unread>,
+) -> Result<ticket_chat::Asked, Busy> {
+    match read {
+        Ok(q) => Ok(ticket_chat::Asked::Read(q)),
+        Err(Unread::Busy) => Err(Busy),
+        Err(Unread::NotAsked | Unread::Waited) => Ok(ticket_chat::Asked::NoPlace),
+        Err(Unread::Late) => Ok(ticket_chat::Asked::Unread),
+        Err(Unread::Failed(e)) => {
+            eprintln!("industry-workshop: {f} #{n}: tehas question: {e}");
+            Ok(ticket_chat::Asked::Unread)
+        }
+    }
 }
 
 /// What a view says before the first read of its milestones.
@@ -2735,6 +2828,7 @@ impl App {
             labellers: labellers::Kept::default(),
             asked: streams::Asked::default(),
             rights: readable::Kept::default(),
+            waiting: in_doubt::Waiting::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
             other_names: Mutex::default(),
@@ -2754,7 +2848,7 @@ impl App {
             turn_wait: AtomicU64::new(TURN_WAIT.as_millis() as u64),
             press_wait: AtomicU64::new(from_program::PRESS_WAIT),
             milestones: OnceLock::new(),
-            floor: OnceLock::new(),
+            factory_reads: OnceLock::new(),
             consoles: OnceLock::new(),
             senders: OnceLock::new(),
             sent: Mutex::new(BTreeMap::new()),
@@ -2826,8 +2920,9 @@ impl App {
 
     /// The factories' own reads for the ticket pages' progress line: their
     /// status and a ticket's history, through the gate.
-    pub fn keep_floor(&self, floor: Arc<dyn Floor>) {
-        let _ = self.floor.set(floor);
+    /// Each read has one of `places`, which are the gate's.
+    pub fn keep_floor(&self, floor: Arc<dyn Floor>, places: Arc<workshop_sync::Places>) {
+        let _ = self.factory_reads.set(FactoryReads::new(floor, places));
     }
 
     /// Each factory's runs and their consoles, for Obeya's session console.
@@ -2836,57 +2931,66 @@ impl App {
     }
 
     /// `f`'s `tehas status --json`, read at most every
-    /// `FLOOR_STATUS_FRESH`. None when it could not be read.
-    async fn floor_status(&self, f: &str) -> Option<factory_api::Status> {
-        let floor = self.floor.get()?;
+    /// `FLOOR_STATUS_FRESH`, for `by`.
+    async fn floor_status(&self, by: &By, f: &str) -> Result<Drawn<factory_api::Status>, Busy> {
+        let Some(reads) = self.factory_reads.get() else {
+            return Ok(Drawn::Unread);
+        };
         let at = now();
         if let Some((when, got)) = lock(&self.board.floor_read).status.get(f)
             && ticket_acts::within(*when, at, FLOOR_STATUS_FRESH)
         {
-            return got.clone();
+            return Ok(Drawn::of(got.clone()));
         }
-        let got = match tokio::time::timeout(FLOOR_WAIT, floor.status(f)).await {
-            Ok(Ok(s)) => Some(s),
-            Ok(Err(e)) => {
+        let (got, at) = match reads.status(by, f, FLOOR_WAIT).await {
+            Ok(s) => (Some(s.got), s.at),
+            // Nothing was asked, so nothing is kept for the next caller.
+            Err(Unread::Busy) => return Err(Busy),
+            Err(Unread::NotAsked | Unread::Waited) => return Ok(Drawn::NotAsked),
+            Err(Unread::Failed(e)) => {
                 eprintln!("industry-workshop: {f}: the progress line: {e}");
-                None
+                (None, at)
             }
-            Err(_) => None,
+            Err(Unread::Late) => (None, at),
         };
         lock(&self.board.floor_read)
             .status
             .insert(f.to_owned(), (at, got.clone()));
-        got
+        Ok(Drawn::of(got))
     }
 
     /// `f`'s plugin skills for `chat`, read at most every
     /// `FLOOR_SKILLS_FRESH`, or why they could not be read.
     async fn floor_skills(
         &self,
+        by: &By,
         f: &str,
         chat: factory_api::ChatHost,
     ) -> Result<factory_api::PluginSkills, String> {
-        let floor = self
-            .floor
+        let reads = self
+            .factory_reads
             .get()
             .ok_or_else(|| "the factory is not read here".to_owned())?;
         let at = now();
         if let Some(s) = lock(&self.board.floor_read).skills.fresh(f, chat, at) {
             return Ok(s);
         }
-        let got = tokio::time::timeout(FLOOR_WAIT, floor.skills(f, chat))
-            .await
-            .map_err(|_| "the gate did not answer in time".to_owned())??;
+        let got = reads.skills(by, f, chat, FLOOR_WAIT).await;
+        let got = got.map_err(|e| match e {
+            Unread::Busy | Unread::NotAsked | Unread::Waited => BUSY.to_owned(),
+            Unread::Late => "the gate did not answer in time".to_owned(),
+            Unread::Failed(e) => e,
+        })?;
         lock(&self.board.floor_read)
             .skills
-            .keep(f, chat, at, got.clone());
-        Ok(got)
+            .keep(f, chat, got.at, got.got.clone());
+        Ok(got.got)
     }
 
     /// The answer of a skills route: the factory's skills as read, or 503
     /// with why they could not be.
-    async fn skills_answer(&self, f: &str, chat: factory_api::ChatHost) -> Response<Out> {
-        match self.floor_skills(f, chat).await {
+    async fn skills_answer(&self, by: &By, f: &str, chat: factory_api::ChatHost) -> Response<Out> {
+        match self.floor_skills(by, f, chat).await {
             Ok(s) => json_answer(StatusCode::OK, &json!(s)),
             Err(e) => {
                 eprintln!("industry-workshop: {f}: the {} skills: {e}", chat.word());
@@ -2910,13 +3014,16 @@ impl App {
             ),
             None => (false, None),
         };
-        if !fresh && self.floor.get().is_some() {
+        if !fresh && self.factory_reads.get().is_some() {
             let app = Arc::clone(self);
             let f = f.to_owned();
             let before = kept.clone();
             tokio::spawn(async move {
-                let read = app.floor_status(&f).await;
-                if previews_of(read.as_ref()) != before {
+                // With no place, the next look at the previews asks again.
+                let Ok(read) = app.floor_status(&By::Own, &f).await else {
+                    return;
+                };
+                if !read.is_not_asked() && previews_of(read.read().as_ref()) != before {
                     let _ = app.board.changes.send(Change::Queue(f));
                 }
             });
@@ -2925,24 +3032,36 @@ impl App {
     }
 
     /// Ticket `n`'s lines of `f`'s `tehas history --json --issue n`, read at
-    /// most every `FLOOR_HISTORY_FRESH`. None when it could not be read.
-    async fn floor_history(&self, f: &str, n: u64) -> Option<Vec<factory_api::Cycle>> {
-        let floor = self.floor.get()?;
+    /// most every `FLOOR_HISTORY_FRESH`.
+    async fn floor_history(
+        &self,
+        by: &By,
+        f: &str,
+        n: u64,
+    ) -> Result<Drawn<Vec<factory_api::Cycle>>, Busy> {
+        let Some(reads) = self.factory_reads.get() else {
+            return Ok(Drawn::Unread);
+        };
         let at = now();
         let key = (f.to_owned(), n);
         if let Some((when, got)) = lock(&self.board.floor_read).history.get(&key)
             && ticket_acts::within(*when, at, FLOOR_HISTORY_FRESH)
         {
-            return got.clone();
+            return Ok(Drawn::of(got.clone()));
         }
-        let got = match tokio::time::timeout(FLOOR_WAIT, floor.history(f, n)).await {
+        let (got, at) = match reads.history(by, f, n, FLOOR_WAIT).await {
             // Only this ticket's lines, whatever else came back.
-            Ok(Ok(h)) => Some(h.cycles.into_iter().filter(|c| c.issue == n).collect()),
-            Ok(Err(e)) => {
-                eprintln!("industry-workshop: {f} #{n}: the progress line: {e}");
-                None
+            Ok(h) => {
+                let lines = h.got.cycles.into_iter().filter(|c| c.issue == n);
+                (Some(lines.collect()), h.at)
             }
-            Err(_) => None,
+            Err(Unread::Busy) => return Err(Busy),
+            Err(Unread::NotAsked | Unread::Waited) => return Ok(Drawn::NotAsked),
+            Err(Unread::Failed(e)) => {
+                eprintln!("industry-workshop: {f} #{n}: the progress line: {e}");
+                (None, at)
+            }
+            Err(Unread::Late) => (None, at),
         };
         let mut read = lock(&self.board.floor_read);
         if read.history.len() >= HISTORIES_KEPT
@@ -2956,7 +3075,7 @@ impl App {
             read.history.remove(&oldest);
         }
         read.history.insert(key, (at, got.clone()));
-        got
+        Ok(Drawn::of(got))
     }
 
     /// The tokens the gateway counted for ticket `n` of `f`, input and
@@ -2980,7 +3099,9 @@ impl App {
     /// `2026-11-05-ticket-state.md`, "The progress line"), from its state,
     /// the issue as read, the queue, and what the factory reports through
     /// the gate. What could not be read is left out of the line.
-    /// `floor` is the factory's status and the ticket's history, as read.
+    /// `floor` is the factory's status and the ticket's history, as read, and
+    /// what is known of its question; where there was no place for one
+    /// of them, the line says so, and the second answer is true.
     fn progress_of(
         &self,
         f: &str,
@@ -2988,9 +3109,12 @@ impl App {
         issue: &WorkItem,
         now_is: &queue::ticket::Ticket,
         epic: Option<(u64, usize)>,
-        floor: (Option<factory_api::Status>, Option<Lines>),
-    ) -> Value {
-        let (status, history) = floor;
+        floor: (
+            &Drawn<factory_api::Status>,
+            &Drawn<Lines>,
+            &ticket_chat::Asked,
+        ),
+    ) -> (Value, bool) {
         use queue::ticket::Ticket;
         let past = matches!(
             now_is,
@@ -3001,9 +3125,14 @@ impl App {
                 | Ticket::NeedsPerson
                 | Ticket::Done
         );
-        let history = history.filter(|_| past);
+        let (status, history, asked) = floor;
+        // Said only where the line would have had something of it.
+        let not_asked = status.is_not_asked() && (past || *now_is == Ticket::Planning)
+            || history.is_not_asked() && past
+            || *asked == ticket_chat::Asked::NoPlace;
+        let (status, history) = (status.got(), history.got().filter(|_| past));
         // A status older than ten minutes says nothing of a run now.
-        let fresh = status.as_ref().filter(|s| !s.stale);
+        let fresh = status.filter(|s| !s.stale);
         let run = fresh.and_then(|s| s.running.iter().find(|r| r.issue == n));
         let turn = fresh
             .and_then(|s| s.planning.as_ref())
@@ -3016,8 +3145,7 @@ impl App {
         let pr = ticket_chat::pull_request(issue)
             .map(workshop_sync::ProgressChange::Read)
             .or_else(|| {
-                history
-                    .as_ref()?
+                history?
                     .iter()
                     .rev()
                     .find_map(|c| c.pr.as_deref().and_then(workshop_sync::change_of_link))
@@ -3035,12 +3163,14 @@ impl App {
             run,
             turn,
             turns_unread,
-            history: history.as_deref(),
+            not_asked,
+            history: history.map(Vec::as_slice),
             pr,
             milestone: milestone.as_deref(),
             tokens: self.tokens_of(f, n).map(|(i, o)| i.saturating_add(o)),
         };
-        serde_json::to_value(workshop_sync::line(&facts)).unwrap_or(Value::Null)
+        let line = serde_json::to_value(workshop_sync::line(&facts));
+        (line.unwrap_or(Value::Null), not_asked)
     }
 
     /// The managed factories whose Milestones view this serves, and the
@@ -3325,9 +3455,9 @@ impl App {
 
     /// The answer of annex `annex`'s view site (#2528): read from its copy
     /// in [`annex_view::FOLDER`] when this workshop serves it, at the tag
-    /// the settings clone pins now, framed only by the landing site and
-    /// the factories' sites. No session is read and no cookie set. With
-    /// [`annex_view::UNDER_WAY`] answers under way it is a 503 at once.
+    /// the settings clone pins now, framed only by the landing site. No
+    /// session is read and no cookie set. With [`annex_view::UNDER_WAY`]
+    /// answers under way it is a 503 at once.
     fn annex_view(&self, annex: &str, req: &AxumRequest) -> Response<Out> {
         let Ok(place) = Arc::clone(&self.view_places).try_acquire_owned() else {
             return try_again("Too many view files are under way. Try again in a moment.");
@@ -3344,22 +3474,14 @@ impl App {
                 .map_or(std::path::Path::new(annex_view::FOLDER), |d| d.as_path());
             (dir, pinned)
         });
-        let ancestors: Vec<String> = self
-            .landing_site()
-            .map(|landing| {
-                let factories = self
-                    .board
-                    .tabs
-                    .keys()
-                    .filter_map(|f| settings::dashboard_origin(&landing, f));
-                std::iter::once(landing.clone()).chain(factories).collect()
-            })
-            .unwrap_or_default();
         annex_view::answer(
             views,
             annex,
             &annex_view::Ask::of(req),
-            &ancestors,
+            annex_view::Named {
+                own: self.view_site(annex).as_deref(),
+                landing: self.landing_site().as_deref(),
+            },
             Some(place),
         )
     }
@@ -4861,19 +4983,14 @@ impl App {
     }
 
     /// The ticket pages' setup of `f` and the issue `n` names, or the
-    /// answer: 404 for a factory with no ticket pages, 400 for a number
-    /// that is not an issue's.
+    /// answer: 400 for a number that is not an issue's, of whichever factory,
+    /// and 404 for a factory with no ticket pages.
     fn ticket_of(
         &self,
         f: &str,
         n: &str,
     ) -> Result<(&Tickets, &TicketSetup, u64), Box<Response<Out>>> {
         let t = self.tickets.get().ok_or_else(|| Box::new(not_found()))?;
-        let setup = t
-            .setups
-            .get(f)
-            .filter(|_| self.board.tabs.contains_key(f))
-            .ok_or_else(|| Box::new(not_found()))?;
         let n = ticket_chat::issue_number(n).ok_or_else(|| {
             refuse(
                 StatusCode::BAD_REQUEST,
@@ -4883,6 +5000,11 @@ impl App {
                 ),
             )
         })?;
+        let setup = t
+            .setups
+            .get(f)
+            .filter(|_| self.board.tabs.contains_key(f))
+            .ok_or_else(|| Box::new(not_found()))?;
         Ok((t, setup, n))
     }
 
@@ -5023,15 +5145,16 @@ impl App {
     }
 
     /// `who`'s view of ticket `n`: its state, what may be pressed, their
-    /// chat and the logbook. 404 when GitHub has no such issue.
+    /// chat and the logbook. 404 when GitHub has no such issue, and 503 when
+    /// there is no place to read the factory for `by`.
     async fn ticket_view(
         &self,
         t: &Tickets,
         setup: &TicketSetup,
         n: u64,
-        who: Whose<'_>,
+        (who, by): (Whose<'_>, &By),
         age: Age,
-    ) -> Result<(Value, WorkItem, queue::ticket::Ticket), Box<Response<Out>>> {
+    ) -> Result<TicketView, Box<Response<Out>>> {
         let f = setup.factory.as_str();
         // The slow reads run together, so a cold open waits for the
         // slowest of them, not their sum. The history is read whatever the
@@ -5049,11 +5172,11 @@ impl App {
         });
         let (issue, status, history, early_asked) = tokio::join!(
             self.read_issue(t, setup, n, age),
-            self.floor_status(f),
-            self.floor_history(f, n),
+            self.floor_status(by, f),
+            self.floor_history(by, f, n),
             async {
                 match early {
-                    true => Some(self.floor_question(f, n, FLOOR_WAIT).await),
+                    true => Some(self.floor_question(by, f, n, FLOOR_WAIT).await),
                     false => None,
                 }
             },
@@ -5063,20 +5186,34 @@ impl App {
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(untouched(StatusCode::BAD_GATEWAY, &e)),
         };
+        let (status, history) = (status.map_err(Busy::said)?, history.map_err(Busy::said)?);
         // A question the sync has not seen yet is read now, with a shorter
         // bound, since it comes after the other reads.
         let (waits, unnamed, _) = self.waits_of(f, n);
         let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
         let asked = match (self.question_asks(setup, &now_is), early_asked) {
             (false, _) => ticket_chat::Asked::NotAsked,
-            (true, Some(asked)) => asked,
-            (true, None) => self.floor_question(f, n, QUESTION_LATE_WAIT).await,
+            (true, Some(asked)) => asked.map_err(Busy::said)?,
+            (true, None) => {
+                let asked = self.floor_question(by, f, n, QUESTION_LATE_WAIT).await;
+                asked.map_err(Busy::said)?
+            }
         };
         let (mut v, now_is, epic) = self
             .page_view(setup, n, who, &issue, &asked)
             .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
-        v["progress"] = self.progress_of(f, n, &issue, &now_is, epic, (status, history));
-        Ok((v, issue, now_is))
+        let floor = (&status, &history, &asked);
+        let (progress, lacks) = self.progress_of(f, n, &issue, &now_is, epic, floor);
+        v["progress"] = progress;
+        let view = TicketView {
+            json: v,
+            issue,
+            now_is,
+            lacks,
+            status: status.read(),
+            history: history.read(),
+        };
+        Ok(view)
     }
 
     /// Whether the view of a ticket asks the factory's `tehas question`: on
@@ -5089,21 +5226,37 @@ impl App {
             && self.answer_of(&setup.factory) == Some(workshop_sync::Features::Manageable)
     }
 
-    /// What `f`'s `tehas question` says of ticket `n`, read afresh within
-    /// `bound`: `Unread` when it does not answer in time or does not read,
-    /// and then no choice is offered.
-    async fn floor_question(&self, f: &str, n: u64, bound: Duration) -> ticket_chat::Asked {
-        let Some(floor) = self.floor.get() else {
-            return ticket_chat::Asked::Unread;
+    /// What `f`'s `tehas question` says of ticket `n` for a view of it, read
+    /// within `bound`: `Unread` when it does not answer in time or does not
+    /// read, and then no choice is offered.
+    async fn floor_question(
+        &self,
+        by: &By,
+        f: &str,
+        n: u64,
+        bound: Duration,
+    ) -> Result<ticket_chat::Asked, Busy> {
+        let Some(reads) = self.factory_reads.get() else {
+            return Ok(ticket_chat::Asked::Unread);
         };
-        match tokio::time::timeout(bound, floor.question(f, n)).await {
-            Ok(Ok(q)) => ticket_chat::Asked::Read(q),
-            Ok(Err(e)) => {
-                eprintln!("industry-workshop: {f} #{n}: tehas question: {e}");
-                ticket_chat::Asked::Unread
-            }
-            Err(_) => ticket_chat::Asked::Unread,
-        }
+        asked_of(f, n, reads.question(by, f, n, bound).await)
+    }
+
+    /// The same as it is now, for a press.
+    async fn question_now(
+        &self,
+        by: &By,
+        f: &str,
+        n: u64,
+    ) -> Result<ticket_chat::Asked, Box<Response<Out>>> {
+        let Some(reads) = self.factory_reads.get() else {
+            return Ok(ticket_chat::Asked::Unread);
+        };
+        let asked = match reads.question_now(by, f, n, FLOOR_WAIT).await {
+            Err(Unread::NotAsked | Unread::Waited) => Err(Unread::Busy),
+            asked => asked,
+        };
+        asked_of(f, n, asked).map_err(Busy::unsent)
     }
 
     /// `login`'s first view of ticket `n` of `f`, built from the ticket as
@@ -5322,10 +5475,19 @@ impl App {
         n: u64,
         a: &Asker,
     ) -> Result<Value, Box<Response<Out>>> {
-        let (v, _, _) = self
-            .ticket_view(t, setup, n, whose(&a.person), Age::Any)
-            .await?;
-        Ok(v)
+        Ok(self.full_view(t, setup, n, a).await?.json)
+    }
+
+    async fn full_view(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        a: &Asker,
+    ) -> Result<TicketView, Box<Response<Out>>> {
+        let by = By::person(a.person.counted_as());
+        self.ticket_view(t, setup, n, (whose(&a.person), &by), Age::Any)
+            .await
     }
 
     /// Withdraw or change ticket `n` as `person`, `which` of them, with the
@@ -5439,7 +5601,7 @@ impl App {
             Err(r) => return *r,
         };
         let press = turns.arrives(Arc::new(What {
-            by: By::of(&a.person),
+            by: Presser::of(&a.person),
             asked: asked.clone(),
         }));
         let wait = Duration::from_millis(self.turn_wait.load(Ordering::Relaxed));
@@ -5498,8 +5660,10 @@ impl App {
 
     /// What a press is asked once it has its turn, since the wait can outlast
     /// a sign-in and a right: first whether `a` is still signed in, then
-    /// whether they may read `f`'s repository, as [`App::press_gate`] says it
-    /// and from what that has kept. `last` is the press before it.
+    /// whether they may read `f`'s repository, as [`App::read_gate`] says it
+    /// and from what that has kept. Then once more whether `a` is signed in, as
+    /// a sign-out can come during that question: whoever lends the token may not
+    /// know of it. `last` is the press before it.
     async fn may_still_press(
         &self,
         f: &str,
@@ -5507,10 +5671,15 @@ impl App {
         a: &Asker,
         last: &Last,
     ) -> Result<(), Box<Response<Out>>> {
+        let signed_out = || Err(untouched(StatusCode::UNAUTHORIZED, "sign in first"));
         if !self.is_signed_in(&a.person) {
-            return Err(untouched(StatusCode::UNAUTHORIZED, "sign in first"));
+            return signed_out();
         }
-        let Some(refused) = self.press_gate(&a.person, f).await else {
+        let refused = self.read_gate(&a.person, f).await;
+        if !self.is_signed_in(&a.person) {
+            return signed_out();
+        }
+        let Some(refused) = refused else {
             return Ok(());
         };
         let refused = Box::new(refused);
@@ -5563,7 +5732,9 @@ impl App {
                     ticket_chat::answer_press(&body, n)
                         .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
                 })?;
-            self.answer_routed(t, setup, n, person, &ask, shown).await?;
+            let by = By::person(person.counted_as());
+            self.answer_routed(t, setup, n, (person, &by), &ask, shown)
+                .await?;
             return self.shown_after(t, setup, n, a).await;
         }
         // An answer is the press with `by`, above: `{"kind": "answer"}`
@@ -5582,7 +5753,8 @@ impl App {
             && matches!(action, queue::ticket::Action::Reply { .. })
             && self.cut_of(f, n, &person.login, &action)?.is_none()
         {
-            let now_asked = self.floor_question(f, n, FLOOR_WAIT).await;
+            let by = By::person(person.counted_as());
+            let now_asked = self.question_now(&by, f, n).await?;
             still_shown(shown, &now_asked)?;
         }
         // The page's press reads the cut itself, as the ticket page does.
@@ -5742,7 +5914,7 @@ impl App {
         t: &Tickets,
         setup: &TicketSetup,
         n: u64,
-        person: &auth::Person,
+        (person, by): (&auth::Person, &By),
         ask: &factory_api::factory::AnswerAsk,
         shown: Option<u64>,
     ) -> Result<(), Box<Response<Out>>> {
@@ -5751,7 +5923,7 @@ impl App {
         }
         ticket_chat::answer_route(self.answer_of(&setup.factory))
             .map_err(|why| refuse(StatusCode::SERVICE_UNAVAILABLE, &why.says()))?;
-        self.answer_on(t, setup, n, person, ask, shown).await
+        self.answer_on(t, setup, n, (person, by), ask, shown).await
     }
 
     /// The answer press of industry 2.0: `ask` to the question ticket `n`
@@ -5767,7 +5939,7 @@ impl App {
         t: &Tickets,
         setup: &TicketSetup,
         n: u64,
-        person: &auth::Person,
+        (person, by): (&auth::Person, &By),
         ask: &factory_api::factory::AnswerAsk,
         shown: Option<u64>,
     ) -> Result<(), Box<Response<Out>>> {
@@ -5801,7 +5973,7 @@ impl App {
         {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::SENT));
         }
-        let Some(floor) = self.floor.get() else {
+        let Some(reads) = self.factory_reads.get() else {
             return Err(refuse(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The factory cannot be reached for an answer.",
@@ -5809,10 +5981,13 @@ impl App {
         };
         // The question that waits now, not the one the page was drawn
         // with: a kind industry does not know takes no answer from here.
-        let asked = self.floor_question(f, n, FLOOR_WAIT).await;
+        let asked = self.question_now(by, f, n).await?;
         ticket_chat::answer_asked(&asked).map_err(|why| refuse(StatusCode::CONFLICT, why))?;
         still_shown(shown, &asked)?;
-        match floor.answer(f, ask).await {
+        let Some(answered) = reads.answer(by, f, ask).await else {
+            return Err(Busy::unsent(Busy));
+        };
+        match answered {
             Ok(AnswerOutcome::Recorded { .. }) => {}
             Ok(AnswerOutcome::NotAllowed) => {
                 return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_ALLOWED));
@@ -6284,11 +6459,12 @@ impl App {
         let f = f.to_owned();
         let a = Arc::new(a);
         tokio::spawn(async move {
-            // Whether the stream goes on (None ends it), and whether a view
-            // went out and the factory works on the ticket now: then its
-            // progress line moves without a change anyone made, and each
-            // tick sends the page again. `shown` is whether a view went out
-            // before.
+            // Whether the stream goes on (None ends it), whether a view went
+            // out, and whether each tick sends the page again: when the
+            // factory works on the ticket now, whose progress line moves
+            // without a change anyone made, and when there was no place to
+            // read the factory, for the whole page or for a part of it, until
+            // it was read. `shown` is whether a view went out before.
             let sent = Arc::new(Mutex::new(ticket_parts::Sent::default()));
             let send = |app: Arc<App>,
                         tx: mpsc::Sender<Bytes>,
@@ -6298,20 +6474,27 @@ impl App {
                         shown: bool| async move {
                 let t = app.tickets.get()?;
                 let setup = t.setups.get(&f)?;
-                match app.view_for(t, setup, n, &a).await {
-                    Ok(v) => {
-                        let working = !v["lock"].is_null();
-                        send_view(&tx, &sent, &v).await.ok().map(|()| Some(working))
+                match app.full_view(t, setup, n, &a).await {
+                    Ok(TicketView { json, lacks, .. }) => {
+                        let again = lacks || !json["lock"].is_null();
+                        send_view(&tx, &sent, &json)
+                            .await
+                            .ok()
+                            .map(|()| (true, again))
                     }
                     // A failed read keeps what the page has; the next change
                     // tries again.
-                    Err(_) if shown => (!tx.is_closed()).then_some(None),
+                    Err(r) if shown => {
+                        let busy = r.status() == StatusCode::SERVICE_UNAVAILABLE;
+                        (!tx.is_closed()).then_some((false, busy))
+                    }
                     Err(r) => {
+                        let busy = r.status() == StatusCode::SERVICE_UNAVAILABLE;
                         let why = refusal(*r).await;
                         tx.send(event("failed", None, &why))
                             .await
                             .ok()
-                            .map(|()| None)
+                            .map(|()| (false, busy))
                     }
                 }
             };
@@ -6337,8 +6520,8 @@ impl App {
             else {
                 return;
             };
-            let mut shown = painted || first.is_some();
-            let mut working = first.unwrap_or(false);
+            let (went_out, mut on_tick) = first;
+            let mut shown = painted || went_out;
             let mut tick =
                 tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
             loop {
@@ -6355,7 +6538,7 @@ impl App {
                         if tx.send(Bytes::from_static(b": keep\n\n")).await.is_err() {
                             return;
                         }
-                        working
+                        on_tick
                     }
                 };
                 if again {
@@ -6369,8 +6552,7 @@ impl App {
                     )
                     .await;
                     match went {
-                        Some(Some(w)) => (working, shown) = (w, true),
-                        Some(None) => working = false,
+                        Some((went_out, w)) => (on_tick, shown) = (w, shown || went_out),
                         None => return,
                     }
                 }
@@ -7789,6 +7971,8 @@ pub fn plain_path(path: &str) -> bool {
 mod late_press;
 #[cfg(test)]
 mod tests {
+    use workshop_sync::GatePlace;
+
     use super::*;
 
     /// The refusal bridge reads a refused answer's title, the one error
@@ -7818,7 +8002,7 @@ mod tests {
         let by = |account: &str, login: &str| {
             let person =
                 auth::Person::signed_in(login.into(), account.into(), "made-up".into(), i64::MAX);
-            By::of(&person)
+            Presser::of(&person)
         };
         assert!(by("7", "person-1") == by("7", "person-1"));
         assert!(by("7", "person-1") != by("8", "person-1"));
@@ -7837,7 +8021,7 @@ mod tests {
             let person =
                 auth::Person::signed_in("person-1".into(), "7".into(), "made-up".into(), i64::MAX);
             Arc::new(What {
-                by: By::of(&person),
+                by: Presser::of(&person),
                 asked: json!({"kind": "note", "text": text}),
             })
         };
@@ -7896,16 +8080,22 @@ mod tests {
     }
 
     impl Floor for Asked {
-        fn status<'a>(&'a self, _: &'a str) -> Fut<'a, factory_api::Status> {
+        fn status<'a>(&'a self, _: &'a str, _: GatePlace) -> Fut<'a, factory_api::Status> {
             Box::pin(async { self.away() })
         }
-        fn history<'a>(&'a self, _: &'a str, _: u64) -> Fut<'a, factory_api::History> {
+        fn history<'a>(
+            &'a self,
+            _: &'a str,
+            _: u64,
+            _: GatePlace,
+        ) -> Fut<'a, factory_api::History> {
             Box::pin(async { self.away() })
         }
         fn skills<'a>(
             &'a self,
             _: &'a str,
             _: factory_api::ChatHost,
+            _: GatePlace,
         ) -> Fut<'a, factory_api::PluginSkills> {
             Box::pin(async { self.away() })
         }
@@ -7920,7 +8110,7 @@ mod tests {
         let store = Arc::new(Store::open(&d.path().join("k.db")).unwrap());
         let app = App::new(store, broadcast::channel(16).0, Vec::new());
         let floor = Arc::new(Asked::default());
-        app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>);
+        app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>, Arc::default());
         let site: Arc<dyn tehas_ports::Site> =
             Arc::new(FakeSite::new(&World::new().ticket(1, |t| t)));
         let setup = TicketSetup {
@@ -7942,9 +8132,9 @@ mod tests {
             let read = || lock(&app.board.floor_read);
             read().status.insert(f.to_owned(), (at, None));
             read().history.insert(key(), (at, None));
-            app.floor_status(f).await;
+            let _ = app.floor_status(&By::Own, f).await;
             assert_eq!(asked() == 0, kept, "{by}: the status");
-            app.floor_history(f, 1).await;
+            let _ = app.floor_history(&By::Own, f, 1).await;
             assert_eq!(asked() == 0, kept, "{by}: the history");
             read().status.insert(f.to_owned(), (at, None));
             app.kept_previews(f);

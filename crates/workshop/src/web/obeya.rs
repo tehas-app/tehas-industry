@@ -152,6 +152,25 @@ where
         .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "the body is not a JSON object"))
 }
 
+/// The preview of a ticket's pull request: the open ones GitHub links, else
+/// the one its `history` names, as the progress line finds it. Both reads of
+/// the factory are the view's own.
+fn preview_for(
+    issue: &WorkItem,
+    status: Option<&factory_api::Status>,
+    history: Option<&[factory_api::Cycle]>,
+) -> Value {
+    let mut pulls = rules::item_open_pulls(issue);
+    if pulls.is_empty() {
+        pulls.extend(history.into_iter().flatten().rev().find_map(|c| {
+            c.pr.as_deref()
+                .and_then(workshop_sync::change_of_link)
+                .map(|p| p.number())
+        }));
+    }
+    rules::preview_of(super::previews_of(status).as_deref(), &pulls)
+}
+
 fn tickets_said(n: usize) -> String {
     if n == 1 {
         "1 ticket".to_owned()
@@ -224,6 +243,7 @@ impl App {
         if let Err(r) = self.obeya_open(f, &person).await {
             return *r;
         }
+        let by = By::annex(Some(person.counted_as()));
         let r = match (method, tail) {
             (&Method::GET, ["tickets"]) => Arc::clone(&self).obeya_tickets(f),
             (&Method::GET, ["queue"]) => match self.queue_json(f) {
@@ -231,8 +251,11 @@ impl App {
                 Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
             },
             (&Method::POST, ["queue"]) => self.obeya_move(f, &person, req).await,
-            (&Method::GET, ["releases"]) => self.obeya_releases(f).await,
-            (&Method::GET, ["skills"]) => self.skills_answer(f, factory_api::ChatHost::Obeya).await,
+            (&Method::GET, ["releases"]) => self.obeya_releases(&by, f).await,
+            (&Method::GET, ["skills"]) => {
+                self.skills_answer(&by, f, factory_api::ChatHost::Obeya)
+                    .await
+            }
             (&Method::POST, ["releases", "prepare"]) => {
                 Arc::clone(&self).obeya_prepare(f, &person, req).await
             }
@@ -312,7 +335,7 @@ impl App {
                 Ok(v) => json_answer(StatusCode::OK, &v),
                 Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
             },
-            (&Method::GET, ["releases"]) => self.obeya_releases(f).await,
+            (&Method::GET, ["releases"]) => self.obeya_releases(&By::annex(None), f).await,
             (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
             _ => not_found(),
         };
@@ -742,7 +765,7 @@ impl App {
     /// `GET .../releases`: current, next and the backlog, in Obeya's words,
     /// and the release presses. What is not read yet is an `error`, never a
     /// guess.
-    async fn obeya_releases(&self, f: &str) -> Response<Out> {
+    async fn obeya_releases(&self, by: &By, f: &str) -> Response<Out> {
         let p = match self.plans(f) {
             Ok(p) => p,
             Err((StatusCode::CONFLICT, why)) => {
@@ -757,7 +780,10 @@ impl App {
         let mut v = rules::board_json(&p.board, &p.r, &p.view, &order, &p.chosen, &p.left_out);
         v["generatedAt"] = read_of(p.read_at).0;
         v["release"] = match self.offers(f) {
-            Ok(o) => self.offers_json(f, &o).await,
+            Ok(o) => match self.offers_json(by, f, &o).await {
+                Ok(o) => o,
+                Err(busy) => return *busy.said(),
+            },
             Err((_, why)) => return error(StatusCode::INTERNAL_SERVER_ERROR, &why),
         };
         json_answer(StatusCode::OK, &v)
@@ -789,7 +815,7 @@ impl App {
 
     /// The offers as JSON, each prepared one with its bump's preview as the
     /// factory reports it, the way a ticket row reads its own.
-    async fn offers_json(&self, f: &str, o: &Offers) -> Value {
+    async fn offers_json(&self, by: &By, f: &str, o: &Offers) -> Result<Value, Busy> {
         let mut v = json!(o);
         let prepared: Vec<u64> = [&o.minor, &o.patch]
             .iter()
@@ -798,7 +824,7 @@ impl App {
         let status = if prepared.is_empty() {
             None
         } else {
-            self.floor_status(f).await
+            self.floor_status(by, f).await?.read()
         };
         let previews = super::previews_of(status.as_ref());
         for (key, k) in [("minor", &o.minor), ("patch", &o.patch)] {
@@ -807,7 +833,7 @@ impl App {
                 None => Value::Null,
             };
         }
-        v
+        Ok(v)
     }
 
     /// The milestones pass of `f` reads the releases again, and every
@@ -1383,6 +1409,22 @@ impl App {
         self.obeya_ticket_saying(f, n, person, None).await
     }
 
+    /// The ticket's view after a press that is done. A 503 would say that it is
+    /// not, so without a place to read the factory the answer is a 502.
+    async fn obeya_ticket_after(
+        &self,
+        f: &str,
+        n: &str,
+        person: &auth::Person,
+        said: Option<String>,
+    ) -> Response<Out> {
+        let r = self.obeya_ticket_saying(f, n, person, said).await;
+        if r.status() == StatusCode::SERVICE_UNAVAILABLE {
+            return error(StatusCode::BAD_GATEWAY, super::DONE_UNSEEN);
+        }
+        r
+    }
+
     /// The ticket's view, with `said` when a press has words of its own for
     /// the answer.
     async fn obeya_ticket_saying(
@@ -1396,11 +1438,19 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
+        let by = By::annex(Some(person.counted_as()));
         let (view, triage) = tokio::join!(
-            self.ticket_view(t, setup, n, whose(person), Age::Any),
+            self.ticket_view(t, setup, n, (whose(person), &by), Age::Any),
             self.obeya_triage(person, f),
         );
-        let (mut v, issue, now_is) = match view {
+        let super::TicketView {
+            json: mut v,
+            issue,
+            now_is,
+            status,
+            history,
+            ..
+        } = match view {
             Ok(x) => x,
             Err(r) => return *r,
         };
@@ -1441,7 +1491,7 @@ impl App {
             "ask": ask,
             "acts": rules::item_millwright_acts(&issue, n),
         });
-        v["preview"] = self.preview_for(f, n, &issue).await;
+        v["preview"] = preview_for(&issue, status.as_ref(), history.as_deref());
         if let Some(actions) = v["actions"].as_array_mut()
             && setup.managed()
         {
@@ -1479,22 +1529,6 @@ impl App {
             "why": why,
             "reasons": reasons,
         })
-    }
-
-    /// The preview of ticket `n`'s pull request: the open ones GitHub links,
-    /// else the one its history names, as the progress line finds it. Both
-    /// reads were just made for the view, so they come from what is kept.
-    async fn preview_for(&self, f: &str, n: u64, issue: &WorkItem) -> Value {
-        let (status, history) = tokio::join!(self.floor_status(f), self.floor_history(f, n));
-        let mut pulls = rules::item_open_pulls(issue);
-        if pulls.is_empty() {
-            pulls.extend(history.iter().flatten().rev().find_map(|c| {
-                c.pr.as_deref()
-                    .and_then(workshop_sync::change_of_link)
-                    .map(|p| p.number())
-            }));
-        }
-        rules::preview_of(super::previews_of(status.as_ref()).as_deref(), &pulls)
     }
 
     /// `GET .../ticket/<n>/entry/<id>`: one logbook entry, its text whole.
@@ -1635,7 +1669,7 @@ impl App {
                 Ok((_, said)) => said,
                 Err(r) => return *r,
             };
-            return self.obeya_ticket_saying(f, n, person, Some(said)).await;
+            return self.obeya_ticket_after(f, n, person, Some(said)).await;
         }
         if let Err(r) = self
             .press_on(t, setup, number, person, &action, None, |_| Ok(()))
@@ -1645,7 +1679,7 @@ impl App {
         }
         let said = matches!(action, queue::ticket::Action::Reply { .. })
             .then(|| ticket_chat::REPLY_SAID.to_owned());
-        self.obeya_ticket_saying(f, n, person, said).await
+        self.obeya_ticket_after(f, n, person, said).await
     }
 
     /// The answer action of `POST .../ticket/<n>/act` from industry 2.0:
@@ -1666,14 +1700,15 @@ impl App {
             Ok(ask) => ask,
             Err(why) => return error(StatusCode::BAD_REQUEST, why),
         };
+        let by = By::annex(Some(person.counted_as()));
         if let Err(r) = self
-            .answer_routed(t, setup, number, person, &ask, None)
+            .answer_routed(t, setup, number, (person, &by), &ask, None)
             .await
         {
             return *r;
         }
         let said = Some(ticket_chat::ANSWER_SAID.to_owned());
-        self.obeya_ticket_saying(f, n, person, said).await
+        self.obeya_ticket_after(f, n, person, said).await
     }
 
     /// `POST .../ticket/<n>/comment {"text", "answers_ask", "key"?}`: the

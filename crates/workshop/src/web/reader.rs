@@ -65,7 +65,7 @@ pub(crate) enum Reads {
 /// How long [`App::reads`] waits for the code host.
 const READS_WAIT: Duration = Duration::from_secs(8);
 /// How long one question of it may take. Its answer is kept for the next.
-const READS_ASKING: Duration = Duration::from_secs(30);
+pub(super) const READS_ASKING: Duration = Duration::from_secs(30);
 
 /// Who a question is about, by [`auth::Person::key`], and the factory.
 type About = (String, String);
@@ -77,6 +77,12 @@ struct InDoubt;
 
 pub(super) fn is_doubt(r: &Response<Out>) -> bool {
     r.extensions().get::<InDoubt>().is_some()
+}
+
+/// `r` as the refusal of who is not known to read, or not to read.
+pub(super) fn in_doubt(mut r: Response<Out>) -> Response<Out> {
+    r.extensions_mut().insert(InDoubt);
+    r
 }
 
 /// What a question stands for that got no yes and no no, by the status of its
@@ -385,6 +391,21 @@ impl App {
         if person.is_none() && method != Method::GET {
             return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
         }
+        if let Some(person) = person.as_ref().filter(|_| method != Method::GET) {
+            if let Some(refused) = self.press_gate(person, f).await {
+                return Some(match refused.status() {
+                    StatusCode::NOT_FOUND => nothing(path),
+                    _ => refused,
+                });
+            }
+            // A press in the chat is an operator's besides, from one window.
+            if window && self.board.tabs.contains_key(f) {
+                let may = self.operator_as(f, person.clone());
+                let may = may.and_then(|_| Self::viewer(&headers));
+                return may.err().map(|r| *r);
+            }
+            return None;
+        }
         // Who somebody is comes before the name, so that the answer without a
         // sign-in does not say whether there is a factory of that name.
         let Some(person) = person else {
@@ -418,28 +439,14 @@ impl App {
             if self.shows_labeller(f, &person.login) {
                 return None;
             }
-            return Some(match method {
-                Method::GET => error(StatusCode::FORBIDDEN, NOT_A_LABELLER),
-                _ => nothing(path),
-            });
+            return Some(error(StatusCode::FORBIDDEN, NOT_A_LABELLER));
         }
         let read = match parts.last() {
             // A page whose stream is refused asks for it again by itself.
-            Some(&("events" | "live")) if method == Method::GET => {
-                self.right_shared(&person, f).await
-            }
+            Some(&("events" | "live")) => self.right_shared(&person, f).await,
             _ => self.right_to(&person, f).await,
         };
-        if let Err(refused) = Self::shown(read) {
-            return Some(*refused);
-        }
-        // A press in the chat is an operator's besides, from one window.
-        if window && self.board.tabs.contains_key(f) {
-            let may = self.operator_as(f, person);
-            let may = may.and_then(|_| Self::viewer(&headers));
-            return may.err().map(|r| *r);
-        }
-        None
+        Self::shown(read).err().map(|refused| *refused)
     }
 
     /// `req` as it goes on from the door, once [`App::page_gate`] let it by. A
@@ -511,11 +518,11 @@ impl App {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(refuse(StatusCode::FORBIDDEN, NOT_A_READER)),
             Err(r) => {
-                let mut refused = replied(r.status, StatusCode::BAD_GATEWAY, &r.body);
-                if !r.signed_out {
-                    refused.extensions_mut().insert(InDoubt);
-                }
-                Err(Box::new(refused))
+                let refused = replied(r.status, StatusCode::BAD_GATEWAY, &r.body);
+                Err(Box::new(match r.signed_out {
+                    true => refused,
+                    false => in_doubt(refused),
+                }))
             }
         }
     }
@@ -569,6 +576,7 @@ impl App {
         let on = OnFor(known.factories);
         let env = self.read_env(&known.repos, &on);
         let person = &person.looked_up();
+        let began = tokio::time::Instant::now();
         let got = ticket_acts::triage_within(&env, person, f, old).await;
         // Ended here, by whom this question was asked for, before any who
         // share its answer have it: they came later, as other sign-ins may.
@@ -578,7 +586,8 @@ impl App {
         {
             self.refused_by_provider(auth, person);
         }
-        self.rights.ended(f, person, got.as_ref().map(|_| ()));
+        let ended = got.as_ref().map(|_| ());
+        self.rights.ended(f, person, began.elapsed(), ended);
         got
     }
 
@@ -703,11 +712,12 @@ impl App {
     }
 
     /// [`App::page_gate`]'s rule for a person who is known already, as the
-    /// calls of the Interface's program have it: the refusal of a person who
-    /// may not read `f`'s repository, or of anybody but the labellers where
-    /// the workshop knows none. What the code host said of the person is kept for [`KEEP`], so a
-    /// press costs no question of its own.
-    pub(crate) async fn press_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
+    /// reads of the Interface's program have it, and a press under
+    /// [`App::press_gate`]: the refusal of a person who may not read `f`'s
+    /// repository, or of anybody but the labellers where the workshop knows none.
+    /// What the code host said of the person is kept for [`KEEP`], so a press costs
+    /// no question of its own.
+    pub(super) async fn read_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
         self.auth.get()?;
         let known = lock(&self.board.known).clone();
         if !known.repos.contains_key(f) {
@@ -856,7 +866,7 @@ pub(super) mod tests {
         let (app, _) = shop(&d, site);
         let asks = tokio::spawn({
             let (app, jules) = (Arc::clone(&app), jules.clone());
-            async move { app.press_gate(&jules, "acme-web").await }
+            async move { app.read_gate(&jules, "acme-web").await }
         });
         tokio::task::spawn_blocking(move || held.arrived())
             .await
@@ -1030,7 +1040,10 @@ pub(super) mod tests {
     }
 
     /// The workshop of the one factory acme-web, reached through `site`.
-    fn shop(d: &testing::TestDir, site: impl tehas_ports::Site + 'static) -> (Arc<App>, Arc<Auth>) {
+    pub(in crate::web) fn shop(
+        d: &testing::TestDir,
+        site: impl tehas_ports::Site + 'static,
+    ) -> (Arc<App>, Arc<Auth>) {
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
         let app = App::new(store, broadcast::channel(16).0, Vec::new());
         let auth = Arc::new(Auth::new(auth::Sites {
@@ -1073,7 +1086,7 @@ pub(super) mod tests {
         let (app, auth) = shop(&d, site);
         auth.session_for(jules.clone(), now()).unwrap();
         let ask = || async {
-            let got = app.press_gate(&jules, "acme-web").await;
+            let got = app.read_gate(&jules, "acme-web").await;
             got.map_or(Ok(()), |r| Err(r.status()))
         };
         assert_eq!(ask().await, Ok(()));
@@ -1174,7 +1187,7 @@ pub(super) mod tests {
         };
         let f = "acme-web";
         tokio::time::pause();
-        app.rights.ended(f, &person, Err(&late));
+        app.rights.ended(f, &person, Duration::ZERO, Err(&late));
         for (more, said) in [(0, Reads::Unsure), (29, Reads::Unsure), (2, Reads::Yes)] {
             tokio::time::advance(Duration::from_secs(more)).await;
             assert_eq!(app.reads(Some(&person), f, None).await, said, "{more}");
@@ -1221,6 +1234,8 @@ pub(super) mod tests {
     async fn a_kept_word_is_not_waited_for() {
         let d = testing::TestDir::new("reader-turn");
         let (app, person) = one_factory(&d, |world| Faulty::new(FakeSite::new(world)));
+        let auth = app.auth.get().unwrap();
+        auth.session_for(person.clone(), now()).unwrap();
         assert!(app.press_gate(&person, "acme-web").await.is_none());
         let _asks_again = app.rights.turn("acme-web", &person).await;
         let gate = app.press_gate(&person, "acme-web");
@@ -1252,7 +1267,7 @@ pub(super) mod tests {
             let no_word = Faulty::new(FakeSite::new(world));
             no_word.on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden)
         });
-        let refused = app.press_gate(&person, "acme-web").await.unwrap();
+        let refused = app.read_gate(&person, "acme-web").await.unwrap();
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
         assert!(is_doubt(&refused));
         let told = app.program_gate(&person, "acme-web").await.unwrap();

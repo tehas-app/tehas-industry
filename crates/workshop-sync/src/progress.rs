@@ -157,6 +157,9 @@ pub struct Facts<'a> {
     /// The status was read but its planning turns were not: `turn` is then
     /// none because nothing could be said, not because no turn runs.
     pub turns_unread: bool,
+    /// The line lacks what the factory was not asked for: there was no place
+    /// for the read.
+    pub not_asked: bool,
     /// Its lines of `tehas history --json --issue N`, oldest first.
     pub history: Option<&'a [Cycle]>,
     pub pr: Option<Change<'a>>,
@@ -459,8 +462,20 @@ fn pr_link(pr: &Change<'_>, pre: &str, post: &str) -> Part {
     }
 }
 
+/// What the box says last where the factory was not asked.
+const NOT_ASKED: &str =
+    "There is no place to read the factory just now, so what it did last may be missing here.";
+
 /// The line for `f`: its stages and its box.
 pub fn line(f: &Facts<'_>) -> Line {
+    let mut line = drawn(f);
+    if f.not_asked {
+        line.detail.rows.push(vec![text(NOT_ASKED)]);
+    }
+    line
+}
+
+fn drawn(f: &Facts<'_>) -> Line {
     let r = Read {
         f,
         past: f.history.map(|lines| Past { lines }),

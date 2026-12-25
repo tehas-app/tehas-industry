@@ -1823,3 +1823,17 @@ fn the_sign_ins_take_at_most_half_of_the_adapter_hosts_callers() {
     let ours = TRADES_MAX;
     assert!(ours * 2 <= callers, "{ours} of {callers}");
 }
+
+/// Shares go by the number of the account, whatever its login is, and by the login
+/// where there is no number, in whatever case. A login of digits is no number.
+#[test]
+fn a_person_is_counted_by_the_account() {
+    let counted = |login: &str, account: &str| {
+        Person::signed_in(login.into(), account.into(), "made-up".into(), i64::MAX).counted_as()
+    };
+    assert_eq!(counted("person-1", "7"), counted("person-2", "7"));
+    assert_ne!(counted("person-1", "7"), counted("person-1", "8"));
+    assert_eq!(counted("person-1", ""), counted("Person-1", ""));
+    assert_ne!(counted("person-1", ""), counted("person-2", ""));
+    assert_ne!(counted("7", ""), counted("person-1", "7"));
+}

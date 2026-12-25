@@ -28,7 +28,7 @@ use workshop::{
 };
 use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, IDLE, Person, Sites};
 use workshop_sessions::Sink;
-use workshop_sync::Floor;
+use workshop_sync::{By, Floor, GatePlace as Place, Places};
 
 use crate::ports_fake;
 use crate::support::{Quiet, item, page_file, seconds};
@@ -84,10 +84,16 @@ struct Fake {
     /// What its `tehas question` prints in place of tehas's sample of a
     /// planning question.
     asks: Mutex<Option<&'static str>>,
+    /// What it prints once an answer was taken, where that is something else.
+    then_asks: Mutex<Option<&'static str>>,
     /// The `planning` of the factory's `tehas status --json`: none of its
     /// own turns unless a test sets another shape, null among them for
     /// turns that did not read.
     planning: Mutex<Value>,
+    /// How long the factory's status takes, its history, and its next question.
+    slow: Mutex<[Duration; 3]>,
+    /// How often its status was asked.
+    statuses: std::sync::atomic::AtomicU32,
 }
 
 /// One press as GitHub got it: the note and its markers, the labels taken
@@ -130,7 +136,10 @@ impl Default for Fake {
             answers: Mutex::default(),
             questions: Mutex::default(),
             asks: Mutex::default(),
+            then_asks: Mutex::default(),
             planning: Mutex::new(json!([])),
+            slow: Mutex::default(),
+            statuses: Default::default(),
         }
     }
 }
@@ -246,8 +255,12 @@ fn last(out: &mut Vec<(u64, Pressed, String)>, n: u64, token: String) -> &mut Pr
 struct Floors(Arc<Fake>);
 
 impl Floor for Floors {
-    fn status<'a>(&'a self, factory: &'a str) -> Fut<'a, factory_api::Status> {
+    fn status<'a>(&'a self, factory: &'a str, _: Place) -> Fut<'a, factory_api::Status> {
+        let asked = &self.0.statuses;
+        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let slow = self.0.slow.lock().unwrap()[0];
         Box::pin(async move {
+            tokio::time::sleep(slow).await;
             if factory != MANAGED {
                 return Err("the gate did not answer in time".to_owned());
             }
@@ -270,8 +283,10 @@ impl Floor for Floors {
         })
     }
 
-    fn history<'a>(&'a self, _: &'a str, n: u64) -> Fut<'a, factory_api::History> {
+    fn history<'a>(&'a self, _: &'a str, n: u64, _: Place) -> Fut<'a, factory_api::History> {
+        let slow = self.0.slow.lock().unwrap()[1];
         Box::pin(async move {
+            tokio::time::sleep(slow).await;
             factory_api::History::parse(
                 &json!({"api": 1, "runs": [
                     {"kind": "plan", "issue": n, "turn": 1,
@@ -287,6 +302,7 @@ impl Floor for Floors {
         &'a self,
         _: &'a str,
         _: factory_api::ChatHost,
+        _: Place,
     ) -> Fut<'a, factory_api::PluginSkills> {
         let got = self.0.skills.lock().unwrap().clone();
         Box::pin(async move { got.ok_or_else(|| "not read here".to_owned()) })
@@ -298,10 +314,13 @@ impl Floor for Floors {
         &'a self,
         _: &'a str,
         n: u64,
+        _: Place,
     ) -> Fut<'a, factory_api::factory::QuestionOutcome> {
         self.0.questions.lock().unwrap().push(n);
         let printed = self.0.asks.lock().unwrap().unwrap_or(QUESTION_PLAN);
+        let slow = std::mem::take(&mut self.0.slow.lock().unwrap()[2]);
         Box::pin(async move {
+            tokio::time::sleep(slow).await;
             let out = factory_api::factory::Output {
                 // tehas ends with 3, and prints nothing, when none waits.
                 status: Some(if printed.is_empty() { 3 } else { 0 }),
@@ -321,8 +340,12 @@ impl Floor for Floors {
         &'a self,
         _: &'a str,
         ask: &'a factory_api::factory::AnswerAsk,
+        _: Place,
     ) -> workshop_sync::Answering<'a> {
         self.0.answers.lock().unwrap().push(ask.clone());
+        if let Some(then) = self.0.then_asks.lock().unwrap().take() {
+            *self.0.asks.lock().unwrap() = Some(then);
+        }
         Box::pin(async move {
             use factory_api::factory::Choice;
             const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
@@ -390,6 +413,8 @@ struct Server {
     addr: SocketAddr,
     store: Arc<Store>,
     fake: Arc<Fake>,
+    /// The places of what is asked of the factories.
+    places: Arc<Places>,
     jules: String,
     mate: String,
     /// Signed in, and may only comment on GitHub.
@@ -511,7 +536,8 @@ async fn server_read(
             (LABELS.to_owned(), fake.site.site()),
         ]),
     );
-    app.keep_floor(Arc::new(Floors(fake.clone())));
+    let places = Arc::<Places>::default();
+    app.keep_floor(Arc::new(Floors(fake.clone())), Arc::clone(&places));
     // A tehas 2.0 factory, as the sync reads its features.
     if let Some(has) = answer {
         app.board().answer_read(MANAGED, has);
@@ -526,6 +552,7 @@ async fn server_read(
         addr,
         store,
         fake,
+        places,
         jules: jules_id,
         mate: mate_id,
         reader: reader_id,
@@ -682,9 +709,9 @@ impl Stream {
                 }
                 continue;
             }
-            let frame = tokio::time::timeout(Duration::from_secs(10), self.body.frame())
+            let frame = tokio::time::timeout(Duration::from_secs(20), self.body.frame())
                 .await
-                .expect("an event within ten seconds")
+                .expect("an event within twenty seconds")
                 .expect("the stream is open")
                 .unwrap();
             if let Ok(data) = frame.into_data() {
@@ -1599,6 +1626,285 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
     assert_eq!(status, 200, "{v}");
     assert_eq!(s.fake.answers.lock().unwrap().len(), 1);
     assert!(s.fake.writes().is_empty());
+}
+
+/// Every place of the people, taken by others.
+fn all_places(places: &Arc<Places>) -> Vec<Place> {
+    let one = |n: usize| {
+        places
+            .take(&By::person(format!("other-{n}")), Some(&format!("f-{n}")))
+            .ok()
+    };
+    (0..100).filter_map(one).collect()
+}
+
+/// A page whose factory has no place left is drawn without what the factory did
+/// not say, and says so. Nobody after it is shown that as the factory's answer.
+#[tokio::test]
+async fn where_a_factory_has_no_place_the_page_says_so_and_keeps_nothing() {
+    let s = server().await;
+    let full = full_factory(&s.places);
+    let lacks = "There is no place to read the factory just now, so";
+    let p = s.view(&s.jules, MANAGED, 400).await["progress"].clone();
+    assert!(p.to_string().contains(lacks), "{p}");
+    assert_eq!(p["detail"]["ticks"], Value::Null);
+    // One in the queue would show nothing of it.
+    let p = s.view(&s.jules, MANAGED, 398).await["progress"].clone();
+    assert!(!p.to_string().contains(lacks), "{p}");
+    let retry = json!({"issue": 398, "choice": "retry", "by": "jules"});
+    let (status, v) = s.act(&s.jules, MANAGED, 398, retry).await;
+    assert_eq!(status, 503, "{v}");
+    let said = v["title"].as_str().unwrap();
+    assert!(said.contains("Nothing was sent."), "{said}");
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    drop(full);
+    let p = s.view(&s.jules, MANAGED, 400).await["progress"].clone();
+    assert!(!p.to_string().contains(lacks), "{p}");
+    assert_eq!(p["detail"]["ticks"], json!({"at": 9, "total": 11}));
+    assert_eq!(p["stages"][2]["fact"]["text"], "1 turn");
+}
+
+/// One account has one share of the places, under each login it signs in with,
+/// for the page and for each press that asks the factory. Another account that
+/// has the same login has its own.
+#[tokio::test]
+async fn an_account_has_one_share_of_the_places_whatever_its_login() {
+    let reply = json!({"kind": "reply", "text": "Draw it round.", "question": 1});
+    let answer = json!({"issue": 398, "choice": "update", "by": "jules"});
+    for press in [reply, answer] {
+        let s = server().await;
+        s.fake.put(issue(398, &["tehas:question"], vec![]));
+        let of = |login: &str, account: &str| {
+            Person::signed_in(login.into(), account.into(), "tok".into(), i64::MAX)
+        };
+        // The account of jules, under a login it had before.
+        let before = By::person(of("person-1", "1").counted_as());
+        let one = |n: usize| s.places.take(&before, Some(&format!("f-{n}"))).ok();
+        let full: Vec<_> = (0..100).map_while(one).collect();
+        let path = format!("/api/{MANAGED}/ticket/398");
+        let (status, body) = s.ask("GET", &path, Some(&s.jules), None).await;
+        assert_eq!(status, 503, "{body}");
+        let (status, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
+        assert_eq!(status, 503, "{press}: {v}");
+        assert!(s.fake.answers.lock().unwrap().is_empty());
+        assert!(s.fake.writes().is_empty());
+
+        let other = of("jules", "11");
+        s.fake.sign_in(&other);
+        let other = s.auth.open_session(other, seconds()).unwrap();
+        s.view(&other, MANAGED, 398).await;
+        let (status, v) = s.act(&other, MANAGED, 398, press.clone()).await;
+        assert_eq!(status, 200, "{press}: {v}");
+
+        drop(full);
+        s.view(&s.jules, MANAGED, 398).await;
+    }
+}
+
+/// Every place of [`MANAGED`] for the people, taken by others.
+fn full_factory(places: &Arc<Places>) -> Vec<Place> {
+    let at = |n: usize| {
+        let by = By::person(format!("other-{n}"));
+        places.take(&by, Some(MANAGED)).ok()
+    };
+    (0..100).map_while(at).collect()
+}
+
+/// Where the question alone finds no place, the box and the question say that,
+/// and not that it could not be read.
+#[tokio::test]
+async fn a_question_without_a_place_is_said_as_such() {
+    let s = server().await;
+    s.fake.put(issue(398, &["tehas:question"], vec![]));
+    let lacks = "There is no place to read the factory just now, so";
+    // The status and the history of this one are kept.
+    let v = s.view(&s.jules, MANAGED, 398).await;
+    assert_eq!(v["question"]["why"], Value::Null, "{v}");
+    assert!(!v["progress"].to_string().contains(lacks), "{v}");
+    let full = full_factory(&s.places);
+    let v = s.view(&s.jules, MANAGED, 398).await;
+    assert_eq!(v["question"]["why"], json!(ticket_chat::NO_PLACE), "{v}");
+    assert_eq!(v["question"]["answers"], json!([]), "{v}");
+    assert!(v["progress"].to_string().contains(lacks), "{v}");
+    drop(full);
+    let v = s.view(&s.jules, MANAGED, 398).await;
+    assert_eq!(v["question"]["why"], Value::Null, "{v}");
+    assert!(!v["progress"].to_string().contains(lacks), "{v}");
+}
+
+/// An open page that says there was no place asks again by itself, no more
+/// often than that of a running ticket, and no more once it has it all.
+#[tokio::test]
+async fn an_open_page_without_a_place_asks_again_until_it_is_read() {
+    let s = server().await;
+    s.fake.put(issue(398, &["tehas:question"], vec![]));
+    let lacks = "There is no place to read the factory just now, so";
+    let full = full_factory(&s.places);
+    tokio::time::pause();
+    let mut page = s.stream(&s.jules, 398).await;
+    let told = async { while !page.part("progress").await.contains(lacks) {} };
+    let told = tokio::time::timeout(Duration::from_secs(60), told).await;
+    assert!(told.is_ok(), "the page does not say it");
+    let said = tokio::time::Instant::now();
+    drop(full);
+    let read = async { while page.part("progress").await.contains(lacks) {} };
+    let read = tokio::time::timeout(Duration::from_secs(60), read).await;
+    assert!(read.is_ok(), "the page does not ask again");
+    let took = said.elapsed();
+    assert!(took >= Duration::from_secs(14), "after {took:?}");
+    assert!(took <= Duration::from_secs(17), "after {took:?}");
+    let asked = s.fake.questions.lock().unwrap().len();
+    assert_eq!(asked, 1);
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(s.fake.questions.lock().unwrap().len(), asked);
+}
+
+/// A read that was not done in time because its page had first waited for a
+/// place is not kept as the factory's answer: the page says it, waits no longer
+/// than for a late one, and has it at its next look, as has anybody else.
+#[tokio::test]
+async fn a_read_that_lost_its_time_to_a_wait_is_no_answer() {
+    let s = server().await;
+    s.fake.put(issue(398, &["tehas:question"], vec![]));
+    let lacks = "There is no place to read the factory just now, so";
+    let full = full_factory(&s.places);
+    tokio::time::pause();
+    let slow = Duration::from_millis(3500);
+    *s.fake.slow.lock().unwrap() = [slow, slow, Duration::ZERO];
+    let begun = tokio::time::Instant::now();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        drop(full);
+    });
+    let mut page = s.stream(&s.jules, 398).await;
+    let told = async { while !page.part("progress").await.contains(lacks) {} };
+    let told = tokio::time::timeout(Duration::from_secs(60), told).await;
+    assert!(told.is_ok(), "the page does not say it");
+    let took = begun.elapsed();
+    assert!(took <= Duration::from_secs(7), "after {took:?}");
+    // The reads that were under way have ended, and are not shared.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let p = s.view(&s.mate, MANAGED, 398).await["progress"].clone();
+    assert!(!p.to_string().contains(lacks), "{p}");
+    assert_eq!(p["stages"][2]["fact"]["text"], "turn 1", "{p}");
+    let asked = s.fake.statuses.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(asked, 2, "the status is asked again as well");
+    let read = async {
+        loop {
+            let part = page.part("progress").await;
+            if !part.contains(lacks) {
+                return part;
+            }
+        }
+    };
+    let read = tokio::time::timeout(Duration::from_secs(20), read).await;
+    let read = read.expect("the page asks again");
+    assert!(read.contains("turn 1"), "{read}");
+}
+
+/// The page drawn after an answer does not show the question of a read that
+/// began before it.
+#[tokio::test]
+async fn an_answered_question_is_not_drawn_from_a_read_before_it() {
+    let s = server().await;
+    s.fake.put(issue(398, &["tehas:question"], vec![]));
+    s.view(&s.jules, MANAGED, 398).await;
+    s.fake.slow.lock().unwrap()[2] = Duration::from_millis(1500);
+    *s.fake.then_asks.lock().unwrap() = Some("");
+    let asked = s.fake.questions.lock().unwrap().len();
+    let press = json!({"issue": 398, "choice": "option:1", "by": "jules"});
+    let (seen, after) = tokio::join!(s.view(&s.mate, MANAGED, 398), async {
+        let begun = async {
+            while s.fake.questions.lock().unwrap().len() == asked {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let begun = tokio::time::timeout(Duration::from_secs(20), begun).await;
+        begun.expect("the other page asks");
+        let act = s.act(&s.jules, MANAGED, 398, press);
+        act.await
+    });
+    assert_ne!(seen["question"]["answers"], json!([]), "{seen}");
+    let (status, v) = after;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["question"]["answers"], json!([]), "{v}");
+}
+
+/// What a page shared is kept as long as it is fresh, counted from when the
+/// factory was asked and not from when the page asked.
+#[tokio::test]
+async fn a_shared_status_is_kept_from_when_it_was_asked() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let s = server().await;
+    s.fake.slow.lock().unwrap()[0] = Duration::from_millis(3000);
+    let begun = tokio::time::Instant::now();
+    let path = format!("/api/{MANAGED}/ticket/400");
+    // The first goes away, so the second alone has what was read.
+    let first = s.ask("GET", &path, Some(&s.jules), None);
+    let left = tokio::time::timeout(Duration::from_millis(2500), first).await;
+    assert!(left.is_err(), "it was not slow");
+    s.view(&s.mate, MANAGED, 400).await;
+    assert_eq!(s.fake.statuses.load(SeqCst), 1, "they share it");
+    s.fake.slow.lock().unwrap()[0] = Duration::ZERO;
+    tokio::time::sleep_until(begun + Duration::from_millis(11_200)).await;
+    s.view(&s.mate, MANAGED, 400).await;
+    assert_eq!(s.fake.statuses.load(SeqCst), 2, "it was kept for too long");
+}
+
+/// A page that lacks the one read it found no place for is not drawn either,
+/// where the other is kept from before.
+#[tokio::test]
+async fn a_history_without_a_place_is_not_drawn_as_none() {
+    let s = server().await;
+    s.view(&s.jules, MANAGED, 398).await;
+    let _full = all_places(&s.places);
+    let path = format!("/api/{MANAGED}/ticket/400");
+    let (status, body) = s.ask("GET", &path, Some(&s.jules), None).await;
+    assert_eq!(status, 503, "{body}");
+}
+
+/// Without a place to read the factory a page is not drawn as if the factory
+/// had nothing to say, an answer is not sent, and both say so. An open page
+/// has its ticket as soon as there is one.
+#[tokio::test]
+async fn without_a_place_to_read_the_factory_the_page_and_the_press_say_so() {
+    let s = server().await;
+    let full = all_places(&s.places);
+    let mut stream = s.stream(&s.jules, 398).await;
+    let (status, body) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/398"),
+            Some(&s.jules),
+            None,
+        )
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        body.contains("There is no place to read the factory just now. Try again in a moment."),
+        "{body}"
+    );
+    let (status, v) = s
+        .act(
+            &s.jules,
+            MANAGED,
+            398,
+            json!({"issue": 398, "choice": "retry", "by": "jules"}),
+        )
+        .await;
+    assert_eq!(status, 503, "{v}");
+    let said = v["title"].as_str().unwrap();
+    assert!(said.contains("Nothing was sent."), "{said}");
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    assert!(s.fake.questions.lock().unwrap().is_empty());
+    let (name, data) = stream.event().await;
+    assert_eq!((name.as_str(), &data["status"]), ("failed", &json!(503)));
+    drop(full);
+    let end = tokio::time::timeout(Duration::from_secs(30), stream.view());
+    assert_eq!(
+        end.await.expect("the next tick").len(),
+        workshop::PARTS.len()
+    );
 }
 
 /// The ticket page's answer press of industry 2.0 goes to the factory's
@@ -3731,10 +4037,7 @@ fn in_process(
         "echo \"$*\" >>'{log}'\ncase \"$*\" in\n*'factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\",\"host-message\",\"refresh-pr\",\"host-start\",\"history\",\"mcp-dashboard-keys\",\"state-move\",\"clean\",\"disk\",\"cycle-writes\",\"settings-rules\",\"status-previews\",\"answer\",\"question\"]}}' ;;\n*'factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
         log = log.display(),
     );
-    let gate = workshop_sync::Gate {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), script, "sh".into()],
-    };
+    let gate = workshop_sync::Gate::new("/bin/sh", vec!["-c".into(), script, "sh".into()]);
     let watched = workshop_sync::Watched {
         name: MANAGED.into(),
         repo: "acme/acme-web".into(),
@@ -3750,6 +4053,7 @@ fn in_process(
         ordering: workshop_sync::Ordering::new(Arc::new(workshop_sync::GateOrders {
             gate,
             project: MANAGED.into(),
+            factory: MANAGED.into(),
         })),
     };
     (watched, log, mcp_fake)
@@ -4894,8 +5198,12 @@ fn note() -> Value {
     json!({"kind": "log", "text": "Noted."})
 }
 
+/// What a press is told while the code host does not tell of its person. The
+/// page says besides what failed.
+const UNCHECKED: &str = "What your account may do could not be checked.";
+
 /// While the code host does not tell of a person, their presses on a public
-/// factory are answered as its page is for them, signed in.
+/// factory are refused as its page is for them, signed in.
 #[tokio::test]
 async fn a_press_on_a_public_factory_is_refused_while_its_page_is() {
     let s = &standing_server(false).await;
@@ -4918,7 +5226,8 @@ async fn a_press_on_a_public_factory_is_refused_while_its_page_is() {
         ),
     ] {
         let got = s.on(LANDING, "POST", &press, &headers, Some(body)).await;
-        assert_eq!((got.0, &got.2), (page.0, &page.2), "{press}");
+        assert_eq!(got.0, page.0, "{press}");
+        assert!(got.2.contains(UNCHECKED), "{press}: {}", got.2);
     }
     assert!(s.fake.writes().is_empty());
 }
@@ -4982,13 +5291,14 @@ fn presses() -> Vec<Value> {
 }
 
 /// A press by one who may not read the repository, and by one the code host
-/// does not tell of, is answered as the page is for them, whatever is
-/// pressed and whether the ticket is there or not, before the body is read.
-/// Nothing is asked of GitHub as the App, no pass is woken, and the work
-/// order stays. One who may read presses as before.
+/// does not tell of, is answered as the page is for them, the second in words of
+/// its own ([`UNCHECKED`]), whatever is pressed and whether the ticket is there or
+/// not, before the body is read. Nothing is asked of GitHub as the App, no pass is
+/// woken, and the work order stays. One who may read presses.
 #[tokio::test]
 async fn a_press_is_refused_as_its_page_is() {
-    let s = &standing_server(true).await;
+    let server = Arc::new(standing_server(true).await);
+    let s = &*server;
     with_milestones(s);
     let wanted = s.app.milestones_wanted(MANAGED).unwrap();
     let order = s.store.order(MANAGED).unwrap();
@@ -5014,10 +5324,22 @@ async fn a_press_is_refused_as_its_page_is() {
                     Some(a) if a.starts_with(&format!("HTTP/1.1 {want} ")) => {}
                     a => wrong.push(format!("{who}: the head alone is answered {a:?}")),
                 }
+                let mut sent = tokio::task::JoinSet::new();
                 for body in presses() {
-                    let sent = Some(body.clone());
-                    let got = s.on(host, "POST", &press, &headers, sent).await;
-                    if (got.0, &got.2) != (status, &says) {
+                    let s = Arc::clone(&server);
+                    let (press, cookie) = (press.clone(), cookie.clone());
+                    sent.spawn(async move {
+                        let headers = [("cookie", cookie.as_str()), ("origin", origin)];
+                        let one = Some(body.clone());
+                        (body, s.on(host, "POST", &press, &headers, one).await)
+                    });
+                }
+                for (body, got) in sent.join_all().await {
+                    let as_wanted = match want {
+                        502 => got.2.contains(UNCHECKED),
+                        _ => got.2 == says,
+                    };
+                    if got.0 != status || !as_wanted {
                         wrong.push(format!("{who} {body}: {} {}", got.0, got.2));
                     }
                 }

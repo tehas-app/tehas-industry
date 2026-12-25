@@ -761,9 +761,8 @@ async fn no_text_of_an_error_reaches_either_page() {
     .unwrap();
     let link = dir.path().join("link.db");
     std::os::unix::fs::symlink(&text, &link).unwrap();
-    let gate = |script: String| workshop_sync::Gate {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), script, WORD.into()],
+    let gate = |script: String| {
+        workshop_sync::Gate::new("/bin/sh", vec!["-c".into(), script, WORD.into()])
     };
     let mut used = fixture("usage.json");
     used["at"] = json!(WORD);

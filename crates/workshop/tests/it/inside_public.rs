@@ -147,7 +147,8 @@ where
         req = req.header(*k, *v);
     }
     let answer = tx.send_request(req.body(body).unwrap());
-    let answer = tokio::time::timeout(Duration::from_secs(60), answer).await;
+    // Longer than any press may take, for a test that moves the clock.
+    let answer = tokio::time::timeout(Duration::from_secs(150), answer).await;
     answer.expect("no answer").unwrap()
 }
 

@@ -180,7 +180,39 @@ impl Comment {
     }
 }
 
+/// Refuses the press `body` of the logbook's box where it is no note, whatever
+/// ticket it is for.
+pub(super) fn is_a_note(body: &[u8]) -> Result<(), Box<Response<Out>>> {
+    Comment::read(&serde_json::from_slice(body).unwrap_or_default()).map(|_| ())
+}
+
 impl App {
+    /// What the note `body` on ticket `n` of `f` is told in place of a refusal
+    /// where it may have been posted before: by an earlier press under its key, or
+    /// by an equal one of `person` that is on its way.
+    pub(super) async fn note_before(
+        &self,
+        f: &str,
+        n: &str,
+        person: &auth::Person,
+        body: &[u8],
+    ) -> Option<Box<Response<Out>>> {
+        let told = |why| Some(refuse(StatusCode::BAD_GATEWAY, why));
+        let (t, _, number) = self.ticket_of(f, n).ok()?;
+        let asked: Value = serde_json::from_slice(body).ok()?;
+        if let Some(key) = Comment::read(&asked).ok()?.key {
+            match self.key_claim(f, number, &person.login, &key, true).await {
+                Ok(CommentKey::Posted(_)) => return told(POSTED_UNSEEN),
+                Ok(CommentKey::Pending) => return told(ON_ITS_WAY),
+                Ok(CommentKey::Claimed) => {}
+                Err(_) => return told(LOOK_FIRST),
+            }
+        }
+        let by = Presser::of(person);
+        let equal = t.turn(f, number).is_there(&What { by, asked });
+        equal.then(|| refuse(StatusCode::BAD_GATEWAY, LOOK_FIRST))
+    }
+
     /// The press of the logbook's box, `{"kind": "log", "text", "key"?}`, on
     /// ticket `n` of `f` as `a`. It runs to its end whatever becomes of the
     /// connection, so a comment that was posted is known under its key when
@@ -226,7 +258,7 @@ impl App {
         };
         // The page shows the ticket to those who may read its repository,
         // and so does the answer of a press.
-        if let Some(r) = self.press_gate(&a.person, f).await {
+        if let Some(r) = self.read_gate(&a.person, f).await {
             let mut r = Box::new(r);
             if posted {
                 return Err(after_writing(r).await);

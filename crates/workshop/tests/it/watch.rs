@@ -92,10 +92,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 }
 
 fn gate_running(script: &str) -> Gate {
-    Gate {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), script.to_owned(), "sh".into()],
-    }
+    Gate::new("/bin/sh", vec!["-c".into(), script.to_owned(), "sh".into()])
 }
 
 async fn panel_says(s: &Setup, gate: Gate, words: &'static str) {

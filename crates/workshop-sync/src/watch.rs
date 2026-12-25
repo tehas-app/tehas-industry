@@ -27,6 +27,7 @@ use crate::ports::{AnswerFault, Answering, Floor, Orders};
 use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
+use gate_client::Place;
 use redact::Known;
 use workshop_sessions::{AppLogin, Input, Reading, Sink};
 
@@ -710,11 +711,15 @@ impl GateFloor {
 }
 
 impl Floor for GateFloor {
-    fn status<'a>(&'a self, factory: &'a str) -> crate::ticket_chat::Fut<'a, factory_api::Status> {
+    fn status<'a>(
+        &'a self,
+        factory: &'a str,
+        place: Place,
+    ) -> crate::ticket_chat::Fut<'a, factory_api::Status> {
         Box::pin(async move {
             // A failing or stale factory still answers, which is when the
             // progress line matters most.
-            gate_client::factory_status(&self.gate, self.project(factory)?).await
+            gate_client::factory_status(&self.gate, self.project(factory)?, place).await
         })
     }
 
@@ -722,9 +727,10 @@ impl Floor for GateFloor {
         &'a self,
         factory: &'a str,
         n: u64,
+        place: Place,
     ) -> crate::ticket_chat::Fut<'a, factory_api::History> {
         Box::pin(async move {
-            gate_client::factory_history_issue(&self.gate, self.project(factory)?, n).await
+            gate_client::factory_history_issue(&self.gate, self.project(factory)?, n, place).await
         })
     }
 
@@ -732,9 +738,10 @@ impl Floor for GateFloor {
         &'a self,
         factory: &'a str,
         chat: factory_api::ChatHost,
+        place: Place,
     ) -> crate::ticket_chat::Fut<'a, factory_api::PluginSkills> {
         Box::pin(async move {
-            gate_client::plugin_skills(&self.gate, self.project(factory)?, chat).await
+            gate_client::plugin_skills(&self.gate, self.project(factory)?, chat, place).await
         })
     }
 
@@ -742,16 +749,17 @@ impl Floor for GateFloor {
         &'a self,
         factory: &'a str,
         n: u64,
+        place: Place,
     ) -> crate::ticket_chat::Fut<'a, factory_api::factory::QuestionOutcome> {
         Box::pin(async move {
-            gate_client::factory_question(&self.gate, self.project(factory)?, n).await
+            gate_client::factory_question(&self.gate, self.project(factory)?, n, place).await
         })
     }
 
-    fn answer<'a>(&'a self, factory: &'a str, ask: &'a AnswerAsk) -> Answering<'a> {
+    fn answer<'a>(&'a self, factory: &'a str, ask: &'a AnswerAsk, place: Place) -> Answering<'a> {
         Box::pin(async move {
             let project = self.project(factory).map_err(AnswerFault::Failed)?;
-            gate_client::factory_answer(&self.gate, project, ask).await
+            gate_client::factory_answer(&self.gate, project, ask, place).await
         })
     }
 }
@@ -763,23 +771,34 @@ impl Floor for GateFloor {
 pub struct GateOrders {
     pub gate: Gate,
     pub project: String,
+    /// The factory's own name, by which its places are counted.
+    pub factory: String,
+}
+
+impl GateOrders {
+    async fn turn(&self) -> Place {
+        self.gate.places().turn(Some(&self.factory)).await
+    }
 }
 
 impl Orders for GateOrders {
     fn api(&self) -> crate::ticket_chat::Fut<'_, factory_api::Api> {
-        Box::pin(gate_client::factory_api(&self.gate, &self.project))
+        Box::pin(async move {
+            gate_client::factory_api(&self.gate, &self.project, self.turn().await).await
+        })
     }
 
     fn set<'a>(&'a self, issues: &'a [u64]) -> crate::ticket_chat::Fut<'a, factory_api::OrderShow> {
-        Box::pin(gate_client::factory_order_set(
-            &self.gate,
-            &self.project,
-            issues,
-        ))
+        Box::pin(async move {
+            let place = self.turn().await;
+            gate_client::factory_order_set(&self.gate, &self.project, issues, place).await
+        })
     }
 
     fn clear(&self) -> crate::ticket_chat::Fut<'_, factory_api::OrderShow> {
-        Box::pin(gate_client::factory_order_clear(&self.gate, &self.project))
+        Box::pin(async move {
+            gate_client::factory_order_clear(&self.gate, &self.project, self.turn().await).await
+        })
     }
 }
 
@@ -892,14 +911,9 @@ pub async fn keep_live(app: Arc<impl Hub>, gate: Gate) {
 /// else the gate's exit code.
 async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
     use tokio::io::AsyncBufReadExt;
-    let mut child = tokio::process::Command::from(bounded::program(&gate.program))
-        .args(&gate.args)
-        .args(gate_client::LIVE.split(' '))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("{}: {e}", gate.program.display()))?;
+    let mut child = gate_client::live(gate)
+        .await
+        .map_err(|e| format!("the gate's live stream: {e}"))?;
     let out = child.stdout.take().ok_or("the gate has no output")?;
     let mut lines = tokio::io::BufReader::new(out).lines();
     // A line a second is promised; none for this long is a stream that hangs.

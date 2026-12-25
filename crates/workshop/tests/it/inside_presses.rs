@@ -4,6 +4,7 @@
 //! one that is refused did nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use workshop_auth::presence::Window;
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Input, Keep, Kind};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
-use workshop_sync::{AnswerFault, Answering, Floor, Known};
+use workshop_sync::{AnswerFault, Answering, Floor, GatePlace as Place, Known};
 
 use crate::inside::{Workshop, own_uid};
 use crate::inside_public::send;
@@ -32,6 +33,8 @@ use crate::route_snapshots::raw;
 use crate::route_snapshots::{hand_off, take_hand_off};
 use crate::support::{FACTORY, LANDING, REPO, item, post_late};
 use crate::web::{managed, milestones_world, report};
+
+mod alike;
 
 const CHAT: &str = "chat.example.org";
 /// Writes to the repository, and is an operator of the factory.
@@ -1175,7 +1178,7 @@ async fn a_press_in_doubt_does_nothing() {
             let (got, v) = r.by(web, &p).await;
             assert_eq!(got, status, "{web} {p:?}: {v}");
             let says = v["title"].as_str().unwrap();
-            assert!(says.contains("read the repository"), "{v}");
+            assert!(says.contains("could not be checked"), "{v}");
         }
         assert_eq!(read_of(&persons), read, "{web}");
         assert!(!r.woken().await, "{web}");
@@ -1772,7 +1775,8 @@ async fn a_press_whose_sign_in_ends_while_it_waits_is_not_made() {
 
 /// Neither is one whose person loses the right to read meanwhile, or whose
 /// token the code host takes no more, or where it does not say: also behind
-/// the same press, which it is shown nothing of.
+/// the same press, which it is shown nothing of. A note, which asked for the right
+/// before it waited, asks again in its turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_press_whose_right_ends_while_it_waits_is_not_made() {
     let ends = [
@@ -1781,11 +1785,16 @@ async fn a_press_whose_right_ends_while_it_waits_is_not_made() {
         (Fault::Timeout.outcome(), 503, "unavailable"),
     ];
     for (fault, status, says) in ends {
-        for first in [(READER, note("One."), false), (PERSON, top(), false)] {
+        for (first, second) in [
+            ((READER, note("One."), false), top()),
+            ((PERSON, top(), false), top()),
+            ((READER, note("One."), false), note("Two.")),
+            ((PERSON, note("One."), false), note("One.")),
+        ] {
             let equal = first.0 == PERSON;
             let (b, persons) = Behind::of_persons().await;
             let [_, (got, v)] = b
-                .meanwhile(first, (PERSON, top(), true), || {
+                .meanwhile(first, (PERSON, second, true), || {
                     persons.facts_fail(Some(fault.clone()));
                     b.r.w.app.rights_run_out();
                 })
@@ -1797,6 +1806,39 @@ async fn a_press_whose_right_ends_while_it_waits_is_not_made() {
                 assert_eq!(kind(&v), says, "{fault:?} {equal}: {v}");
             }
             assert_eq!(b.notes().await, 1, "{fault:?} {equal}");
+        }
+    }
+}
+
+/// Nor is one whose person signs out while their right is asked for in its turn,
+/// by whichever way it came and whatever the answer is. Nothing else stops it: the
+/// code host here takes the token of who has signed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_whose_sign_in_ends_during_the_question_in_its_turn_is_not_made() {
+    for (program, may) in [(true, true), (true, false), (false, true), (false, false)] {
+        for body in [top(), note("Two.")] {
+            let what = format!("program: {program}, may: {may}, {body}");
+            let (b, persons) = Behind::of_persons().await;
+            let (r, there) = (Arc::clone(&b.r), persons.clone());
+            let asked = Arc::new(AtomicBool::new(false));
+            let was = Arc::clone(&asked);
+            let first = (READER, note("One."), false);
+            let [first, (got, v)] = b
+                .meanwhile(first, (PERSON, body, program), || {
+                    b.r.w.app.rights_run_out();
+                    persons.when_asked(move || {
+                        let (handle, cookie) = &r.people[PERSON];
+                        r.w.app.people().end(handle);
+                        r.auth.sign_out(Some(cookie), net::now());
+                        there.hide(!may);
+                        was.store(true, Ordering::SeqCst);
+                    });
+                })
+                .await;
+            assert_eq!(first.0, 200, "{what}: {first:?}");
+            assert!(asked.load(Ordering::SeqCst), "{what}: it was asked");
+            assert_eq!(got, 401, "{what}: {v}");
+            assert_eq!(b.notes().await, 1, "{what}");
         }
     }
 }
@@ -2131,9 +2173,11 @@ async fn a_press_that_waited_for_the_gate_alone_did_nothing() {
                 assert!(began.elapsed() < SOON, "{}: nothing asked", p.n);
                 tokio::task::yield_now().await;
             }
-            for _ in 0..questions {
-                // The question's own end, long before the press's.
-                tokio::time::advance(Duration::from_secs(31)).await;
+            // Each question's own end, long before the press's, and then the
+            // second at which a press in doubt is told so, with one more for what
+            // the clock rounds.
+            for seconds in [31, 2].repeat(questions) {
+                tokio::time::advance(Duration::from_secs(seconds)).await;
                 // The next one waits behind the first, which is still held.
                 let began = std::time::Instant::now();
                 while began.elapsed() < Duration::from_millis(200) {
@@ -2143,7 +2187,7 @@ async fn a_press_that_waited_for_the_gate_alone_did_nothing() {
         };
         let ((status, v), ()) = tokio::join!(r.press_of(&p), over);
         assert_eq!(status, 503, "{}: {v}", p.n);
-        let title = "The code host gave no answer in time. Try again in a moment.";
+        let title = "What your account may do could not be checked. Try again in a moment.";
         assert_eq!(
             (kind(&v), &v["title"]),
             ("unsure", &json!(title)),
@@ -2223,6 +2267,73 @@ async fn a_note_sent_again_in_doubt_is_told_that_the_first_is_on_its_way() {
     assert_eq!(status, 403, "{v}");
     assert!(!v.to_string().contains("still on its way"), "{v}");
     assert_eq!(r.all(), before);
+}
+
+/// A note that was posted before is told so in doubt, also while so many others of
+/// the person wait that no more may. It waits for nobody then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_note_sent_again_in_doubt_is_told_that_it_is_posted() {
+    let (r, persons) = rig_of_readers().await;
+    let r = Arc::new(r);
+    assert_eq!(r.pressed(PERSON, &press(20)).await.0, 200);
+    let before = r.world.wrote().len();
+    r.w.app.rights_run_out();
+    persons.facts_fail(Some(Fault::Timeout.outcome()));
+    let mut others = Vec::new();
+    for full in [false, true] {
+        let mut held = Some(persons.hold());
+        if full {
+            for _ in 0..16 {
+                let r = Arc::clone(&r);
+                others.push(tokio::spawn(
+                    async move { r.pressed(PERSON, &press(23)).await },
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let again = {
+            let r = Arc::clone(&r);
+            tokio::spawn(async move { r.pressed(PERSON, &press(20)).await })
+        };
+        let began = std::time::Instant::now();
+        if !full {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!again.is_finished(), "it waits for the right");
+            held.take();
+        }
+        let (status, v) = again.await.unwrap();
+        assert_eq!(status, 502, "{full}: {v}");
+        let title = v["title"].as_str().unwrap();
+        assert!(title.starts_with("The comment is posted"), "{full}: {v}");
+        if full {
+            assert!(began.elapsed() < Duration::from_millis(900));
+            assert!(others.iter().all(|one| !one.is_finished()));
+        }
+    }
+    for one in others {
+        assert_eq!(one.await.unwrap().0, 503);
+    }
+    assert_eq!(r.world.wrote().len(), before);
+}
+
+/// A note without a key says in doubt that it is not known, while the same one of
+/// its person is on its way. Another one was not made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_note_in_doubt_beside_the_same_one_is_not_known() {
+    let without_key = |text: &str| json!({"kind": "log", "text": text});
+    let (b, persons) = Behind::of_persons().await;
+    let first = b.held((PERSON, without_key("One."), true)).await;
+    persons.facts_fail(Some(Fault::Timeout.outcome()));
+    b.r.w.app.rights_run_out();
+    for (text, status, says) in [("One.", 502, "not known"), ("Two.", 503, "not be checked")] {
+        let (got, v) = b.press((PERSON, without_key(text), true)).await.unwrap();
+        assert_eq!(got, status, "{text}: {v}");
+        assert!(v["title"].as_str().unwrap().contains(says), "{text}: {v}");
+    }
+    persons.facts_fail(None);
+    b.gate.0.open();
+    assert_eq!(first.await.unwrap().0, 200);
+    assert_eq!(b.notes().await, 1);
 }
 
 /// In doubt a key is only looked at: a free one stays free however often it is
@@ -2307,11 +2418,11 @@ async fn a_hold_that_may_be_written_is_never_told_as_not_done() {
 struct Floors(fn() -> Result<AnswerOutcome, AnswerFault>);
 
 impl Floor for Floors {
-    fn status<'a>(&'a self, _: &'a str) -> Fut<'a, factory_api::Status> {
+    fn status<'a>(&'a self, _: &'a str, _: Place) -> Fut<'a, factory_api::Status> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
 
-    fn history<'a>(&'a self, _: &'a str, _: u64) -> Fut<'a, factory_api::History> {
+    fn history<'a>(&'a self, _: &'a str, _: u64, _: Place) -> Fut<'a, factory_api::History> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
 
@@ -2319,11 +2430,12 @@ impl Floor for Floors {
         &'a self,
         _: &'a str,
         _: factory_api::ChatHost,
+        _: Place,
     ) -> Fut<'a, factory_api::PluginSkills> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
 
-    fn question<'a>(&'a self, _: &'a str, n: u64) -> Fut<'a, QuestionOutcome> {
+    fn question<'a>(&'a self, _: &'a str, n: u64, _: Place) -> Fut<'a, QuestionOutcome> {
         Box::pin(async move {
             let sample = include_str!("../../../../vendor/tehas/api/question.plan.json");
             let mut asked: Value = serde_json::from_str(sample).unwrap();
@@ -2338,7 +2450,7 @@ impl Floor for Floors {
         })
     }
 
-    fn answer<'a>(&'a self, _: &'a str, _: &'a AnswerAsk) -> Answering<'a> {
+    fn answer<'a>(&'a self, _: &'a str, _: &'a AnswerAsk, _: Place) -> Answering<'a> {
         let how = self.0;
         Box::pin(async move { how() })
     }
@@ -2361,7 +2473,7 @@ async fn an_answer_that_may_be_kept_is_not_known() {
     ] {
         let r = rig().await;
         r.w.app.board().answer_read(FACTORY, true);
-        r.w.app.keep_floor(Arc::new(Floors(how)));
+        r.w.app.keep_floor(Arc::new(Floors(how)), Arc::default());
         let asks = tehas_ports::Mark::State(tehas_ports::State::Question);
         r.world
             .clone()

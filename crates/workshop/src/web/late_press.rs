@@ -144,8 +144,8 @@ async fn pressed(what: &str, body: &'static str, ends: Ends) -> (StatusCode, u64
     (answer, as_app, woken.is_ok())
 }
 
-/// The shop, whose code host refuses the person the repository after the first
-/// question when the right is `lost`.
+/// The shop, whose code host tells no more of the person after the first question
+/// when the right is `lost`.
 fn shop(lost: bool) -> Shop {
     shop_of(lost, settings::Tickets::Labels)
 }
@@ -239,7 +239,7 @@ async fn late(what: &str, body: &'static str, with: StatusCode) {
     assert_eq!(kept.0, with, "{body}: the right stands");
     assert!(kept.1 > 1, "{body}: a press with the right uses the app");
     let lost = pressed(what, body, Ends::Right).await;
-    assert_eq!(lost, (StatusCode::FORBIDDEN, 1, false), "{body}");
+    assert_eq!(lost, (StatusCode::BAD_GATEWAY, 1, false), "{body}");
     let out = pressed(what, body, Ends::SignIn).await;
     assert_eq!(out, (StatusCode::UNAUTHORIZED, 1, false), "{body}");
 }
@@ -273,7 +273,7 @@ async fn a_press_in_the_chat_whose_body_comes_late_asks_again() {
         for (ends, want) in [
             (Ends::Nothing, None),
             (Ends::SignIn, Some(StatusCode::UNAUTHORIZED)),
-            (Ends::Right, Some(StatusCode::FORBIDDEN)),
+            (Ends::Right, Some(StatusCode::BAD_GATEWAY)),
         ] {
             let s = shop(ends == Ends::Right);
             let app = Arc::clone(&s.app);
@@ -294,7 +294,7 @@ async fn a_press_in_the_chat_whose_body_comes_late_asks_again() {
             let late = Late(Some((came, Bytes::from(body))));
             let status = s.press(what, late).await.status();
             let said = s.said.0.load(Ordering::Relaxed);
-            let no = [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN];
+            let no = [StatusCode::UNAUTHORIZED, StatusCode::BAD_GATEWAY];
             let refused = no.contains(&status).then_some(status);
             assert_eq!(refused, want, "{what}, {ends:?}: {status}");
             let made = u64::from(what == "say" && want.is_none());
@@ -482,10 +482,10 @@ async fn a_refusal_of_a_right_ends_the_sign_ins_of_its_door() {
     }
 }
 
-/// An operator who may not read the repository presses nothing in the chat,
-/// and is told so before any of the body.
+/// An operator who is not known to read the repository presses nothing in the
+/// chat, and is told so before any of the body.
 #[tokio::test(start_paused = true)]
-async fn an_operator_who_may_not_read_presses_nothing_in_the_chat() {
+async fn an_operator_who_is_not_known_to_read_presses_nothing_in_the_chat() {
     for what in ["say", "waits", "queue", "control"] {
         let s = shop(true);
         let jules = s.auth.person(Some(&s.cookie), now()).unwrap();
@@ -493,8 +493,8 @@ async fn an_operator_who_may_not_read_presses_nothing_in_the_chat() {
         s.app.obeya_kept.age(ticket_acts::KEEP + 1);
         let from = tokio::time::Instant::now();
         let status = s.press(what, Never).await.status();
-        assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
-        assert_eq!(from.elapsed().as_secs(), 0, "{what}");
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{what}");
+        assert_eq!(from.elapsed().as_secs(), 1, "{what}");
         let tab = s.app.board.tabs.get(F).unwrap();
         assert_eq!(lock(&tab.presence).holder(now()), None, "{what}");
     }

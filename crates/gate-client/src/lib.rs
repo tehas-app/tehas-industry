@@ -3,24 +3,46 @@
 //! the gate's exit codes are read in one place.
 
 use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 
-/// How to reach the gate.
-#[derive(Debug, Clone)]
+mod places;
+
+pub use places::{
+    ANNEXES, By, FACTORY, NoPlace, ONE, OWN, PEOPLE, PLACE_WAIT, Place, Places, THERE, WAITING,
+};
+
+/// How to reach the gate, and the places of what is asked through it, which
+/// its clones share. Only this crate starts its program.
+#[derive(Clone)]
 pub struct Gate {
-    pub program: PathBuf,
-    pub args: Vec<String>,
+    program: PathBuf,
+    args: Vec<String>,
+    places: Arc<Places>,
 }
 
 impl Gate {
+    pub fn new(program: impl Into<PathBuf>, args: Vec<String>) -> Gate {
+        Gate {
+            program: program.into(),
+            args,
+            places: Arc::default(),
+        }
+    }
+
+    pub fn places(&self) -> &Arc<Places> {
+        &self.places
+    }
+
     /// The gate over SSH with its own key, as a service of the host reaches
     /// it: the key alone, never a prompt.
     pub fn ssh(key: &Path, host: &str) -> Gate {
-        Gate {
-            program: "ssh".into(),
-            args: vec![
+        Gate::new(
+            "ssh",
+            vec![
                 "-i".into(),
                 key.display().to_string(),
                 "-o".into(),
@@ -29,7 +51,7 @@ impl Gate {
                 "IdentitiesOnly=yes".into(),
                 host.to_owned(),
             ],
-        }
+        )
     }
 
     /// The gate as one command line, its words split on white space. None
@@ -37,10 +59,7 @@ impl Gate {
     pub fn command(line: &str) -> Option<Gate> {
         let mut words = line.split_whitespace().map(str::to_owned);
         let program = words.next()?;
-        Some(Gate {
-            program: program.into(),
-            args: words.collect(),
-        })
+        Some(Gate::new(program, words.collect()))
     }
 }
 
@@ -87,13 +106,18 @@ pub const LIVE: &str = "live --json";
 /// code is the only thing the gate says of a read that went wrong, so the
 /// reason names the verb and the code, never what it printed: a line of the
 /// gate's could hold what a person typed on the machine.
-async fn ask(gate: &Gate, words: &[&str]) -> Result<Answer, Unanswered> {
-    ask_ok(gate, words, &[OK]).await
+async fn ask(gate: &Gate, words: &[&str], place: Place) -> Result<Answer, Unanswered> {
+    ask_ok(gate, words, &[OK], place).await
 }
 
 /// The same, treating the codes in `ok` as an answer rather than a failure.
-async fn ask_ok(gate: &Gate, words: &[&str], ok: &[i32]) -> Result<Answer, Unanswered> {
-    asked(gate, words, ok, TIMEOUT, None).await
+async fn ask_ok(
+    gate: &Gate,
+    words: &[&str],
+    ok: &[i32],
+    place: Place,
+) -> Result<Answer, Unanswered> {
+    asked(gate, words, ok, TIMEOUT, None, place).await
 }
 
 /// What an [`Unanswered`] says of a gate that did not answer in time.
@@ -117,51 +141,112 @@ impl From<Unanswered> for String {
     }
 }
 
+/// The most one answer may be, in bytes.
+const MOST: u64 = 8 * 1024 * 1024;
+
+/// What one request sends, and how long it may take.
+struct Request {
+    words: Vec<String>,
+    input: Option<Vec<u8>>,
+    limit: Duration,
+}
+
+/// Runs the gate for `request` and keeps `place` until its program has ended.
+/// It goes on to its end, or to its limit, where the caller goes away.
+async fn run(
+    gate: &Gate,
+    request: Request,
+    place: Place,
+) -> Result<(ExitStatus, Vec<u8>), Unanswered> {
+    let gate = gate.clone();
+    let running = tokio::spawn(async move {
+        let got = to_its_end(&gate, request).await;
+        drop(place);
+        got
+    });
+    let ended = |e| Err(Unanswered::Failed(format!("the gate's request: {e}")));
+    running.await.unwrap_or_else(ended)
+}
+
+async fn to_its_end(gate: &Gate, request: Request) -> Result<(ExitStatus, Vec<u8>), Unanswered> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let failed = |e: std::io::Error| Unanswered::Failed(format!("{}: {e}", gate.program.display()));
+    gate.places.start().await;
+    let mut child = tokio::process::Command::from(bounded::program(&gate.program))
+        .args(&gate.args)
+        .args(&request.words)
+        .stdin(match request.input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
+        // What it says there is not read: no reason repeats it.
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(failed)?;
+    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let answer = async {
+        if let (Some(input), Some(mut stdin)) = (request.input, stdin) {
+            stdin.write_all(&input).await?;
+            // Closed, so the gate reads to its end.
+            drop(stdin);
+        }
+        let mut printed = Vec::new();
+        if let Some(stdout) = stdout {
+            stdout.take(MOST + 1).read_to_end(&mut printed).await?;
+        }
+        if printed.len() as u64 > MOST {
+            return Err(std::io::Error::other("its answer is too long"));
+        }
+        Ok((child.wait().await?, printed))
+    };
+    let got = tokio::time::timeout(request.limit, answer).await;
+    if !matches!(got, Ok(Ok(_))) {
+        let _ = child.kill().await;
+    }
+    got.map_err(|_| Unanswered::Late)?.map_err(failed)
+}
+
+/// Industry's live token stream ([`LIVE`]). The workshop has one, which runs
+/// for as long as it does, so it has no place.
+pub async fn live(gate: &Gate) -> std::io::Result<tokio::process::Child> {
+    gate.places.start().await;
+    tokio::process::Command::from(bounded::program(&gate.program))
+        .args(&gate.args)
+        .args(LIVE.split(' '))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+}
+
 async fn asked(
     gate: &Gate,
     words: &[&str],
     ok: &[i32],
     limit: Duration,
     input: Option<&[u8]>,
+    place: Place,
 ) -> Result<Answer, Unanswered> {
-    use tokio::io::AsyncWriteExt as _;
     let failed = Unanswered::Failed;
-    let mut command = tokio::process::Command::from(bounded::program(&gate.program));
-    command
-        .args(&gate.args)
-        .args(words)
-        .stdin(if input.is_some() {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        })
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let run = async {
-        let mut child = command.spawn()?;
-        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-            stdin.write_all(input).await?;
-            // Closed, so the gate reads to its end.
-            drop(stdin);
-        }
-        child.wait_with_output().await
+    let request = Request {
+        words: words.iter().map(|w| (*w).to_owned()).collect(),
+        input: input.map(<[u8]>::to_vec),
+        limit,
     };
-    let out = tokio::time::timeout(limit, run)
-        .await
-        .map_err(|_| Unanswered::Late)?
-        .map_err(|e| failed(format!("{}: {e}", gate.program.display())))?;
+    let (status, printed) = run(gate, request, place).await?;
     let asked = words.join(" ");
-    match out.status.code() {
+    match status.code() {
         Some(c) if ok.contains(&c) => {}
         Some(c) => return Err(failed(format!("the gate's {asked} exited {c}"))),
         None => return Err(failed(format!("the gate's {asked} was killed"))),
     }
-    if out.stdout.trim_ascii().is_empty() {
+    if printed.trim_ascii().is_empty() {
         return Err(failed(format!("the gate's {asked} printed nothing")));
     }
     let not_json = || Unanswered::Unreadable(format!("the gate's {asked} is not JSON"));
-    let text = String::from_utf8(out.stdout).map_err(|_| not_json())?;
+    let text = String::from_utf8(printed).map_err(|_| not_json())?;
     serde_json::from_str::<IgnoredAny>(&text).map_err(|_| not_json())?;
     Ok(Answer(text))
 }
@@ -171,8 +256,21 @@ async fn asked(
 /// stale factory and still prints the whole status (tehas host/docs/api.md).
 /// The gate passes the code on, so that is an answer; the status's own `state` and
 /// `stale` say the rest.
-pub async fn factory_status(gate: &Gate, project: &str) -> Result<factory_api::Status, String> {
-    let v = ask_ok(gate, &["factory", "status", project], &[OK, STATUS_FAILING]).await?;
+///
+/// It keeps `place` until the program that asks has ended, as each request
+/// here does.
+pub async fn factory_status(
+    gate: &Gate,
+    project: &str,
+    place: Place,
+) -> Result<factory_api::Status, String> {
+    let v = ask_ok(
+        gate,
+        &["factory", "status", project],
+        &[OK, STATUS_FAILING],
+        place,
+    )
+    .await?;
     v.read()
         .map_err(|_| "the gate's factory status is not a status".to_owned())
 }
@@ -184,10 +282,12 @@ pub async fn plugin_skills(
     gate: &Gate,
     project: &str,
     chat: factory_api::ChatHost,
+    place: Place,
 ) -> Result<factory_api::PluginSkills, String> {
     let v = ask(
         gate,
         &["factory", "plugin-skills", project, "--chat", chat.word()],
+        place,
     )
     .await?;
     factory_api::PluginSkills::from_exit(OK, v.text(), chat)
@@ -207,19 +307,24 @@ pub async fn factory_history_issue(
     gate: &Gate,
     project: &str,
     n: u64,
+    place: Place,
 ) -> Result<factory_api::History, String> {
     if !issue_ok(n) {
         return Err(format!("#{n} is not an issue number"));
     }
     let n = n.to_string();
-    let v = ask(gate, &["factory", "history", project, "--issue", &n]).await?;
+    let v = ask(gate, &["factory", "history", project, "--issue", &n], place).await?;
     v.read()
         .map_err(|_| "the gate's factory history is not a history the workshop reads".to_owned())
 }
 
 /// A factory's `tehas api --json`, as the gate's `factory api <p>` prints it.
-pub async fn factory_api(gate: &Gate, project: &str) -> Result<factory_api::Api, String> {
-    let v = ask(gate, &["factory", "api", project]).await?;
+pub async fn factory_api(
+    gate: &Gate,
+    project: &str,
+    place: Place,
+) -> Result<factory_api::Api, String> {
+    let v = ask(gate, &["factory", "api", project], place).await?;
     factory_api::Api::parse(v.text())
         .map_err(|_| "the gate's factory api is not an answer the workshop reads".to_owned())
 }
@@ -227,7 +332,7 @@ pub async fn factory_api(gate: &Gate, project: &str) -> Result<factory_api::Api,
 /// Industry's status, as the gate's `status --json` prints it.
 pub async fn industry_status(gate: &Gate) -> Result<wire::View, String> {
     let words: Vec<&str> = STATUS.split(' ').collect();
-    let v = ask(gate, &words).await?;
+    let v = ask(gate, &words, gate.places.turn(None).await).await?;
     v.read()
         .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
 }
@@ -256,7 +361,12 @@ impl From<Unanswered> for UsageFault {
 /// cannot print a factory the caller was not asking about. An older gate
 /// refuses the form, which is a failed read like any other.
 pub async fn industry_usage(gate: &Gate, project: &str) -> Result<wire::Answer, UsageFault> {
-    let v = ask(gate, &["usage", "--json", project]).await?;
+    let v = ask(
+        gate,
+        &["usage", "--json", project],
+        gate.places.turn(None).await,
+    )
+    .await?;
     v.read().map_err(|_| {
         UsageFault::Unreadable("the gate's usage is not an answer the workshop reads".to_owned())
     })
@@ -282,8 +392,9 @@ pub async fn factory_answer(
     gate: &Gate,
     project: &str,
     ask: &factory_api::factory::AnswerAsk,
+    place: Place,
 ) -> Result<factory_api::factory::AnswerOutcome, AnswerFault> {
-    answer_within(gate, project, ask, TIMEOUT).await
+    answer_within(gate, project, ask, TIMEOUT, place).await
 }
 
 async fn answer_within(
@@ -291,6 +402,7 @@ async fn answer_within(
     project: &str,
     ask: &factory_api::factory::AnswerAsk,
     limit: Duration,
+    place: Place,
 ) -> Result<factory_api::factory::AnswerOutcome, AnswerFault> {
     use factory_api::factory::Choice;
     let n = ask.issue().to_string();
@@ -316,7 +428,7 @@ async fn answer_within(
         ),
         (_, None) => return Err(AnswerFault::Failed("a choice with no word".to_owned())),
     };
-    let answer = asked(gate, &words, &[OK], limit, input)
+    let answer = asked(gate, &words, &[OK], limit, input, place)
         .await
         .map_err(|e| match e {
             Unanswered::Late => AnswerFault::Unknown,
@@ -338,12 +450,13 @@ pub async fn factory_question(
     gate: &Gate,
     project: &str,
     n: u64,
+    place: Place,
 ) -> Result<factory_api::factory::QuestionOutcome, String> {
     if !issue_ok(n) {
         return Err(format!("#{n} is not an issue number"));
     }
     let n = n.to_string();
-    let v = ask(gate, &["factory", "question", project, &n]).await?;
+    let v = ask(gate, &["factory", "question", project, &n], place).await?;
     v.read()
         .map_err(|_| "the gate's factory question is not an outcome the workshop reads".to_owned())
 }
@@ -361,6 +474,7 @@ pub async fn factory_order_set(
     gate: &Gate,
     project: &str,
     issues: &[u64],
+    place: Place,
 ) -> Result<factory_api::OrderShow, String> {
     // The same check the gate makes, so a list it would refuse is not sent
     // over SSH.
@@ -376,7 +490,7 @@ pub async fn factory_order_set(
     let list: Vec<String> = issues.iter().map(u64::to_string).collect();
     let list = list.join(",");
     let words = ["factory", "order", project, "--issues", &list, "--only"];
-    order_answer(&ask(gate, &words).await?)
+    order_answer(&ask(gate, &words, place).await?)
 }
 
 /// Clear a factory's start order, through the gate's `factory order <p>
@@ -384,8 +498,9 @@ pub async fn factory_order_set(
 pub async fn factory_order_clear(
     gate: &Gate,
     project: &str,
+    place: Place,
 ) -> Result<factory_api::OrderShow, String> {
-    order_answer(&ask(gate, &["factory", "order", project, "clear"]).await?)
+    order_answer(&ask(gate, &["factory", "order", project, "clear"], place).await?)
 }
 
 /// What the gate printed for an order request, read as tehas's answer.
@@ -404,23 +519,33 @@ mod tests {
     async fn an_answer_with_no_reply_in_time_is_unknown() {
         use factory_api::factory::{AnswerAsk, Choice};
         let ask = AnswerAsk::new(12, Choice::Retry, "alice").unwrap();
-        let slow = Gate {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), "sleep 5".into()],
-        };
-        let got = answer_within(&slow, "tehas", &ask, Duration::from_millis(100)).await;
+        let slow = Gate::new("/bin/sh", vec!["-c".into(), "sleep 5".into()]);
+        let got = answer_within(
+            &slow,
+            "tehas",
+            &ask,
+            Duration::from_millis(100),
+            slow.places.turn(None).await,
+        )
+        .await;
         assert_eq!(got, Err(AnswerFault::Unknown));
     }
 
     /// A gate too late for a read of the token use gave nothing.
     #[tokio::test(flavor = "current_thread")]
     async fn a_late_gate_is_no_answer_of_the_token_use() {
-        let slow = Gate {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), "sleep 5".into()],
-        };
+        let slow = Gate::new("/bin/sh", vec!["-c".into(), "sleep 5".into()]);
         let limit = Duration::from_millis(100);
-        let Err(late) = asked(&slow, &["usage"], &[OK], limit, None).await else {
+        let Err(late) = asked(
+            &slow,
+            &["usage"],
+            &[OK],
+            limit,
+            None,
+            slow.places.turn(None).await,
+        )
+        .await
+        else {
             panic!("it answered");
         };
         assert_eq!(

@@ -58,6 +58,9 @@ pub const UNKNOWN_KIND: &str = "The factory asks a kind of question this worksho
 /// choice is offered.
 pub const QUESTION_UNREAD: &str =
     "The factory's question could not be read just now. Look again in a minute.";
+/// What a page says when the factory has as many reads open as it may, so it
+/// was not asked.
+pub const NO_PLACE: &str = "There is no place to read the factory just now. Try again in a moment.";
 /// What the view says of a question it did not ask the factory about: the
 /// first view asks no factory, and the full one brings the answers.
 pub const QUESTION_NOT_ASKED: &str = "The factory's question has not been asked yet.";
@@ -556,7 +559,7 @@ pub fn still_shown(shown: Option<u64>, asked: &Asked) -> Result<(), NotShown> {
         Asked::Read(QuestionOutcome::Waits { question }) if question.id() == shown => Ok(()),
         Asked::Read(QuestionOutcome::Waits { .. }) => Err(NotShown::Changed(OTHER_QUESTION)),
         Asked::Read(_) => Err(NotShown::Changed(ANSWERED)),
-        Asked::Unread | Asked::NotAsked => Err(NotShown::Unread),
+        Asked::Unread | Asked::NoPlace | Asked::NotAsked => Err(NotShown::Unread),
     }
 }
 
@@ -885,6 +888,8 @@ pub enum Asked {
     /// ticket that shows no question or stop, or a factory whose features
     /// the sync has not found whole.
     NotAsked,
+    /// There was no place to ask it.
+    NoPlace,
     /// It was asked and did not answer in time, or what it said did not
     /// read.
     Unread,
@@ -918,6 +923,7 @@ fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
     };
     let unoffered = match p.asked {
         Asked::NotAsked => QUESTION_NOT_ASKED,
+        Asked::NoPlace => NO_PLACE,
         Asked::Unread => QUESTION_UNREAD,
         Asked::Read(_) => ANSWERED,
     };

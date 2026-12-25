@@ -36,13 +36,13 @@ use workshop_sessions::{Input, Sink};
 use workshop_sync::AnswerFault;
 use workshop_sync::Answering;
 use workshop_sync::BoardChange as Change;
-use workshop_sync::Floor;
 use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop_sync::obeya::{AnnexKeys, Grant, Grants, ObeyaAccess};
 use workshop_sync::open_work::Speaker;
 use workshop_sync::ticket_chat::{Fut, Setup};
+use workshop_sync::{By, Floor, GatePlace as Place, Places};
 
 use crate::ports_forward::PassWrites;
 use crate::samples;
@@ -56,6 +56,7 @@ pub(crate) mod moves;
 mod named;
 mod refiled;
 mod socket_headers;
+mod who;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 /// A managed user of an enterprise, on the factory's list.
@@ -918,6 +919,18 @@ struct Floors {
     /// The number of the comment its planning question names, in place of
     /// the sample's: the World numbers comments itself.
     comment: Mutex<Option<u64>>,
+    /// Places that are all taken once an answer is here, and who has them.
+    fills: Mutex<Option<Arc<Places>>>,
+    filled: Mutex<Vec<Place>>,
+}
+
+/// Every place of the annexes, taken by others.
+fn all_places(places: &Arc<Places>) -> Vec<Place> {
+    let one = |n: usize| {
+        let by = By::annex(Some(format!("other-{n}")));
+        places.take(&by, Some(&format!("f-{n}"))).ok()
+    };
+    (0..100).filter_map(one).collect()
 }
 
 /// tehas's samples of `tehas question --json`: a planning question and a
@@ -951,7 +964,7 @@ impl Floors {
 }
 
 impl Floor for Floors {
-    fn status<'a>(&'a self, _: &'a str) -> Fut<'a, factory_api::Status> {
+    fn status<'a>(&'a self, _: &'a str, _: Place) -> Fut<'a, factory_api::Status> {
         Box::pin(async move {
             factory_api::Status::parse(
                 &json!({
@@ -970,7 +983,7 @@ impl Floor for Floors {
         })
     }
 
-    fn history<'a>(&'a self, _: &'a str, n: u64) -> Fut<'a, factory_api::History> {
+    fn history<'a>(&'a self, _: &'a str, n: u64, _: Place) -> Fut<'a, factory_api::History> {
         Box::pin(async move {
             let cycles = if n == 407 {
                 json!([{"kind": "work", "issue": 407,
@@ -987,6 +1000,7 @@ impl Floor for Floors {
         &'a self,
         _: &'a str,
         chat: factory_api::ChatHost,
+        _: Place,
     ) -> Fut<'a, factory_api::PluginSkills> {
         Box::pin(async move {
             let sample = SKILLS.replace(
@@ -1003,6 +1017,7 @@ impl Floor for Floors {
         &'a self,
         factory: &'a str,
         n: u64,
+        _: Place,
     ) -> Fut<'a, factory_api::factory::QuestionOutcome> {
         self.questions.lock().unwrap().push((factory.to_owned(), n));
         let printed = self.asks.lock().unwrap().take().unwrap_or(QUESTION_PLAN);
@@ -1024,9 +1039,12 @@ impl Floor for Floors {
 
     /// tehas's sample for the kind of question asked, as that issue's and
     /// that account's, read as the gate reads what tehas printed.
-    fn answer<'a>(&'a self, _: &'a str, ask: &'a AnswerAsk) -> Answering<'a> {
+    fn answer<'a>(&'a self, _: &'a str, ask: &'a AnswerAsk, _: Place) -> Answering<'a> {
         Box::pin(async move {
             self.answers.lock().unwrap().push(ask.clone());
+            if let Some(places) = self.fills.lock().unwrap().take() {
+                *self.filled.lock().unwrap() = all_places(&places);
+            }
             if let Some(says) = self.says.lock().unwrap().take() {
                 return says;
             }
@@ -1063,7 +1081,8 @@ impl Floor for Floors {
 }
 
 /// tehas's `api/plugin-skills.sample.json`, as factory-api's tests hold it.
-const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-skills.json");
+pub(crate) const SKILLS: &str =
+    include_str!("../../../factory-api/tests/fixtures/plugin-skills.json");
 
 /// The factory's runs and consoles, as its MCP server gives them: 406 being
 /// built in `work-406-2` after `work-406-1`, and no run of any other ticket.
@@ -1292,6 +1311,8 @@ struct Rig {
     /// The factory's milestones and the sites they reach the World through.
     milestones: (MilestoneSetup, workshop_sync::milestones::Sites),
     floor: Arc<Floors>,
+    /// The places of what is asked of the factories.
+    places: Arc<Places>,
     runs: Arc<Runs>,
     /// Obeya's own repository, which a debug output is filed in.
     report: Report,
@@ -1421,7 +1442,8 @@ async fn rig_reporting(
         app.keep_report_site(report.person.site());
     }
     let floor = Arc::new(Floors::default());
-    app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>);
+    let places = Arc::<Places>::default();
+    app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>, Arc::clone(&places));
     // A tehas 2.0 factory, as the sync reads its features.
     app.board().answer_read(FACTORY, true);
     let runs = Arc::new(Runs::default());
@@ -1470,6 +1492,7 @@ async fn rig_reporting(
         bumps,
         milestones: (milestone_setup, milestone_sites),
         floor,
+        places,
         runs,
         report,
         addr,
@@ -2082,6 +2105,129 @@ async fn the_skills_are_the_factory_s_for_obeya() {
     assert_eq!(body["chat"], "obeya");
     assert_eq!(body["skills"][0]["id"], "grill");
     assert_eq!(body["skills"].as_array().unwrap().len(), 2);
+}
+
+/// Without a place to read the factory a view and the skills are a 503 that
+/// says so. A press that is done is no 503, which would say that it is not.
+#[tokio::test]
+async fn without_a_place_to_read_the_factory_obeya_is_told_so() {
+    let r = rig().await;
+    let session = r.session().await;
+    let _full = all_places(&r.places);
+    for path in ["ticket/432", "skills"] {
+        let (status, body) = r.obeya(&session, "GET", path, None).await;
+        assert_eq!(status, 503, "{path}: {body}");
+        let said = body["title"].as_str().unwrap();
+        assert!(
+            said.contains("There is no place to read the factory just now"),
+            "{path}: {said}"
+        );
+    }
+    let start = Some(json!({"kind": "start"}));
+    let (status, body) = r.obeya(&session, "POST", "ticket/432/act", start).await;
+    assert_eq!(status, 502, "{body}");
+    assert!(
+        body["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("The press is done"),
+        "{body}"
+    );
+    assert_eq!(r.tracker.writes().len(), 1);
+}
+
+/// An answer press of Obeya's has its place among the annexes': where they are
+/// all taken nothing is sent, whatever the people's have left.
+#[tokio::test]
+async fn an_answer_from_obeya_has_its_place_among_the_annexes() {
+    let r = rig().await;
+    r.plan_434();
+    let session = r.session().await;
+    let full = all_places(&r.places);
+    let press = Some(json!({"issue": 434, "choice": "option:2", "by": "jules"}));
+    let act = "ticket/434/act";
+    let (status, v) = r.obeya(&session, "POST", act, press.clone()).await;
+    assert_eq!(status, 503, "{v}");
+    let said = v["title"].as_str().unwrap();
+    assert!(said.contains("Nothing was sent."), "{said}");
+    assert!(r.floor.answers().is_empty());
+    drop(full);
+    let (status, v) = r.obeya(&session, "POST", act, press).await;
+    assert_eq!(status, 200, "{v}");
+}
+
+/// Through an annex too, one account has one share under each of its logins, and
+/// another account that has the same login has its own.
+#[tokio::test]
+async fn an_account_has_one_share_among_the_annexes_whatever_its_login() {
+    let r = rig().await;
+    r.plan_434();
+    let session = r.session().await;
+    let of = |login: &str, account: &str| {
+        Person::signed_in(login.into(), account.into(), TOKEN.into(), i64::MAX)
+    };
+    // The account of jules, under a login it had before.
+    let before = By::annex(Some(of("person-1", "1").counted_as()));
+    let one = |n: usize| r.places.take(&before, Some(&format!("f-{n}"))).ok();
+    let full: Vec<_> = (0..100).map_while(one).collect();
+    let press = Some(json!({"issue": 434, "choice": "option:2", "by": "jules"}));
+    let all = [
+        ("GET", "skills", None),
+        ("GET", "ticket/434", None),
+        ("POST", "ticket/434/act", press),
+    ];
+    for (method, path, body) in all.clone() {
+        let (status, v) = r.obeya(&session, method, path, body).await;
+        assert_eq!(status, 503, "{path}: {v}");
+    }
+    assert!(r.floor.answers().is_empty());
+
+    let other = of("jules", "11");
+    r.tracker.sign_in(&other);
+    let id = r.auth.session_for(other, now()).unwrap();
+    let other = r.session_of(&format!("industry_session={id}")).await;
+    for (method, path, body) in all {
+        let (status, v) = r.obeya(&other, method, path, body).await;
+        assert_eq!(status, 200, "{path}: {v}");
+    }
+
+    drop(full);
+    let (status, v) = r.obeya(&session, "GET", "ticket/434", None).await;
+    assert_eq!(status, 200, "{v}");
+}
+
+/// So has the status that Obeya's releases show a bump's preview from.
+#[tokio::test]
+async fn the_releases_for_obeya_have_their_place_among_the_annexes() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let full = all_places(&r.places);
+    let minor = Some(json!({"kind": "minor"}));
+    r.obeya(&session, "POST", "releases/prepare", minor).await;
+    assert_eq!(r.proposed(), ["jules"]);
+    let (status, v) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 503, "{v}");
+    drop(full);
+    let (status, v) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["release"]["minor"]["uat"]["state"], "building", "{v}");
+}
+
+/// An answer that was sent, and whose ticket then finds no place, is said to be
+/// done: a 503 would say that nothing was sent.
+#[tokio::test]
+async fn an_answer_whose_ticket_finds_no_place_is_done() {
+    let r = rig().await;
+    r.plan_434();
+    let session = r.session().await;
+    *r.floor.fills.lock().unwrap() = Some(Arc::clone(&r.places));
+    let press = Some(json!({"issue": 434, "choice": "option:2", "by": "jules"}));
+    let (status, v) = r.obeya(&session, "POST", "ticket/434/act", press).await;
+    assert_eq!(status, 502, "{v}");
+    let said = v["title"].as_str().unwrap();
+    assert!(said.starts_with("The press is done"), "{said}");
+    assert_eq!(r.floor.answers().len(), 1);
 }
 
 /// Obeya's list is dated by the read the sync took, a kept one's own

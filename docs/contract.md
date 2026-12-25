@@ -242,7 +242,7 @@ stops the generator with its path rather than dropping names.
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines; under a pool's `/v1` they keep the shape model clients and SDKs read, and the one answer outside it is the one error shape of #2093, which the `gateway-content-type` lines pin. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-content-type`, `gateway-passthrough` |
 | The routes Obeya calls on the workshop (`/annex/obeya/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
 | The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of an annex's page, its `[annex.<name>] url` compared whole, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at that annex's own `POST /annex/<name>/take` with the verifier, `/annex/obeya/take` for Obeya. It answers 404 when no annex's door is open, 400 when `origin` is not that of an annex whose door is open, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
-| The relay of an annex's framed views, `GET` and `POST /relay/<annex>/<path>` on the landing site, and its headers `x-industry-relay`, `x-industry-method`, `x-industry-framed` and, from 2.3, `x-industry-factory` | Public from industry 2.1.1 (#2586, `docs/specs/2026-12-01-ui-layer.md`, section 7.4). The shell's page sends a framed view's `request` and `subscribe` here with the person's session cookie and `x-industry-relay: call`, which a page of another site cannot send without a preflight that industry never grants. The route takes a call only with that header, from a person signed in, for an annex whose door is open and whose view site is served now with its release pinned. An annex whose address industry does not have is relayed no call, and one that passes the checks ends `down`: before #3224 that is each annex beside Obeya. It refuses a call whose `Sec-Fetch-Site`, when there, is not `same-origin`, whose `Origin`, when there, is not the landing site, and one whose `Sec-Fetch-Mode` is `navigate`. A read is a `GET`, a stream a `GET` with `Accept: text/event-stream`, and a write a `POST` naming `POST`, `PUT`, `PATCH` or `DELETE` in `x-industry-method`, with a JSON body of at most 16777216 bytes. The path is relative to the annex's API root, `/api/` on the annex's site, and never reaches another path of it; it is decoded once and refused with a dot or dot dot segment (with a `;` parameter too), an empty segment inside it, a backslash, a colon, a percent or a control character, and a query is refused with a control character. `x-industry-framed`, when the page sends it, is the framed version. The call goes to the annex's own door with the annex key, `x-industry-session`, a frame session of the person at that annex and no other, and `x-industry-framed`, and nothing else of the browser's request: no cookie, no origin, no `x-industry-login`. The framed version is the view site's own `/_v/<version>/`: a call framed from a version the view site no longer serves ends `reload` at the relay, with no call of the annex, and otherwise the annex is told in `x-industry-framed` the tag the settings pin it at, the release the view was framed from. An annex that does not serve that release answers with `x-industry-relay: reload`. The route's own outcomes carry `x-industry-relay`, the word the view's call ends with: `refused` (400, 401, 403, 404, 413, and 409 when the press names somebody else than who is signed in), `reload` (409), `down` (502, 503, 504) or `failed` (502: an answer over 1048576 bytes, of a type the relay does not pass on, or a 101, which is no final answer; the answer after any other 1xx counts). Every other answer is the annex's: its status and body, typed `application/json`, `application/problem+json` or `text/plain; charset=utf-8` when the annex's one media type is that, or its event stream, with no other header of the annex's. Every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. An annex call has 30 seconds to answer whole, and a stream 30 seconds to answer its head. What an annex hears in `x-industry-factory`, and from when it counts, is said in "What an annex gets with a framed view's call" | `route`, `header` |
+| The relay of an annex's framed views, `GET` and `POST /relay/<annex>/<path>` on the landing site, and its headers `x-industry-relay`, `x-industry-method`, `x-industry-framed` and, from 2.3, `x-industry-factory` | Public from industry 2.1.1 (#2586, `docs/specs/2026-12-01-ui-layer.md`, section 7.4). The shell's page sends a framed view's `request` and `subscribe` here with the person's session cookie and `x-industry-relay: call`, which a page of another site cannot send without a preflight that industry never grants. The route takes a call only with that header, from a person signed in, for an annex whose door is open and whose view site is served now with its release pinned. An annex whose address industry does not have is relayed no call, and one that passes the checks ends `down`: before #3224 that is each annex beside Obeya. It refuses a call whose `Sec-Fetch-Site`, when there, is not `same-origin`, whose `Origin`, when there, is not the landing site, and one whose `Sec-Fetch-Mode` is `navigate`. A read is a `GET`, a stream a `GET` with `Accept: text/event-stream`, and a write a `POST` naming `POST`, `PUT`, `PATCH` or `DELETE` in `x-industry-method`, with a JSON body of at most 16777216 bytes. The path is relative to the annex's API root, `/api/` on the annex's site, and never reaches another path of it; it is decoded once and refused with a dot or dot dot segment (with a `;` parameter too), an empty segment inside it, a backslash, a colon, a percent or a control character, and a query is refused with a control character. `x-industry-framed`, when the page sends it, is the framed version. The call goes to the annex's own door with the annex key, `x-industry-session`, a frame session of the person at that annex and no other, and `x-industry-framed`, and nothing else of the browser's request: no cookie, no origin, no `x-industry-login`. The framed version is the view site's own `/_v/<version>/`: a call framed from a version the view site no longer serves ends `reload` at the relay, with no call of the annex, and otherwise the annex is told in `x-industry-framed` the tag the settings pin it at, the release the view was framed from. An annex that does not serve that release answers with `x-industry-relay: reload`. The route's own outcomes carry `x-industry-relay`, the word the view's call ends with: `refused` (400, 401, 403, 404, 413, and 409 when the press names somebody else than who is signed in), `reload` (409), `down` (502, 503, 504) or `failed` (502: an answer over 1048576 bytes, of a type the relay does not pass on, or a 101, which is no final answer; the answer after any other 1xx counts). Every other answer is the annex's: its status and body, typed `application/json`, `application/problem+json` or `text/plain; charset=utf-8` when the annex's one media type is that, or its event stream, with no other header of the annex's. Every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. An annex call has 30 seconds to answer whole, and a stream 30 seconds to answer its head. A relayed call that names no factory brings a person who is signed in and no right to any factory; the annex asks for itself what that person may read. What an annex hears in `x-industry-factory`, and from when it counts, is said in "What an annex gets with a framed view's call" | `route`, `header` |
 | The page of a view opened as a page, `GET /v/<part>/<view>` on the landing site | Public from industry 2.1.1 (#2587, `docs/specs/2026-12-01-ui-layer.md`, section 5). `<part>` is the annex whose embedded plugin gives the view and `<view>` its id; only a view the vouched manifest opens as a page (`"open": "page"`) has one, and a view id two plugins of the annex give has none. A `factory` query names the factory it is opened for, when the annex is on for it. The page holds one `<tehas-plugin-view>` the size of the page, with the attributes `data-annex`, `view`, `theme`, `locale` and, with a factory, `part`; nothing of the person is on that element, in its attributes or over its port. Signed out it is the sign-in's page; a person signed in whose account cannot read that factory's repository gets 403, as on the factory's own page. A view, an annex or a factory not served is 404, and so is an annex whose door is shut. The page's markup is internal | `route` |
 | What Obeya reads in the answers of `/annex/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names". Since 2.3 a message may have a key, so that it can be posted again: see "A sender's message has a key" | `route`, `section`, `secret` |
@@ -396,7 +396,8 @@ class: `bad-request` (400, 422 and another 4xx), `sign-in` (401),
 (413), `too-many` (429), `bad-gateway` (502), `unavailable` (503) and
 `internal` (500 and another 5xx). For example 401 sign
 in, 403 not allowed, 404 not there, 409 not now, 422 the code host would
-not, 502 the code host failed, 503 the factory cannot be reached. Within
+not, 502 the code host failed, 503 the factory cannot be reached, or there is
+no place to read it just now. Within
 one kind the refusals are not told apart for programs: a 409 is a running
 cycle, a stale plan or a release not prepared, among others. A refusal
 may carry members of its own beside these (the millwright's `ask` on a
@@ -633,7 +634,7 @@ sentence but 200:
 | 409 | The same answer waits already | |
 | 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
 | 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
-| 503 | The workshop has no way to the factory, or has not read its features yet, or read them and found one industry needs missing (each with its own sentence, above) | |
+| 503 | The workshop has no way to the factory, or has not read its features yet, or read them and found one industry needs missing (each with its own sentence, above), or has no place to ask the factory just now; nothing was sent | |
 | 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
 
 The press is public from industry 2.0.0. The ticket page's own press,
@@ -1797,10 +1798,11 @@ generator's `NOT_PUBLIC` as building.
   settings clone pins <x>, not <tag>: its view site serves nothing until
   it pins <tag>" and stops with `1`; a clone whose `industry.toml` cannot
   be read or parsed serves nothing), with
-  `default-src 'self'`, `connect-src 'none'`, `nosniff`,
+  `default-src 'self'` and the site's own origin by its name, as the
+  settings give it, `connect-src 'none'`, `nosniff`,
   `Access-Control-Allow-Origin: *` (the shell frames a view opaque, so its
   module scripts are CORS fetches; never with credentials, and never on a
-  refusal) and a `frame-ancestors` of the landing and factory sites; no
+  refusal) and a `frame-ancestors` of the landing site alone; no
   session is read there and no cookie set, and
   anything else is a `404`, or a `503` with `Retry-After` while too many
   of the site's files are under way. Each file is also served under a version
@@ -1826,7 +1828,7 @@ generator's `NOT_PUBLIC` as building.
   before, `no-store`. `.wasm` is served as `application/wasm`, checked
   against the index as every file is, and the policy of a plugin whose
   vouched manifest declares view modules (`view_wasm`, the plugin
-  standard's views section) is `default-src 'self' 'wasm-unsafe-eval'`;
+  standard's views section) has `'wasm-unsafe-eval'` after these two;
   no other plugin's has it. `annex apply` takes the copy away before the
   settings load, from the workshop's container whether it runs or is
   stopped, and stops with `1` when it cannot, leaving the old copy, which
@@ -4955,6 +4957,31 @@ at `code_host`.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `GET /annex/<name>/who` has `account` and `code_host`; `obeya` is at 2.2 and `door` at 2.1, in `x-industry-apis` and `industry status --json` | field, added | Every annex. One that does not read them goes on as before; one that needs them declares `obeya` 2.2 or `door` 2.1 |
+
+No `factory-api` item changes.
+
+### The reads of the factories have places
+
+What the workshop asks a factory through the gate has a place until its
+program has ended: 16 at once for the people at the pages, 12 for the annexes
+and 8 for what the workshop asks by itself. In each of the first two one person
+has at most 6, one factory at most 4, and one person at one factory at most 3.
+The workshop itself asks one thing of a factory at a time. A call that finds no
+place waits 2 seconds at most, and the next place goes to whoever has the
+fewest. One person has at most 24 such waits. Those who ask the same at the same
+time share one read. A read that found no place is not kept as an answer, so the
+next call asks again.
+
+What a call without a place is told depends on which places are taken. Where
+the share is full, or the caller's part of it, the call is answered 503 with a
+sentence. Where only the factory's part is, a ticket is shown without what the
+factory did not say, and the box of its line says that there was no place to
+read the factory. Skills, and an answer's press, are 503 there too.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `GET /api/<factory>/ticket/<n>`, and a press on it that asks the factory, are answered 503 where there is no place. An open page's stream says it and tries again | status, words | The Interface's pages |
+| `ticket/<n>`, `releases`, `skills` and an answer press of Obeya's routes are answered 503 where there is no place, and nothing is sent. At a full factory `releases` leaves out the previews. A press that is done and whose ticket cannot be shown for it is a 502 | status, words | Obeya, which knows both statuses |
 
 No `factory-api` item changes.
 
