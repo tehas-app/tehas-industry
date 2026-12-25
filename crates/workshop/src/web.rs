@@ -1403,6 +1403,15 @@ fn second((flight, graph): (String, String)) -> Bytes {
     event("second", None, &json!({ "flight": flight, "html": graph }))
 }
 
+/// The token use as [`App::usage_kept`] found it.
+struct UsageKept {
+    /// The gate's last answer that read, and how old it is.
+    read: Option<(ui::TokenUse, i64)>,
+    book: ui::spent::Book,
+    failed: Option<Failure>,
+    live: Option<Arc<ui::spent::LiveLine>>,
+}
+
 /// The landing page, of what its reader may see.
 fn landing(seen: &Seen, domain: Option<&str>) -> Response<Out> {
     let at = seen.at();
@@ -2555,7 +2564,7 @@ async fn h_landing_live(State(app): State<Arc<App>>, req: AxumRequest) -> Respon
         }
         let seen = app.seen_here_now(person.as_ref());
         Tick::of(
-            seen.usage_view(|view, _| usage::live_parts(view))
+            seen.live_view(|view, _| usage::live_parts(view))
                 .map(second),
         )
     })
@@ -4049,10 +4058,10 @@ impl App {
     /// does not read changes nothing and is the caller's failed read.
     pub fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         let read = Usage::read(answer)?;
-        let drawn = Arc::new(ui::usage_read(read.answer())?);
+        let drawn = ui::usage_read(read.answer())?;
         let mut k = lock(&self.board.usage);
         let before = k.book.clone();
-        usage::keep_colours(&mut k.book, &drawn);
+        usage::keep_colours(&mut k.book, &drawn.whole);
         if k.book != before
             && let Err(e) = self.store.set_colours(&k.book)
         {
@@ -4067,26 +4076,46 @@ impl App {
         Ok(())
     }
 
-    /// `then`, on the panel of every factory as it stands, and when its last
-    /// read failed: [`Seen::usage_view`] is what may be shown of it.
-    fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<Failure>) -> T) -> T {
+    /// The token use as the board keeps it now. Drawing from it holds up
+    /// nobody: the lock is for the copy alone.
+    fn usage_kept(&self) -> UsageKept {
         let k = lock(&self.board.usage);
-        let failed = k.failed;
-        match (&k.last, self.drawn.usage()) {
-            (Some((_, at)), Some(drawn)) => {
-                let age = self.drawing_at().saturating_sub(*at).max(0);
-                let live = k.live().and_then(|l| self.drawn.live(l));
+        // Under the same lock as the answer's time, so the two belong together.
+        let read = k.last.as_ref().zip(self.drawn.usage());
+        let read = read.map(|((_, at), read)| (read, *at));
+        let (book, failed, live) = (k.book.clone(), k.failed, k.live().cloned());
+        drop(k);
+        UsageKept {
+            read: read.map(|(read, at)| (read, self.drawing_at().saturating_sub(at).max(0))),
+            book,
+            failed,
+            live: live.and_then(|l| self.drawn.live(&l)),
+        }
+    }
+
+    /// `then`, on the panel of every factory as it stands, drawn from what
+    /// `part` takes, and when its last read failed: [`Seen::usage_view`] is
+    /// what may be shown of it.
+    fn usage_view<T>(
+        &self,
+        part: fn(&ui::TokenUse) -> &ui::spent::Usage,
+        then: impl FnOnce(&Panel<'_>, Option<Failure>) -> T,
+    ) -> T {
+        let kept = self.usage_kept();
+        let failed = kept.failed;
+        match &kept.read {
+            Some((read, age)) => {
                 let view = Panel::Read {
-                    usage: &drawn,
-                    book: &k.book,
-                    age,
+                    usage: part(read),
+                    book: &kept.book,
+                    age: *age,
                     failed: failed.is_some(),
-                    live: live.as_deref(),
+                    live: kept.live.as_deref(),
                 };
                 then(&view, failed)
             }
-            _ if failed.is_some() => then(&Panel::Unavailable, failed),
-            _ => then(&Panel::Unread, failed),
+            None if failed.is_some() => then(&Panel::Unavailable, failed),
+            None => then(&Panel::Unread, failed),
         }
     }
 
@@ -4096,24 +4125,23 @@ impl App {
     /// stored. If the narrowed answer does not read it is not available: the
     /// whole answer is never the way out.
     fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
-        let k = lock(&self.board.usage);
-        let (Some((_, at)), Some(drawn)) = (&k.last, self.drawn.usage()) else {
-            return then(if k.failed.is_some() {
-                &Panel::Unavailable
-            } else {
-                &Panel::Unread
+        let kept = self.usage_kept();
+        let failed = kept.failed.is_some();
+        let Some((read, age)) = kept.read else {
+            return then(match failed {
+                true => &Panel::Unavailable,
+                false => &Panel::Unread,
             });
         };
-        let read = drawn.narrow(factory);
-        let mut book = k.book.clone();
+        let read = read.whole.narrow(factory);
+        let mut book = kept.book;
         usage::keep_colours(&mut book, &read);
-        let live = k.live().and_then(|l| self.drawn.live(l));
-        let live = live.map(|l| usage::live_of(&l, factory));
+        let live = kept.live.map(|l| usage::live_of(&l, factory));
         then(&Panel::Read {
             usage: &read,
             book: &book,
-            age: self.drawing_at().saturating_sub(*at).max(0),
-            failed: k.failed.is_some(),
+            age,
+            failed,
             live: live.as_ref(),
         })
     }

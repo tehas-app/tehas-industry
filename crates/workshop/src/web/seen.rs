@@ -470,7 +470,21 @@ impl Seen {
     /// `then`, on the panel of the token use as it stands, and when its last
     /// read failed.
     pub(crate) fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<Failure>) -> T) -> T {
-        self.app.usage_view(|panel, failure| {
+        self.usage_part(|read| &read.whole, then)
+    }
+
+    /// The same for `usage::live_parts` alone, which a stream draws each
+    /// second: from the small copy that is kept for it.
+    pub(super) fn live_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<Failure>) -> T) -> T {
+        self.usage_part(|read| &read.streams, then)
+    }
+
+    fn usage_part<T>(
+        &self,
+        part: fn(&ui::TokenUse) -> &spent::Usage,
+        then: impl FnOnce(&Panel<'_>, Option<Failure>) -> T,
+    ) -> T {
+        self.app.usage_view(part, |panel, failure| {
             let Panel::Read {
                 usage,
                 book,
@@ -563,6 +577,8 @@ impl Seen {
     /// factories' own work, and one of people's local work, whose person is
     /// [`OTHERS`]. The pool is named only where they may read a factory in it.
     fn rows<R: Row>(&self, rows: &[R]) -> Vec<R> {
+        #[cfg(test)]
+        tests::ROWS.with(|n| n.set(n.get() + rows.len()));
         let (mine, others): (Vec<&R>, Vec<&R>) =
             rows.iter().partition(|r| self.may().has(r.factory()));
         let mut out: Vec<R> = mine.iter().map(|r| (*r).clone()).collect();
@@ -852,5 +868,375 @@ impl Row for SecondsRow {
         for (into, from) in self.tokens.iter_mut().zip(&other.tokens) {
             *into = into.saturating_add(*from);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+
+    use http_body_util::BodyExt;
+    use tokio::sync::broadcast;
+    use workshop_sync::{Board, FailureKind, Store};
+
+    use super::*;
+    use crate::ui::usage::live_parts;
+
+    thread_local! {
+        /// The rows that [`Seen::rows`] was handed on this thread.
+        pub(super) static ROWS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// How many rows `then` had looked at.
+    fn rows_in<T>(then: impl FnOnce() -> T) -> (usize, T) {
+        let before = ROWS.get();
+        let made = then();
+        (ROWS.get() - before, made)
+    }
+
+    fn app() -> (testing::TestDir, Arc<App>) {
+        let dir = testing::TestDir::new("seen");
+        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+        let app = App::new(store, broadcast::channel(4).0, Vec::new());
+        app.draw_at(net::now());
+        (dir, app)
+    }
+
+    const FACTORIES: &[&str] = &["acme-api", "acme-docs", "acme-web", "", "millwright"];
+    /// More than there are colours.
+    const MODELS: &[&str] = &["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "<m9>", "-"];
+    const PEOPLE: &[&str] = &["-", "", "person-1", "person-2"];
+    const POOLS: &[&str] = &["main", "side"];
+
+    /// Boards made by a fixed seed, so the law reads the same ones each run.
+    struct Boards(u64);
+
+    impl Boards {
+        fn below(&mut self, n: usize) -> usize {
+            // xorshift64*
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n as u64) as usize
+        }
+
+        fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
+            of[self.below(of.len())]
+        }
+
+        /// Up to `most` rows of `models`, each made by `row` of its factory,
+        /// person, pool and model.
+        fn rows<T>(
+            &mut self,
+            most: usize,
+            models: &[&str],
+            mut row: impl FnMut(&mut Boards, [String; 4]) -> T,
+        ) -> Vec<T> {
+            (0..self.below(most + 1))
+                .map(|_| {
+                    let whose = [FACTORIES, PEOPLE, POOLS, models];
+                    let whose = whose.map(|of| self.one(of).to_owned());
+                    row(self, whose)
+                })
+                .collect()
+        }
+
+        fn flow(&mut self, [factory, person, pool, model]: [String; 4]) -> wire::Flow {
+            // Some have no speed, and some a count that is out of all bounds.
+            let timed = self.below(3) as u64;
+            let big = [1, 1, 1, u64::MAX / 2][self.below(4)];
+            wire::Flow {
+                factory,
+                person,
+                pool,
+                model,
+                requests: self.below(9) as u64,
+                unknown: self.below(2) as u64,
+                input: (self.below(5000) as u64).saturating_mul(big),
+                output: (self.below(5000) as u64).saturating_mul(big),
+                cached: self.below(50) as u64,
+                timed,
+                rate_sum: timed * self.below(90_000) as u64,
+            }
+        }
+
+        fn group(&mut self, at: String, whose: [String; 4]) -> wire::Group {
+            let flow = self.flow(whose);
+            wire::Group {
+                at,
+                factory: flow.factory,
+                person: flow.person,
+                issue: None,
+                pool: flow.pool,
+                model: flow.model,
+                requests: flow.requests,
+                unknown: flow.unknown,
+                input: flow.input,
+                output: flow.output,
+                cached: flow.cached,
+                timed: flow.timed,
+                rate_sum: flow.rate_sum,
+            }
+        }
+
+        fn flights(&mut self) -> Option<Vec<wire::Flight>> {
+            let known = self.below(5) > 0;
+            known.then(|| {
+                self.rows(12, MODELS, |b, [factory, person, pool, model]| {
+                    let requests = b.below(40) as u64;
+                    wire::Flight {
+                        factory,
+                        person,
+                        pool,
+                        model,
+                        requests,
+                    }
+                })
+            })
+        }
+
+        fn at(&mut self, second: bool) -> String {
+            let (h, m, s) = (self.below(24), self.below(60), self.below(60));
+            match second {
+                true => format!("2026-11-03T{h:02}:{m:02}:{s:02}Z"),
+                false => format!("2026-11-03T{h:02}"),
+            }
+        }
+
+        fn answer(&mut self) -> wire::Answer {
+            // Some models have nothing in the last five minutes.
+            let lately = self.below(MODELS.len());
+            let lately = &MODELS[lately..];
+            wire::Answer {
+                at: self.at(true),
+                live_at: None,
+                behind_bytes: self.below(2) as u64 * 100,
+                in_flight: self.flights(),
+                last_5m: self.rows(8, lately, Boards::flow),
+                last_60m: self.rows(8, MODELS, Boards::flow),
+                minutes: self.rows(20, MODELS, |b, w| b.group("2026-11-03T12:01".into(), w)),
+                hours: self.rows(60, MODELS, |b, w| {
+                    let at = b.at(false);
+                    b.group(at, w)
+                }),
+                days: self.rows(20, MODELS, |b, w| b.group("2026-11-02".into(), w)),
+                by_issue: BTreeMap::new(),
+                unreadable: self.below(3) as u64,
+                first_error: None,
+            }
+        }
+
+        fn line(&mut self) -> wire::LiveLine {
+            let seconds = match self.below(2) {
+                0 => Value::Null,
+                _ => json!({
+                    "end": self.at(true),
+                    "rows": self.rows(9, MODELS, |b, [factory, person, pool, model]| {
+                        let tokens = vec![b.below(400); spent::LIVE_SECONDS];
+                        json!({"factory": factory, "person": person, "pool": pool,
+                            "model": model, "tokens": tokens})
+                    }),
+                }),
+            };
+            let line = json!({
+                "at": self.at(true), "live_at": null,
+                "in_flight": self.flights(), "seconds": seconds,
+            });
+            serde_json::from_value(line).unwrap()
+        }
+
+        /// One of what can happen to the token use on `app`.
+        fn step(&mut self, app: &App) {
+            let board: &Board = app.board();
+            let at = net::now() - self.below(500) as i64;
+            match self.below(10) {
+                0 => {
+                    let kind = FailureKind::NoAnswer;
+                    board.usage_failed(Failure { kind, at });
+                }
+                1 => {
+                    let mut bad = self.answer();
+                    bad.at = "no time".to_owned();
+                    assert!(app.set_usage(bad, at).is_err());
+                }
+                // Too old to draw.
+                2 => board.set_live(self.line(), net::now() - 1000),
+                3 | 4 => board.set_live(self.line(), net::now()),
+                _ => app.set_usage(self.answer(), at).unwrap(),
+            }
+        }
+    }
+
+    /// Who looks: whoever may read all, some, one or none, and those of whom it
+    /// is still asked.
+    fn readers() -> Vec<(&'static str, Option<auth::Person>, Readable)> {
+        let person = || {
+            let (login, id) = ("person-1".to_owned(), "7".to_owned());
+            Some(auth::Person::signed_in(
+                login,
+                id,
+                "made-up".into(),
+                i64::MAX,
+            ))
+        };
+        vec![
+            ("all", None, Readable::all()),
+            ("some", person(), Readable::of(&FACTORIES[..2], false)),
+            ("one", person(), Readable::of(&FACTORIES[2..3], false)),
+            ("some asked", person(), Readable::of(&FACTORIES[..1], true)),
+            ("none", person(), Readable::default()),
+            ("all asked", person(), Readable::of(&[], true)),
+            ("a visitor", None, Readable::default()),
+        ]
+    }
+
+    /// What a view says beside its numbers.
+    fn told(panel: &Panel<'_>, failure: Option<Failure>) -> String {
+        let failure = failure.map(|f| f.at);
+        match panel {
+            Panel::Unread => format!("unread {failure:?}"),
+            Panel::Unavailable => format!("unavailable {failure:?}"),
+            Panel::Read {
+                usage, age, failed, ..
+            } => format!("{} {age} {failed} {failure:?}", usage.at),
+        }
+    }
+
+    /// The live block is the same from the small copy as from the whole
+    /// answer, for every reader and after everything that can happen to it.
+    #[test]
+    fn a_stream_draws_the_live_block_that_the_whole_answer_gives() {
+        let mut met: BTreeMap<&str, usize> = BTreeMap::new();
+        for seed in 1..=20 {
+            let mut boards = Boards(seed * 7919);
+            let (_dir, app) = app();
+            for step in 0..12 {
+                for (who, person, may) in readers() {
+                    let seen = Seen::of(Arc::clone(&app), person.as_ref(), may);
+                    let draw = |panel: &Panel<'_>, f| (told(panel, f), live_parts(panel));
+                    let whole = seen.usage_view(draw);
+                    let small = seen.live_view(draw);
+                    assert_eq!(small, whole, "seed {seed}, step {step}: {who}");
+                    let mut meet =
+                        |what, is: bool| *met.entry(what).or_default() += usize::from(is);
+                    seen.usage_view(|panel, _| match panel {
+                        Panel::Read {
+                            usage,
+                            live,
+                            failed,
+                            ..
+                        } => {
+                            let flights = live.and_then(|l| l.in_flight.as_ref());
+                            let flights = flights.or(usage.in_flight.as_ref());
+                            let from_hours = flights.into_iter().flatten().any(|f| {
+                                let speed = |timed: u64, model: &str| timed > 0 && model == f.model;
+                                f.requests > 0
+                                    && !usage.last_5m.iter().any(|r| speed(r.timed, &r.model))
+                                    && usage.hours.iter().any(|r| speed(r.timed, &r.model))
+                            });
+                            meet("a speed of the hours", from_hours);
+                            meet("a live line", live.is_some());
+                            meet("seconds", live.is_some_and(|l| l.seconds.is_some()));
+                            meet("a failed read after a good one", *failed);
+                        }
+                        Panel::Unread => meet("nothing read", true),
+                        Panel::Unavailable => meet("never read", true),
+                    });
+                }
+                boards.step(&app);
+            }
+        }
+        assert_eq!(met.len(), 6, "{met:?}");
+        assert!(met.values().all(|n| *n >= 20), "{met:?}");
+    }
+
+    /// A model that only factories of others use has its count and its speed
+    /// for everybody, as on the whole panel, and no name of a factory, a person
+    /// or a pool goes with it.
+    #[test]
+    fn a_stream_s_copy_names_nobody() {
+        let (_dir, app) = app();
+        let row = |more: Value| {
+            let mut row = json!({"factory": "acme-web", "person": "person-2", "pool": "side",
+                "model": "m1"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            row
+        };
+        let hour = |rate_sum: u64| {
+            row(
+                json!({"at": "2026-11-03T12", "requests": 1, "unknown": 0, "input": 1,
+                "output": 1, "cached": 0, "timed": 1, "rate_sum": rate_sum}),
+            )
+        };
+        let answer = json!({
+            "at": "2026-11-03T12:00:00Z", "live_at": null, "behind_bytes": 0,
+            "in_flight": [row(json!({"requests": 2}))], "last_5m": [],
+            "hours": [hour(10_000), hour(30_000)], "days": [], "unreadable": 0,
+            "first_error": null,
+        });
+        app.set_usage(serde_json::from_value(answer).unwrap(), net::now())
+            .unwrap();
+        for (who, person, may) in readers() {
+            let reads = may.has("acme-web");
+            let seen = Seen::of(Arc::clone(&app), person.as_ref(), may);
+            seen.live_view(|panel, _| {
+                let (flights, _) = live_parts(panel).unwrap();
+                assert!(flights.contains("≈ 40 tok/s"), "{who}: {flights}");
+                let Panel::Read { usage, .. } = panel else {
+                    panic!("{who}: it was read");
+                };
+                assert_eq!(usage.hours.len(), 1, "{who}");
+                let held = json!(usage.answer()).to_string();
+                for name in ["acme-web", "person-2", "side"] {
+                    assert_eq!(held.contains(name), reads, "{who}: {name}: {held}");
+                }
+                assert!(!json!(usage.hours).to_string().contains("acme-web"));
+            });
+        }
+    }
+
+    /// The landing page's stream looks at the few rows that it draws, however
+    /// long the lists of the hours, the days and the minutes are.
+    #[tokio::test]
+    async fn a_stream_leaves_the_long_lists_alone() {
+        let (_dir, app) = app();
+        let mut boards = Boards(5);
+        let mut answer = boards.answer();
+        while answer.hours.len() < 20 || answer.in_flight.is_none() {
+            answer = boards.answer();
+        }
+        let short = answer.in_flight.iter().flatten().count() + answer.last_5m.len();
+        answer.hours = vec![answer.hours; 100].concat();
+        app.set_usage(answer, net::now()).unwrap();
+        let seen = app.seen_here(None).await.ok().unwrap();
+        let (all, whole) = rows_in(|| seen.usage_view(|panel, _| live_parts(panel)));
+        assert!(all > 2000, "{all}");
+
+        let before = ROWS.get();
+        let ask = super::super::AxumRequest::new(axum::body::Body::empty());
+        let answer = super::super::h_landing_live(axum::extract::State(Arc::clone(&app)), ask);
+        let mut body = answer.await.into_body();
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, super::super::second(whole.unwrap()));
+        let looked = ROWS.get() - before;
+        assert!(looked > 0, "the stream is drawn on this thread");
+        assert!(looked <= short + MODELS.len(), "{looked} rows");
+    }
+
+    /// Whoever draws the token use holds up nobody who reads or sets it.
+    #[test]
+    fn a_drawing_does_not_hold_the_board() {
+        let (_dir, app) = app();
+        let mut boards = Boards(3);
+        app.set_usage(boards.answer(), net::now()).unwrap();
+        app.board().set_live(boards.line(), net::now());
+        let free = || app.board.usage.try_lock().is_ok();
+        let seen = Seen::of(Arc::clone(&app), None, Readable::all());
+        assert!(seen.usage_view(|_, _| free()));
+        assert!(seen.live_view(|_, _| free()));
+        assert!(app.factory_view("acme-web", |_| free()));
     }
 }

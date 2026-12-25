@@ -10,11 +10,12 @@
 //! converted field by field. The usage and the line of seconds are converted
 //! once as they arrive ([`Kept`]), since a page draws them every second.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use interface_model::reading;
 pub use interface_model::status::View;
-use interface_model::usage::{LiveLine, Usage};
+use interface_model::usage::{Answer, Group, LiveLine, Usage};
 use interface_model::{Endpoint, Known, LineRows, activity as acts};
 
 use workshop_sync::{ActivityKept, FailureKind};
@@ -173,15 +174,92 @@ pub fn activity(k: &ActivityKept) -> acts::Kept {
 }
 
 /// The gate's answer as the token panel reads it.
-pub fn usage_read(answer: &wire::Answer) -> Result<Usage, String> {
-    Usage::read(reread("the gate's usage", answer)?)
+pub fn usage_read(answer: &wire::Answer) -> Result<TokenUse, String> {
+    TokenUse::of(Usage::read(reread("the gate's usage", answer)?)?)
+}
+
+/// One answer of the gate: the two are made together, so neither is older
+/// than the other.
+#[derive(Clone)]
+pub struct TokenUse {
+    pub whole: Arc<Usage>,
+    /// What `usage::live_parts` draws from, each second for each open page.
+    pub streams: Arc<Usage>,
+}
+
+impl TokenUse {
+    fn of(whole: Usage) -> Result<TokenUse, String> {
+        let Answer {
+            at,
+            live_at,
+            behind_bytes,
+            in_flight,
+            last_5m,
+            last_60m: _,
+            minutes: _,
+            hours,
+            days: _,
+            by_issue: _,
+            unreadable,
+            first_error: _,
+        } = whole.answer();
+        // The block takes the speed of a model that has none in the last five
+        // minutes from its hours, all of them together.
+        let mut speeds: BTreeMap<&str, Group> = BTreeMap::new();
+        for r in hours {
+            let of_all = speeds.entry(&r.model).or_insert_with(|| Group {
+                at: r.at.clone(),
+                factory: String::new(),
+                person: spent::NO_PERSON.to_owned(),
+                pool: String::new(),
+                model: r.model.clone(),
+                issue: None,
+                requests: 0,
+                unknown: 0,
+                input: 0,
+                output: 0,
+                cached: 0,
+                timed: 0,
+                rate_sum: 0,
+            });
+            for (all, one) in [
+                (&mut of_all.requests, r.requests),
+                (&mut of_all.unknown, r.unknown),
+                (&mut of_all.input, r.input),
+                (&mut of_all.output, r.output),
+                (&mut of_all.cached, r.cached),
+                (&mut of_all.timed, r.timed),
+                (&mut of_all.rate_sum, r.rate_sum),
+            ] {
+                *all = all.saturating_add(one);
+            }
+        }
+        let streams = Usage::read(Answer {
+            at: at.clone(),
+            live_at: live_at.clone(),
+            behind_bytes: *behind_bytes,
+            in_flight: in_flight.clone(),
+            last_5m: last_5m.clone(),
+            last_60m: Vec::new(),
+            minutes: Vec::new(),
+            hours: speeds.into_values().collect(),
+            days: Vec::new(),
+            by_issue: BTreeMap::new(),
+            unreadable: *unreadable,
+            first_error: None,
+        })?;
+        Ok(TokenUse {
+            whole: Arc::new(whole),
+            streams: Arc::new(streams),
+        })
+    }
 }
 
 /// What the token panel draws, converted once as it arrives. The board
 /// keeps industry's own of both.
 #[derive(Default)]
 pub struct Kept {
-    usage: Mutex<Option<Arc<Usage>>>,
+    usage: Mutex<Option<TokenUse>>,
     live: Mutex<Option<Seconds>>,
 }
 
@@ -195,12 +273,12 @@ struct Seconds {
 
 impl Kept {
     /// Keeps `usage`, the answer the board keeps from now on.
-    pub fn set_usage(&self, usage: Arc<Usage>) {
+    pub fn set_usage(&self, usage: TokenUse) {
         *lock(&self.usage) = Some(usage);
     }
 
     /// The last answer kept.
-    pub fn usage(&self) -> Option<Arc<Usage>> {
+    pub fn usage(&self) -> Option<TokenUse> {
         lock(&self.usage).clone()
     }
 
