@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use crate::bounds::guest_limit;
 use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
 use crate::incus::IncusMachines;
-use crate::incus::factory::{Output, first_line};
+use crate::incus::factory::{Output, first_line, refusal, runs_tehas};
 use crate::incus::transport::Local;
 use crate::installed::{self, Install};
 pub use crate::machines::USER_BOUND;
@@ -1614,6 +1614,7 @@ fn asked(
     bound: Duration,
     cap: usize,
 ) -> io::Result<Output> {
+    let of_tehas = runs_tehas(&command);
     bounded::run(
         program,
         &mut command,
@@ -1622,16 +1623,21 @@ fn asked(
         bounded::Kill::Group,
         bounded::Out::Capture(cap),
     )
-    .map(to_output)
+    .map(|r| to_output(r, of_tehas))
     .map_err(|f| io::Error::new(f.kind, f.why))
 }
 
-/// What a kept run becomes for a caller: its exit code and the answer.
-fn to_output(r: bounded::Ran) -> Output {
+/// What a kept run becomes for a caller: its exit code and the answer. Of a
+/// factory's `tehas` it is the [`refusal`] that is kept of its error, of any
+/// other command the first line.
+fn to_output(r: bounded::Ran, of_tehas: bool) -> Output {
     Output {
         status: r.status.code(),
         stdout: r.stdout,
-        stderr: first_line(&r.stderr),
+        stderr: match of_tehas {
+            true => refusal(&r.stderr),
+            false => first_line(&r.stderr),
+        },
         stderr_bytes: r.stderr.len(),
     }
 }

@@ -17,7 +17,8 @@ use crate::archive;
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
 use crate::incus::factory::{
-    Backend, Factory, Output, installed_tehas, installed_tehas_script, no_program, stop_by_hand,
+    Backend, Factory, Output, first_said, installed_tehas, installed_tehas_script, no_program,
+    stop_by_hand,
 };
 use crate::installed::{self, Install, Untold};
 use crate::layout::{Layout, as_root};
@@ -260,16 +261,18 @@ fn never_ran(f: &ReadFailure) -> bool {
     }
 }
 
-/// The command a read of the factory failed on, and why.
+/// The command a read of the factory failed on, and why: the first line of
+/// what the machine said, since words are looked for in it.
 fn parts(f: &ReadFailure) -> (&str, &str) {
-    match f {
+    let (command, reason) = match f {
         ReadFailure::Failed {
             command, reason, ..
         }
         | ReadFailure::Unreadable {
             command, reason, ..
         } => (command, reason),
-    }
+    };
+    (command, first_said(reason))
 }
 
 /// The factory's user, when the read failed because the tehas program is

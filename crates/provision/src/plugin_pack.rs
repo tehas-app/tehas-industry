@@ -134,9 +134,10 @@ fn one_pack(dir: &Path) -> Result<PathBuf, String> {
 mod tests;
 
 /// Words of a factory or of its machine, for a person to read: one line of
-/// plain characters, cut where it goes on for too long.
+/// plain characters, cut where it goes on for too long. The two lines that
+/// may be kept of a command's error, each of 200 characters, fit.
 pub(crate) fn heard(words: &str) -> String {
-    const LONGEST: usize = 300;
+    const LONGEST: usize = 500;
     let mut plain = crate::releases::plain(words);
     if plain.len() > LONGEST {
         plain.truncate(LONGEST);

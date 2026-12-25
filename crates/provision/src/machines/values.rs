@@ -334,7 +334,8 @@ pub enum Who {
 /// What of a run's output is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keep {
-    /// Its output, and the first line of its standard error.
+    /// Its output, and the first line of its standard error; of a factory's
+    /// `tehas`, the line that says why it ended.
     FirstLine,
     /// The same, with neither read further than one byte past so many: a run
     /// that prints more is ended there.
@@ -362,8 +363,8 @@ pub struct Run {
 }
 
 impl Run {
-    /// `cmd` as `who`, kept as a question is: its output and the first line
-    /// of its standard error, within `within`.
+    /// `cmd` as `who`, kept as a question is ([`Keep::FirstLine`]), within
+    /// `within`.
     pub fn new(who: Who, cmd: GuestCommand, within: Duration) -> Run {
         Run {
             who,

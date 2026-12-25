@@ -453,6 +453,24 @@ pub(crate) fn exec(p: &Project, n: &str, run: &Run) -> Option<Line> {
     Some(Line::incus(p.first(out)))
 }
 
+/// The program that a line of [`exec`] runs as a user, or one that
+/// [`super::factory::Incus`] writes: the word after `runuser -u <user> --`,
+/// a limit in the machine and the environment. None for any other line.
+pub(crate) fn users_program<S: AsRef<str>>(args: &[S]) -> Option<&str> {
+    let mut words = args.iter().map(AsRef::as_ref);
+    words.find(|w| *w == RUNUSER)?;
+    words.find(|w| *w == "--")?;
+    let mut word = words.next()?;
+    if word == "timeout" {
+        // Its two words, the kill and the limit.
+        word = words.nth(2)?;
+    }
+    if word == ENV || word == "env" {
+        word = words.find(|w| !w.contains('='))?;
+    }
+    Some(word)
+}
+
 /// A run on the host itself as `user`: `runuser -u <user> -- <cmd...>`,
 /// which is no login, `cmd`'s first word the program. The one spelling of
 /// this line (IND-G3 host rows S2): a caller asks the machine port who and

@@ -2066,20 +2066,24 @@ fn a_factory_without_the_analytics_feature_is_skipped() {
 const SAYS_OFF: &str =
     "tehas analytics: analytics is off on this host (TEHAS_ANALYTICS=off); nothing is recorded";
 
+/// The runner may keep a line that tehas said before it, too.
 #[test]
 fn analytics_switched_off_is_not_a_failure() {
-    let d = dir();
-    let f = Fake::new();
-    analytics_steps(&f, "/var/tmp/industry-archive.exp");
-    f.containing("tehas analytics copy", out(78, "", SAYS_OFF));
-    run_archive(&f, d.path()).unwrap();
-    assert!(
-        !f.ran("analytics.db to /"),
-        "nothing is pulled: {:?}",
-        f.calls()
-    );
-    assert!(provision::pending(d.path(), "acme-web").unwrap().is_empty());
-    assert!(f.said().iter().any(|l| l.contains("off on the factory")));
+    let behind = format!("tehas: TEHAS_ENERGY is no longer read: it left core / {SAYS_OFF}");
+    for said in [SAYS_OFF, &behind] {
+        let d = dir();
+        let f = Fake::new();
+        analytics_steps(&f, "/var/tmp/industry-archive.exp");
+        f.containing("tehas analytics copy", out(78, "", said));
+        run_archive(&f, d.path()).unwrap();
+        assert!(
+            !f.ran("analytics.db to /"),
+            "nothing is pulled: {:?}",
+            f.calls()
+        );
+        assert!(provision::pending(d.path(), "acme-web").unwrap().is_empty());
+        assert!(f.said().iter().any(|l| l.contains("off on the factory")));
+    }
 }
 
 /// 78 is also settings that are missing or malformed: only the words of

@@ -1993,6 +1993,34 @@ async fn a_real_read_failure_of_an_instance_that_is_there_still_stops_a_drain() 
     assert!(!f.ran("tehas@a drain"));
 }
 
+/// The runner may keep two lines of a factory's `tehas`. The words for a
+/// machine with no instance count in the first alone: spread over both they
+/// are another failure, and the drain stops.
+#[tokio::test]
+async fn the_words_for_no_instance_are_read_in_one_line() {
+    let first = String::from("tehas: /home/tehas/.config/tehas/instance.env: line 3 does not read");
+    let f = Fake::default();
+    let spread = format!("{first} / cat: /tmp/x: No such file or directory");
+    f.answer("tehas@a limit --json", &[out(78, "", &spread)]);
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    assert!(e.contains(&format!("exit 78: {spread}")), "{e}");
+    assert!(!f.ran("tehas@a drain"));
+
+    let f = Fake::default();
+    let mut words = no_instance_limit();
+    words.stderr += " / tehas: run install.sh";
+    f.answer("tehas@a limit --json", &[words]);
+    drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap();
+    assert!(!f.ran("tehas@a drain"));
+
+    let f = Fake::default();
+    let mut words = no_program();
+    words.stderr += " / more";
+    f.answer("tehas@a limit --json", &[words]);
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    assert!(e.contains("failed to execute"), "{e}");
+}
+
 /// The stop of a half-created machine is idempotent: the status read's
 /// own words for a machine whose dispatcher never ran stop it through
 /// the port and exit as done.

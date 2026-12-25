@@ -211,16 +211,23 @@ pub(crate) fn already(out: &Output) -> bool {
 
 /// Incus's own refusal of an `exec`, told apart from a guest command that
 /// exits 1 and prints an `Error:` line of its own: exit 1 and one of Incus's
-/// own lines as the first line of standard error (all the runner keeps),
+/// own lines as the first line the runner keeps of standard error,
 /// matched whole. A guest's `Error: ... permission denied` is the guest's
 /// answer.
 pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
-    let e = out.stderr.as_str();
     if out.status != Some(1) {
         return None;
     }
+    let e = super::factory::first_said(&out.stderr);
     let incus = instance_not_found(e) || e == "Error: Instance is not running" || daemon_down(e);
-    incus.then(|| failed(out, what))
+    incus.then(|| {
+        let own = Output {
+            status: out.status,
+            stderr: e.to_owned(),
+            ..Output::default()
+        };
+        failed(&own, what)
+    })
 }
 
 /// The state query's answer for a machine that is not there: exit 1 and
@@ -399,6 +406,17 @@ mod tests {
         ));
         let f = failed(&out(1, "Error: boom"), Some("incus start"));
         assert_eq!(f.to_string(), "incus start: exit 1: Error: boom");
+    }
+
+    /// The runner keeps a second line of a factory's `tehas` behind the
+    /// first. Incus's own refusal is read from the first alone, whole.
+    #[test]
+    fn a_refused_exec_is_read_from_the_first_line_alone() {
+        let gone = "Error: Instance not found";
+        let f = exec_refused(&out(1, &format!("{gone} / more")), None);
+        assert!(matches!(f, Some(Fault::NotFound(_))), "{f:?}");
+        let f = exec_refused(&out(1, &format!("tehas: no / {gone}")), None);
+        assert!(f.is_none(), "{f:?}");
     }
 
     /// Only Incus's own line for the instance's absence says the machine
