@@ -484,6 +484,8 @@ fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>
     // the environment `mw-env.sh` left, not from flags.
     match args.split_first().map(|(v, r)| (v.as_str(), r)) {
         Some(("mem", rest)) => return mem_verb(rest, &get),
+        // Of `industry workshop create` alone, so in no usage.
+        Some(("memory-part", rest)) => return memory_part(rest),
         Some(("reserved", rest)) => {
             return ExitCode::from(reserved_run(rest, &get, &held_line));
         }
@@ -551,6 +553,28 @@ fn mem_verb(args: &[String], get: &impl Fn(&str) -> Option<String>) -> ExitCode 
             if !stop.why.is_empty() {
                 eprintln!("{}", stop.why);
             }
+            ExitCode::from(stop.code)
+        }
+    }
+}
+
+/// One factory's part of a memory that several wrote, given on standard
+/// output or taken from standard input.
+fn memory_part(args: &[String]) -> ExitCode {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match args[..] {
+        ["give", factory, from, scratch] => {
+            let (from, scratch) = (from.as_ref(), scratch.as_ref());
+            mem::give_part(from, scratch, factory, &mut std::io::stdout().lock())
+        }
+        ["holds", at] => mem::standing_holds(at.as_ref()).map(|holds| print!("{holds}")),
+        ["take", factory, to] => mem::take_part(to.as_ref(), factory, &mut std::io::stdin().lock()),
+        _ => Err(mem::Stop::usage()),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(stop) => {
+            eprintln!("industry-millwright: memory-part: {}", stop.why);
             ExitCode::from(stop.code)
         }
     }

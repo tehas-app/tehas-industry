@@ -21,7 +21,7 @@ use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::{MachineState, Target};
 use service_containers::workshop::{
-    Alone, Stop, program_down_command, program_out, workshop_is_down,
+    Alone, Stop, program_down_command, program_out, say_holds, workshop_is_down,
 };
 
 /// The programs every release has had, there on any host `init` set up.
@@ -2141,8 +2141,12 @@ fn workshop<R: Runner>(
     }
     if older {
         // Its own create knows nothing of what this release makes for the
-        // program, so nothing of that may stand when it runs.
-        program_out()
+        // program and for each factory, so nothing of that may stand when it
+        // runs. The holds are said while their users' programs are there.
+        let of_the_chat = current.workshop.iter().flat_map(|w| &w.factories);
+        let factories: Vec<String> = of_the_chat.cloned().collect();
+        say_holds(r, &factories, say)
+            .and_then(|()| program_out())
             .and_then(|steps| run_steps(r, &steps, say))
             .map_err(|e| {
                 let run = in_container_as(r, &program_down_command());

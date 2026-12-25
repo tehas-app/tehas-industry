@@ -13,7 +13,7 @@ use provision::{Call, Ended, FakeMachines, GuestPath, Keep, Ran, Said, Service, 
 use provision::{Fault, Op, Refusal, Times};
 use service_containers::names;
 use service_containers::workshop::{
-    Alone, PROGRAM, PROGRAM_USER, SECRETS, ServedBy, Stop, alone, annexes_led_past,
+    Alone, Mill, PROGRAM, PROGRAM_USER, SECRETS, ServedBy, Stop, alone, annexes_led_past,
     annexes_unheard, nobody_answers, people_wait, program_units,
 };
 
@@ -513,11 +513,12 @@ fn is_whole(state: &State, by: ServedBy, what: &str) {
     assert!(!state.has(WAITS_FILE), "{what}: requests wait");
     let caddy = state.caddy.as_ref().expect("Caddy's names");
     assert_eq!(caddy.contains(TO_THE_PORT), on, "{what}: {caddy}");
-    for (name, _) in program_units("0.0.0.0:8490".parse().unwrap()) {
+    let mills = [Mill::of("acme-web")];
+    for (name, _) in program_units("0.0.0.0:8490".parse().unwrap(), &mills) {
         let at = format!("{UNITS}/{name}");
-        if on || !name.contains("mill") {
-            assert_eq!(state.has(&at), on, "{what}: {at}");
-        }
+        // The queue's sockets are there whoever has the address.
+        let there = on || name.contains("mill");
+        assert_eq!(state.has(&at), there, "{what}: {at}");
     }
 }
 
@@ -658,6 +659,66 @@ fn the_names_change_right_before_the_workshop_stops() {
     assert_eq!(told(&said), None, "{said:#?}");
     let applied = "workshop's files, programs and skills: already applied";
     assert!(said.iter().any(|l| l == applied), "{said:#?}");
+}
+
+/// The factories have their parts of the memory before Caddy starts for that
+/// run. Where one does not get its part, the run stops with the names and the
+/// workshop as they were, and says what to do.
+#[test]
+fn a_part_that_fails_stops_before_the_names_change() {
+    let w = named_world();
+    let mut state = State::new();
+    runs(&mut state, &w, OFF, None).0.unwrap();
+    let was = tree(&w.l.root);
+    let f = host(&Arc::new(Mutex::new(state.clone())), &w, None);
+    run_served_by(ON, &f, &w).unwrap();
+    let ran = f.ran();
+    let at = |what: &str| ran.iter().position(|line| line.contains(what)).unwrap();
+    assert!(
+        at(" part acme-web ") < at("systemctl restart caddy"),
+        "{ran:#?}"
+    );
+
+    put_back(&w.l.root, &was);
+    let f = host(&Arc::new(Mutex::new(state)), &w, None);
+    f.fail(" part acme-web ");
+    let Err(Stop::Failed(why)) = run_served_by(ON, &f, &w) else {
+        panic!("the run went on: {:#?}", f.ran());
+    };
+    assert!(why.contains("the chats that could start still do"), "{why}");
+    let ran = f.ran();
+    let stops = format!("systemctl stop {WORKSHOP}");
+    for not in ["systemctl restart caddy", stops.as_str()] {
+        assert!(!ran.iter().any(|line| line.contains(not)), "{ran:#?}");
+    }
+}
+
+/// A run that stops at Caddy's start has the factories' sockets already and has
+/// not stopped the workshop. It says which chats start until a run goes through.
+#[test]
+fn a_run_that_stops_at_caddy_says_which_chats_start() {
+    let w = named_world();
+    let mut state = State::new();
+    runs(&mut state, &w, OFF, None).0.unwrap();
+    let f = host(&Arc::new(Mutex::new(state)), &w, None);
+    f.fail("systemctl restart caddy");
+    let Err(Stop::Failed(why)) = run_served_by(ON, &f, &w) else {
+        panic!("the run went on: {:#?}", f.ran());
+    };
+    for words in [
+        "sudo journalctl -u caddy says why",
+        "; on the first run no chat starts until a run goes through; on a later one the chats \
+         that could start still do",
+    ] {
+        assert!(why.contains(words), "{words}: {why}");
+    }
+    let ran = f.ran();
+    let has = |what: &str| ran.iter().any(|line| line.contains(what));
+    assert!(
+        has("systemctl restart industry-agent-96de3724.socket"),
+        "{ran:#?}"
+    );
+    assert!(!has(&format!("systemctl stop {WORKSHOP}")), "{ran:#?}");
 }
 
 /// At every line of the run that turns it on an `init` finds the container

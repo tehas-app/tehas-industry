@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, BODY_MAX};
-use workshop::{MILL_SOCKET, MillSocket, ProgramSocket, serve_mill, serve_program};
+use workshop::{MillSocket, ProgramSocket, mill_socket, serve_mill, serve_program};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Kind, Sink};
 use workshop_sync::Store;
@@ -75,7 +75,7 @@ impl Workshop {
             tokio::spawn(serve_mill(
                 Arc::clone(&app),
                 MillSocket {
-                    name: MILL_SOCKET.to_owned(),
+                    name: mill_socket(FACTORY),
                     listener,
                     uid,
                 },
@@ -96,6 +96,20 @@ impl Workshop {
     fn sign_in(&self) {
         let origin = format!("https://{LANDING}");
         self.app.sign_in_with(Arc::new(Auth::new(Sites { origin })));
+    }
+
+    /// A socket for `factory`'s sessions, which this user may ask on.
+    fn socket_of(&self, factory: &str) -> String {
+        let name = mill_socket(factory);
+        let listener = std::os::unix::net::UnixListener::bind(self.at(&name)).unwrap();
+        let uid = own_uid();
+        let socket = MillSocket {
+            name: name.clone(),
+            listener,
+            uid,
+        };
+        tokio::spawn(serve_mill(Arc::clone(&self.app), socket));
+        name
     }
 
     fn at(&self, socket: &str) -> PathBuf {
@@ -345,6 +359,26 @@ async fn with_the_socket_a_move_at_the_people_s_address_is_a_window_s() {
     assert_eq!(w.agent(FACTORY, "POST", &pin(10)).await.0, 200);
 }
 
+/// Each factory's socket is for that factory's queue alone. Another's is not
+/// there, read or moved, in the words for a name that nobody has.
+#[tokio::test]
+async fn a_factorys_socket_has_no_queue_but_that_factorys() {
+    let w = Workshop::with(None, None).await;
+    let another = w.socket_of("acme-api");
+    for (method, body) in [("GET", ""), ("POST", pin(10).as_str())] {
+        let ask = |factory: &str| {
+            let path = workshop::mill_queue(factory);
+            let another = &another;
+            let w = &w;
+            async move { w.on(another, method, &path, &[("host", "x")], body).await }
+        };
+        let (status, said) = ask(FACTORY).await;
+        assert_eq!(status, 404, "{said}");
+        assert_eq!(ask("nobody-has-this").await, (status, said));
+    }
+    assert!(w.priority().is_empty());
+}
+
 /// The people's address asks for a window from the moment the agent's socket
 /// is given to be served, before anything runs there.
 #[tokio::test]
@@ -355,7 +389,7 @@ async fn the_people_s_address_asks_for_a_window_once_serve_mill_is_called() {
     let _never_polled = serve_mill(
         Arc::clone(&w.app),
         MillSocket {
-            name: MILL_SOCKET.to_owned(),
+            name: mill_socket(FACTORY),
             listener,
             uid,
         },

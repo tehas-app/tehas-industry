@@ -6,10 +6,10 @@ use std::path::Path;
 
 use provision::{Ended, Fault, GuestPath, Presence, Ran, Said, Service, Target};
 use service_containers::workshop::{
-    self, AILS_SH, ANSWERS_SH, FromHost, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers,
-    PROGRAM, PROGRAM_USER, SERVED_BY, SET_LIMIT_SH, ServedBy, Stop, USERS_APART_SH, nobody_answers,
-    people_wait, program_down_sh, program_is_out_sh, program_units, program_waits_sh, quoted,
-    switch_down_sh,
+    self, AILS_SH, ANSWERS_SH, FromHost, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, Mill,
+    NobodyAnswers, PROGRAM, PROGRAM_USER, SERVED_BY, SET_LIMIT_SH, ServedBy, Stop, USERS_APART_SH,
+    nobody_answers, people_wait, program_down_sh, program_is_out_sh, program_units,
+    program_waits_sh, quoted, switch_down_sh,
 };
 
 use crate::common::Fake;
@@ -25,8 +25,10 @@ const CADDY: &str = "systemctl restart caddy";
 /// The step after which people's requests wait and the program does not run.
 const WAIT: &str = "wait /etc/systemd/system /usr/local/bin/industry-interface \
                     /var/lib/industry-workshop.applied /run/systemd/system";
-/// The drop-in that hands the workshop the queue's socket.
+/// The drop-in that hands the workshop the queue's sockets.
 const MILLS: &str = "industry-workshop.service.d/mills.conf";
+/// The unit of the socket for the queue of the world's one factory.
+const QUEUE: &str = "industry-workshop-mill-96de3724.socket";
 const WAITS_FILE: &str = "industry-interface.service.d/zzzz-waits.conf";
 const TAKE_AWAY: &str = "take-down /etc/systemd/system /usr/local/bin/industry-interface \
                          /var/lib/industry-workshop.applied";
@@ -67,13 +69,14 @@ pub(crate) fn run_saying(
         repo: &w.repo,
         keys: workshop::Keys::under(&alone, &read),
         skills,
+        new_gate_key: false,
     };
     workshop::create_served_by(by, f, &host, say)
 }
 
 /// The units for the address of the world's settings.
 fn units_here() -> Vec<(String, String)> {
-    program_units("0.0.0.0:8490".parse().unwrap())
+    program_units("0.0.0.0:8490".parse().unwrap(), &[Mill::of("acme-web")])
 }
 
 fn first(w: &World) -> Fake {
@@ -126,8 +129,7 @@ fn where_it_is_off_nothing_of_the_program_is_made() {
             [
                 PROGRAM,
                 "industry-workshop-ui",
-                "industry-workshop-mill",
-                "/run/industry/",
+                "/run/industry/ui",
                 "let-go",
             ]
             .iter()
@@ -141,6 +143,7 @@ fn where_it_is_off_nothing_of_the_program_is_made() {
         "http://192.0.2.1:1",
         "https://o.example",
         "192.0.2.1".parse().unwrap(),
+        &[],
     ) {
         assert!(!text.contains("Sockets="), "{name}");
         assert!(!text.contains(PROGRAM), "{name}");
@@ -163,7 +166,7 @@ fn where_it_is_on_everything_is_made_in_order() {
         "install -d -m 0755 -o root -g root /etc/systemd/system/industry-interface.service.d",
         "rm -f -- /var/lib/industry-workshop.applied",
         program.as_str(),
-        "put workshop:/etc/systemd/system/industry-workshop-mill.socket root:root 0644",
+        "put workshop:/etc/systemd/system/industry-workshop-mill-96de3724.socket root:root 0644",
         "put workshop:/etc/systemd/system/industry-workshop.service.d/mills.conf root:root 0644",
         "put workshop:/etc/systemd/system/industry-interface.service root:root 0644",
         "put workshop:/etc/systemd/system/industry-workshop-ui.socket root:root 0644",
@@ -454,8 +457,7 @@ fn the_program_goes_before_the_names_are_written() {
 /// stays, another of its kind too, and with these alone there is nothing to do.
 #[test]
 fn a_run_with_it_off_leaves_the_queue_s_sockets() {
-    let of_a_factory = "industry-workshop-mill-96de3724.socket";
-    let mills = [MILLS, "industry-workshop-mill.socket", of_a_factory];
+    let mills = [MILLS, QUEUE, "industry-workshop-mill-e3ac557f.socket"];
     let switch = all_and_parts().remove(0);
     for held in [true, false] {
         for there in [&switch[..], &[]] {
@@ -573,9 +575,17 @@ fn a_container_without_systemd_s_folder_is_not_taken_as_cleared() {
     assert!(!inside.caddyfile.exists());
 }
 
-/// A run that took nothing away stopped nothing, and says nothing of it.
+/// A run that took nothing of the program away stops the workshop for its
+/// sockets all the same: where it ends with the workshop stopped it says so,
+/// and where the workshop runs it does not.
 #[test]
-fn a_run_that_took_nothing_away_does_not_say_the_workshop_is_stopped() {
+fn a_run_that_took_nothing_away_says_whether_the_workshop_is_stopped() {
+    for (code, says) in [(3, true), (0, false)] {
+        took_nothing_away(code, says);
+    }
+}
+
+fn took_nothing_away(code: i32, says: bool) {
     let w = full_world();
     let inside = Inside::new(&w, &[]);
     std::fs::remove_file(inside.mark()).unwrap();
@@ -583,13 +593,13 @@ fn a_run_that_took_nothing_away_does_not_say_the_workshop_is_stopped() {
     f.fail(RESTART);
     f.answer(
         &["systemctl is-active --quiet industry-workshop.service"],
-        3,
+        code,
         "",
     );
     let Err(Stop::Failed(e)) = run_off(&f, &w) else {
         panic!("it went on")
     };
-    assert!(!e.contains("the workshop is stopped"), "{e}");
+    assert_eq!(e.contains("the workshop is stopped"), says, "{e}");
 }
 
 /// Wherever a run ends early, from the taking away to the workshop's start, no
@@ -821,7 +831,7 @@ fn a_boot_while_people_wait_leaves_the_workshop_no_socket() {
     for gone in [
         "industry-workshop.service.d/interface.conf",
         "industry-workshop-ui.socket",
-        "industry-workshop-mill.socket",
+        QUEUE,
         "industry-workshop-annex.socket",
     ] {
         assert!(!inside.at(gone).exists(), "{gone}");
@@ -984,11 +994,7 @@ fn the_units_hand_each_socket_to_its_one_user() {
     let units = units_here();
     for (name, socket, group) in [
         ("industry-workshop-ui.socket", "ui", PROGRAM_USER),
-        (
-            "industry-workshop-mill.socket",
-            "mill",
-            workshop::AGENT_USER,
-        ),
+        (QUEUE, "mill-96de3724", "mill-96de3724"),
     ] {
         for line in [
             format!("ListenStream=/run/industry/{socket}.sock"),
@@ -1017,7 +1023,9 @@ fn the_units_hand_each_socket_to_its_one_user() {
         hands_over,
         "Sockets=industry-workshop-ui.socket industry-workshop-annex.socket",
     );
-    has(&units, MILLS, "Sockets=industry-workshop-mill.socket");
+    has(&units, MILLS, &format!("Sockets={QUEUE}"));
+    let factories = "Environment=\"INDUSTRY_WORKSHOP_MILLS=acme-web\"";
+    has(&units, MILLS, factories);
     let service = "industry-interface.service";
     // The image's generator undoes these, so the drop-in says them again.
     let again = "industry-interface.service.d/zzzz-interface.conf";
@@ -1070,7 +1078,7 @@ fn the_programs_unit_has_these_lines_and_no_other() {
             "industry-interface.service",
             "industry-interface.service.d/zzzz-interface.conf",
             MILLS,
-            "industry-workshop-mill.socket",
+            QUEUE,
         ]
     );
     assert_eq!(
@@ -1135,7 +1143,7 @@ fn the_programs_unit_has_these_lines_and_no_other() {
             "ProtectHome=yes",
             "InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop \
              -/var/lib/industry-workshop-keys -/var/lib/industry-workshop-agent \
-             -/var/lib/industry-workshop-relay",
+             -/var/lib/industry-mills -/var/lib/industry-workshop-relay",
             "InaccessiblePaths=-/run/systemd/resolve -/run/dbus",
             "PrivateTmp=yes",
             "PrivateDevices=yes",
@@ -1160,7 +1168,11 @@ fn the_programs_unit_has_these_lines_and_no_other() {
     );
     assert_eq!(
         unit_lines(&units[6].1),
-        ["[Service]", "Sockets=industry-workshop-mill.socket"]
+        [
+            "[Service]",
+            &format!("Sockets={QUEUE}"),
+            "Environment=\"INDUSTRY_WORKSHOP_MILLS=acme-web\"",
+        ]
     );
     assert_eq!(
         unit_lines(&units[5].1),
@@ -1184,6 +1196,18 @@ pub(crate) fn stand_ins(dir: &Path, scripts: &[(&str, String)]) -> String {
         testing::write_exe(&dir.join(name), &format!("#!/bin/sh\n{text}\n"));
     }
     format!("{}:/usr/bin:/bin", dir.display())
+}
+
+/// A stand-in for `runuser`: it runs what stands behind the first `--`.
+pub(crate) const RUNS_THE_REST: &str = "while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"";
+
+/// `line` run as a person pastes it into a shell, with the stand-ins of `path`.
+pub(crate) fn pasted(line: &str, path: &str) -> std::process::Output {
+    std::process::Command::new("/bin/sh")
+        .args(["-c", line])
+        .env("PATH", path)
+        .output()
+        .unwrap()
 }
 
 /// What `id` and `getent` answer about the program's user.
@@ -1295,8 +1319,8 @@ fn the_users_are_checked_one_by_one() {
 fn taking_it_away_leaves_nothing_and_stops_nothing_where_nothing_is() {
     takes_away(&switch_down_sh(), &switch_files(), "");
     let all: Vec<String> = units_here().into_iter().map(|(name, _)| name).collect();
-    let mill = "stop industry-workshop-mill.socket 9\n";
-    takes_away(&program_down_sh(), &all, mill);
+    let mill = format!("stop {QUEUE} 9\n");
+    takes_away(&program_down_sh(), &all, &mill);
 }
 
 /// The script `down` takes the files `goes` away, and stops the queue's socket
@@ -1332,7 +1356,12 @@ fn takes_away(down: &str, goes: &[String], mill: &str) {
         let did = std::process::Command::new("/bin/sh")
             .args(["-c", down, "take-down"])
             .arg("-units")
-            .args([&program, &mark, &dir.path().join("run")])
+            .args([
+                &program,
+                &mark,
+                &dir.path().join("run"),
+                &dir.path().join("homes"),
+            ])
             .current_dir(dir.path())
             .env("PATH", &path)
             .status()
@@ -1360,12 +1389,17 @@ fn takes_away(down: &str, goes: &[String], mill: &str) {
         write(name, "");
     }
     std::fs::write(&program, "").unwrap();
+    // The way back ends the factories' sessions too, once no socket starts one.
+    let sessions = match mill.is_empty() {
+        true => "",
+        false => "stop industry-agent-*@*.service 9\n",
+    };
     assert_eq!(
         take_away(),
         format!(
             "stop industry-interface.socket 9\nstop industry-interface.service 9\n\
              stop industry-workshop.service 9\nstop industry-workshop-ui.socket 9\n{mill}\
-             stop industry-workshop-annex.socket 9\n--quiet daemon-reload 1\n"
+             stop industry-workshop-annex.socket 9\n{sessions}--quiet daemon-reload 1\n"
         )
         .replace(" 9\n", &format!(" {}\n", goes.len() + 1))
     );
@@ -1522,7 +1556,7 @@ fn an_address_of_before_is_let_go_and_one_that_stays_is_not() {
         let _ = std::fs::remove_file(&log);
         std::fs::create_dir_all(&units).unwrap();
         if let Some(before) = before {
-            let (name, text) = &program_units(before.parse().unwrap())[1];
+            let (name, text) = &program_units(before.parse().unwrap(), &[])[1];
             std::fs::write(units.join(name), text).unwrap();
         }
         let did = std::process::Command::new("/bin/sh")
@@ -1649,10 +1683,12 @@ fn create_quotes_the_program_that_does_not_answer() {
             let what = what.to_owned();
             move |_, run, _, _| {
                 let line = run.cmd.args().join(" ");
-                if line == "is-failed industry-workshop-annex.socket" {
+                if line.starts_with("list-units")
+                    && line.ends_with(" industry-workshop-annex.socket")
+                {
                     return Some(Ran {
                         ended: Ended::Exit(0),
-                        stdout: b"failed\n".to_vec(),
+                        stdout: b"industry-workshop-annex.socket loaded failed failed x\n".to_vec(),
                         said: String::new(),
                     });
                 }
@@ -1892,7 +1928,7 @@ fn somebody_would_answer(there: &std::collections::BTreeSet<String>, what: &str)
                 .any(|k| l.starts_with(k))
         };
         let mut pulled = unit_lines(of(name)).into_iter().filter(pulls);
-        let but = "Sockets=industry-workshop-mill.socket";
+        let but = format!("Sockets={QUEUE}");
         let another = pulled.find(|l| name != MILLS || *l != but);
         assert_eq!(another, None, "{what}: {name} starts another");
     }
@@ -1937,7 +1973,7 @@ fn a_run_forward_cut_anywhere_leaves_somebody_to_answer() {
 fn a_way_back_cut_anywhere_leaves_somebody_to_answer() {
     let all: Vec<String> = units_here().into_iter().map(|(name, _)| name).collect();
     let all: Vec<String> = all.into_iter().chain([PROGRAM.to_owned()]).collect();
-    let mills = [MILLS, "industry-workshop-mill.socket"];
+    let mills = [MILLS, QUEUE];
     for (scripts, stays) in [
         (vec![program_waits_sh(), switch_down_sh()], &mills[..]),
         (vec![switch_down_sh()], &mills[..]),
@@ -1974,12 +2010,12 @@ fn a_way_back_cut_anywhere_leaves_somebody_to_answer() {
                     ("mkdir", counted("exec /bin/mkdir \"$@\"")),
                 ],
             );
-            let [units, program, mark, run_units] =
-                ["units", PROGRAM, "mark", "run"].map(|name| dir.path().join(name));
+            let [units, program, mark, run_units, homes] =
+                ["units", PROGRAM, "mark", "run", "homes"].map(|name| dir.path().join(name));
             let does = |script: &str| {
                 std::process::Command::new("/bin/sh")
                     .args(["-c", script, "script"])
-                    .args([&units, &program, &mark, &run_units])
+                    .args([&units, &program, &mark, &run_units, &homes])
                     .env("PATH", &path)
                     .status()
                     .unwrap()
@@ -2096,7 +2132,7 @@ fn taking_it_away_goes_through_no_link() {
     link(&other.join("nothing"), "industry-workshop-ui.socket");
     let did = std::process::Command::new("/bin/sh")
         .args(["-c", &program_down_sh(), "take-down"])
-        .args(["units", PROGRAM, "mark", "run"].map(|name| dir.path().join(name)))
+        .args(["units", PROGRAM, "mark", "run", "homes"].map(|name| dir.path().join(name)))
         .env("PATH", &path)
         .status()
         .unwrap();
@@ -2121,7 +2157,7 @@ fn a_run_forward_again_after_a_way_back_that_stopped_half_way() {
     let applied = f.input_of(APPLIED).expect("the mark");
     written_on_the_host(&f, &w);
     let command = workshop::program_down_command();
-    let mark_goes = command.ends_with(&format!(" {APPLIED} /run/systemd/system"))
+    let mark_goes = command.ends_with(&format!(" {APPLIED} /run/systemd/system /var/lib/tehas"))
         && command.contains("rm -f -- \"$3\"");
     let again = after(&w, if mark_goes { "" } else { &applied });
     let said = run_on(&again, &w).unwrap();
@@ -2160,4 +2196,358 @@ fn a_changed_program_is_applied() {
     let again = after(&w, &applied);
     run_on(&again, &w).unwrap();
     position(&again.ran(), RESTART);
+}
+
+/// The way back opens the folder of each agent's socket to all again, once no
+/// session runs: an earlier release leaves one that stands as it is, and its
+/// agent has another user. A link is not followed, and a `create` that leaves
+/// the address with the workshop leaves the folders as they are.
+#[test]
+fn the_way_back_opens_the_folders_of_the_agents_sockets() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (script, opens) in [(program_down_sh(), true), (switch_down_sh(), false)] {
+        let dir = testing::TestDir::new("agent-folders");
+        let at = |name: &str| dir.path().join(name);
+        for folder in ["units", "homes/a/agent", "homes/b", "homes/c", "theirs"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        let closed = std::fs::Permissions::from_mode(0o710);
+        for folder in ["homes/a/agent", "theirs"] {
+            std::fs::set_permissions(at(folder), closed.clone()).unwrap();
+        }
+        std::os::unix::fs::symlink(at("theirs"), at("homes/b/agent")).unwrap();
+        std::fs::write(at("units").join("industry-interface.socket"), "").unwrap();
+        let log = at("log");
+        let says = format!(
+            "echo \"$* $(stat -c %a '{}')\" >> '{}'",
+            at("homes/a/agent").display(),
+            log.display()
+        );
+        let path = stand_ins(&at("bin"), &[("systemctl", says)]);
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "take-down"])
+            .args(["units", PROGRAM, "mark", "run", "homes"].map(at))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let mode = |name: &str| std::fs::metadata(at(name)).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode("homes/a/agent"), if opens { 0o711 } else { 0o710 });
+        assert_eq!(mode("theirs"), 0o710, "a link was followed");
+        let told = std::fs::read_to_string(&log).unwrap();
+        let ended =
+            |l: &str| l.starts_with("stop industry-agent-*@*.service") && l.ends_with(" 710");
+        assert_eq!(told.lines().any(ended), opens, "{told}");
+    }
+}
+
+/// The way back as a person pastes it does what the upgrade's own step does,
+/// beside a template's file: systemd stops nothing by a template's name.
+#[test]
+fn the_way_back_that_a_person_pastes_goes_through() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = testing::TestDir::new("pasted-down");
+    let at = |name: &str| dir.path().join(name);
+    let ours = [
+        "industry-agent-96de3724.socket",
+        "industry-agent-96de3724@.service",
+        "industry-interface.socket",
+        "industry-workshop.service.d/mills.conf",
+    ];
+    for name in ours {
+        let unit = at("units").join(name);
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        std::fs::write(unit, "").unwrap();
+    }
+    std::fs::create_dir_all(at("homes/a/agent")).unwrap();
+    let closed = std::fs::Permissions::from_mode(0o710);
+    std::fs::set_permissions(at("homes/a/agent"), closed).unwrap();
+    let says = format!(
+        "echo \"$*\" >> '{}'; case \"$*\" in *@.service*) exit 1;; esac",
+        at("log").display()
+    );
+    let path = stand_ins(&at("bin"), &[("systemctl", says)]);
+    let mut line = workshop::program_down_command();
+    for (real, here) in [
+        ("/etc/systemd/system", "units"),
+        ("/run/systemd/system", "run"),
+        ("/usr/local/bin/industry-interface", "program"),
+        (APPLIED, "mark"),
+        ("/var/lib/tehas", "homes"),
+    ] {
+        assert!(line.contains(real), "{real}: {line}");
+        line = line.replace(real, &at(here).display().to_string());
+    }
+    let out = pasted(&line, &path);
+    let told = std::fs::read_to_string(at("log")).unwrap();
+    assert!(out.status.success(), "{out:?}: {told}");
+    let left: Vec<_> = ours
+        .iter()
+        .filter(|n| at("units").join(n).exists())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let mode = std::fs::metadata(at("homes/a/agent"))
+        .unwrap()
+        .permissions();
+    assert_eq!(mode.mode() & 0o7777, 0o711);
+    assert!(told.contains("stop industry-agent-*@*.service"), "{told}");
+}
+
+/// The guide has that command, for a way back that was cut.
+#[test]
+fn the_guide_has_the_way_back_that_a_person_pastes() {
+    let guide = include_str!("../../../../deploy/README.md");
+    let line = format!(" exec workshop -- {}", workshop::program_down_command());
+    let there = guide.lines().filter(|l| l.ends_with(&line)).count();
+    assert_eq!(there, 1, "{line}");
+}
+
+/// Each command of the guide that hands a script to the container's shell
+/// hands it over whole, and that shell can read it.
+#[test]
+fn the_guides_scripts_reach_the_container_whole() {
+    let guide = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../deploy/README.md"
+    ))
+    .unwrap()
+    .replace("<id>", "96de3724");
+    let dir = testing::TestDir::new("guide-scripts");
+    let got = dir.path().join("got");
+    let says = format!(
+        "while [ \"$1\" != -c ]; do shift; done; [ $# = 2 ] && printf %s \"$2\" > '{}'",
+        got.display()
+    );
+    let path = stand_ins(
+        &dir.path().join("bin"),
+        &[
+            ("sh", says.clone()),
+            ("bash", says.clone()),
+            ("runuser", says),
+        ],
+    );
+    let exec = " exec workshop -- ";
+    let heads: Vec<_> = guide.match_indices(exec).collect();
+    let mut seen = 0;
+    for (from, _) in heads {
+        // To the end of the line in a block, and of the quote in a sentence.
+        let start = guide[..from].rfind('\n').unwrap() + 1;
+        let before = guide[start..from].rsplit('`').next().unwrap();
+        let end = if before.len() == from - start {
+            '\n'
+        } else {
+            '`'
+        };
+        let line = guide[from + exec.len()..].split(end).next().unwrap();
+        // It has a law of its own, and words after its script.
+        if line == workshop::program_down_command() {
+            continue;
+        }
+        let Some((_, script)) = line.split_once("sh -c '") else {
+            continue;
+        };
+        let (script, rest) = script.rsplit_once('\'').unwrap_or_else(|| panic!("{line}"));
+        assert_eq!(rest, "", "{line}");
+        let out = pasted(line, &path);
+        assert!(out.status.success(), "{line}: {out:?}");
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), script);
+        let reads = std::process::Command::new("/bin/sh")
+            .args(["-n", "-c", script])
+            .status();
+        assert!(reads.unwrap().success(), "{script}");
+        seen += 1;
+    }
+    assert!(seen >= 5, "{seen}");
+}
+
+/// The guide's command that gives 2.1 the memory of 2.2, as it is pasted: each
+/// file is copied by its own user, a copy that did not come whole leaves
+/// nothing, and where it says so nothing is changed.
+#[test]
+fn the_guides_copy_of_the_memory_is_whole_or_not_there() {
+    let guide = include_str!("../../../../deploy/README.md");
+    let from = "/var/lib/industry-workshop-agent/memory";
+    let to = "/home/millwright/.local/share/millwright";
+    let command = |l: &&str| l.contains(from) && l.contains("memory.db.new");
+    let line = guide.lines().find(command).expect("the command");
+    let (_, line) = line.split_once(" exec workshop -- ").unwrap();
+    let whole = "of 2.2, whole";
+    let as_user = "echo \"$2\" >> \"$LOG\"; shift 3; exec \"$@\"";
+    // Reads the half and fails, where it is asked for a file.
+    let half = "[ $# = 0 ] && exec /bin/cat; head -c 4 \"$1\"; exit 1";
+    for (case, says) in [
+        ("good", None),
+        ("no memory on 2.1", None),
+        ("nobody", Some("")),
+        ("half", Some("was not copied: nothing changed")),
+        ("journal", Some("a write was cut")),
+        ("link", Some("no plain memory.db")),
+        ("again", Some("stands already")),
+    ] {
+        let dir = testing::TestDir::new("memory-back");
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir_all(at("from")).unwrap();
+        std::fs::create_dir_all(at("to")).unwrap();
+        let put = |name: &str, text: &str| std::fs::write(at(name), text).unwrap();
+        put("from/memory.db", whole);
+        put("to/memory.db", "of 2.1");
+        put("to/memory.db-journal", "its journal");
+        let runs = if case == "nobody" { "exit 0" } else { as_user };
+        let mut scripts = vec![("runuser", runs.to_owned())];
+        match case {
+            "no memory on 2.1" | "nobody" => std::fs::remove_dir_all(at("to")).unwrap(),
+            "half" => scripts.push(("cat", half.to_owned())),
+            "journal" => put("from/memory.db-journal", "x"),
+            "link" => {
+                std::fs::rename(at("from/memory.db"), at("other")).unwrap();
+                std::os::unix::fs::symlink(at("other"), at("from/memory.db")).unwrap();
+            }
+            "again" => put("to/memory.db.before", "kept"),
+            _ => {}
+        }
+        let held = || {
+            let there = std::fs::read_dir(at("to")).into_iter().flatten();
+            let there = there.map(|e| e.unwrap().path());
+            let mut all: Vec<_> = there
+                .map(|p| {
+                    let name = p.file_name().unwrap().to_str().unwrap().to_owned();
+                    (name, std::fs::read_to_string(p).unwrap())
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let before = held();
+        let path = stand_ins(&at("bin"), &scripts);
+        let line = line
+            .replace(from, &at("from").display().to_string())
+            .replace(to, &at("to").display().to_string());
+        let line = format!("export LOG='{}'; {line}", at("log").display());
+        let out = pasted(&line, &path);
+        let why = String::from_utf8_lossy(&out.stderr);
+        if let Some(says) = says {
+            assert!(why.contains(says), "{case}: {why}");
+            assert_eq!(held(), before, "{case}: {why}");
+            // With no user to run as, nothing was done: root does none of it.
+            assert_eq!(at("to").exists(), case != "nobody", "{case}: {why}");
+            assert_eq!(out.status.success(), case == "nobody", "{case}: {why}");
+            continue;
+        }
+        assert!(out.status.success(), "{case}: {why}");
+        let mut want = vec![("memory.db", whole)];
+        if case == "good" {
+            want.push(("memory.db.before", "of 2.1"));
+            want.push(("memory.db.before-journal", "its journal"));
+        }
+        let now = held();
+        let now: Vec<_> = now.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+        assert_eq!(now, want, "{case}");
+        let users = std::fs::read_to_string(at("log")).unwrap();
+        for user in ["workshop-agent", "millwright"] {
+            assert!(users.lines().any(|l| l == user), "{user}: {users}");
+        }
+    }
+}
+
+/// Cut between its last two renames that command leaves the copy beside its
+/// place, and the guide's next one, as it is pasted, puts it there. It never
+/// writes over a memory that stands. Cut before them, the command runs again.
+#[test]
+fn the_guides_copy_that_was_cut_is_put_in_its_place() {
+    let guide = include_str!("../../../../deploy/README.md");
+    let from = "/var/lib/industry-workshop-agent/memory";
+    let to = "/home/millwright/.local/share/millwright";
+    let dir = testing::TestDir::new("memory-back-cut");
+    let at = |name: &str| dir.path().join(name);
+    std::fs::create_dir_all(at("from")).unwrap();
+    std::fs::create_dir_all(at("to")).unwrap();
+    std::fs::write(at("from/memory.db"), "of 2.2, whole").unwrap();
+    std::fs::write(at("to/memory.db"), "of 2.1").unwrap();
+    let mut lines = guide.lines().filter(|l| l.contains("memory.db.new"));
+    let mut next = || {
+        let line = lines.find(|l| l.starts_with("sudo ")).expect("a command");
+        let (_, line) = line.split_once(" exec workshop -- ").unwrap();
+        line.replace(from, &at("from").display().to_string())
+            .replace(to, &at("to").display().to_string())
+    };
+    let (copies, puts) = (next(), next());
+    let runs = ("runuser", RUNS_THE_REST.to_owned());
+    let cut = "case \"$*\" in *memory.db.new*) exit 1;; esac; exec /bin/mv \"$@\"";
+    let path = stand_ins(&at("cut"), &[runs.clone(), ("mv", cut.to_owned())]);
+    assert!(!pasted(&copies, &path).status.success());
+    let read = |name: &str| std::fs::read_to_string(at("to").join(name)).ok();
+    let kept = Some("of 2.1".to_owned());
+    assert_eq!((read("memory.db"), read("memory.db.before")), (None, kept));
+
+    let path = stand_ins(&at("bin"), &[runs]);
+    let whole = Some("of 2.2, whole".to_owned());
+    assert!(pasted(&puts, &path).status.success());
+    assert_eq!(
+        (read("memory.db"), read("memory.db.new")),
+        (whole.clone(), None)
+    );
+    std::fs::write(at("to/memory.db.new"), "another").unwrap();
+    pasted(&puts, &path);
+    assert_eq!(read("memory.db"), whole);
+
+    // Killed in the copy, with no memory of 2.1: half of it is beside its place,
+    // nothing says that it was whole, and the command once more is the cure. The
+    // kill is for the whole group, so the command has one of its own.
+    for name in ["memory.db", "memory.db.before", "memory.db.new"] {
+        let _ = std::fs::remove_file(at("to").join(name));
+    }
+    let runs = ("runuser", RUNS_THE_REST.to_owned());
+    let half = "[ $# = 0 ] || { printf 'of 2.2'; exit; }; /bin/cat; kill -9 0";
+    let killed = stand_ins(&at("killed"), &[runs, ("cat", half.to_owned())]);
+    let killed = pasted(&format!("setsid -w {copies}"), &killed);
+    assert!(!killed.status.success());
+    let half = Some("of 2.2".to_owned());
+    assert_eq!((read("memory.db"), read("memory.db.new")), (None, half));
+    assert_eq!(read("memory.db.before"), None);
+    assert!(pasted(&copies, &path).status.success());
+    assert_eq!((read("memory.db"), read("memory.db.new")), (whole, None));
+}
+
+/// The way back takes out what an earlier release does not know: the units of
+/// each factory's sessions and of its queue's socket go in the same run,
+/// whichever factories there are, and a unit of another's stays.
+#[test]
+fn the_way_back_takes_out_the_units_of_every_factorys_sessions() {
+    let dir = testing::TestDir::new("mills-down");
+    let units = dir.path().join("units");
+    let log = dir.path().join("log");
+    let says = format!("echo \"$*\" >> '{}'", log.display());
+    let path = stand_ins(&dir.path().join("bin"), &[("systemctl", says)]);
+    let theirs = "industry-agent-of-somebody.service";
+    let ours = [
+        "industry-agent-96de3724.socket",
+        "industry-agent-96de3724@.service",
+        "industry-agent-96de3724@.service.d/zzzz-agent.conf",
+        "industry-agent-e3ac557f.socket",
+        "industry-workshop-mill-96de3724.socket",
+        "industry-workshop-mill-e3ac557f.socket",
+        "industry-workshop.service.d/mills.conf",
+    ];
+    for name in ours.iter().chain(&["industry-workshop.service", theirs]) {
+        let at = units.join(name);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, "").unwrap();
+    }
+    let did = std::process::Command::new("/bin/sh")
+        .args(["-c", &program_down_sh(), "take-down"])
+        .args(["units", PROGRAM, "mark", "run", "homes"].map(|name| dir.path().join(name)))
+        .env("PATH", &path)
+        .status()
+        .unwrap();
+    assert!(did.success());
+    let left: Vec<_> = ours.iter().filter(|n| units.join(n).exists()).collect();
+    assert!(left.is_empty(), "left for the earlier release: {left:#?}");
+    assert!(units.join(theirs).exists());
+    let told = std::fs::read_to_string(&log).unwrap();
+    for socket in ours.iter().filter(|n| n.ends_with(".socket")) {
+        assert!(told.contains(&format!("stop {socket}")), "{socket}: {told}");
+    }
+    // The earlier release's fence knows no user of a factory's sessions.
+    let sessions = |l: &str| l.contains("stop") && l.contains("industry-agent-*@*.service");
+    assert!(told.lines().any(sessions), "a session runs on: {told}");
 }

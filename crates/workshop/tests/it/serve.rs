@@ -711,10 +711,11 @@ async fn without_chat_is_78() {
 /// this has nothing to ask.
 #[tokio::test]
 async fn a_socket_with_no_user_to_ask_on_it_is_78() {
-    use workshop::{AGENT_USER, MILL_SOCKET, PROGRAM_SOCKET, PROGRAM_USER};
+    use workshop::{PROGRAM_SOCKET, PROGRAM_USER, mill_socket};
     no_user_to_ask(PROGRAM_SOCKET, PROGRAM_USER).await;
-    if workshop::user_named(AGENT_USER).unwrap().is_none() {
-        no_user_to_ask(MILL_SOCKET, AGENT_USER).await;
+    let mill = mill_socket(FACTORY);
+    if workshop::user_named(&mill).unwrap().is_none() {
+        no_user_to_ask(&mill, &mill).await;
     }
 }
 
@@ -723,6 +724,7 @@ async fn no_user_to_ask(name: &str, user: &str) {
     s.fakes();
     let secrets = s.secrets();
     let (mut c, _) = s.handed(&secrets, name, "$$");
+    c.env("INDUSTRY_WORKSHOP_MILLS", FACTORY);
     // One that starts after all would run for ever.
     let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await;
     let out = out.expect("it runs, with one socket alone").unwrap();

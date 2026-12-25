@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use sha2::{Digest as _, Sha256};
 use tehas_adapter_api::credential::AdapterCredentials;
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::{Serve, Socket};
@@ -199,22 +200,46 @@ pub fn adapter_rows(
     Ok((rest, rows))
 }
 
-/// The user whose programs reach a row by the agent's socket alone: the
-/// agent sessions of the workshop's container (DS2 3.6).
+/// The user of every agent session of the workshop's container before each
+/// factory's had their own ([`is_mill_user`]).
 pub const AGENT_USER: &str = "workshop-agent";
 
-/// Whether `uid` is the agent's user, as `passwd` (`/etc/passwd` text)
-/// names it: the row of that name, with that uid. A file with no such row
-/// names no agent.
+/// The identifier a factory's own sessions go by in the workshop's container:
+/// the first eight hex digits of the sum of `mill/<factory>`, as a row's is of
+/// its place and its repository.
+pub fn mill_id(factory: &str) -> String {
+    let sum = format!("{:x}", Sha256::digest(format!("mill/{factory}")));
+    sum.chars().take(8).collect()
+}
+
+/// Whether `name` is that of the user of one factory's agent sessions in the
+/// workshop's container: `mill-` and the factory's eight hex digits.
+pub fn is_mill_user(name: &str) -> bool {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    name.strip_prefix("mill-")
+        .is_some_and(|id| id.len() == 8 && id.bytes().all(hex))
+}
+
+/// The variable by which the workshop's unit names the factories whose queue has
+/// a socket. It stands in the drop-in that hands the sockets over, so the two
+/// change together.
+pub const MILLS_ENV: &str = "INDUSTRY_WORKSHOP_MILLS";
+
+/// Whether `uid` is an agent's user, whose programs reach a row by the
+/// agent's socket alone (DS2 3.6), as `passwd` (`/etc/passwd` text) names it:
+/// a row of such a name, with that uid. A file with no such row names no
+/// agent.
 pub fn is_agent(passwd: &str, uid: u32) -> bool {
     passwd.lines().any(|line| {
         let mut fields = line.split(':');
-        fields.next() == Some(AGENT_USER)
+        fields
+            .next()
+            .is_some_and(|name| name == AGENT_USER || is_mill_user(name))
             && fields.nth(1).and_then(|u| u.parse::<u32>().ok()) == Some(uid)
     })
 }
 
-/// Whether this process runs as the agent's user: its own uid, as the
+/// Whether this process runs as an agent's user: its own uid, as the
 /// kernel gives it in the owner of `/proc/self`, against the passwd file.
 /// Nothing it was told decides it. A process that cannot say is not the
 /// agent's, and the folder of the five then keeps it out on its own.
@@ -239,7 +264,7 @@ impl Sites {
     /// tehas state folder. Err, in plain words the caller exits 78 on:
     /// the file does not read, or the state folder is no folder.
     ///
-    /// A program of the agent's user ([`AGENT_USER`]) gets the agent's
+    /// A program of an agent's user ([`is_agent`]) gets the agent's
     /// sites ([`Self::agent_at`]): it reaches a row by the agent's socket
     /// alone.
     pub fn open() -> Result<Sites, String> {
@@ -1777,6 +1802,27 @@ mod tests {
             "workshop-agent:x:991x:991::/:/bin/sh\n",
             991
         ));
+    }
+
+    /// The user of each factory's sessions is an agent's too: `mill-` and
+    /// eight hex digits, a name that only `workshop create` gives.
+    #[test]
+    fn the_user_of_a_factorys_sessions_is_an_agents() {
+        let row = |name: &str| format!("{name}:x:993:993::/:/usr/sbin/nologin\n");
+        assert!(super::is_agent(&row("mill-96de3724"), 993));
+        assert!(!super::is_agent(&row("mill-96de3724"), 994));
+        for other in [
+            "mill-",
+            "mill-96de372",
+            "mill-96de37245",
+            "mill-96DE3724",
+            "mill-96de372g",
+            "a-mill-96de3724",
+            "millwright",
+            "tehas-ad-96de3724",
+        ] {
+            assert!(!super::is_agent(&row(other), 993), "{other}");
+        }
     }
 
     /// The agent's sites send the agent's words alone, whatever actor a

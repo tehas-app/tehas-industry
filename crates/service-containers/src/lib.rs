@@ -7,6 +7,7 @@
 //! of its own.
 
 mod annex;
+mod chat_keys;
 mod fence;
 mod gone;
 mod machine;
@@ -18,6 +19,7 @@ pub mod toolchain;
 mod whose;
 pub mod workshop;
 
+pub use chat_keys::chat_keys_left;
 pub use fence::{
     fence_problem, nftables_first, nftables_unavailable, records_shut, runs as workshop_runs,
 };

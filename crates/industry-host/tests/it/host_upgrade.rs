@@ -5500,6 +5500,56 @@ fn the_way_back_takes_the_program_out_of_the_container() {
     }
 }
 
+/// Before the way back takes anything out, the holds that stand on this release
+/// are said: the earlier one reads the memory of before and knows none that
+/// was set since. A memory that does not read is said and stops nothing.
+#[test]
+fn the_way_back_says_the_holds_that_stand_first() {
+    let holds = "hold 7 on all, set by kim, until \u{1b}[2JMonday: wait\n";
+    for (code, says) in [
+        (
+            0,
+            "acme-web: a hold stands: \"hold 7 on all, set by kim, until ",
+        ),
+        (1, "acme-web: its holds do not read: "),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        h.port().answer(
+            &workshop(),
+            &provision::Who::User {
+                name: provision::UserName::new("mill-96de3724").unwrap(),
+                session: None,
+            },
+            &provision::GuestCommand::new(
+                "/usr/local/bin/industry-millwright",
+                &[
+                    "memory-part",
+                    "holds",
+                    "/var/lib/industry-mills/96de3724/memory",
+                ],
+            )
+            .unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(code),
+                stdout: holds.into(),
+                said: String::new(),
+            }],
+        );
+        let mut said = Vec::new();
+        let mut say = |s: &str| said.push(s.to_owned());
+        run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut say).unwrap();
+        let at = |words: &str| said.iter().position(|l| l.contains(words));
+        let hold = at(says).unwrap_or_else(|| panic!("{says}: {said:#?}"));
+        assert!(!said[hold].contains('\u{1b}'), "{:?}", said[hold]);
+        assert!(hold < at("take away what hands").unwrap(), "{said:#?}");
+        let again = at("set those that are still needed again");
+        assert_eq!(again.is_some(), code == 0, "{said:#?}");
+        assert_eq!(program_taken_down(&h), 1);
+    }
+}
+
 /// Whether the check's last line has nothing but that it passed. Where it said
 /// something of the workshop, the line points to that.
 fn passes_bare(said: &[String]) -> bool {
@@ -5754,12 +5804,18 @@ fn the_check_says_that_the_workshop_does_not_run() {
                 &provision::Who::Root,
                 &provision::GuestCommand::new(
                     "systemctl",
-                    &["is-failed", "industry-workshop-annex.socket"],
+                    &[
+                        "list-units",
+                        "--state=failed",
+                        "--plain",
+                        "--no-legend",
+                        "industry-workshop-annex.socket",
+                    ],
                 )
                 .unwrap(),
                 &[provision::Ran {
                     ended: provision::Ended::Exit(0),
-                    stdout: b"failed\n".to_vec(),
+                    stdout: b"industry-workshop-annex.socket loaded failed failed x\n".to_vec(),
                     said: String::new(),
                 }],
             );
@@ -5803,7 +5859,7 @@ fn a_program_that_stays_in_the_container_stops_before_the_create() {
     assert!(
         e.contains(
             "' take-down /etc/systemd/system /usr/local/bin/industry-interface \
-             /var/lib/industry-workshop.applied /run/systemd/system\n"
+             /var/lib/industry-workshop.applied /run/systemd/system /var/lib/tehas\n"
         ),
         "{e}"
     );
@@ -6073,6 +6129,39 @@ fn container_stops(e: &str) -> Vec<String> {
 const EVERY_CONTAINER_HOST: &str = " exec workshop -- sh -c 'for u in \
     /etc/systemd/system/industry-adapter@*.service; do [ -f \"$u\" ] && \
     systemctl disable --now \"$(basename \"$u\")\"; done'";
+
+/// Those words, pasted, reach the container's shell whole: each adapter host's
+/// unit is told to stop, and nothing else is.
+#[test]
+fn the_command_for_every_adapter_host_runs_as_it_is_pasted() {
+    let dir = testing::TestDir::new("every-host");
+    let at = |name: &str| dir.path().join(name);
+    std::fs::create_dir_all(at("units")).unwrap();
+    for unit in [
+        "industry-adapter@a.service",
+        "industry-adapter@b.service",
+        "other.service",
+    ] {
+        std::fs::write(at("units").join(unit), "").unwrap();
+    }
+    let rest = "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n";
+    testing::write_exe(&at("bin/sudo"), rest);
+    let says = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", at("log").display());
+    testing::write_exe(&at("bin/systemctl"), &says);
+    let line = format!("sudo incus{EVERY_CONTAINER_HOST}")
+        .replace("/etc/systemd/system", &at("units").display().to_string());
+    let did = std::process::Command::new("/bin/sh")
+        .args(["-c", &line])
+        .env("PATH", format!("{}:/usr/bin:/bin", at("bin").display()))
+        .status()
+        .unwrap();
+    assert!(did.success());
+    let told = std::fs::read_to_string(at("log")).unwrap();
+    assert_eq!(
+        told,
+        "disable --now industry-adapter@a.service\ndisable --now industry-adapter@b.service\n"
+    );
+}
 
 /// The units the container was told to stop and disable.
 fn container_disabled(h: &Host) -> Vec<String> {

@@ -389,6 +389,14 @@ sudo industry secrets list
 sudo industry secrets unset --line 7
 ```
 
+`sudo industry secrets renew acme-web` sets a new MCP key for a factory of the
+chat and shows it nowhere. The factory goes by the old one until its next
+`industry factory upgrade`, also one to the tag it runs, and its chat stands
+still from there to the next `industry workshop create`. On a host that comes
+from 2.1, or that went back to it and up again, `industry doctor` may name no
+factory whose key is to be renewed: renew the key of every factory of the chat
+all the same.
+
 `secrets set` reads the value on standard input and restarts the units that
 load that layer, so a changed gateway key does not leave factories with 401s.
 For `industry.env` those are the gateway and the loop: systemd gives a unit
@@ -470,7 +478,7 @@ the places below; it does not search the container for others. A restart of
 | Secret | What goes in the container | Restarted |
 | --- | --- | --- |
 | The app's key and client ID, `INDUSTRY_ADAPTER_APP_KEY` and `INDUSTRY_ADAPTER_CLIENT_ID`, or the older `INDUSTRY_GITHUB_*` names | Its files in `/var/lib/industry-workshop-keys`, under both of its names, whichever is unset | `industry-workshop` |
-| A factory's MCP key, `INDUSTRY_MCP_KEY_<PROJECT>` | Its file in `/var/lib/industry-workshop/secrets`, and pi's own copy in `/var/lib/industry-workshop-agent/keys` | `industry-workshop` |
+| A factory's MCP key, `INDUSTRY_MCP_KEY_<PROJECT>` | Its file in `/var/lib/industry-workshop/secrets`, and that factory's sessions' own copy in `/var/lib/industry-mills/<id>/keys`, where `<id>` is the factory's ("Workshop") | `industry-workshop` |
 | A sender's key, `INDUSTRY_WORKSHOP_SENDER_<NAME>` | Its file in `/var/lib/industry-workshop/secrets` | `industry-workshop` |
 | Obeya's key, `INDUSTRY_ANNEX_OBEYA_KEY` | Its file in `/var/lib/industry-workshop/secrets` | `industry-workshop` |
 | The gateway key, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT` | The relay's `/var/lib/industry-workshop-relay/gateway-key` | `industry-workshop-relay` |
@@ -570,6 +578,8 @@ secrets beside these files.
   on its way, so the unset looks at the files a second time; a write that lands
   even after that stays until the next `workshop create`. A gateway
   key that is unset is no longer good at the gateway from then on.
+- Do not run `secrets set` or `secrets renew` beside a `secrets unset`: run them
+  one after the other.
 - Only the workshop's container is cleared. Obeya's container holds
   `INDUSTRY_ANNEX_OBEYA_KEY` and `INDUSTRY_GATEWAY_KEY_MILLWRIGHT` until
   `sudo industry annex apply obeya` writes new ones
@@ -2396,7 +2406,8 @@ base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
 
 2.1 reads the memory as it stood at the first upgrade to 2.2. To give it what
 was recorded on 2.2, do this once the industry is back on 2.1 and before you
-use the millwright there:
+use the millwright there. Do it while no `industry upgrade` or `workshop create`
+runs.
 
 ```
 sudo incus exec workshop -- systemctl stop industry-workshop.service
@@ -2419,6 +2430,41 @@ what 2.1 had recorded, and it goes one way: what 2.1 records from then on does
 not reach 2.2 when you come up again. On a second way back, move
 `memory.db.before` away first. Approvals are not in this file and have to be
 given again.
+
+### Holds on the way back to 2.2
+
+From 2.3 on each factory's sessions have a memory of their own, and 2.2 reads
+the one they shared, as it stood at the upgrade. Before the way back takes
+anything out it prints each hold that stands, by its factory. Set those that
+are still needed again in that factory's chat on 2.2. When you come up again,
+the holds that were set on 2.2 meanwhile are added to each factory's memory;
+what else 2.2 recorded stays in the shared one.
+
+A factory that joins `[workshop] factories` later begins with its part of the
+shared memory too. A hold on `all` that stood there at the upgrade holds it,
+also where every other chat has lifted that hold since: lift it in the new
+factory's chat, once the owner agrees.
+
+What sessions left in the scratch and the home that they shared,
+`/var/lib/industry-workshop-agent/tmp` and `/var/lib/industry-workshop-agent/home`,
+goes to no factory. It stays where it is, and no session reads it.
+
+### The workshop on the way back to 2.2
+
+On every way back to 2.2 or an older release, `industry upgrade` stops the
+workshop and takes out of its container what 2.3 made for each factory's
+sessions, before that release's own `workshop create` begins. People are refused
+from then on until that `workshop create` ends. An upgrade that meets another
+`workshop create` ends with 1 before it changes anything: run it again when that
+one has ended.
+
+Where the way back was cut before that `workshop create` went through, take the
+rest out by hand. Do it while no `industry upgrade` or `workshop create` runs,
+and then run `sudo industry workshop create`, which starts the workshop again:
+
+```
+sudo incus exec workshop -- sh -c 'set -eu; cd -- "$1"; any=; for f in industry-workshop.service.d/interface.conf industry-interface.socket industry-workshop-ui.socket industry-workshop-annex.socket industry-interface.service industry-interface.service.d/zzzz-interface.conf industry-workshop.service.d/mills.conf industry-workshop-mill-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket sockets.target.wants/industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service.d/*.conf industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service "$2"; do if [ -e "$f" ] || [ -L "$f" ]; then any=1; fi; done; if [ -z "$any" ]; then exit 0; fi; rm -f -- "$3"; for u in industry-interface.socket industry-interface.service industry-workshop.service industry-workshop-ui.socket industry-workshop-mill-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-workshop-annex.socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket; do if [ -e "$u" ]; then systemctl stop "$u"; fi; done; systemctl stop '\''industry-agent-*@*.service'\''; for d in "$5"/*/agent; do if [ -d "$d" ] && [ ! -L "$d" ]; then chmod 0711 -- "$d"; fi; done; rm -f -- "$4/industry-interface.service.d/zzzz-waits.conf"; d=$(dirname -- "$4/industry-interface.service.d/zzzz-waits.conf"); if [ -d "$d" ]; then rmdir --ignore-fail-on-non-empty -- "$d"; fi; for f in industry-workshop.service.d/interface.conf industry-interface.socket industry-workshop-ui.socket industry-workshop-annex.socket industry-interface.service industry-interface.service.d/zzzz-interface.conf industry-workshop.service.d/mills.conf industry-workshop-mill-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket sockets.target.wants/industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service.d/*.conf industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service; do d=$(dirname -- "$f"); if [ "$d" = . ] || [ ! -L "$d" ]; then rm -f -- "$f"; elif [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$d"; fi; done; rm -f -- "$2"; for d in industry-interface.service.d industry-workshop.service.d industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service.d; do if [ -d "$d" ] && [ ! -L "$d" ]; then rmdir --ignore-fail-on-non-empty -- "$d"; fi; done; systemctl --quiet daemon-reload' take-down /etc/systemd/system /usr/local/bin/industry-interface /var/lib/industry-workshop.applied /run/systemd/system /var/lib/tehas
+```
 
 ### Sign-ins on the way back to 2.2.2
 
@@ -2444,11 +2490,11 @@ the answer `names` and `[workshop] url` have different suffixes the pages under
 until the workshop runs again. A run that ends in between leaves it so until
 the next one: `sudo industry doctor` says it.
 
-On the way back to an older release, `industry upgrade` takes the program out
-of the container and lets go of the people's address before that release's own
-`workshop create` begins, as an older release does not know how to take over an
-address that is held. People are refused from then on until that `workshop
-create` ends. Within one release they wait in place of being refused.
+On the way back to an older release, `industry upgrade` also takes the program
+out of the container and lets go of the people's address, as an older release
+does not know how to take over an address that is held ("The workshop on the way
+back to 2.2" says how long people are refused). Within one release they wait in
+place of being refused.
 
 ### Skills from other repositories
 
@@ -3155,36 +3201,53 @@ container gets a new industry release or a changed secret:
   the container's `ssh gate` as `industry-gate`, pointed at the host's
   address on the bridge, `[gateway] listen`, with the host's key pinned.
   A gate key an earlier build put in `/var/lib/industry/.ssh/authorized_keys`
-  is taken out;
-- pi's own user, `workshop-agent`, in no group of the workshop's, and its
-  folders in `/var/lib/industry-workshop-agent`: its home, its scratch, and
-  `keys`, with a copy of each factory's MCP key, mode 600, the one secret a
-  session is given, and its own `models.json`. `industry-agent.socket`, which
-  only the workshop's user may open, starts `industry-agent@.service` for
-  each session the workshop asks for, as `workshop-agent`, with
+  is taken out. A later run keeps the pair;
+  `industry workshop create --new-gate-key` takes the old pair away, ends the
+  old key on the host, and then makes and lets in a new one. Where it stops
+  before the old key's end it says so: that key opens the gate until the
+  command is run again;
+- a user for the sessions of each factory that `[workshop] factories` names,
+  `mill-<id>`, in no group but its own, and its folders in
+  `/var/lib/industry-mills/<id>`: its home, its scratch, and `keys`, with a
+  copy of that factory's MCP key, mode 600, the one secret a session is given,
+  and its own `models.json`. `<id>` is the first eight digits of `printf %s
+  mill/<factory> | sha256sum`; two factories with one are refused.
+  `industry-agent-<id>.socket`, which only the workshop's user may open, starts
+  `industry-agent-<id>@.service` for each session of the factory that the
+  workshop asks for, as that user, with
   `NoNewPrivileges=yes`, `ProtectProc=invisible` and
   `RestrictNamespaces=yes` said again in its drop-in `zzzz-agent.conf`. The
-  agent tries to make a user namespace before it starts pi, and where it can
-  it starts none and says so in the journal and in the chat. `sudo incus
-  exec workshop -- systemctl cat industry-agent@.service` then shows each file
-  that sets the line, and the last counts. While `sudo industry workshop create` says
-  "already applied", it leaves a unit or a drop-in changed by hand as it is.
-  To have both written again, remove `/var/lib/industry-workshop.applied` in
-  the container and run it once more; it restarts the workshop, and a drop-in
-  of another name stays. A session reaches the projects through the
+  agent first looks whether it sees the processes of other users: where it does,
+  or cannot tell, it starts nothing, ends with 77, and the chat, its journal and
+  `sudo industry doctor` say so. Run `sudo industry workshop create`; where that
+  does not help, the container needs systemd 247 and a kernel 5.8, or later. The
+  agent also tries to make a user namespace before it starts pi, and where it can
+  it starts none and says so in the journal and in the chat, with the `systemctl
+  cat` that shows each file that sets the line, of which the last counts. While
+  `sudo industry workshop create` says "already applied", it leaves a unit or a
+  drop-in changed by hand as it is. To have both written again, remove
+  `/var/lib/industry-workshop.applied` in the container and run it once more; it
+  restarts the workshop, and a drop-in of another name stays. A session reaches
+  the projects through the
   `agent.sock` of each project's adapter host, at the scope `agent` for
-  writes and `read` for reads, and opens none of the workshop's sockets.
+  writes and `read` for reads, and opens of the workshop's sockets only the one for its own factory's queue.
   Its unit hides `/home/millwright` (`ProtectHome=tmpfs`) and shows of it
   pi's skills and extensions alone, read only, with the pi-rukas checkout
-  they point into, and in `settings`, read only, the folder of each factory
-  that `[workshop] factories` names, from the `factories` of the settings
-  folder in the clone (the clone itself, or its subfolder where
-  `industry.toml` is). A factory that is not named there is not shown, and one
-  added is shown after `sudo industry workshop create`. Its own `.config/millwright/<factory>.env`, mode 600, names
-  those settings, its own key and no gate: a session holds none. The
-  millwright's memory is `memory/memory.db`, in a folder of
-  `workshop-agent`'s whose group is the workshop's (2750): the sessions
-  write it and the workshop reads it for the landing page. The approvals'
+  they point into, and in `settings`, read only, the folder of its own factory
+  from the `factories` of the settings folder in the clone (the clone itself,
+  or its subfolder where `industry.toml` is), and of no other. A factory that
+  is added to `[workshop] factories` has a chat after `sudo industry workshop
+  create`. One that is taken out keeps its user and folders: its sessions are
+  ended, and the network fence lets that user reach nothing. A user is never
+  deleted, so its number goes to nobody else. The same holds for
+  `workshop-agent`, as whom every session ran before 2.3. The sessions' own
+  `.config/millwright/<factory>.env`, mode 600, names those settings, the
+  factory's key and no gate: a session holds none. The millwright's memory of
+  a factory is `memory/memory.db` in its folder, `/var/lib/industry-mills/<id>`,
+  in a folder of its user's whose group is the workshop's (2750): the sessions
+  write it and the workshop reads it for the landing page. It begins with the
+  factory's part of the memory that 2.2 kept in
+  `/var/lib/industry-workshop-agent`, which stays there, closed. The approvals'
   records sit beside it in `memory/approvals`, and the pseudonyms' table
   and salt in the session's home, `.local/share/millwright/pseudonyms.tsv`
   and `.config/millwright/pseudonym.salt`. The first run carries what 2.1's
@@ -3241,13 +3304,14 @@ since the workshop reads each factory's MCP server over it, and no page.
 
 The chat's sessions reach the model, the queue and the factories' records
 alone. nftables in the workshop's container holds that, by user, address and
-port: `workshop-agent` reaches the relay and the queue on the container's own
-loopback, and Caddy on port 80 of the bridge's address; the user of each
-adapter host, `tehas-ad-<id>`, reaches the gateway's adapter listener. All
-else is refused, over IPv6 too. The workshop's own user is not fenced. None of
-the fenced users listens for connections: the relay, the queue and the adapter
-hosts' unix sockets are how they are reached. A program that did would have
-its answers refused too.
+port: each factory's `mill-<id>` reaches the relay on the container's own
+loopback, and Caddy on port 80 of the bridge's address, while its queue is on a
+unix socket that no other user may open; the
+user of each adapter host, `tehas-ad-<id>`, reaches the gateway's adapter
+listener. All else is refused, over IPv6 too. The workshop's own user is not
+fenced. None of the fenced users listens for connections: the relay, the queue
+and the adapter hosts' unix sockets are how they are reached. A program that
+did would have its answers refused too.
 
 A session asks no DNS either: `workshop create` writes the names of the
 factories' records to the container's `/etc/hosts`, in a block of its own. A
@@ -3281,7 +3345,9 @@ brings it back, and so does a restart of the container.
 workshop runs. `the workshop's network fence does not hold ... for` some of
 them means that nothing starts behind it. `the workshop's network fence is not
 set up yet, so the chat is not fenced` is what an upgrade leaves whose last
-step, the workshop's own, failed. Where only adapter hosts, `tehas-ad-<id>`, are
+step, the workshop's own, failed, where no earlier release's fence holds
+either; where one does, the line says only that this release's is not set up
+yet, and the chat runs on as before. Where only adapter hosts, `tehas-ad-<id>`, are
 named as not set up yet, `workshop create` has not made them so far, and the
 chat is fenced. For all of these, the steps below;
 `cannot be asked without a network` means that the container has no way out,
@@ -3295,6 +3361,32 @@ and no session starts until it has one again.
    run it again.
 3. If the fence still does not hold, `incus exec workshop -- journalctl -u
    industry-fence` says what nft refused.
+
+`the chat of <factory> cannot start` with a sentence on `ProtectProc=` behind it
+is what that factory's agent answered: the sentence says what to do. With only
+the command behind it, nothing listens for that factory's sessions: a
+`workshop create` stopped between the fence and the sockets. Run it again.
+
+Where `workshop create` stops each time at `take its part of the memory of
+before`, the lines before say which `memory.db` does not read. On the first run
+no chat starts until a run goes through; on a later one the chats that could
+start still do. Put that file aside, which keeps it in a folder beside it named
+by the time, and run it again. Do it while no `industry upgrade` or `workshop
+create` runs.
+
+```
+sudo incus exec workshop -- runuser -u workshop-agent -- sh -c 'cd /var/lib/industry-workshop-agent/memory && d=aside-$(date +%s) && mkdir $d && mv memory.db* $d/'
+```
+
+For a factory's own memory it is
+
+```
+sudo incus exec workshop -- runuser -u mill-<id> -- sh -c 'cd /var/lib/industry-mills/<id>/memory && d=aside-$(date +%s) && mkdir $d && mv memory.db* $d/'
+```
+
+Run each as the user it names and never as root: the folder is that user's, and
+a session of it may be at work there. The chats then begin without what is in
+that file, the holds in it too: set those that are still needed again.
 
 An upgrade looks first. Before it replaces a program the workshop's container
 fetches the package nftables, where it has none, and installs nothing. When it

@@ -1190,6 +1190,11 @@ fn error(status: StatusCode, why: &str) -> Response<Out> {
     problem(status, why, &())
 }
 
+/// The answer about a factory that is not here, to who asks beside the pages.
+pub(crate) fn nothing_here() -> Response<Out> {
+    error(StatusCode::NOT_FOUND, NOTHING_HERE)
+}
+
 /// [`error`] with the members of `extra` beside the named ones.
 fn problem(status: StatusCode, why: &str, extra: &impl serde::Serialize) -> Response<Out> {
     answered(status, &problem_body(status, why, extra))
@@ -6780,7 +6785,7 @@ impl App {
     /// read, or moved when `req` is a POST. No header says who asks here.
     pub(crate) async fn queue_as_millwright(&self, f: &str, req: AxumRequest) -> Response<Out> {
         let Some(tab) = self.board.tabs.get(f) else {
-            return error(StatusCode::NOT_FOUND, NOTHING_HERE);
+            return nothing_here();
         };
         if req.method() == Method::POST {
             return self.move_queue(f, tab, req, Who::Millwright).await;

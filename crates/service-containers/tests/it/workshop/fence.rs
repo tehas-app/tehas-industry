@@ -67,10 +67,9 @@ fn each_fenced_user_reaches_its_own_addresses_and_ports_alone() {
     run(&f, &w).unwrap();
     let text = f.input_of(FENCE).expect("the fence is written");
     assert_eq!(
-        chain(&text, 991),
+        chain(&text, 3001),
         [
             "ip daddr 127.0.0.1 tcp dport 47810 accept",
-            "ip daddr 127.0.0.1 tcp dport 8490 accept",
             "ip daddr 192.0.2.1 tcp dport 80 accept",
             "counter reject",
         ]
@@ -83,7 +82,7 @@ fn each_fenced_user_reaches_its_own_addresses_and_ports_alone() {
         );
     }
     assert!(text.contains("type filter hook output priority 0; policy accept;"));
-    assert_eq!(text.matches(" jump ").count(), 4, "{text}");
+    assert_eq!(text.matches(" jump ").count(), 6, "{text}");
     position(&f.ran(), &format!("put workshop:{FENCE} root:root 0644"));
 }
 
@@ -102,7 +101,7 @@ fn a_connection_without_a_user_is_refused_after_the_users_chains() {
         .skip_while(|l| *l != "chain out {")
         .collect();
     assert!(
-        out[2..6].iter().all(|l| l.contains(" jump uid-")),
+        out[2..8].iter().all(|l| l.contains(" jump uid-")),
         "{out:#?}"
     );
     let last = [
@@ -111,7 +110,7 @@ fn a_connection_without_a_user_is_refused_after_the_users_chains() {
         "}",
         "}",
     ];
-    assert_eq!(out[6..], last);
+    assert_eq!(out[8..], last);
 }
 
 /// nft reads one closing brace on a line, and a second load of the same file
@@ -138,7 +137,11 @@ fn the_file_loads_over_itself_with_one_brace_on_a_line() {
     };
     assert!(ran.status.success(), "{ran:?}");
     let listed = String::from_utf8_lossy(&ran.stdout).into_owned();
-    assert_eq!(listed.matches("meta skuid 991 jump").count(), 1, "{listed}");
+    assert_eq!(
+        listed.matches("meta skuid 3001 jump").count(),
+        1,
+        "{listed}"
+    );
 }
 
 /// `text` loaded twice and listed by the real nft, in a network namespace
@@ -186,7 +189,7 @@ INDUSTRY_TEST_FENCE_ASKS_AT=$at "$@"
 /// The annexes' port of the workshop with the fence up, on the real nft. A user
 /// with no chain gets through and is answered, also where the answers go through
 /// the fence: that is Caddy's case and the program's. The sessions' user reaches
-/// the people's address and not the port. Each namespace has one user, root, so
+/// the models' relay, and neither the people's address nor the port. Each namespace has one user, root, so
 /// for this the sessions' chain is made root's, and the listener, whose user has
 /// no chain, is in a namespace beside.
 #[test]
@@ -206,9 +209,9 @@ fn the_annexes_port_is_open_to_all_but_the_fenced() {
     assert!(!text.contains("811"), "the fence names the port: {text}");
     // The kernel's `reject` is a module, as above.
     let text = text.replace("counter reject", "counter drop");
-    let people = "ip daddr 127.0.0.1 tcp dport 8490 accept";
-    assert_eq!(text.matches("meta skuid 991 jump").count(), 1, "{text}");
-    assert_eq!(text.matches(people).count(), 1, "{text}");
+    let relay = "ip daddr 127.0.0.1 tcp dport 47810 accept";
+    assert_eq!(text.matches("meta skuid 3001 jump").count(), 1, "{text}");
+    assert_eq!(text.matches(relay).count(), 1, "{text}");
     let both = Path::new("/sys/module/veth").exists() && loaded_in_a_namespace(&text).is_some();
     if !both {
         eprintln!("skipped: this machine makes no network namespace for a plain user");
@@ -217,11 +220,11 @@ fn the_annexes_port_is_open_to_all_but_the_fenced() {
     let dir = testing::TestDir::new("workshop-fence-port");
     let file = dir.join("fence.nft");
     let fenced = text
-        .replace("meta skuid 991 jump", "meta skuid 0 jump")
-        .replace(people, &people.replace("127.0.0.1", BESIDE));
+        .replace("meta skuid 3001 jump", "meta skuid 0 jump")
+        .replace(relay, &relay.replace("127.0.0.1", BESIDE));
     let one = "PATH=$PATH:/usr/sbin; ip link set lo up && nft -f \"$1\" && shift 2 && \
                INDUSTRY_TEST_FENCE_ASKS_AT=127.0.0.1 exec \"$@\"";
-    for (what, script, at, text, port) in [
+    for (what, script, at, text, others) in [
         ("no chain, one namespace", one, "127.0.0.1", &text, "open"),
         ("no chain, two", TWO_NAMESPACES, BESIDE, &text, "open"),
         ("the sessions'", TWO_NAMESPACES, BESIDE, &fenced, "shut"),
@@ -238,16 +241,19 @@ fn the_annexes_port_is_open_to_all_but_the_fenced() {
             .unwrap();
         let said = String::from_utf8_lossy(&ran.stdout);
         assert!(ran.status.success(), "{what}: {ran:?}");
-        let asked = format!("8490 open, 811 {port}\n");
+        let asked = format!("relay open, 8490 {others}, 811 {others}\n");
         assert!(said.contains(&asked), "{what}: {said}");
     }
 }
 
-/// Answers at the people's address and at the annexes' port of `at`, until its
-/// process ends where it `stays`.
+/// The ports of the relay, of the people's address and of the annexes.
+const PORTS: [u16; 3] = [47810, 8490, settings::bridge::ANNEXES_PORT];
+
+/// Answers at each of [`PORTS`] of `at`, until its process ends where it
+/// `stays`.
 fn listens(at: &str, stays: bool) {
     use std::io::Write;
-    let both = [8490, settings::bridge::ANNEXES_PORT].map(|port| {
+    let all = PORTS.map(|port| {
         let listener = std::net::TcpListener::bind((at, port)).unwrap();
         std::thread::spawn(move || {
             for asked in listener.incoming() {
@@ -256,13 +262,13 @@ fn listens(at: &str, stays: bool) {
         })
     });
     if stays {
-        for thread in both {
+        for thread in all {
             thread.join().unwrap();
         }
     }
 }
 
-/// Asks both and prints which is open. Shut is no answer in two seconds, which
+/// Asks each and prints which is open. Shut is no answer in two seconds, which
 /// a port that nobody listens at is not: that one refuses.
 fn asks(at: &str) {
     use std::io::{ErrorKind, Read};
@@ -289,8 +295,8 @@ fn asks(at: &str) {
             }
         }
     };
-    let (people, annexes) = (open(8490), open(settings::bridge::ANNEXES_PORT));
-    println!("8490 {people}, 811 {annexes}");
+    let [relay, people, annexes] = PORTS.map(open);
+    println!("relay {relay}, 8490 {people}, 811 {annexes}");
 }
 
 /// The fence is loaded and seen to hold before a session or an adapter host
@@ -314,9 +320,9 @@ fn the_fence_is_up_before_what_starts_behind_it() {
         assert!(at(&before) < load, "{before}: {ran:#?}");
     }
     let agent =
-        at("as workshop-agent in /: /usr/local/bin/industry-workshop fence --refused 192.0.2.1");
+        at("as mill-96de3724 in /: /usr/local/bin/industry-workshop fence --refused 192.0.2.1");
     assert!(load < agent, "{ran:#?}");
-    assert!(agent < at("systemctl restart industry-agent.socket"));
+    assert!(agent < at("systemctl restart industry-agent-96de3724.socket"));
     for r in [WEB, API, SETTINGS] {
         let user = format!("as tehas-ad-{} ", id(r));
         let probed = ran
@@ -345,7 +351,7 @@ fn a_fence_that_does_not_hold_starts_no_session() {
     position(&ran, LOAD);
     assert!(
         !ran.iter()
-            .any(|l| l.contains("industry-agent.socket") && l.contains("systemctl"))
+            .any(|l| l.contains("industry-agent-96de3724.socket") && l.contains("systemctl"))
     );
     assert!(
         !ran.iter()
@@ -363,13 +369,14 @@ fn a_run_with_nothing_new_still_looks_at_the_live_fence() {
     let two = next(&one, &w);
     run(&two, &w).unwrap();
     assert!(two.ran().is_empty(), "{:#?}", two.ran());
-    for user in ["workshop-agent".to_owned(), format!("tehas-ad-{}", id(API))] {
+    for user in ["mill-96de3724".to_owned(), format!("tehas-ad-{}", id(API))] {
         let gone = next(&one, &w);
         gone.answer(&[&format!("exec workshop as {user} "), PROBE], 78, "");
         run(&gone, &w).unwrap();
         let ran = gone.ran();
         assert!(
-            position(&ran, LOAD) < position(&ran, "systemctl restart industry-agent.socket"),
+            position(&ran, LOAD)
+                < position(&ran, "systemctl restart industry-agent-96de3724.socket"),
             "{user}: {ran:#?}"
         );
     }
@@ -465,7 +472,7 @@ fn records_that_are_elsewhere_are_named_and_the_fence_stays_shut() {
         assert!(line.contains("MW_MCP_URL in factories/acme-web/millwright.env"));
         assert_eq!(f.input_of(FENCE), one.input_of(FENCE), "{why}");
         assert_eq!(f.input_of("put workshop:/etc/hosts"), None, "{why}");
-        position(&f.ran(), "systemctl restart industry-agent.socket");
+        position(&f.ran(), "systemctl restart industry-agent-96de3724.socket");
     }
 }
 
@@ -490,7 +497,7 @@ fn the_names_and_the_rules_follow_the_bridge_in_one_run() {
     let hosts = f.input_of("put workshop:/etc/hosts").unwrap();
     assert!(hosts.contains(&format!("192.0.2.254 {NAME}\n")), "{hosts}");
     assert!(!hosts.contains(&format!("192.0.2.1 {NAME}")), "{hosts}");
-    let rules = chain(&f.input_of(FENCE).unwrap(), 991);
+    let rules = chain(&f.input_of(FENCE).unwrap(), 3001);
     let front = "ip daddr 192.0.2.254 tcp dport 80 accept";
     assert!(rules.iter().any(|l| l == front), "{rules:#?}");
     let probe = "fence --refused 192.0.2.254";
@@ -733,12 +740,8 @@ fn the_fences_unit_is_early_and_needs_nft_alone() {
     orders("Before=", "network-pre.target");
     orders("Before=", "sysinit.target");
     assert_eq!(unit.iter().filter(|l| l.starts_with("Exec")).count(), 1);
-    let before = unit.iter().find(|l| l.starts_with("Before=")).unwrap();
-    assert!(
-        before
-            .split(['=', ' '])
-            .any(|u| u == "industry-agent.socket")
-    );
+    let socket = lines("industry-agent.socket");
+    assert!(socket.iter().any(|l| l == "After=industry-fence.service"));
     for name in ["industry-agent@.service", "industry-adapter@.service"] {
         let unit = lines(name);
         for key in ["After=", "Wants="] {
@@ -764,7 +767,7 @@ fn what_starts_behind_the_fence_asks_it_first() {
     }
     let agent = lines("industry-agent@.service");
     let start = agent.iter().find(|l| l.starts_with("ExecStart=")).unwrap();
-    assert!(start.ends_with(" --refused @BRIDGE@"), "{start}");
+    assert!(start.contains(" --refused @BRIDGE@"), "{start}");
     for name in ["industry-adapter@.service", "industry-agent@.service"] {
         let unit = lines(name);
         for hidden in ["-/run/systemd/resolve", "-/run/dbus"] {
@@ -794,6 +797,7 @@ fn the_relay_opens_the_resolver_for_a_name_alone() {
             gateway,
             origin,
             "192.0.2.1".parse().unwrap(),
+            &[],
         );
         let relay = units
             .into_iter()
@@ -866,4 +870,14 @@ fn a_setting_the_image_undoes_is_said_again_in_the_drop_in() {
         units, 4,
         "the agent's, the adapter hosts', the relay's and the program's"
     );
+}
+
+/// The namespaces a session may not make are said in the unit's drop-in too,
+/// so that no drop-in of another's takes the line back.
+#[test]
+fn the_sessions_drop_in_says_the_namespaces_again() {
+    let line = "RestrictNamespaces=yes".to_owned();
+    for name in ["industry-agent@.service", "zzzz-agent.conf"] {
+        assert!(lines(name).contains(&line), "{name}: {line}");
+    }
 }

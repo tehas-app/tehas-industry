@@ -41,9 +41,11 @@ const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
                               [--relay URL] [--github-api URL] [--github-web URL]
                               [--keys DIR --user NAME] [--agent SOCKET] [--memory FILE]
-       industry-workshop agent --pi PROGRAM --home DIR --scratch DIR --keys DIR --shared DIR
-                               --memory FILE --refused ADDRESS
+       industry-workshop agent --factory NAME --pi PROGRAM --home DIR --scratch DIR --keys DIR
+                               --shared DIR --memory FILE --refused ADDRESS
+                               [--unreached OWNER/REPO]...
        industry-workshop fence --refused ADDRESS
+       industry-workshop look --socket PATH
        industry-workshop queue <factory> [<move json>]
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
        industry-workshop -c COMMAND
@@ -65,8 +67,9 @@ const USAGE: &str =
           --user     the user to become; belongs with --keys, and one without
                      the other stops the start
           --pi       pi's program (pi)
-          --agent    the agent's socket: each pi is started there, as the
-                     agent's own user, and never by serve itself
+          --agent    the socket each pi is started on, as the user of its
+                     factory's sessions, and never by serve itself. {mill} in it
+                     stands for the factory's identifier
           --memory   the millwright's memory the landing page's activity is
                      read from ($HOME/.local/share/millwright/memory.db);
                      a link in its place is not followed
@@ -76,19 +79,24 @@ const USAGE: &str =
                      relay's address from its own models.json
           --github-api, --github-web  each a URL. They do nothing any more, and
                      may come out
-  agent   one agent session, as the agent's unit starts it on the agent's
-          socket: reads one line, then runs pi on the same stream with its
-          home, scratch and key in these folders, the skills and extensions
-          of --shared linked in, and MW_MEMORY the --memory file. It starts
-          no pi where fence says no
+  agent   one agent session of a factory, as its unit starts it on the
+          factory's socket: reads one line, then runs pi on the same stream
+          with its home, scratch and key in these folders, the skills and
+          extensions of --shared linked in, and MW_MEMORY the --memory file. It
+          starts no pi for another factory, and none where fence says no. It
+          ends with 77 where it sees the processes of other users.
+          --unreached   a repository of the factory's that this session has
+                        no way to, which it says when it starts
   fence   whether the container's network fence holds for the user who asks
           --refused   an address the fence opens only the user's own ports of
+  look    whether an agent that starts on the socket is kept from seeing the
+          processes of other users: 0 it is, 77 it is not, 75 no agent answered
   queue   with no move, read the factory's queue: one line of JSON with
           order, view, next and paused, generatedAt, when the adapter was
           last read for it, and age, its seconds now (both null before the first
           read). With a move, make it, then print the same. It asks on
-          /run/industry/mill.sock, which answers the agent's user alone;
-          where there is no such socket, at INDUSTRY_WORKSHOP_LISTEN, which
+          the factory's socket in /run/industry, which answers the user of
+          that factory's sessions alone; where there is no such socket, at INDUSTRY_WORKSHOP_LISTEN, which
           serve gives pi
   relay   pi's way to the model gateway, under a user pi cannot read
           --listen    the loopback address and port to listen on
@@ -125,7 +133,8 @@ struct Serve {
     keys: Option<PathBuf>,
     user: Option<String>,
     pi: PathBuf,
-    /// The agent's socket: pi is started there, as the agent's own user.
+    /// The socket pi is started on, as the user of its factory's sessions
+    /// ([`of_mill`]).
     agent: Option<PathBuf>,
     /// The millwright's memory, where pi's verbs log their actions. Unset,
     /// the default under the workshop's own home.
@@ -147,6 +156,7 @@ enum Command {
     Serve(Serve),
     Agent(agent::Args),
     Fence(std::net::IpAddr),
+    Look(PathBuf),
     Relay(RelayArgs),
     Queue {
         factory: String,
@@ -224,6 +234,7 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
         }
         [verb, rest @ ..] if verb == "agent" => agent::parse(rest).map(Command::Agent),
         [verb, rest @ ..] if verb == "fence" => fence::parse(rest).map(Command::Fence),
+        [verb, rest @ ..] if verb == "look" => agent::parse_look(rest).map(Command::Look),
         [verb, rest @ ..] if verb == "relay" => {
             let mut listen = None;
             let mut gateway = None;
@@ -302,11 +313,11 @@ fn main() -> ExitCode {
         Command::Serve(s) => {
             // First of all, while no program was started that could inherit
             // a descriptor systemd handed over.
-            let sockets = workshop::sockets_to_serve(
-                workshop::PROGRAM_USER,
-                &[(workshop::MILL_SOCKET, workshop::AGENT_USER)],
-                s.user.as_deref(),
-            );
+            let mills = workshop::mill_sockets();
+            // A socket's name is its user's too.
+            let mills: Vec<_> = mills.iter().map(|m| (m.as_str(), m.as_str())).collect();
+            let sockets =
+                workshop::sockets_to_serve(workshop::PROGRAM_USER, &mills, s.user.as_deref());
             let (served_by, sockets) = match sockets {
                 Ok(got) => got,
                 Err(why) => {
@@ -325,9 +336,16 @@ fn main() -> ExitCode {
         }
         Command::Agent(a) => ExitCode::from(agent::command(a)),
         Command::Fence(refused) => ExitCode::from(fence::command(refused)),
+        Command::Look(at) => ExitCode::from(agent::look(&at)),
         Command::Relay(r) => run(|| relay_command(r)),
         Command::Shell(c) => ExitCode::from(workshop_sessions::run(&c)),
     }
+}
+
+/// `path` for `factory`: `{mill}` in it stands for the factory's identifier.
+fn of_mill(path: &Path, factory: &str) -> PathBuf {
+    let id = port_site::sites::mill_id(factory);
+    PathBuf::from(path.to_string_lossy().replace("{mill}", &id))
 }
 
 /// `f` on a tokio runtime of its own; the main of each waiting command.
@@ -717,7 +735,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
                 .agent
                 .as_ref()
                 .map(|socket| workshop_sessions::AgentLaunch {
-                    socket: socket.clone(),
+                    socket: of_mill(socket, name),
                     model: workshop.model.clone(),
                 }),
             logins: Default::default(),
@@ -1271,7 +1289,8 @@ async fn serve(
     let memory = s.memory.clone().unwrap_or_else(|| {
         workshop_sync::memory_path(&PathBuf::from(std::env::var_os("HOME").unwrap_or_default()))
     });
-    tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
+    let memory_of = move |factory: &str| of_mill(&memory, factory);
+    tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory_of));
     let bridge = r.asked_from.as_ref().ok().copied();
     if let Some(said) = root_alone(served_by, &r.asked_from) {
         eprintln!("industry-workshop: {said}");
@@ -1711,7 +1730,7 @@ mod tests {
         let mill = workshop::HandedSockets {
             program: None,
             mills: vec![workshop::MillSocket {
-                name: workshop::MILL_SOCKET.to_owned(),
+                name: workshop::mill_socket("acme-web"),
                 listener: file().into(),
                 uid: 1,
             }],

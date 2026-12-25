@@ -699,10 +699,11 @@ whatever uses it.
   the factory's approval command.
   The command `industry millwright-gate` and its flags are public. Decided,
   see "Borderline names".
-- The workshop's three sockets and what they answer, each handed over by
-  systemd ("The queue command asks on a socket of its own"). Two are open to
-  one user each: `ui`, for the Interface's program, and `mill`, where
-  `industry-workshop queue` asks for the agent. The third is `annex`, port 811
+- The workshop's sockets and what they answer, each handed over by systemd
+  ("The queue command asks on a socket of its own"). These are open to one
+  user each: `ui`, for the Interface's program, and a `mill-<id>` for each
+  factory, where `industry-workshop queue` asks for that factory's sessions.
+  The last is `annex`, port 811
   of the workshop's container, for the annexes and the senders. The routes
   they ask are public, the port is not.
 - `industry settings finish-pull`, which only `industry-pull.service` runs,
@@ -4803,11 +4804,14 @@ unchanged, and `image` in the `input` of a model in `models.json`.
 
 ### The queue command asks on a socket of its own
 
-The workshop takes a second socket from systemd, by the descriptor name
-`mill`, beside the program's `ui` (tehas-app/tehas-interface#115). It answers
-the agent's user, `workshop-agent`, alone, by the uid the kernel gives, and
-has one thing: a factory's queue, read or moved as the millwright by the same
-functions, with the same refusals and the same words in the chat as before.
+The workshop takes a socket from systemd for each factory, by the descriptor
+name `mill-<id>`, beside the program's `ui` (tehas-app/tehas-interface#115).
+Its unit names the factories in `INDUSTRY_WORKSHOP_MILLS`, and the `<id>` is
+that of the factory's user (below). Such a socket answers that user alone, by
+the uid the kernel gives, and has one thing: that factory's queue, read or
+moved as the millwright by the same functions, with the same refusals and the
+same words in the chat as before. Any other factory's is answered 404, as a
+name that no factory has.
 
 A third, `annex`, is port 811 of the workshop's container. It answers a caller
 from the bridge's address, the one of `[gateway] listen`, and root in the
@@ -4821,29 +4825,32 @@ closed after each answer. A call over that is answered 503. Where the workshop
 may open fewer than 4096 files the annexes' numbers are smaller, and its log
 says them. A body of which nothing comes for 30 seconds ends its call.
 
-Handed none of the three the workshop behaves as before, and so it does with
-`mill` alone, on which it then answers too. Handed all three, it leaves the
+Handed none of them the workshop behaves as before, and so it does with the
+queue's alone, on which it then answers too. Handed them all, it leaves the
 people's address to the Interface's program. It does not start (78) when it is
-handed `ui` or `annex` without the other two, or a `ui` or `mill` whose user is
+handed `ui` or `annex` without all the others, some of the queue's sockets
+and not each that is named, or a `ui` or one of the queue's whose user is
 not there, is root, or has the uid of the workshop's own user or of the other
 socket's.
 
-`industry-workshop queue` asks on `/run/industry/mill.sock`. Only where no such
-file is there does it ask at `INDUSTRY_WORKSHOP_LISTEN`, as in 2.2. A socket
-that is there and refuses, or does not answer, is an error (1), and the
-command does not go on to the address. With neither it exits 78.
+`industry-workshop queue` asks on the factory's own socket,
+`/run/industry/mill-<id>.sock`. Only where no such file is there does it ask at
+`INDUSTRY_WORKSHOP_LISTEN`, as in 2.2. A socket that is there and refuses, or
+does not answer, is an error (1), and the command does not go on to the
+address. With neither it exits 78.
 
 No name of the public surface changes, and `scripts/queue` and
 `scripts/approvals` are called as before. `industry workshop create` makes
-none of the three sockets in this release. The way over
+the queue's sockets and neither of the others in this release. A session has
+no way to the people's address any more. The way over
 `INDUSTRY_WORKSHOP_LISTEN` is deprecated. Where the Interface's program has that
 address the socket is there, and the command asks on it alone.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `industry-workshop queue` asks on the socket where it is there | behaviour | The millwright's skill; a person who runs the command by hand on a workshop with the socket is refused unless they are the agent's user |
+| `industry-workshop queue` asks on the socket where it is there | behaviour | The millwright's skill; a person who runs the command by hand on a workshop with the socket is refused unless they are the user of that factory's sessions |
 | `industry-interface`, the Interface's program, is in the release and on the host; nothing starts it | host | None yet |
-| `[workshop] listen` is answered by the Interface's program where the workshop was handed all three sockets; a workshop that can no longer answer one of them ends (1) | behaviour | None in this release, which hands over none of them; the setting's name and values stay as they are, but for the port below |
+| `[workshop] listen` is answered by the Interface's program where the workshop was handed its sockets, the program's, the queue's and the annexes' port; a workshop that can no longer answer one of them ends (1) | behaviour | None in this release, which hands over the queue's alone; the setting's name and values stay as they are, but for the port below |
 | `[workshop] listen` with port 811 is refused (78): the port is kept for the annexes and the senders | setting, a value refused | Operators |
 | `industry workshop create`, `industry annex apply`, `industry upgrade` and `industry secrets unset` of a name in `industry.env` or `millwright.env` change the workshop's container one at a time. One that meets another exits 1 before it changes anything: `another run is at work on the workshop's container: industry <command>, process <pid>`. The lock is `/run/industry-workshop.lock`, free when the first ends in any way. The `workshop create` that an upgrade starts waits for its turn, 30 minutes at most, and says for which run; past that the upgrade exits 1 with the command to run | behaviour, exit status, log line | Operators, and scripts that start any of them |
 | `industry init` on a host with names takes `/run/industry-workshop.lock` while it writes Caddy's names. It waits for the run that has it, 30 minutes at most, and says for which one; past that it exits 1, before it starts the units. `init --units-only` does not take it | behaviour, exit status, log line | Operators, and scripts that run `init` |
@@ -4851,9 +4858,28 @@ address the socket is there, and the command asks on it alone.
 | The check of `industry doctor`, `industry init` and `industry upgrade` says when the workshop waits for the annexes and the senders on port 811 of its container and Caddy's names do not send them there, with the command that writes the names | log line | Operators, and monitors that read the check's lines |
 | `industry workshop create` and `industry annex apply` read the secrets of `industry.env` and `millwright.env` once they have the container, and not when they are started | behaviour | Operators |
 | `industry upgrade` waits for its bring-up of the workshop's container 2 h 30 min, and systemd ends that unit 90 s before | behaviour, log line | Operators |
-| A workshop that was handed `mill` takes no request at its own address for the millwright's: with no `X-Viewer`, `/api/<factory>/queue` asks for a sign-in; where nobody signs in, a move of it answers 400 and a read is answered as before | behaviour | None known: the command was the one caller |
+| A workshop that was handed the queue's sockets takes no request at its own address for the millwright's: with no `X-Viewer`, `/api/<factory>/queue` asks for a sign-in; where nobody signs in, a move of it answers 400 and a read is answered as before | behaviour | None known: the command was the one caller |
 
 No `factory-api` item changes.
+
+### A user for each factory's chat session
+
+In the workshop's container each factory of `[workshop] factories` has a user
+of its own, `mill-<id>`, whose `<id>` is the first eight digits of the SHA-256
+of `mill/<factory>`. A chat's session runs as its factory's user and is shown
+that factory's settings alone, in `/var/lib/industry-mills/<id>/settings`. 2.2
+showed every session the settings of all of the chat's factories, in
+`/var/lib/industry-workshop-agent/settings`. The reader is the session itself,
+which is told its folder by `MW_SETTINGS_DIR`; no other program reads it.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry secrets renew <factory>` gives a factory another MCP key and marks its install as begun, so that the next `industry factory upgrade` of that factory gives it the key | command, added | Operators |
+| `industry workshop create --new-gate-key` makes the workshop's key to the host's gate anew and ends the old one. Where it stops before the old key's end it says so, and is run again | flag, added | Operators |
+| `industry doctor` fails for a factory whose MCP key is from before its sessions had a user of their own, or whose new key it does not have yet; and says so where the secrets do not read | message, exit status | Operators |
+| `industry doctor` fails where nothing listens for a factory's sessions, `the chat of <factory> cannot start`, and where that is not known | message, exit status | Operators |
+| A chat's session starts only where the processes of other users are hidden from it. Where they are not, or that cannot be told, the agent ends with 77 before it does anything, the chat and the journal have one line, and `industry doctor` fails with the same words | behaviour, message | Operators: `sudo industry workshop create`, and where that does not help systemd 247 and a kernel 5.8 or later in the workshop's container |
+| `industry settings check` as root, and so an upgrade before it changes anything, refuses two factories of the chat with one MCP key or one `<id>` | refusal | Operators: give one of the two another key, or another name |
 
 ### What a press answers and names
 

@@ -7,6 +7,7 @@ use settings::envfile::{problems, sets, value_of};
 
 use provision::create::Runner;
 use provision::layout::{Layout, USER};
+use provision::{Install, MachineState as _};
 use service_containers::workshop::{Alone, Stop};
 use std::path::Path;
 
@@ -437,6 +438,81 @@ pub fn set<R: Runner>(
              workshop create, after any that runs now"
         ));
     }
+    Ok(())
+}
+
+/// Set a new MCP key for `factory`, one of the chat's, in industry's layer.
+/// The factory and the workshop go by the one they have until each is
+/// installed again, so whether this ends or not, one key opens the factory.
+/// The record of its install is begun first: an upgrade to the tag it runs
+/// then installs, where it would else find nothing to do.
+pub fn renew<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &settings::Settings,
+    factory: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let chat = s.workshop.iter().flat_map(|w| &w.factories);
+    let (true, Some(f)) = (
+        chat.into_iter().any(|f| f == factory),
+        s.factories.get(factory),
+    ) else {
+        return Err(format!(
+            "{factory:?} is no factory of [workshop] factories in industry.toml: no other has an MCP key of the chat's"
+        ));
+    };
+    let name = settings::mcp_key_env(factory);
+    // Both are read over industry's own, which would then change nothing.
+    for over in [layer(Some(factory)), layer(Some(settings::MILLWRIGHT))] {
+        if value_of(&read(r, l, &over)?, &name).is_some() {
+            return Err(format!(
+                "{over} sets {name} over the one of industry.env: take it out there first (sudo industry secrets unset {name} --factory {})",
+                over.trim_end_matches(".env")
+            ));
+        }
+    }
+    // Held to the end: an install at work has read the key it gives.
+    let _lock = provision::lifecycle::change_lock(l, factory).map_err(|e| match e {
+        settings::Locked::Held(_) => {
+            format!("a create or upgrade of {factory} runs: this changed nothing")
+        }
+        settings::Locked::Failed(e) => e,
+    })?;
+    let machine = provision::Target::Factory(
+        provision::MachineName::new(factory).map_err(|e| e.to_string())?,
+    );
+    let there = r.machines().exists(&machine).map_err(|e| e.to_string())?;
+    if there {
+        let begun = match provision::install_read(r, factory)? {
+            Some(Install::Begun(tag) | Install::Done(tag)) => tag,
+            None => f.tag.clone(),
+        };
+        provision::install_write(r, factory, &Install::Begun(begun))?;
+    }
+    store(
+        r,
+        l,
+        &layer(None),
+        &name,
+        &crate::settings_phase::new_key()?,
+        say,
+    )?;
+    if !there {
+        say(&format!(
+            "{factory} has no machine yet: its create gives it the key"
+        ));
+        return Ok(());
+    }
+    say(&format!(
+        "the old key of {factory} goes on working until sudo industry factory upgrade {factory}, \
+         which gives it the new one"
+    ));
+    say(&format!(
+        "from that upgrade to the next sudo industry workshop create the chat of {factory} stands \
+         still, and also from a workshop create to an upgrade that comes after it: run the two one \
+         after the other"
+    ));
     Ok(())
 }
 

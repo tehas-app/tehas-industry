@@ -385,6 +385,116 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     assert!(!said.iter().any(|m| m.contains("c2Vj")), "{said:?}");
 }
 
+/// What would stop or change the workshop's create after an upgrade is asked
+/// where nothing is replaced yet: one MCP key for two factories is refused,
+/// by the names of the two and never the key, and a repository that both name
+/// is said.
+#[test]
+fn the_root_settings_check_asks_what_two_factories_share() {
+    let d = TestDir::new("industry-shared-check");
+    let l = Layout::under(&d);
+    provision::layout::save(
+        &l,
+        &Answers {
+            settings_url: "git@github.com:acme/settings.git".into(),
+            settings_dir: None,
+            names: None,
+        },
+    )
+    .unwrap();
+    let dir = TestDir::new("industry-host-cli-shared");
+    testing::copy_example(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &dir,
+        settings::adapter_cert_set,
+    );
+    let toml = dir.path().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    let chat = "\n[workshop]\nlisten = \"127.0.0.1:8490\"\n\
+                factories = [\"acme-web\", \"acme-api\"]\n\
+                model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+    std::fs::write(&toml, text + chat).unwrap();
+    let [web, api] = ["acme-web", "acme-api"].map(|f| dir.path().join("factories").join(f));
+    copy_tree(&web, &api);
+    let env = std::fs::read_to_string(api.join("instance.env")).unwrap();
+    std::fs::write(
+        api.join("instance.env"),
+        env.replace("acme-web", "acme-api"),
+    )
+    .unwrap();
+    for at in [&web, &api] {
+        std::fs::write(at.join("millwright.env"), "MW_BACKLOG=acme/backlog\n").unwrap();
+    }
+    let s = settings::load(dir.path()).unwrap();
+    let f = Fake::default();
+    f.concierge(false);
+    let key = "mcpkey-0123456789abcdef0123456789abcdef";
+    let names = ["INDUSTRY_MCP_KEY_ACME_WEB", "INDUSTRY_MCP_KEY_ACME_API"];
+    let secrets = names.map(|n| format!("{n}={key}\n")).concat();
+    f.0.answer("systemd-creds decrypt", 0, &secrets);
+    let mut said = Vec::new();
+    let refused = host_secrets_refused_on(&f, ROOT, &s, dir.path(), &l, &mut |m: &str| {
+        said.push(m.to_owned());
+    });
+    let both = |line: &&String, words: [&str; 2]| words.iter().all(|w| line.contains(w));
+    assert!(refused.iter().any(|l| both(&l, names)), "{refused:?}");
+    assert!(!refused.iter().chain(&said).any(|l| l.contains(key)));
+    let shared = |l: &&String| l.contains("acme/backlog") && both(l, ["acme-web", "acme-api"]);
+    assert!(said.iter().any(|l| shared(&l)), "{said:?}");
+    // The person stands on the release before, which has these commands.
+    let line = refused.iter().find(|l| both(l, names)).unwrap();
+    assert!(line.contains("sudo industry secrets set INDUSTRY_MCP_KEY_ACME_"));
+    assert!(!line.contains("secrets renew"), "{line}");
+
+    // The check reads the keys from the two layers that the workshop's create
+    // reads, the millwright's over the shared one: what a factory's own layer
+    // says neither makes nor hides one key for two.
+    let another = "mcpkey-fedcba9876543210fedcba9876543210";
+    let [of_web, of_api] = names;
+    for (industry, millwright, own, one_key) in [
+        (
+            format!("{of_web}={key}\n"),
+            format!("{of_api}={key}\n"),
+            another,
+            true,
+        ),
+        (
+            format!("{of_web}={key}\n{of_api}={key}\n"),
+            String::new(),
+            another,
+            true,
+        ),
+        (
+            format!("{of_web}={key}\n{of_api}={key}\n"),
+            format!("{of_api}={another}\n"),
+            key,
+            false,
+        ),
+        (
+            format!("{of_web}={key}\n{of_api}={another}\n"),
+            String::new(),
+            key,
+            false,
+        ),
+    ] {
+        let own = format!("{of_api}={own}\n");
+        for (layer, text) in [
+            ("/industry.env", &industry),
+            ("/millwright.env", &millwright),
+            ("/acme-api.env", &own),
+            ("/acme-web.env", &String::new()),
+        ] {
+            f.0.answer_containing(&format!("{layer} -"), 0, text);
+        }
+        let refused = host_secrets_refused_on(&f, ROOT, &s, dir.path(), &l, &mut |_: &str| {});
+        let told = refused.iter().any(|l| both(&l, names));
+        assert_eq!(told, one_key, "{industry}{millwright}: {refused:#?}");
+    }
+}
+
 /// What a root run's `/proc/self/status` looks like, and another user's.
 const ROOT: &str = "Uid:\t0\t0\t0\t0\n";
 const OTHER: &str = "Uid:\t1000\t1000\t1000\t1000\n";

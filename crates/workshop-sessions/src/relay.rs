@@ -8,7 +8,10 @@
 //! file pi's user cannot read, puts the key on each request.
 //!
 //! The relay gives pi the gateway's service and nothing else: every request
-//! goes to the one gateway it was given, and the key is never in an answer.
+//! goes to the one gateway it was given, and the key is never in an answer. It
+//! passes on a question to a model and the list of models. What a model server
+//! may keep of an answer, and hand to whoever asks for it, stays out of reach
+//! of every session alike.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -21,7 +24,7 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue};
-use hyper::{Request, Response, StatusCode, Uri};
+use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use tokio::net::TcpListener;
@@ -132,6 +135,9 @@ impl Relay {
 
     async fn handle(&self, req: Request<Incoming>) -> Response<Out> {
         let (mut parts, body) = req.into_parts();
+        if let Err(why) = passes(&parts.method, parts.uri.path()) {
+            return refuse(StatusCode::NOT_FOUND, why);
+        }
         let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
         let target = format!("{}{path}", self.gateway);
         let Ok(uri) = target.parse::<Uri>() else {
@@ -170,6 +176,29 @@ impl Relay {
                 refuse(StatusCode::BAD_GATEWAY, "the gateway could not be reached")
             }
         }
+    }
+}
+
+/// Whether `method` on `path` goes on to the gateway, or why it does not: the
+/// calls this list names, whole, of a pool or of the gateway's own.
+fn passes(method: &Method, path: &str) -> Result<(), &'static str> {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let call = match path.split_once('/') {
+        Some((pool, call)) if pool != "v1" && settings::is_name(pool) => call,
+        _ => path,
+    };
+    match (method, call) {
+        (&Method::POST, "v1/chat/completions" | "v1/completions") | (&Method::GET, "v1/models") => {
+            Ok(())
+        }
+        (_, "v1/responses") => Err(
+            "the workshop's relay does not pass on /v1/responses: a model server may keep what is \
+             asked there. In models.json give the model the api openai-completions",
+        ),
+        _ => Err(
+            "the workshop's relay passes on chat/completions, completions and the list of models \
+             alone",
+        ),
     }
 }
 

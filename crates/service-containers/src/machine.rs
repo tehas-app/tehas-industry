@@ -157,7 +157,7 @@ pub(crate) fn put_in(on: Service, p: &Put) -> Built<Step> {
     let owner = if p.owner == "root" {
         Owner::Root
     } else {
-        Owner::User(UserName::new(p.owner).map_err(bad(&p.path))?)
+        Owner::User(UserName::new(&p.owner).map_err(bad(&p.path))?)
     };
     put_as(on, p, owner)
 }

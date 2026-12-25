@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::{Asked, Host, Script, Tehas, code_hosts, gateway};
 use industry_host::Never;
-use industry_host::creds::{elevate, elevate_annex, elevate_workshop};
+use industry_host::creds::{self, elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
 use industry_host::{check_run, doctor};
 use provision::layout::Layout;
@@ -2634,7 +2634,7 @@ fn the_doctor_asks_the_workshops_fence_as_each_user_behind_it() {
         });
         let told = fence(doctor(&h, &l, &s, &mut quiet()));
         assert_eq!(told.len(), 1, "{told:#?}");
-        assert!(told[0].contains("workshop-agent"), "{told:#?}");
+        assert!(told[0].contains("mill-"), "{told:#?}");
         // A program that knows no such question starts them all the same.
         let open = told[0].contains("the chat is not fenced");
         assert_eq!(open, status == 64, "{told:#?}");
@@ -2663,6 +2663,8 @@ fn the_doctor_asks_the_workshops_fence_as_each_user_behind_it() {
         };
         users.insert(name.as_str().to_owned());
     }
+    assert!(users.remove("mill-96de3724"), "{users:?}");
+    // Asked where the factory's own is not set up: does the one of before hold?
     assert!(users.remove("workshop-agent"), "{users:?}");
     // The factory's own repository has a row and the settings' has one, and
     // each host a user.
@@ -2671,6 +2673,237 @@ fn the_doctor_asks_the_workshops_fence_as_each_user_behind_it() {
         users.iter().all(|u| u.starts_with("tehas-ad-")),
         "{users:?}"
     );
+}
+
+/// The doctor names each factory of the chat whose MCP key is to be renewed,
+/// until another is set and the factory has that very key from an install that
+/// ended. Where the factory has another key, or does not say, the doctor says
+/// so and not that it is done. The check an upgrade ends with says nothing of it.
+#[test]
+fn the_doctor_names_a_factory_whose_key_is_from_before_the_split() {
+    const OLD: &str = "mcpkey-acme-web-of-before-0123456789";
+    const NEW: &str = "mcpkey-acme-web-of-after-0123456789";
+    const KEPT: &str =
+        "acme-web 0555991334252dfc867cec735187cba55fdd98ddcc0f035ccb47865d6f811f83\n";
+    let (r, l, h) = ready();
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), "").unwrap();
+    add(&l, "industry.toml", WORKSHOP);
+    let s = settings::load(&l.settings()).unwrap();
+    let kept = l.root.join("var/lib/industry-chat-keys");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    let acme = Target::Factory(MachineName::new("acme-web").unwrap());
+    h.port().machine(&acme, Presence::Running);
+    // The factory's own file, asked with the very command it would run.
+    let own = r.path().join("tehas-env");
+    let file = own.clone();
+    h.port().guest(move |on, run, _, _| {
+        let args = run.cmd.args();
+        let at = args
+            .iter()
+            .position(|a| a.ends_with("/.config/tehas/env"))?;
+        assert_eq!(on.name(), "acme-web");
+        assert!(matches!(run.who, provision::Who::User { .. }));
+        let mut args = args.to_vec();
+        args[at] = file.display().to_string();
+        let out = std::process::Command::new("sh")
+            .args(&args)
+            .output()
+            .unwrap();
+        Some(provision::Ran {
+            ended: provision::Ended::Exit(out.status.code().unwrap()),
+            stdout: out.stdout,
+            said: String::new(),
+        })
+    });
+    let ended = provision::Install::Done("v3.0.0".to_owned());
+    let begun = provision::Install::Begun("v3.0.0".to_owned());
+    let not_known = "whether the factory has it is not known";
+    let create = "sudo industry factory create acme-web";
+    for (what, key, install, has, says) in [
+        (
+            Some(KEPT),
+            OLD,
+            &ended,
+            Some(OLD),
+            vec!["sudo industry secrets renew acme-web"],
+        ),
+        (
+            Some(KEPT),
+            NEW,
+            &begun,
+            Some(NEW),
+            vec!["the old one goes on working"],
+        ),
+        (
+            Some(KEPT),
+            NEW,
+            &ended,
+            Some(OLD),
+            vec!["the factory does not have it", create],
+        ),
+        (Some(KEPT), NEW, &ended, None, vec![not_known, create]),
+        (Some(KEPT), NEW, &ended, Some(NEW), vec![]),
+        (None, OLD, &ended, Some(OLD), vec![]),
+    ] {
+        let _ = std::fs::remove_file(&kept);
+        if let Some(text) = what {
+            std::fs::write(&kept, text).unwrap();
+        }
+        let line = has.map(|k| format!("TEHAS_MCP=1\nTEHAS_MCP_KEYS={k}\n"));
+        std::fs::write(&own, line.unwrap_or_default()).unwrap();
+        let secrets = format!("{SECRETS}INDUSTRY_MCP_KEY_ACME_WEB={key}\n");
+        h.answer("systemd-creds decrypt", 0, &secrets);
+        provision::install_write(&h, "acme-web", install).unwrap();
+        let of_it = |x: &&String| x.starts_with("factory acme-web: its") && x.contains("MCP key");
+        let failed = doctor(&h, &l, &s, &mut quiet()).err().unwrap_or_default();
+        let line = failed.iter().find(of_it);
+        assert_eq!(
+            line.is_some(),
+            !says.is_empty(),
+            "{install:?} {has:?}: {failed:#?}"
+        );
+        for word in says {
+            assert!(line.unwrap().contains(word), "{word}: {line:?}");
+        }
+        for key in [OLD, NEW] {
+            assert!(!failed.iter().any(|l| l.contains(key)), "the key is shown");
+        }
+        let check = check_run(&h, &l, &s, &mut quiet())
+            .err()
+            .unwrap_or_default();
+        assert!(!check.iter().any(|l| of_it(&l)), "{check:#?}");
+    }
+}
+
+/// Secrets that do not read leave open which keys are to be renewed, and the
+/// doctor says that it could not look, where there is a key to look for.
+#[test]
+fn the_doctor_says_that_it_could_not_look_for_the_keys() {
+    let (_r, l, h) = ready();
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), "").unwrap();
+    add(&l, "industry.toml", WORKSHOP);
+    let s = settings::load(&l.settings()).unwrap();
+    let kept = l.root.join("var/lib/industry-chat-keys");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    h.answer("systemd-creds decrypt", 1, "");
+    for there in [true, false] {
+        if there {
+            std::fs::write(&kept, "acme-web 0\n").unwrap();
+        } else {
+            std::fs::remove_file(&kept).unwrap();
+        }
+        let failed = doctor(&h, &l, &s, &mut quiet()).err().unwrap_or_default();
+        let open = |x: &String| x.contains("MCP key from before") && x.contains("is not known");
+        assert_eq!(failed.iter().any(open), there, "{failed:#?}");
+    }
+}
+
+/// `secrets renew` sets a new key in industry's layer and marks the factory's
+/// install as begun first, so that the upgrade that follows gives it. It says
+/// until when the old key works and from when the chat stands still. Stopped
+/// halfway the layer is as it was, and run twice it holds one key. The key is
+/// in no word said and in no argument.
+#[test]
+fn a_renewed_key_is_one_key_and_is_shown_nowhere() {
+    const NAME: &str = "INDUSTRY_MCP_KEY_ACME_WEB";
+    let (_r, l, h) = ready();
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), "").unwrap();
+    add(&l, "industry.toml", WORKSHOP);
+    let s = settings::load(&l.settings()).unwrap();
+    let acme = Target::Factory(MachineName::new("acme-web").unwrap());
+    h.port().machine(&acme, Presence::Running);
+    let done = provision::Install::Done("v3.0.0".to_owned());
+    provision::install_write(&h, "acme-web", &done).unwrap();
+    let begun = || provision::install_read(&h, "acme-web").unwrap();
+    let mut key = "mcpkey-acme-web-of-before-0123456789".to_owned();
+    let written = || {
+        let inputs = h.inputs.borrow();
+        let of = |(line, _): &&(String, Vec<u8>)| line.contains("encrypt --name=industry.env");
+        let last = inputs.iter().rfind(of).unwrap();
+        String::from_utf8(last.1.clone()).unwrap()
+    };
+    // Neither the factory nor millwright has a layer of its own.
+    for layer in ["acme-web.env", "millwright.env"] {
+        let at = l.credstore().join(layer);
+        h.answer(&format!("test -e {}", at.display()), 1, "");
+    }
+
+    let layer = format!("{SECRETS}{NAME}={key}\n");
+    h.answer("systemd-creds decrypt", 0, &layer);
+    h.answer("systemd-creds encrypt", 1, "");
+    creds::renew(&h, &l, &s, "acme-web", &mut quiet()).unwrap_err();
+    assert_eq!(
+        begun(),
+        Some(provision::Install::Begun("v3.0.0".to_owned()))
+    );
+
+    h.answer("systemd-creds encrypt", 0, "");
+    for _ in 0..2 {
+        let mut said = Vec::new();
+        creds::renew(&h, &l, &s, "acme-web", &mut |x: &str| {
+            said.push(x.to_owned())
+        })
+        .unwrap();
+        let text = written();
+        let of: Vec<_> = text.lines().filter_map(|x| x.strip_prefix(NAME)).collect();
+        let [new] = of[..] else {
+            panic!("{} keys", of.len())
+        };
+        let new = new.trim_start_matches('=').to_owned();
+        assert!(new.len() == 40 && new != key);
+        let all = said.join("\n");
+        assert!(all.contains("goes on working until sudo industry factory upgrade acme-web"));
+        assert!(
+            all.contains("workshop create the chat of acme-web stands still"),
+            "{all}"
+        );
+        let calls = h.calls.borrow().join("\n");
+        for key in [&key, &new] {
+            assert!(!all.contains(key.as_str()) && !calls.contains(key.as_str()));
+        }
+        h.answer("systemd-creds decrypt", 0, &text);
+        key = new;
+    }
+    let e = creds::renew(&h, &l, &s, "acme-api", &mut quiet()).unwrap_err();
+    assert!(e.contains("no factory of [workshop]"), "{e}");
+}
+
+/// While a create or an upgrade of the factory runs, `secrets renew` is refused
+/// with its words, and neither the layer nor the mark of the install changes.
+#[test]
+fn a_key_is_not_renewed_while_the_factory_changes() {
+    let (_r, l, h) = ready();
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), "").unwrap();
+    add(&l, "industry.toml", WORKSHOP);
+    let s = settings::load(&l.settings()).unwrap();
+    let acme = Target::Factory(MachineName::new("acme-web").unwrap());
+    h.port().machine(&acme, Presence::Running);
+    let done = provision::Install::Done("v3.0.0".to_owned());
+    provision::install_write(&h, "acme-web", &done).unwrap();
+    for layer in ["acme-web.env", "millwright.env"] {
+        let at = l.credstore().join(layer);
+        h.answer(&format!("test -e {}", at.display()), 1, "");
+    }
+    let layer = format!("{SECRETS}INDUSTRY_MCP_KEY_ACME_WEB=mcpkey-of-before-0123456789\n");
+    h.answer("systemd-creds decrypt", 0, &layer);
+    let wrote = || h.count("systemd-creds encrypt");
+    let before = wrote();
+
+    let held = provision::lifecycle::change_lock(&l, "acme-web").unwrap();
+    let mut said = Vec::new();
+    let mut say = |x: &str| said.push(x.to_owned());
+    let e = creds::renew(&h, &l, &s, "acme-web", &mut say).unwrap_err();
+    assert_eq!(
+        e,
+        "a create or upgrade of acme-web runs: this changed nothing"
+    );
+    assert_eq!(said, Vec::<String>::new());
+    assert_eq!(wrote(), before);
+    assert_eq!(provision::install_read(&h, "acme-web").unwrap(), Some(done));
+
+    drop(held);
+    creds::renew(&h, &l, &s, "acme-web", &mut quiet()).unwrap();
+    assert_eq!(wrote(), before + 1);
 }
 
 /// An adapter host that `workshop create` has not made yet has no user in the
@@ -2703,6 +2936,96 @@ fn an_adapter_host_not_made_yet_is_not_an_unfenced_chat() {
     assert!(fence[0].contains("is not set up yet for tehas-ad-"));
     assert!(!fence[0].contains("the chat"), "{fence:#?}");
     assert!(fence[0].contains("sudo industry workshop create"));
+}
+
+/// The doctor asks for each factory of the chat, one alone too, whether
+/// anything listens for its sessions, as after a `create` that was cut, and
+/// names the command that mends it. No answer is said as that. The chat of an
+/// earlier release has one socket, which is enough, and one fence, so its chat
+/// is not called unfenced; a workshop that is stopped is not asked.
+#[test]
+fn the_doctor_names_a_chat_that_cannot_start() {
+    const OWN: &str = "industry-agent-96de3724.socket";
+    const BEFORE: &str = "industry-agent.socket";
+    let (_r, l, h) = ready();
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), "").unwrap();
+    add(&l, "industry.toml", WORKSHOP);
+    let s = settings::load(&l.settings()).unwrap();
+    assert_eq!(s.workshop.as_ref().unwrap().factories, ["acme-web"]);
+    let workshop = Target::Service(provision::Service::Workshop);
+    let cannot = "the chat of acme-web cannot start: sudo industry workshop create";
+    let unknown = "whether the chat of acme-web can start is not known";
+    let sees = "the chat of acme-web cannot start, and its agent says \"the agent's 'own' [31mwords\": \
+                sudo industry workshop create; ";
+    let mute = "the chat of acme-web cannot start, and its agent says nothing: sudo industry \
+                workshop create; ";
+    let words = "the agent's \"own\" \u{1b}[31mwords\nand a second line\n";
+    // How the question ends for the factory's socket, for the one of before,
+    // whether the fence of before holds, and what the agent answers of the look,
+    // which is asked only where somebody listens, and in which words.
+    for (at, own, before, fence, (look, words), says) in [
+        (Presence::Running, 0, 3, 0, (0, ""), None),
+        (Presence::Running, 0, 3, 0, (77, words), Some(sees)),
+        (Presence::Running, 0, 3, 0, (77, "\n"), Some(mute)),
+        (Presence::Running, 0, 3, 0, (75, ""), Some(unknown)),
+        (Presence::Running, 3, 3, 0, (77, words), Some(cannot)),
+        (Presence::Running, 4, 4, 0, (0, ""), Some(cannot)),
+        (Presence::Running, 1, 3, 0, (0, ""), Some(unknown)),
+        (Presence::Running, 3, 0, 1, (77, words), None),
+        (Presence::Stopped, 3, 3, 1, (77, words), None),
+    ] {
+        h.port().machine(&workshop, at);
+        h.port().guest(move |_, run, _, _| {
+            let args = run.cmd.args();
+            let asks = |unit: &str| args.iter().any(|a| a == unit);
+            let mill = matches!(&run.who, provision::Who::User { name, .. }
+                if name.as_str().starts_with("mill-"));
+            let ended = if args.first().is_some_and(|a| a == "fence") {
+                if mill { fence } else { 0 }
+            } else if asks("is-active") && asks(OWN) {
+                own
+            } else if asks("is-active") && asks(BEFORE) {
+                before
+            } else if args.first().is_some_and(|a| a == "look") {
+                assert_eq!(args[1..], ["--socket", "/run/industry-agent-96de3724.sock"]);
+                assert!(matches!(&run.who, provision::Who::User { name, .. }
+                    if name.as_str() == "millwright"));
+                look
+            } else {
+                return None;
+            };
+            Some(provision::Ran {
+                ended: provision::Ended::Exit(ended),
+                stdout: words.into(),
+                said: String::new(),
+            })
+        });
+        let failed = doctor(&h, &l, &s, &mut quiet()).err().unwrap_or_default();
+        let of_it: Vec<_> = failed
+            .iter()
+            .filter(|x| x.contains("the chat of"))
+            .collect();
+        assert_eq!(of_it.len(), usize::from(says.is_some()), "{of_it:#?}");
+        if let Some(says) = says {
+            assert!(of_it[0].starts_with(says), "{of_it:#?}");
+            assert!(!of_it[0].contains("second line"), "{of_it:#?}");
+        }
+        assert!(
+            !failed.iter().any(|x| x.contains("not fenced")),
+            "{failed:#?}"
+        );
+        let unset = failed
+            .iter()
+            .any(|x| x.contains("is not set up yet for mill-96de3724"));
+        assert_eq!(unset, before == 0, "{failed:#?}");
+        let check = check_run(&h, &l, &s, &mut quiet())
+            .err()
+            .unwrap_or_default();
+        assert!(
+            !check.iter().any(|x| x.contains("the chat of")),
+            "{check:#?}"
+        );
+    }
 }
 
 /// A workshop that is stopped, or whose `[workshop]` is taken out of the

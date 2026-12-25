@@ -200,25 +200,25 @@ fn puts(secrets: &str, config: &str, key_file: &str, unit: &str) -> Vec<Put> {
     vec![
         Put {
             path: format!("{secrets}/TOKEN"),
-            owner: "root",
+            owner: "root".to_owned(),
             mode: "0640",
             text: "a-secret".to_owned(),
         },
         Put {
             path: config.to_owned(),
-            owner: "root",
+            owner: "root".to_owned(),
             mode: "0644",
             text: "{\"a\":1}".to_owned(),
         },
         Put {
             path: key_file.to_owned(),
-            owner: "root",
+            owner: "root".to_owned(),
             mode: "0600",
             text: "KEY=a-secret\n".to_owned(),
         },
         Put {
             path: unit.to_owned(),
-            owner: "root",
+            owner: "root".to_owned(),
             mode: "0644",
             text: "[Service]\n".to_owned(),
         },
@@ -246,6 +246,7 @@ fn tools() -> toolchain::Toolchain {
 /// from another repository and one file of each owner.
 fn with_workshop<T>(f: impl FnOnce(&WorkshopMachine<'_>) -> T) -> T {
     let t = tools();
+    let mills = [workshop::Mill::of("acme-web")];
     let c = WorkshopMachine {
         image: IMAGE,
         tools: &t,
@@ -262,19 +263,19 @@ fn with_workshop<T>(f: impl FnOnce(&WorkshopMachine<'_>) -> T) -> T {
         puts: vec![
             Put {
                 path: format!("{}/A_TOKEN", workshop::SECRETS),
-                owner: workshop::USER,
+                owner: workshop::USER.to_owned(),
                 mode: "0600",
                 text: "a-secret\n".to_owned(),
             },
             Put {
                 path: workshop::RELAY_KEY.to_owned(),
-                owner: workshop::RELAY_USER,
+                owner: workshop::RELAY_USER.to_owned(),
                 mode: "0600",
                 text: "gw-secret\n".to_owned(),
             },
             Put {
                 path: "/etc/systemd/system/industry-workshop.service".to_owned(),
-                owner: "root",
+                owner: "root".to_owned(),
                 mode: "0644",
                 text: "[Service]\n".to_owned(),
             },
@@ -284,6 +285,9 @@ fn with_workshop<T>(f: impl FnOnce(&WorkshopMachine<'_>) -> T) -> T {
         user_missing: false,
         url: Some("http://industry.lan"),
         start_settings: Vec::new(),
+        mills: &mills,
+        shut: Vec::new(),
+        gone: Vec::new(),
         behind: vec![workshop::AGENT_USER.to_owned()],
         bridge: "192.0.2.1".parse().unwrap(),
     };
@@ -553,7 +557,7 @@ exec workshop: test -d /var/lib/industry-workshop-relay [ask, within 25s]
 say make /var/lib/industry-workshop-relay
 exec workshop: install -d -m 0700 -o workshop-relay -g workshop-relay /var/lib/industry-workshop-relay [stream, within 1800s, limit 1710s]
 exec workshop: id -u workshop-agent [ask, within 25s]
-say make the agent's user
+say make the user of a factory's sessions
 exec workshop: useradd --system --user-group --no-create-home --home-dir /var/lib/industry-workshop-agent/home --shell /usr/sbin/nologin workshop-agent [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop-agent [ask, within 25s]
 say make /var/lib/industry-workshop-agent
@@ -564,9 +568,6 @@ exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/i
 exec workshop: test -d /var/lib/industry-workshop-agent/tmp [ask, within 25s]
 say make /var/lib/industry-workshop-agent/tmp
 exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/tmp [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop-agent/keys [ask, within 25s]
-say make /var/lib/industry-workshop-agent/keys
-exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/keys [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi [ask, within 25s]
 say make /var/lib/industry-workshop-agent/home/.pi
 exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi [stream, within 1800s, limit 1710s]
@@ -597,9 +598,63 @@ exec workshop: install -d -m 2750 -o workshop-agent -g millwright /var/lib/indus
 exec workshop: test -d /var/lib/industry-workshop-agent/carry [ask, within 25s]
 say make /var/lib/industry-workshop-agent/carry
 exec workshop: install -d -m 2750 -o millwright -g workshop-agent /var/lib/industry-workshop-agent/carry [stream, within 1800s, limit 1710s]
-exec workshop: test -d /etc/systemd/system/industry-agent@.service.d [ask, within 25s]
-say make /etc/systemd/system/industry-agent@.service.d
-exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent@.service.d [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills [ask, within 25s]
+say make /var/lib/industry-mills
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-mills [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/industry-mills [ask, within 25s]
+say make /etc/industry-mills
+exec workshop: install -d -m 0700 -o root -g root /etc/industry-mills [stream, within 1800s, limit 1710s]
+exec workshop: id -u mill-96de3724 [ask, within 25s]
+say make the user of a factory's sessions
+exec workshop: useradd --system --user-group --no-create-home --home-dir /var/lib/industry-mills/96de3724/home --shell /usr/sbin/nologin mill-96de3724 [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724 [ask, within 25s]
+say make /var/lib/industry-mills/96de3724
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-mills/96de3724 [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home
+exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/home [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/tmp [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/tmp
+exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.pi [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.pi
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.pi [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.pi/agent [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.pi/agent
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.pi/agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.config [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.config
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.config [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.config/millwright [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.config/millwright
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.local [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.local
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.local [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.local/share [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.local/share
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.local/share [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.local/share/millwright [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.local/share/millwright
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.local/share/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/settings [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/settings
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-mills/96de3724/settings [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/memory [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/memory
+exec workshop: install -d -m 2750 -o mill-96de3724 -g millwright /var/lib/industry-mills/96de3724/memory [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/keys [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/keys
+exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/keys [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-agent-96de3724@.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-agent-96de3724@.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent-96de3724@.service.d [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/industry-mills/96de3724 [ask, within 25s]
+say make /etc/industry-mills/96de3724
+exec workshop: install -d -m 0700 -o root -g root /etc/industry-mills/96de3724 [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-workshop.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-workshop.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-workshop.service.d [stream, within 1800s, limit 1710s]
 exec workshop: test -d /etc/systemd/system/industry-workshop-relay.service.d [ask, within 25s]
 say make /etc/systemd/system/industry-workshop-relay.service.d
 exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-workshop-relay.service.d [stream, within 1800s, limit 1710s]
@@ -799,12 +854,16 @@ exec workshop as millwright in /home/millwright with HOME=/home/millwright with 
 exec workshop: sh -c test -e "$1" && exit 0; shift; for p; do if test -e "$p" || test -L "$p"; then exit 1; fi; done carried /var/lib/industry-workshop-agent/carried /home/millwright/.local/share/millwright/memory.db /home/millwright/.local/share/millwright/approvals /home/millwright/.local/share/millwright/pseudonyms.tsv /home/millwright/.config/millwright/pseudonym.salt [ask, within 25s]
 say write /var/lib/industry-workshop-agent/carried
 put workshop:/var/lib/industry-workshop-agent/carried root:root 0644 <<< "carried\n"
-say listen for agent sessions at boot
-exec workshop: systemctl enable industry-agent.socket [stream, within 1800s, limit 1710s]
-say listen for agent sessions with what was written
-exec workshop: systemctl restart industry-agent.socket [stream, within 1800s, limit 1710s]
+say acme-web: take its part of the memory of before
+exec workshop: bash -c set -eu; set -o pipefail; umask 027; cd /; m=/usr/local/bin/industry-millwright; runuser -u workshop-agent -- "$m" memory-part give "$1" "$2" "$3" | runuser -u "$4" -- "$m" memory-part take "$1" "$5" part acme-web /var/lib/industry-workshop-agent/memory /var/lib/industry-workshop-agent/tmp mill-96de3724 /var/lib/industry-mills/96de3724/memory [stream, within 1800s, limit 1710s]
+say acme-web: listen for its sessions at boot
+exec workshop: systemctl enable industry-agent-96de3724.socket [stream, within 1800s, limit 1710s]
+say acme-web: listen for its sessions with what was written
+exec workshop: systemctl restart industry-agent-96de3724.socket [stream, within 1800s, limit 1710s]
 say start the workshop at boot
 exec workshop: systemctl enable industry-workshop.service [stream, within 1800s, limit 1710s]
+say stop the workshop to hand it its sockets
+exec workshop: systemctl stop industry-workshop.service [stream, within 1800s, limit 1710s]
 say start the workshop with what was written
 exec workshop: systemctl restart industry-workshop.service [stream, within 1800s, limit 1710s]
 say take away what 1.x's patrol left in the container
@@ -961,7 +1020,7 @@ exec workshop: test -d /var/lib/industry-workshop-relay [ask, within 25s]
 say make /var/lib/industry-workshop-relay
 exec workshop: install -d -m 0700 -o workshop-relay -g workshop-relay /var/lib/industry-workshop-relay [stream, within 1800s, limit 1710s]
 exec workshop: id -u workshop-agent [ask, within 25s]
-say make the agent's user
+say make the user of a factory's sessions
 exec workshop: useradd --system --user-group --no-create-home --home-dir /var/lib/industry-workshop-agent/home --shell /usr/sbin/nologin workshop-agent [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop-agent [ask, within 25s]
 say make /var/lib/industry-workshop-agent
@@ -972,9 +1031,6 @@ exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/i
 exec workshop: test -d /var/lib/industry-workshop-agent/tmp [ask, within 25s]
 say make /var/lib/industry-workshop-agent/tmp
 exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/tmp [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop-agent/keys [ask, within 25s]
-say make /var/lib/industry-workshop-agent/keys
-exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/keys [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi [ask, within 25s]
 say make /var/lib/industry-workshop-agent/home/.pi
 exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi [stream, within 1800s, limit 1710s]
@@ -1005,9 +1061,63 @@ exec workshop: install -d -m 2750 -o workshop-agent -g millwright /var/lib/indus
 exec workshop: test -d /var/lib/industry-workshop-agent/carry [ask, within 25s]
 say make /var/lib/industry-workshop-agent/carry
 exec workshop: install -d -m 2750 -o millwright -g workshop-agent /var/lib/industry-workshop-agent/carry [stream, within 1800s, limit 1710s]
-exec workshop: test -d /etc/systemd/system/industry-agent@.service.d [ask, within 25s]
-say make /etc/systemd/system/industry-agent@.service.d
-exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent@.service.d [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills [ask, within 25s]
+say make /var/lib/industry-mills
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-mills [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/industry-mills [ask, within 25s]
+say make /etc/industry-mills
+exec workshop: install -d -m 0700 -o root -g root /etc/industry-mills [stream, within 1800s, limit 1710s]
+exec workshop: id -u mill-96de3724 [ask, within 25s]
+say make the user of a factory's sessions
+exec workshop: useradd --system --user-group --no-create-home --home-dir /var/lib/industry-mills/96de3724/home --shell /usr/sbin/nologin mill-96de3724 [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724 [ask, within 25s]
+say make /var/lib/industry-mills/96de3724
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-mills/96de3724 [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home
+exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/home [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/tmp [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/tmp
+exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.pi [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.pi
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.pi [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.pi/agent [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.pi/agent
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.pi/agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.config [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.config
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.config [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.config/millwright [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.config/millwright
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.local [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.local
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.local [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.local/share [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.local/share
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.local/share [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/home/.local/share/millwright [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/home/.local/share/millwright
+exec workshop as mill-96de3724 in /var/lib/industry-mills/96de3724/home with HOME=/var/lib/industry-mills/96de3724/home with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/.local/share/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/settings [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/settings
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-mills/96de3724/settings [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/memory [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/memory
+exec workshop: install -d -m 2750 -o mill-96de3724 -g millwright /var/lib/industry-mills/96de3724/memory [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/keys [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/keys
+exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/keys [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-agent-96de3724@.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-agent-96de3724@.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent-96de3724@.service.d [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/industry-mills/96de3724 [ask, within 25s]
+say make /etc/industry-mills/96de3724
+exec workshop: install -d -m 0700 -o root -g root /etc/industry-mills/96de3724 [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-workshop.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-workshop.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-workshop.service.d [stream, within 1800s, limit 1710s]
 exec workshop: test -d /etc/systemd/system/industry-workshop-relay.service.d [ask, within 25s]
 say make /etc/systemd/system/industry-workshop-relay.service.d
 exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-workshop-relay.service.d [stream, within 1800s, limit 1710s]

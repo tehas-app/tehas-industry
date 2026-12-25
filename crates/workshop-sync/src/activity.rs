@@ -47,8 +47,9 @@ pub fn memory_path(home: &Path) -> PathBuf {
 
 /// The last `LATEST` actions of each of `factories` in the memory at `path`.
 /// A memory that is not there yet, or has no actions table yet, has no
-/// actions. Factories not in `factories` are left out: one memory serves
-/// every factory millwright has worked on, here or by hand elsewhere.
+/// actions. Factories not in `factories` are left out: a factory's sessions
+/// have a memory of their own, but one that somebody keeps by hand serves every
+/// factory they worked on.
 ///
 /// The memory is the agent sessions' file, in a folder of the agent's: a
 /// link in its place is an error and is never followed, so it reads no

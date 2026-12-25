@@ -48,7 +48,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry om intake --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
        industry disk guard --once --repo DIR --state DIR
-       industry workshop create --repo DIR --secrets DIR [--skills DIR]
+       industry workshop create --repo DIR --secrets DIR [--skills DIR] [--new-gate-key]
        industry annex apply [NAME] --repo DIR --secrets DIR
        industry usage reconcile --from TIME --tokens N --repo DIR --state DIR
 
@@ -247,6 +247,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
+                  --new-gate-key makes the gate's key anew and ends the
+                  old one on the host first
   annex apply     make an annex's container, or bring it up to date: the
                   annex NAME names, or with none every annex industry
                   knows, in its code or by an [annex.NAME] entry with its
@@ -433,6 +435,7 @@ enum Args {
         repo: PathBuf,
         secrets: PathBuf,
         skills: PathBuf,
+        new_gate_key: bool,
     },
     AnnexApply {
         /// None for every annex of the registry.
@@ -555,8 +558,10 @@ fn args() -> Option<Args> {
         }
         "workshop" if it.next().as_deref() == Some("create") => {
             let (mut repo, mut secrets, mut skills) = (None, None, None);
+            let mut new_gate_key = false;
             while let Some(a) = it.next() {
                 match a.as_str() {
+                    "--new-gate-key" => new_gate_key = true,
                     "--repo" => repo = Some(PathBuf::from(it.next()?)),
                     "--secrets" => secrets = Some(PathBuf::from(it.next()?)),
                     "--skills" => skills = Some(PathBuf::from(it.next()?)),
@@ -567,6 +572,7 @@ fn args() -> Option<Args> {
                 repo: repo?,
                 secrets: credentials(secrets)?,
                 skills: skills.unwrap_or_else(|| provision::layout::Layout::system().skills()),
+                new_gate_key,
             });
         }
         "annex" if it.next().as_deref() == Some("apply") => {
@@ -956,10 +962,14 @@ async fn main() -> ExitCode {
             repo,
             secrets,
             skills,
+            new_gate_key,
         } => {
-            let waits = std::env::var_os(service_containers::workshop::WAITS).is_some();
+            let turn = match std::env::var_os(service_containers::workshop::WAITS) {
+                Some(_) => Turn::Waits,
+                None => Turn::Now,
+            };
             let runner = provision::create::System;
-            workshop_create(&runner, &repo, &secrets, &skills, waits)
+            workshop_create(&runner, &repo, &secrets, &skills, turn, new_gate_key)
         }
         Args::AnnexApply {
             name,
@@ -1647,18 +1657,27 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
+/// What a run does that finds another at work on the workshop's container.
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    /// It ends.
+    Now,
+    /// It waits for its turn, as the one that an upgrade starts does.
+    Waits,
+}
+
 /// The lock of the workshop's container for the run `command`, or how that run
-/// ends without it. One that `waits` waits for its turn.
+/// ends without it.
 fn the_container(
     l: &provision::layout::Layout,
     command: &str,
-    waits: bool,
+    turn: Turn,
     say: &mut impl FnMut(&str),
 ) -> Result<service_containers::workshop::Alone, ExitCode> {
     use service_containers::workshop::{Stop, TURN, alone, in_turn};
-    let held = match waits {
-        true => in_turn(l, command, TURN, say),
-        false => alone(l, command),
+    let held = match turn {
+        Turn::Waits => in_turn(l, command, TURN, say),
+        Turn::Now => alone(l, command),
     };
     held.map_err(|stop| {
         let (Stop::Settings(why) | Stop::Failed(why)) = stop;
@@ -1683,11 +1702,12 @@ fn workshop_create<R: provision::create::Runner>(
     repo: &Path,
     secrets: &Path,
     skills: &Path,
-    waits: bool,
+    turn: Turn,
+    new_gate_key: bool,
 ) -> ExitCode {
     let l = host();
     let mut say = |line: &str| log(&format!("workshop: {line}"));
-    let alone = match the_container(&l, "workshop create", waits, &mut say) {
+    let alone = match the_container(&l, "workshop create", turn, &mut say) {
         Ok(alone) => alone,
         Err(code) => return code,
     };
@@ -1718,6 +1738,7 @@ fn workshop_create<R: provision::create::Runner>(
         repo: &repo,
         keys: service_containers::workshop::Keys::under(&alone, &read),
         skills,
+        new_gate_key,
     };
     match service_containers::workshop::create(runner, &given, &mut say) {
         Ok(()) => {
@@ -1835,7 +1856,7 @@ fn annex_apply<R: provision::create::Runner>(
     let l = host();
     // It writes in the workshop's container and in the annexes' own, and keeps
     // what it read for as long as a download takes.
-    let alone = match the_container(&l, "annex apply", false, &mut |line| log(line)) {
+    let alone = match the_container(&l, "annex apply", Turn::Now, &mut |line| log(line)) {
         Ok(alone) => alone,
         Err(code) => return code,
     };
@@ -3460,7 +3481,9 @@ mod tests {
 
     #[test]
     fn workshop_create_loads_the_settings_as_root() {
-        refused(|repo, other| workshop_create(&NoMachines::default(), repo, other, other, false));
+        refused(|repo, other| {
+            workshop_create(&NoMachines::default(), repo, other, other, Turn::Now, false)
+        });
     }
 
     /// What is done beside a run, once, when that run reads its keys.
@@ -3511,6 +3534,14 @@ mod tests {
                     self.reads.set(self.reads.get() + 1);
                     Ok(said(0, &layer(at).unwrap()))
                 }
+                ("getent", [_, user]) if user == provision::layout::GATE_USER => Ok(said(
+                    0,
+                    "industry-gate:x:997:997::/var/lib/industry-gate:/bin/sh\n",
+                )),
+                ("id", [_, user]) => Ok(said(0, user)),
+                (_, [.., get_url, _]) if get_url == "get-url" => {
+                    Ok(said(0, "git@github.com:acme/settings.git\n"))
+                }
                 _ => Ok(said(0, "")),
             }
         }
@@ -3550,9 +3581,11 @@ mod tests {
         command: &str,
         host: &Keystore,
         layers: &std::collections::BTreeMap<String, String>,
-        waits: bool,
+        turn: Turn,
         l: &provision::layout::Layout,
     ) -> (ExitCode, Vec<String>) {
+        let create =
+            |repo: &Path, unit: &Path| workshop_create(host, repo, unit, &l.skills(), turn, false);
         HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
         SAID.with(|s| s.borrow_mut().clear());
         let unit = credentials_folder().unwrap();
@@ -3566,7 +3599,7 @@ mod tests {
         }
         let repo = l.settings();
         let code = match command {
-            "workshop create" => workshop_create(host, &repo, &unit, &l.skills(), waits),
+            "workshop create" => create(&repo, &unit),
             _ => annex_apply(host, &[settings::view::annex::NAME], &repo, &unit),
         };
         HOST.with(|h| *h.borrow_mut() = None);
@@ -3622,13 +3655,13 @@ mod tests {
                 let root = testing::TestDir::new("industry-keys-now");
                 let (l, host) = keyed_host(&root, own);
                 let given = host.layers.lock().unwrap().clone();
-                let (_, said) = keyed_run(command, &host, &given, false, &l);
+                let (_, said) = keyed_run(command, &host, &given, Turn::Now, &l);
                 assert!(!is_missing(&said, name), "{command}: {said:#?}");
 
                 let factory = (!own.is_empty()).then_some("millwright");
                 let quiet = &mut |_: &str| {};
                 industry_host::creds::unset(&host, &l, None, factory, &[name], quiet).unwrap();
-                let (code, said) = keyed_run(command, &host, &given, false, &l);
+                let (code, said) = keyed_run(command, &host, &given, Turn::Now, &l);
                 let refused = format!("{:?}", ExitCode::from(EX_CONFIG));
                 assert_eq!(format!("{code:?}"), refused, "{command}: {said:#?}");
                 assert!(is_missing(&said, name), "{command} {own}: {said:#?}");
@@ -3652,7 +3685,7 @@ mod tests {
             *shared = shared.replace(name, "INDUSTRY_OTHER");
             drop(first);
         });
-        let (_, said) = keyed_run("workshop create", &host, &given, true, &l);
+        let (_, said) = keyed_run("workshop create", &host, &given, Turn::Waits, &l);
         unset.join().unwrap();
         assert!(said[0].contains("waiting for the run at work"), "{said:#?}");
         assert!(is_missing(&said, name), "{said:#?}");
@@ -3664,12 +3697,69 @@ mod tests {
             std::fs::write(&toml, format!("{text}\n[merged_meanwhile]\n")).unwrap();
             drop(first);
         });
-        let (code, said) = keyed_run("workshop create", &host, &given, true, &l);
+        let (code, said) = keyed_run("workshop create", &host, &given, Turn::Waits, &l);
         merge.join().unwrap();
         let refused = format!("{:?}", ExitCode::from(EX_CONFIG));
         assert_eq!(format!("{code:?}"), refused, "{said:#?}");
         let named = said.iter().any(|l| l.contains("merged_meanwhile"));
         assert!(named, "{said:#?}");
+    }
+
+    /// The gate's key is made anew where that was asked for, and in no other
+    /// run, whether it waits for its turn or not: such a run goes by the key that
+    /// stands on the host, and stops where that does not read.
+    #[test]
+    fn only_a_run_that_was_asked_to_makes_a_new_gate_key() {
+        let root = testing::TestDir::new("industry-gate-key");
+        let (l, host) = keyed_host(&root, "");
+        std::fs::create_dir_all(l.bin()).unwrap();
+        for program in service_containers::workshop::PROGRAMS {
+            std::fs::write(l.bin().join(program), "a program").unwrap();
+        }
+        for skill in service_containers::workshop::skill_names() {
+            let skill = l.skills().join(skill);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "a skill").unwrap();
+        }
+        std::fs::create_dir_all(l.host_key().parent().unwrap()).unwrap();
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
+        std::fs::write(l.host_key(), key).unwrap();
+        // Neither file reads. A run that keeps the key stops at the first, and
+        // one that makes it anew at the second, which it reads next.
+        let [gate, own] = [l.gate_home(), l.home()].map(|h| h.join(".ssh/authorized_keys"));
+        for keys in [&gate, &own] {
+            std::fs::create_dir_all(keys).unwrap();
+        }
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        let secrets = root.join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        for (layer, text) in host.layers.lock().unwrap().iter() {
+            std::fs::write(secrets.join(layer), text).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o400);
+            std::fs::set_permissions(secrets.join(layer), mode).unwrap();
+        }
+        for turn in [Turn::Now, Turn::Waits] {
+            for (new_gate_key, stops_at) in [(false, &gate), (true, &own)] {
+                SAID.with(|s| s.borrow_mut().clear());
+                let code = workshop_create(
+                    &host,
+                    &l.settings(),
+                    &secrets,
+                    &l.skills(),
+                    turn,
+                    new_gate_key,
+                );
+                let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+                let failed = format!("{:?}", ExitCode::from(EX_FAILED));
+                assert_eq!(format!("{code:?}"), failed, "{said:#?}");
+                let stops = format!("workshop: stopped: {}: ", stops_at.display());
+                assert!(
+                    said.last().is_some_and(|l| l.starts_with(&stops)),
+                    "{turn:?}, {new_gate_key}: {said:#?}"
+                );
+            }
+        }
+        HOST.with(|h| *h.borrow_mut() = None);
     }
 
     /// `annex apply` goes by the annexes of when it has the container: one that
@@ -3738,7 +3828,7 @@ mod tests {
                         format!("{name} is not set in acme-web.env")
                     );
                 })));
-                let (_, said) = keyed_run(command, &host, &given, false, &l);
+                let (_, said) = keyed_run(command, &host, &given, Turn::Now, &l);
                 assert!(host.beside.borrow().is_none(), "it read no key: {said:#?}");
                 let after = service_containers::workshop::alone(&l, "secrets unset");
                 assert!(after.is_ok(), "{command} keeps it after its end");
@@ -3748,7 +3838,7 @@ mod tests {
             let (l, host) = keyed_host(&root, "");
             let given = host.layers.lock().unwrap().clone();
             let first = service_containers::workshop::alone(&l, "upgrade").unwrap();
-            let (code, said) = keyed_run(command, &host, &given, false, &l);
+            let (code, said) = keyed_run(command, &host, &given, Turn::Now, &l);
             drop(first);
             let failed = format!("{:?}", ExitCode::from(EX_FAILED));
             assert_eq!(format!("{code:?}"), failed, "{said:#?}");

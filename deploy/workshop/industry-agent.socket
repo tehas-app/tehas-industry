@@ -1,10 +1,13 @@
-# The agent's socket, in the workshop's container: where the workshop asks
-# for an agent session. Its user alone may open it. Each connection starts
-# one instance of the agent's unit, as the agent's own user, with the
-# connection as its standard input and output. Written by industry workshop
-# create: an edit here is lost.
+# The socket of one factory's sessions, in the workshop's container: where the
+# workshop asks for an agent session of that factory. Its user alone may open
+# it. Each connection starts one instance of the factory's unit, as the
+# factory's own user, with the connection as its standard input and output. The
+# network fence is loaded before it listens, also at its own early start.
+# Written by industry workshop create: an edit here is lost.
 [Unit]
-Description=industry-workshop: the agent's socket
+Description=industry-workshop: the socket of the sessions of @FACTORY@
+After=industry-fence.service
+Before=industry-workshop.service
 
 [Socket]
 ListenStream=@AGENT_SOCKET@
@@ -12,6 +15,7 @@ SocketUser=@USER@
 SocketGroup=@USER@
 SocketMode=0600
 Accept=yes
+RemoveOnStop=yes
 
 [Install]
 WantedBy=sockets.target

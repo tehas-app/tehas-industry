@@ -20,6 +20,7 @@ mod mcp_client;
 mod mcp_records;
 mod mcp_verbs;
 mod mem;
+mod memory_part;
 mod mw_env;
 mod overlap;
 mod pseudonym;
