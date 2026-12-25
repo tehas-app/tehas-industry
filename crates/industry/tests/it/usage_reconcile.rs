@@ -40,7 +40,6 @@ fn reconcile(state: &Path, from: &str, tokens: &str) -> Output {
         settings::adapter_cert_set,
     );
     let example = std::path::PathBuf::from(dir.path());
-    std::mem::forget(dir);
     reconcile_in(&example, state, from, tokens)
 }
 

@@ -8271,7 +8271,8 @@ mod tests {
     fn a_private_release_repository_is_read_by_the_lent_eye() {
         let world = World::new().named(FETCH_REPO).private();
         give_release(&world, "v9.9.9");
-        let dir = testing::TestDir::new("provision-fetch-private").join("release");
+        let held = testing::TestDir::new("provision-fetch-private");
+        let dir = held.join("release");
         let lent = SiteOnly {
             site: std::sync::Arc::new(FakeSite::new(&world)),
             shown: false,
@@ -8309,7 +8310,8 @@ mod tests {
             ),
             shown: true,
         };
-        let dir = testing::TestDir::new("provision-fetch-half").join("release");
+        let held = testing::TestDir::new("provision-fetch-half");
+        let dir = held.join("release");
         let e = fetch_once(&dead, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
         assert!(e.contains("no longer good"), "{e}");
         assert!(!dir.exists(), "no half of the dead fetch stands");
@@ -8330,7 +8332,8 @@ mod tests {
     fn the_fetch_carries_its_own_time_bound() {
         let world = World::new().named(FETCH_REPO);
         give_release(&world, "v9.9.9");
-        let dir = testing::TestDir::new("provision-fetch-bound").join("release");
+        let held = testing::TestDir::new("provision-fetch-bound");
+        let dir = held.join("release");
         // The clock past the bound the fetch takes for its passes: every
         // view of the site is already past its deadline.
         let wall = std::time::SystemTime::now()

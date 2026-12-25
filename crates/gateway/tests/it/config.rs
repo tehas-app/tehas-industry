@@ -311,7 +311,7 @@ fn loaded() -> settings::Settings {
     // no test host has: the copy carries one that reads beside it.
     testing::copy_example(&root, &dir, settings::adapter_cert_set);
     let s = settings::load(&dir).unwrap();
-    std::mem::forget(dir);
+    testing::keep(dir);
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());
     s

@@ -28,7 +28,6 @@ fn factory(verb: &str) -> (i32, String) {
         settings::adapter_cert_set,
     );
     let example = std::path::PathBuf::from(dir.path());
-    std::mem::forget(dir);
     let path = std::env::var("PATH").unwrap_or_default();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .args(["factory", verb, "acme-web", "--repo"])

@@ -30,7 +30,7 @@ fn example_repo() -> PathBuf {
         settings::adapter_cert_set,
     );
     let repo = PathBuf::from(d.path());
-    std::mem::forget(d);
+    testing::keep(d);
     repo
 }
 

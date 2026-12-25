@@ -45,6 +45,7 @@ pub use schema::check;
 pub use clock::standing;
 pub use keep_rules::{Keeper, keeps_as_the_store_does};
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -115,6 +116,21 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+thread_local! {
+    /// The directories [`keep`] was given on this thread.
+    static KEPT: RefCell<Vec<TestDir>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keeps `dir` until this thread ends, and removes it then: for a helper that
+/// gives a test something that names files of `dir`, such as loaded settings,
+/// and not `dir` itself. Each test has a thread of its own, so the directory
+/// lives as long as the test that asked for it, whether that passes or panics.
+/// Call it on the test's own thread, not on one the test starts. Never
+/// `std::mem::forget` a `TestDir`: nothing removes it then.
+pub fn keep(dir: TestDir) {
+    KEPT.with_borrow_mut(|kept| kept.push(dir));
 }
 
 /// The settings' listener certificate: the PEM the settings' adapter
