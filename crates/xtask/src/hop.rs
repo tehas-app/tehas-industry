@@ -18,10 +18,13 @@
 //! `~/.cache/tehas-industry-hop/<tag>`, as the gate keeps its node, and
 //! checked again on every run; when any check fails, all three are
 //! downloaded again. Each run downloads and unpacks into directories of its
-//! own beside them, made new, never into a shared name. Without the network
+//! own beside them, made new, never into a shared name, and takes away first
+//! what a run that was killed left there. Without the network
 //! and with nothing kept, it fails and says why: the step never passes
 //! unrun, and the no-network path has a test of its own.
 
+// The made-up adapter host this tree's workshop of the hop from 2.1 reaches.
+mod fake_adapter;
 // The made-up GitHub the 2.1 programs of the hop from 2.1 talk to.
 mod fake_github;
 mod from_2_1;
@@ -103,6 +106,7 @@ const STATES: [(&str, i32, &str); 4] = [
 /// should be. A hop that fails does not keep the other from running.
 pub fn run(which: Option<&str>) -> Result<(), String> {
     let root = xtask::root();
+    clear_left(&cache()?)?;
     let releases = [release_2_0(), release_2_1()];
     let mut wrong = Vec::new();
     for (name, release, hop) in [
@@ -202,6 +206,50 @@ fn fresh(parent: &Path, what: &str) -> Result<PathBuf, String> {
     let dir = parent.join(format!(".{what}-{}-{nanos}-{nth}", std::process::id()));
     make(&dir)?;
     Ok(dir)
+}
+
+/// Takes away what a run that was killed left in `parent`: each directory
+/// named as [`fresh`] names one, whose process is not in `/proc`. Nothing else
+/// there is touched. A run that shares this home but not its processes, as one
+/// in a container of its own, is not seen there, so its directory can be taken
+/// while it goes on.
+fn clear_left(parent: &Path) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Ok(()); // Nothing was kept yet.
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", parent.display()))?;
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(maker).filter(|_| is_dir) else {
+            continue;
+        };
+        if Path::new("/proc").join(pid.to_string()).exists() {
+            continue;
+        }
+        match std::fs::remove_dir_all(entry.path()) {
+            Ok(()) => println!(
+                "took away {}, of a run that is over",
+                entry.path().display()
+            ),
+            // Another run took it away meanwhile.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", entry.path().display())),
+        }
+    }
+    Ok(())
+}
+
+/// The process that made the directory `name`, when [`fresh`] named it.
+fn maker(name: &str) -> Option<u32> {
+    let rest = name
+        .strip_prefix(".run-")
+        .or_else(|| name.strip_prefix(".download-"))?;
+    let mut parts = rest.split('-');
+    let pid = parts.next()?.parse().ok()?;
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    let named = parts.next().is_some_and(digits) && parts.next().is_some_and(digits);
+    (named && parts.next().is_none()).then_some(pid)
 }
 
 /// `dir` made new, mode 700, or Err when anything is at that name.
@@ -325,7 +373,9 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Release, System, checked, files, fresh, kept_at, make, read, release_2_1};
+    use super::{
+        Release, System, checked, clear_left, files, fresh, kept_at, make, read, release_2_1,
+    };
     use std::path::PathBuf;
 
     /// A parent of the test's own, made new by the code under test.
@@ -365,6 +415,36 @@ mod tests {
         assert_eq!(a.parent(), Some(p.as_path()));
         let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
+        std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    /// What a killed run left goes, and nothing else: not a run that goes on,
+    /// not a kept release, not a name or a file that is no run's.
+    #[test]
+    fn only_what_a_run_that_is_over_left_is_taken_away() {
+        let p = parent("left");
+        clear_left(&p.join("not-there")).unwrap();
+        let on = fresh(&p, "run").unwrap();
+        // No process has this number: it is past the kernel's greatest.
+        let gone = u32::MAX;
+        let left = [format!(".run-{gone}-1-0"), format!(".download-{gone}-1-1")];
+        let stay = [
+            "v2.1.0".to_owned(),
+            format!(".run-{gone}"),
+            format!(".run-{gone}-1-0-x"),
+            format!(".run-{gone}-1-x"),
+            format!(".other-{gone}-1-0"),
+        ];
+        for d in left.iter().chain(&stay) {
+            std::fs::create_dir(p.join(d)).unwrap();
+            std::fs::write(p.join(d).join("a"), "a").unwrap();
+        }
+        let file = p.join(format!(".run-{gone}-2-0"));
+        std::fs::write(&file, "").unwrap();
+        clear_left(&p).unwrap();
+        assert!(left.iter().all(|d| !p.join(d).exists()));
+        assert!(stay.iter().all(|d| p.join(d).join("a").exists()));
+        assert!(on.exists() && file.exists());
         std::fs::remove_dir_all(&p).unwrap();
     }
 

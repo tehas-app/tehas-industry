@@ -35,7 +35,12 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 mcp = { path = "../mcp" }
+# The made-up adapter host the hop from 2.1 gives this tree's workshop.
+port-site = { path = "../port-site", features = ["testing"] }
 queue = { path = "../queue" }
+# The hop from 2.1 writes a row into the store 2.1 made.
+rusqlite.workspace = true
+tehas-adapter-api.workspace = true
 tehas-ports.workspace = true
 # The made-up GitHub of the hop from 2.1 encodes what it hands out.
 base64.workspace = true

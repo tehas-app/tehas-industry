@@ -309,6 +309,7 @@ impl Default for Tracker {
         Tracker {
             repo_status: 200,
             repo: json!({
+                "full_name": "acme/acme-web",
                 "default_branch": "main", "private": false, "has_issues": true,
                 "archived": false,
                 "permissions": {"pull": true, "triage": false, "push": false},
@@ -375,13 +376,16 @@ pub struct Fake {
     _stop: tokio::sync::oneshot::Sender<()>,
 }
 
-pub fn start(script: Script) -> Fake {
+/// GitHub with `script`'s answers, whose repository is `private` or public.
+pub fn start(script: Script, private: bool) -> Fake {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let shared = Arc::new(Mutex::new(Record::default()));
     let answers = Arc::new(Mutex::new(script));
-    let issues = Arc::new(Mutex::new(Tracker::default()));
+    let mut tracker = Tracker::default();
+    tracker.repo["private"] = json!(private);
+    let issues = Arc::new(Mutex::new(tracker));
     let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
