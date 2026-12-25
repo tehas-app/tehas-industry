@@ -17,7 +17,7 @@
 //! [adapter]
 //! app_id = 123456        # the one GitHub App industry acts as, for every
 //!                        # factory, the workshop and millwright.
-//!                        # Its key is the secret INDUSTRY_GITHUB_APP_KEY, the
+//!                        # Its key is the secret INDUSTRY_ADAPTER_APP_KEY, the
 //!                        # base64 of its .pem; the installation is looked up
 //!                        # per repository. Required once a factory is named
 //!
@@ -375,9 +375,8 @@
 //! builds its own GitHub API paths from it.
 
 pub mod bridge;
-/// Old public names kept for one release, written by the rename codemod
-/// from its reviewed map: a reader meets an old name, answers with the new
-/// one and says so until the release that stops reading it.
+/// Old public names that are still read: a reader meets an old name, answers
+/// with the new one and says so.
 pub mod carry;
 mod checkout;
 mod edit;
@@ -1272,64 +1271,58 @@ pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 
 /// The new spellings of the App's secret names. The old ones stand beside
-/// them in [`APP_SECRET_PAIRS`]; `INDUSTRY_GITHUB_APP_KEY` is [`GITHUB_APP_KEY`],
-/// `INDUSTRY_GITHUB_CLIENT_ID` is [`GITHUB_CLIENT_ID`] and
-/// `INDUSTRY_GITHUB_CLIENT_SECRET` is [`GITHUB_CLIENT_SECRET`].
-pub const ADAPTER_APP_ID: &str = "INDUSTRY_ADAPTER_APP_ID";
+/// them in [`APP_SECRET_PAIRS`]: [`GITHUB_APP_KEY`], [`GITHUB_CLIENT_ID`] and
+/// [`GITHUB_CLIENT_SECRET`].
 pub const ADAPTER_APP_KEY: &str = "INDUSTRY_ADAPTER_APP_KEY";
-const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
 pub const ADAPTER_CLIENT_ID: &str = "INDUSTRY_ADAPTER_CLIENT_ID";
 pub const ADAPTER_CLIENT_SECRET: &str = "INDUSTRY_ADAPTER_CLIENT_SECRET";
 
-/// The owner-held App secrets: the old spelling of each name and its new
-/// one, the five pairs in one place. The renaming is the owner's own hand,
-/// not the codemod's: until that word and for one release after it, industry
-/// reads both spellings and the new name wins. A different word of the owner
-/// moves this table and nothing else. A pair nothing reads today still stands
-/// here: a reader of it will find the pair, the notice and the removal date.
-pub const APP_SECRET_PAIRS: [(&str, &str); 5] = [
-    ("INDUSTRY_GITHUB_APP_ID", ADAPTER_APP_ID),
+/// The owner-held App secrets that are read under two names: the old
+/// spelling of each and its new one, in one place. The renaming is the
+/// owner's own hand, not the codemod's: industry reads both spellings and the
+/// new name wins. A name that nothing reads has no pair here, for its notice
+/// would say that it is read.
+pub const APP_SECRET_PAIRS: [(&str, &str); 3] = [
     (GITHUB_APP_KEY, ADAPTER_APP_KEY),
-    ("INDUSTRY_GITHUB_APP_INSTALLATION", ADAPTER_APP_INSTALLATION),
     (GITHUB_CLIENT_ID, ADAPTER_CLIENT_ID),
     (GITHUB_CLIENT_SECRET, ADAPTER_CLIENT_SECRET),
 ];
 
-/// Names that go without a new one, read with a notice until 2.3: (kind,
-/// old). Beside [`APP_SECRET_PAIRS`] and the carry module's table: a name in
-/// any of the three is read with a notice in 2.2 and read no more in 2.3.
-/// A reader that meets one of these says the line of [`gone_notice`].
+/// The App's secret names that no program reads as a name of its own, the old
+/// spelling of each and the one 2.2 gave for it. They are public names, and
+/// within 2.x such a name stays on the list, so they stand here; they have no
+/// notice, for a notice says that a name is read. The upgrade unsets the old
+/// two, and one run by 2.0 or later moves an ID that only the secret holds
+/// into the settings.
+pub const UNREAD_SECRETS: [(&str, &str); 2] = [
+    ("INDUSTRY_GITHUB_APP_ID", ADAPTER_APP_ID),
+    ("INDUSTRY_GITHUB_APP_INSTALLATION", ADAPTER_APP_INSTALLATION),
+];
+const ADAPTER_APP_ID: &str = "INDUSTRY_ADAPTER_APP_ID";
+const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
+
+/// The names that are taken and do nothing: (kind, old). A start that gives
+/// one goes on as without it, and says the line of [`gone_notice`].
 #[rustfmt::skip]
 pub const GONE: &[(&str, &str)] = &[
     ("flag", "--github-api"),
     ("flag", "--github-web"),
 ];
 
-/// The notice for a name that goes without a new one, if it stands in
+/// The notice for a name that does nothing any more, if it stands in
 /// [`GONE`]: the one line a reader prints or logs when it meets it. The
-/// line names the old name, the release that reads it and the one that
-/// stops, and never any value given with it.
+/// line names the name, and never any value given with it.
 pub fn gone_notice(kind: &str, old: &str) -> Option<String> {
     GONE.iter()
         .any(|(k, o)| *k == kind && *o == old)
-        .then(|| {
-            format!(
-                "{kind} `{old}` is deprecated since {} and is not read from {}: the name goes without a new one",
-                carry::DEPRECATED_IN,
-                carry::REMOVED_IN
-            )
-        })
+        .then(|| format!("{kind} `{old}` does nothing any more, and may come out"))
 }
 
 /// An owner-held App secret a reader asks for, one of [`APP_SECRET_PAIRS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppSecret {
-    /// The app's ID.
-    Id,
     /// The app's private key.
     Key,
-    /// The installation to mint under.
-    Installation,
     /// The sign-in client's id.
     ClientId,
     /// The sign-in client's secret.
@@ -1341,30 +1334,21 @@ impl AppSecret {
     /// whichever is set, and the new name wins.
     pub fn names(self) -> [&'static str; 2] {
         let i = match self {
-            AppSecret::Id => 0,
-            AppSecret::Key => 1,
-            AppSecret::Installation => 2,
-            AppSecret::ClientId => 3,
-            AppSecret::ClientSecret => 4,
+            AppSecret::Key => 0,
+            AppSecret::ClientId => 1,
+            AppSecret::ClientSecret => 2,
         };
         let (old, new) = APP_SECRET_PAIRS[i];
         [new, old]
     }
 
     /// The one line the run says when a loader reads the pair's old
-    /// spelling: the carry module's notice when it carries the name, and
-    /// the carry's own words when it does not. The line names the
-    /// variable, the name it became, the release that reads it and the
-    /// one that stops, and never any value it holds.
+    /// spelling, in the carry module's words. The line names the variable
+    /// and the name it became, says that the old one is still read, and
+    /// never holds a value.
     pub(crate) fn notice(self) -> String {
         let [new, old] = self.names();
-        carry::notice("variable", old).unwrap_or_else(|| {
-            format!(
-                "variable `{old}` is deprecated since {} and is not read from {}: use `{new}`",
-                carry::DEPRECATED_IN,
-                carry::REMOVED_IN
-            )
-        })
+        carry::still_read("variable", old, new)
     }
 }
 
@@ -1411,14 +1395,13 @@ pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
 
 /// The value of an App secret kept as its own file under `dir`: the file of
 /// the new name when it is there, else the old one's. A folder with neither
-/// is a fresh host's: the error names the new file, the one 2.3 keeps.
+/// is a fresh host's: the error names the new file alone.
 pub fn app_secret_file(dir: &Path, which: AppSecret) -> Result<String, String> {
     let [new, old] = which.names();
     // The new name's file, when it stands, answers; a broken one there is a
     // failure, not a cue to take the old one. The old file answers while it
     // stands, as it has until the owner's hand renames it. A folder with
-    // neither is a fresh host's: the refusal names the new spelling alone,
-    // the one 2.3 keeps reading.
+    // neither is a fresh host's: the refusal names the new spelling alone.
     if dir.join(new).exists() {
         secrets::secret(&dir.join(new))
     } else if dir.join(old).exists() {
@@ -1467,7 +1450,7 @@ const NO_ADAPTER_NOTE: &str = "industry.toml has no [adapter]: add [adapter] app
 /// What a command that acts as the app says when it has no app ID.
 const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
 
-/// The settings file's table kept by the carry: read until 2.3 with the
+/// The settings file's table kept by the carry: still read, with the
 /// notice the carry table owns. The load takes the new name; when a file
 /// holds both tables the new name wins, and the notice still says the old
 /// one should come out. The pair of fields stands beside each table the map
@@ -1504,8 +1487,7 @@ fn adapter_app_id(github: Option<AdapterApp>) -> Result<u64, String> {
 
 /// The app's private key from `secrets` (industry's shared layer as text):
 /// [`ADAPTER_APP_KEY`], else the old [`GITHUB_APP_KEY`]. A host with neither
-/// is a fresh one: the refusal names the new spelling alone, the one 2.3
-/// keeps reading.
+/// is a fresh one: the refusal names the new spelling alone.
 pub fn app_key(secrets: &str) -> Result<String, String> {
     app_secret(secrets, AppSecret::Key)
         .ok_or_else(|| format!("{ADAPTER_APP_KEY} is not in industry's secrets"))
@@ -2440,7 +2422,7 @@ struct IndustryFile {
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
     adapter: Option<AdapterFile>,
-    /// The old table name, carried: read until 2.3 with a deprecation
+    /// The old table name, carried: still read, with a deprecation
     /// notice, whose words the carry table owns. `[adapter]` wins when a
     /// file holds both.
     #[serde(rename = "github", default)]
@@ -2864,7 +2846,7 @@ struct FactoryFile {
     gone_patrol: Gone,
     models: Option<BTreeMap<String, String>>,
     adapter: Option<FactoryAdapterFile>,
-    /// The old table name, carried: read until 2.3 with a deprecation
+    /// The old table name, carried: still read, with a deprecation
     /// notice, whose words the carry table owns. `[adapter]` wins when a
     /// file holds both.
     #[serde(rename = "github", default)]

@@ -7513,7 +7513,7 @@ fn app_key_reads_the_apps_name_alone() {
         "new"
     );
     // A host with neither spelling is a fresh one: the refusal names the
-    // new spelling alone, the one 2.3 keeps reading.
+    // new spelling alone.
     let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
         e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
@@ -7521,7 +7521,7 @@ fn app_key_reads_the_apps_name_alone() {
     );
 }
 
-// --- The carry of old public names (2.2 reads, 2.3 stops) --------------------
+// --- The carry of old public names -------------------------------------------
 
 /// The settings file's table row of the carry table, `(kind, old, new)`.
 /// The laws of the carry read their names from the table they prove, never
@@ -7557,9 +7557,8 @@ fn every_carried_name_answers_with_its_new_one_and_its_notice() {
         assert_eq!(
             n,
             format!(
-                "{kind} `{old}` is deprecated since {} and is not read from {}: use `{new}`",
-                settings::carry::DEPRECATED_IN,
-                settings::carry::REMOVED_IN
+                "{kind} `{old}` is deprecated since 2.2: use `{new}`. The old name is still \
+                 read; a later release ends that and says so one release ahead."
             ),
             "{old}"
         );
@@ -7692,52 +7691,48 @@ fn a_factory_holding_both_tables_reads_the_new_one_and_says_the_old() {
     );
 }
 
-/// The workshop pull's verb row of the carry table, `(kind, old, new)`,
-/// read the way every law of the carry reads its names: from the table it
-/// proves, never from a copy of them.
-fn carried_verb_row() -> (&'static str, &'static str, &'static str) {
-    *settings::carry::CARRY
-        .iter()
-        .find(|(kind, _, _)| *kind == "state")
-        .expect("the carry table carries the workshop pull's verb row")
+/// An old name that nothing reads has no row and no notice: a notice says
+/// "still read", and it would not be true of these. The folder of the
+/// settings pull is taken away by the next `workshop create`, and the two
+/// secrets are unset by the upgrade.
+#[test]
+fn a_name_that_nothing_reads_is_not_carried() {
+    assert_eq!(settings::carry::current("state", "pull-gh"), None);
+    assert_eq!(settings::carry::notice("state", "pull-gh"), None);
+    for (old, new) in settings::UNREAD_SECRETS {
+        assert_eq!(settings::carry::notice("variable", old), None);
+        assert!(
+            !settings::APP_SECRET_PAIRS
+                .iter()
+                .any(|pair| pair.0 == old || pair.1 == new),
+            "{old} stands among the secrets that are read"
+        );
+    }
 }
 
-/// A unit of an older release still calls the settings pull by its old
-/// verb: the carry answers that verb with the new one, and the notice it
-/// answers with names the old verb, the new one and the release the old
-/// one leaves in. The unit of this release calls the new verb alone: the
-/// service containers' unit laws hold that.
+/// The two flags of the workshop that did something once: the line says
+/// that they do nothing, and not that they are read or will be.
 #[test]
-fn the_old_pull_verb_is_answered_through_the_carry() {
-    let (kind, old, new) = carried_verb_row();
-    assert_eq!(
-        settings::carry::current(kind, old),
-        Some(new),
-        "the old verb answers with the new one"
-    );
-    let n = settings::carry::notice(kind, old).expect("the verb row has its notice");
-    assert!(n.contains(old), "{n}: the notice names the old verb");
-    assert!(n.contains(new), "{n}: and the new one it became");
-    assert!(
-        n.contains(settings::carry::REMOVED_IN),
-        "{n}: and the release it leaves in"
-    );
+fn a_flag_that_does_nothing_says_so_and_may_come_out() {
+    for flag in ["--github-api", "--github-web"] {
+        assert_eq!(
+            settings::gone_notice("flag", flag).as_deref(),
+            Some(&*format!(
+                "flag `{flag}` does nothing any more, and may come out"
+            ))
+        );
+    }
+    assert_eq!(settings::gone_notice("flag", "--relay"), None);
 }
 
-/// The owner-held App secrets stand in one place: the five pairs, each old
-/// spelling beside its new one. A pair nothing reads today still stands
-/// there, so its reader finds the pair, the notice and the removal date.
+/// The owner-held App secrets stand in one place: each old spelling that is
+/// read beside its new one.
 #[test]
-fn the_five_secret_pairs_stand_in_one_place() {
+fn the_secret_pairs_stand_in_one_place() {
     assert_eq!(
-        settings::APP_SECRET_PAIRS,
+        settings::APP_SECRET_PAIRS.to_vec(),
         [
-            ("INDUSTRY_GITHUB_APP_ID", settings::ADAPTER_APP_ID),
             (settings::GITHUB_APP_KEY, settings::ADAPTER_APP_KEY),
-            (
-                "INDUSTRY_GITHUB_APP_INSTALLATION",
-                "INDUSTRY_ADAPTER_APP_INSTALLATION"
-            ),
             (settings::GITHUB_CLIENT_ID, settings::ADAPTER_CLIENT_ID),
             (
                 settings::GITHUB_CLIENT_SECRET,
@@ -7747,9 +7742,7 @@ fn the_five_secret_pairs_stand_in_one_place() {
         "every pair old-then-new, in the one table"
     );
     for which in [
-        settings::AppSecret::Id,
         settings::AppSecret::Key,
-        settings::AppSecret::Installation,
         settings::AppSecret::ClientId,
         settings::AppSecret::ClientSecret,
     ] {
@@ -7761,12 +7754,12 @@ fn the_five_secret_pairs_stand_in_one_place() {
     }
 }
 
-/// The contract's block of the names that leave in 2.3 and the tables of
-/// the code cannot part: every old name the carry and the secret pairs hold
-/// stands in the block with its backticks, and every backticked name of the
-/// block is an old name of the tables, a new name they give, or the ending
-/// the secrets' new names share. The block also says the rule that holds for
-/// every other name.
+/// The contract's block of the names 2.2 renamed and the tables of the code
+/// cannot part. Its first half holds the names that are still read, those of
+/// the carry and of the secret pairs, and its second half those that are
+/// not: the unread secrets, the pull's old folder and the flags. Every name of the
+/// tables stands in its half with its backticks, every backticked name of a
+/// half is one of that half's, and no release is named as the end.
 #[test]
 fn the_contract_and_the_carry_tables_cannot_part() {
     let page = std::fs::read_to_string(concat!(
@@ -7776,40 +7769,69 @@ fn the_contract_and_the_carry_tables_cannot_part() {
     .expect("the contract stands in the repository");
     let block = page
         .split_once("**What 2.2 renames.**")
-        .map(|(_, rest)| rest)
-        .and_then(|rest| rest.split_once("\n## ").map(|(b, _)| b))
-        .expect("the contract holds the block of the names that leave in 2.3");
-    let olds: Vec<&str> = settings::carry::CARRY
-        .iter()
-        .map(|(_, old, _)| *old)
-        .chain(settings::APP_SECRET_PAIRS.iter().map(|(old, _)| *old))
-        .chain(settings::GONE.iter().map(|(_, old)| *old))
-        .collect();
-    for old in &olds {
-        assert!(
-            block.contains(&format!("`{old}`")),
-            "the block does not name `{old}`"
-        );
-    }
-    let news: Vec<&str> = settings::carry::CARRY
-        .iter()
-        .map(|(_, _, new)| *new)
-        .chain(settings::APP_SECRET_PAIRS.iter().map(|(_, new)| *new))
-        .chain(std::iter::once("INDUSTRY_ADAPTER_"))
-        .collect();
-    let mut rest = block;
-    while let Some(a) = rest.find('`') {
-        let after = &rest[a + 1..];
-        let Some(b) = after.find('`') else { break };
-        let name = &after[..b];
-        assert!(
-            olds.contains(&name) || news.contains(&name),
-            "the block names `{name}`, which no table of the code holds"
-        );
-        rest = &after[b + 1..];
+        .and_then(|(_, rest)| rest.split_once("\n## "))
+        .map(|(b, _)| b)
+        .expect("the contract holds the block of the names 2.2 renamed");
+    let (read, not_read) = block
+        .split_once("Old names that are not read")
+        .expect("the block parts the names that are read from those that are not");
+    let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = "The old names are still read, each with a notice. Rename them now: a later \
+               release ends them and says so one release ahead.";
+    assert!(words(read).contains(end), "the block does not say: {end}");
+    assert!(
+        !words(block).contains("2.3"),
+        "the block names a release as the end"
+    );
+    let named = |half: &str| -> Vec<String> {
+        half.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    };
+    let tables: [(&str, Vec<&str>, Vec<&str>); 2] = [
+        (
+            read,
+            settings::carry::CARRY
+                .iter()
+                .map(|(_, old, _)| *old)
+                .chain(settings::APP_SECRET_PAIRS.iter().map(|(old, _)| *old))
+                .collect(),
+            settings::carry::CARRY
+                .iter()
+                .map(|(_, _, new)| *new)
+                .chain(["INDUSTRY_ADAPTER_"])
+                .collect(),
+        ),
+        (
+            not_read,
+            settings::UNREAD_SECRETS
+                .iter()
+                .flat_map(|(old, new)| [*old, *new])
+                .chain(["pull-gh"])
+                .chain(settings::GONE.iter().map(|(_, old)| *old))
+                .collect(),
+            vec!["[adapter] app_id", "pull-adapter", "workshop create"],
+        ),
+    ];
+    for (half, olds, beside) in tables {
+        let named = named(half);
+        for old in &olds {
+            assert!(
+                named.iter().any(|n| n.as_str() == *old),
+                "{old} is not in its half"
+            );
+        }
+        for n in &named {
+            assert!(
+                olds.contains(&n.as_str()) || beside.contains(&n.as_str()),
+                "`{n}` stands in the wrong half, or in no table of the code"
+            );
+        }
     }
     assert!(
-        block.contains("within 2.x a name is only added"),
+        words(block).contains("within 2.x a name is only added"),
         "the block keeps the rule for every other name"
     );
 }
@@ -7820,9 +7842,7 @@ fn the_contract_and_the_carry_tables_cannot_part() {
 #[test]
 fn app_secrets_read_both_spellings_and_the_new_name_wins() {
     for which in [
-        settings::AppSecret::Id,
         settings::AppSecret::Key,
-        settings::AppSecret::Installation,
         settings::AppSecret::ClientId,
         settings::AppSecret::ClientSecret,
     ] {
@@ -7835,7 +7855,7 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
         assert_eq!(
             settings::app_secret(&format!("{old}=old\n"), which).as_deref(),
             Some("old"),
-            "the old spelling still speaks until 2.3"
+            "the old spelling still speaks"
         );
         assert_eq!(
             settings::app_secret(&format!("{new}=new\n"), which).as_deref(),
@@ -7854,7 +7874,7 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
     }
     // The key's pair is what `app_key` reads; where the old spelling speaks
     // it goes on with its notice, and a host with neither is refused under
-    // the new spelling alone, the one 2.3 keeps reading.
+    // the new spelling alone.
     assert_eq!(
         settings::app_key("INDUSTRY_GITHUB_APP_KEY=old\nINDUSTRY_ADAPTER_APP_KEY=new\n").unwrap(),
         "new"

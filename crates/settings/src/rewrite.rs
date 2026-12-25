@@ -310,18 +310,6 @@ fn table_key(name: &str) -> &str {
     name.trim_matches(&['[', ']'][..])
 }
 
-/// The run that reads the app's ID out of the old-named secret says the
-/// carry's notice for it, once per run whatever the number of layers and
-/// reads. The line names the variable, never any value it holds.
-fn notice_app_id(layers: &[(String, String)]) {
-    if layers
-        .iter()
-        .any(|(_, text)| crate::envfile::value_of(text, OLD_APP_ID).is_some())
-    {
-        crate::secret_notice(crate::AppSecret::Id);
-    }
-}
-
 /// What the upgrade says as it unsets [`OLD_APP_ID`] from a layer whose
 /// value was the app's ID, or that nothing read: the ID lives in the table
 /// named, under the name that file holds it. Where no file is in sight, as
@@ -604,10 +592,10 @@ impl Rewrite {
     /// loader cannot read, and, for each layer, the secret's name and what
     /// its unset says, None where it holds none: [`unused_secrets`] lists
     /// the secret with a plain line, and a layer whose value 1.0 did not
-    /// act as says so instead. A refusal changes nothing. The run that
-    /// reads the old-named secret says its notice once.
+    /// act as says so instead. A refusal changes nothing. It says no notice
+    /// to use another name: the ID's place is the table, and no secret holds
+    /// it.
     pub fn move_app_id(&mut self, layers: &[(String, String)]) -> Result<AppIdMoved, String> {
-        notice_app_id(layers);
         let moved =
             move_app_id(&self.industry.1, layers).map_err(|e| format!("industry.toml: {e}"))?;
         if let Some((text, what)) = moved.industry {
@@ -660,7 +648,6 @@ impl Rewrite {
     /// It decides from the move's own answer, and changes nothing.
     pub fn unmoved_app_id(&self, shared: &str) -> Option<String> {
         let layers = [("industry.env".to_owned(), shared.to_owned())];
-        notice_app_id(&layers);
         match move_app_id(&self.industry.1, &layers) {
             Err(e) => Some(format!("industry.toml: {e}")),
             Ok(moved) => moved.industry.map(|(_, what)| {

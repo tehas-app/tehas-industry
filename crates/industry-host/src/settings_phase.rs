@@ -308,10 +308,9 @@ fn secrets<R: Runner, P: Prompt>(
         }
         // The workshop's sign-in: each client name is asked only when
         // neither spelling of its owner-held pair speaks. A host with
-        // neither is a fresh one: the ask names the new spelling alone, the
-        // one 2.3 keeps reading; the answer is written under it. Where the
-        // old one speaks nothing is asked, and it goes on as it stands
-        // until 2.3.
+        // neither is a fresh one: the ask names the new spelling alone,
+        // and the answer is written under it. Where the old one speaks
+        // nothing is asked, and it goes on as it stands.
         if s.workshop.is_some() {
             if settings::app_secret(&text, settings::AppSecret::ClientId).is_none() {
                 asked.push(settings::ADAPTER_CLIENT_ID.to_owned());

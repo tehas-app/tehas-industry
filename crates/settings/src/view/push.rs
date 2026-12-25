@@ -160,8 +160,8 @@ pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
 const ACTING_APP: &str = "TEHAS_ADAPTER_APP_ID";
 
 /// [`ACTING_APP`] under its name before tehas 2.2, the only one a 2.1
-/// release reads. tehas 2.2 reads it too until 2.3, with a warning on
-/// every call. Industry writes it for a release that does not read the
+/// release reads. tehas 2.2 and later still read it too, with a warning
+/// on every call. Industry writes it for a release that does not read the
 /// new name, and drops the factory's own line as it does the new one.
 const ACTING_APP_2_1: &str = "TEHAS_GITHUB_APP_ID";
 
