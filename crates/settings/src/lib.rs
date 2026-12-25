@@ -401,7 +401,7 @@ pub use edit::{
     pool_set, set,
 };
 pub use files::write_atomic;
-pub use files::{Held, Locked, lock_as};
+pub use files::{Held, Locked, clear_left, hold_folder, lock_as};
 use rewrite::is_unused_secret;
 pub use rewrite::{Change, Rewrite, copy, files_now, is_instance, rewrite, unused_secrets};
 use secrets::is_industry_env;

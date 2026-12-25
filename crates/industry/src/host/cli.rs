@@ -870,21 +870,60 @@ pub fn check_settings_on(
     // Root's copy has a lock of its own, taken before the copy is made and
     // held while the check runs: a load as root leaves the copy while it is
     // held, and clears it once a killed check has let go (#2357).
-    let _held = if is_root(status) {
-        match check_lock(&scratch) {
-            Ok(held) => Some(held),
+    if is_root(status) {
+        let _held = match check_lock(&scratch) {
+            Ok(held) => held,
             Err(e) => {
                 say(&e);
                 return code(EX_FAILED);
             }
+        };
+        let _ = std::fs::remove_dir_all(&scratch);
+        let checked = check_rewritten(given, &scratch, secrets, SERVED_BY);
+        let _ = std::fs::remove_dir_all(&scratch);
+        return checked;
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    let _held = match own_folder(&scratch) {
+        Ok(held) => held,
+        Err(e) => {
+            say(&format!("{}: {e}", scratch.display()));
+            return code(EX_FAILED);
         }
-    } else {
-        None
     };
+    let checked = check_rewritten(given, &scratch.join("settings"), secrets, SERVED_BY);
     let _ = std::fs::remove_dir_all(&scratch);
-    let checked = check_rewritten(given, &scratch, secrets, SERVED_BY);
-    let _ = std::fs::remove_dir_all(&scratch);
+    // Last: an upgrade reads the first line of a check as why it refused.
+    settings::clear_left(check_pid, &mut say);
     checked
+}
+
+/// Make the temporary folder `at`, this user's alone and never one found
+/// there, with its lock ([`settings::hold_folder`]) to keep while it is used.
+fn own_folder(at: &Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(at)?;
+    Ok(settings::hold_folder(at))
+}
+
+/// What the name of each copy of the settings check begins with.
+const CHECK: &str = "industry-settings-check-";
+
+/// The process id in `name`, if it is the name of a check's copy.
+fn check_pid(name: &str) -> Option<u32> {
+    let pid: u32 = name.strip_prefix(CHECK)?.parse().ok()?;
+    // Written again, so that `+7` and `007` are no numbers of ours.
+    (name == format!("{CHECK}{pid}")).then_some(pid)
+}
+
+/// What the name of each folder of bootstrap's downloads begins with.
+const STAGING: &str = "industry-bootstrap-";
+
+/// The process id in `name`, if it is the name of a [`staging_dir`].
+fn staging_pid(name: &str) -> Option<u32> {
+    let (pid, nanos) = name.strip_prefix(STAGING)?.split_once('-')?;
+    let (pid, nanos): (u32, u32) = (pid.parse().ok()?, nanos.parse().ok()?);
+    (name == format!("{STAGING}{pid}-{nanos:09}")).then_some(pid)
 }
 
 /// The lock of the settings check's copy in root's folder, taken: the
@@ -999,7 +1038,7 @@ fn no_lock(path: &Path, what: &str) -> String {
 /// ([`upgrade::root_only`]), never in the temporary folder others may
 /// write; run as another user, in the temporary folder.
 pub fn check_scratch(status: &str, l: &Layout) -> Result<PathBuf, String> {
-    let name = format!("industry-settings-check-{}", std::process::id());
+    let name = format!("{CHECK}{}", std::process::id());
     if !is_root(status) {
         return Ok(std::env::temp_dir().join(name));
     }
@@ -1288,6 +1327,7 @@ fn bootstrap(args: &[String]) -> Option<ExitCode> {
 }
 
 fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<ExitCode, String> {
+    settings::clear_left(staging_pid, &mut say);
     let r = System;
     let uname = r
         .ask(
@@ -1299,7 +1339,7 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
         return Err(format!("ssh {target}: {}", uname.failure()));
     }
     let arch = provision::layout::arch(&String::from_utf8_lossy(&uname.stdout))?;
-    let dir = staging_dir()?;
+    let (dir, _held) = staging_dir()?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
         industry_host::download(&r, tag, arch, &dir)?;
@@ -1333,19 +1373,15 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
 /// bootstrap's downloads. Made with mkdir, never reused: a name someone else
 /// made first, a symlink among them, is passed over, so no download is
 /// written through it.
-fn staging_dir() -> Result<std::path::PathBuf, String> {
-    use std::os::unix::fs::DirBuilderExt;
+fn staging_dir() -> Result<(PathBuf, Option<std::fs::File>), String> {
     let base = std::env::temp_dir();
     for _ in 0..16 {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
-        let dir = base.join(format!(
-            "industry-bootstrap-{}-{nanos:09}",
-            std::process::id()
-        ));
-        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => return Ok(dir),
+        let dir = base.join(format!("{STAGING}{}-{nanos:09}", std::process::id()));
+        match own_folder(&dir) {
+            Ok(held) => return Ok((dir, held)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(format!("{}: {e}", dir.display())),
         }
@@ -2224,6 +2260,123 @@ mod tests {
             ),
             "{said:#?}"
         );
+    }
+
+    /// Not a law: the processes that the next law runs. `keep` makes the
+    /// folder of a bootstrap's downloads and waits, and `next` is the next
+    /// bootstrap. It does nothing in a run of the tests.
+    #[test]
+    fn helper_keeps_a_bootstrap_s_folder_or_is_the_next_bootstrap() {
+        use std::io::Write;
+        match std::env::var("INDUSTRY_BOOTSTRAP_HELPER").as_deref() {
+            Ok("keep") => {
+                let (dir, _held) = staging_dir().unwrap();
+                std::fs::write(dir.join("file"), "text").unwrap();
+                // Straight to the pipe: the harness captures `println!`.
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "\nkept {}", dir.display()).unwrap();
+                out.flush().unwrap();
+                drop(out);
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
+            Ok("next") => {
+                let _ = main(&args(&["bootstrap", "nobody@host.invalid"]));
+            }
+            _ => {}
+        }
+    }
+
+    /// The `ssh` of the test answers nothing, so no bootstrap here goes
+    /// further than its first question.
+    #[test]
+    fn a_bootstrap_s_folder_stays_while_its_run_lives_and_goes_once_it_was_killed() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let root = testing::TestDir::new("industry-clear-bootstrap");
+        let (tmp, bin) = (root.join("tmp"), root.join("bin"));
+        std::fs::create_dir(&tmp).unwrap();
+        let ssh = "#!/bin/sh\necho 'no host in this test' >&2\nexit 1\n";
+        testing::write_exe(&bin.join("ssh"), ssh);
+        let helper = |what: &str| {
+            let path = std::env::var("PATH").unwrap_or_default();
+            let mut c = Command::new(std::env::current_exe().unwrap());
+            c.args([
+                "--exact",
+                "host::cli::tests::helper_keeps_a_bootstrap_s_folder_or_is_the_next_bootstrap",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("INDUSTRY_BOOTSTRAP_HELPER", what)
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("TMPDIR", &tmp)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+            c
+        };
+        let next = || {
+            let out = helper("next").output().unwrap();
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let mut child = helper("keep").spawn().unwrap();
+        let kept = std::io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .find_map(|l| l.unwrap().strip_prefix("kept ").map(PathBuf::from))
+            .expect("the helper made its folder");
+        let while_it_lives = next();
+        let stayed = kept.join("file").exists();
+        let locked = settings::hold_folder(&kept).is_none();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(stayed, "the folder of a run that lives was removed");
+        assert!(locked, "no lock is on the folder");
+        assert!(
+            while_it_lives.contains("no host in this test"),
+            "{while_it_lives}"
+        );
+        assert!(
+            !while_it_lives.contains("temporary folder"),
+            "{while_it_lives}"
+        );
+        assert!(kept.join("file").exists(), "a killed run leaves its folder");
+        let err = next();
+        assert!(!kept.exists(), "the folder of a killed run stays: {err}");
+        let line = format!(
+            "industry: removed from {} the temporary folders that an earlier run left: {}\n",
+            tmp.display(),
+            kept.file_name().unwrap().to_str().unwrap()
+        );
+        assert!(err.contains(&line), "no line of the removal: {err}");
+        assert!(err.contains("no host in this test"), "{err}");
+    }
+
+    #[test]
+    fn only_the_names_the_host_s_commands_give_their_folders_are_read_as_ones() {
+        assert_eq!(check_pid("industry-settings-check-12"), Some(12));
+        for other in [
+            "industry-settings-check-",
+            "industry-settings-check-+12",
+            "industry-settings-check-012",
+            "industry-settings-check-12-3",
+            "industry-settings-check-12.lock",
+            "industry-settings-checks-12",
+            "industry-settings.12.3",
+            "my-industry-settings-check-12",
+        ] {
+            assert_eq!(check_pid(other), None, "{other}");
+        }
+        assert_eq!(staging_pid("industry-bootstrap-12-000000345"), Some(12));
+        for other in [
+            "industry-bootstrap-12",
+            "industry-bootstrap-12-345",
+            "industry-bootstrap-12-0000000345",
+            "industry-bootstrap-+12-000000345",
+            "industry-bootstrap-012-000000345",
+            "industry-bootstrap-12-000000345-old",
+            "industry-bootstrap-download-12-0",
+            "my-industry-bootstrap-12-000000345",
+        ] {
+            assert_eq!(staging_pid(other), None, "{other}");
+        }
     }
 
     /// The settings check's copy and its lock in a folder of the test's,

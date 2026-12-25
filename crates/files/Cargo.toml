@@ -11,6 +11,10 @@ publish.workspace = true
 # A clock that a test pauses. Only dev-dependencies turn it on.
 fakes = []
 
+[dependencies]
+# The open of a temporary folder with no link followed.
+libc.workspace = true
+
 [dev-dependencies]
 testing = { path = "../testing" }
 

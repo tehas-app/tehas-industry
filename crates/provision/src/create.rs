@@ -23,7 +23,7 @@
 //! the tokens and tehas's own commands are applied each time, as tehas runs
 //! them.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -7207,8 +7207,7 @@ impl Scratch {
         // Made new, never one found there: it gets the tokens' neighbours.
         std::fs::create_dir(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        // Where no lock can be had, the process id in the name still holds it.
-        let lock = open_scratch(&dir).ok().filter(|f| f.try_lock().is_ok());
+        let lock = files::hold_folder(&dir);
         Ok(Scratch(dir, lock))
     }
 }
@@ -7218,14 +7217,6 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
         drop(self.1.take());
     }
-}
-
-/// The folder at `dir`, opened to lock it, with no link followed.
-fn open_scratch(dir: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(dir)
 }
 
 /// The process id in `name`, if it is the name of a [`Scratch`]. It is read
@@ -7240,86 +7231,20 @@ fn scratch_pid(name: &str) -> Option<u32> {
         .then_some(pid)
 }
 
-/// Remove the temporary folders that an earlier `create` or `upgrade` of
-/// this user left, as a killed run does, and say so. Nothing here stops the
-/// command: what cannot be removed is said and stays.
+/// Remove each [`Scratch`] that an earlier run of this user left, as a killed
+/// one does, and say so.
 pub fn clear_scratch(say: &mut impl FnMut(&str)) {
-    let me = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .as_deref()
-        .and_then(crate::layout::effective_uid);
-    clear_scratch_in(&std::env::temp_dir(), me, say);
-}
-
-/// [`clear_scratch`] in the folder `tmp` for the user `me`, None where
-/// `/proc` does not say who that is: it tells of no process then either.
-///
-/// Anybody may make names in `tmp`, so only a real folder of `me` goes. It
-/// goes once its process is gone and its lock is free. The id alone holds
-/// the folder of a run that has not locked it yet; the lock alone holds that
-/// of a run in another pid namespace, whose id says nothing here. Where runs
-/// share `tmp` and the user but not the pid namespace, only the lock keeps
-/// the folder of one that lives. An id that
-/// another program has been given since keeps the folder too: the safe side.
-fn clear_scratch_in(tmp: &Path, me: Option<u32>, say: &mut impl FnMut(&str)) {
-    let mut say = |line: String| say(&crate::releases::plain(&line));
-    let shown = tmp.display();
-    let unread = |e: &dyn std::fmt::Display| {
-        format!("{shown}: not looked through for temporary folders of earlier runs: {e}")
-    };
-    let Some(me) = me else {
-        return say(unread(&"/proc does not say who runs this"));
-    };
-    let entries = match std::fs::read_dir(tmp) {
-        Ok(entries) => entries,
-        Err(e) => return say(unread(&e)),
-    };
-    let mut gone = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some((name, pid)) = name.to_str().and_then(|n| Some((n, scratch_pid(n)?))) else {
-            continue;
-        };
-        let at = entry.path();
-        let ours = std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir() && m.uid() == me);
-        // Only a clear no is one: any other error may be a process.
-        let ended = matches!(Path::new(&format!("/proc/{pid}")).try_exists(), Ok(false));
-        if !ours || !ended {
-            continue;
-        }
-        let removed = open_scratch(&at).and_then(|lock| match lock.try_lock() {
-            Ok(()) => std::fs::remove_dir_all(&at).map(|()| true),
-            Err(TryLockError::WouldBlock) => Ok(false),
-            Err(TryLockError::Error(e)) => Err(e),
-        });
-        match removed {
-            Ok(true) => gone.push(name.to_owned()),
-            Ok(false) => {}
-            // Another run removed it meanwhile.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => say(format!(
-                "{}: a temporary folder that an earlier run left stays: {e}",
-                at.display()
-            )),
-        }
-    }
-    if !gone.is_empty() {
-        gone.sort();
-        say(format!(
-            "removed from {shown} the temporary folders that an earlier run left: {}",
-            gone.join(", ")
-        ));
-    }
+    files::clear_left(scratch_pid, say);
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         ClientHost, Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH,
-        Upstream, WORK_SH, WORK_TEMPLATE, clear_scratch_in, has_plugins_part, is_plain_path,
-        named_work_dirs, open_scratch, parent_chain, plugins_argv, plugins_due, refuse_pair,
-        runs_behind_gateway, scratch_pid, takes_login, takes_repo, takes_upstream,
-        trusted_tehas_keys, upstream_push, upstream_push_on, work_dir,
+        Upstream, WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs,
+        parent_chain, plugins_argv, plugins_due, refuse_pair, runs_behind_gateway, scratch_pid,
+        takes_login, takes_repo, takes_upstream, trusted_tehas_keys, upstream_push,
+        upstream_push_on, work_dir,
     };
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -7335,7 +7260,9 @@ mod tests {
     /// The lines of a clearing of `tmp` for the user `me`.
     fn cleared(tmp: &Path, me: Option<u32>) -> Vec<String> {
         let mut lines = Vec::new();
-        clear_scratch_in(tmp, me, &mut |line| lines.push(line.to_owned()));
+        files::clear_left_in(tmp, me, scratch_pid, &mut |line| {
+            lines.push(line.to_owned())
+        });
         lines
     }
 
@@ -7417,8 +7344,7 @@ mod tests {
         let tmp = testing::TestDir::new("industry-clear-lives");
         let fresh = folder(&tmp, &format!("industry-create-a-{}-0", std::process::id()));
         let locked = folder(&tmp, &format!("industry-create-a-{NO_PID}-0"));
-        let lock = open_scratch(&locked).unwrap();
-        lock.try_lock().unwrap();
+        let _lock = files::hold_folder(&locked).unwrap();
         assert_eq!(cleared(&tmp, me()), [""; 0]);
         assert!(fresh.join("file").exists(), "its process lives");
         assert!(locked.join("file").exists(), "its lock is held");
@@ -7427,8 +7353,8 @@ mod tests {
     #[test]
     fn a_temporary_folder_is_locked_as_long_as_it_is_held() {
         let held = Scratch::new("a").unwrap();
-        let again = open_scratch(&held.0).unwrap();
-        assert!(again.try_lock().is_err(), "no lock is on the folder");
+        let again = files::hold_folder(&held.0);
+        assert!(again.is_none(), "no lock is on the folder");
     }
 
     #[test]
