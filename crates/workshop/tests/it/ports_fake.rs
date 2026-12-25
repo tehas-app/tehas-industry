@@ -647,6 +647,8 @@ pub struct PersonSite {
     logins: Arc<std::sync::atomic::AtomicU32>,
     /// Whether the facts wait, and how often they were asked.
     held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)>,
+    /// How long each read of the repository takes.
+    takes: Arc<Mutex<std::time::Duration>>,
     standings: Arc<std::sync::atomic::AtomicU32>,
 }
 
@@ -669,7 +671,9 @@ impl PersonSite {
         let standings: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
         let held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)> = Arc::default();
+        let takes: Arc<Mutex<std::time::Duration>> = Arc::default();
         {
+            let takes = Arc::clone(&takes);
             let facts = Arc::clone(&facts);
             let held = Arc::clone(&held);
             let asked = Arc::clone(&asked);
@@ -683,6 +687,8 @@ impl PersonSite {
                 let mut now = held.0.lock().unwrap();
                 now.1 += 1;
                 drop(held.1.wait_while(now, |(waits, _)| *waits).unwrap());
+                let takes = *takes.lock().unwrap();
+                std::thread::sleep(takes);
                 if let Some(o) = facts.lock().unwrap().clone() {
                     return Err(o);
                 }
@@ -745,8 +751,14 @@ impl PersonSite {
             asked,
             logins,
             held,
+            takes,
             standings,
         }
+    }
+
+    /// Lets each read of the repository take `each`.
+    pub fn takes(&self, each: std::time::Duration) {
+        *self.takes.lock().unwrap() = each;
     }
 
     /// Lets the reads of the repository wait until what this gives is dropped.

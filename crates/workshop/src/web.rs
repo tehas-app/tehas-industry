@@ -75,6 +75,7 @@ mod debug_output;
 mod fragments;
 mod framed;
 mod from_program;
+mod in_doubt;
 pub(crate) use framed::NoFrame;
 pub(crate) use from_program::{Call, LOOK_FIRST, Pressed, UNSURE};
 use logbook::untouched;
@@ -499,6 +500,11 @@ impl Presses {
             behind_an_equal,
         }
     }
+
+    /// Whether a press equal to `what` is on its way.
+    fn is_there(&self, what: &What) -> bool {
+        lock(&self.there).iter().any(|p| **p == *what)
+    }
 }
 
 impl There {
@@ -648,6 +654,8 @@ pub struct App {
     asked: streams::Asked,
     /// The questions whether a person may read a factory.
     rights: readable::Kept,
+    /// The presses that wait for one of them.
+    waiting: in_doubt::Waiting,
     /// Each factory's last good bridge fragment from Obeya, which the poll
     /// keeps and the bridge answer merges while it is fresh.
     fragments: Mutex<BTreeMap<String, fragment::Kept>>,
@@ -2735,6 +2743,7 @@ impl App {
             labellers: labellers::Kept::default(),
             asked: streams::Asked::default(),
             rights: readable::Kept::default(),
+            waiting: in_doubt::Waiting::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
             other_names: Mutex::default(),
@@ -4853,19 +4862,14 @@ impl App {
     }
 
     /// The ticket pages' setup of `f` and the issue `n` names, or the
-    /// answer: 404 for a factory with no ticket pages, 400 for a number
-    /// that is not an issue's.
+    /// answer: 400 for a number that is not an issue's, of whichever factory,
+    /// and 404 for a factory with no ticket pages.
     fn ticket_of(
         &self,
         f: &str,
         n: &str,
     ) -> Result<(&Tickets, &TicketSetup, u64), Box<Response<Out>>> {
         let t = self.tickets.get().ok_or_else(|| Box::new(not_found()))?;
-        let setup = t
-            .setups
-            .get(f)
-            .filter(|_| self.board.tabs.contains_key(f))
-            .ok_or_else(|| Box::new(not_found()))?;
         let n = ticket_chat::issue_number(n).ok_or_else(|| {
             refuse(
                 StatusCode::BAD_REQUEST,
@@ -4875,6 +4879,11 @@ impl App {
                 ),
             )
         })?;
+        let setup = t
+            .setups
+            .get(f)
+            .filter(|_| self.board.tabs.contains_key(f))
+            .ok_or_else(|| Box::new(not_found()))?;
         Ok((t, setup, n))
     }
 
@@ -5490,8 +5499,10 @@ impl App {
 
     /// What a press is asked once it has its turn, since the wait can outlast
     /// a sign-in and a right: first whether `a` is still signed in, then
-    /// whether they may read `f`'s repository, as [`App::press_gate`] says it
-    /// and from what that has kept. `last` is the press before it.
+    /// whether they may read `f`'s repository, as [`App::read_gate`] says it
+    /// and from what that has kept. Then once more whether `a` is signed in, as
+    /// a sign-out can come during that question: whoever lends the token may not
+    /// know of it. `last` is the press before it.
     async fn may_still_press(
         &self,
         f: &str,
@@ -5499,10 +5510,15 @@ impl App {
         a: &Asker,
         last: &Last,
     ) -> Result<(), Box<Response<Out>>> {
+        let signed_out = || Err(untouched(StatusCode::UNAUTHORIZED, "sign in first"));
         if !self.is_signed_in(&a.person) {
-            return Err(untouched(StatusCode::UNAUTHORIZED, "sign in first"));
+            return signed_out();
         }
-        let Some(refused) = self.press_gate(&a.person, f).await else {
+        let refused = self.read_gate(&a.person, f).await;
+        if !self.is_signed_in(&a.person) {
+            return signed_out();
+        }
+        let Some(refused) = refused else {
             return Ok(());
         };
         let refused = Box::new(refused);

@@ -4894,8 +4894,12 @@ fn note() -> Value {
     json!({"kind": "log", "text": "Noted."})
 }
 
+/// What a press is told while the code host does not tell of its person. The
+/// page says besides what failed.
+const UNCHECKED: &str = "What your account may do could not be checked.";
+
 /// While the code host does not tell of a person, their presses on a public
-/// factory are answered as its page is for them, signed in.
+/// factory are refused as its page is for them, signed in.
 #[tokio::test]
 async fn a_press_on_a_public_factory_is_refused_while_its_page_is() {
     let s = &standing_server(false).await;
@@ -4918,7 +4922,8 @@ async fn a_press_on_a_public_factory_is_refused_while_its_page_is() {
         ),
     ] {
         let got = s.on(LANDING, "POST", &press, &headers, Some(body)).await;
-        assert_eq!((got.0, &got.2), (page.0, &page.2), "{press}");
+        assert_eq!(got.0, page.0, "{press}");
+        assert!(got.2.contains(UNCHECKED), "{press}: {}", got.2);
     }
     assert!(s.fake.writes().is_empty());
 }
@@ -4982,13 +4987,14 @@ fn presses() -> Vec<Value> {
 }
 
 /// A press by one who may not read the repository, and by one the code host
-/// does not tell of, is answered as the page is for them, whatever is
-/// pressed and whether the ticket is there or not, before the body is read.
-/// Nothing is asked of GitHub as the App, no pass is woken, and the work
-/// order stays. One who may read presses as before.
+/// does not tell of, is answered as the page is for them, the second in words of
+/// its own ([`UNCHECKED`]), whatever is pressed and whether the ticket is there or
+/// not, before the body is read. Nothing is asked of GitHub as the App, no pass is
+/// woken, and the work order stays. One who may read presses.
 #[tokio::test]
 async fn a_press_is_refused_as_its_page_is() {
-    let s = &standing_server(true).await;
+    let server = Arc::new(standing_server(true).await);
+    let s = &*server;
     with_milestones(s);
     let wanted = s.app.milestones_wanted(MANAGED).unwrap();
     let order = s.store.order(MANAGED).unwrap();
@@ -5014,10 +5020,22 @@ async fn a_press_is_refused_as_its_page_is() {
                     Some(a) if a.starts_with(&format!("HTTP/1.1 {want} ")) => {}
                     a => wrong.push(format!("{who}: the head alone is answered {a:?}")),
                 }
+                let mut sent = tokio::task::JoinSet::new();
                 for body in presses() {
-                    let sent = Some(body.clone());
-                    let got = s.on(host, "POST", &press, &headers, sent).await;
-                    if (got.0, &got.2) != (status, &says) {
+                    let s = Arc::clone(&server);
+                    let (press, cookie) = (press.clone(), cookie.clone());
+                    sent.spawn(async move {
+                        let headers = [("cookie", cookie.as_str()), ("origin", origin)];
+                        let one = Some(body.clone());
+                        (body, s.on(host, "POST", &press, &headers, one).await)
+                    });
+                }
+                for (body, got) in sent.join_all().await {
+                    let as_wanted = match want {
+                        502 => got.2.contains(UNCHECKED),
+                        _ => got.2 == says,
+                    };
+                    if got.0 != status || !as_wanted {
                         wrong.push(format!("{who} {body}: {} {}", got.0, got.2));
                     }
                 }

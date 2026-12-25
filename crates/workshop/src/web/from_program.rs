@@ -12,10 +12,11 @@ use axum::http::StatusCode;
 use hyper::Response;
 use serde::Deserialize;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use super::{
-    App, Asker, BODY_MAX, Out, Tab, Window, auth, kit, lock, logbook, not_found, readable, reader,
-    refuse,
+    App, Asker, BODY_MAX, Out, Tab, Window, auth, in_doubt, kit, lock, logbook, not_found,
+    readable, reader, refuse,
 };
 
 /// The kind of an answer that could not be found out who may read a factory:
@@ -49,11 +50,7 @@ async fn to_program(r: Response<Out>) -> Response<Out> {
     if let Some(told) = logbook::first_pending(&r) {
         return *told;
     }
-    let untouched = logbook::is_untouched(&r);
-    if untouched && reader::is_doubt(&r) {
-        return unsure(r).await;
-    }
-    let status = match (r.status(), untouched) {
+    let status = match (r.status(), logbook::is_untouched(&r)) {
         (
             StatusCode::INTERNAL_SERVER_ERROR
             | StatusCode::BAD_GATEWAY
@@ -68,7 +65,8 @@ async fn to_program(r: Response<Out>) -> Response<Out> {
 
 /// A call of the program, as the press it brought sees it. The press is no
 /// part of the call, so that it runs to its end without it, and learns here
-/// that the call is over while it only waits for its turn.
+/// that the call is over while it only waits: for the answer whether its person
+/// may still read the repository, once its body is here, or for its turn.
 #[derive(Default)]
 pub(crate) struct Call {
     stand: Mutex<Stand>,
@@ -77,7 +75,7 @@ pub(crate) struct Call {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Stand {
-    /// The press does not wait for a turn.
+    /// The press does not wait.
     #[default]
     Free,
     /// It does.
@@ -87,16 +85,16 @@ enum Stand {
 }
 
 impl Call {
-    /// The call is over. True when its press was waiting for its turn: it is
-    /// not made then, and answers at once.
+    /// The call is over. True when its press was waiting: it is not made then,
+    /// and answers at once.
     pub(crate) fn ends(&self) -> bool {
         let was = std::mem::replace(&mut *lock(&self.stand), Stand::Over);
         self.over.notify_one();
         was == Stand::Waits
     }
 
-    /// Waits for `turn` as long as the call lasts. None when that is over
-    /// first: the press must not be made then.
+    /// Waits for `turn`, or an answer, as long as the call lasts. None when that
+    /// is over first: the press must not be made then.
     pub(super) async fn waits<T>(&self, turn: impl Future<Output = T>) -> Option<T> {
         self.stands(Stand::Waits)?;
         let turn = tokio::select! {
@@ -156,19 +154,19 @@ impl Pressed {
         !matches!(self, Pressed::Milestone | Pressed::Ticket(_))
     }
 
-    /// Whether the press asks by itself who may read the repository, as the
-    /// logbook's does.
-    fn asks_itself(&self, body: &[u8]) -> bool {
+    /// The number of the ticket that the press `body` is a note for the logbook
+    /// of.
+    fn note(&self, body: &[u8]) -> Option<&str> {
         #[derive(Deserialize)]
         struct Kind {
             kind: Option<String>,
         }
         match self {
-            Pressed::Ticket(_) => {
-                let read = serde_json::from_slice::<Kind>(body);
-                read.is_ok_and(|k| k.kind.as_deref() == Some("log"))
+            Pressed::Ticket(n) => {
+                let read = serde_json::from_slice::<Kind>(body).ok()?;
+                (read.kind.as_deref() == Some("log")).then_some(n)
             }
-            _ => false,
+            _ => None,
         }
     }
 }
@@ -212,7 +210,7 @@ impl App {
         if let Some(refused) = self.not_a_labeller(person, f) {
             return Some(refused);
         }
-        Some(told(self.press_gate(person, f).await?).await)
+        Some(told(self.read_gate(person, f).await?).await)
     }
 
     /// How long the program's call is kept for its press.
@@ -220,10 +218,12 @@ impl App {
         Duration::from_millis(self.press_wait.load(Ordering::Relaxed))
     }
 
-    /// Refuses the press of a `person` who may not read `f`'s repository,
-    /// before its body is here. Where that cannot be found out a press on a
-    /// ticket goes on to its body, since one for the logbook may have posted
-    /// before and then says so: [`App::may_be_shown`] refuses the others.
+    /// Refuses the press of a `person` who may not read `f`'s repository, and
+    /// then what [`App::may_press`] does, before its body is here. Where the
+    /// first cannot be found out a press on a ticket goes on to its body, since
+    /// one for the logbook may have posted before and then says so, and so does
+    /// one on a factory that is not there: [`App::may_be_shown`] refuses the
+    /// others.
     pub(crate) async fn may_begin(
         &self,
         f: &str,
@@ -231,28 +231,49 @@ impl App {
         person: &auth::Person,
     ) -> Result<(), Box<Response<Out>>> {
         match self.press_gate(person, f).await {
-            None => Ok(()),
-            Some(r) if reader::is_doubt(&r) && matches!(what, Pressed::Ticket(_)) => Ok(()),
+            None => self.may_press(f, what, person),
+            Some(r) if reader::is_doubt(&r) && matches!(what, Pressed::Ticket(_)) => {
+                let may = self.may_press(f, what, person);
+                may.or_else(|r| match r.status() {
+                    StatusCode::NOT_FOUND => Ok(()),
+                    _ => Err(r),
+                })
+            }
             Some(r) => Err(Box::new(told(r).await)),
         }
     }
 
     /// Refuses the press `body` of a `person` who may not read `f`'s
-    /// repository.
+    /// repository, or whose `call` ends while that is asked. A note for the
+    /// logbook that may have been posted before is told that.
+    ///
+    /// A note waits for the right here, so that several on one ticket do not wait
+    /// one behind the other. It asks again when it has its turn, just before it is
+    /// posted ([`App::ticket_act_as`]).
     pub(crate) async fn may_be_shown(
         self: &Arc<Self>,
         f: &str,
         what: &Pressed,
         person: &auth::Person,
         body: &[u8],
+        call: &Call,
     ) -> Result<(), Box<Response<Out>>> {
-        if what.asks_itself(body) {
-            return Ok(());
+        let note = what.note(body);
+        if note.is_some() {
+            logbook::is_a_note(body)?;
         }
-        match self.press_gate(person, f).await {
-            Some(r) => Err(Box::new(told(r).await)),
-            None => Ok(()),
+        match call.waits(self.press_gate(person, f)).await {
+            Some(None) => return Ok(()),
+            Some(Some(r)) if !reader::is_doubt(&r) => return Err(Box::new(r)),
+            // In doubt, or its call is over.
+            _ => {}
         }
+        if let Some(n) = note
+            && let Some(before) = self.note_before(f, n, person, body).await
+        {
+            return Err(before);
+        }
+        Err(Box::new(told(in_doubt::refused()).await))
     }
 
     /// The press `body` of `person`, from the window `viewer` where it has
@@ -267,6 +288,8 @@ impl App {
         body: &[u8],
         call: &Call,
     ) -> Result<Response<Out>, Box<Response<Out>>> {
+        let came = Instant::now();
+        let who = person.clone();
         self.may_press(f, what, &person)?;
         let window = Window::of(viewer, Some(&person));
         let done = match what {
@@ -298,6 +321,10 @@ impl App {
             }
             Pressed::Control => self.control_as(f, self.tab(f)?, &window),
         };
+        if logbook::is_untouched(&done) && reader::is_doubt(&done) {
+            // Told outside its turn, which others wait for.
+            return Ok(told(self.told_in_doubt(&who, came).await).await);
+        }
         Ok(to_program(done).await)
     }
 }

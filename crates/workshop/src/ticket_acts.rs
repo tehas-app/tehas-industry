@@ -452,6 +452,11 @@ fn person_actor(person: &Person) -> Actor {
     Actor::Person(hold(person))
 }
 
+/// The answer of a call for a person whose sign-in the code host takes no more.
+pub(crate) fn signed_out() -> Reply {
+    refused(&Outcome::SignedOut, "")
+}
+
 /// What an outcome of a call `what` means to the person, in a plain
 /// sentence and never GitHub's words. A sign-in GitHub no longer takes ends
 /// their sessions.

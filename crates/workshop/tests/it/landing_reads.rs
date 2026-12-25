@@ -880,12 +880,15 @@ async fn a_factory_whose_app_is_refused_signs_nobody_out() {
         ] {
             let (status, said) = text(answer).await;
             assert_eq!(status, 502, "{out:?}, {what}: {said}");
-            assert!(
+            // A press does not say what failed.
+            let is_page = what == "page";
+            assert_eq!(
                 said.contains("read the repository"),
+                is_page,
                 "{out:?}, {what}: {said}"
             );
             let says = "no longer takes the adapter's app's token";
-            let refused = matches!(out.1, Fault::SignedOut);
+            let refused = is_page && matches!(out.1, Fault::SignedOut);
             assert_eq!(said.contains(says), refused, "{out:?}, {what}: {said}");
             assert!(!said.contains("your sign-in"), "{out:?}, {what}: {said}");
             assert!(r.lives(&cookie), "{out:?}, {what}");

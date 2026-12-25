@@ -57,10 +57,10 @@ async fn pressed(s: Arc<Inside>, f: String, what: Pressed, req: Request) -> Resp
 
 /// The person is asked for before the body is read, with whether they may
 /// read the repository, and again once it is here: a sign-in that ended
-/// meanwhile presses nothing. From there the press runs to its end, whatever
-/// becomes of the call and however long it takes, so what it wrote is kept
-/// with it. Only one that waits for its turn behind another on its ticket
-/// goes with its call ([`Call`]).
+/// meanwhile presses nothing. A press whose call ends while that is asked again,
+/// or while it waits for its turn behind another on its ticket, is not made
+/// ([`Call`]). Any other runs to its end, whatever becomes of the call and
+/// however long it takes, so what it wrote is kept with it.
 async fn press(
     s: Arc<Inside>,
     f: String,
@@ -71,7 +71,6 @@ async fn press(
     let (parts, body) = req.into_parts();
     let person = s.person(&parts.headers)?;
     s.app.may_begin(&f, &what, &person).await.map_err(ended)?;
-    s.app.may_press(&f, &what, &person)?;
     let viewer = match what.has_window() {
         true => window(&parts.headers)?,
         false => String::new(),
@@ -81,7 +80,7 @@ async fn press(
     let call = Caller(Arc::default());
     let its = Arc::clone(&call.0);
     let mut done = tokio::spawn(async move {
-        s.app.may_be_shown(&f, &what, &person, &body).await?;
+        s.app.may_be_shown(&f, &what, &person, &body, &its).await?;
         let person = s.person(&parts.headers)?;
         let app = Arc::clone(&s.app);
         app.press(&f, &what, person, &viewer, &body, &its).await
