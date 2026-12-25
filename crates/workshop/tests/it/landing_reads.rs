@@ -147,6 +147,10 @@ impl Host {
                 }
                 site.code_host(by, caller)
             })),
+            // The view with a deadline asks the same host.
+            until: Some(Arc::new(|site: &PassSite, at| {
+                Arc::new(site.rebase(site.inner().until(at))) as Arc<dyn Site>
+            })),
             ..Hooks::default()
         };
         Arc::new(PassSite::with(Arc::new(FakeSite::new(world)), hooks))
@@ -801,8 +805,8 @@ async fn a_new_sign_in_stays_after_one_that_was_refused() {
 }
 
 /// A question asked with one sign-in is under way when the person signs in
-/// again. Its refusal ends the session that asked, and what waited behind it
-/// asks with its own sign-in.
+/// again. Its refusal ends the session that asked, and the newer one asks with
+/// its own sign-in.
 #[tokio::test]
 async fn a_refusal_that_comes_late_ends_the_session_that_asked() {
     let r = rig().await;
@@ -816,6 +820,14 @@ async fn a_refusal_that_comes_late_ends_the_session_that_asked() {
         r.host.say(&r.jules, Says::Refuses);
     };
     tokio::join!(r.stays(&new), refused);
+    // The newer sign-in waits for no question of the older one, so its pages
+    // may be done before the refusal is heard.
+    let heard = async {
+        while r.lives(&old) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), heard).await;
     assert!(!r.lives(&old) && r.lives(&new));
     assert_eq!((r.host.asked(&r.jules), r.host.asked(&r.again)), (1, 1));
 }
@@ -886,7 +898,19 @@ async fn a_factory_whose_app_is_refused_signs_nobody_out() {
             assert!(!said.contains("your sign-in"), "{out:?}, {what}: {said}");
             assert!(r.lives(&cookie), "{out:?}, {what}");
         }
-        assert!(r.store.chat(SHUT, 1, "jules").unwrap().is_empty());
+        assert!(
+            r.store
+                .chat(
+                    SHUT,
+                    1,
+                    workshop_sync::Whose {
+                        login: "jules",
+                        account: "1"
+                    }
+                )
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 

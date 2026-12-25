@@ -504,6 +504,9 @@ label, from the same login:
 <why the failure is outside the change, one or two plain sentences>
 ```
 
+Where the comment exits 76, set no `tehas:finish`: the comment and the label
+must come from one login, so the person posts the text and sets the label.
+
 The first line is the marker alone, with the issue's own number. The reason
 follows and goes into the draft's body as written, so name the cap, the
 failing lines and why they are not the change's; an empty reason is

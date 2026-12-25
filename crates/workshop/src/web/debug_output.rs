@@ -65,7 +65,7 @@ const FACTORY_WAIT: Duration = Duration::from_secs(10);
 /// used again, in seconds.
 const REPORTERS_KEEP: i64 = 10 * 60;
 /// The most a filing's request holds: the output, escaped, and the rest.
-const REPORT_REQUEST_MAX: usize = report::OUTPUT_MAX * 2 + (64 << 10);
+pub(super) const REPORT_REQUEST_MAX: usize = report::OUTPUT_MAX * 2 + (64 << 10);
 const NO_TICKET: &str = "There is no such ticket here.";
 const UNREAD_TIMELINE: &str = "The ticket's history could not be read.";
 const NOT_FILED: &str = "The issue could not be filed. Try again in a minute.";
@@ -113,7 +113,10 @@ impl App {
         };
         let (timeline, (sessions, status)) = tokio::join!(timeline(&site, n), factory);
         let timeline = match timeline {
-            Ok(Some(t)) => t,
+            Ok(Some(mut t)) => {
+                self.board.settle(f, &mut t, now());
+                t
+            }
             Ok(None) | Err(Outcome::NotFound) => return error(StatusCode::NOT_FOUND, NO_TICKET),
             Err(o) => {
                 eprintln!(
@@ -189,14 +192,16 @@ impl App {
         let (Some(auth), Some(site)) = (self.auth.get(), self.report_site.get().cloned()) else {
             return Ok(None);
         };
-        let key = person.login.to_ascii_lowercase();
+        // For this sign-in alone.
+        let key = person.key().to_owned();
         let at = now();
         if !fresh
             && let Some((when, got)) = lock(&self.reporters).get(&key)
-            && at - when < REPORTERS_KEEP
+            && ticket_acts::within(*when, at, REPORTERS_KEEP)
         {
             return Ok(*got);
         }
+        let person = &person.looked_up();
         let me = Actor::Person(self.hold_person(person));
         let asked = pass::blocking(&site, callers::WORKSHOP_REPORT, move |h| {
             h.code_host(&me)?.facts()
@@ -206,7 +211,7 @@ impl App {
             Ok(facts) => (facts.tracker_on && !facts.archived).then_some(!facts.public),
             Err(Outcome::Forbidden | Outcome::NotFound) => None,
             Err(Outcome::SignedOut) => {
-                auth.end_login(&person.login);
+                auth.end_sign_in(person, now());
                 return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
             }
             Err(o) => {
@@ -218,7 +223,11 @@ impl App {
                 return Err(refuse(StatusCode::BAD_GATEWAY, &unasked()));
             }
         };
-        lock(&self.reporters).insert(key, (at, got));
+        let mut reporters = lock(&self.reporters);
+        // The clock is read under the lock: others were answered during the wait.
+        let swept = now();
+        reporters.retain(|_, (when, _)| ticket_acts::within(*when, swept, REPORTERS_KEEP));
+        reporters.insert(key, (at, got));
         Ok(got)
     }
 
@@ -279,6 +288,7 @@ impl App {
         let (Some(auth), Some(site)) = (self.auth.get(), self.report_site.get().cloned()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
+        let person = &person.looked_up();
         let me = Actor::Person(self.hold_person(person));
         let new = NewTicket {
             title: report::title(&r),
@@ -305,11 +315,11 @@ impl App {
                 None => error(StatusCode::BAD_GATEWAY, &report::maybe_filed()),
             },
             Err(Outcome::SignedOut) => {
-                auth.end_login(&person.login);
+                auth.end_sign_in(person, now());
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
             Err(Outcome::Forbidden | Outcome::NotFound) => {
-                lock(&self.reporters).remove(&person.login.to_ascii_lowercase());
+                lock(&self.reporters).remove(person.key());
                 error(StatusCode::FORBIDDEN, &report::cannot_file())
             }
             Err(o) => {
@@ -368,5 +378,57 @@ async fn timeline(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>, Outc
         Ok(item) => Ok(Some(item)),
         Err(Outcome::NotFound) => Ok(None),
         Err(o) => Err(o),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Gate, Op, World};
+
+    /// Whether somebody may file a report is asked anew when the clock was
+    /// set by an hour, and what is kept of others goes too.
+    #[tokio::test]
+    async fn a_clock_set_by_an_hour_ends_what_is_kept_of_a_reporter() {
+        let d = testing::TestDir::new("workshop-reporters");
+        let workshop = |db: &str, site: Arc<dyn Site>| {
+            let store = Arc::new(Store::open(&d.path().join(db)).unwrap());
+            let app = App::new(store, broadcast::channel(16).0, Vec::new());
+            app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+                origin: "http://industry.example.org".to_owned(),
+            })));
+            app.keep_report_site(site);
+            app
+        };
+        let jules = auth::Person::new("jules".into(), "gho_fakeuser".into());
+        let world = World::new().person(jules.key(), "jules");
+        let facts = Op::CodeHost(CodeHostOp::Facts);
+        let site = Faulty::new(FakeSite::new(&world)).on(facts, Fault::Unreachable);
+        let app = workshop("away.db", Arc::new(site));
+        for (by, known) in [(0, true), (-3600, false), (3600, false)] {
+            let kept = (now() + by, Some(true));
+            lock(&app.reporters).insert(jules.key().to_owned(), kept);
+            let got = app.reporter(&jules, false).await.ok();
+            assert_eq!(got == Some(Some(true)), known, "{by}");
+        }
+        let app = workshop("there.db", Arc::new(FakeSite::new(&world)));
+        lock(&app.reporters).insert("another".to_owned(), (now() + 3600, None));
+        assert!(app.reporter(&jules, false).await.is_ok());
+        assert_eq!(lock(&app.reporters).len(), 1, "the other's stayed");
+
+        // What was answered of another during a slow read stays.
+        let gate = Gate::new();
+        let site = Faulty::new(FakeSite::new(&world)).on(facts, Fault::Held(gate));
+        let app = workshop("slow.db", Arc::new(site));
+        let slow = Arc::clone(&app);
+        let read = tokio::spawn(async move { slow.reporter(&jules, false).await.is_ok() });
+        tokio::task::spawn_blocking(move || gate.arrived())
+            .await
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        lock(&app.reporters).insert("another".to_owned(), (now(), None));
+        gate.open();
+        assert!(read.await.unwrap());
+        assert!(lock(&app.reporters).contains_key("another"), "it went");
     }
 }

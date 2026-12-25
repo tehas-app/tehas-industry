@@ -155,7 +155,7 @@ import { Kit } from "./kit.js";
       btn.type = "button";
       btn.addEventListener("click", () => {
         if (confirm("Open a pull request that bumps the version to " + b.patch + "?")) {
-          press({ action: "patch" }, btn);
+          press({ action: "patch", version: b.patch }, btn);
         }
       });
       btns.append(btn);
@@ -169,7 +169,7 @@ import { Kit } from "./kit.js";
       }
       btn.addEventListener("click", () => {
         if (confirm("Open a pull request that bumps the version to " + b.minor + "?")) {
-          press({ action: "release" }, btn);
+          press({ action: "release", version: b.minor }, btn);
         }
       });
       btns.append(btn);

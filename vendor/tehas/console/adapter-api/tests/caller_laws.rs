@@ -683,6 +683,46 @@ fn the_hosts_diagnostic_cause_is_kept_apart_from_the_outcome() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A query the gateway does not take is said once by the program, however
+/// many answers, whole or not, came with it.
+#[test]
+fn a_query_the_gateway_does_not_take_is_said_once() {
+    let (dir, listener) = listening("query", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let words = tehas_adapter_api::words::Cause::Query.to_string();
+    let answer = std::thread::spawn(move || {
+        for _ in 0..3 {
+            conn.call(
+                Port::Tickets,
+                "peek",
+                Vec::new(),
+                None,
+                None,
+                &mut refused(),
+            )
+            .expect("the call returns");
+        }
+    });
+    let cause = ("cause", Item::Text(words.clone()));
+    for end in [
+        vec![("ok", Item::Null), cause.clone()],
+        vec![
+            ("outcome", Item::Text("unread".into())),
+            ("why", Item::Text("too-large".into())),
+            cause,
+        ],
+        vec![("ok", Item::Null)],
+    ] {
+        let frame = host.recv();
+        host.end_outcome(frame.call, end);
+    }
+    answer.join().expect("three answers");
+    let said = tehas_adapter_api::caller::query_refused;
+    assert_eq!((said(), said()), (Some(words), None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_passed_deadline_stops_the_call_before_a_frame_is_sent() {
     // The ports' deadline law on the plugin as on the built-in adapter:

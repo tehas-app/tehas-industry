@@ -1218,6 +1218,23 @@ mod tests {
             .unwrap()
     }
 
+    /// The view site holds no session, so it is served by its first label
+    /// under any suffix, whatever the workshop's own address is under.
+    #[tokio::test]
+    async fn the_view_site_is_served_under_another_suffix() {
+        let d = testing::TestDir::new("workshop-annex-view-suffix");
+        let repo = clone_pinning(d.path(), PINNED);
+        let views = d.path().join("views");
+        copy_in(&views);
+        let app = booted(d.path(), &repo, &views);
+        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+            origin: "https://industry.example.org".to_owned(),
+        })));
+        let r = app.ask_door(ask_view("/plugin/room/dist/main.js")).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(body(r).await, SCRIPT);
+    }
+
     /// The pin is the one the settings clone holds now, read at serve
     /// time, not the one it held when the workshop started (#2528): once
     /// it moves, before the apply, the old copy is not served.
@@ -1375,7 +1392,7 @@ mod tests {
     fn the_session_cookie_is_host_only() {
         for c in [
             auth::set_cookie("http://industry.tehas", "x"),
-            auth::host_site_cookie("http://acme-web-host.tehas", "x"),
+            auth::set_cookie("https://acme-web-host.tehas", "x"),
         ] {
             assert!(!c.to_ascii_lowercase().contains("domain"), "{c}");
         }

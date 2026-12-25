@@ -21,6 +21,17 @@ use std::time::Duration;
 /// transport.
 pub const ASK_BOUND: Duration = Duration::from_secs(25);
 
+/// The most that is read of one answer, on either end of its output: of a
+/// program in a machine, and of one on the host. A program in a factory's
+/// machine may print without end.
+pub const ANSWER_MAX: usize = 8 << 20;
+
+/// The same of a factory's whole history and of the answer to an export,
+/// which grow with the factory: a cycle is some 450 bytes, so [`ANSWER_MAX`]
+/// is some 18,600 cycles, 90 days of a factory that ends two hundred a day,
+/// and this is eight times as many.
+pub const HISTORY_MAX: usize = 64 << 20;
+
 /// A write carried within a bound of its own: how long it may take, and the
 /// write a fault that names the bound says it is for, so two bounds of one
 /// length still read apart.

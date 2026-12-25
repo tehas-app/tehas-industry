@@ -26,6 +26,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   architecture:
+    # A push starts it, and a pull request from a branch of this repository.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     # The org's own runner: hosted minutes are billed. It has python3 and git.
     runs-on: [self-hosted, tehas]
     timeout-minutes: 5

@@ -7,12 +7,18 @@
 //! of its own.
 
 mod annex;
+mod fence;
 mod machine;
 pub mod names;
 pub mod obeya;
+mod public_text;
 mod service;
 pub mod toolchain;
 pub mod workshop;
+
+pub use fence::{
+    fence_problem, nftables_first, nftables_unavailable, records_shut, runs as workshop_runs,
+};
 
 // The annex recipe stays a private module: the binary and the tests name
 // these items at the root, by a named list and no glob, and read the entry
@@ -25,3 +31,5 @@ pub use annex::{
     names_problems as annex_names_problems, releases as annex_releases,
     start_steps as annex_start_steps, steps as annex_steps,
 };
+
+pub use public_text::notes as public_text_notes;

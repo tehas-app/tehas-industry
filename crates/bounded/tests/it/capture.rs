@@ -17,7 +17,7 @@ fn a_run_that_exits_gives_its_status_and_what_it_printed() {
         None,
         Duration::from_secs(10),
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect("it exits");
     assert_eq!(ran.status.code(), Some(3));
@@ -36,7 +36,7 @@ fn the_input_reaches_the_child() {
         Some(b"hello"),
         Duration::from_secs(10),
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect("it exits");
     assert_eq!(ran.stdout, b"hello");
@@ -56,7 +56,7 @@ fn a_child_that_ends_without_taking_its_input_still_gives_its_status() {
         Some(&payload),
         Duration::from_secs(10),
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect("the child's own answer was lost");
     assert_eq!(ran.status.code(), Some(3));
@@ -75,7 +75,7 @@ fn a_broken_write_counts_when_the_child_says_it_succeeded() {
         Some(&payload),
         Duration::from_secs(10),
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect_err("the write never landed");
     assert!(!e.timed_out, "a broken pipe is not the bound");
@@ -93,7 +93,7 @@ fn a_run_past_its_bound_has_no_answer_in_its_words() {
         None,
         support::SHORT,
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect_err("the sleep outlives its bound");
     assert!(e.timed_out);
@@ -121,7 +121,7 @@ fn a_run_past_its_bound_keeps_what_it_printed() {
         None,
         Duration::from_secs(1),
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect_err("the sleep outlives its bound");
     assert_eq!(e.stdout, b"early\n");
@@ -145,7 +145,7 @@ fn a_descendant_holding_the_pipe_past_the_bound_has_no_answer() {
         None,
         Duration::from_secs(1),
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect_err("the sleep behind it holds the pipe open");
     assert!(e.timed_out);
@@ -165,7 +165,7 @@ fn a_program_that_is_not_there_fails_named() {
         None,
         Duration::from_secs(10),
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect_err("it cannot start");
     assert!(!e.timed_out);

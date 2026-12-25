@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use testing::TestDir;
 
-use super::program::{workshop, workshop_fenced};
+use super::program::{workshop, workshop_answered, workshop_fenced, workshop_unfenced};
 
 /// A stand-in for pi: it says its arguments, its working folder and the
 /// environment it was given, one a line, starts a sleeper that carries its
@@ -71,7 +71,12 @@ fn agent(g: &Ground) -> (Child, UnixStream) {
 }
 
 /// The agent started by `program`, with its standard error to `stderr`.
-fn started(g: &Ground, mut program: Command, stderr: Stdio) -> (Child, UnixStream) {
+fn started(g: &Ground, program: Command, stderr: Stdio) -> (Child, UnixStream) {
+    started_at(g, program, stderr, "192.0.2.1")
+}
+
+/// The same with the host's front at `front`.
+fn started_at(g: &Ground, mut program: Command, stderr: Stdio, front: &str) -> (Child, UnixStream) {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let input: OwnedFd = theirs.into();
     let output = input.try_clone().unwrap();
@@ -88,6 +93,7 @@ fn started(g: &Ground, mut program: Command, stderr: Stdio) -> (Child, UnixStrea
         .arg(&g.shared)
         .arg("--memory")
         .arg(&g.memory)
+        .args(["--refused", front])
         .env_clear()
         .env("HOME", &g.home)
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -277,6 +283,113 @@ fn an_agent_with_new_privileges_fails_the_check() {
     drop(stream);
     let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
     assert!(status.success(), "{status}");
+}
+
+/// Where the container's network fence is not there the agent starts no pi:
+/// it says so on its stream, in the one line the session shows in the chat,
+/// with the command that brings the fence, and ends with 78.
+#[test]
+fn an_agent_without_its_network_fence_says_so_and_starts_no_pi() {
+    let line = "{\"model\":\"m\",\"env\":{\"MW_FACTORY\":\"acme-web\"}}\n";
+    let g = ground("open");
+    std::fs::write(&g.pi, MARKING_PI).unwrap();
+    let (mut child, mut stream) = started(&g, workshop_unfenced(&g.home), Stdio::piped());
+    stream.write_all(line.as_bytes()).unwrap();
+    let lines = said(&mut stream);
+    let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+    assert_eq!(status.code(), Some(78));
+    assert!(!g.home.join("pi-started").exists(), "pi was started");
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    let told: serde_json::Value = serde_json::from_str(&lines[0]).expect("one line of JSON");
+    let why = told["industry-workshop"].as_str().unwrap();
+    assert!(why.contains("network fence"), "{why}");
+    assert!(why.contains("sudo industry workshop create"), "{why}");
+}
+
+/// Where the fence cannot be asked, as the container has no network, no pi
+/// starts either, and the chat reads that and not that the fence is missing.
+#[test]
+fn an_agent_that_cannot_ask_its_fence_starts_no_pi() {
+    let line = "{\"model\":\"m\",\"env\":{\"MW_FACTORY\":\"acme-web\"}}\n";
+    let g = ground("cut");
+    std::fs::write(&g.pi, MARKING_PI).unwrap();
+    let cut = workshop_answered(&g.home, "sendto", nix::errno::Errno::ENETUNREACH);
+    let (mut child, mut stream) = started(&g, cut, Stdio::piped());
+    stream.write_all(line.as_bytes()).unwrap();
+    let lines = said(&mut stream);
+    let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+    assert_eq!(status.code(), Some(78));
+    assert!(!g.home.join("pi-started").exists(), "pi was started");
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(lines[0].contains("has no network"), "{lines:#?}");
+}
+
+/// Where the factory's records are not at the host's front, the fence keeps
+/// pi from them: the agent says so on the stream, once and first, and pi
+/// starts. Records at the front are no line.
+#[test]
+fn an_agent_whose_records_are_elsewhere_says_so_and_starts_pi() {
+    for (url, shut) in [
+        ("https://acme-web.example.org/mcp", true),
+        ("http://192.0.2.9/mcp", true),
+        ("http://192.0.2.1/mcp", true),
+        // A name to the program, and 127.0.0.1 to every resolver; localhost is ::1
+        // on some machines.
+        ("http://127.1/mcp", false),
+    ] {
+        let line = format!(
+            "{{\"model\":\"m\",\"env\":{{\"MW_FACTORY\":\"acme-web\",\"MW_MCP_URL\":\"{url}\"}}}}\n"
+        );
+        let g = ground("elsewhere");
+        std::fs::write(&g.pi, MARKING_PI).unwrap();
+        let front = if shut { "192.0.2.1" } else { "127.0.0.1" };
+        let fenced = workshop_fenced(&g.home);
+        let (mut child, mut stream) = started_at(&g, fenced, Stdio::piped(), front);
+        stream.write_all(line.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let lines = said(&mut stream);
+        waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+        assert!(g.home.join("pi-started").exists(), "pi was not started");
+        let told = lines.iter().filter(|l| l.contains("industry-workshop"));
+        assert_eq!(told.count(), usize::from(shut), "{url}: {lines:#?}");
+        if shut {
+            let told: serde_json::Value = serde_json::from_str(&lines[0]).expect("its line first");
+            let why = told["industry-workshop"].as_str().unwrap();
+            assert!(why.contains("does not read the factory's records"), "{why}");
+        }
+    }
+}
+
+/// The fence asked by itself, as `create`, the doctor and an adapter host's
+/// unit ask it: 0 where it holds, 78 with the command that brings it where
+/// it does not, and 75 where it was not asked. A socket that cannot be made
+/// asks nothing, though its error is the one of a refused packet.
+#[test]
+fn the_fence_is_asked_by_a_verb_of_its_own() {
+    let g = ground("verb");
+    let asked = |mut c: Command, args: &[&str]| {
+        let out = c.arg("fence").args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), said)
+    };
+    let refused = ["--refused", "192.0.2.1"];
+    assert_eq!(
+        asked(workshop_fenced(&g.home), &refused),
+        (Some(0), String::new())
+    );
+    let (code, said) = asked(workshop_unfenced(&g.home), &refused);
+    assert_eq!(code, Some(78), "{said}");
+    assert!(said.contains("sudo industry workshop create"), "{said}");
+    use nix::errno::Errno;
+    for (call, errno) in [("sendto", Errno::ENETUNREACH), ("bind", Errno::EPERM)] {
+        let (code, said) = asked(workshop_answered(&g.home, call, errno), &refused);
+        assert_eq!(code, Some(75), "{call}: {said}");
+        assert!(said.contains("cannot be asked"), "{said}");
+    }
+    for args in [&[][..], &["--refused"], &["--refused", "a.name"]] {
+        let (code, _) = asked(workshop_fenced(&g.home), args);
+        assert_eq!(code, Some(64), "{args:?}");
+    }
 }
 
 /// A stand-in for pi that runs the millwright skill's own scripts, as pi

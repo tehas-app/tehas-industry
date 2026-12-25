@@ -15,7 +15,10 @@ use queue::ticket::{Hold, Source, Ticket};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use tehas_ports::WorkItem;
+
 use crate::board::Book;
+use crate::open_work::{self, KeptHolds};
 use workshop_sessions::{Keep, Line, ShiftEnd};
 
 const SCHEMA: &str = "
@@ -82,7 +85,8 @@ CREATE TABLE IF NOT EXISTS ticket_chat (
     kind TEXT NOT NULL,
     text TEXT NOT NULL,
     logged TEXT,
-    shaped INTEGER NOT NULL DEFAULT 0
+    shaped INTEGER NOT NULL DEFAULT 0,
+    account TEXT
 );
 CREATE INDEX IF NOT EXISTS ticket_chat_of ON ticket_chat (factory, issue, login, id);
 CREATE TABLE IF NOT EXISTS answers (
@@ -128,6 +132,13 @@ CREATE TABLE IF NOT EXISTS holds (
     by TEXT NOT NULL,
     reason TEXT NOT NULL,
     waited_on TEXT NOT NULL,
+    PRIMARY KEY (factory, issue)
+);
+CREATE TABLE IF NOT EXISTS read_holds (
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    hold TEXT,
     PRIMARY KEY (factory, issue)
 );
 ";
@@ -200,6 +211,15 @@ pub struct ChatRow {
     pub logged: Option<String>,
     #[serde(default)]
     pub shaped: bool,
+}
+
+/// Whose chat a row is in: the login of a sign-in and the number of its
+/// account, as the sign-in has them. The number is empty where the sign-in
+/// has none.
+#[derive(Clone, Copy, Debug)]
+pub struct Whose<'a> {
+    pub login: &'a str,
+    pub account: &'a str,
 }
 
 /// The most rows of a chat one read gives: the newest of them.
@@ -372,6 +392,19 @@ impl Store {
                 "ALTER TABLE ticket_chat ADD COLUMN shaped INTEGER NOT NULL DEFAULT 0",
             )
             .map_err(sqlerr)?;
+        }
+        // A store whose chat rows carry no number of their person's account,
+        // as an earlier industry and 2.3 make one, gains the column.
+        let numbered: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('ticket_chat') WHERE name = 'account'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sqlerr)?;
+        if numbered == 0 {
+            db.execute_batch("ALTER TABLE ticket_chat ADD COLUMN account TEXT")
+                .map_err(sqlerr)?;
         }
         // A store made before a claim could age out gains its time column;
         // rows without one read as aged, so their press may go again.
@@ -768,6 +801,64 @@ impl Store {
         Ok(Some((ticket_of(factory, issue, &json)?, history)))
     }
 
+    /// Every hold of `factory`, as the syncs read them, whatever state the
+    /// ticket is in and also while it is closed. For a ticket that only an
+    /// older workshop read, the hold its kept state names, as of its newest
+    /// label event.
+    pub fn holds(&self, factory: &str) -> Result<KeptHolds, String> {
+        let kept = self.tickets(factory)?.into_iter();
+        let held = kept.filter_map(|(n, (ticket, seen))| match ticket {
+            Ticket::Held(h) => Some((n, (Some((h, seen.unwrap_or(0))), None))),
+            _ => None,
+        });
+        let mut out: KeptHolds = held.collect();
+        let db = self.rd();
+        let mut q = db
+            .prepare("SELECT issue, at, hold FROM read_holds WHERE factory = ?1")
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map([factory], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(sqlerr)?;
+        for row in rows {
+            let (n, at, hold): (i64, i64, Option<String>) = row.map_err(sqlerr)?;
+            let hold = hold.map(|h| serde_json::from_str(&h)).transpose();
+            let hold = hold.map_err(|e| format!("store: hold of {factory} #{n}: {e}"))?;
+            out.insert(n.unsigned_abs(), (hold, Some(at)));
+        }
+        Ok(out)
+    }
+
+    /// Keeps the hold a sync at `at` read on a ticket of `factory` and when
+    /// its comment was posted, or that it read none. It is kept beside the
+    /// ticket's state, which does not end it.
+    pub fn keep_hold(
+        &self,
+        factory: &str,
+        issue: u64,
+        hold: Option<&(Hold, i64)>,
+        at: i64,
+    ) -> Result<(), String> {
+        let hold = hold.map(serde_json::to_string).transpose();
+        let hold = hold.map_err(|e| format!("store: {e}"))?;
+        self.db()
+            .execute(
+                "INSERT INTO read_holds (factory, issue, at, hold) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (factory, issue) DO UPDATE SET at = excluded.at, hold = excluded.hold",
+                params![factory, issue_key(issue)?, at, hold],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    /// Puts the hold kept for `item` of `factory` back on it when it was read
+    /// without all of its notes (`open_work::recall`).
+    pub fn recall(&self, factory: &str, item: &mut WorkItem) -> Result<(), String> {
+        if open_work::notes_cut(item) {
+            open_work::recall(item, &self.holds(factory)?);
+        }
+        Ok(())
+    }
+
     /// The live hold of one ticket of `factory`, as the last sync read it.
     pub fn hold(&self, factory: &str, issue: u64) -> Result<Option<Hold>, String> {
         let got: Option<(String, String, String)> = self
@@ -847,42 +938,35 @@ impl Store {
         tx.commit().map_err(sqlerr)
     }
 
-    /// Keeps one row of `login`'s chat about `factory`'s `issue`, and
+    /// Keeps one row of `who`'s chat about `factory`'s `issue`, and
     /// returns its id. A press's comment is named with [`Store::chat_logged`].
     pub fn chat_add(
         &self,
         factory: &str,
         issue: u64,
-        login: &str,
+        who: Whose<'_>,
         at: i64,
         kind: ChatKind,
         text: &str,
     ) -> Result<i64, String> {
-        let db = self.db();
-        db.execute(
-            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![factory, issue_key(issue)?, login, at, kind.as_str(), text],
-        )
-        .map_err(sqlerr)?;
-        Ok(db.last_insert_rowid())
+        self.chat_turn(factory, issue, who, at, kind, text, false)
     }
 
-    /// Keeps the assistant's answer in `login`'s chat, `shaped` when the
+    /// Keeps the assistant's answer in `who`'s chat, `shaped` when the
     /// turn's instructions held plugin skills, and returns its id.
     pub fn chat_answer(
         &self,
         factory: &str,
         issue: u64,
-        login: &str,
+        who: Whose<'_>,
         at: i64,
         text: &str,
         shaped: bool,
     ) -> Result<i64, String> {
-        self.chat_turn(factory, issue, login, at, ChatKind::Assistant, text, shaped)
+        self.chat_turn(factory, issue, who, at, ChatKind::Assistant, text, shaped)
     }
 
-    /// Keeps one row of an assistant's turn in `login`'s chat, `shaped` when
+    /// Keeps one row of an assistant's turn in `who`'s chat, `shaped` when
     /// the turn was, so a later turn reads that it is shaped too even when
     /// the turn left no answer. Returns its id.
     #[allow(clippy::too_many_arguments)]
@@ -890,7 +974,7 @@ impl Store {
         &self,
         factory: &str,
         issue: u64,
-        login: &str,
+        who: Whose<'_>,
         at: i64,
         kind: ChatKind,
         text: &str,
@@ -898,33 +982,36 @@ impl Store {
     ) -> Result<i64, String> {
         let db = self.db();
         db.execute(
-            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text, shaped)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text, shaped, account)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULLIF(?8, ''))",
             params![
                 factory,
                 issue_key(issue)?,
-                login,
+                who.login,
                 at,
                 kind.as_str(),
                 text,
-                shaped
+                shaped,
+                who.account
             ],
         )
         .map_err(sqlerr)?;
         Ok(db.last_insert_rowid())
     }
 
-    /// `login`'s own chat about `factory`'s `issue`, its newest
+    /// `who`'s own chat about `factory`'s `issue`, its newest
     /// [`CHAT_MAX`] rows, oldest first. No one else's rows are in it. The
     /// login is matched without case: a row kept before 2.0 has GitHub's
     /// spelling, and a person's login is now the identity port's, folded
-    /// to lower case.
-    pub fn chat(&self, factory: &str, issue: u64, login: &str) -> Result<Vec<ChatRow>, String> {
+    /// to lower case. A row with the number of another account is not theirs
+    /// either; one without a number goes by the login alone.
+    pub fn chat(&self, factory: &str, issue: u64, who: Whose<'_>) -> Result<Vec<ChatRow>, String> {
         self.chat_rows(
             "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
              WHERE factory = ?1 AND issue = ?2 AND login = ?3 COLLATE NOCASE
-             ORDER BY id DESC LIMIT ?4",
-            params![factory, issue_key(issue)?, login, CHAT_MAX],
+                 AND (account IS NULL OR account = ?4)
+             ORDER BY id DESC LIMIT ?5",
+            params![factory, issue_key(issue)?, who.login, who.account, CHAT_MAX],
         )
     }
 
@@ -940,20 +1027,21 @@ impl Store {
         )
     }
 
-    /// One row of `login`'s chat about `factory`'s `issue`, by its id: none
+    /// One row of `who`'s chat about `factory`'s `issue`, by its id: none
     /// when it is someone else's or another ticket's. The login is matched
     /// without case, as in [`Store::chat`].
     pub fn chat_row(
         &self,
         factory: &str,
         issue: u64,
-        login: &str,
+        who: Whose<'_>,
         id: i64,
     ) -> Result<Option<ChatRow>, String> {
         let mut rows = self.chat_rows(
             "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
-             WHERE factory = ?1 AND issue = ?2 AND login = ?3 COLLATE NOCASE AND id = ?4",
-            params![factory, issue_key(issue)?, login, id],
+             WHERE factory = ?1 AND issue = ?2 AND login = ?3 COLLATE NOCASE
+                 AND (account IS NULL OR account = ?4) AND id = ?5",
+            params![factory, issue_key(issue)?, who.login, who.account, id],
         )?;
         Ok(rows.pop())
     }

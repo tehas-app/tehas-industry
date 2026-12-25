@@ -66,6 +66,8 @@ pub struct Setup {
     /// takes: an optional skip, read when the factory's `instance.env`
     /// still carries the line and never required. None places every stray.
     pub control: Option<u64>,
+    /// The accounts the factory takes work from, whose text counts.
+    pub allowed: BTreeSet<String>,
 }
 
 /// What the queue's last sync read, for the Obeya part of a pass: the
@@ -80,6 +82,9 @@ pub struct Lineup {
     /// an issue in an open milestone of the project's own. The control
     /// issue is added from [`Setup::control`].
     pub skip: BTreeSet<u64>,
+    /// The sync could not tell whether the text of an epic counts, so the
+    /// pass moves, sets and opens nothing.
+    pub unknown: bool,
     /// When the sync that read `view` began, in seconds since the epoch.
     pub read_from: i64,
 }
@@ -313,6 +318,11 @@ pub struct Releases {
 /// How far before the last read the next one starts, in seconds: room for
 /// a clock that is not GitHub's and for a change GitHub records late.
 pub const READ_MARGIN: i64 = 3600;
+
+/// The tickets a milestone may hold for closed ones still to join it: short
+/// of what its own read takes (`reach::TICKETS_MAX`), past which every pass
+/// would fail.
+const JOINED_MAX: u64 = 900;
 
 /// The most releases the store remembers.
 const DONE_MAX: usize = 50;
@@ -687,10 +697,30 @@ pub enum Press {
     /// Close an extra milestone between next and the backlog that holds no
     /// issues: one from before industry kept three, which it leaves alone.
     Drop { milestone: u64 },
-    /// Release a patch of the current milestone.
-    Patch,
-    /// Release the next milestone, a minor.
-    Release,
+    /// Release a patch of the current milestone: `version` is the one the
+    /// page showed, `X.Y.Z`.
+    Patch {
+        #[serde(default)]
+        version: Option<String>,
+    },
+    /// Release the next milestone, a minor, `version` as in a patch.
+    Release {
+        #[serde(default)]
+        version: Option<String>,
+    },
+}
+
+/// Whether the version the person was `shown` is `now`, or else the start of
+/// the sentence that says it is not. A press that names none is not held to it.
+fn same_version(shown: Option<&str>, now: &str) -> Result<(), String> {
+    let Some(shown) = shown else { return Ok(()) };
+    let shown = Version::parse(shown).map(|v| v.to_string());
+    if shown.as_deref() == Some(now) {
+        return Ok(());
+    }
+    // Said back only when it is a version, never as a text of any kind.
+    let shown = shown.as_deref().unwrap_or("another version");
+    Err(format!("The page showed {shown}"))
 }
 
 /// Where a pull goes: `"current"`, `"next"`, or `{"milestone": 7}`, any
@@ -709,10 +739,14 @@ pub enum Target {
 pub enum Refused {
     /// The press does not fit the state: 409.
     Conflict(String),
+    /// The page showed another version than the one that is next: 409, in
+    /// words for the person.
+    Outdated(String),
     /// GitHub or the store failed: 502.
     Failed(String),
-    /// GitHub no longer takes the person's sign-in (`Outcome::SignedOut`):
-    /// their sessions end, 401. What was said is for the log.
+    /// GitHub no longer takes the person's sign-in (`Outcome::SignedOut` of a
+    /// call made as them): their sessions end, 401. What was said is for the
+    /// log. The App's own refusal is a `Failed`.
     SignedOut(String),
     /// Refused as a conflict is, and the prepared bump was closed: 409.
     Closed(String),
@@ -723,7 +757,8 @@ pub enum Refused {
 }
 
 /// Whether a press that came to `done` may leave something for the next pass
-/// to see: one that was refused leaves nothing.
+/// to see: one that was refused leaves nothing. One whose page showed another
+/// version tells that the pass's own read is behind, so it reads again.
 pub fn wants_a_pass<T>(done: &Result<T, Refused>) -> bool {
     !matches!(done, Err(Refused::Conflict(_) | Refused::Unasked { .. }))
 }
@@ -731,7 +766,7 @@ pub fn wants_a_pass<T>(done: &Result<T, Refused>) -> bool {
 /// The question whether the person may write failed on `f`.
 fn unasked(f: Failed) -> Refused {
     Refused::Unasked {
-        signed_out: f.outcome == Some(tehas_ports::Outcome::SignedOut),
+        signed_out: f.signed_out,
         why: f.said,
     }
 }
@@ -740,9 +775,7 @@ fn unasked(f: Failed) -> Refused {
 fn failed(e: impl Into<Fault>) -> Refused {
     match e.into() {
         Fault::Store(e) => Refused::Failed(e),
-        Fault::Port(f) if f.outcome == Some(tehas_ports::Outcome::SignedOut) => {
-            Refused::SignedOut(f.said)
-        }
+        Fault::Port(f) if f.signed_out => Refused::SignedOut(f.said),
         Fault::Port(f) => Refused::Failed(f.said),
     }
 }
@@ -928,9 +961,18 @@ pub async fn keep_with(
     // Before any release tag the milestones still start, from 0.1
     // (`ms::Standing::Untagged`).
     let standing = ms::standing(&tags);
+    let mut unknown = lineup.is_some_and(|l| l.unknown);
+    let mut joined = None;
+    if setup.mode == settings::Milestones::Industry && !unknown {
+        let from = kept
+            .read_from
+            .map_or(since, |r| r.saturating_sub(READ_MARGIN).max(since));
+        joined = gh.joined((from, since, now), &setup.allowed).await?;
+        unknown = joined.is_none();
+    }
     // Kept by hand, the pass only reads: industry never makes, retitles or
     // closes a milestone of a person's, nor puts an issue in one.
-    if setup.mode == settings::Milestones::Industry {
+    if let Some((joins, read_from)) = joined {
         let latest = standing.base();
         let open: Vec<Version> = open_named(&all, latest)
             .into_iter()
@@ -976,17 +1018,30 @@ pub async fn keep_with(
         }
         all = gh.milestones().await?;
         if let (Some(current), _) = current_and_next(&all, setup.mode, standing) {
-            let from = kept
-                .read_from
-                .map_or(since, |r| r.saturating_sub(READ_MARGIN).max(since));
-            let closed = gh.closed(from).await?;
-            for n in ms::joins(&closed, since) {
-                gh.set(&By::App, n, current.number).await?;
+            let held = current.open_issues + current.closed_issues;
+            let (mut room, mut out) = (JOINED_MAX.saturating_sub(held), 0);
+            for n in joins {
+                if room == 0 {
+                    out += 1;
+                } else if gh.move_from(None, n, current.number).await?.is_ok() {
+                    // One a person has placed since the read takes no room.
+                    room -= 1;
+                }
             }
-            store.update_releases(factory, |r| {
-                r.read_from = Some(now);
-                Ok(())
-            })?;
+            if out > 0 {
+                eprintln!(
+                    "industry-workshop: the milestone {} is full for closed tickets \
+                     ({JOINED_MAX}): {out} of them do not join it",
+                    current.title
+                );
+            }
+            // Those that wait are read again by the next pass.
+            if read_from.is_some() {
+                store.update_releases(factory, |r| {
+                    r.read_from = read_from;
+                    Ok(())
+                })?;
+            }
         }
         let pass = Pass {
             gh,
@@ -1011,7 +1066,9 @@ pub async fn keep_with(
             && let (_, Some((_, next))) = current_and_next(&all, setup.mode, standing)
         {
             for n in &carry {
-                gh.set(&By::App, *n, next.number).await?;
+                // One no longer in the release it was read in is where a
+                // person put it, or with its epic.
+                let _ = gh.move_from(Some(latest), *n, next.number).await?;
             }
             store.update_releases(factory, |r| {
                 r.carry.retain(|n| !carry.contains(n));
@@ -1020,7 +1077,7 @@ pub async fn keep_with(
             all = gh.milestones().await?;
         }
     }
-    let epics = gh.epics(OPEN_REUSE).await?;
+    let (epics, untold) = gh.epics(OPEN_REUSE, &setup.allowed).await?;
     // As they are now, a press during this pass included.
     let kept = store.releases(factory)?;
     let holds = match current_and_next(&all, setup.mode, standing).0 {
@@ -1036,7 +1093,8 @@ pub async fn keep_with(
         kept.pending.clone(),
     );
     out.bump = read.filter(|b| kept.pending.as_ref().is_some_and(|p| p.pull == b.number));
-    if let Some(p) = roll_forward(gh, setup, store, &out, now).await? {
+    let known = !unknown && untold.unknown.is_empty();
+    if known && let Some(p) = roll_forward(gh, setup, store, &out, now).await? {
         out.pending = Some(p);
         out.buttons = Buttons::default();
     }
@@ -1244,7 +1302,7 @@ async fn roll_forward(
         .await
         {
             Ok(p) => prepared = Some(p),
-            Err(Refused::Conflict(why) | Refused::Closed(why)) => checked.push(Checked {
+            Err(Refused::Conflict(why) | Refused::Outdated(why) | Refused::Closed(why)) => checked.push(Checked {
                 kind: w.kind,
                 version: w.version.to_string(),
                 at: now,
@@ -1455,8 +1513,20 @@ impl Pass<'_> {
             let Some(m) = self.milestone(w.to) else {
                 continue;
             };
-            self.gh.set(&By::App, w.issue, m.number).await?;
-            view.releases.insert(w.issue, w.to);
+            // What a person placed since the queue was read stays there, and
+            // the refill below reads it so.
+            let was = view.releases.get(&w.issue).copied();
+            let now = match self.gh.move_from(was, w.issue, m.number).await? {
+                Ok(()) => Some(w.to),
+                Err(now) => {
+                    skip.insert(w.issue);
+                    now
+                }
+            };
+            match now {
+                Some(v) => view.releases.insert(w.issue, v),
+                None => view.releases.remove(&w.issue),
+            };
         }
         if due != Due::Released {
             return Ok(None);
@@ -1498,15 +1568,21 @@ impl Pass<'_> {
             .flatten();
         let mut told = None;
         if let Some(plan) = plan {
+            let mut left = BTreeSet::new();
             for w in release::writes(&plan, &slots) {
                 let Some(m) = self.milestone(w.to) else {
                     continue;
                 };
-                self.gh.set(&By::App, w.issue, m.number).await?;
+                let was = view.releases.get(&w.issue).copied();
+                if self.gh.move_from(was, w.issue, m.number).await?.is_err() {
+                    left.insert(w.issue);
+                }
             }
-            told = Some(Refilled {
+            let mut tickets = release::moved_tickets(&plan);
+            tickets.retain(|n| !left.contains(n));
+            told = (!tickets.is_empty()).then(|| Refilled {
                 release: next.title.clone(),
-                tickets: release::moved_tickets(&plan),
+                tickets,
             });
         }
         store_handled(self.store, factory, &handled)?;
@@ -1581,21 +1657,27 @@ pub async fn press(
     now: i64,
 ) -> Result<Pressed, Refused> {
     let gh = &Reach::press(sites);
-    if matches!(what, Press::Patch | Press::Release) {
-        writer(gh, &person).await?;
+    match what {
+        Press::Patch { .. } | Press::Release { .. } => {
+            writer(gh, &person).await?;
+        }
+        Press::Pull { .. } => may_pull(sites, &person).await?,
+        Press::Drop { .. } => {}
     }
     let as_person = By::Person(person);
     if setup.mode != settings::Milestones::Industry {
         return Err(conflict("a person keeps this factory's milestones by hand"));
     }
-    if matches!(what, Press::Patch | Press::Release) && setup.release.is_none() {
+    if matches!(what, Press::Patch { .. } | Press::Release { .. }) && setup.release.is_none() {
         return Err(conflict(
             "this factory has no [release] settings, so it makes no releases",
         ));
     }
     let tags = gh.tags().await.map_err(failed)?;
     let standing = ms::standing(&tags);
-    if matches!(what, Press::Patch | Press::Release) && matches!(standing, Standing::Pre(_)) {
+    if matches!(what, Press::Patch { .. } | Press::Release { .. })
+        && matches!(standing, Standing::Pre(_))
+    {
         return Err(conflict(
             "the project makes its own releases: its milestones follow its tags",
         ));
@@ -1617,7 +1699,12 @@ pub async fn press(
                     .map(|(_, m)| m),
             }
             .ok_or_else(|| conflict("that milestone is not made yet; try again in a minute"))?;
-            let epics = gh.epics(0).await.map_err(failed)?;
+            let (epics, texts) = gh.epics(0, &setup.allowed).await.map_err(failed)?;
+            if texts.unknown.contains(epic) || texts.unlabelled.contains(epic) {
+                return Err(conflict(format!(
+                    "whose text makes #{epic} an epic could not be read; try again in a minute"
+                )));
+            }
             let e = epics
                 .iter()
                 .find(|e| e.number == *epic)
@@ -1652,7 +1739,7 @@ pub async fn press(
                 .map_err(failed)?;
             Ok(Pressed::said(format!("{} is dropped", m.title)))
         }
-        Press::Patch | Press::Release => {
+        Press::Patch { version: shown } | Press::Release { version: shown } => {
             let Some(release) = &setup.release else {
                 unreachable!("refused above")
             };
@@ -1666,10 +1753,18 @@ pub async fn press(
                     p.version, p.pull
                 )));
             }
-            let (version, kind, holds, title) = if *what == Press::Patch {
+            let still = |v: Version| {
+                same_version(shown.as_deref(), &v.to_string()).map_err(|showed| {
+                    Refused::Outdated(format!(
+                        "{showed}, but the next release is {v}. Load the page again."
+                    ))
+                })
+            };
+            let (version, kind, holds, title) = if matches!(what, Press::Patch { .. }) {
                 let patch = standing.patch().ok_or_else(|| {
                     conflict("there is no release yet: the first one is the next milestone's")
                 })?;
+                still(patch)?;
                 let current =
                     current.ok_or_else(|| conflict("the current milestone is not made yet"))?;
                 let holds = unreleased(gh, &kept, current.number)
@@ -1678,6 +1773,7 @@ pub async fn press(
                 (patch, Kind::Patch, holds, current.title.clone())
             } else {
                 let (v, m) = next.ok_or_else(|| conflict("there is no next milestone yet"))?;
+                still(v)?;
                 if m.open_issues > 0 {
                     return Err(conflict(format!(
                         "{} still has {} open issues",
@@ -1722,7 +1818,7 @@ pub async fn place(
         .map_err(|f| {
             failed(Failed {
                 said: f.clause(),
-                outcome: f.outcome,
+                ..f
             })
         })
 }
@@ -2101,9 +2197,38 @@ async fn writer(gh: &Reach, key: &PersonKey) -> Result<bool, Refused> {
     }
 }
 
+/// What a pull says to a person who may not write to the repository.
+pub const MAY_NOT_PULL: &str = "Your account cannot write to this repository.";
+
+/// Asks the same before a pull and before a move in Obeya that sets a
+/// milestone, once for all it writes. An answer that does not read refuses it
+/// too: only a person known to write moves work between releases.
+pub async fn may_pull(sites: &Sites, key: &PersonKey) -> Result<(), Refused> {
+    let unread = |what: &str, signed_out| Refused::Unasked {
+        why: format!("Nothing was moved. It could not be read {what}"),
+        signed_out,
+    };
+    match Reach::press(sites).may_write(key).await {
+        Ok(Some(true)) => Ok(()),
+        Ok(Some(false)) => Err(conflict(MAY_NOT_PULL)),
+        Ok(None) => Err(unread(reach::MAY_WRITE, false)),
+        Err(f) => Err(unread(&f.said, f.signed_out)),
+    }
+}
+
 /// The sentence a Release press refused for a ticket that came into the
 /// release after its bump was prepared, the bump closed or not.
 pub fn gained_said(version: &str, n: usize, closed: bool) -> String {
+    let then = match closed {
+        true => "The bump is closed.",
+        false => "Ask someone who may write to the repository to release it.",
+    };
+    format!("{}. {then}", gained_start(version, n))
+}
+
+/// That `n` tickets came into the release of `version` since its bump was
+/// prepared.
+fn gained_start(version: &str, n: usize) -> String {
     let short =
         Version::parse(version).map_or_else(|| version.to_owned(), |v| short(v.milestone()));
     let what = if n == 1 {
@@ -2111,11 +2236,7 @@ pub fn gained_said(version: &str, n: usize, closed: bool) -> String {
     } else {
         format!("{n} tickets")
     };
-    let then = match closed {
-        true => "The bump is closed.",
-        false => "Ask someone who may write to the repository to release it.",
-    };
-    format!("{short} gained {what} since the bump was prepared. {then}")
+    format!("{short} gained {what} since the bump was prepared")
 }
 
 /// What a release press merged.
@@ -2134,13 +2255,15 @@ pub struct Released {
 /// ([`our_bump`]), before anything is written: the pass after the press
 /// drops that release and tells the chat. After a merge the pass tags the
 /// merge commit as it does for one made on GitHub, and records who pressed
-/// and who merged.
+/// and who merged. A page that `shown` another version than the bump's
+/// releases nothing.
 pub async fn release_bump(
     sites: &Sites,
     setup: &Setup,
     store: &Store,
     person: PersonKey,
     kind: Kind,
+    shown: Option<&str>,
 ) -> Result<Released, Refused> {
     let gh = &Reach::press(sites);
     let may_write = writer(gh, &person).await?;
@@ -2153,6 +2276,12 @@ pub async fn release_bump(
         Some(_) => return Err(conflict(OTHER_WAITS)),
         None => return Err(conflict(PREPARE_FIRST)),
     };
+    same_version(shown, &p.version).map_err(|showed| {
+        Refused::Outdated(format!(
+            "{showed}, but {} waits to be released. Load the page again.",
+            p.version
+        ))
+    })?;
     let pull = gh.change(p.pull).await.map_err(failed)?;
     our_bump(&p, &pull).map_err(conflict)?;
     if pull.merged {
@@ -2172,7 +2301,15 @@ pub async fn release_bump(
             if !may_write {
                 return Err(conflict(gained_said(&p.version, more.len(), false)));
             }
-            gh.close(p.pull).await.map_err(failed)?;
+            // The close is the App's: one that failed is no release either.
+            gh.close(p.pull).await.map_err(|f| {
+                Refused::Failed(format!(
+                    "{}, so it is not released. The close of pull request #{}: {}",
+                    gained_start(&p.version, more.len()),
+                    p.pull,
+                    f.clause()
+                ))
+            })?;
             store
                 .update_releases(&setup.factory, |r| {
                     if r.pending.as_ref() == Some(&p) {

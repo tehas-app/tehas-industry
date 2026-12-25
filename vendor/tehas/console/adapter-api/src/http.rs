@@ -178,6 +178,12 @@ struct InFlight {
     /// Whether the assertion of the call has been asked already: the
     /// holder answers its assertion once a call.
     app_asked: bool,
+    /// What the site last said to a stored query of this call: its status,
+    /// or [`PAST`] for an answer past the bound.
+    site_said: Option<u16>,
+    /// The stored queries the upstream did not take in this call. None is
+    /// sent a second time.
+    not_taken: Vec<String>,
 }
 
 /// The credential call in flight: the values of one project's call,
@@ -292,7 +298,13 @@ struct Built {
     url: Url,
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
+    /// The name of the release's stored query the body is, which the host
+    /// wrote and asks of its own project.
+    stored: Option<String>,
 }
+
+/// [`InFlight::site_said`] of an answer that was too large to be read.
+const PAST: u16 = 0;
 
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
 
@@ -1092,6 +1104,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             out: false,
             app: None,
             app_asked: false,
+            site_said: None,
+            not_taken: Vec::new(),
         });
         Ok(())
     }
@@ -1294,6 +1308,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 url,
                 headers: Vec::new(),
                 body: None,
+                stored: None,
             });
         }
         let Ok(path) = rules::fill(&route.path, &route.vars, &req.args) else {
@@ -1395,6 +1410,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             url,
             headers: req.headers.clone(),
             body,
+            stored: route.persisted.as_ref().map(|o| o.name.clone()),
         })
     }
 
@@ -1463,6 +1479,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         gone: &mut Vec<usize>,
         mut sink: Option<&mut Sink<'_>>,
     ) -> Result<Answer, Error> {
+        let refused = self.call.as_ref().map_or(&[][..], |f| &f.not_taken);
+        if b.stored.as_ref().is_some_and(|q| refused.contains(q)) {
+            return self.not_taken();
+        }
         let first = req.origin.clone();
         let mut url = b.url;
         let mut method = req.method.clone();
@@ -1924,6 +1944,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     if let Fault::Upstream(_, c) = fault {
                         self.keys.failed(c);
                     }
+                    if let Some(f) = self.call.as_mut().filter(|_| b.stored.is_some()) {
+                        if fault == Fault::TooLarge {
+                            f.site_said = Some(PAST);
+                        }
+                    }
                     self.note(req, &path, Decision::Failed(fault), started);
                     return Err(match fault {
                         Fault::Timeout(s) => Error::Timeout(after(s, hops)),
@@ -1938,8 +1963,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // whatever its status: the request reached the upstream, so
             // it may have gone on. It is never followed, and never read as
             // the supplier's. On the direct path the header means nothing.
+            let newer =
+                b.stored.is_some() && self.call.as_ref().is_some_and(|f| f.site_said.is_some());
             let told = upstream
-                .then(|| upstream_fault(&incoming.headers))
+                .then(|| upstream_fault(&incoming.headers, newer))
                 .flatten();
             let decision = told.map_or(Decision::Answered, Decision::Failed);
             self.note(req, &path, decision, started);
@@ -1953,7 +1980,18 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 r.got = incoming.body.len() as u64 + passed;
             }
             match told {
-                None => {}
+                None => {
+                    if let Some(f) = self.call.as_mut().filter(|_| b.stored.is_some()) {
+                        f.site_said = Some(incoming.status);
+                    }
+                }
+                Some(Fault::Upstream(_, Cause::Query)) => {
+                    self.keys.failed(Cause::Query);
+                    if let Some(f) = self.call.as_mut() {
+                        f.not_taken.extend(b.stored);
+                    }
+                    return self.not_taken();
+                }
                 Some(Fault::Upstream(s, c)) => {
                     self.keys.failed(c);
                     // The site's two refusals are refusals, not
@@ -2121,6 +2159,20 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 body: incoming.body,
             });
         }
+    }
+
+    /// The end of a stored query the upstream did not take. The plugin asks
+    /// its newer queries where the site gave no answer to an older one, so
+    /// the call is left with that first failure: the site's own status, or
+    /// an answer that is too large.
+    fn not_taken(&self) -> Result<Answer, Error> {
+        let said = self.call.as_ref().and_then(|f| f.site_said);
+        let status = said.filter(|s| *s >= 500).ok_or(Error::TooLarge)?;
+        Ok(Answer {
+            status,
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+        })
     }
 
     /// One segment of a carried path, percent decoded as the fill rules
@@ -2518,6 +2570,7 @@ fn answered(cause: Cause) -> bool {
         | Cause::NotInstalled
         | Cause::NotAllowed
         | Cause::NotServed
+        | Cause::Query
         | Cause::Busy
         | Cause::Supplier
         | Cause::Other => true,
@@ -2534,15 +2587,21 @@ fn answered(cause: Cause) -> bool {
 
 /// The fault an upstream's answer names in its error header, always
 /// `Sent::Maybe`: the word `deadline` is the deadline passing, any other
-/// word the cause it names. None where the answer names no error.
-fn upstream_fault(headers: &[(String, String)]) -> Option<Fault> {
+/// word the cause it names. None where the answer names no error. `board`,
+/// the word of a request the upstream does not take, names the query of a
+/// `newer` one alone: a stored query asked after the site has answered
+/// another of the call. Of any other request, a call's first query with it,
+/// it is a word like one nobody knows: that may be another project's gateway.
+fn upstream_fault(headers: &[(String, String)], newer: bool) -> Option<Fault> {
     let cause = Cause::named(headers)?;
-    let late = headers
+    let word = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
-        .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("deadline"));
-    Some(if late {
+        .map_or("", |(_, v)| v.trim());
+    Some(if word.eq_ignore_ascii_case("deadline") {
         Fault::Timeout(Sent::Maybe)
+    } else if newer && word.eq_ignore_ascii_case("board") {
+        Fault::Upstream(Sent::Maybe, Cause::Query)
     } else {
         Fault::Upstream(Sent::Maybe, cause)
     })
@@ -2775,6 +2834,8 @@ mod tests {
             out: false,
             app: None,
             app_asked: false,
+            site_said: None,
+            not_taken: Vec::new(),
             stamp: Stamp::default(),
             edit: None,
         }

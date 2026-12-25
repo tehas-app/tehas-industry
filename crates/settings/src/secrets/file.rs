@@ -10,13 +10,6 @@ pub fn secret(path: &Path) -> Result<String, String> {
     read_secret(path, |mode, _| owner_mode_ok(mode), "mode 600")
 }
 
-/// A secret a service reads through its group: mode 600, or 640 and root's,
-/// as `annex apply` writes them, and not empty. The error names the file,
-/// never what is in it.
-pub fn group_secret(path: &Path) -> Result<String, String> {
-    read_secret(path, group_mode_ok, "mode 600, or 640 and root's")
-}
-
 /// Whether a secret's file of `mode` may be read by its owner alone: no
 /// group or other bits, and no setuid, setgid or sticky bit. A secret's
 /// file holds bytes and never runs, whatever its mode claims.

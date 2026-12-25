@@ -10,7 +10,7 @@
 //! with its calls, which the verb says once at its end.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use port_site::callers::{FILE_ISSUE, MILLWRIGHT};
@@ -228,7 +228,14 @@ pub async fn pass<T: Send + 'static>(
 /// The live hold on issue `issue` of `repo`, read whole as the operator:
 /// what `held` prints and `reserved` and the sweep ask. What the read met
 /// is said once on stderr; a read that failed is an error, never no hold.
-pub fn read_hold(repo: &str, issue: u64) -> Result<Option<queue::ticket::Hold>, String> {
+/// Whose hold counts is judged by the factory's settings in `dir`
+/// (`hold::allowed`), as the workshop judges it.
+pub fn read_hold(
+    repo: &str,
+    issue: u64,
+    dir: Option<&Path>,
+) -> Result<Option<queue::ticket::Hold>, String> {
+    let allowed = crate::hold::allowed(dir, repo);
     let key = std::num::NonZeroU64::new(issue)
         .map(tehas_ports::TicketKey::Number)
         .ok_or_else(|| format!("#{issue} is no issue number"))?;
@@ -241,7 +248,13 @@ pub fn read_hold(repo: &str, issue: u64) -> Result<Option<queue::ticket::Hold>, 
                 Ok(b) => b,
                 Err(o) => return (Err(o), Vec::new()),
             };
-            let got = board.work_item(&key, &whole());
+            let mut got = board.work_item(&key, &whole());
+            if let (Ok(item), Some(list)) = (&mut got, &allowed)
+                && let Ok(mut who) = h.identity(&OPERATOR)
+            {
+                let strangers = crate::hold::strangers(item, list, &mut *who);
+                queue::ticket::settle(item, &strangers);
+            }
             (got, taken(PortName::Board, &mut *board))
         })
         .await;

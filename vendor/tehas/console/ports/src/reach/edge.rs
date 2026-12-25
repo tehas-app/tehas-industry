@@ -822,21 +822,18 @@ impl Exact {
             None => raw,
         };
         if in_path && var.ty.strip_suffix('?').unwrap_or(&var.ty) == "label" {
-            // The mark of a proposal goes encoded INSIDE ONE SEGMENT.
-            // The old refusals of a path part hold for the label too,
-            // the slash alone taken out, over the whole part: a value
-            // or a literal of the row behind it holding a question
-            // mark, a hash, a percent, a backslash, a dot folder or a
-            // control byte is refused before the encoder writes.
-            if part.contains(['?', '#', '%', '\\'])
-                || part.chars().any(char::is_control)
-                || part
-                    .split('/')
-                    .any(|p| p.is_empty() || p == "." || p == "..")
-            {
-                return Err("a label part holds a percent, a control or a dot folder");
-            }
-            return Ok(part.replace('/', "%2F").replace(' ', "%20"));
+            // The mark of a proposal goes encoded INSIDE ONE SEGMENT, in
+            // the one spelling the reach takes. The old refusals of a
+            // path part hold for the label too, the slash alone taken
+            // out, over the whole part: a value or a literal of the row
+            // behind it holding a question mark, a hash or a backslash
+            // is refused here; a percent, a control byte or a dot folder
+            // by the encoder.
+            let bare = !part.contains(['?', '#', '\\']);
+            return bare
+                .then(|| super::label_segment(&part))
+                .flatten()
+                .ok_or("a label part holds a separator, a percent, a control or a dot folder");
         }
         if in_path
             && (part.contains(['/', '?', '#', '%', '\\'])
@@ -3186,6 +3183,20 @@ mod tests {
                 .path,
             "/v9/things/my%20mark"
         );
+        // One spelling of a mark, the one the reach takes.
+        for mark in ["kind:bug", "a:b/c d", "a.b-c_d"] {
+            assert_eq!(
+                typed_row("x", "label")
+                    .render(&r, &v, &taken("x", mark))
+                    .expect("a mark fills its part")
+                    .path,
+                format!(
+                    "/v9/things/{}",
+                    crate::reach::label_segment(mark).expect("a mark is one segment")
+                ),
+                "{mark}"
+            );
+        }
         // The literal of the row behind the value is held too, the old
         // refusals whole but the slash: a question mark, a hash, a
         // percent or a backslash in it, or in the value, never enters

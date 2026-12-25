@@ -221,3 +221,159 @@ async fn a_release_press_of_a_person_who_may_not_write_asks_for_no_pass() {
         }
     }
 }
+
+/// Two urgent tickets in no release, so that Auto release moves both, and the
+/// moves that change a release: a ticket's, an epic's with its parts, and
+/// that Auto release. Each with how many milestones it writes.
+async fn release_moves(r: &Rig, session: &str) -> [(&'static str, Value, usize); 3] {
+    let mut view = view();
+    view.loose.insert(433, item(433, State::NeedsApproval));
+    r.app.synced(FACTORY, view, vec![431]).await.unwrap();
+    let mut issues = issues();
+    issues.insert(433, issue(433, &["bug"], vec![]));
+    r.app.board().open_read(
+        FACTORY,
+        crate::ports_fake::open_items(issues),
+        BTreeMap::new(),
+    );
+    let (status, plan) = r
+        .obeya(session, "POST", "releases/plan", Some(json!({})))
+        .await;
+    assert_eq!((status, &plan["moved"]), (200, &json!(2)), "{plan}");
+    let to = |pin: Value, to: &str| json!({"pin": pin, "to": to, "at": 0});
+    [
+        ("releases/move", to(json!({"issue": 431}), "next"), 1),
+        ("releases/move", to(json!({"epic": 405}), "backlog"), 3),
+        ("releases/apply", json!({"basis": plan["plan"]["basis"]}), 2),
+    ]
+}
+
+/// A move between releases is of a person on the factory's list who may write
+/// to the repository, by the rule of a pull on the Milestones page. Without
+/// either, nothing of it is written, kept or heard, no pass is asked for, and
+/// the person stays signed in. With both, the right is asked once a move,
+/// however many tickets it holds.
+#[tokio::test]
+async fn a_move_between_releases_is_of_a_person_on_the_list_who_may_write() {
+    let write = workshop_sync::milestones::MAY_NOT_PULL;
+    for (login, standing, want, why) in [
+        ("teammate", Standing::Write, 403, NOT_YOURS),
+        ("teammate", Standing::Read, 403, NOT_YOURS),
+        ("jules", Standing::Read, 409, write),
+        ("jules", Standing::Write, 200, ""),
+    ] {
+        for n in 0..3 {
+            let r = rig().await;
+            let world = r.tracker.world.clone();
+            world.with_account(login, AccountKind::Person, standing);
+            let session = r.signed_in(login, TOKEN).await;
+            let (rest, body, writes) = release_moves(&r, &session).await[n].clone();
+            let what = format!("{login}, {standing:?}, {rest} {body}");
+            let (before, asked) = (left(&r), r.tracker.person.standings_asked());
+            let (status, said) = r.obeya(&session, "POST", rest, Some(body)).await;
+            assert_eq!(status, want, "{what}: {said}");
+            let asked = r.tracker.person.standings_asked() - asked;
+            if want == 200 {
+                assert_eq!(r.milestone_writes().len(), writes, "{what}");
+                assert_eq!(asked, 1, "{what}");
+            } else {
+                assert_eq!(said["title"], why, "{what}");
+                assert_eq!(left(&r), before, "{what}");
+            }
+            assert_eq!(a_pass_is_wanted(&r).await, want == 200, "{what}");
+            let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+            assert_eq!(status, 200, "{what}: still signed in");
+        }
+    }
+}
+
+/// While it cannot be read whether the person may write, a move between
+/// releases says so and writes nothing; the code host refusing the factory's
+/// app there signs nobody out, and the same move is made once it answers.
+#[tokio::test]
+async fn a_move_between_releases_says_when_the_right_to_write_could_not_be_read() {
+    let gone = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::No,
+    };
+    let odd = Outcome::Unread(tehas_ports::Unread::Malformed);
+    for fault in [Outcome::SignedOut, gone, odd] {
+        for n in 0..3 {
+            let r = rig().await;
+            let session = r.session().await;
+            let (rest, body, writes) = release_moves(&r, &session).await[n].clone();
+            let what = format!("{fault:?}, {rest} {body}");
+            let before = left(&r);
+            r.tracker.person.standing_fails(Some(fault.clone()));
+            let (status, said) = r.obeya(&session, "POST", rest, Some(body.clone())).await;
+            assert_eq!(status, 502, "{what}: {said}");
+            let title = said["title"].as_str().unwrap();
+            assert!(title.contains("could not be read"), "{what}: {title}");
+            assert_eq!(left(&r), before, "{what}");
+            r.tracker.person.standing_fails(None);
+            let (status, said) = r.obeya(&session, "POST", rest, Some(body)).await;
+            assert_eq!(status, 200, "{what}: {said}");
+            assert_eq!(r.milestone_writes().len(), writes, "{what}");
+        }
+    }
+}
+
+/// A person whose own sign-in the code host no longer takes is asked to sign
+/// in again, and nothing of the move is written.
+#[tokio::test]
+async fn a_move_between_releases_of_a_person_who_is_signed_out_says_so() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (rest, body, _) = release_moves(&r, &session).await[2].clone();
+    let before = left(&r);
+    let Actor::Person(key) = r.jules_actor() else {
+        panic!("jules is a person")
+    };
+    r.tracker.world.sign_out(&key);
+    let (status, said) = r.obeya(&session, "POST", rest, Some(body)).await;
+    assert_eq!((status, &said["title"]), (401, &json!("sign in first")));
+    assert_eq!(left(&r), before);
+    let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 401, "the session ended");
+}
+
+/// A place within the same release writes no milestone, so it asks for the
+/// list alone, as the order of the queue does.
+#[tokio::test]
+async fn a_place_within_a_release_asks_for_the_list_alone() {
+    let r = rig().await;
+    let world = r.tracker.world.clone();
+    world.with_account("jules", AccountKind::Person, Standing::Read);
+    let session = r.session().await;
+    let (rest, body) = moves(&r, &session).await[1].clone();
+    let asked = r.tracker.person.standings_asked();
+    let (status, said) = r.obeya(&session, "POST", rest, Some(body)).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(r.tracker.person.standings_asked(), asked);
+    assert!(r.milestone_writes().is_empty());
+}
+
+/// While the factory's list is not known, a move says so, never that it is
+/// not the person's to make.
+#[tokio::test]
+async fn a_move_says_when_the_list_could_not_be_read() {
+    let r = rig_reporting(
+        true,
+        false,
+        settings::Roll::Off,
+        settings::Milestones::Industry,
+        crate::support::obeya_keys(),
+        true,
+        false,
+    )
+    .await;
+    let session = r.session().await;
+    let before = left(&r);
+    for (rest, body) in moves(&r, &session).await {
+        let (status, said) = r.obeya(&session, "POST", rest, Some(body)).await;
+        assert_eq!(status, 502, "{rest}: {said}");
+        let title = said["title"].as_str().unwrap();
+        assert!(title.contains("could not be read"), "{rest}: {title}");
+        assert_eq!(left(&r), before, "{rest}");
+    }
+}

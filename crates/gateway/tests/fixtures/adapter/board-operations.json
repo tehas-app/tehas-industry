@@ -62,6 +62,12 @@
       "type": "query"
     },
     {
+      "name": "BodyHistory",
+      "type": "query",
+      "sha256": "6a7fd338cd20ccce128f4770e9e7fb7d072b124a68b4f0a929790cf18b1309a8",
+      "text": "query BodyHistory($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { s0: issue(number: $number) { number createdAt lastEditedAt userContentEdits(first: 100) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } } } }"
+    },
+    {
       "name": "BodyEdit",
       "sha256": "9f5d3234aeb49890d13c47b71c4ffa4dab17e8797aa1d9c124ffcb1ec4c3a9e4",
       "text": "query BodyEdit($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }",
@@ -77,6 +83,18 @@
       "name": "BranchChecks",
       "sha256": "5537dff4f1e91728dc217c62260ee32eebd9eacb11adfd6898d81b1ac7ed1897",
       "text": "query BranchChecks($owner: String!, $name: String!, $ref: String!, $check: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name prefix target { __typename oid ... on Commit { checkSuites(first: 100) { totalCount nodes { databaseId app { databaseId slug } workflowRun { event workflow { databaseId } } checkRuns(first: 100, filterBy: {checkName: $check, checkType: ALL}) { totalCount nodes { databaseId name status conclusion startedAt } } } } status { contexts { context state } } } } } } }",
+      "type": "query"
+    },
+    {
+      "name": "BranchChecksPage",
+      "type": "query",
+      "sha256": "1394f761e9297293af7993f5be748ba172757ba6199eafb4cc6c83845d68574b",
+      "text": "query BranchChecksPage($owner: String!, $name: String!, $ref: String!, $check: String!, $after: String) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name prefix target { __typename oid ... on Commit { checkSuites(first: 100, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { databaseId app { databaseId slug } workflowRun { event workflow { databaseId } } checkRuns(first: 100, filterBy: {checkName: $check, checkType: ALL}) { totalCount nodes { databaseId name status conclusion startedAt } } } } status { contexts { context state } } } } } } }"
+    },
+    {
+      "name": "ChangeCloses",
+      "sha256": "a25d2dbed4642da471331ece7ead8312ee20aa74a0a98f3461711bed83dbebb9",
+      "text": "query ChangeCloses($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { databaseId pullRequest(number: $number) { number closingIssuesReferences(first: 100, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { number repository { databaseId nameWithOwner } } } } } }",
       "type": "query"
     },
     {
@@ -144,6 +162,12 @@
       "sha256": "1f8340d84e6ffcb959bce3bf17322288a2d65a4590227cba5a1a08e508fa0f4c",
       "text": "query IssueCommentEdits($owner: String!, $name: String!, $number: Int!, $cursor: String) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { __typename ... on Issue { comments(first: 100, after: $cursor) { totalCount pageInfo { hasNextPage endCursor } nodes { ...on IssueComment { databaseId lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } userContentEdits(first: 100) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } } } } } ... on PullRequest { comments(first: 100, after: $cursor) { totalCount pageInfo { hasNextPage endCursor } nodes { ...on IssueComment { databaseId lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } userContentEdits(first: 100) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } } } } } } } }",
       "type": "query"
+    },
+    {
+      "name": "IssueCommentEditsPage",
+      "type": "query",
+      "sha256": "fd5bc9cf400b697ed1b1cc8b90ef4bd7072efddfbfe44ca5c98321815753317b",
+      "text": "query IssueCommentEditsPage($owner: String!, $name: String!, $number: Int!, $first: Int!, $versions: Int!, $cursor: String) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { __typename ... on Issue { comments(first: $first, after: $cursor) { totalCount pageInfo { hasNextPage endCursor } nodes { ...on IssueComment { databaseId lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } userContentEdits(first: $versions) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } } } } } ... on PullRequest { comments(first: $first, after: $cursor) { totalCount pageInfo { hasNextPage endCursor } nodes { ...on IssueComment { databaseId lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } userContentEdits(first: $versions) { totalCount nodes { editedAt deletedAt diff editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } } } } } } } }"
     },
     {
       "name": "IssueEvents",
@@ -314,6 +338,12 @@
       "type": "query"
     },
     {
+      "name": "PullByNumber",
+      "type": "query",
+      "sha256": "f1a6cec239c7665a3695811b72a5d598fa06ad3239c294dd1a00df5f04f4d64e",
+      "text": "query PullByNumber($owner: String!, $name: String!, $number: Int!) { viewer { databaseId } repository(owner: $owner, name: $name) { databaseId s0: pullRequest(number: $number) { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus createdAt updatedAt lastEditedAt mergedAt closedAt additions deletions changedFiles author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } body labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } }"
+    },
+    {
       "name": "PullsList",
       "sha256": "9acee8c0ee3148aa0d5acb04b82d77f2d213688bb6a526bb5ca4dd668c4a9d77",
       "text": "query PullsList($owner: String!, $name: String!, $head: String, $after: String, $states: [PullRequestState!]!, $labels: [String!], $order: IssueOrderField!, $direction: OrderDirection!) { repository(owner: $owner, name: $name) { databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {field: $order, direction: $direction}) { totalCount pageInfo { hasNextPage endCursor } nodes { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus createdAt updatedAt lastEditedAt mergedAt closedAt additions deletions changedFiles author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } } }",
@@ -326,6 +356,18 @@
       "type": "query"
     },
     {
+      "name": "PullsListBodiesPage",
+      "type": "query",
+      "sha256": "07d2c66256f06a8aae3cef69f86bfbaf72e9ac7a6266246585e5632b37b8fe37",
+      "text": "query PullsListBodiesPage($owner: String!, $name: String!, $head: String, $after: String, $first: Int!, $states: [PullRequestState!]!, $labels: [String!], $order: IssueOrderField!, $direction: OrderDirection!) { repository(owner: $owner, name: $name) { databaseId pullRequests(first: $first, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {field: $order, direction: $direction}) { totalCount pageInfo { hasNextPage endCursor } nodes { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus createdAt updatedAt lastEditedAt mergedAt closedAt additions deletions changedFiles author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } body labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } } }"
+    },
+    {
+      "name": "PullsListPage",
+      "type": "query",
+      "sha256": "2a03519f28b725edcc1bf91faba7f3fe85cfe98a311466888486ea8cd1845c4e",
+      "text": "query PullsListPage($owner: String!, $name: String!, $head: String, $after: String, $first: Int!, $states: [PullRequestState!]!, $labels: [String!], $order: IssueOrderField!, $direction: OrderDirection!) { repository(owner: $owner, name: $name) { databaseId pullRequests(first: $first, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {field: $order, direction: $direction}) { totalCount pageInfo { hasNextPage endCursor } nodes { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid createdAt updatedAt lastEditedAt mergedAt closedAt author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } } }"
+    },
+    {
       "name": "PullsListViewer",
       "sha256": "d61461d7905d338b36f24278772818b9b804ba6be850bb93b82e7dce99ac9501",
       "text": "query PullsListViewer($owner: String!, $name: String!, $head: String, $after: String, $states: [PullRequestState!]!, $labels: [String!], $order: IssueOrderField!, $direction: OrderDirection!) { viewer { databaseId } repository(owner: $owner, name: $name) { databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {field: $order, direction: $direction}) { totalCount pageInfo { hasNextPage endCursor } nodes { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus createdAt updatedAt lastEditedAt mergedAt closedAt additions deletions changedFiles author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } } }",
@@ -336,6 +378,18 @@
       "sha256": "4e509c7f17ba81417fb71e66270d5d96907882138cec9f4a7230e4730b179ffb",
       "text": "query PullsListViewerBodies($owner: String!, $name: String!, $head: String, $after: String, $states: [PullRequestState!]!, $labels: [String!], $order: IssueOrderField!, $direction: OrderDirection!) { viewer { databaseId } repository(owner: $owner, name: $name) { databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {field: $order, direction: $direction}) { totalCount pageInfo { hasNextPage endCursor } nodes { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus createdAt updatedAt lastEditedAt mergedAt closedAt additions deletions changedFiles author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } body labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } } }",
       "type": "query"
+    },
+    {
+      "name": "PullsListViewerBodiesPage",
+      "type": "query",
+      "sha256": "162fdfce5c7bb2fb553281be0e60c38f16579e30da862b7325ea4e2824e66f57",
+      "text": "query PullsListViewerBodiesPage($owner: String!, $name: String!, $head: String, $after: String, $first: Int!, $states: [PullRequestState!]!, $labels: [String!], $order: IssueOrderField!, $direction: OrderDirection!) { viewer { databaseId } repository(owner: $owner, name: $name) { databaseId pullRequests(first: $first, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {field: $order, direction: $direction}) { totalCount pageInfo { hasNextPage endCursor } nodes { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus createdAt updatedAt lastEditedAt mergedAt closedAt additions deletions changedFiles author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } body labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } } }"
+    },
+    {
+      "name": "PullsListViewerPage",
+      "type": "query",
+      "sha256": "f11de88262b050a6bb39079350baf46b344fa06946f67a58b6f533cc866c45d4",
+      "text": "query PullsListViewerPage($owner: String!, $name: String!, $head: String, $after: String, $first: Int!, $states: [PullRequestState!]!, $labels: [String!], $order: IssueOrderField!, $direction: OrderDirection!) { viewer { databaseId } repository(owner: $owner, name: $name) { databaseId pullRequests(first: $first, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {field: $order, direction: $direction}) { totalCount pageInfo { hasNextPage endCursor } nodes { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid createdAt updatedAt lastEditedAt mergedAt closedAt author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } } }"
     },
     {
       "name": "Repository",

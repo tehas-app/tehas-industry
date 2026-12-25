@@ -9,6 +9,8 @@
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, OnceLock};
 
+use crate::by_hand;
+
 use port_site::callers::MILLWRIGHT_RELEASE;
 use port_site::pass::{self, Handles};
 use tehas_ports::{
@@ -261,6 +263,21 @@ impl Tracker {
                 Err(o) => Err(Failed { what, outcome: o }),
             }
         })
+    }
+
+    /// The repository's name, where an edit refused as `Forbidden` was
+    /// refused for being text on a public one ([`by_hand::shut`]).
+    pub(super) fn shut(&self) -> Option<String> {
+        let facts = self.pass("the facts", |h, by| {
+            let facts = h.code_host(by).and_then(|mut c| c.facts());
+            facts.map_err(Failed::of("the facts"))
+        });
+        let facts = facts.map_err(|f| f.outcome);
+        let shut = by_hand::shut(&facts);
+        facts
+            .ok()
+            .filter(|_| shut)
+            .map(|f| f.name.as_str().to_owned())
     }
 
     /// What each of `numbers` is: a pull request with its state, or an

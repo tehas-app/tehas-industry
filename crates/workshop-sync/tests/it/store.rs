@@ -7,7 +7,7 @@ use queue::{Order, Pin};
 use testing::TestDir;
 use workshop_sessions::{Keep, Kind, Line, ShiftEnd, Waits, Why, waits_of};
 use workshop_sync::ticket_chat::PENDING_STALE;
-use workshop_sync::{ChangeRow, ChatRow, CommentKey, Filed, HistoryRow, Store};
+use workshop_sync::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store, Whose};
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
@@ -386,6 +386,11 @@ fn left_by_1_0_0(sql: &str) -> (TestDir, Store) {
     (d, store)
 }
 
+/// Whose rows: a sign-in whose number is not known.
+fn who(login: &str) -> Whose<'_> {
+    Whose { login, account: "" }
+}
+
 /// A chat's rows as their text and whether plugin skills shaped them.
 fn said(rows: &[ChatRow]) -> Vec<(&str, bool)> {
     rows.iter().map(|r| (r.text.as_str(), r.shaped)).collect()
@@ -398,15 +403,15 @@ fn a_store_as_1_0_0_made_it_opens_and_keeps_what_it_held() {
     let (_d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-new.sql"));
     assert_eq!(store.recent("alpha", 10).unwrap()[0].text, "kept");
     assert_eq!(
-        said(&store.chat("alpha", 7, "ann").unwrap()),
+        said(&store.chat("alpha", 7, who("ann")).unwrap()),
         [("why is it stuck?", false), ("It waits on a review.", true)]
     );
     let (state, history) = store.ticket("alpha", 2).unwrap().unwrap();
     assert_eq!((state, history), (Ticket::Queued, vec![row(10, "set")]));
     store
-        .chat_answer("alpha", 7, "ann", 12, "Still waiting.", true)
+        .chat_answer("alpha", 7, who("ann"), 12, "Still waiting.", true)
         .unwrap();
-    assert_eq!(store.chat("alpha", 7, "ann").unwrap().len(), 3);
+    assert_eq!(store.chat("alpha", 7, who("ann")).unwrap().len(), 3);
 }
 
 /// And one whose chat table is from before answers said what shaped them,
@@ -416,10 +421,10 @@ fn a_store_as_1_0_0_made_it_opens_and_keeps_what_it_held() {
 fn a_store_1_0_0_brought_up_to_date_opens_and_keeps_its_chat() {
     let (_d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
     store
-        .chat_answer("alpha", 7, "ann", 12, "New.", true)
+        .chat_answer("alpha", 7, who("ann"), 12, "New.", true)
         .unwrap();
     assert_eq!(
-        said(&store.chat("alpha", 7, "ann").unwrap()),
+        said(&store.chat("alpha", 7, who("ann")).unwrap()),
         [("An answer from before.", false), ("New.", true)]
     );
     assert!(store.open_shift("alpha", 1, None, &BTreeMap::new()).is_ok());
@@ -493,6 +498,44 @@ fn a_ticket_keeps_its_hold_only_while_held_and_each_row_once() {
     let kept = store.tickets("alpha").unwrap();
     assert_eq!(kept.get(&7), Some(&(Ticket::Queued, Some(8))));
     assert!(store.tickets("beta").unwrap().is_empty());
+}
+
+/// The hold a sync read is kept beside the state, which neither ends it nor
+/// brings one back. A store of an older workshop has the state alone, and an
+/// older one reads this store as it did its own.
+#[test]
+fn a_read_hold_is_kept_beside_the_state() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let hold = |reason: &str| Hold {
+        by: "acme-owner".into(),
+        reason: reason.into(),
+        waited_on: vec![3],
+    };
+    let store = open(&path);
+    let set = |s: &Store, t: Ticket| s.set_ticket("alpha", 7, &t, Some(5), &[], 6).unwrap();
+    set(&store, Ticket::Held(hold("old")));
+    drop(store);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE read_holds").unwrap();
+    let store = open(&path);
+    let holds = |s: &Store| s.holds("alpha").unwrap().remove(&7);
+    assert_eq!(holds(&store), Some((Some((hold("old"), 5)), None)));
+
+    let new = (hold("new"), 8);
+    store.keep_hold("alpha", 7, Some(&new), 9).unwrap();
+    for state in [Ticket::Running, Ticket::Done, Ticket::Held(hold("old"))] {
+        set(&store, state);
+        assert_eq!(holds(&store), Some((Some(new.clone()), Some(9))));
+    }
+    assert!(store.holds("beta").unwrap().is_empty());
+    store.keep_hold("alpha", 7, None, 10).unwrap();
+    assert_eq!(holds(&store), Some((None, Some(10))));
+
+    // What an older workshop reads of a hold follows the state alone.
+    store.keep_hold("alpha", 7, Some(&new), 11).unwrap();
+    set(&store, Ticket::Done);
+    assert_eq!(store.hold("alpha", 7).unwrap(), None);
 }
 
 #[test]
@@ -678,21 +721,141 @@ fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
     let d = dir();
     let store = open(&d.path().join("chat.db"));
     let old = store
-        .chat_answer("alpha", 7, "JuleS", 10, "Kept before 2.0.", false)
+        .chat_answer("alpha", 7, who("JuleS"), 10, "Kept before 2.0.", false)
         .unwrap();
     store
-        .chat_answer("alpha", 7, "jules", 11, "Said after.", false)
+        .chat_answer("alpha", 7, who("jules"), 11, "Said after.", false)
         .unwrap();
     store
-        .chat_answer("alpha", 7, "jule", 12, "Someone else.", false)
+        .chat_answer("alpha", 7, who("jule"), 12, "Someone else.", false)
         .unwrap();
     assert_eq!(
-        said(&store.chat("alpha", 7, "jules").unwrap()),
+        said(&store.chat("alpha", 7, who("jules")).unwrap()),
         [("Kept before 2.0.", false), ("Said after.", false)]
     );
-    let row = store.chat_row("alpha", 7, "jules", old).unwrap().unwrap();
+    let row = store
+        .chat_row("alpha", 7, who("jules"), old)
+        .unwrap()
+        .unwrap();
     assert_eq!(row.text, "Kept before 2.0.");
-    assert!(store.chat_row("alpha", 7, "jule", old).unwrap().is_none());
+    assert!(
+        store
+            .chat_row("alpha", 7, who("jule"), old)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A chat's row carries the number of the sign-in's account, and a sign-in
+/// with another number reads none of it, whole or by its id, however many
+/// rows the other has. A row without a number is its login's, as before.
+/// Presses are everyone's.
+#[test]
+fn a_chat_s_rows_are_read_by_the_account_that_wrote_them() {
+    let d = dir();
+    let store = open(&d.path().join("chat.db"));
+    let of = |account| Whose {
+        login: "jules",
+        account,
+    };
+    let say = |who, text: &str| {
+        let kind = ChatKind::Say;
+        store.chat_add("alpha", 7, who, 10, kind, text).unwrap()
+    };
+    say(of(""), "No number.");
+    let first = say(of("11"), "The first's.");
+    say(of("22"), "The second's.");
+    store
+        .chat_answer("alpha", 7, of("11"), 11, "To the first.", true)
+        .unwrap();
+    store
+        .chat_add("alpha", 7, of("11"), 12, ChatKind::Press, "jules held this")
+        .unwrap();
+    for i in 0..500 {
+        say(of("33"), &format!("More {i}"));
+    }
+    let read = |account| {
+        let rows = store.chat("alpha", 7, of(account)).unwrap();
+        rows.into_iter().map(|r| r.text).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        read("11"),
+        [
+            "No number.",
+            "The first's.",
+            "To the first.",
+            "jules held this"
+        ]
+    );
+    assert_eq!(read("22"), ["No number.", "The second's."]);
+    assert_eq!(read(""), ["No number."]);
+    let row = |account| store.chat_row("alpha", 7, of(account), first).unwrap();
+    assert_eq!(row("11").unwrap().text, "The first's.");
+    assert!(row("22").is_none() && row("").is_none());
+    assert_eq!(store.presses("alpha", 7).unwrap().len(), 1);
+}
+
+/// The table of a chat's rows as 2.2.3 and 2.3 make it, without a number.
+const NO_NUMBER: &str = "CREATE TABLE IF NOT EXISTS ticket_chat (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    login TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    logged TEXT,
+    shaped INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ticket_chat_of ON ticket_chat (factory, issue, login, id);";
+
+/// A store that 2.2.3 or 2.3 made has rows without a number: it opens, shows
+/// them to their login and gains the column. The statements of those two
+/// still work on it then, as they name their columns, and what they write
+/// has no number.
+#[test]
+fn a_store_made_without_the_number_gains_it_and_still_serves_its_maker() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let ann = |account| Whose {
+        login: "ann",
+        account,
+    };
+    let theirs = |text: &str, shaped: bool| {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(NO_NUMBER).unwrap();
+        let sql = if shaped {
+            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text, shaped)
+             VALUES ('alpha', 7, 'ann', 10, 'assistant', ?1, 1)"
+        } else {
+            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text)
+             VALUES ('alpha', 7, 'ann', 10, 'say', ?1)"
+        };
+        db.execute(sql, [text]).unwrap();
+        let mut rows = db
+            .prepare(
+                "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
+                 WHERE factory = ?1 AND issue = ?2 AND login = ?3 COLLATE NOCASE
+                 ORDER BY id DESC LIMIT ?4",
+            )
+            .unwrap();
+        let rows = rows.query_map(("alpha", 7, "ann", 500), |r| r.get::<_, String>(4));
+        rows.unwrap().map(Result::unwrap).count()
+    };
+    let read = |account| {
+        let rows = open(&path).chat("alpha", 7, ann(account)).unwrap();
+        rows.into_iter().map(|r| r.text).collect::<Vec<_>>()
+    };
+    assert_eq!(theirs("Old.", false), 1);
+    assert_eq!(read("5"), ["Old."]);
+    open(&path)
+        .chat_add("alpha", 7, ann("5"), 12, ChatKind::Say, "With it.")
+        .unwrap();
+    assert_eq!(theirs("By the other.", false), 3);
+    assert_eq!(theirs("Answered by the other.", true), 4);
+    let others = ["Old.", "By the other.", "Answered by the other."];
+    assert_eq!(read("5"), [others[0], "With it.", others[1], others[2]]);
+    assert_eq!(read("6"), others);
 }
 
 /// A cut is the end of one press: the take has one winner, and a take of

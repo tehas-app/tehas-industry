@@ -16,6 +16,9 @@ function node() {
     kids: [],
     toggled: [],
     heard: {},
+    get children() {
+      return this.kids;
+    },
     setAttribute(k, v) {
       this.attrs[k] = v;
     },
@@ -44,8 +47,9 @@ let cases = 0;
 
 // Load the page fresh (its script runs on load), answer its one read with
 // `answer`, and give back the note the page says its reasons in. `more` holds
-// elements a case wants to read, by the query the page finds each with.
-async function opened(answer, more = {}) {
+// elements a case wants to read, by the query the page finds each with, and
+// `pads` the bodies of the sections it wants, by their ids.
+async function opened(answer, more = {}, pads = {}) {
   cases += 1;
   const note = node();
   const main = node();
@@ -54,7 +58,11 @@ async function opened(answer, more = {}) {
   globalThis.document = {
     body: { dataset: { adapter: "Forge" } },
     querySelector: (sel) => parts[sel] ?? node(),
-    getElementById: (id) => (id === "ms-note" ? note : node()),
+    getElementById: (id) => {
+      const pad = pads[id];
+      if (!pad) return id === "ms-note" ? note : node();
+      return { querySelector: (sel) => (sel === ".pad" ? pad : node()) };
+    },
     createElement: () => node(),
     createTextNode: (text) => ({ text }),
   };
@@ -138,4 +146,34 @@ test("a drop asks first, and says where the milestone is closed by the label", a
   assert.ok(drop, "no button to drop an empty milestone");
   drop.heard.click();
   assert.deepEqual(asked, ["Drop 2.3? It is closed on Forge."]);
+});
+
+test("a release press names the version its button shows", async () => {
+  const pads = { "ms-current": node(), "ms-next": node() };
+  const slot = { title: "2.1", open_issues: 0, closed_issues: 1, epics: [] };
+  await opened({
+    view: view({
+      buttons: { patch: "2.1.1", minor: "2.2.0" },
+      current: { ...slot, number: 1 },
+      next: { ...slot, number: 2, title: "2.2" },
+    }),
+  }, {}, pads);
+  globalThis.document.querySelectorAll = () => [];
+  globalThis.confirm = () => true;
+  const sent = [];
+  globalThis.fetch = async (_, ask) => {
+    if (ask) sent.push(JSON.parse(ask.body));
+    return { ok: true, json: async () => ({ said: "done", error: "stop" }) };
+  };
+  for (const pad of Object.values(pads)) {
+    const btn = under(pad).find((n) => (n.textContent || "").startsWith("Release"));
+    assert.ok(btn, "no button to release");
+    btn.removeAttribute = () => {};
+    btn.heard.click();
+  }
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(sent, [
+    { action: "patch", version: "2.1.1" },
+    { action: "release", version: "2.2.0" },
+  ]);
 });

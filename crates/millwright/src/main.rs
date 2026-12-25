@@ -91,7 +91,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              unlabelled #<pr> <label> taken off
              titled #<pr> <title>     an old prefix taken off
              failed #<pr> <why>       not written; the rest go on
-             left #<pr> <why>         the state was not read, nothing written
+             left #<pr> <why>         nothing written: the state was not read, or
+                                      the title stays as the reason says
   exit: 0 read, 2 the adapter could not be read, 3 (titles) tehas api could
         not be read or is of another repository so nothing was written, 64 bad
         argument, 78 the login is not one
@@ -121,6 +122,9 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
   held     whether a person holds the issue: a hold comment with
            no {label::READY} added after it. When it is held, one line:
              held #<n> by=<login> <reason>
+           A hold of somebody the factory takes no work from and who may
+           not set labels does not count. MW_SETTINGS_DIR says whom it
+           takes work from; without it every hold counts.
   exit: 0 held, 1 not held, 2 the adapter could not be read, the issue is
         not there or a hold's time does not read, 64 bad argument
   approvals  with the output of `industry-workshop queue <factory>` on
@@ -157,8 +161,9 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            MW_INDUSTRY). Its usage is the script's.
   exit: 0 done, 1 the code host could not be read, 3 an open backlog issue
         has the title, 64 bad usage, 65 the title, the body or the search
-        words look like they hold a token or key, 77 new or comment from an
-        audit's agent (MW_AUDIT set), 78 a setting missing or malformed, or
+        words look like they hold a token or key, 76 not posted: the backlog
+        is public beside a private repository, and what is printed is for the
+        person, 77 new or comment from an audit's agent (MW_AUDIT set), 78 a setting missing or malformed, or
         the backlog is one of the components' repositories
   change   one line for one change, its head's checks read with it:
              state=<open|merged|closed> merged=<yes|no> draft=<yes|no> conflict=<yes|no|unknown> head=<commit> reviews=<approved|changes|commented|none> checks=<checks> <title>
@@ -203,7 +208,10 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
   close    close an item: done, or dropped when nothing will come of it;
            prints nothing.
   exit: 0 read or written, 1 a write failed or (branch) no such branch,
-        2 a read not answered, 64 bad argument, 77 a write from an audit's
+        2 a read not answered, 64 bad argument, 65 the text or the title
+        looks like it holds a token or key, 76 not posted: the repository
+        is public beside a private one, and what is printed is for the person
+        to post, so it is not tried again, 77 a write from an audit's
         agent (MW_AUDIT set), 78 a setting missing or malformed, or the
         repository is not MW_REPO, MW_BACKLOG or one of MW_COMPONENTS
         (`search` names its backlog in its own arguments, which the
@@ -213,7 +221,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            it: show, take, drop, tick and shipped. take, drop and shipped
            log what they did through `PATH act`, the mw-mem script.
   exit: 0 done (show: can be tagged), 1 show: parts still open, or a call
-        to the adapter failed, 64 bad argument or a refused take
+        to the adapter failed, 64 bad argument or a refused take, 76 not
+        written: the repository is public, and the change is the person's
   industry  the industry sweep, as scripts/industry documents it: one line
            per factory of the industry, its reasons for a pass and why.
            MW_SCRIPTS_DIR names the skill's scripts folder, whose mw-env.sh
@@ -467,8 +476,8 @@ fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>
     let get = |k: &str| env.get(k).cloned();
     // The hold `held` prints, for `reserved` and the sweep: read as the
     // operator, on the row's site.
-    let held_line = |repo: &str, issue: u64| {
-        let found = millwright::read_hold(repo, issue)?;
+    let held_line = |repo: &str, issue: u64, dir: Option<&std::path::Path>| {
+        let found = millwright::read_hold(repo, issue, dir)?;
         Ok(found.map(|h| hold_line(issue, &h)))
     };
     // Their own usage and exit codes, the scripts': their settings come from
@@ -500,7 +509,10 @@ fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>
     }
     match parse(args) {
         Ok(Verb::Overlap(o)) => overlap_verb(&o),
-        Ok(Verb::Held(o)) => held_verb(&o),
+        Ok(Verb::Held(o)) => held_verb(
+            &o,
+            get("MW_SETTINGS_DIR").as_deref().map(std::path::Path::new),
+        ),
         Ok(Verb::Stuck(f)) => stuck_verb(&f),
         Ok(Verb::Titles(f)) => titles_verb(&f, stdin),
         Ok(Verb::Stale(s)) => stale_verb(&s, stdin),
@@ -719,7 +731,7 @@ impl Memory for MwMem {
             None,
             bound,
             bounded::Kill::Group,
-            bounded::Out::Capture,
+            bounded::Out::Capture(1 << 20),
         ) {
             Ok(ran) => ran.stderr,
             Err(f) => {
@@ -876,8 +888,8 @@ fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
     })
 }
 
-fn held_verb(o: &OneIssue) -> ExitCode {
-    let found = millwright::read_hold(&o.repo, o.issue);
+fn held_verb(o: &OneIssue, dir: Option<&std::path::Path>) -> ExitCode {
+    let found = millwright::read_hold(&o.repo, o.issue, dir);
     match found {
         Ok(Some(h)) => {
             println!("{}", hold_line(o.issue, &h));

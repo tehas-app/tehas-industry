@@ -28,8 +28,27 @@ pub fn login_fold(login: &str) -> String {
     login_slug(login).to_ascii_lowercase()
 }
 
-/// A GitHub login: letters, digits and single hyphens, up to 39.
+/// Whether `s` may be carried as an account's login: up to 39 letters,
+/// digits, hyphens and underscores, a letter or a digit first. A managed
+/// user's login is `<handle>_<shortcode>`, and an old account's may have a
+/// hyphen last or two together. The code host says whose login it is; this
+/// says that it is safe in a path, a command and a line of text.
 pub fn is_login(s: &str) -> bool {
+    (1..=39).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Whether `s` is a login as a setting or an option names one: a person's
+/// ([`is_login`]), or an app's, `<slug>[bot]`.
+pub fn is_login_or_bot(s: &str) -> bool {
+    s.strip_suffix("[bot]").map_or(is_login(s), is_app_slug)
+}
+
+/// An App's slug, or an organisation's name: letters, digits and single
+/// hyphens, up to 39.
+pub fn is_app_slug(s: &str) -> bool {
     (1..=39).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         && !s.starts_with('-')

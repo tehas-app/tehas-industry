@@ -30,8 +30,16 @@
 //! 78.
 //!
 //! A line it does not read starts nothing: it says why and ends with 64.
+//!
+//! Then it asks the container's network fence ([`crate::fence`]), as every
+//! session of the unit does, before it touches a folder. Where that is not
+//! there it says so on the stream, for the chat, and ends with 78. Where pi
+//! will not reach the factory's records through it, it says that too, and
+//! starts pi.
 
 use std::io::Read as _;
+use std::io::Write as _;
+use std::net::IpAddr;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -57,6 +65,9 @@ pub struct Args {
     /// The millwright's memory, which pi's verbs keep their holds,
     /// lessons, asks and actions in.
     pub memory: PathBuf,
+    /// An address the network fence lets this user reach on no other port
+    /// than its own: the fence is asked there. None is no fence.
+    pub refused: Option<IpAddr>,
 }
 
 /// What of the workshop's agent folder pi reads where it stands: a link of
@@ -71,9 +82,11 @@ pub fn parse(rest: &[String]) -> Result<Args, String> {
     let mut keys = None;
     let mut shared = None;
     let mut memory = None;
+    let mut refused = None;
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         let slot = match flag.as_str() {
+            "--refused" => &mut refused,
             "--pi" => &mut pi,
             "--home" => &mut home,
             "--scratch" => &mut scratch,
@@ -90,6 +103,9 @@ pub fn parse(rest: &[String]) -> Result<Args, String> {
             return Err(format!("agent: {flag} is given twice"));
         }
     }
+    let refused = refused
+        .map(|at: PathBuf| crate::fence::address(&at.to_string_lossy()))
+        .transpose()?;
     match (pi, home, scratch, keys, shared, memory) {
         (Some(pi), Some(home), Some(scratch), Some(keys), Some(shared), Some(memory)) => Ok(Args {
             pi,
@@ -98,6 +114,7 @@ pub fn parse(rest: &[String]) -> Result<Args, String> {
             keys,
             shared,
             memory,
+            refused,
         }),
         _ => Err("agent needs --pi, --home, --scratch, --keys, --shared and --memory".into()),
     }
@@ -210,8 +227,15 @@ fn fenced() -> Result<(), String> {
     }
 }
 
+/// Says `why` in the journal and in the chat, which reads the stream alone.
+/// Where that is gone nobody reads it.
+fn told(why: &str) {
+    eprintln!("industry-workshop: agent: {why}");
+    let _ = std::io::stdout().write_all(workshop_sessions::agent_told_line(why).as_bytes());
+}
+
 /// `industry-workshop agent`, the code it ends with: pi's own when pi ran,
-/// 78 when this process is not fenced, 64 when the line does not read, 1
+/// 78 when this process or its network is not fenced, 64 when the line does not read, 1
 /// when pi could not be started.
 pub fn command(a: Args) -> u8 {
     if let Err(why) = fenced() {
@@ -225,6 +249,16 @@ pub fn command(a: Args) -> u8 {
             return 64;
         }
     };
+    let missing = || Err(crate::fence::MISSING.to_owned());
+    let holds = |at| crate::fence::holds(at).map_err(|shut| shut.why().to_owned());
+    if let Err(why) = a.refused.map_or_else(missing, holds) {
+        told(&why);
+        return 78;
+    }
+    let url = start.env.get("MW_MCP_URL").zip(a.refused);
+    if let Some(why) = url.and_then(|(url, at)| crate::fence::records_shut(url, at)) {
+        told(&why);
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -358,10 +392,14 @@ mod tests {
             "/sh",
             "--memory",
             "/m",
+            "--refused",
+            "192.0.2.1",
         ]);
         let a = parse(&all).expect("reads");
         assert_eq!(a.pi, PathBuf::from("/p"));
         assert_eq!(a.shared, PathBuf::from("/sh"));
+        assert_eq!(a.refused, Some(IpAddr::from([192, 0, 2, 1])));
+        assert_eq!(parse(&all[..12]).expect("reads").refused, None);
         assert!(parse(&all[..10]).is_err(), "one missing");
         let mut twice = all.clone();
         twice.extend(words(&["--pi", "/q"]));

@@ -2,7 +2,9 @@
 //! secrets it names, read from the environment. Anything missing or
 //! malformed stops the gateway before it listens (AGENTS.md rule 2). A pool
 //! with no servers is neither: a fresh industry starts that way, and calls to
-//! it are refused until the servers are filled in.
+//! it are refused until the servers are filled in. Nor is a caller whose key
+//! is missing, cannot be one or is another caller's too: it is left out, no
+//! request gets in as it, and the others are served (#3318, #3363).
 //!
 //! ```toml
 //! listen = "127.0.0.1:8480"
@@ -39,9 +41,6 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-/// A caller's key is at least this long, so it cannot be guessed.
-pub const KEY_MIN: usize = settings::GATEWAY_KEY_MIN;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -77,9 +76,6 @@ struct CallerFile {
     project: Option<String>,
     pool: String,
     key_env: String,
-    /// A missing key leaves the caller out instead of stopping the gateway.
-    #[serde(skip)]
-    may_wait: bool,
 }
 
 #[derive(Debug)]
@@ -90,8 +86,8 @@ pub struct Config {
     /// By the SHA-256 of the key, so a lookup takes the same time whatever
     /// part of a wrong key matches.
     callers: HashMap<[u8; 32], Caller>,
-    /// The callers that have no key yet, each with why. Without a key in
-    /// `callers` no request gets in as one of them.
+    /// The callers with no usable key of their own, each with why. Without a
+    /// key in `callers` no request gets in as one of them.
     pub left_out: Vec<String>,
 }
 
@@ -180,8 +176,8 @@ impl Config {
     /// millwright when industry runs it or the workshop, with
     /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, and each person of the settings.
     ///
-    /// A person's key may wait: `industry developer key` makes it after the
-    /// settings name the person. Every other caller's key is required.
+    /// Any caller's key may wait: the settings may name a factory or a person
+    /// before the key is made.
     pub fn from_settings(
         settings: &settings::Settings,
         env: impl Fn(&str) -> Option<String>,
@@ -220,7 +216,6 @@ impl Config {
                     project: None,
                     pool: f.pool.clone(),
                     key_env: settings::gateway_key_env(&f.name),
-                    may_wait: false,
                 })
                 // The workshop shares millwright's key, and settings refuse a
                 // chat pool unlike millwright's, so either names the pool.
@@ -235,17 +230,13 @@ impl Config {
                             project: None,
                             pool: pool.clone(),
                             key_env: settings::gateway_key_env(settings::MILLWRIGHT),
-                            may_wait: false,
                         }),
                 )
-                // A person's key is made by `industry developer key`, so
-                // one not made yet waits rather than stop the factories.
                 .chain(settings.developers.values().map(|d| CallerFile {
                     name: d.name.clone(),
                     project: Some(d.project.clone()),
                     pool: d.pool.clone(),
                     key_env: settings::developer_key_env(&d.name),
-                    may_wait: true,
                 }))
                 .collect(),
         };
@@ -325,7 +316,7 @@ impl Config {
             }
         }
 
-        let mut callers = HashMap::new();
+        let mut keyed: Vec<([u8; 32], Caller)> = Vec::new();
         let mut names = std::collections::BTreeSet::new();
         let mut left_out = Vec::new();
         for c in file.callers {
@@ -343,24 +334,38 @@ impl Config {
             {
                 return Err(format!("caller {}: project {p:?} is not a name", c.name));
             }
-            if c.may_wait && env(&c.key_env).is_none() {
-                left_out.push(format!("caller {}: {} is not set", c.name, c.key_env));
-                continue;
+            let (who, var) = (format!("caller {}", c.name), &c.key_env);
+            if !is_env_name(var) {
+                return Err(format!("{who}: {var:?} is not a variable name"));
             }
-            let key = secret(&c.key_env, &format!("caller {}", c.name))?;
-            if key.len() < KEY_MIN {
-                return Err(format!(
-                    "caller {}: {} is shorter than {KEY_MIN} characters",
-                    c.name, c.key_env
-                ));
-            }
+            let key = env(var).ok_or_else(|| "is not set".to_owned());
+            let key = key.and_then(|k| settings::gateway_key_fault(&k).map_or(Ok(digest(&k)), Err));
+            let key = match key {
+                Ok(key) => key,
+                Err(why) => {
+                    left_out.push(format!("{who}: {var} {why}"));
+                    continue;
+                }
+            };
             let caller = Caller {
                 name: c.name.clone(),
                 project: c.project,
                 pool: c.pool,
             };
-            if callers.insert(digest(&key), caller).is_some() {
-                return Err(format!("caller {}: its key is another caller's", c.name));
+            keyed.push((key, caller));
+        }
+        // Whose a key is that callers share cannot be told: none of them has it.
+        let mut callers = HashMap::new();
+        for (key, caller) in &keyed {
+            let twins = keyed.iter().filter(|(k, c)| k == key && c != caller);
+            let twins: Vec<_> = twins
+                .map(|(_, c)| format!("of caller {}", c.name))
+                .collect();
+            if twins.is_empty() {
+                callers.insert(*key, caller.clone());
+            } else {
+                let (name, twins) = (&caller.name, twins.join(" and "));
+                left_out.push(format!("caller {name}: its key is also that {twins}"));
             }
         }
 
@@ -371,6 +376,11 @@ impl Config {
             callers,
             left_out,
         })
+    }
+
+    /// Whether callers were left out and none is there to serve.
+    pub fn serves_nobody(&self) -> bool {
+        self.callers.is_empty() && !self.left_out.is_empty()
     }
 
     /// Who a key belongs to.

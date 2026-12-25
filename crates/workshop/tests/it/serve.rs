@@ -51,6 +51,19 @@ const GITHUB_WEB: &str = "http://github.test";
 /// these laws is only that a name is said and scrubbed, never its shape.
 const TOKEN: &str = "ghs_faketoken";
 const LOGIN: &str = "signed-in-person";
+/// The logins the code host gives for the codes `code-0`, `code-1` and on:
+/// a managed user's, and some that no page, path or command should carry.
+const ACCOUNTS: [&str; 9] = [
+    "person-1_acme",
+    "",
+    "person 1",
+    "person/1",
+    "..",
+    "-person",
+    "person\n1",
+    "person\u{1b}[2J",
+    "aaaaaaaaaabbbbbbbbbbccccccccccdddddddddd",
+];
 /// The session token the row's credential host answers for the good
 /// code. It rides once, on the press call to the adapter host, and is in
 /// no file, page, log, URL or error.
@@ -376,6 +389,20 @@ impl Setup {
         cookie: Option<&str>,
         body: Option<Value>,
     ) -> (u16, hyper::HeaderMap, String) {
+        self.request_from(None, method, host, path, cookie, body)
+            .await
+    }
+
+    /// The same, with the address the host's proxy names.
+    async fn request_from(
+        &self,
+        from: Option<&str>,
+        method: &str,
+        host: &str,
+        path: &str,
+        cookie: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, hyper::HeaderMap, String) {
         let stream = TcpStream::connect(("127.0.0.1", self.port()))
             .await
             .unwrap();
@@ -390,6 +417,11 @@ impl Setup {
             .header("x-viewer", "w1");
         if let Some(c) = cookie {
             req = req.header("cookie", c);
+        }
+        if let Some(from) = from {
+            req = req
+                .header(settings::bridge::CALLER_HEADER, from)
+                .header(settings::bridge::CALLER_WORD, "5ecre7");
         }
         let req = req
             .body(Full::new(Bytes::from(
@@ -463,8 +495,12 @@ impl Setup {
     /// The button on `host`: the state GitHub is sent, and the nonce cookie
     /// as the browser sends it back.
     async fn start_sign_in(&self, host: &str) -> (String, String) {
+        self.start_sign_in_from(host, None).await
+    }
+
+    async fn start_sign_in_from(&self, host: &str, from: Option<&str>) -> (String, String) {
         let (status, headers, body) = self
-            .request("GET", host, "/auth/signin?back=%2F", None, None)
+            .request_from(from, "GET", host, "/auth/signin?back=%2F", None, None)
             .await;
         assert_eq!(status, 303, "{body}");
         let to = headers["location"].to_str().unwrap().to_owned();
@@ -1250,6 +1286,31 @@ async fn a_factory_without_a_chat_shows_its_page_to_its_labellers() {
     );
 }
 
+/// The page of a public repository answers without a sign-in, once the
+/// workshop has read by itself that it is public.
+#[tokio::test]
+async fn a_public_repositorys_page_answers_without_a_sign_in() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _served = s.serve(&secrets).await;
+    s.up().await;
+    let answers = async {
+        loop {
+            let page = s.request("GET", "industry.tehas", "/factory/acme-web", None, None);
+            let (status, _, body) = page.await;
+            assert_eq!(status, 200, "{body}");
+            if !body.contains("href=\"/auth/signin?back=") {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let answers = tokio::time::timeout(Duration::from_secs(30), answers).await;
+    assert!(answers.expect("the page").contains("acme-web"));
+}
+
 #[tokio::test]
 async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
@@ -1272,6 +1333,30 @@ async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
     let (status, cookie) = s.sign_in("bad").await;
     assert_eq!(status, 400);
     assert_eq!(cookie, None);
+}
+
+/// A managed user of an enterprise signs in, on the chat's site and on the
+/// landing site, and the pages name them by their whole login.
+#[tokio::test]
+async fn a_managed_user_signs_in_and_is_shown() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _served = s.serve(&secrets).await;
+    s.up().await;
+    for host in ["chat.tehas", "industry.tehas"] {
+        let (status, cookie) = s.sign_in_on(host, "code-0").await;
+        assert_eq!(status, 303, "{host}");
+        let cookie = cookie.expect("a session");
+        let (status, _, page) = s.request("GET", host, "/", Some(&cookie), None).await;
+        assert_eq!(status, 200, "{host}");
+        assert!(page.contains(ACCOUNTS[0]), "{host}: {page}");
+    }
+    for (n, login) in ACCOUNTS.iter().enumerate().skip(1) {
+        let (status, cookie) = s.sign_in(&format!("code-{n}")).await;
+        assert_eq!((status, cookie), (400, None), "{login:?}");
+    }
 }
 
 #[tokio::test]
@@ -1299,6 +1384,90 @@ async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     let path = format!("/auth/callback?code=good&state={state}");
     let (status, _, _) = s.request("GET", host, &path, Some(&nonce), None).await;
     assert_eq!(status, 400);
+}
+
+/// The program itself takes the bridge's address from the settings and the
+/// proxy's word from its secrets, and so tells people apart by the address
+/// the proxy names. It says the word nowhere.
+#[tokio::test]
+async fn serve_tells_people_apart_by_the_address_the_proxy_names() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    let toml = s.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let bridge = "[gateway]\nlisten = \"192.0.2.1:";
+    assert_eq!(text.matches(bridge).count(), 1);
+    std::fs::write(
+        &toml,
+        text.replace(bridge, "[gateway]\nlisten = \"127.0.0.1:"),
+    )
+    .unwrap();
+    s.fakes();
+    let secrets = s.secrets();
+    let word = secrets.join(settings::bridge::CALLER_WORD);
+    write_mode(&word, "5ecre7\n", 0o600);
+    let served = s.serve(&secrets).await;
+    let host = "industry.tehas";
+    let (state, nonce) = s.start_sign_in_from(host, Some("203.0.113.7")).await;
+    // The table counts whole seconds: the first is the older.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for _ in 0..workshop_auth::STATES_MAX {
+        s.start_sign_in_from(host, Some("203.0.113.8")).await;
+    }
+    let path = format!("/auth/callback?code=good&state={state}");
+    let (status, _, body) = s.request("GET", host, &path, Some(&nonce), None).await;
+    assert_eq!(status, 303, "{body}");
+    assert!(!served.stop().await.contains("5ecre7"));
+}
+
+/// The proxy's word helps to count and holds nobody's session. While the
+/// proxy sends another, a person stays signed in and a sign-in under way
+/// ends well. A workshop that starts again with another word has signed
+/// everyone out, as each start does, and a sign-in begins again at once.
+#[tokio::test]
+async fn another_word_ends_no_session_and_no_sign_in() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    let toml = s.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let bridge = "[gateway]\nlisten = \"192.0.2.1:";
+    assert_eq!(text.matches(bridge).count(), 1);
+    let text = text.replace(bridge, "[gateway]\nlisten = \"127.0.0.1:");
+    std::fs::write(&toml, text).unwrap();
+    s.fakes();
+    let secrets = s.secrets();
+    let word = secrets.join(settings::bridge::CALLER_WORD);
+    let host = "chat.tehas";
+    let one = Some("203.0.113.7");
+    // `request_from` with an address sends the word 5ecre7.
+    for (ours, next) in [("5ecre7", "5ecre8"), ("5ecre8", "5ecre7")] {
+        write_mode(&word, &format!("{ours}\n"), 0o600);
+        let served = s.serve(&secrets).await;
+        s.up().await;
+        let cookie = s.cookie.lock().unwrap().clone().unwrap();
+        // Begun without the word and ended with it, and the other way round.
+        for (begins, ends) in [(None, one), (one, None)] {
+            let (state, nonce) = s.start_sign_in_from(host, begins).await;
+            let back = format!("/auth/callback?code=good&state={state}");
+            let got = s.request_from(ends, "GET", host, &back, Some(&nonce), None);
+            let (status, _, body) = got.await;
+            assert_eq!(status, 303, "{body}");
+            let api = "/api/factories";
+            let got = s.request_from(ends, "GET", host, api, Some(&cookie), None);
+            assert_eq!(got.await.0, 200);
+        }
+        let (state, nonce) = s.start_sign_in_from(host, one).await;
+        served.stop().await;
+
+        write_mode(&word, &format!("{next}\n"), 0o600);
+        let served = s.serve(&secrets).await;
+        let back = format!("/auth/callback?code=good&state={state}");
+        let got = s.request_from(one, "GET", host, &back, Some(&nonce), None);
+        assert_eq!(got.await.0, 400);
+        let (status, again) = s.sign_in("good").await;
+        assert!(status == 303 && again.is_some());
+        served.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -1573,14 +1742,17 @@ impl tehas_adapter_api::credential::CredentialHost for CredHost {
                     .lock()
                     .unwrap()
                     .push((code.clone(), args.back.clone().unwrap_or_default()));
-                if code != "good" {
+                let whose = code.strip_prefix("code-").and_then(|n| n.parse().ok());
+                let login = match whose.map(|n: usize| ACCOUNTS[n]) {
+                    Some(login) => login,
+                    None if code == "good" => LOGIN,
                     // A code this host never took: refused, as the real
                     // host refuses it before anything is answered.
-                    return Err(tehas_ports::Outcome::Forbidden);
-                }
+                    None => return Err(tehas_ports::Outcome::Forbidden),
+                };
                 let mut account = tehas_ports::Account::new(
                     tehas_ports::Realm::CodeHost,
-                    tehas_ports::Login::new(LOGIN),
+                    tehas_ports::Login::new(login),
                     tehas_ports::AccountKind::Person,
                 );
                 account.id = Some(tehas_ports::AccountId::new("7"));

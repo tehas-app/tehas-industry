@@ -1,0 +1,831 @@
+//! The form of the workflows: what starts them, which job may write and on
+//! what machine it runs, and how a release goes from the job that builds it to
+//! the one job of known steps that signs and publishes it. Which results that
+//! job waits for is held in industry-host's tests/it/host_release.rs. Read as
+//! text, by the spaces before a line, as the files here are written; a file
+//! written another way fails, and says so.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The one machine a job with rights of its own names.
+const HOSTED: &str = "ubuntu-24.04";
+
+/// When a job that a pull request starts runs on a runner of the org.
+const OF_OURS: &str = "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository";
+
+/// When verify.yml's job runs: on a label only for express-lane, and then as
+/// the others.
+const VERIFY_IF: &str = "(github.event.action != 'labeled' || github.event.label.name == 'express-lane') && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)";
+
+/// The one secret a gate's job may take, the private list of names that
+/// scripts/check-generic.sh reads, as rights() sees its line.
+const NAMES: &str = "GENERIC_NAMES:${{secrets.GENERIC_NAMES}}";
+
+/// What may start a workflow.
+const EVENTS: [&str; 2] = ["push:", "pull_request:"];
+
+/// The keys a workflow has, and the keys a job has.
+const HEAD: [&str; 5] = ["name", "on", "permissions", "defaults", "concurrency"];
+const OWN: [&str; 9] = [
+    "needs",
+    "if",
+    "runs-on",
+    "environment",
+    "permissions",
+    "timeout-minutes",
+    "outputs",
+    "env",
+    "steps",
+];
+
+/// The jobs of a release.
+const JOBS: [&str; 4] = ["proofs", "gate", "build", "release"];
+
+/// The actions of a release, each at one commit, and what each job uses.
+const CHECKOUT: &str = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803";
+const UPLOAD: &str = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
+const DOWNLOAD: &str = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
+const USES: [&[&str]; 4] = [
+    &[CHECKOUT],
+    &[CHECKOUT],
+    &[CHECKOUT, UPLOAD],
+    &[CHECKOUT, DOWNLOAD],
+];
+
+/// The steps of the job that builds, by name and in their order.
+const BUILDS: [&str; 10] = [
+    "the commit is the one the run is of",
+    "the tag is the program's version",
+    "the count of lines that name GitHub",
+    "minisign and zig at pinned versions",
+    "rust at the pinned version",
+    "the factory's tarball the adapter pin names",
+    "fetch the tehas release the front's pin names",
+    "build both architectures, static",
+    "the packs go to the job that signs them",
+    SUMS,
+];
+
+/// The steps of the job that releases, by name and in their order. The last
+/// [`KEYED`] of them hold a key or the token.
+const STEPS: [&str; 10] = [
+    "the commit is the one the run is of",
+    "the tag is the program's version",
+    "the packs, from the job that built them",
+    TAKE,
+    "the installer, with this release's tag",
+    "minisign at the pinned version",
+    SIGN,
+    "nothing of this release stands yet, or the same bytes",
+    "copy the release to object storage, where it downloads with no credential",
+    "publish the release",
+];
+const KEYED: usize = 4;
+const SUMS: &str = "the sum of each pack";
+const TAKE: &str = "the packs are the four the build gave the sums of";
+const SIGN: &str = "sign, and check each signature with the key in the tree";
+
+/// The names that the job that releases and its steps set in their environment.
+const NAMED: [&str; 11] = [
+    "TAG",
+    "PACKS",
+    "SUMS",
+    "INDUSTRY_MINISIGN_SECRET_KEY",
+    "INDUSTRY_MINISIGN_PASSWORD",
+    "RELEASES_ROOT",
+    "RELEASES_REGION",
+    "INDUSTRY_RELEASES_S3_ACCESS_KEY",
+    "INDUSTRY_RELEASES_S3_SECRET_KEY",
+    "GH_TOKEN",
+    "REPO",
+];
+
+/// The names one step of that job leaves for the later ones.
+const LEFT: [&str; 3] = ["DIST", "PRERELEASE", "MAKE_LATEST"];
+
+/// The lines of that job that name a file of the repository.
+const READS: [&str; 4] = [
+    r#"version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/industry/Cargo.toml | head -1)"#,
+    r#"[ "v$version" = "$TAG" ] || { echo "crates/industry is $version, the tag is $TAG" >&2; exit 1; }"#,
+    r#"cp deploy/install "$DIST/install""#,
+    r#"said=$(minisign -V -p deploy/minisign.pub -m "$f") ||"#,
+];
+
+/// Words by which a step would run a program of the repository.
+const PROGRAMS: [&str; 11] = [
+    "scripts/", "./", "cargo", "rustup", "python", "node", "npm", "bash", "source ", "eval",
+    "chmod",
+];
+
+/// The four packs: the output of the build with its sum, its package and its
+/// architecture.
+const PACKS: [(&str, &str, &str); 4] = [
+    ("industry_aarch64", "industry", "aarch64"),
+    ("industry_x86_64", "industry", "x86_64"),
+    ("tehas_industry_aarch64", "tehas-industry", "aarch64"),
+    ("tehas_industry_x86_64", "tehas-industry", "x86_64"),
+];
+
+/// Every pack's file at `tag`.
+fn packs(tag: &str) -> Vec<String> {
+    let name =
+        |(_, package, arch): &(&str, &str, &str)| format!("{package}-{tag}-linux-{arch}.tar.gz");
+    PACKS.iter().map(name).collect()
+}
+
+struct Workflow {
+    file: String,
+    /// Its lines before the jobs. Here and in a job the comments are left out
+    /// and the spaces before a line are kept.
+    head: Vec<String>,
+    jobs: Vec<Job>,
+}
+
+struct Job {
+    /// The file and the job, for what a failure says.
+    at: String,
+    name: String,
+    lines: Vec<String>,
+}
+
+impl Job {
+    /// What the job itself says under a key, and not one of its steps.
+    fn says(&self, key: &str) -> Option<&str> {
+        let key = format!("    {key}:");
+        self.lines
+            .iter()
+            .find_map(|l| l.strip_prefix(&key))
+            .map(str::trim)
+    }
+
+    /// Whether it can write, has an environment or takes a secret other than
+    /// [`NAMES`].
+    fn has_rights(&self) -> bool {
+        self.says("environment").is_some() || self.lines.iter().any(|l| rights(l))
+    }
+
+    /// Its steps, each with its lines, the first with its dash.
+    fn steps(&self) -> Vec<Vec<&str>> {
+        let from = self.lines.iter().position(|l| l == "    steps:");
+        let from = from.unwrap_or_else(|| panic!("{}: it has steps", self.at));
+        let mut steps: Vec<Vec<&str>> = Vec::new();
+        for line in &self.lines[from + 1..] {
+            if line.starts_with("      - ") {
+                steps.push(Vec::new());
+            }
+            let step = steps.last_mut();
+            step.unwrap_or_else(|| panic!("{}: a step has a dash: {line}", self.at))
+                .push(line);
+        }
+        steps
+    }
+
+    /// The step of that name, whole.
+    fn step(&self, name: &str) -> Vec<&str> {
+        let first = format!("      - name: {name}");
+        let step = self.steps().into_iter().find(|s| s[0] == first);
+        step.unwrap_or_else(|| panic!("{}: no step {name}", self.at))
+    }
+
+    /// The names of its steps after the checkout, which comes first and keeps
+    /// no token.
+    fn named(&self) -> Vec<String> {
+        let steps = self.steps();
+        assert_eq!(
+            steps[0][1..],
+            ["        with:", "          persist-credentials: false"],
+            "{}: the checkout keeps no token",
+            self.at
+        );
+        let name = |s: &Vec<&str>| {
+            s[0].strip_prefix("      - name: ")
+                .unwrap_or(s[0])
+                .to_owned()
+        };
+        steps[1..].iter().map(name).collect()
+    }
+
+    /// The script of a step, as the runner gives it to bash.
+    fn script(&self, name: &str) -> String {
+        let step = self.step(name);
+        let run = step.iter().position(|l| *l == "        run: |");
+        let run = run.unwrap_or_else(|| panic!("{}: {name} runs a script", self.at));
+        step[run + 1..]
+            .iter()
+            .map(|l| format!("{}\n", &l[10..]))
+            .collect()
+    }
+}
+
+/// What stands between `${{` and `}}` in `lines`.
+fn expressions(lines: &[&str]) -> Vec<String> {
+    let of = |l: &&str| -> Vec<String> {
+        let parts = l.split("${{").skip(1);
+        parts
+            .map(|p| p.split("}}").next().unwrap().trim().to_owned())
+            .collect()
+    };
+    lines.iter().flat_map(of).collect()
+}
+
+fn rights(line: &str) -> bool {
+    let bare: String = line
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+        .collect();
+    bare.contains(":write") || (bare.contains("secrets") && bare != NAMES)
+}
+
+/// The lines under a key, up to the next one that stands as far left.
+fn under<'a>(lines: &'a [String], key: &str) -> Vec<&'a str> {
+    let left = key.len() - key.trim_start().len();
+    let at = lines.iter().position(|l| l == key);
+    lines[at.map_or(lines.len(), |at| at + 1)..]
+        .iter()
+        .take_while(|l| l.len() - l.trim_start().len() > left)
+        .map(String::as_str)
+        .collect()
+}
+
+/// Fails where one of `lines` stands at `left` and is no key of `known`.
+fn only_keys(at: &str, lines: &[String], left: usize, known: &[&str]) {
+    for line in lines {
+        if line.len() - line.trim_start().len() <= left {
+            let key = line.split(':').next().unwrap().trim_start();
+            assert!(known.contains(&key), "{at}: a key not known here: {line}");
+        }
+    }
+}
+
+fn read(file: &str) -> Workflow {
+    let path = workspace_root().join(".github/workflows").join(file);
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .map(str::to_owned);
+    let head: Vec<String> = lines.by_ref().take_while(|l| l != "jobs:").collect();
+    only_keys(file, &head, 0, &HEAD);
+    let mut jobs: Vec<Job> = Vec::new();
+    for line in lines {
+        if line.len() - line.trim_start().len() <= 2 {
+            let name = line.strip_prefix("  ").and_then(|l| l.strip_suffix(':'));
+            let name = name.unwrap_or_else(|| panic!("{file}: no job's name: {line}"));
+            jobs.push(Job {
+                at: format!("{file}, {name}"),
+                name: name.to_owned(),
+                lines: Vec::new(),
+            });
+        } else {
+            let job = jobs.last_mut();
+            let job = job.unwrap_or_else(|| panic!("{file}: a line before a job: {line}"));
+            job.lines.push(line);
+        }
+    }
+    assert!(!jobs.is_empty(), "{file} has jobs");
+    for job in &jobs {
+        only_keys(&job.at, &job.lines, 4, &OWN);
+    }
+    Workflow {
+        file: file.to_owned(),
+        head,
+        jobs,
+    }
+}
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn every_workflow() -> Vec<Workflow> {
+    let folder = std::fs::read_dir(workspace_root().join(".github/workflows")).unwrap();
+    let mut files: Vec<String> = folder
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    files.iter().map(|f| read(f)).collect()
+}
+
+#[test]
+fn a_push_or_a_pull_request_starts_a_workflow_and_nothing_else() {
+    for flow in every_workflow() {
+        let events: Vec<&str> = under(&flow.head, "on:")
+            .into_iter()
+            .filter(|l| !l.starts_with("   "))
+            .collect();
+        assert!(
+            !events.is_empty(),
+            "{}: `on:` stands alone on its line, with the events as keys under it",
+            flow.file
+        );
+        for event in events {
+            assert!(
+                EVENTS.contains(&event.trim_start()),
+                "{}: only push and pull_request start a workflow, not {event}",
+                flow.file
+            );
+        }
+    }
+}
+
+#[test]
+fn only_the_job_that_releases_has_rights_and_it_runs_on_a_hosted_machine() {
+    let mut with = Vec::new();
+    for flow in every_workflow() {
+        assert_eq!(
+            under(&flow.head, "permissions:"),
+            ["  contents: read"],
+            "{}: a job that needs more than reading says so itself",
+            flow.file
+        );
+        assert!(!flow.head.iter().any(|l| rights(l)), "{}", flow.file);
+        let set = under(&flow.head, "defaults:");
+        assert!(
+            set == ["  run:", "    shell: bash"]
+                || !flow.head.iter().any(|l| l.starts_with("defaults")),
+            "{}: the one default is a step's shell, bash",
+            flow.file
+        );
+        for job in &flow.jobs {
+            if job.says("permissions").is_some() {
+                let given = under(&job.lines, "    permissions:");
+                assert!(
+                    given == ["      contents: read"] || given == ["      contents: write"],
+                    "{}: its permissions are contents, read or write: {given:?}",
+                    job.at
+                );
+            }
+            if job.has_rights() {
+                assert_eq!(job.says("runs-on"), Some(HOSTED), "{}", job.at);
+                with.push(job.at.clone());
+            }
+        }
+    }
+    assert_eq!(
+        with,
+        ["release.yml, release"],
+        "the jobs that can write, have an environment or take a secret"
+    );
+}
+
+#[test]
+fn a_pull_request_of_this_repository_starts_the_jobs_and_so_does_a_push() {
+    let mut held = 0;
+    for flow in every_workflow() {
+        if !flow.head.iter().any(|l| l == "  pull_request:") {
+            continue;
+        }
+        for job in &flow.jobs {
+            if job.says("runs-on") != Some(HOSTED) {
+                let verify = flow.file == "verify.yml";
+                let when = if verify { VERIFY_IF } else { OF_OURS };
+                assert_eq!(job.says("if"), Some(when), "{}", job.at);
+                held += 1;
+            }
+        }
+    }
+    assert_eq!(held, 5, "the jobs a pull request starts");
+}
+
+#[test]
+fn the_gate_of_a_release_runs_every_check_and_nothing_goes_on_past_a_failure() {
+    let flow = read("release.yml");
+    let names: Vec<&str> = flow.jobs.iter().map(|j| j.name.as_str()).collect();
+    assert_eq!(names, JOBS);
+    for (job, uses) in flow.jobs.iter().zip(USES) {
+        let used: Vec<&str> = job
+            .lines
+            .iter()
+            .filter_map(|l| {
+                l.trim_start()
+                    .trim_start_matches("- ")
+                    .strip_prefix("uses: ")
+            })
+            .map(|l| l.split(" #").next().unwrap())
+            .collect();
+        assert_eq!(used, uses, "{}", job.at);
+        for line in job.steps().concat() {
+            let key = line
+                .strip_prefix("      - ")
+                .or(line.strip_prefix("        "));
+            let key = key.expect("a line of a step").split(':').next().unwrap();
+            assert!(
+                key.starts_with(' ') || ["name", "id", "uses", "with", "env", "run"].contains(&key),
+                "{}: a step runs always and stops the job when it fails: {line}",
+                job.at
+            );
+        }
+    }
+    let gate = &flow.jobs[1];
+    assert_eq!(gate.says("if"), None, "the gate runs for every tag");
+    assert_eq!(
+        gate.step("the gate"),
+        [
+            "      - name: the gate",
+            "        run: |",
+            "          case $TAG in",
+            "            *-alpha.*) scripts/verify.sh --alpha ;;",
+            "            *) scripts/verify.sh ;;",
+            "          esac",
+        ]
+    );
+    assert_eq!(
+        gate.step("the release's own checks")[1..],
+        ["        run: scripts/pack-release_test.sh"]
+    );
+}
+
+/// Each job looks at the tag itself, before anything else.
+#[test]
+fn every_job_of_a_release_begins_with_the_tag() {
+    let flow = read("release.yml");
+    let tag = "the tag is the program's version";
+    let commit = "the commit is the one the run is of";
+    let look = flow.jobs[1].script(tag);
+    assert_eq!(flow.jobs[1].named()[0], tag);
+    let lines: Vec<&str> = look.lines().collect();
+    assert!(
+        lines.len() == 3 && lines[0].starts_with("[[ $TAG =~ ^v[0-9]+"),
+        "{look}"
+    );
+    assert!(
+        lines[2].starts_with(r#"[ "v$version" = "$TAG" ] || {"#),
+        "{look}"
+    );
+    for line in [lines[0], lines[2]] {
+        assert!(line.ends_with(" >&2; exit 1; }"), "{line}");
+    }
+    for job in &flow.jobs[2..] {
+        assert_eq!(job.named()[..2], [commit, tag], "{}", job.at);
+        assert!(job.script(tag).starts_with(&look), "{}", job.at);
+        let same = job.script(commit);
+        assert!(
+            same.starts_with(r#"[ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || {"#)
+                && same.ends_with(" >&2; exit 1; }\n"),
+            "{same}"
+        );
+    }
+}
+
+/// The build has no key and no token, and hands over four files by name and
+/// four sums, one an output, taken last.
+#[test]
+fn the_job_that_builds_hands_over_four_packs_and_the_sum_of_each() {
+    let flow = read("release.yml");
+    let build = &flow.jobs[2];
+    assert_eq!(build.says("runs-on"), Some(HOSTED));
+    assert_eq!(build.says("if"), None, "the build runs for every tag");
+    assert_eq!(build.named(), BUILDS);
+    let given = PACKS.map(|(out, ..)| format!("      {out}: ${{{{ steps.sums.outputs.{out} }}}}"));
+    assert_eq!(under(&build.lines, "    outputs:"), given);
+    let tag = "${{ github.ref_name }}";
+    let files = packs(tag);
+    let paths = files
+        .iter()
+        .map(|f| format!("            ${{{{ runner.temp }}}}/dist/{f}"));
+    let mut upload: Vec<String> = [
+        "        with:",
+        "          name: packs",
+        "          path: |",
+    ]
+    .map(str::to_owned)
+    .into();
+    upload.extend(paths);
+    upload.extend(
+        [
+            "          if-no-files-found: error",
+            "          compression-level: 0",
+            "          overwrite: true",
+            "          retention-days: 7",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(
+        build.step("the packs go to the job that signs them")[2..],
+        upload
+    );
+    assert_eq!(build.step(SUMS)[1], "        id: sums");
+
+    let release = &flow.jobs[3];
+    let names = files.iter().map(|f| format!("        {f}"));
+    assert_eq!(
+        under(&release.lines, "      PACKS: |-"),
+        names.collect::<Vec<_>>()
+    );
+    let sums = PACKS.iter().zip(&files);
+    let sums =
+        sums.map(|((out, ..), f)| format!("        ${{{{ needs.build.outputs.{out} }}}}  {f}"));
+    assert_eq!(
+        under(&release.lines, "      SUMS: |-"),
+        sums.collect::<Vec<_>>()
+    );
+}
+
+/// The gate and the build see the tag's name and nothing else of the run.
+/// The steps of the release that hold a key or the token come last.
+#[test]
+fn a_job_of_a_release_reads_the_values_it_is_known_to_need() {
+    let flow = read("release.yml");
+    let tag = |e: &String| e == "github.ref_name";
+    let folder = |e: &String| e == "runner.temp";
+    let given = |e: &String, from: &str| PACKS.iter().any(|(out, ..)| *e == format!("{from}{out}"));
+    for job in &flow.jobs {
+        let release = job.name == "release";
+        let when = job
+            .says("if")
+            .map(|l| expressions(&[l]))
+            .unwrap_or_default();
+        let steps = job.steps();
+        let own = job.lines.iter().map(String::as_str);
+        let own: Vec<&str> = own.take_while(|l| *l != "    steps:").collect();
+        let keyed = if release {
+            steps.len() - KEYED
+        } else {
+            steps.len()
+        };
+        let mut plain = own;
+        plain.extend(steps[..keyed].concat());
+        for e in expressions(&plain) {
+            let known = tag(&e)
+                || when.contains(&e)
+                || (job.name == "build" && (folder(&e) || given(&e, "steps.sums.outputs.")))
+                || (release && (folder(&e) || given(&e, "needs.build.outputs.")));
+            assert!(known, "{}: a value not known here: {e}", job.at);
+        }
+        for step in &steps[keyed..] {
+            for e in expressions(step) {
+                let known = ["github.token", "github.repository"].contains(&e.as_str())
+                    || (e.starts_with("secrets.INDUSTRY_") && NAMED.contains(&&e[8..]));
+                assert!(known, "{}: a value not known here: {e}", step[0]);
+            }
+        }
+    }
+}
+
+/// The job that releases takes the image's own tools and minisign, and runs no
+/// program of the repository or of the packs.
+#[test]
+fn the_job_that_releases_has_these_steps_and_runs_no_program_of_the_repository() {
+    let flow = read("release.yml");
+    let release = &flow.jobs[3];
+    assert_eq!(release.named(), STEPS);
+    assert_eq!(
+        release.step("the packs, from the job that built them")[2..],
+        [
+            "        with:",
+            "          name: packs",
+            "          path: ${{ runner.temp }}/packs",
+        ]
+    );
+
+    let mut left = None;
+    for line in &release.lines {
+        let at = line.len() - line.trim_start().len();
+        if left.is_some_and(|left| at > left) {
+            // A value of several lines stands further in than its name.
+            if left.is_some_and(|left| at == left + 2) {
+                let name = line.trim_start().split(':').next().unwrap();
+                assert!(NAMED.contains(&name), "a name not known here: {line}");
+            }
+        } else {
+            left = line.trim_start().starts_with("env:").then_some(at);
+            assert!(
+                left.is_none() || line.ends_with("env:"),
+                "one a line: {line}"
+            );
+        }
+    }
+
+    let mut reads = Vec::new();
+    for line in release.steps().concat() {
+        let code = line.trim_start();
+        if line.starts_with("          ") {
+            for word in PROGRAMS {
+                assert!(!code.contains(word), "a program of the repository: {line}");
+            }
+            let read_in = [". ", "sh ", "$", "\"$"]
+                .iter()
+                .any(|s| code.starts_with(s))
+                || ["; . ", "& . ", "| . ", "(. "]
+                    .iter()
+                    .any(|s| code.contains(s));
+            assert!(!read_in, "a file is read in or run: {line}");
+        }
+        if ["crates/", "deploy/", "vendor/"]
+            .iter()
+            .any(|f| code.contains(f))
+        {
+            reads.push(code);
+        }
+        for file in ["GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE"] {
+            assert!(!code.contains(file), "{line}");
+        }
+        if code.contains("GITHUB_ENV") {
+            let name = |n: &str| {
+                code.starts_with(&format!("echo \"{n}=")) && code.ends_with(r#"" >>"$GITHUB_ENV""#)
+            };
+            assert!(
+                LEFT.iter().any(|n| name(n)),
+                "a name not known here: {line}"
+            );
+        }
+    }
+    assert_eq!(reads, READS, "what it reads of the repository");
+}
+
+/// A run of a step of release.yml by itself, as the runner starts it.
+struct Case {
+    at: testing::TestDir,
+    sums: String,
+}
+
+const TAG: &str = "v9.9.9-rc.1";
+
+impl Case {
+    /// Four packs as the build leaves them, taken by their sums, which come
+    /// from the build's own step.
+    fn new(flow: &Workflow) -> Case {
+        let at = testing::TestDir::new("workflows-packs");
+        let sums = String::new();
+        let mut case = Case { at, sums };
+        std::fs::create_dir(case.at.join("dist")).unwrap();
+        for pack in packs(TAG) {
+            std::fs::write(
+                case.at.join("dist").join(&pack),
+                format!("the bytes of {pack}"),
+            )
+            .unwrap();
+        }
+        let (ok, said) = case.run(&flow.jobs[2].script(SUMS));
+        assert!(ok, "{said}");
+        let given = std::fs::read_to_string(case.at.join("output")).unwrap();
+        let given: Vec<(&str, &str)> = given.lines().map(|l| l.split_once('=').unwrap()).collect();
+        assert_eq!(
+            given.iter().map(|g| g.0).collect::<Vec<_>>(),
+            PACKS.map(|p| p.0)
+        );
+        let line = |(g, f): (&(&str, &str), String)| format!("{}  {f}", g.1);
+        case.sums = given
+            .iter()
+            .zip(packs(TAG))
+            .map(line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::rename(case.at.join("dist"), case.at.join("packs")).unwrap();
+        case
+    }
+
+    fn run(&self, script: &str) -> (bool, String) {
+        let file = self.at.join("step.sh");
+        std::fs::write(&file, script).unwrap();
+        let out = Command::new("bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail"])
+            .arg(&file)
+            .env("TAG", TAG)
+            .env("PACKS", packs(TAG).join("\n"))
+            .env("SUMS", &self.sums)
+            .env("RUNNER_TEMP", &*self.at)
+            .env("DIST", self.at.join("dist"))
+            .env("GITHUB_OUTPUT", self.at.join("output"))
+            .output()
+            .unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&said).into_owned(),
+        )
+    }
+
+    fn pack(&self, folder: &str, at: usize) -> PathBuf {
+        self.at.join(folder).join(&packs(TAG)[at])
+    }
+}
+
+type Fault = (&'static str, fn(&mut Case), &'static str);
+
+#[test]
+fn the_release_takes_the_four_packs_of_the_build_and_no_others() {
+    let flow = read("release.yml");
+    let take = flow.jobs[3].script(TAKE);
+    let case = Case::new(&flow);
+    let (ok, said) = case.run(&take);
+    assert!(ok, "{said}");
+    for (at, pack) in packs(TAG).iter().enumerate() {
+        let sum = std::fs::read_to_string(case.at.join("dist").join(format!("{pack}.sha256")));
+        assert_eq!(sum.unwrap().trim_end(), case.sums.lines().nth(at).unwrap());
+    }
+
+    let (names, sum, bytes) = (
+        "these are not the four packs",
+        "not one sum for each",
+        "FAILED",
+    );
+    let faults: [Fault; 10] = [
+        ("a pack is changed", |c| add(&c.pack("packs", 3)), bytes),
+        (
+            "two packs are swapped",
+            |c| {
+                std::fs::rename(c.pack("packs", 0), c.at.join("x")).unwrap();
+                std::fs::rename(c.pack("packs", 1), c.pack("packs", 0)).unwrap();
+                std::fs::rename(c.at.join("x"), c.pack("packs", 1)).unwrap();
+            },
+            bytes,
+        ),
+        (
+            "a file is too many",
+            |c| add(&c.at.join("packs/more.tar.gz")),
+            names,
+        ),
+        (
+            "a hidden file is too many",
+            |c| add(&c.at.join("packs/.more")),
+            names,
+        ),
+        (
+            "a folder is too many",
+            |c| std::fs::create_dir(c.at.join("packs/more")).unwrap(),
+            names,
+        ),
+        (
+            "a pack is missing",
+            |c| std::fs::remove_file(c.pack("packs", 2)).unwrap(),
+            names,
+        ),
+        (
+            "a link stands for a pack",
+            |c| {
+                std::fs::rename(c.pack("packs", 0), c.at.join("x")).unwrap();
+                std::os::unix::fs::symlink(c.at.join("x"), c.pack("packs", 0)).unwrap();
+            },
+            names,
+        ),
+        ("a sum is empty", |c| c.sums = c.sums[64..].to_owned(), sum),
+        ("a sum is short", |c| c.sums = c.sums[1..].to_owned(), sum),
+        (
+            "a sum has two lines",
+            |c| c.sums = format!("{}  more.tar.gz\n{}", &c.sums[..64], c.sums),
+            sum,
+        ),
+    ];
+    for (what, fault, words) in faults {
+        let mut case = Case::new(&flow);
+        fault(&mut case);
+        let (ok, said) = case.run(&take);
+        assert!(!ok && said.contains(words), "{what}: {said}");
+    }
+}
+
+/// The signing step looks at the files again before it looks for the key: with
+/// none here, nine right files bring it as far as that.
+#[test]
+fn the_key_comes_after_the_nine_files_are_looked_at_again() {
+    let flow = read("release.yml");
+    let release = &flow.jobs[3];
+    let (take, sign) = (release.script(TAKE), release.script(SIGN));
+    let names = "these are not the 9 files";
+    let faults: [Fault; 5] = [
+        (
+            "the nine files",
+            |_| (),
+            "INDUSTRY_MINISIGN_SECRET_KEY is not set",
+        ),
+        (
+            "a pack is too many",
+            |c| add(&c.at.join("dist/tehas-industry-v9.9.8-linux-x86_64.tar.gz")),
+            names,
+        ),
+        (
+            "the installer is missing",
+            |c| std::fs::remove_file(c.at.join("dist/install")).unwrap(),
+            names,
+        ),
+        (
+            "a sum's file is missing",
+            |c| {
+                let sum = format!("{}.sha256", c.pack("dist", 0).display());
+                std::fs::remove_file(sum).unwrap();
+            },
+            names,
+        ),
+        ("a pack is changed", |c| add(&c.pack("dist", 0)), "FAILED"),
+    ];
+    for (what, fault, words) in faults {
+        let mut case = Case::new(&flow);
+        let (ok, said) = case.run(&take);
+        assert!(ok, "{said}");
+        add(&case.at.join("dist/install"));
+        fault(&mut case);
+        let (ok, said) = case.run(&sign);
+        assert!(!ok && said.contains(words), "{what}: {said}");
+        let key = "is not set";
+        assert_eq!(said.contains(key), words.contains(key), "{what}: {said}");
+    }
+}
+
+/// Adds a byte to a file, and makes the file where there is none.
+fn add(file: &Path) {
+    let mut bytes = std::fs::read(file).unwrap_or_default();
+    bytes.push(b'x');
+    std::fs::write(file, bytes).unwrap();
+}

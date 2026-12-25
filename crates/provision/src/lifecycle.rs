@@ -19,11 +19,12 @@ use crate::incus::factory::{
     Backend, Factory, Output, installed_tehas, installed_tehas_script, no_program, stop_by_hand,
 };
 use crate::installed::{self, Install};
+use crate::layout::{Layout, as_root};
 use crate::machines::{
     Did, Ended, Fault, Force, GuestCommand, Ids, MachineState, Machines, Note, Refusal, Run,
     Target, Who,
 };
-use settings::FactoryChange;
+use settings::{FactoryChange, Locked};
 
 /// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
 /// the whole call, and while a cycle runs tehas waits all of this, so what is
@@ -354,7 +355,40 @@ pub async fn drain<B: Backend>(
         Some(_) => Err(f.to_string()),
         None => Ok(Idle::NoInstance),
     };
-    drain_then(backend, name, bound, say, idle, &mut || {}, &mut || {}).await
+    drain_then(backend, name, bound, say, idle, &mut || {}, &mut || {})
+        .await
+        .map_err(|e| e.undrain_named(name))
+}
+
+/// Why [`drain_then`] did not end drained.
+enum DrainStopped {
+    /// The wait ran out: the drain stands, and cycles still run.
+    Waiting(String),
+    Failed(String),
+}
+
+impl DrainStopped {
+    fn why(self) -> String {
+        match self {
+            DrainStopped::Waiting(why) | DrainStopped::Failed(why) => why,
+        }
+    }
+
+    /// Its words, with the way out of a drain that stands.
+    fn undrain_named(self, name: &str) -> String {
+        match self {
+            DrainStopped::Waiting(why) => {
+                format!("{why} (industry factory undrain {name} clears it)")
+            }
+            DrainStopped::Failed(why) => why,
+        }
+    }
+}
+
+impl From<String> for DrainStopped {
+    fn from(why: String) -> DrainStopped {
+        DrainStopped::Failed(why)
+    }
 }
 
 /// `drain`, with `idle` to say why a factory that never came up runs no
@@ -371,7 +405,7 @@ async fn drain_then<B: Backend>(
     idle: impl Fn(&ReadFailure) -> Result<Idle, String>,
     placed: &mut impl FnMut(),
     asked: &mut impl FnMut(),
-) -> Result<(), String> {
+) -> Result<(), DrainStopped> {
     // The limit read says both who holds the factory and whether the
     // factory ever came up: a machine whose create stopped before the
     // instance was pushed answers with its own words for it, and has no
@@ -390,10 +424,10 @@ async fn drain_then<B: Backend>(
             });
             return Ok(());
         }
-        Err(f) => return Err(f.to_string()),
+        Err(f) => return Err(f.to_string().into()),
         Ok(shown) => match held_by(&shown.limit) {
-            Held::Person(reason) => return Err(person(&reason)),
-            Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned()),
+            Held::Person(reason) => return Err(person(&reason).into()),
+            Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned().into()),
             Held::No | Held::Drain => {}
         },
     }
@@ -425,12 +459,12 @@ async fn drain_then<B: Backend>(
         let now = tokio::time::Instant::now();
         let waited = now - began;
         if waited >= bound {
-            return Err(format!(
+            return Err(DrainStopped::Waiting(format!(
                 "{} still running after {}: stopped waiting, but the drain stays in place \
-                 and no cycle was stopped (industry factory undrain {name} clears it)",
+                 and no cycle was stopped",
                 issues(&d.running),
                 minutes(waited),
-            ));
+            )));
         }
         if last.as_ref() != Some(&d.running) {
             say(&format!(
@@ -473,7 +507,8 @@ pub async fn drain_held<R: Runner, B: Backend>(
         },
         &mut || {},
     )
-    .await;
+    .await
+    .map_err(|e| e.undrain_named(name));
     if let Some(Err(e)) = kept {
         say(&format!(
             "{e}; the drain holds, but the sweep will not show why"
@@ -1478,18 +1513,22 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // gateway. A `--tag` is asked here, before the client files are read: on
     // the way back to such a release the cure is to take the settings out,
     // never to mend the files.
-    let refuse_pair =
-        |to: &str| create::refuse_pair(f, &runner.kit_words(), to).map_err(Stop::Settings);
+    // A 2.0 target reads none of the pair, so there the question takes the
+    // release the factory runs, which is then read here and not again.
+    let mut runs = None;
+    let words = runner.kit_words();
     if let Some(tag) = tag {
-        refuse_pair(tag)?;
+        refuse_pair_at(backend, f, &words, tag, &mut runs).await?;
     }
     // The pushes write the upstream: with the word open and no upstream to
     // give, the upgrade stops here, before anything is asked, drained or
     // pushed, rather than after the move. Which push carries the four lines is
     // the tag's of the release that reads it (`create::upstream_push`).
     // A file's tag that refuses the pair is left to the question of the target
-    // below, which says to take the pair out where that tag is the target.
-    if refuse_pair(&f.tag).is_ok() {
+    // below, which says to take the pair out where that tag is the target. A
+    // `--tag` of 2.0 reads no client file, so none is asked for here.
+    let unread = tag.is_some_and(|tag| create::pair_unread_at(f, &words, tag));
+    if !unread && create::refuse_pair(f, &words, &f.tag).is_ok() {
         create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
     }
     // The archive job's settings before anything is written or asked: a
@@ -1524,7 +1563,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     check_supported(tag.unwrap_or(&f.tag)).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
     // The same question of a target that no `--tag` gave: the file's tag, or
     // the newest release the factory just named.
-    refuse_pair(tag.unwrap_or(&f.tag))?;
+    refuse_pair_at(backend, f, &words, tag.unwrap_or(&f.tag), &mut runs).await?;
     // The pushes write the upstream: with the word open, no upstream to
     // give, or no client certificate and key to push on the path, the
     // upgrade stops here, before the bump, the drain, every push and
@@ -1541,7 +1580,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // Without a drain nothing is pushed, so a move off the upstream path is
     // refused here, before the bump and before anything is touched.
     let running = if target.no_drain {
-        let from = installed_tag(backend, name).await.map_err(Stop::Failed)?;
+        let from = runs_now(backend, name, &mut runs).await?;
         no_drain_keeps_path(
             settings,
             f,
@@ -1585,7 +1624,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             }
         ) =>
         {
-            let from = installed_tag(backend, name).await.map_err(Stop::Failed)?;
+            let from = runs_now(backend, name, &mut runs).await?;
             if let Some(running) = from.as_deref() {
                 create::upstream_push(settings, f, &runner.kit_words(), running)
                     .map_err(Stop::Settings)?;
@@ -1593,8 +1632,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
             Some(from)
         }
         // The archive's question below needs it from a checkout too.
-        None if job.is_some() => Some(installed_tag(backend, name).await.map_err(Stop::Failed)?),
-        None => None,
+        None if job.is_some() => Some(runs_now(backend, name, &mut runs).await?),
+        None => runs,
     };
     // Whether the host's Incus copies a history, and the history takes one,
     // before the bump and the drain, and only of an upgrade that will copy:
@@ -1639,9 +1678,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
             }
         ) {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
-        let apps = create::FactoryApp::of(runner, settings, f, &all)
+        let to_now = tag.unwrap_or(&f.tag);
+        let apps = create::FactoryApp::of(runner, settings, f, to_now, &all)
             .map_err(|e| Stop::Failed(e.into()))?;
-        let words = runner.kit_words();
         // The three credential calls of the gateway road, with the other
         // pre-bump checks and before every write. A refusal at any of the
         // three stops the upgrade here, before the bump, the drain and
@@ -1654,7 +1693,6 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 .map_err(Stop::Settings)
                 .map(|pair| pair.is_some())
         };
-        let to_now = tag.unwrap_or(&f.tag);
         let target_road = on_path(to_now)?;
         let mut on_road = target_road;
         if let Some(running) = running.as_ref().and_then(|r| r.as_deref()) {
@@ -1677,16 +1715,16 @@ pub async fn upgrade<R: Runner, B: Backend>(
         // resumed upgrade keeps its exception.
         let mut lines = None;
         let mut taken = None;
+        let settings::Backend::Incus { user, image, .. } = &settings.backend;
+        let size = &f.limits;
+        let m = create::Machine {
+            name,
+            user,
+            image,
+            cpus: size.cpus,
+            memory_gib: size.memory_gib,
+        };
         if target_road {
-            let settings::Backend::Incus { user, image, .. } = &settings.backend;
-            let size = &f.limits;
-            let m = create::Machine {
-                name,
-                user,
-                image,
-                cpus: size.cpus,
-                memory_gib: size.memory_gib,
-            };
             let ids = create::ids(runner, &m).map_err(Stop::Failed)?;
             let names = create::upstream_push(settings, f, &words, to_now)
                 .map_err(Stop::Settings)?
@@ -1754,6 +1792,43 @@ pub async fn upgrade<R: Runner, B: Backend>(
         } else {
             (None, None)
         };
+        // Last, so that as little as can be stands between these reads and
+        // the drain (tehas-app/tehas-industry#3190).
+        if let Some(from) = running.as_ref().and_then(Option::as_deref)
+            && is_way_back(from, to_now)
+        {
+            let ids = create::ids(runner, &m).map_err(Stop::Failed)?;
+            takes_a_release(f).map_err(Stop::Settings)?;
+            // A run that stopped after its push left the settings it pushed
+            // on the machine. The factory's own check reads them, and one
+            // that this run is to put right with its push can fail it: so it
+            // is not asked where such a run may have been and the factory is
+            // drained anyway. A setting that tehas refuses outright does not
+            // come this far: `tehas api` ends 78 on it too.
+            let drained = held(backend, name).await.map_err(Stop::Failed)? == Held::Drain;
+            let pushed = may_have_pushed(runner, name, drained);
+            let mut read = way_back_token(runner, f, (apps.app.id, &all), say);
+            if pushed && drained {
+                say(&format!(
+                    "{name} is drained, and an earlier upgrade may have left its settings on it: its own check of the releases is left out, so the update can still fail to read them; leave {name} drained then, and run the same command again"
+                ));
+            } else if read.is_ok() {
+                read = way_back_list(runner, &m, ids, say);
+                // Undrained since: that its check fails can be the doing of
+                // what the stopped run pushed.
+                if let (Err(e), true) = (&mut read, pushed) {
+                    e.push_str(&format!(
+                        ". An earlier upgrade of it did not end, and may have left a wrong setting on its machine: then put that right, drain the factory (sudo industry factory drain {name}) and go on"
+                    ));
+                }
+            }
+            read.map_err(|e| {
+                Stop::Failed(format!(
+                    "{e}. The way back from {from} to {to_now} stops before its drain: this run changed nothing, and the factory is as it was. Run the command again once the cause is gone"
+                ))
+            })?;
+            taken = Some(ids);
+        }
         Some(PreBump {
             _work: work,
             dir,
@@ -1773,12 +1848,17 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let own = if pre.is_none() && !target.no_drain && f.app.is_some() {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
         Some(
-            create::FactoryApp::of(runner, settings, f, &all)
+            create::FactoryApp::of(runner, settings, f, tag.unwrap_or(&f.tag), &all)
                 .map_err(|e| Stop::Failed(e.into()))?,
         )
     } else {
         None
     };
+    if runner.interrupted() {
+        return Err(Stop::Failed(
+            "interrupted before it changed anything".to_owned(),
+        ));
+    }
     let wrote = match tag {
         Some(tag) => bump_tag(repo, name, tag, say)?,
         None => false,
@@ -1833,6 +1913,146 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
     }
     done
+}
+
+/// The release the factory `name` runs, asked of it once in a command and
+/// kept in `runs`.
+async fn runs_now<B: Backend>(
+    backend: &B,
+    name: &str,
+    runs: &mut Option<Option<String>>,
+) -> Result<Option<String>, Stop> {
+    if runs.is_none() {
+        *runs = Some(installed_tag(backend, name).await.map_err(Stop::Failed)?);
+    }
+    Ok(runs.clone().flatten())
+}
+
+/// Refuse the client pair of `f` for the target `to` where the factory cannot
+/// keep it there ([`create::refuse_pair`]), or comes down with it to a 2.0
+/// release ([`create::refuse_pair_down_to_2_0`]).
+async fn refuse_pair_at<B: Backend>(
+    backend: &B,
+    f: &settings::Factory,
+    words: &[&str],
+    to: &str,
+    runs: &mut Option<Option<String>>,
+) -> Result<(), Stop> {
+    create::refuse_pair(f, words, to).map_err(Stop::Settings)?;
+    if create::pair_unread_at(f, words, to) {
+        // A tag industry does not manage is refused with no question asked.
+        check_supported(to).map_err(|e| Stop::Settings(format!("{}: {e}", f.name)))?;
+        let runs = runs_now(backend, &f.name, runs).await?;
+        create::refuse_pair_down_to_2_0(f, runs.as_deref(), to).map_err(Stop::Settings)?;
+    }
+    Ok(())
+}
+
+/// Whether a move from `from` to `to` leaves the 2.2 line for a release
+/// before it.
+fn is_way_back(from: &str, to: &str) -> bool {
+    create::crosses_2_2(from) && !create::crosses_2_2(to)
+}
+
+/// Whether an upgrade of `name` may have pushed its settings and stopped
+/// after it, the factory `drained` or not as this run finds it. An upgrade
+/// begins the record of the install before it pushes, whoever set the drain,
+/// and ends it with the install. No record, as an industry before v2.2.2
+/// leaves it, or one that does not read, says nothing: then the drain that
+/// stands may be of such an upgrade (tehas-app/tehas-industry#3190).
+fn may_have_pushed<R: Runner>(runner: &R, name: &str, drained: bool) -> bool {
+    match installed::read(runner, name) {
+        Ok(Some(Install::Begun(_))) => true,
+        Ok(Some(Install::Done(_))) => false,
+        Ok(None) | Err(_) => drained,
+    }
+}
+
+/// Refuse a way back of a factory whose settings make its updates come from
+/// anything but a release, as from its platform checkout: its `tehas update
+/// --to` refuses then, after the drain.
+fn takes_a_release(f: &settings::Factory) -> Result<(), String> {
+    let file = f.dir.join("instance.env");
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    match settings::env_value(&text, "TEHAS_UPDATE_FROM").as_deref() {
+        None | Some("" | "release") => Ok(()),
+        Some(from) => Err(format!(
+            "{}: TEHAS_UPDATE_FROM={from}: with it the factory's update takes no release. Take the line out and commit that. Nothing was changed",
+            file.display()
+        )),
+    }
+}
+
+/// How long `tehas update --check` may take on a factory at work.
+const UPDATE_CHECK_BOUND: Duration = Duration::from_secs(10 * 60);
+
+/// The first of the two reads of the code host that a way back makes while
+/// the factory still runs with its settings as they were: a token with the
+/// key the factory is about to be given, `id` and the key in `tokens`, asked
+/// from this host since the factory has no key yet. The other is
+/// [`way_back_list`]. After the drain a failed one leaves the factory
+/// drained, and one that ran behind the gateway has no way to the code host
+/// left by then, so it could not be let go on either
+/// (tehas-app/tehas-industry#3190).
+///
+/// The factory's own `tehas update` reads both again, for it takes no answer
+/// from outside, and three more that it has no command for: the ids of the
+/// accounts, the plugin's package and the release's files. So a code host
+/// that stops answering after this still leaves the factory drained.
+fn way_back_token<R: Runner>(
+    runner: &R,
+    f: &settings::Factory,
+    (id, tokens): (u64, &str),
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    say("ask the code host what the way back will read, before the drain");
+    let key = match f.app {
+        Some(_) => settings::factory_app_key(tokens, &f.name)?,
+        None => settings::app_key(tokens)?,
+    };
+    crate::releases::key_gets_a_token(runner, f, id, &key)
+}
+
+/// The second read ([`way_back_token`]): the list of the releases, by the
+/// factory's own `tehas update --check`, which changes nothing. It prints
+/// the notes of the releases too: a check that says more than
+/// [`create::ANSWER_MAX`] is ended, and the way back stops before the drain.
+fn way_back_list<R: Runner>(
+    runner: &R,
+    m: &create::Machine<'_>,
+    ids: Ids,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let args = factory_api::factory::update_check_args().join(" ");
+    let home = m.home();
+    let script = crate::incus::factory::tehas_script(&home, &args);
+    let unread = |why: &str| {
+        // The factory's user decides what the command says.
+        let why: String = why.chars().filter(|c| !c.is_control()).collect();
+        format!(
+            "the factory did not read the list of the releases: tehas {args}: {why} (run it as {} on the machine of {} to see all it says)",
+            m.user, m.name
+        )
+    };
+    let cmd = ["bash", "-c", &script];
+    let ran =
+        create::ask_as_user_within(runner, m, ids, &cmd, UPDATE_CHECK_BOUND, create::ANSWER_MAX)
+            .map_err(|e| unread(&e))?;
+    let status = match ran.ended {
+        Ended::Exit(code) => Some(code),
+        _ => None,
+    };
+    if factory_api::factory::update_check_failed(status, &ran.stdout) {
+        return Err(unread(&ran.failure()));
+    }
+    // The upgrade pushes the settings as they are now over that one.
+    if status == Some(78) {
+        say(&format!(
+            "the way back goes on: the settings on the machine are replaced, though {}",
+            unread(&ran.failure())
+        ));
+    }
+    Ok(())
 }
 
 /// Refuse `--no-drain` while `words` open the adapter upstream, on the path
@@ -2064,13 +2284,15 @@ async fn move_at<R: Runner, B: Backend>(
     // the four lines are already gone, and the same key pushed twice does
     // no harm. A factory naming its pair asked for the path and is refused
     // without it, never keyed; one running a release that takes no upstream
-    // kept its key all along.
+    // kept its key all along, unless its install there did not finish: a way
+    // back to it may have stopped with the key away.
     let key = match (no_drain, source, runner.kit_words()) {
         (false, settings::Source::Release { .. }, words)
             if words.contains(&factory_api::ADAPTER_UPSTREAM)
                 && f.adapter_client_cert.is_none()
                 && f.adapter_client_key.is_none()
-                && from.as_deref().is_some_and(create::takes_upstream) =>
+                && (stands == Standing::Unfinished
+                    || from.as_deref().is_some_and(create::takes_upstream)) =>
         {
             let p = pre.ok_or_else(|| {
                 format!("{name}: the upgrade carried no key of the adapter's app")
@@ -2092,8 +2314,25 @@ async fn move_at<R: Runner, B: Backend>(
     // A drain an earlier upgrade left is this upgrade's to clear; any other
     // drain held before is a person's, and stays.
     let persons = before == Held::Drain && !upgrade_drained(runner, name);
+    // A factory at its target before 2.2 whose install did not finish may have
+    // come from the 2.2 line, which the machine no longer tells. The same
+    // command ends that install, as it does one of an upgrade within 2.1.
+    let back = from.as_deref().is_some_and(|from| is_way_back(from, to))
+        || (stands == Standing::Unfinished && !create::crosses_2_2(to));
     let stays = if no_drain {
         String::new()
+    } else if back {
+        // Its settings no longer name the gateway once they are pushed, so
+        // an undrain is no way out for a factory that ran behind it, also
+        // where the drain is a person's to clear.
+        let until = if persons {
+            ""
+        } else {
+            " until an upgrade succeeds"
+        };
+        format!(
+            "; the factory stays drained{until}: leave it drained, and run the same command again once the cause is gone"
+        )
     } else if persons {
         "; the factory stays drained".to_owned()
     } else {
@@ -2102,6 +2341,9 @@ async fn move_at<R: Runner, B: Backend>(
         )
     };
     let stays = stays.as_str();
+    // Whether an earlier run of this move may have pushed its settings:
+    // an undrain is then no way out either, whatever this run's drain does.
+    let pushed_before = !no_drain && back && may_have_pushed(runner, name, before == Held::Drain);
     // The size is only for the Machine; nothing here changes it.
     let size = &f.limits;
     let m = create::Machine {
@@ -2142,17 +2384,35 @@ async fn move_at<R: Runner, B: Backend>(
         }
         let mut placed = false;
         let mut asked = false;
-        let drained = drain_then(
-            backend,
-            name,
-            DRAIN_FOR,
-            say,
-            |f| idle(runner, name, f),
-            &mut || placed = true,
-            &mut || asked = true,
-        )
-        .await;
+        let drain = async {
+            drain_then(
+                backend,
+                name,
+                DRAIN_FOR,
+                say,
+                |f| idle(runner, name, f),
+                &mut || placed = true,
+                &mut || asked = true,
+            )
+            .await
+        };
+        let drained = tokio::select! {
+            biased;
+            done = drain => done,
+            () = interrupted(runner) => {
+                let why = format!("interrupted while it drained: {name} is drained or may be");
+                Err(DrainStopped::Waiting(why))
+            }
+        };
         if let Err(e) = drained {
+            let e = if pushed_before && (asked || before == Held::Drain) {
+                format!(
+                    "{}; leave the factory drained, and run the same command again once the cause is gone",
+                    e.why()
+                )
+            } else {
+                e.undrain_named(name)
+            };
             // The mark comes off only when no drain stood before this run
             // and `tehas drain` never ran, so none can stand now. A drain
             // that stands and only ran out of its wait keeps it, as does
@@ -2168,6 +2428,11 @@ async fn move_at<R: Runner, B: Backend>(
                 })?;
             } else if !persons && !placed {
                 say("the drain may stand, so the upgrade's mark stays on it");
+                if pushed_before {
+                    return Err(format!(
+                        "{e}; the drain may stand, so the upgrade's mark stays on it"
+                    ));
+                }
                 return Err(format!(
                     "{e}; the drain may stand, so the upgrade's mark stays on it (industry factory upgrade {name} finishes the upgrade, industry factory undrain {name} clears both)"
                 ));
@@ -2351,8 +2616,7 @@ async fn move_at<R: Runner, B: Backend>(
         // under its 2.1 name again, after the update and before the install
         // starts the units of the older release, which reads that name alone
         // (tehas-app/tehas-industry#3191).
-        if from.as_deref().is_some_and(create::crosses_2_2)
-            && !create::crosses_2_2(to)
+        if from.as_deref().is_some_and(|from| is_way_back(from, to))
             && let Some(pem) = key.as_deref()
         {
             create::put_app_key_back(runner, &m, pem, say).map_err(|e| format!("{e}{stays}"))?;
@@ -2377,7 +2641,7 @@ async fn move_at<R: Runner, B: Backend>(
             Some(ids) => ids,
             None => ids(runner, &m)?,
         };
-        run_steps(runner, &create::start_timers(&m, ids)?, &mut |l: &str| {
+        create::finish_steps(runner, &create::start_timers(&m, ids)?, &mut |l: &str| {
             say(l)
         })
     };
@@ -2538,6 +2802,76 @@ async fn move_at<R: Runner, B: Backend>(
     settle(backend, name, cleared.at(), say).await?;
     say(&cleared.said());
     Ok(())
+}
+
+/// Ends once the command is interrupted.
+async fn interrupted<R: Runner>(runner: &R) {
+    while !runner.interrupted() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Make the lock file of `project`'s creates and upgrades, as root: industry's
+/// user, whom the work runs as, may hold and write it, but the folder is
+/// root's, so no other file can come in its place.
+pub fn lock_place(l: &Layout, project: &str) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if !settings::is_name(project) {
+        return Err(format!("{project:?} is no factory's name"));
+    }
+    let at = l.factory_lock(project);
+    let dir = at.parent().unwrap_or(&at);
+    let made = std::fs::create_dir_all(dir).and_then(|()| {
+        let (m, root) = (std::fs::symlink_metadata(dir)?, l.root.metadata()?.uid());
+        if !m.is_dir() || m.uid() != root {
+            return Err(std::io::Error::other("is not a folder of root's"));
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&at)
+    });
+    made.map_err(|e| format!("{}: {e}", dir.display()))?;
+    archive::owner(&l.home()).map_or(Ok(()), |industry| archive::give(&at, industry))
+}
+
+/// Take the one lock of a create or an upgrade of `project`. The process that
+/// does the work holds it, so the kernel frees it with that process. Held by
+/// another, it answers with the unit that one runs in, empty when the file
+/// names none. None for a user who is not root, where root has made no place
+/// for it ([`lock_place`]).
+pub fn change_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, Locked> {
+    if as_root(l) {
+        lock_place(l, project).map_err(Locked::Failed)?;
+    }
+    let group = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let mine = group.trim().rsplit('/').next().unwrap_or_default();
+    let at = l.factory_lock(project);
+    if !at.exists() {
+        // In a unit of root's making, root found no such factory a moment ago.
+        return if mine.starts_with("industry-factory-") {
+            Err(Locked::Failed(
+                "the settings changed as the command began: run it again".to_owned(),
+            ))
+        } else {
+            Ok(None)
+        };
+    }
+    let held = files::Lock::new().take(&at).map_err(|e| match e {
+        Locked::Held(at) => {
+            let mut unit = std::fs::read_to_string(at).unwrap_or_default();
+            // industry's user writes the file, and root shows it.
+            let odd = |c: char| !c.is_ascii_alphanumeric() && !"-_.@:".contains(c);
+            if unit.len() > 255 || unit.contains(odd) {
+                unit.clear();
+            }
+            Locked::Held(unit)
+        }
+        failed => failed,
+    })?;
+    std::fs::write(&at, mine).map_err(|e| Locked::Failed(format!("{}: {e}", at.display())))?;
+    Ok(Some(held))
 }
 
 /// Take the staged checkout out of `home`, the factory user's in `name`'s

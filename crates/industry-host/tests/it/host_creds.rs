@@ -9,10 +9,10 @@ use industry_host::creds::{doubts, layer, list, names, set, set_value, unset, un
 use provision::create::Runner;
 use provision::layout::Layout;
 use provision::{
-    Call, FakeMachines, Fault, GuestPath, Op, Output, Presence, Said, Service, Target, Times,
+    Call, Ended, FakeMachines, Fault, GuestPath, Op, Output, Presence, Ran, Refusal, Said, Service,
+    Target, Times,
 };
 
-#[derive(Default)]
 struct Fake {
     /// What `systemd-creds decrypt` prints.
     stored: RefCell<String>,
@@ -35,6 +35,72 @@ struct Fake {
     missing_units: Vec<&'static str>,
     /// The machines, the workshop's container among them.
     port: FakeMachines,
+    /// Another layer than the one under test, by its name, and its text; no
+    /// text is one that cannot be decrypted.
+    other: Option<(&'static str, Option<&'static str>)>,
+}
+
+impl Default for Fake {
+    fn default() -> Fake {
+        let port = FakeMachines::default();
+        port.guest(|_, run, _, files| looked(run, files));
+        Fake {
+            stored: RefCell::default(),
+            argv: RefCell::default(),
+            stdin: RefCell::default(),
+            restarts: RefCell::default(),
+            reset_fails: false,
+            probe: None,
+            cp: 0,
+            encrypt: 0,
+            missing_units: Vec::new(),
+            port,
+            other: None,
+        }
+    }
+}
+
+/// How a container answers which of some paths stand, a folder with content
+/// among them; None for any other run.
+fn looked(run: &provision::Run, files: &provision::Files) -> Option<Ran> {
+    let [_, ask, _, paths @ ..] = run.cmd.args() else {
+        return None;
+    };
+    if !ask.starts_with("for f; do if [ -e ") {
+        return None;
+    }
+    let there = |p: &&String| {
+        let under = format!("{p}/");
+        files
+            .keys()
+            .any(|at| at.as_str() == **p || at.as_str().starts_with(&under))
+    };
+    let stdout: String = paths
+        .iter()
+        .filter(there)
+        .map(|p| format!("{p}\n"))
+        .collect();
+    Some(Ran {
+        ended: Ended::Exit(0),
+        stdout: stdout.into_bytes(),
+        said: String::new(),
+    })
+}
+
+/// Whether `said` tells that a copy of `name` was taken out.
+fn told_taken(said: &[String], name: &str) -> bool {
+    let word = format!("{name} taken out of the workshop's container");
+    said.iter().any(|l| l.starts_with(&word))
+}
+
+impl Fake {
+    /// The other layer's text, when `args` decrypt that one.
+    fn of_other(&self, args: &[String]) -> Option<Option<&'static str>> {
+        let (layer, text) = self.other?;
+        args.get(1)
+            .is_some_and(|at| at.ends_with(&format!("/{layer}")))
+            .then_some(text)
+    }
 }
 
 impl Runner for Fake {
@@ -51,7 +117,10 @@ impl Runner for Fake {
             .borrow_mut()
             .push(format!("{program} {}", args.join(" ")));
         let stdout = match (program, args.first().map(String::as_str)) {
-            (_, Some("decrypt")) => self.stored.borrow().clone().into_bytes(),
+            (_, Some("decrypt")) => match self.of_other(args) {
+                Some(text) => text.unwrap_or_default().as_bytes().to_vec(),
+                None => self.stored.borrow().clone().into_bytes(),
+            },
             ("systemctl", Some("show")) => {
                 let unit = args.last().map(String::as_str).unwrap_or_default();
                 let state = if self.missing_units.contains(&unit) {
@@ -71,6 +140,9 @@ impl Runner for Fake {
             },
             ("cp", _) => (self.cp, if self.cp == 0 { "" } else { "No space left" }),
             ("systemd-creds", Some("encrypt")) if self.encrypt != 0 => (self.encrypt, "no TPM"),
+            ("systemd-creds", Some("decrypt")) if self.of_other(args) == Some(None) => {
+                (1, "no TPM")
+            }
             ("systemctl", Some("try-restart")) => {
                 self.restarts.borrow_mut().pop_front().unwrap_or((0, ""))
             }
@@ -1456,7 +1528,7 @@ fn an_unset_takes_the_workshops_copy_of_its_sign_in_away() {
                 let files = r.port.files(&workshop());
                 assert!(!files.contains_key(&copy), "{case}: {files:?}");
                 assert!(!files.contains_key(&half), "{case}: {files:?}");
-                assert!(!files.contains_key(&at(APPLIED)), "{case}: {files:?}");
+                assert_eq!(record(&r), unset_word(presence), "{case}");
                 // The other half of the sign-in is not this unset's.
                 assert!(files.contains_key(&kept), "{case}: {files:?}");
                 assert_eq!(
@@ -1465,10 +1537,7 @@ fn an_unset_takes_the_workshops_copy_of_its_sign_in_away() {
                     "{case}: {:?}",
                     r.port.calls()
                 );
-                assert!(
-                    said.contains(&format!("{name} taken out of the workshop's container")),
-                    "{case}: {said:?}"
-                );
+                assert!(told_taken(&said, name), "{case}: {said:?}");
                 assert!(
                     !said.iter().any(|l| l.contains("made-up")),
                     "{case}: {said:?}"
@@ -1544,4 +1613,1120 @@ fn a_copy_that_cannot_be_taken_away_is_an_error() {
     );
     // The layer is written all the same: the name is out of it.
     assert_eq!(*r.stored.borrow(), "");
+}
+
+const SECRETS: &str = "/var/lib/industry-workshop/secrets";
+const AGENT_KEYS: &str = "/var/lib/industry-workshop-agent/keys";
+const RELAY_KEY: &str = "/var/lib/industry-workshop-relay/gateway-key";
+const WORKSHOP_UNIT: &str = "industry-workshop.service";
+const RELAY_UNIT: &str = "industry-workshop-relay.service";
+
+/// Each kind of secret the workshop's container holds a copy of beside its
+/// sign-in: its name, every file that may hold it, the program that read it
+/// when it started.
+fn copied() -> Vec<(&'static str, Vec<String>, &'static str)> {
+    let in_secrets = |n: &str| format!("{SECRETS}/{n}");
+    let of_user = |n: &'static str| (n, vec![in_secrets(n)], WORKSHOP_UNIT);
+    let earlier = |n: &'static str| {
+        let at = vec![in_secrets(n), format!("{KEYS}/{n}")];
+        (n, at, WORKSHOP_UNIT)
+    };
+    let mcp = "INDUSTRY_MCP_KEY_ACME_WEB";
+    let gateway = "INDUSTRY_GATEWAY_KEY_MILLWRIGHT";
+    vec![
+        (
+            mcp,
+            vec![in_secrets(mcp), format!("{AGENT_KEYS}/{mcp}")],
+            WORKSHOP_UNIT,
+        ),
+        (
+            gateway,
+            vec![RELAY_KEY.to_owned(), in_secrets(gateway)],
+            RELAY_UNIT,
+        ),
+        of_user("INDUSTRY_ANNEX_OBEYA_KEY"),
+        of_user("INDUSTRY_WORKSHOP_SENDER_WORK_SESSION"),
+        earlier("INDUSTRY_GITHUB_CLIENT_SECRET"),
+        earlier("INDUSTRY_ADAPTER_CLIENT_SECRET"),
+        earlier("INDUSTRY_OBEYA_KEY"),
+        earlier("INDUSTRY_WIZARD_KEY"),
+    ]
+}
+
+/// The name a put of `path` writes first.
+fn cut(path: &str) -> String {
+    let (dir, file) = path.rsplit_once('/').unwrap();
+    format!("{dir}/.{file}.new")
+}
+
+/// A host whose layer holds `name`, with a made-up value, and whose workshop
+/// holds a copy at each of `files`, whole and cut, beside another secret's.
+fn holding(name: &str, files: &[String], presence: Presence) -> Fake {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = format!("{name}=made-up-value\nB=2\n");
+    r.port.machine(&workshop(), presence);
+    for f in files {
+        r.port.file(&workshop(), &at(f), b"made-up-value\n");
+        r.port.file(&workshop(), &at(&cut(f)), b"made-up-value\n");
+    }
+    for f in others() {
+        r.port.file(&workshop(), &at(&f), b"made-up-other\n");
+    }
+    r.port.file(&workshop(), &at(APPLIED), b"0123abcd\n");
+    r
+}
+
+/// Files in the same folders that no unset of these tests names.
+fn others() -> Vec<String> {
+    vec![
+        format!("{SECRETS}/INDUSTRY_MCP_KEY_OTHER"),
+        format!("{AGENT_KEYS}/INDUSTRY_MCP_KEY_OTHER"),
+        format!("{SECRETS}/INDUSTRY_WORKSHOP_GATE_KEY"),
+        format!("{KEYS}/INDUSTRY_ADAPTER_APP_KEY"),
+    ]
+}
+
+/// The units restarted in the workshop's container, in order.
+fn restarted(r: &Fake) -> Vec<String> {
+    r.port
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            Call::Exec(t, run, _) if *t == workshop() && run.cmd.program() == "systemctl" => {
+                match run.cmd.args() {
+                    [verb, unit] if verb == "try-restart" => Some(unit.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What stands in the workshop's container beside the record.
+fn left(r: &Fake) -> Vec<String> {
+    r.port
+        .files(&workshop())
+        .keys()
+        .map(|p| p.as_str().to_owned())
+        .filter(|p| p != APPLIED)
+        .collect()
+}
+
+/// The record of what the workshop applied, or of an unset that finished.
+fn record(r: &Fake) -> Option<String> {
+    let files = r.port.files(&workshop());
+    let text = files.get(&at(APPLIED))?;
+    Some(String::from_utf8_lossy(text).trim().to_owned())
+}
+
+/// The record after an unset that took copies out and finished: no digest,
+/// so the next create writes everything. A stopped container takes no word.
+fn unset_word(presence: Presence) -> Option<String> {
+    (presence == Presence::Running).then(|| "unset".to_owned())
+}
+
+/// After an unset of any secret the workshop is given, or was by an earlier
+/// release, no copy of it is left in the workshop's container, running or
+/// stopped and from either layer the workshop reads: its files, what a cut
+/// put leaves beside each, and the record of what a run applied. Of a running
+/// container the one program that read it is restarted
+/// (tehas-app/tehas-industry#3202).
+#[test]
+fn an_unset_takes_every_copy_the_workshop_holds_away() {
+    for (name, files, unit) in copied() {
+        for presence in [Presence::Running, Presence::Stopped] {
+            for factory in [None, Some("millwright")] {
+                let case = format!("{name} {presence:?} {factory:?}");
+                let r = holding(name, &files, presence);
+                let mut said = Vec::new();
+                unset(&r, &host(), factory, &[name], &mut |l| {
+                    said.push(l.to_owned())
+                })
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+                let mut want = others();
+                want.sort();
+                let mut have = left(&r);
+                have.sort();
+                assert_eq!(have, want, "{case}");
+                assert_eq!(record(&r), unset_word(presence), "{case}");
+                let programs: &[&str] = match presence {
+                    Presence::Running => &[unit],
+                    _ => &[],
+                };
+                assert_eq!(restarted(&r), programs, "{case}");
+                assert!(told_taken(&said, name), "{case}: {said:?}");
+                assert!(!said.iter().any(|l| l.contains("made-up")), "{said:?}");
+            }
+        }
+    }
+}
+
+/// Several names at once: each program is restarted once, the relay before
+/// the workshop that asks it.
+#[test]
+fn an_unset_of_several_secrets_restarts_each_program_once() {
+    let r = Fake::default();
+    let names: Vec<&str> = copied().iter().map(|(n, ..)| *n).collect();
+    *r.stored.borrow_mut() = names.iter().map(|n| format!("{n}=made-up\n")).collect();
+    r.port.machine(&workshop(), Presence::Running);
+    for (_, files, ..) in copied() {
+        for f in files {
+            r.port.file(&workshop(), &at(&f), b"made-up\n");
+        }
+    }
+    unset(&r, &host(), None, &names, &mut |_| {}).unwrap();
+    assert_eq!(left(&r), Vec::<String>::new());
+    assert_eq!(restarted(&r), [RELAY_UNIT, WORKSHOP_UNIT]);
+}
+
+/// Names that look like the workshop's and are not: the machines are asked
+/// nothing. What an earlier release gave is told by its whole name.
+#[test]
+fn a_secret_the_workshop_is_not_given_asks_the_machines_nothing() {
+    for name in [
+        "GH_CYCLE_TOKEN",
+        "INDUSTRY_GATEWAY_KEY_ACME_WEB",
+        "INDUSTRY_GATEWAY_KEY_DEV_ALICE",
+        "INDUSTRY_MCP_KEY_",
+        "INDUSTRY_MCP_KEY_lower",
+        "INDUSTRY_WORKSHOP_GATE_KEY",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        "INDUSTRY_OBEYA_KEY_2",
+        "INDUSTRY_FACTORY_APP_KEY",
+    ] {
+        // Set in the layer, and no longer set in it.
+        for text in [format!("{name}=made-up\n"), "B=2\n".to_owned()] {
+            let r = Fake::default();
+            r.port.machine(&workshop(), Presence::Running);
+            *r.stored.borrow_mut() = text;
+            let _ = unset(&r, &host(), None, &[name], &mut |_| {});
+            assert_eq!(r.port.calls(), [], "{name}");
+        }
+    }
+    // A factory's layer is not the workshop's.
+    let r = Fake::default();
+    r.port.machine(&workshop(), Presence::Running);
+    *r.stored.borrow_mut() = "INDUSTRY_MCP_KEY_ACME_WEB=made-up\n".to_owned();
+    let mcp = ["INDUSTRY_MCP_KEY_ACME_WEB"];
+    unset(&r, &host(), Some("acme-web"), &mcp, &mut |_| {}).unwrap();
+    unset(&r, &host(), Some("acme-web"), &mcp, &mut |_| {}).unwrap_err();
+    assert_eq!(r.port.calls(), []);
+}
+
+/// The container is gone: asked once, and nothing else.
+#[test]
+fn with_no_workshop_an_unset_of_its_secrets_ends_well() {
+    for (name, ..) in copied() {
+        let r = Fake::default();
+        *r.stored.borrow_mut() = format!("{name}=made-up\n");
+        unset(&r, &host(), None, &[name], &mut |_| {}).unwrap();
+        assert_eq!(r.port.calls(), [Call::State(workshop())], "{name}");
+    }
+}
+
+/// A container that does not answer ends the unset as an error that names
+/// every secret it may still hold and how to go on, and no more files are
+/// tried once it is silent.
+#[test]
+fn a_workshop_that_does_not_answer_is_said_and_is_an_error() {
+    let names = [
+        "INDUSTRY_MCP_KEY_ACME_WEB",
+        "INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
+    ];
+    for op in [Op::State, Op::Remove] {
+        let r = Fake::default();
+        r.port.machine(&workshop(), Presence::Running);
+        for f in [format!("{SECRETS}/{}", names[0]), RELAY_KEY.to_owned()] {
+            r.port.file(&workshop(), &at(&f), b"made-up\n");
+        }
+        r.port.file(&workshop(), &at(APPLIED), b"0123abcd\n");
+        r.port.fail(
+            op,
+            Times::Always,
+            Fault::Unreachable(Said::new("cannot reach the machine host")),
+        );
+        *r.stored.borrow_mut() = names.iter().map(|n| format!("{n}=made-up\n")).collect();
+        let mut said = Vec::new();
+        let e = unset(&r, &host(), None, &names, &mut |l| said.push(l.to_owned())).unwrap_err();
+        assert!(
+            e.contains("may still hold its copy of INDUSTRY_MCP_KEY_ACME_WEB"),
+            "{e}"
+        );
+        assert!(
+            e.contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT: ") || op == Op::State,
+            "{e}"
+        );
+        assert!(
+            e.contains(
+                "run sudo industry secrets unset INDUSTRY_MCP_KEY_ACME_WEB \
+                 INDUSTRY_GATEWAY_KEY_MILLWRIGHT again"
+            ),
+            "{e}"
+        );
+        assert!(!e.contains("made-up"), "{e}");
+        let taken = |l: &String| l.contains("taken out of the workshop's container");
+        assert!(!said.iter().any(taken), "{said:?}");
+        let tried = r.port.calls();
+        let removals = tried
+            .iter()
+            .filter(|c| matches!(c, Call::RemoveFile(..)))
+            .count();
+        assert_eq!(removals, usize::from(op == Op::Remove), "{tried:?}");
+    }
+}
+
+/// One file that is refused does not keep the others: a folder stands where
+/// pi's own copy was. The error names it, and what went is said as gone.
+#[test]
+fn a_copy_that_is_refused_keeps_no_other_copy() {
+    let mcp = "INDUSTRY_MCP_KEY_ACME_WEB";
+    let gateway = "INDUSTRY_GATEWAY_KEY_MILLWRIGHT";
+    let r = Fake::default();
+    r.port.machine(&workshop(), Presence::Running);
+    *r.stored.borrow_mut() = format!("{mcp}=made-up\n{gateway}=made-up\n");
+    let kept = format!("{AGENT_KEYS}/{mcp}/inside");
+    for f in [&kept, &format!("{SECRETS}/{mcp}"), &RELAY_KEY.to_owned()] {
+        r.port.file(&workshop(), &at(f), b"made-up\n");
+    }
+    let mut said = Vec::new();
+    let e = unset(&r, &host(), None, &[mcp, gateway], &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap_err();
+    assert_eq!(left(&r), [kept]);
+    assert!(
+        e.contains(&format!(
+            "may still hold its copy of {mcp}: {AGENT_KEYS}/{mcp}: "
+        )),
+        "{e}"
+    );
+    assert!(!e.contains(&format!("copy of {gateway}")), "{e}");
+    assert!(told_taken(&said, gateway), "{said:?}");
+    assert!(!told_taken(&said, mcp), "{said:?}");
+    assert_eq!(restarted(&r), [RELAY_UNIT, WORKSHOP_UNIT]);
+}
+
+/// A gateway that does not come up again keeps no copy in the workshop:
+/// both are told.
+#[test]
+fn a_reader_that_does_not_restart_keeps_no_copy_in_the_workshop() {
+    let (name, files, ..) = copied().remove(0);
+    let r = holding(name, &files, Presence::Running);
+    r.restarts
+        .borrow_mut()
+        .push_back((1, "Job for industry-gateway.service failed: exit-code"));
+    let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+    assert!(
+        e.starts_with("industry-gateway.service did not restart"),
+        "{e}"
+    );
+    let mut want = others();
+    want.sort();
+    let mut have = left(&r);
+    have.sort();
+    assert_eq!(have, want);
+}
+
+/// How `systemctl` ends in the workshop's container: `try-restart` with
+/// `restart`, and the load state it shows.
+fn in_the_workshop(r: &Fake, restart: i32, load_state: &'static str) {
+    r.port.guest(move |_, run, _, files| {
+        if let Some(ran) = looked(run, files) {
+            return Some(ran);
+        }
+        let show = run.cmd.args().first().is_some_and(|a| a == "show");
+        Some(Ran {
+            ended: Ended::Exit(if show { 0 } else { restart }),
+            stdout: if show {
+                format!("{load_state}\n").into_bytes()
+            } else {
+                Vec::new()
+            },
+            said: String::new(),
+        })
+    });
+}
+
+/// A program that may still hold the old value in memory is an error too;
+/// one whose unit the container has not got yet holds nothing.
+#[test]
+fn a_program_that_does_not_restart_may_still_hold_the_secret() {
+    let (name, files, unit) = copied().remove(1);
+    let r = holding(name, &files, Presence::Running);
+    in_the_workshop(&r, 1, "loaded");
+    let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains(&format!(
+            "{unit} in the workshop's container may still hold {name} in memory"
+        )),
+        "{e}"
+    );
+
+    let r = holding(name, &files, Presence::Running);
+    in_the_workshop(&r, 5, "not-found");
+    let mut said = Vec::new();
+    unset(&r, &host(), None, &[name], &mut |l| said.push(l.to_owned())).unwrap();
+    assert!(
+        said.contains(&format!("{unit} is not in the workshop's container yet")),
+        "{said:?}"
+    );
+}
+
+/// The layer no longer sets the name, since an unset before this one could
+/// not take the copies or was an earlier release's. They go now and the
+/// command ends well. Where there is no copy it ends as an error that says
+/// so, and takes nothing for a removal.
+#[test]
+fn an_unset_run_again_takes_what_was_left_and_tells_it_from_never_set() {
+    for (name, files, unit) in copied() {
+        for presence in [Presence::Running, Presence::Stopped] {
+            let r = holding(name, &files, presence);
+            *r.stored.borrow_mut() = "B=2\n".to_owned();
+            let mut said = Vec::new();
+            unset(&r, &host(), None, &[name], &mut |l| said.push(l.to_owned()))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                said.contains(&format!(
+                    "{name} is not set in industry.env: what an earlier unset left in the \
+                     workshop is taken away now"
+                )),
+                "{said:?}"
+            );
+            assert!(!left(&r).iter().any(|f| f.contains(name)), "{name}");
+            if presence == Presence::Running {
+                assert_eq!(restarted(&r), [unit]);
+            }
+            // The layer is not written.
+            assert_eq!(*r.stored.borrow(), "B=2\n");
+            let argv = r.argv.borrow().clone();
+            assert!(
+                !argv.iter().any(|a| a.contains("systemd-creds encrypt")),
+                "{argv:?}"
+            );
+
+            let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+            let none = format!(
+                "{name} is not set in industry.env, and the workshop's container holds no copy \
+                 of it"
+            );
+            assert!(e.starts_with(&none), "{e}");
+        }
+    }
+}
+
+/// One of several names was never set: the error names that one alone, and
+/// what was left of the other is gone.
+#[test]
+fn an_unset_run_again_names_only_what_was_never_there() {
+    let (name, files, ..) = copied().remove(0);
+    let r = holding(name, &files, Presence::Running);
+    *r.stored.borrow_mut() = "B=2\n".to_owned();
+    let typo = "INDUSTRY_MCP_KEY_ACME_WBE";
+    let e = unset(&r, &host(), None, &[name, typo, "GH_X"], &mut |_| {}).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "GH_X is not set in industry.env\n{typo} is not set in industry.env, and the \
+             workshop's container holds no copy of it"
+        )
+    );
+    assert!(!left(&r).iter().any(|f| f.contains(name)));
+}
+
+/// When the copies cannot be taken the second time either, it says so again
+/// and never that there is none.
+#[test]
+fn an_unset_run_again_that_cannot_ask_says_what_may_be_held() {
+    let (name, files, ..) = copied().remove(0);
+    let r = holding(name, &files, Presence::Stopped);
+    *r.stored.borrow_mut() = "B=2\n".to_owned();
+    r.port.fail(
+        Op::Remove,
+        Times::Always,
+        Fault::Refused(Refusal::Invalid, Said::new("permission denied")),
+    );
+    let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains(&format!("may still hold its copy of {name}")),
+        "{e}"
+    );
+    assert!(!e.contains("holds no copy"), "{e}");
+}
+
+/// Both layers the workshop reads set the secret. The one the unset is from
+/// loses it and the copy goes, and the line says who still gives it. An
+/// unset from the wrong layer leaves the copy, which is the other's.
+#[test]
+fn a_secret_that_stands_in_two_layers_is_said_to_come_again() {
+    let (name, files, ..) = copied().remove(0);
+    let mut r = holding(name, &files, Presence::Running);
+    r.other = Some((
+        "millwright.env",
+        Some("INDUSTRY_MCP_KEY_ACME_WEB=made-up\n"),
+    ));
+    let mut said = Vec::new();
+    unset(&r, &host(), None, &[name], &mut |l| said.push(l.to_owned())).unwrap();
+    assert!(!left(&r).iter().any(|f| f.contains(name)));
+    let word = format!("{name} is still set in millwright.env");
+    let command = format!("sudo industry secrets unset {name} --factory millwright");
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with(&word) && l.contains(&command)),
+        "{said:?}"
+    );
+
+    let mut r = holding(name, &files, Presence::Running);
+    *r.stored.borrow_mut() = "B=2\n".to_owned();
+    r.other = Some((
+        "millwright.env",
+        Some("INDUSTRY_MCP_KEY_ACME_WEB=made-up\n"),
+    ));
+    let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains("but in millwright.env") && e.contains(&command),
+        "{e}"
+    );
+    assert_eq!(r.port.calls(), []);
+
+    // Whether the other layer sets it cannot be told: the copy may be its.
+    r.other = Some(("millwright.env", None));
+    let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+    assert!(e.contains("left as they are"), "{e}");
+    assert_eq!(r.port.calls(), []);
+}
+
+/// A host that moved the app's secrets to their new names and unset the
+/// three old ones. 2.1 had written them in root's folder, before the upgrade
+/// or on a way back to it, the client secret among them, which 2.2 does not
+/// read. The unset takes all three, and run on a host where an earlier
+/// release's unset took the names alone, it takes what that one left and
+/// says which it did not find.
+#[test]
+fn the_apps_three_old_names_leave_nothing_of_2_1_in_the_workshop() {
+    let old = [
+        "INDUSTRY_GITHUB_APP_KEY",
+        "INDUSTRY_GITHUB_CLIENT_ID",
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+    ];
+    let new = [
+        format!("{KEYS}/INDUSTRY_ADAPTER_APP_KEY"),
+        format!("{KEYS}/INDUSTRY_ADAPTER_CLIENT_ID"),
+    ];
+    let layer = "INDUSTRY_ADAPTER_APP_KEY=made-up\nINDUSTRY_ADAPTER_CLIENT_ID=made-up\n\
+                 INDUSTRY_ADAPTER_CLIENT_SECRET=made-up\n";
+    let host_of = |files: &[&str]| {
+        let r = Fake::default();
+        r.port.machine(&workshop(), Presence::Running);
+        for f in &new {
+            r.port.file(&workshop(), &at(f), b"made-up\n");
+        }
+        for n in files {
+            let f = format!("{KEYS}/{n}");
+            r.port.file(&workshop(), &at(&f), b"made-up\n");
+        }
+        r
+    };
+
+    let r = host_of(&old);
+    *r.stored.borrow_mut() = old
+        .iter()
+        .map(|n| format!("{n}=made-up\n"))
+        .chain([layer.to_owned()])
+        .collect();
+    // The new names are still set, and the next create gives them again.
+    let mut said = Vec::new();
+    unset(&r, &host(), None, &old, &mut |l| said.push(l.to_owned())).unwrap();
+    assert_eq!(left(&r), Vec::<String>::new());
+    for name in ["INDUSTRY_ADAPTER_APP_KEY", "INDUSTRY_ADAPTER_CLIENT_ID"] {
+        let word = format!("{name} is still set in industry.env");
+        assert!(said.iter().any(|l| l.starts_with(&word)), "{said:?}");
+    }
+
+    // The names are out of the layer, and the file of one still stands.
+    let r = host_of(&old[2..]);
+    *r.stored.borrow_mut() = layer.to_owned();
+    unset(&r, &host(), None, &old[2..], &mut |_| {}).unwrap();
+    assert_eq!(left(&r), new);
+
+    let r = host_of(&old[2..]);
+    *r.stored.borrow_mut() = layer.to_owned();
+    let e = unset(&r, &host(), None, &old, &mut |_| {}).unwrap_err();
+    assert_eq!(left(&r), new);
+    assert!(
+        e.contains(old[0]) && e.contains(old[1]) && !e.contains(old[2]),
+        "{e}"
+    );
+}
+
+/// A folder with content stands under a name an earlier release's secret
+/// had. `workshop create` goes on over it, but a person who asks for the
+/// removal is told: the unset ends as an error that names the path, and so
+/// does each one after it, for as long as the folder stands.
+#[test]
+fn an_unset_over_a_folder_planted_under_an_earlier_name_is_an_error() {
+    for name in [
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
+        "INDUSTRY_OBEYA_KEY",
+        "INDUSTRY_WIZARD_KEY",
+    ] {
+        let path = format!("{SECRETS}/{name}");
+        let inside = format!("{path}/inside");
+        let r = Fake::default();
+        r.port.machine(&workshop(), Presence::Running);
+        r.port.file(&workshop(), &at(&inside), b"made-up\n");
+        *r.stored.borrow_mut() = format!("B=2\n{name}=made-up\n");
+        for round in ["set", "not set any more"] {
+            let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+            assert!(
+                e.contains(&format!("may still hold its copy of {name}: {path}: ")),
+                "{round}: {e}"
+            );
+            assert!(e.contains(&format!(" -- rm -rf -- {path}")), "{round}: {e}");
+            assert!(
+                !e.contains("run sudo industry secrets unset"),
+                "{round}: {e}"
+            );
+            assert!(!e.contains("made-up"), "{round}: {e}");
+            assert_eq!(left(&r), std::slice::from_ref(&inside), "{round}");
+        }
+    }
+}
+
+/// The unset finds no copy, and the record of what was applied stands: the
+/// name was never given, is mistyped or went before the last create. No
+/// program is restarted, which would sign everyone out, whether the layer
+/// sets the name or not. The program of a container that runs may hold the
+/// value still, when someone removed the file by hand: the command to restart
+/// it is said. The record stays there; of a stopped container, which cannot
+/// be looked at first, it is gone.
+#[test]
+fn an_unset_that_finds_no_copy_restarts_nothing() {
+    for (name, _, unit) in copied() {
+        for text in [format!("{name}=made-up\nB=2\n"), "B=2\n".to_owned()] {
+            for presence in [Presence::Running, Presence::Stopped] {
+                let r = holding(name, &[], presence);
+                *r.stored.borrow_mut() = text.clone();
+                let before = left(&r);
+                let mut said = Vec::new();
+                let done = unset(&r, &host(), None, &[name], &mut |l| said.push(l.to_owned()));
+                let word = match &done {
+                    Ok(()) => said.join("\n"),
+                    Err(e) => e.clone(),
+                };
+                assert_eq!(done.is_ok(), text.starts_with(name), "{name}: {word}");
+                assert!(
+                    word.contains("the workshop's container held no copy of")
+                        || word.contains("the workshop's container holds no copy of it"),
+                    "{name}: {word}"
+                );
+                assert_eq!(restarted(&r), Vec::<String>::new(), "{name} {presence:?}");
+                assert_eq!(left(&r), before, "{name} {presence:?}");
+                let runs = presence == Presence::Running;
+                assert_eq!(
+                    record(&r).as_deref(),
+                    runs.then_some("0123abcd"),
+                    "{name} {presence:?}"
+                );
+                let by_hand = word.contains("If its file was removed by hand")
+                    && word.contains(&format!(" -- systemctl try-restart {unit}"));
+                assert_eq!(by_hand, runs, "{name} {presence:?}: {word}");
+            }
+        }
+    }
+}
+
+/// Of two secrets one had a copy, and its program was restarted. The restart
+/// by hand is said for the other alone, and not where one restart did both.
+#[test]
+fn a_restart_by_hand_is_said_only_for_a_program_that_was_not_restarted() {
+    let sender = "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION";
+    let gateway = "INDUSTRY_GATEWAY_KEY_MILLWRIGHT";
+    let mcp = "INDUSTRY_MCP_KEY_ACME_WEB";
+    let r = holding(sender, &[format!("{SECRETS}/{sender}")], Presence::Running);
+    r.stored
+        .borrow_mut()
+        .push_str(&format!("{gateway}=made-up\n{mcp}=made-up\n"));
+    let mut said = Vec::new();
+    unset(&r, &host(), None, &[sender, gateway, mcp], &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap();
+    assert_eq!(restarted(&r), [WORKSHOP_UNIT]);
+    let held_none = |n: &str| format!("the workshop's container held no copy of {n}");
+    assert!(said.contains(&held_none(mcp)), "{said:?}");
+    let by_hand: Vec<&String> = said.iter().filter(|l| l.contains("by hand")).collect();
+    assert_eq!(by_hand.len(), 1, "{said:?}");
+    assert!(
+        by_hand[0].starts_with(&held_none(gateway))
+            && by_hand[0].ends_with(&format!(" -- systemctl try-restart {RELAY_UNIT}")),
+        "{by_hand:?}"
+    );
+}
+
+/// The unset of a secret in a stopped container ends after its first step.
+/// The record is gone by then, so the next create does not take the
+/// container for one that has everything.
+#[test]
+fn an_unset_that_is_cut_in_a_stopped_container_leaves_no_record() {
+    for (name, files, _) in copied() {
+        let r = holding(name, &files, Presence::Stopped);
+        let before = left(&r);
+        r.port.fail(
+            Op::Remove,
+            Times::Nth(1),
+            Fault::Unreachable(Said::new("cannot reach the machine host")),
+        );
+        unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+        assert_eq!(record(&r), None, "{name}");
+        assert_eq!(left(&r), before, "{name}");
+    }
+}
+
+/// The record is gone and no copy stands: an unset before this one was cut
+/// before it restarted the program, which may hold the value still. The
+/// restart is made now.
+#[test]
+fn an_unset_that_was_cut_before_its_restart_is_finished_by_the_next() {
+    for (name, _, unit) in copied() {
+        let r = holding(name, &[], Presence::Running);
+        *r.stored.borrow_mut() = "B=2\n".to_owned();
+        provision::Machines::remove_file(&&r.port, &workshop(), &at(APPLIED)).unwrap();
+        let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+        assert!(e.contains("holds no copy of it"), "{e}");
+        assert_eq!(restarted(&r), [unit], "{name}");
+    }
+}
+
+/// The record could not be taken away and the program did not restart. No
+/// later unset can see that from the files, so the error gives the command
+/// for each by hand.
+#[test]
+fn an_unset_that_leaves_the_record_and_the_program_says_what_to_run() {
+    let (name, files, unit) = copied().remove(1);
+    let r = holding(name, &files, Presence::Running);
+    in_the_workshop(&r, 1, "loaded");
+    r.port.fail(
+        Op::Remove,
+        Times::Once,
+        Fault::Refused(Refusal::Invalid, Said::new("read-only file system")),
+    );
+    let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+    for command in [
+        format!(" -- rm -rf -- {APPLIED}"),
+        format!(" -- systemctl try-restart {unit}"),
+    ] {
+        assert!(e.contains(&command), "{command}: {e}");
+    }
+    assert!(!e.contains("run sudo industry secrets unset"), "{e}");
+    assert!(!left(&r).iter().any(|f| f.contains(name)));
+}
+
+/// A host that moved a secret from its old name to the new one holds a copy
+/// under each. One unset leaves neither, and names each copy it took, from
+/// a container that runs or is stopped.
+#[test]
+fn one_unset_leaves_no_copy_under_either_name() {
+    for (old, new) in [
+        ("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_ADAPTER_APP_KEY"),
+        ("INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_ADAPTER_CLIENT_ID"),
+        (
+            "INDUSTRY_GITHUB_CLIENT_SECRET",
+            "INDUSTRY_ADAPTER_CLIENT_SECRET",
+        ),
+    ] {
+        for (asked, other) in [(new, old), (old, new)] {
+            for presence in [Presence::Running, Presence::Stopped] {
+                for set in [true, false] {
+                    let case = format!("{asked} {presence:?} set: {set}");
+                    let r = Fake::default();
+                    r.port.machine(&workshop(), presence);
+                    r.port.file(&workshop(), &at(APPLIED), b"0123abcd\n");
+                    let mut files = Vec::new();
+                    for f in [format!("{KEYS}/{old}"), format!("{SECRETS}/{old}")] {
+                        files.push(cut(&f));
+                        files.push(f);
+                    }
+                    files.push(format!("{KEYS}/{new}"));
+                    for f in &files {
+                        r.port.file(&workshop(), &at(f), b"made-up\n");
+                    }
+                    *r.stored.borrow_mut() = if set {
+                        format!("{asked}=made-up\nB=2\n")
+                    } else {
+                        "B=2\n".to_owned()
+                    };
+                    let mut said = Vec::new();
+                    unset(&r, &host(), None, &[asked], &mut |l| {
+                        said.push(l.to_owned())
+                    })
+                    .unwrap_or_else(|e| panic!("{case}: {e}"));
+                    assert_eq!(left(&r), Vec::<String>::new(), "{case}");
+                    assert_eq!(record(&r), unset_word(presence), "{case}");
+                    assert!(told_taken(&said, asked), "{case}: {said:?}");
+                    assert!(told_taken(&said, other), "{case}: {said:?}");
+                    let taken = |f: &String| {
+                        said.iter()
+                            .any(|l| l.contains("taken out of") && l.contains(f.as_str()))
+                    };
+                    assert!(files.iter().all(taken), "{case}: {said:?}");
+                    assert!(!said.iter().any(|l| l.contains("still set")), "{said:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The secret's other name is still set, in the same layer or in the other
+/// the workshop reads. Both copies go, and the line says that the next
+/// create gives the workshop that one, and the command for it.
+#[test]
+fn an_unset_says_when_the_other_name_is_still_set() {
+    let (old, new) = ("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_ADAPTER_APP_KEY");
+    for (of, flag) in [
+        ("industry.env", ""),
+        ("millwright.env", " --factory millwright"),
+    ] {
+        let mut r = Fake::default();
+        r.port.machine(&workshop(), Presence::Running);
+        for n in [old, new] {
+            r.port
+                .file(&workshop(), &at(&format!("{KEYS}/{n}")), b"made-up\n");
+        }
+        *r.stored.borrow_mut() = format!("{new}=made-up\n");
+        if flag.is_empty() {
+            r.stored.borrow_mut().push_str(&format!("{old}=made-up\n"));
+        } else {
+            r.other = Some(("millwright.env", Some("INDUSTRY_GITHUB_APP_KEY=made-up\n")));
+        }
+        let mut said = Vec::new();
+        unset(&r, &host(), None, &[new], &mut |l| said.push(l.to_owned())).unwrap();
+        assert_eq!(left(&r), Vec::<String>::new());
+        let word = format!("{old} is still set in {of}");
+        let command = format!("run sudo industry secrets unset {old}{flag}");
+        assert!(
+            said.iter()
+                .any(|l| l.starts_with(&word) && l.ends_with(&command)),
+            "{said:?}"
+        );
+    }
+
+    // A host that never moved: the new name is not set, and the copy under
+    // the old one is the workshop's.
+    let r = Fake::default();
+    r.port.machine(&workshop(), Presence::Running);
+    let kept = format!("{KEYS}/{old}");
+    r.port.file(&workshop(), &at(&kept), b"made-up\n");
+    r.port.file(&workshop(), &at(APPLIED), b"0123abcd\n");
+    *r.stored.borrow_mut() = format!("{old}=made-up\n");
+    let e = unset(&r, &host(), None, &[new], &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains("holds no copy of it") && e.contains(&format!("{old} is set in industry.env")),
+        "{e}"
+    );
+    assert!(left(&r).contains(&kept));
+    assert_eq!(restarted(&r), Vec::<String>::new());
+}
+
+/// A host with no workshop container is told so, never passed over.
+#[test]
+fn an_unset_with_no_workshop_container_says_so() {
+    let word = "no workshop container here, so nothing was taken out of one";
+    for (name, ..) in copied() {
+        let r = Fake::default();
+        *r.stored.borrow_mut() = format!("{name}=made-up\n");
+        let mut said = Vec::new();
+        unset(&r, &host(), None, &[name], &mut |l| said.push(l.to_owned())).unwrap();
+        assert!(said.iter().any(|l| l == word), "{said:?}");
+        let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+        assert!(e.contains("is not set in") && e.contains(word), "{e}");
+    }
+}
+
+/// The command to run again names the secrets that may still be held and no
+/// other, so it ends well once the container answers.
+#[test]
+fn the_unset_to_run_again_names_only_what_is_still_held() {
+    let (name, files, _) = copied().remove(0);
+    let gateway = "INDUSTRY_GATEWAY_KEY_MILLWRIGHT";
+    let r = holding(name, &files[..1], Presence::Running);
+    *r.stored.borrow_mut() = format!("{gateway}=made-up\n{name}=made-up\n");
+    let silent = || Fault::Unreachable(Said::new("cannot reach the machine host"));
+    r.port.fail(Op::Remove, Times::Once, silent());
+    let e = unset(&r, &host(), None, &[gateway, name], &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains(&format!("run sudo industry secrets unset {name} again")),
+        "{e}"
+    );
+    unset(&r, &host(), None, &[name], &mut |_| {}).unwrap();
+    assert!(!left(&r).iter().any(|f| f.contains(name)));
+}
+
+/// One name is set and one is not: nothing changes, and the error says how
+/// the copy an earlier unset left of the second goes.
+#[test]
+fn an_unset_of_a_set_name_and_one_left_behind_says_how_to_clear_the_second() {
+    let (name, files, _) = copied().remove(0);
+    let r = holding(name, &files, Presence::Running);
+    *r.stored.borrow_mut() = "B=2\n".to_owned();
+    let before = left(&r);
+    let e = unset(&r, &host(), None, &["B", name], &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains(&format!("{name} is not set in industry.env"))
+            && e.contains(&format!("sudo industry secrets unset {name}, with no name")),
+        "{e}"
+    );
+    assert_eq!(*r.stored.borrow(), "B=2\n");
+    assert_eq!(left(&r), before);
+    // Names that are none of the workshop's give no such hint.
+    let e = unset(&r, &host(), None, &["B", "GH_X"], &mut |_| {}).unwrap_err();
+    assert_eq!(e, "GH_X is not set in industry.env");
+}
+
+/// The settings may still ask for the secret: the command says that the
+/// workshop, or for the gateway key its relay, does not start without it and
+/// that a create alone does not help, whether the container had a copy or
+/// not. For what only an earlier release gave there is no such line, and with
+/// no container neither.
+#[test]
+fn an_unset_says_that_the_workshop_does_not_start_without_the_secret() {
+    for (name, files, unit) in copied() {
+        let earlier = files.contains(&format!("{KEYS}/{name}"));
+        let program = if unit == RELAY_UNIT {
+            "the workshop's relay"
+        } else {
+            "the workshop"
+        };
+        let word = format!("while the settings ask for {name}, {program} does not start without");
+        for (at, presence, says) in [
+            (&files[..], Presence::Running, !earlier),
+            (&[], Presence::Running, !earlier),
+            (&[], Presence::Missing, false),
+        ] {
+            let r = holding(name, at, Presence::Running);
+            r.port.machine(&workshop(), presence);
+            let mut said = Vec::new();
+            unset(&r, &host(), None, &[name], &mut |l| said.push(l.to_owned())).unwrap();
+            let told = said
+                .iter()
+                .filter(|l| l.contains("does not start"))
+                .collect::<Vec<_>>();
+            assert_eq!(told.len(), usize::from(says), "{name}: {said:?}");
+            for l in told {
+                assert!(l.starts_with(&word) && l.contains("stops with 78"), "{l}");
+            }
+        }
+    }
+}
+
+/// The commands that `text` tells a person to run for an unset.
+fn unsets_in(text: &str) -> Vec<String> {
+    text.split("run sudo industry secrets unset ")
+        .skip(1)
+        .map(|t| t.split([':', '\n']).next().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// The container goes silent while the secret's other name is still set. The
+/// unset printed to run again never holds that name, which it would take out
+/// of the layer: the words say where its copy may stand and what the next
+/// create does.
+#[test]
+fn the_unset_to_run_again_never_names_what_a_layer_still_sets() {
+    let pairs = [
+        ("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_ADAPTER_APP_KEY"),
+        ("INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_ADAPTER_CLIENT_ID"),
+        (
+            "INDUSTRY_GITHUB_CLIENT_SECRET",
+            "INDUSTRY_ADAPTER_CLIENT_SECRET",
+        ),
+    ];
+    for (old, new) in pairs {
+        for (asked, other) in [(old, new), (new, old)] {
+            for copies in [vec![other], vec![asked, other]] {
+                for op in [Op::State, Op::Remove] {
+                    let case = format!("{asked} {copies:?} {op:?}");
+                    let r = Fake::default();
+                    r.port.machine(&workshop(), Presence::Running);
+                    r.port.file(&workshop(), &at(APPLIED), b"0123abcd\n");
+                    for n in &copies {
+                        let f = format!("{KEYS}/{n}");
+                        r.port.file(&workshop(), &at(&f), b"made-up\n");
+                    }
+                    let layer = format!("{other}=made-up\n");
+                    *r.stored.borrow_mut() = format!("{asked}=made-up\n{layer}");
+                    r.port.fail(
+                        op,
+                        Times::Once,
+                        Fault::Unreachable(Said::new("cannot reach the machine host")),
+                    );
+                    let e = unset(&r, &host(), None, &[asked], &mut |_| {}).unwrap_err();
+                    let word = format!("{other} is still set in industry.env");
+                    assert!(
+                        e.contains(&word) && e.contains(&format!("{KEYS}/{other}")),
+                        "{case}: {e}"
+                    );
+                    // Each printed unset, run as it is, keeps the live secret.
+                    for command in unsets_in(&e) {
+                        let names: Vec<&str> = command
+                            .split_whitespace()
+                            .filter(|w| w.starts_with("INDUSTRY_"))
+                            .collect();
+                        assert!(!names.contains(&other), "{case}: {command}");
+                        let _ = unset(&r, &host(), None, &names, &mut |_| {});
+                    }
+                    assert_eq!(*r.stored.borrow(), layer, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// Whether the other layer sets the other name cannot be told: the unset to
+/// run again holds the name that was asked for alone.
+#[test]
+fn the_unset_to_run_again_names_no_name_it_cannot_tell_of() {
+    let (old, new) = ("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_ADAPTER_APP_KEY");
+    let mut r = Fake::default();
+    r.port.machine(&workshop(), Presence::Running);
+    r.port.file(&workshop(), &at(APPLIED), b"0123abcd\n");
+    r.port
+        .file(&workshop(), &at(&format!("{KEYS}/{new}")), b"made-up\n");
+    *r.stored.borrow_mut() = format!("{old}=made-up\n");
+    r.other = Some(("millwright.env", None));
+    r.port.fail(
+        Op::Remove,
+        Times::Always,
+        Fault::Unreachable(Said::new("cannot reach the machine host")),
+    );
+    let e = unset(&r, &host(), None, &[old], &mut |_| {}).unwrap_err();
+    assert_eq!(unsets_in(&e), Vec::<String>::new(), "{e}");
+}
+
+/// A layer still gives the secret, under its other name or from the other
+/// layer: the workshop waits for the next create alone, and no line asks for
+/// a new value.
+#[test]
+fn an_unset_of_a_secret_a_layer_still_gives_asks_for_a_create_alone() {
+    let (old, new) = ("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_ADAPTER_APP_KEY");
+    let mcp = "INDUSTRY_MCP_KEY_ACME_WEB";
+    let cases = [
+        (old, format!("{KEYS}/{old}"), new, None),
+        (
+            mcp,
+            format!("{SECRETS}/{mcp}"),
+            mcp,
+            Some("INDUSTRY_MCP_KEY_ACME_WEB=made-up\n"),
+        ),
+    ];
+    for (asked, file, gives, other) in cases {
+        let mut r = Fake::default();
+        r.port.machine(&workshop(), Presence::Running);
+        r.port.file(&workshop(), &at(APPLIED), b"0123abcd\n");
+        r.port.file(&workshop(), &at(&file), b"made-up\n");
+        *r.stored.borrow_mut() = format!("{asked}=made-up\n");
+        match other {
+            Some(text) => r.other = Some(("millwright.env", Some(text))),
+            None => r
+                .stored
+                .borrow_mut()
+                .push_str(&format!("{gives}=made-up\n")),
+        }
+        let mut said = Vec::new();
+        unset(&r, &host(), None, &[asked], &mut |l| {
+            said.push(l.to_owned())
+        })
+        .unwrap();
+        let word = format!(
+            "while the settings ask for {asked}, the workshop does not start until sudo \
+             industry workshop create has run, which gives it {gives}"
+        );
+        assert!(said.contains(&word), "{said:?}");
+        assert!(
+            !said
+                .iter()
+                .any(|l| l.contains("78") || l.contains("new value")),
+            "{said:?}"
+        );
+    }
+}
+
+/// The name is not set, its other name is, and the container holds no copy
+/// of either: nothing is said to be kept there, only what the next create
+/// gives.
+#[test]
+fn an_unset_claims_no_copy_that_it_did_not_see() {
+    let (old, new) = ("INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_ADAPTER_CLIENT_ID");
+    let r = holding(new, &[], Presence::Running);
+    *r.stored.borrow_mut() = format!("{old}=made-up\n");
+    let e = unset(&r, &host(), None, &[new], &mut |_| {}).unwrap_err();
+    assert!(!e.contains("keeps its copy"), "{e}");
+    let word = format!(
+        "{old} is set in industry.env, and the next sudo industry workshop create gives the \
+         workshop that one"
+    );
+    assert!(e.contains(&word), "{e}");
+}
+
+/// After an unset that finished, the same one again and one of a mistyped
+/// name restart nothing.
+#[test]
+fn after_an_unset_that_finished_the_next_restarts_nothing() {
+    for (name, files, unit) in copied() {
+        let r = holding(name, &files, Presence::Running);
+        unset(&r, &host(), None, &[name], &mut |_| {}).unwrap();
+        assert_eq!(restarted(&r), [unit], "{name}");
+        for again in [name, "INDUSTRY_MCP_KEY_ACME_WBE"] {
+            unset(&r, &host(), None, &[again], &mut |_| {}).unwrap_err();
+            assert_eq!(restarted(&r), [unit], "{name}, then {again}");
+            assert_eq!(record(&r), unset_word(Presence::Running), "{name}");
+        }
+    }
+}
+
+/// The unset of one secret did not restart its program. The unset of
+/// another, which goes well, leaves no word that hides it: the first, run
+/// again, makes the restart.
+#[test]
+fn an_unset_that_finished_does_not_hide_one_that_did_not() {
+    let (relay, files, unit) = copied().remove(1);
+    let sender = "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION";
+    let r = holding(relay, &files, Presence::Running);
+    let kept = format!("{SECRETS}/{sender}");
+    r.port.file(&workshop(), &at(&kept), b"made-up\n");
+    r.stored
+        .borrow_mut()
+        .push_str(&format!("{sender}=made-up\n"));
+    r.port.fail(
+        Op::Exec,
+        Times::Nth(1),
+        Fault::Unreachable(Said::new("cannot reach the machine host")),
+    );
+    let e = unset(&r, &host(), None, &[relay], &mut |_| {}).unwrap_err();
+    assert!(e.contains("in memory"), "{e}");
+    assert_eq!(record(&r), None);
+
+    unset(&r, &host(), None, &[sender], &mut |_| {}).unwrap();
+    assert_eq!(record(&r), None, "the first is not finished");
+    let before = restarted(&r).len();
+    unset(&r, &host(), None, &[relay], &mut |_| {}).unwrap_err();
+    assert_eq!(restarted(&r)[before..], [unit]);
+}
+
+/// The word could not be written: the record is gone, and the next unset
+/// restarts once more, as after one that was cut.
+#[test]
+fn an_unset_whose_word_is_not_written_still_ends_well() {
+    let (name, files, unit) = copied().remove(0);
+    let r = holding(name, &files, Presence::Running);
+    r.port.fail(
+        Op::Put,
+        Times::Always,
+        Fault::Refused(Refusal::Invalid, Said::new("no space left")),
+    );
+    unset(&r, &host(), None, &[name], &mut |_| {}).unwrap();
+    assert_eq!(record(&r), None);
+    unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
+    assert_eq!(restarted(&r), [unit, unit]);
 }

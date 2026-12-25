@@ -71,6 +71,7 @@ const empty = () => ({
   presence: { here: 0, holder: null, you: null },
   waits: [],
   notes: 0,
+  off: null,
 });
 
 function append(d, row) {
@@ -96,6 +97,8 @@ export const useChat = pageStore("chat", {
     factories: [],
     current: null,
     dragged: null,
+    // How many streams the page has followed.
+    follows: 0,
     ...empty(),
   }),
   actions: (set) => {
@@ -192,6 +195,18 @@ export const useChat = pageStore("chat", {
           d.thinking = on;
         });
       },
+      followed() {
+        set((d) => {
+          d.follows += 1;
+        });
+      },
+      // Why the tab's stream is off, or null once it is open.
+      /** @param {{ status: number, title: string } | null} off */
+      off(off) {
+        set((d) => {
+          d.off = off;
+        });
+      },
       waits(rows) {
         set((d) => {
           d.waits = Array.isArray(rows) ? rows : [];
@@ -222,14 +237,20 @@ export const useChat = pageStore("chat", {
  * Follows the event stream at `src` with `options` (industry-chat.wire.js),
  * its events into the store, and stops following the one before: the
  * events of a tab left behind are dropped. The kit connects again when it
- * ends or breaks, as an EventSource would (the options).
+ * ends or breaks, as an EventSource would (the options), and gives up when
+ * the workshop refuses it: then the talk island says so and asks again.
  * @param {string} src
  * @param {Omit<import("../../../vendor/tehas/host/fun/kit/stream.js").StreamOptions, "on">} options
  */
 export function follow(src, options) {
   release("chat:live");
-  shared("chat:live", () => stream(src, { ...options, on: useChat().actions.event }));
+  const { actions } = useChat();
+  shared("chat:live", () => stream(src, { ...options, on: actions.event }));
+  actions.followed();
 }
+
+/** The stream that the page follows, once `follows` is not 0. */
+export const followed = () => shared("chat:live", () => null);
 
 /** Whether line `seq` is on the page now. */
 export function shows(state, seq) {

@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::host::attended;
 use industry_host::creds::{self, elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
@@ -59,7 +60,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   secrets         set one secret, remove some, or list the names of a
                   layer. unset takes several names, writes the layer once
                   and restarts its readers once; it refuses them all when
-                  one is not a name or the layer does not set it. list
+                  one is not a name or the layer does not set it. When the
+                  layer sets none of them, it takes out the copies an
+                  earlier unset left in the workshop's container. list
                   tells a line that is refused, or may be a value with no
                   name, by its number: unset --line takes that one out
   github setup    make the industry's one app for the adapter from a
@@ -117,7 +120,9 @@ fn say(line: &str) {
     tests::said(line);
     // The App setup's link is pasted into a browser whole: no prefix.
     let whole = line.starts_with("data:text/html;base64,");
-    eprintln!("{}{line}", if whole { "" } else { "industry: " });
+    let line = provision::entry(line);
+    let from = if whole { "" } else { "industry: " };
+    provision::tell(std::io::stderr(), &format!("{from}{line}\n"));
 }
 
 /// Whether `/proc/self/status` says the process is root.
@@ -146,13 +151,17 @@ fn host_settings(l: &Layout) -> Result<Option<Loaded>, String> {
     }
 }
 
-fn root() -> Result<(), ExitCode> {
+/// Whether the command runs as root, as a test does on the host of its own.
+fn runs_as_root() -> bool {
     #[cfg(test)]
     if tests::host().is_some() {
-        return Ok(());
+        return true;
     }
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    if is_root(&status) {
+    is_root(&std::fs::read_to_string("/proc/self/status").unwrap_or_default())
+}
+
+fn root() -> Result<(), ExitCode> {
+    if runs_as_root() {
         Ok(())
     } else {
         say("run it with sudo");
@@ -479,6 +488,7 @@ fn doctor_run(
         say(w);
     }
     let mut bad = report.problems;
+    bad.extend(upgrade::unfinished(&l, &crate::tag()));
     match loaded {
         Some(Ok(loaded)) => {
             let s = &loaded.settings;
@@ -1031,7 +1041,15 @@ fn secrets_refused_in(
 /// upgrade asks this check before it changes anything.
 fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    host_secrets_refused_on(&System, &status, s, dir, &Layout::system(), &mut say)
+    let l = Layout::system();
+    let mut refused = host_secrets_refused_on(&System, &status, s, dir, &l, &mut say);
+    if is_root(&status)
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let r = OnProject::new(want_project(None, Some(s)));
+        refused.extend(upgrade::fence_refused(&r, &l, s, &exe));
+    }
+    refused
 }
 
 /// `host_secrets_refused` with the machine, the process status and the
@@ -1085,48 +1103,70 @@ fn unmoved_app_id(dir: &Path, shared: &str) -> Option<String> {
     }
 }
 
+/// The place of the lock of the create or upgrade `rest`, or the code it is
+/// refused with. None is made for a factory that is not in the settings.
+fn factory_place(l: &Layout, dir: &Path, rest: &[String]) -> Result<(), u8> {
+    let ["create" | "upgrade", project, ..] =
+        rest.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    else {
+        return Ok(());
+    };
+    // systemd takes no such name for the layer of its secrets.
+    if project.contains('/') {
+        say(&format!(
+            "no factory {project} in {}/factories",
+            dir.display()
+        ));
+        return Err(EX_CONFIG);
+    }
+    // Anything else the settings refuse, the work says itself. It may load
+    // what root does not: root's copy takes no link and needs room.
+    let named = match provision::layout::load_settings(l, dir) {
+        Ok(loaded) => loaded.settings.factories.contains_key(project),
+        Err(_) => settings::is_name(project),
+    };
+    if named && let Err(e) = provision::lifecycle::lock_place(l, project) {
+        say(&e);
+        return Err(EX_FAILED);
+    }
+    Ok(())
+}
+
 /// A factory command on a host init set up: run as root, without `--repo`.
 fn factory(rest: &[String]) -> Option<ExitCode> {
     if !factory_ops().contains(&rest.first()?.as_str()) || rest.iter().any(|a| a == "--repo") {
         return None;
     }
-    let l = Layout::system();
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let l = host();
     let a = provision::layout::load(&l).ok().flatten()?;
-    if !is_root(&status) {
+    if !runs_as_root() {
         return None;
     }
     let dir = industry_host::settings_dir(&l, &a);
+    if let Err(refused) = factory_place(&l, &dir, rest) {
+        return code(refused);
+    }
     // systemd-run starts the command afresh, so the person who asked is
     // passed on for a drain's or stop's hold note.
     let by = std::env::var("SUDO_USER")
         .or_else(|_| std::env::var("USER"))
         .ok();
-    let mut args = vec![format!(
-        "--setenv=INDUSTRY_BY={}",
-        provision::who(by.as_deref())
-    )];
+    let unit = creds::factory_unit(rest, std::process::id());
+    let mut args = vec![
+        format!("--setenv=INDUSTRY_BY={}", provision::who(by.as_deref())),
+        format!("--unit={unit}"),
+        format!("--property=TimeoutStopSec={}", attended::END_FOR),
+    ];
     args.extend(elevate(&l, &dir, rest));
-    let ran = std::process::Command::new("systemd-run")
-        .args(args)
-        .status();
-    Some(match ran {
-        // A run a termination signal stopped counts as a clean end to
-        // systemd, which would report it as success with the machine not
-        // at its end: the factory of a stopped upgrade stays drained
-        // (#2942).
-        Ok(s) => match creds::end(s.code()) {
-            creds::End::Stopped => {
-                say(&creds::stopped_factory(rest));
-                ExitCode::from(EX_FAILED)
-            }
-            creds::End::Code(c) => ExitCode::from(u8::try_from(c).unwrap_or(1)),
-        },
-        Err(e) => {
-            say(&format!("systemd-run: {e}"));
-            ExitCode::from(EX_FAILED)
-        }
-    })
+    let mut client = std::process::Command::new("systemd-run");
+    client.args(args);
+    let (code, line) = attended::told(
+        attended::attend(client, &|| creds::stop_unit(&unit), &say),
+        &unit,
+        rest,
+    );
+    line.iter().for_each(|l| say(l));
+    Some(ExitCode::from(code))
 }
 
 fn bootstrap(args: &[String]) -> Option<ExitCode> {
@@ -1472,6 +1512,189 @@ mod tests {
         assert!(said.iter().any(|l| l.contains(LINK)), "{said:#?}");
     }
 
+    /// The example's settings on the host `l`.
+    fn example(l: &Layout) -> PathBuf {
+        let repo = l.settings();
+        for from in ["", "factories/acme-web"] {
+            std::fs::create_dir_all(repo.join(from)).unwrap();
+            let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../example")
+                .join(from);
+            for e in std::fs::read_dir(example).unwrap().map(Result::unwrap) {
+                if e.file_type().unwrap().is_file() {
+                    std::fs::copy(e.path(), repo.join(from).join(e.file_name())).unwrap();
+                }
+            }
+        }
+        testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
+        repo
+    }
+
+    /// The settings refuse a name, not the lock: 78 with the sentence of the
+    /// work, said by the work itself wherever systemd takes the name. Settings
+    /// that name no such factory make no lock file. Root refuses a link that
+    /// the work, as industry's user, reads past: the work finds its lock then
+    /// (tehas-app/tehas-industry#3322).
+    #[test]
+    fn a_lock_is_made_for_every_factory_the_work_may_find() {
+        for loads in [true, false] {
+            let root = testing::TestDir::new("industry-lock-place");
+            let l = Layout::under(&root);
+            let repo = example(&l);
+            if !loads {
+                std::os::unix::fs::symlink("models.json", repo.join("CLAUDE.md")).unwrap();
+                // Read as they are, as by any user but root.
+                let work = provision::layout::load_settings(&Layout::system(), &repo);
+                assert!(work.is_ok(), "the work reads them");
+            }
+            assert_eq!(provision::layout::load_settings(&l, &repo).is_ok(), loads);
+            for op in ["create", "upgrade"] {
+                for name in ["../x", "", "other", "Not_A_Name", "--tag", "acme-web"] {
+                    SAID.with(|s| s.borrow_mut().clear());
+                    let got = factory_place(&l, &repo, &args(&[op, name]));
+                    let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+                    let at = format!("{op} {name:?}, loads {loads}: {said:?}");
+                    let none = format!("no factory ../x in {}/factories", repo.display());
+                    let (code, line) = match name {
+                        "../x" => (Err(EX_CONFIG), vec![none]),
+                        _ => (Ok(()), Vec::new()),
+                    };
+                    assert_eq!((got, said), (code, line), "{at}");
+                    let made = name == "acme-web" || (!loads && name == "other");
+                    assert_eq!(l.factory_lock(name).exists(), made, "{at}");
+                }
+                std::fs::remove_dir_all(l.factory_lock("x").parent().unwrap()).unwrap();
+            }
+        }
+    }
+
+    /// The whole command, from its words to its end, with a program in the
+    /// place of `systemd-run`: this test runs itself as the command, on a
+    /// runtime as `main` is, and says the code. It names its unit, gives it
+    /// the time to end, and ends as the unit did.
+    #[tokio::test]
+    async fn a_factory_command_ends_as_its_unit_did() {
+        const AT: &str = "COMMAND_AT";
+        if let Some(at) = std::env::var_os(AT) {
+            HOST.with(|h| *h.borrow_mut() = Some(Layout::under(Path::new(&at))));
+            eprintln!("{:?}", main(&args(&["factory", "create", "acme-web"])));
+            return;
+        }
+        let root = testing::TestDir::new("industry-command");
+        let l = Layout::under(&root);
+        example(&l);
+        provision::layout::save(
+            &l,
+            &provision::layout::Answers {
+                settings_url: "git@github.com:example-org/settings.git".to_owned(),
+                settings_dir: None,
+                names: None,
+            },
+        )
+        .unwrap();
+        let (bin, asked) = (root.join("bin"), root.join("asked"));
+        std::fs::create_dir_all(&bin).unwrap();
+        for (ends, code) in [(0, 0), (75, 75), (78, 78), (143, 1)] {
+            let program = bin.join("systemd-run");
+            let script = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit {ends}\n",
+                asked.display()
+            );
+            std::fs::write(&program, script).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&program, mode).unwrap();
+            let me = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("host::cli::tests::a_factory_command_ends_as_its_unit_did")
+                .env(AT, root.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let unit = format!(
+                "--unit=industry-factory-create-acme-web-{}.service",
+                me.id()
+            );
+            let ran = me.wait_with_output().unwrap();
+            let err = String::from_utf8_lossy(&ran.stderr);
+            assert!(ran.status.success(), "{ends}: {err}");
+            let ended = format!("{:?}", Some(ExitCode::from(code)));
+            assert!(err.contains(&ended), "{ends}: {ended}: {err}");
+            assert_eq!(err.contains("stopped by a signal"), ends == 143, "{err}");
+            let words = std::fs::read_to_string(&asked).unwrap();
+            for word in [&unit, "--property=TimeoutStopSec=15min", "--wait"] {
+                assert!(words.lines().any(|w| w == word), "{word}: {words}");
+            }
+            assert!(l.factory_lock("acme-web").exists());
+        }
+    }
+
+    /// An interrupt on a terminal that is lost with it still ends the work,
+    /// though the command can say nothing any more. As above, this test runs
+    /// itself as the command, on a terminal that it then takes away.
+    #[tokio::test]
+    async fn an_interrupt_ends_the_work_though_the_terminal_is_gone() {
+        const AT: &str = "INTERRUPTED_AT";
+        if let Some(at) = std::env::var_os(AT) {
+            HOST.with(|h| *h.borrow_mut() = Some(Layout::under(Path::new(&at))));
+            let code = main(&args(&["factory", "create", "acme-web"]));
+            std::fs::write(Path::new(&at).join("ended"), format!("{code:?}")).unwrap();
+            return;
+        }
+        let root = testing::TestDir::new("industry-interrupted");
+        let l = Layout::under(&root);
+        example(&l);
+        let asked = provision::layout::Answers {
+            settings_url: "git@github.com:example-org/settings.git".to_owned(),
+            settings_dir: None,
+            names: None,
+        };
+        provision::layout::save(&l, &asked).unwrap();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wait =
+            "await() { n=0; until [ -e $1 ] || [ $n -ge 200 ]; do n=$((n+1)); sleep 0.05; done; }";
+        let stops = creds::stop_unit("").get_program().to_owned();
+        let stops = stops.into_string().unwrap();
+        for (name, does) in [
+            (
+                "systemd-run",
+                "await gone; kill -INT $PPID; kill -HUP $PPID; await stop; exit 143",
+            ),
+            (&stops, "echo \"$*\" > stop"),
+        ] {
+            let script = format!("#!/bin/sh\ncd '{}'\n{wait}\n{does}\n", root.display());
+            std::fs::write(bin.join(name), script).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(bin.join(name), mode).unwrap();
+        }
+        let (mut seen, to) = testing::terminal();
+        let mut me = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("host::cli::tests::an_interrupt_ends_the_work_though_the_terminal_is_gone")
+            .env(AT, root.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .stdin(std::process::Stdio::null())
+            .stdout(to.try_clone().unwrap())
+            .stderr(to)
+            .spawn()
+            .unwrap();
+        seen.read_exact(&mut [0]).unwrap();
+        drop(seen);
+        std::fs::write(root.join("gone"), "").unwrap();
+        // How the test's own frame ends without its terminal is not asked.
+        let _ = me.wait().unwrap();
+        let stopped = std::fs::read_to_string(root.join("stop")).expect("asked to end");
+        let unit = format!("industry-factory-create-acme-web-{}.service", me.id());
+        assert!(
+            stopped.starts_with("stop ") && stopped.contains(&unit),
+            "{stopped}"
+        );
+        let ended = std::fs::read_to_string(root.join("ended")).expect("it ends in order");
+        assert_eq!(ended, format!("{:?}", Some(ExitCode::from(EX_FAILED))));
+    }
+
     #[test]
     fn github_check_loads_the_settings_as_root() {
         let (code, said) = on_linked_host(|_| github(&args(&["check"])));
@@ -1519,11 +1742,9 @@ mod tests {
         assert!(e.contains(LINK), "{e}");
     }
 
-    /// The doctor says what settings that do not load leave the workshop,
-    /// beside why they do not load, on a host whose gateway has a row of it.
-    #[test]
-    fn doctor_says_what_unread_settings_leave_the_workshop() {
-        let facts = preflight::Facts {
+    /// A host the preflight finds nothing against.
+    fn facts() -> preflight::Facts {
+        preflight::Facts {
             kernel: (6, 18),
             systemd: 257,
             cgroup2: true,
@@ -1535,7 +1756,36 @@ mod tests {
             firewalld: false,
             nets: Vec::new(),
             project: None,
-        };
+        }
+    }
+
+    /// The doctor names an upgrade to this release that was cut, and fails
+    /// for it, though the settings do not load.
+    #[test]
+    fn doctor_names_an_upgrade_that_did_not_finish() {
+        let (code, said) = on_linked_host(|l| {
+            let new = l.upgrade().join("release/new");
+            let bin = new
+                .join(provision::layout::top_folder(&crate::tag()))
+                .join("bin");
+            for (dir, gateway) in [(&bin, "new"), (&l.bin(), "old")] {
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::write(dir.join("industry"), "new").unwrap();
+                std::fs::write(dir.join("industry-gateway"), gateway).unwrap();
+            }
+            std::fs::write(l.bin().join("industry-gateway.prev"), "old").unwrap();
+            doctor_run(None, |_| Ok(facts()))
+        });
+        assert_eq!(code, ExitCode::from(EX_FAILED), "{said:#?}");
+        let named = |e: &String| e.contains("did not finish") && e.contains("industry-gateway");
+        assert!(said.iter().any(named), "{said:#?}");
+    }
+
+    /// The doctor says what settings that do not load leave the workshop,
+    /// beside why they do not load, on a host whose gateway has a row of it.
+    #[test]
+    fn doctor_says_what_unread_settings_leave_the_workshop() {
+        let facts = facts();
         let (code, said) = on_linked_host(|l| {
             let file = provision::rows_file(l);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();

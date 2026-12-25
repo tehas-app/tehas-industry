@@ -678,6 +678,21 @@ async fn a_lasting_refresh_hold_warns_in_status() {
     assert_eq!(snap.pools[0].factories[0].refreshes.hold, None);
 }
 
+/// What a factory says of its hold is shown as one line of its own row.
+#[tokio::test]
+async fn a_refresh_hold_of_more_lines_adds_no_row() {
+    let fake = Fake::new(V029);
+    let row = "  other  up  running 3";
+    *fake.hold.lock().unwrap() = Some(format!("off\n{row}\r\n{row}"));
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![]).await;
+    let snap = industry_loop::status::snapshot(&settings(), &m, T);
+    let text =
+        industry_loop::status::render(&industry_loop::status::View::new(snap, Vec::new()), T, None);
+    assert!(text.contains("refreshes: held: off "), "{text}");
+    assert!(!text.lines().any(|l| l.starts_with(row)), "{text}");
+}
+
 /// #824, end to end: a pull request whose files meet an issue that runs or
 /// that the start order lets start is not asked for, the log and status say
 /// why, and it is asked for once nothing it meets may start.

@@ -458,6 +458,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         refreshes: &refreshes,
         milestones: f.milestones,
         stalls: &stalls,
+        holds: &store.holds(&f.name)?,
     };
     let r = open_work::sync(&f.queue, &f.mcp, &f.repo, &order, &rules).await?;
     app.board().stalls_read(&f.name, r.stalls.clone());
@@ -481,6 +482,10 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         .iter()
         .map(|(n, o)| (*n, open_work::outcome_clause(o, open_work::Speaker::Plain)))
         .collect();
+    app.board().judged_read(&f.name, r.judged);
+    for said in app.board().epics_settled(&f.name, r.epics) {
+        eprintln!("industry-workshop: {}: {said}", f.name);
+    }
     let changed = app.board().open_read(&f.name, r.open, left_out);
     app.tickets_changed(&f.name, &changed);
     app.board().held_read(&f.name, held.clone());

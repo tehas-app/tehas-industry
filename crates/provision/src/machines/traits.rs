@@ -70,6 +70,10 @@ pub trait Machines: MachineState {
     /// taken away whether the machine runs or is stopped (#2528). A path
     /// that is not there is `Ok`.
     fn remove(&self, t: &Target, p: &GuestPath) -> Did;
+    /// The machine's one file at `p` taken away, whether the machine runs or
+    /// is stopped, and whether it was there. A link is taken away itself, and
+    /// a folder that holds anything is refused.
+    fn remove_file(&self, t: &Target, p: &GuestPath) -> Got<bool>;
     /// The machine's file, or with `tree` its directory, at `to` on the host.
     fn pull(
         &self,
@@ -157,6 +161,9 @@ impl<M: Machines + ?Sized> Machines for &M {
     }
     fn remove(&self, t: &Target, p: &GuestPath) -> Did {
         (**self).remove(t, p)
+    }
+    fn remove_file(&self, t: &Target, p: &GuestPath) -> Got<bool> {
+        (**self).remove_file(t, p)
     }
     fn pull(
         &self,

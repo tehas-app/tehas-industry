@@ -185,7 +185,7 @@ fn paths(text: &str) {
 /// one of those three encodings: it is never claimed that it always
 /// passes.
 fn segments(text: &str) {
-    let got = rules::segment_of(text);
+    let got = tehas_ports::reach::segment_of(text);
     let refused = text.is_empty()
         || text == "."
         || text == ".."

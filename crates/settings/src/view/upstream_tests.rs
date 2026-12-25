@@ -1610,6 +1610,7 @@ fn a_login_the_factory_rule_refuses_stops_the_block() {
             "is not a bot login: a login a mint acts as ends [bot]",
         ),
         ("acme industry[bot]", "its slug is not one the queue takes"),
+        ("acme_industry[bot]", "its slug is not one the queue takes"),
     ] {
         let e = push_the_four(Some(login)).unwrap_err();
         assert!(e.contains(why), "{login}: {e}");

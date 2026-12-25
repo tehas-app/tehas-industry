@@ -134,6 +134,7 @@ pub fn guest_lines(port: &provision::FakeMachines) -> Vec<Vec<String>> {
             Call::Put(t, to, _) => adapter.put(t, to, &body),
             Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
             Call::Remove(t, at) => adapter.remove(t, at),
+            Call::RemoveFile(t, at) => adapter.remove_file(t, at).map(|_| ()),
             _ => Ok(()),
         };
     }
@@ -931,35 +932,48 @@ impl OwnApp {
             Err(o) => return Ok(Box::new(crate::create::CredRefused { o: o.clone() })),
             Ok(login) => tehas_ports::fake::World::new()
                 .named(repo)
-                .with_app(login, &[]),
+                .with_app(login, &[])
+                .install(repo, "9876543210"),
         };
         Ok(Box::new(tehas_ports::fake::FakeSite::new(&site)))
     }
 }
 
-/// The ID `proof` is signed for, its signature held to the key of the
-/// factory's own app in these laws.
+/// The ID of industry's app in the settings of these laws.
+const INDUSTRYS_APP: &str = "1";
+
+/// The ID `proof` is signed for, its signature held to the key of that app in
+/// these laws: industry's for [`INDUSTRYS_APP`], the factory's own for any other.
 fn signer(proof: &provision::releases::Proof) -> String {
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use tehas_ports::CredentialHolder;
     let token = proof.assertion().expect("the ask is signed");
     let (signed, mark) = token.secret.expose().rsplit_once('.').unwrap();
-    let pem = include_str!("../../../fixtures/test-app-key-pkcs8.pem");
-    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-    let der = STANDARD.decode(body).unwrap();
-    let key = ring::signature::RsaKeyPair::from_pkcs8(&der).unwrap();
+    let der = |pem: &str| {
+        let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+        STANDARD.decode(body).unwrap()
+    };
+    let claims = URL_SAFE_NO_PAD
+        .decode(signed.split('.').nth(1).unwrap())
+        .unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
+    let id: String = claims["iss"].as_str().unwrap().to_owned();
+    let key = if id == INDUSTRYS_APP {
+        let pem = include_str!("../../../fixtures/test-app-key.pem");
+        ring::signature::RsaKeyPair::from_der(&der(pem))
+    } else {
+        let pem = include_str!("../../../fixtures/test-own-app-key.pem");
+        ring::signature::RsaKeyPair::from_pkcs8(&der(pem))
+    }
+    .unwrap();
     ring::signature::UnparsedPublicKey::new(
         &ring::signature::RSA_PKCS1_2048_8192_SHA256,
         key.public().as_ref(),
     )
     .verify(signed.as_bytes(), &URL_SAFE_NO_PAD.decode(mark).unwrap())
-    .expect("the factory's own key signs");
-    let claims = URL_SAFE_NO_PAD
-        .decode(signed.split('.').nth(1).unwrap())
-        .unwrap();
-    let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
-    claims["iss"].as_str().unwrap().to_owned()
+    .expect("the key of that app signs");
+    id
 }
 
 /// The factory's `tehas labels` on `port`, as its user runs it through

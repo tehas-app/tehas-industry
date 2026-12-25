@@ -27,7 +27,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::bounds::guest_limit;
@@ -283,14 +284,23 @@ impl Step {
 pub trait Runner {
     /// Run quietly and return what it printed.
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output>;
-    /// `ask`, reading neither end further than one byte past `cap`: a
-    /// command that keeps producing on either end past it is ended there,
-    /// and the answer is the byte past the cap it kept. A runner that
-    /// reads everything keeps `ask`; the reader of the answer checks the
-    /// cap either way.
+    /// `ask`, reading neither end further than `cap` rather than
+    /// [`ANSWER_MAX`]: a command that says more on either end is ended
+    /// there, and the ask fails. A runner that reads everything keeps
+    /// `ask_within`; the reader of the answer checks the cap either way.
     fn ask_capped(&self, program: &str, args: &[String], cap: usize) -> io::Result<Output> {
+        self.ask_capped_within(program, args, ASK_BOUND, cap)
+    }
+    /// [`Runner::ask_capped`], ended at `bound`. A fake keeps `ask_within`.
+    fn ask_capped_within(
+        &self,
+        program: &str,
+        args: &[String],
+        bound: Duration,
+        cap: usize,
+    ) -> io::Result<Output> {
         let _ = cap;
-        self.ask(program, args)
+        self.ask_within(program, args, bound)
     }
     /// Run with its output on the terminal, for the long steps. The real
     /// runner ends a command that outlives the bound on a run, the way its
@@ -453,6 +463,17 @@ pub trait Runner {
         crate::releases::files_site_eyes(self, &crate::layout::Layout::system(), repo)
     }
 
+    /// Whether a stranger is shown each of `repos` (`owner/name`), asked
+    /// through the stranger's child host with no credential, in
+    /// [`crate::releases::SHOWN_WITHIN`] for all. A test gives its fake site.
+    fn public(&self, repos: &[String]) -> Vec<Result<bool, Unanswered>> {
+        crate::releases::shown_within(repos, crate::releases::SHOWN_WITHIN, |repo| {
+            let site = crate::releases::stranger_site(&crate::layout::Layout::system(), repo)?;
+            crate::releases::shown_to_stranger(&site, repo)
+                .map_err(|e| e.reworded(|said| said.replacen("the release repository ", "", 1)))
+        })
+    }
+
     /// The App's own calls for `repo` where no row of the host answers
     /// them, for `industry github setup` and `check`: the credential port
     /// of a child host of the pinned release on the host `l`, `proof`
@@ -504,20 +525,31 @@ pub trait Runner {
     fn project(&self) -> Option<&str> {
         None
     }
+    /// Whether the command was asked to end: no further step begins
+    /// ([`run_steps`]), and only what must not stay half done is still
+    /// finished ([`finish_steps`]).
+    fn interrupted(&self) -> bool {
+        false
+    }
 }
 
 /// [`System`] for a run that names the Incus project its machines live in:
-/// every machine-port line carries `--project=<name>`, so a host whose root
-/// client selected another project still reads industry's machines (the
-/// argv owner writes the flag). None asks as [`System`] does. The host's
+/// every machine-port line names it, so a host whose root client selected
+/// another project still reads industry's machines (the argv owner writes
+/// how). None asks as [`System`] does. The host's
 /// commands make one from `[backend] project` or a `--project` flag.
 pub struct OnProject {
     pub project: Option<String>,
+    /// Set by whoever hears the interrupt.
+    pub interrupted: Arc<AtomicBool>,
 }
 
 impl OnProject {
     pub fn new(project: Option<String>) -> OnProject {
-        OnProject { project }
+        OnProject {
+            project,
+            interrupted: Arc::default(),
+        }
     }
 
     /// The machine port on the run's project.
@@ -539,12 +571,26 @@ impl Runner for OnProject {
         self.project.as_deref()
     }
 
+    fn interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Relaxed)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         System.ask(program, args)
     }
 
     fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
         System.ask_within(program, args, bound)
+    }
+
+    fn ask_capped_within(
+        &self,
+        program: &str,
+        args: &[String],
+        bound: Duration,
+        cap: usize,
+    ) -> io::Result<Output> {
+        System.ask_capped_within(program, args, bound, cap)
     }
 
     fn ask_env(
@@ -715,7 +761,7 @@ impl Runner for System {
         command
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        asked(program, command, None, ASK_BOUND)
+        asked(program, command, None, ASK_BOUND, ANSWER_MAX)
     }
 
     fn ask_git(
@@ -733,14 +779,14 @@ impl Runner for System {
             }
         }
         command.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        asked_capped(program, command, None, ASK_BOUND, cap)
+        asked(program, command, None, ASK_BOUND, cap)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         // A secret on its way in: written to the child, never through a shell.
         let mut command = Command::new(program);
         command.args(args);
-        asked(program, command, Some(stdin), ASK_BOUND)
+        asked(program, command, Some(stdin), ASK_BOUND, ANSWER_MAX)
     }
 
     fn input_within(
@@ -752,25 +798,31 @@ impl Runner for System {
     ) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        asked(program, command, Some(stdin), bound)
+        asked(program, command, Some(stdin), bound, ANSWER_MAX)
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        asked(program, command, None, ASK_BOUND)
+        asked(program, command, None, ASK_BOUND, ANSWER_MAX)
     }
 
     fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        asked(program, command, None, bound)
+        asked(program, command, None, bound, ANSWER_MAX)
     }
 
-    fn ask_capped(&self, program: &str, args: &[String], cap: usize) -> io::Result<Output> {
+    fn ask_capped_within(
+        &self,
+        program: &str,
+        args: &[String],
+        bound: Duration,
+        cap: usize,
+    ) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        asked_capped(program, command, None, ASK_BOUND, cap)
+        asked(program, command, None, bound, cap)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -1444,34 +1496,14 @@ pub(crate) const BOOT_KILL: &str = "--kill-after=2s";
 /// How long any one question waits. The machine port owns it, beside the
 /// bound of each write its adapter carries; it stays named here for the
 /// callers that ask through this module.
-pub use crate::machines::ASK_BOUND;
+pub use crate::machines::{ANSWER_MAX, ASK_BOUND};
 
 /// Run `command`, named `program` in what it reports, with `stdin` as its
 /// input or none, and return what it printed within `bound`, [`ASK_BOUND`]
 /// for a question: the bounded helper's words kept as an [`io::Error`], so
-/// a run that outlived `bound` is a question with no answer.
+/// a run that outlived `bound`, or said more than `cap` bytes, is a question
+/// with no answer.
 fn asked(
-    program: &str,
-    mut command: Command,
-    stdin: Option<&[u8]>,
-    bound: Duration,
-) -> io::Result<Output> {
-    bounded::run(
-        program,
-        &mut command,
-        stdin,
-        bound,
-        bounded::Kill::Group,
-        bounded::Out::Capture,
-    )
-    .map(to_output)
-    .map_err(|f| io::Error::new(f.kind, f.why))
-}
-
-/// `asked`, reading the answer no further than one byte past `cap`: a
-/// command that keeps printing is stopped there and what it kept, that
-/// one byte past the cap, is the answer the reader refuses.
-fn asked_capped(
     program: &str,
     mut command: Command,
     stdin: Option<&[u8]>,
@@ -1484,7 +1516,7 @@ fn asked_capped(
         stdin,
         bound,
         bounded::Kill::Group,
-        bounded::Out::CaptureUpTo(cap),
+        bounded::Out::Capture(cap),
     )
     .map(to_output)
     .map_err(|f| io::Error::new(f.kind, f.why))
@@ -1826,7 +1858,7 @@ fn release_install<R: Runner>(
         let mut argv = vec!["rm", "-rf", "--"];
         argv.extend(named.iter().map(String::as_str));
         let removed = root_step(m, "remove the release directory", &argv)
-            .and_then(|step| run_steps(runner, &[step], say));
+            .and_then(|step| finish_steps(runner, &[step], say));
         return Err(match removed {
             Ok(()) => e,
             Err(r) => format!("{e}; {r}"),
@@ -1860,7 +1892,7 @@ fn release_install<R: Runner>(
                     let mut argv = vec!["rm", "-rf", "--"];
                     argv.extend(named.iter().map(String::as_str));
                     let removed = root_step(m, "remove the staging directory", &argv)
-                        .and_then(|step| run_steps(runner, &[step], say));
+                        .and_then(|step| finish_steps(runner, &[step], say));
                     Some(match removed {
                         Ok(()) => e,
                         Err(r) => format!("{e}; {r}"),
@@ -1882,7 +1914,7 @@ fn release_install<R: Runner>(
         "remove the release directory",
         &["rm", "-rf", "--", &work],
     )
-    .and_then(|step| run_steps(runner, &[step], say));
+    .and_then(|step| finish_steps(runner, &[step], say));
     let removed = match &staging {
         Some(staging) => removed.and_then(|()| {
             root_step(
@@ -1890,7 +1922,7 @@ fn release_install<R: Runner>(
                 "remove the staging directory",
                 &["rm", "-rf", "--", staging],
             )
-            .and_then(|step| run_steps(runner, &[step], say))
+            .and_then(|step| finish_steps(runner, &[step], say))
         }),
         None => removed,
     };
@@ -1994,7 +2026,11 @@ pub struct FactoryApp {
 }
 
 impl FactoryApp {
-    /// For `f`, from the settings and its tokens: the id it acts as is
+    /// For `f` at `release`, the tag the command is to put on its machine
+    /// and not the one its file names before an upgrade writes it
+    /// (tehas-app/tehas-industry#3274): that release decides whether the
+    /// machine is owed a key. From the settings and its tokens: the id it
+    /// acts as is
     /// [`settings::view::acting_app_id`]'s line, and the keys come from
     /// the host's tokens as the settings read them, [`settings::app_key`]
     /// and [`settings::factory_app_key`], decoded and checked as
@@ -2018,11 +2054,13 @@ impl FactoryApp {
         r: &R,
         s: &settings::Settings,
         f: &settings::Factory,
+        release: &str,
         tokens: &str,
     ) -> Result<FactoryApp, Unanswered> {
         let id = settings::app_id(s)?;
         if f.app.is_none() {
-            let road = upstream_push(s, f, &r.kit_words(), &f.tag).is_ok_and(|pair| pair.is_some());
+            let road =
+                upstream_push(s, f, &r.kit_words(), release).is_ok_and(|pair| pair.is_some());
             if road {
                 // The road's copy holds no key: the pushes that give the
                 // upstream's pair remove any key an earlier setup left
@@ -2291,6 +2329,26 @@ pub fn ask_as_user<R: Runner>(
         .user_run(ids, cwd, cmd)
         .map_err(|e| format!("{what}: {e}"))?;
     m.ask_in(runner, what, &run)
+}
+
+/// One command as the factory's user in its home, however it ended, or why the
+/// machine could not run it: a question that takes longer than most, ended
+/// at `within`. What it prints is kept, which a run with its output on the
+/// terminal does not do, and read to `cap` bytes: the factory's user decides
+/// how much it prints.
+pub(crate) fn ask_as_user_within<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    cmd: &[&str],
+    within: Duration,
+    cap: usize,
+) -> Result<Ran, String> {
+    let run = Run {
+        keep: Keep::UpTo(cap),
+        ..ended_at(m.user_run(ids, &m.home(), cmd)?, within)
+    };
+    m.exec(runner, &run)
 }
 
 /// `tehas <args>` as a command for [`as_user`], the arguments built by
@@ -3393,7 +3451,7 @@ fn client_before_installer<R: Runner>(
     let push = client_push_steps(m, c)?;
     if let Err(e) = run_steps(runner, &keep, say) {
         // Nothing is pushed yet: the files in place are the previous ones.
-        return Err(match run_steps(runner, &forget, say) {
+        return Err(match finish_steps(runner, &forget, say) {
             Ok(()) => e,
             Err(f) => format!("{e}; {f}"),
         });
@@ -3411,7 +3469,7 @@ fn client_put_back<R: Runner>(
     e: String,
     say: &mut impl FnMut(&str),
 ) -> String {
-    match client_restore_steps(m, c).and_then(|r| run_steps(runner, &r, say)) {
+    match client_restore_steps(m, c).and_then(|r| finish_steps(runner, &r, say)) {
         Ok(()) => format!("{e}; the client's files are as they were before the run"),
         Err(r) => format!(
             "{e}; putting the client's files back failed too ({r}): the previous ones are in {CLIENT_KEPT} on {}",
@@ -3550,7 +3608,7 @@ fn apply<R: Runner>(
     if let Err(e) = run_steps(runner, &keep, say) {
         // Nothing of the rest is pushed yet: the files in place are the
         // previous ones.
-        let e = match run_steps(runner, &unkeep, say) {
+        let e = match finish_steps(runner, &unkeep, say) {
             Ok(()) => e,
             Err(f) => format!("{e}; {f}"),
         };
@@ -3610,7 +3668,7 @@ fn apply<R: Runner>(
             say,
         ));
     }
-    run_steps(runner, &forget, say)?;
+    finish_steps(runner, &forget, say)?;
     // Before the timers start: a slice behind the size gives each cycle
     // less memory than its gate needs.
     say("check tehas.slice against the size");
@@ -3637,7 +3695,7 @@ fn put_back<R: Runner>(
     e: String,
     say: &mut impl FnMut(&str),
 ) -> String {
-    let undone = run_steps(runner, restore, say).and_then(|()| match made {
+    let undone = finish_steps(runner, restore, say).and_then(|()| match made {
         Some(ids) => home_gone(runner, m, ids),
         None => Ok(()),
     });
@@ -3766,8 +3824,40 @@ pub fn put_app_key_back<R: Runner>(
     run_steps(runner, &[step], say)
 }
 
-/// Run `steps` in order. Stops at the first that fails and says which.
+/// Run `steps` in order. Stops at the first that fails and says which, and
+/// before the next one once the command is interrupted.
 pub fn run_steps<R: Runner>(
+    runner: &R,
+    steps: &[Step],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    steps.iter().try_for_each(|step| {
+        if runner.interrupted() {
+            return Err(format!("interrupted before: {}", step.what));
+        }
+        each_step(runner, std::slice::from_ref(step), say)
+    })
+}
+
+/// Run `steps` in order, interrupted or not: they put back or take away what
+/// a run left half done, or start what it stopped. The interrupt ends the
+/// step it meets, so that one is run once more.
+pub(crate) fn finish_steps<R: Runner>(
+    runner: &R,
+    steps: &[Step],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    steps.iter().try_for_each(|step| {
+        let step = std::slice::from_ref(step);
+        let before = runner.interrupted();
+        match each_step(runner, step, say) {
+            Err(_) if !before && runner.interrupted() => each_step(runner, step, say),
+            done => done,
+        }
+    })
+}
+
+fn each_step<R: Runner>(
     runner: &R,
     steps: &[Step],
     say: &mut impl FnMut(&str),
@@ -4081,7 +4171,7 @@ pub fn factory_tokens(
     if let Some(providers) = gateway {
         let key =
             key.ok_or_else(|| format!("no gateway key: set {key_env} in industry's secrets"))?;
-        if key.len() < settings::GATEWAY_KEY_MIN || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        if settings::gateway_key_fault(&key).is_some() {
             return Err(format!(
                 "{key_env}: a gateway key is at least {} characters with no spaces",
                 settings::GATEWAY_KEY_MIN
@@ -4955,7 +5045,7 @@ fn plugins_step<R: Runner>(
         let mut argv = vec!["rm", "-rf", "--"];
         argv.extend(named.iter().map(String::as_str));
         let removed = root_step(m, "remove the work directory", &argv)
-            .and_then(|step| run_steps(runner, &[step], say));
+            .and_then(|step| finish_steps(runner, &[step], say));
         return Err(match removed {
             Ok(()) => e,
             Err(r) => format!("{e}; {r}"),
@@ -4991,7 +5081,7 @@ fn plugins_step<R: Runner>(
     let done = steps.and_then(|steps| run_steps(runner, &steps, say));
     rendered.set(done.is_ok());
     let removed = root_step(m, "remove the work directory", &["rm", "-rf", "--", &work])
-        .and_then(|step| run_steps(runner, &[step], say));
+        .and_then(|step| finish_steps(runner, &[step], say));
     match (done, removed) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(e), Ok(())) => Err(e),
@@ -5463,25 +5553,80 @@ fn runs_behind_gateway(release: &str) -> bool {
 /// never of the release a machine runs now, which [`upstream_push`] answers
 /// for: a factory leaves such a release by an upgrade. A 2.0 release has no
 /// adapter host, and it and a tag that parses as no release are given no
-/// upstream and keep the App key. With the word closed in `words` nobody is.
+/// upstream and keep the App key; a move down to one is
+/// [`refuse_pair_down_to_2_0`]'s. With the word closed in `words` nobody is.
 pub(crate) fn refuse_pair(
     f: &settings::Factory,
     words: &[&str],
     release: &str,
 ) -> Result<(), String> {
-    let named = f.adapter_client_cert.is_some() || f.adapter_client_key.is_some();
-    if !named
-        || !words.contains(&factory_api::ADAPTER_UPSTREAM)
-        || !has_plugins_part(release)
-        || runs_behind_gateway(release)
+    if !asks_for_the_gateway(f, words) || !has_plugins_part(release) || runs_behind_gateway(release)
     {
         return Ok(());
     }
     Err(format!(
-        "{}: tehas {release} cannot run behind the gateway in the machine industry makes; v2.2.0 is the first release that can. Take adapter_client_cert, adapter_client_key and adapter_spki out of {} and commit that, and the factory runs on the key of the adapter's app; if it runs behind the gateway now, take adapter_spki out only after the upgrade. Or give it another tag, v2.2.0 or later, but not {}. Nothing was changed",
+        "{}: tehas {release} cannot run behind the gateway in the machine industry makes; v2.2.0 is the first release that can. {}",
         f.name,
-        settings::factory_file(&f.name),
+        take_the_pair_out(f)
+    ))
+}
+
+/// Whether factory `f` names its client pair, one half of it too, with the
+/// word for the gateway open in `words`.
+fn asks_for_the_gateway(f: &settings::Factory, words: &[&str]) -> bool {
+    (f.adapter_client_cert.is_some() || f.adapter_client_key.is_some())
+        && words.contains(&factory_api::ADAPTER_UPSTREAM)
+}
+
+/// What a refusal of the pair says to do. A factory behind the gateway
+/// reaches the code host with the key its pins name until it has left, so
+/// where it has pins the order is said first.
+fn take_the_pair_out(f: &settings::Factory) -> String {
+    let file = settings::factory_file(&f.name);
+    let steps = if f.adapter_spki.is_empty() {
+        format!("Take adapter_client_cert and adapter_client_key out of {file} and commit that.")
+    } else {
+        format!(
+            "If the factory runs behind the gateway: take adapter_client_cert and adapter_client_key out of {file}, commit that, run the upgrade, and only then take adapter_spki out and commit that. If it does not: take all three out in one commit. The guide says how to see which, under \"Taking a factory off the gateway\"."
+        )
+    };
+    format!(
+        "{steps} The factory then runs on the key of the adapter's app. Or give it another tag, v2.2.0 or later, but not {}. Nothing was changed",
         BEHIND_GATEWAY_NOT_YET.join(" or ")
+    )
+}
+
+/// Whether an upgrade of `f` to `release` has to know which release the
+/// factory runs before [`refuse_pair_down_to_2_0`] can answer: the pair is
+/// named and `release` is a 2.0 release, which reads none of it.
+pub(crate) fn pair_unread_at(f: &settings::Factory, words: &[&str], release: &str) -> bool {
+    asks_for_the_gateway(f, words) && is_2_0(release)
+}
+
+/// Whether `release` is a release of the 2.0 line, which has no adapter host.
+fn is_2_0(release: &str) -> bool {
+    queue::milestone::Tag::parse(release).is_some() && !has_plugins_part(release)
+}
+
+/// Refuse the client pair of factory `f` for an upgrade to the 2.0 release
+/// `to` ([`pair_unread_at`]) from a later one, `runs`, or from none that it
+/// can name: it leaves the gateway, and its own `tehas update` refuses that
+/// while the pair is there. A factory that runs a 2.0 release has the key of
+/// the adapter's app and is moved with the pair named, as it always was
+/// (tehas-app/tehas-industry#3274).
+pub(crate) fn refuse_pair_down_to_2_0(
+    f: &settings::Factory,
+    runs: Option<&str>,
+    to: &str,
+) -> Result<(), String> {
+    if runs.is_some_and(is_2_0) {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: tehas {to} has no way through the gateway, and the factory runs {}. {}",
+        f.name,
+        runs.unwrap_or("no release it can name"),
+        take_the_pair_out(f)
     ))
 }
 
@@ -5713,7 +5858,9 @@ pub fn install<R: Runner>(
     let apps = match apps {
         Some(a) => a,
         None => {
-            borrowed = reads.ask(say, || FactoryApp::of(runner, settings, f, &all_tokens))?;
+            borrowed = reads.ask(say, || {
+                FactoryApp::of(runner, settings, f, &f.tag, &all_tokens)
+            })?;
             &borrowed
         }
     };

@@ -267,7 +267,7 @@ impl Cut {
                     .is_some_and(|a| a.login.as_str().eq_ignore_ascii_case(login))
                     && c.created.secs() >= self.at - CLOCKS_APART
                     && c.body.trim() == self.note.as_deref().unwrap_or("").trim()
-                    && c.markers == self.markers)
+                    && (c.markers == self.markers || c.markers == ticket::uncounted(&self.markers)))
         })
     }
 
@@ -373,7 +373,7 @@ pub fn proposal(a: &Action) -> String {
     match a {
         Action::Start => "Start".to_owned(),
         Action::Hold { reason } => format!("Hold: {}", reason.trim()),
-        Action::Release => "Release the hold".to_owned(),
+        Action::Release => RELEASE.to_owned(),
         Action::Top => "To the top".to_owned(),
         Action::Retry => "Retry".to_owned(),
         Action::Plan => "Ask for a blueprint".to_owned(),
@@ -385,11 +385,15 @@ pub fn proposal(a: &Action) -> String {
     }
 }
 
+/// The press that ends a hold, by what it does: `act` puts `tehas:ready` on
+/// with it, whatever the ticket waited on.
+const RELEASE: &str = "Release and start";
+
 /// The quick actions above the message box, in the page's order.
 const QUICK: [(&str, &str); 6] = [
     ("start", "Start"),
     ("hold", "Hold"),
-    ("release", "Release"),
+    ("release", RELEASE),
     ("top", "To the top"),
     ("retry", "Retry"),
     ("plan", "Blueprint"),
@@ -462,6 +466,10 @@ pub const ANSWER_SAID: &str = "Your answer is sent to the factory. It acts on it
 pub const ANSWER_NOT_YOURS: &str = "An answer is given as the account signed in, not as another.";
 /// What the answer press says when it names another ticket than its route.
 pub const ANSWER_OTHER_TICKET: &str = "The answer names another ticket than this one.";
+/// What the answer press says when tehas takes no answer under the person's
+/// login (`AnswerAsk::new`).
+pub const ANSWER_LOGIN: &str = "The factory's release takes no answer under this login. \
+                                Another person of the factory's list can answer.";
 /// What the answer press says when no question of that kind waits, or the
 /// question does not offer the option (tehas answer's exit 3).
 pub const NOTHING_WAITS: &str =
@@ -516,18 +524,22 @@ pub fn answer_press(
         return Err(ANSWER_OTHER_TICKET);
     }
     use factory_api::factory::{AnswerAsk, Choice};
+    let no_ask = || match queue::login::is_login(&body.by) {
+        true => ANSWER_LOGIN,
+        false => NOT_A_PRESS,
+    };
     // Words are an answer of their own, never beside another choice.
     match (body.choice.as_str(), &body.text) {
         (TEXT, Some(words)) => {
             if words.is_empty() || words.len() > factory_api::factory::TEXT_MAX {
                 return Err(WORDS_BOUND);
             }
-            AnswerAsk::new(n, Choice::Text(words.clone()), &body.by).ok_or(NOT_A_PRESS)
+            AnswerAsk::new(n, Choice::Text(words.clone()), &body.by).ok_or_else(no_ask)
         }
         (TEXT, None) | (_, Some(_)) => Err(NOT_A_PRESS),
         (word, None) => {
             let choice = Choice::from_word(word).ok_or(NOT_A_CHOICE)?;
-            AnswerAsk::new(n, choice, &body.by).ok_or(NOT_A_PRESS)
+            AnswerAsk::new(n, choice, &body.by).ok_or_else(no_ask)
         }
     }
 }
@@ -691,18 +703,31 @@ fn cut(text: &str, max: usize) -> (String, usize) {
 /// without any other hidden comment.
 pub fn whole(item: &WorkItem) -> Vec<Value> {
     let d = &item.ticket.digest;
+    let why = crate::whose_text::says(item).map(|s| format!("{s}\n\n"));
+    let why = why.unwrap_or_default();
     let mut out = vec![json!({
         "id": "opened",
         "at": d.created.secs(),
         "who": login(d.author.as_ref()).unwrap_or("someone"),
         "kind": "opened",
-        "text": without_markers(&item.ticket.text),
+        "text": why + &without_markers(&item.ticket.text),
         "url": d.link.as_str(),
     })];
-    for c in &item.ticket_comments().items {
-        out.push(logbook_entry(c));
-    }
+    // A recalled hold is the state's: when it was said is not known here.
+    let said = item.ticket_comments().items.iter();
+    out.extend(
+        said.filter(|c| c.id.as_str() != crate::open_work::RECALLED)
+            .map(logbook_entry),
+    );
     out
+}
+
+/// What the logbook says above a hold that does not count, where no cut of
+/// a long text reaches it.
+fn not_held(who: &str) -> String {
+    format!(
+        "(This does not hold the ticket: {who} is not a person this factory takes work from and may not set labels in the repository.)"
+    )
 }
 
 fn logbook_entry(c: &Comment) -> Value {
@@ -715,6 +740,10 @@ fn logbook_entry(c: &Comment) -> Value {
     };
     let (kind, text) = match ticket::hold_live(&[said], None) {
         Some(h) => ("hold", format!("{} held this: {}", h.by, h.reason)),
+        None if ticket::is_uncounted(&c.markers) => (
+            "",
+            format!("{}\n\n{}", not_held(who), without_markers(&c.body)),
+        ),
         None => ("", without_markers(&c.body)),
     };
     json!({
@@ -756,12 +785,7 @@ pub fn logbook(item: &WorkItem) -> Vec<Value> {
 /// messages and presses as bubbles, everyone else's presses and the
 /// ticket's history as lines between them. A history row that only says
 /// again what a press just did is left out.
-pub fn thread(
-    own: &[ChatRow],
-    presses: &[ChatRow],
-    history: &[HistoryRow],
-    login: &str,
-) -> Vec<Value> {
+pub fn thread(own: &[ChatRow], presses: &[ChatRow], history: &[HistoryRow]) -> Vec<Value> {
     let mut out: Vec<(i64, i64, Value)> = Vec::new();
     for r in own {
         let row = match r.kind {
@@ -831,10 +855,10 @@ pub fn thread(
         };
         out.push((r.at, r.id, row));
     }
-    for r in presses
-        .iter()
-        .filter(|r| !queue::login::same_login(&r.login, login))
-    {
+    // One of their own is in `own` already, by its id: a login may have been
+    // another account's, whose presses are lines like anyone's.
+    let others = presses.iter().filter(|r| own.iter().all(|o| o.id != r.id));
+    for r in others.clone() {
         out.push((
             r.at,
             r.id,
@@ -844,11 +868,7 @@ pub fn thread(
     let all_presses: Vec<&ChatRow> = own
         .iter()
         .filter(|r| r.kind == ChatKind::Press)
-        .chain(
-            presses
-                .iter()
-                .filter(|r| !queue::login::same_login(&r.login, login)),
-        )
+        .chain(others)
         .collect();
     for h in history {
         let echo = all_presses.iter().any(|p| {
@@ -1024,7 +1044,7 @@ pub fn view(p: &Page<'_>) -> Value {
         "question": question,
         "stop": stop,
         "actions": actions(p.now, p.managed, p.allowed, p.login),
-        "chat": as_markdown(proposals(thread(p.own, p.presses, p.history, p.login), p), |r| r["kind"] == "assistant"),
+        "chat": as_markdown(proposals(thread(p.own, p.presses, p.history), p), |r| r["kind"] == "assistant"),
         "assistant": { "on": p.assistant, "thinking": p.thinking },
         "logbook": as_markdown(with_question(logbook(p.issue), p.asked), |e| e["text"] != ""),
         // The changes that close it were too many to read (more open ones

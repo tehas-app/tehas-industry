@@ -11,6 +11,12 @@
 # scripts/verify.sh, without its larger runs for an alpha, and the
 # release's own checks.
 #
+# The job `gate` runs these checks but the count, which stands in `build`
+# before anything is built. `build` builds and packs the programs, and
+# `release` checks the packs against the sums `build` gave, signs them and
+# publishes: the release is built on one machine and signed and published on
+# another.
+#
 # A tag is vX.Y.Z, or a pre-release vX.Y.Z-alpha.N, vX.Y.Z-beta.N or
 # vX.Y.Z-rc.N. A
 # pre-release is published as a GitHub pre-release and never as the latest
@@ -67,7 +73,7 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
 permissions:
-  contents: write
+  contents: read
 defaults:
   run:
     shell: bash
@@ -145,19 +151,12 @@ jobs:
           [ "$held" -gt 0 ] && [ "$found" = "$held" ] ||
             { echo "Kani found $found of $held proofs" >&2; exit 1; }
           cargo kani "${args[@]}" --output-format=terse
-  release:
+  gate:
     # The org's runner: cargo, bash, git, jq, curl and python3, no sudo.
-    # Runs when the proofs passed, and for an alpha and a beta tag when
-    # the job was passed over. Without `!cancelled()` GitHub puts its own
-    # success() in front, which a skipped job does not meet, and no alpha
-    # or beta would ever be released. A failed or cancelled proof stops
-    # the release: std4 section 7 releases a candidate and a final only
-    # when every proof passed on that exact commit.
-    needs: proofs
-    if: ${{ !cancelled() && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}
     runs-on: [self-hosted, tehas]
-    environment: release
     timeout-minutes: 60
+    permissions:
+      contents: read
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -170,45 +169,6 @@ jobs:
           [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/industry/Cargo.toml | head -1)
           [ "v$version" = "$TAG" ] || { echo "crates/industry is $version, the tag is $TAG" >&2; exit 1; }
-          echo "DIST=$RUNNER_TEMP/dist" >>"$GITHUB_ENV"
-          if [[ $TAG == *-* ]]; then
-            echo "PRERELEASE=true" >>"$GITHUB_ENV"
-            echo "MAKE_LATEST=false" >>"$GITHUB_ENV"
-          else
-            echo "PRERELEASE=false" >>"$GITHUB_ENV"
-            echo "MAKE_LATEST=true" >>"$GITHUB_ENV"
-          fi
-      - name: the count of lines that name GitHub
-        # A candidate and a final are released only when the counter of the
-        # tag's own commit holds there: its ceiling is the measurement and
-        # every package counted has its exception row. Each line it prints
-        # is a refusal. It reads the commit from git alone, so the one
-        # commit the checkout fetches is enough. An alpha and a beta are not
-        # counted. crates/industry-host/tests/it/host_release.rs holds this
-        # step to its place and its tags.
-        run: |
-          case $TAG in
-            *-alpha.* | *-beta.*) echo "no count gate for $TAG: an alpha and a beta are not counted" ;;
-            *)
-              if ! python3 -I scripts/riphub-count.py --commit HEAD --gate; then
-                echo "the count gate refused $TAG; nothing was built or published" >&2
-                exit 1
-              fi
-              echo "the count holds at $TAG"
-              ;;
-          esac
-      - name: minisign and zig at pinned versions
-        run: |
-          # minisign 0.12 and zig 0.14.1, checked against their hashes.
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
-            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
-          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
-          echo "$RUNNER_TEMP/minisign-linux/x86_64" >>"$GITHUB_PATH"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
-          echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/zig-x86_64-linux-0.14.1" >>"$GITHUB_PATH"
       - name: node at the pinned version
         env:
           # The version and sha256 that vendor/tehas/host/versions.env
@@ -275,8 +235,96 @@ jobs:
             *-alpha.*) scripts/verify.sh --alpha ;;
             *) scripts/verify.sh ;;
           esac
+      - name: minisign at the pinned version
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
+          echo "$RUNNER_TEMP/minisign-linux/x86_64" >>"$GITHUB_PATH"
       - name: the release's own checks
         run: scripts/pack-release_test.sh
+  build:
+    # A GitHub-hosted machine of its own, gone after the job. The image gives
+    # bash, git, curl, tar and python3; the job installs its own minisign,
+    # zig and Rust. It starts beside the proofs and the gate, so a release
+    # takes no longer than the longest of them; `release` waits for all.
+    # The four packs go over as an artifact, and the sum of each as an
+    # output of its own.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      industry_aarch64: ${{ steps.sums.outputs.industry_aarch64 }}
+      industry_x86_64: ${{ steps.sums.outputs.industry_x86_64 }}
+      tehas_industry_aarch64: ${{ steps.sums.outputs.tehas_industry_aarch64 }}
+      tehas_industry_x86_64: ${{ steps.sums.outputs.tehas_industry_x86_64 }}
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: the commit is the one the run is of
+        run: |
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA: $TAG has moved" >&2; exit 1; }
+      - name: the tag is the program's version
+        run: |
+          # The same shape as scripts/pack-release.sh takes.
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/industry/Cargo.toml | head -1)
+          [ "v$version" = "$TAG" ] || { echo "crates/industry is $version, the tag is $TAG" >&2; exit 1; }
+          echo "DIST=$RUNNER_TEMP/dist" >>"$GITHUB_ENV"
+      - name: the count of lines that name GitHub
+        # A candidate and a final are released only when the counter of the
+        # tag's own commit holds there: its ceiling is the measurement and
+        # every package counted has its exception row. Each line it prints
+        # is a refusal. It reads the commit from git alone, so the one
+        # commit the checkout fetches is enough. An alpha and a beta are not
+        # counted. crates/industry-host/tests/it/host_release.rs holds this
+        # step to its place and its tags.
+        run: |
+          case $TAG in
+            *-alpha.* | *-beta.*) echo "no count gate for $TAG: an alpha and a beta are not counted" ;;
+            *)
+              if ! python3 -I scripts/riphub-count.py --commit HEAD --gate; then
+                echo "the count gate refused $TAG; nothing was built or published" >&2
+                exit 1
+              fi
+              echo "the count holds at $TAG"
+              ;;
+          esac
+      - name: minisign and zig at pinned versions
+        run: |
+          # minisign 0.12 and zig 0.14.1, checked against their hashes.
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
+          echo "$RUNNER_TEMP/minisign-linux/x86_64" >>"$GITHUB_PATH"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
+          echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-0.14.1" >>"$GITHUB_PATH"
+      - name: rust at the pinned version
+        run: |
+          # rustup at the version and hash vendor/tehas/host/versions.env
+          # names, and the Rust of rust-toolchain.toml, in homes of the job's
+          # own.
+          . vendor/tehas/host/versions.env
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$rust" \
+            --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+          { echo "RUSTUP_HOME=$RUSTUP_HOME"; echo "CARGO_HOME=$CARGO_HOME"; } >>"$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
+          version=$("$CARGO_HOME/bin/cargo" --version)
+          [[ $version == "cargo $rust "* ]] || { echo "not cargo $rust: $version" >&2; exit 1; }
       - name: the factory's tarball the adapter pin names
         # The adapter host's program and component come from this tarball.
         # Its hash is the pin's, and its signature is tehas's own, so the
@@ -295,7 +343,6 @@ jobs:
           # for aarch64 musl and zig refuses (the v0.7.0 run).
           cargo install --locked --root "$RUNNER_TEMP/tools" cargo-zigbuild --version 0.24.0
           export PATH=$RUNNER_TEMP/tools/bin:$PATH
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
           target=$RUNNER_TEMP/target
           for arch in x86_64 aarch64; do
             cargo zigbuild --release --locked --target-dir "$target" \
@@ -311,6 +358,109 @@ jobs:
               "$bin/industry-workshop" "$bin/industry-mcp" "$bin/industry-millwright" \
               "$bin/industry-fleet" "$tehas" "$front"
           done
+      - name: the packs go to the job that signs them
+        # For seven days, in which `release` can be approved or run again.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packs
+          path: |
+            ${{ runner.temp }}/dist/industry-${{ github.ref_name }}-linux-aarch64.tar.gz
+            ${{ runner.temp }}/dist/industry-${{ github.ref_name }}-linux-x86_64.tar.gz
+            ${{ runner.temp }}/dist/tehas-industry-${{ github.ref_name }}-linux-aarch64.tar.gz
+            ${{ runner.temp }}/dist/tehas-industry-${{ github.ref_name }}-linux-x86_64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+      - name: the sum of each pack
+        # The last step: one sum an output. A pack that is missing fails it.
+        id: sums
+        run: |
+          for package in industry tehas-industry; do
+            for arch in aarch64 x86_64; do
+              sum=$(sha256sum <"$RUNNER_TEMP/dist/$package-$TAG-linux-$arch.tar.gz")
+              echo "${package/-/_}_$arch=${sum%% *}" | tee -a "$GITHUB_OUTPUT"
+            done
+          done
+  release:
+    # A GitHub-hosted machine of its own, gone after the job. The image gives
+    # bash, git, jq, curl and tar; the job installs its own minisign. It
+    # builds nothing, opens no pack and runs no program of the repository or
+    # of the packs: of the checkout it reads the version, deploy/install and
+    # deploy/minisign.pub. Of the job `build` it takes four files and four
+    # sums; every name is written here.
+    # Runs when the gate and the build passed and the proofs passed, and for
+    # an alpha and a beta tag when the proofs were passed over. Without
+    # `!cancelled()` GitHub puts its own success() in front, which a skipped
+    # job does not meet, and no alpha or beta would ever be released; so the
+    # results of the gate and the build are asked for by name. A failed or
+    # cancelled proof stops the release: std4 section 7 releases a candidate
+    # and a final only when every proof passed on that exact commit.
+    needs: [proofs, gate, build]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.build.result == 'success' && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      PACKS: |-
+        industry-${{ github.ref_name }}-linux-aarch64.tar.gz
+        industry-${{ github.ref_name }}-linux-x86_64.tar.gz
+        tehas-industry-${{ github.ref_name }}-linux-aarch64.tar.gz
+        tehas-industry-${{ github.ref_name }}-linux-x86_64.tar.gz
+      SUMS: |-
+        ${{ needs.build.outputs.industry_aarch64 }}  industry-${{ github.ref_name }}-linux-aarch64.tar.gz
+        ${{ needs.build.outputs.industry_x86_64 }}  industry-${{ github.ref_name }}-linux-x86_64.tar.gz
+        ${{ needs.build.outputs.tehas_industry_aarch64 }}  tehas-industry-${{ github.ref_name }}-linux-aarch64.tar.gz
+        ${{ needs.build.outputs.tehas_industry_x86_64 }}  tehas-industry-${{ github.ref_name }}-linux-x86_64.tar.gz
+      RELEASES_ROOT: https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: the commit is the one the run is of
+        run: |
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA: $TAG has moved" >&2; exit 1; }
+      - name: the tag is the program's version
+        run: |
+          # The same shape as scripts/pack-release.sh takes.
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/industry/Cargo.toml | head -1)
+          [ "v$version" = "$TAG" ] || { echo "crates/industry is $version, the tag is $TAG" >&2; exit 1; }
+          echo "DIST=$RUNNER_TEMP/dist" >>"$GITHUB_ENV"
+          if [[ $TAG == *-* ]]; then
+            echo "PRERELEASE=true" >>"$GITHUB_ENV"
+            echo "MAKE_LATEST=false" >>"$GITHUB_ENV"
+          else
+            echo "PRERELEASE=false" >>"$GITHUB_ENV"
+            echo "MAKE_LATEST=true" >>"$GITHUB_ENV"
+          fi
+      - name: the packs, from the job that built them
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packs
+          path: ${{ runner.temp }}/packs
+      - name: the packs are the four the build gave the sums of
+        run: |
+          # One whole sum for each name, then these four plain files and
+          # nothing beside them. Each is copied and the copies are weighed:
+          # from here on DIST alone is read.
+          export LC_ALL=C
+          [ "$(sed 's/^[0-9a-f]\{64\}  //' <<<"$SUMS")" = "$PACKS" ] ||
+            { echo "not one sum for each pack of $TAG: $SUMS" >&2; exit 1; }
+          cd "$RUNNER_TEMP/packs"
+          there=$(find . -mindepth 1 -printf '%y %P\n' | sort)
+          [ "$there" = "$(sed 's/^/f /' <<<"$PACKS")" ] ||
+            { echo "these are not the four packs of $TAG: $there" >&2; exit 1; }
+          mkdir "$DIST"
+          for f in $PACKS; do cp --no-dereference "$f" "$DIST/$f"; done
+          cd "$DIST"
+          sha256sum -c --strict <<<"$SUMS"
+          for f in $PACKS; do sha256sum "$f" >"$f.sha256"; done
+      - name: the installer, with this release's tag
+        run: |
           cp deploy/install "$DIST/install"
           # The published installer carries its own release: the tag is written
           # into the bare TAG line here, and the tree's copy keeps none, so a
@@ -318,18 +468,37 @@ jobs:
           sed -i "s/^TAG=$/TAG=$TAG/" "$DIST/install"
           [ "$(sed -n 's/^TAG=//p' "$DIST/install")" = "$TAG" ] ||
             { echo "the published installer does not name $TAG; nothing was published" >&2; exit 1; }
+      - name: minisign at the pinned version
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
       - name: sign, and check each signature with the key in the tree
         env:
           INDUSTRY_MINISIGN_SECRET_KEY: ${{ secrets.INDUSTRY_MINISIGN_SECRET_KEY }}
           INDUSTRY_MINISIGN_PASSWORD: ${{ secrets.INDUSTRY_MINISIGN_PASSWORD }}
         run: |
+          export LC_ALL=C
+          PATH=$RUNNER_TEMP/minisign-linux/x86_64:$PATH
+          holds() { # file...: DIST holds these, each a plain file, and no other
+            there=$(find "$DIST" -mindepth 1 -printf '%y %P\n' | sort)
+            [ "$there" = "$(printf 'f %s\n' "$@" | sort)" ] ||
+              { echo "these are not the $# files of $TAG: $there" >&2; exit 1; }
+            echo "$# files"
+          }
+          # Before the key is here: the nine files, and the packs' sums again.
+          packs=($PACKS)
+          files=("${packs[@]}" "${packs[@]/%/.sha256}" install)
+          holds "${files[@]}"
+          (cd "$DIST" && sha256sum -c --strict <<<"$SUMS")
           [ -n "$INDUSTRY_MINISIGN_SECRET_KEY" ] || { echo "the secret INDUSTRY_MINISIGN_SECRET_KEY is not set" >&2; exit 1; }
           umask 077
           key=$(mktemp "$RUNNER_TEMP/key.XXXXXX")
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$INDUSTRY_MINISIGN_SECRET_KEY" >"$key"
-          for f in "$DIST"/*.tar.gz "$DIST/install"; do
-            name=$(basename "$f")
+          for name in "${packs[@]}" install; do
+            f=$DIST/$name
             case $name in
               tehas-industry-*) word=tehas-industry ;;
               *) word=industry ;;
@@ -347,6 +516,33 @@ jobs:
               { echo "minisign does not vouch for $name with the key in the tree" >&2; exit 1; }
             printf '%s\n' "$said" | grep -Fqx "Trusted comment: $word $TAG $name"
           done
+          holds "${files[@]}" "${packs[@]/%/.minisig}" install.minisig
+      - name: nothing of this release stands yet, or the same bytes
+        # A release that is published is never replaced, and neither is a
+        # file in the storage by other bytes. `release` run again with the
+        # packs of the same build finds its own files there and goes on. The
+        # storage answers 404 where there is no file; any other answer stops.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          code=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -sS --retry 3 -K - -o "$RUNNER_TEMP/there" -w '%{http_code}' "https://api.github.com/repos/$REPO/releases/tags/$TAG")
+          case $code in
+            404) ;;
+            200) echo "$TAG is published already" >&2; exit 1 ;;
+            *) echo "is $TAG published? GitHub answered $code" >&2; exit 1 ;;
+          esac
+          for f in "$DIST"/*; do
+            name=$(basename "$f")
+            rm -f "$RUNNER_TEMP/there"
+            code=$(curl -sS --retry 3 -o "$RUNNER_TEMP/there" -w '%{http_code}' "$RELEASES_ROOT/$TAG/$name")
+            case $code in
+              404) ;;
+              200) cmp "$RUNNER_TEMP/there" "$f" || { echo "the storage holds another $name of $TAG" >&2; exit 1; } ;;
+              *) echo "$name: the storage answered $code" >&2; exit 1 ;;
+            esac
+          done
       - name: copy the release to object storage, where it downloads with no credential
         # tehas-industry#1824: `industry upgrade` and `bootstrap` read the
         # files here, with no credential, and check each signature. Public
@@ -359,7 +555,6 @@ jobs:
         # rerun of an older release, leaves it, and is not GitHub's latest
         # either.
         env:
-          RELEASES_ROOT: https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
           RELEASES_REGION: europe-1
           INDUSTRY_RELEASES_S3_ACCESS_KEY: ${{ secrets.INDUSTRY_RELEASES_S3_ACCESS_KEY }}
           INDUSTRY_RELEASES_S3_SECRET_KEY: ${{ secrets.INDUSTRY_RELEASES_S3_SECRET_KEY }}
@@ -400,7 +595,7 @@ jobs:
                   echo "MAKE_LATEST=false" >>"$GITHUB_ENV"
                   MAKE_LATEST=false
                 fi ;;
-              403 | 404) ;;
+              404) ;;
               *) echo "latest: answered $code" >&2; exit 1 ;;
             esac
           fi

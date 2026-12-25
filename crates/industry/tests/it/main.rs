@@ -4,6 +4,7 @@
 
 mod adopt_command;
 mod annex_command;
+mod attended;
 mod disk_command;
 mod gate;
 mod host_cli;

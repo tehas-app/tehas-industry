@@ -83,9 +83,13 @@ pub(crate) fn apt_update(on: Service) -> Built<Step> {
 }
 
 /// `packages` installed in `on` with no question asked and nothing it
-/// only recommends, a step of [`APT_BOUND`].
+/// only recommends, a step of [`APT_BOUND`]. A file of the package's that a
+/// person changed is kept, and another install under way is waited for.
 pub(crate) fn apt_install(what: &str, on: Service, packages: &[&str]) -> Built<Step> {
     let mut cmd = vec!["apt-get", "install", "-y", "-q", "--no-install-recommends"];
+    cmd.extend(["-o", "DPkg::Lock::Timeout=300"]);
+    cmd.extend(["-o", "Dpkg::Options::=--force-confdef"]);
+    cmd.extend(["-o", "Dpkg::Options::=--force-confold"]);
     cmd.extend_from_slice(packages);
     let quiet = EnvName::new("DEBIAN_FRONTEND").map_err(bad(what))?;
     let run = Run {

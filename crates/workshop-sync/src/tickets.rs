@@ -49,6 +49,12 @@ pub struct Read {
     /// one a window. An event of that window's kind older than it may be
     /// missing. Empty when no window is full.
     pub cut: Vec<i64>,
+    /// Its notes were read without some of the older ones, so none seen
+    /// holding it does not say that none does.
+    pub notes_cut: bool,
+    /// Notes were left out that no sync has seen, so a hold may be among
+    /// them.
+    pub missed: bool,
 }
 
 impl Read {
@@ -71,6 +77,8 @@ impl Read {
             hold,
             ticket,
             cut: Vec::new(),
+            notes_cut: false,
+            missed: false,
         }
     }
 
@@ -222,7 +230,8 @@ pub fn closed(was: &Ticket, at: i64) -> HistoryRow {
 }
 
 /// Keeps what a sync of `factory` read: each open ticket's state, hold and
-/// new history rows, and a kept ticket that is no longer open as done. A
+/// new history rows, and a kept ticket that is no longer open as done. Its
+/// hold stays kept through that ([`Store::keep_hold`]). A
 /// press pending on a ticket that moved is acted on, and no longer pending.
 /// `unread` are open tickets whose read failed: they keep what was kept,
 /// and are never read as closed. A ticket whose history is cut past what
@@ -236,6 +245,7 @@ pub fn record(
     now: i64,
 ) -> Result<Vec<u64>, String> {
     let kept = store.tickets(factory)?;
+    let holds = store.holds(factory)?;
     let open: BTreeSet<u64> = reads
         .iter()
         .map(|r| r.issue)
@@ -247,6 +257,15 @@ pub fn record(
             Some((t, s)) => (Some(t), *s),
             None => (None, None),
         };
+        // A row says what a read of all the notes found. One that saw no hold
+        // with notes left out that no sync has seen keeps none, and only
+        // empties the row of a hold it saw released, as read at no time.
+        let held = holds.get(&r.issue).is_some_and(|(h, _)| h.is_some());
+        if r.hold.is_some() || !r.notes_cut || !r.missed {
+            store.keep_hold(factory, r.issue, r.hold.as_ref(), now)?;
+        } else if held {
+            store.keep_hold(factory, r.issue, None, 0)?;
+        }
         let newest = r.events.iter().map(|e| e.at).max();
         if r.unknown_since(seen) {
             unknown.push(r.issue);

@@ -4,6 +4,7 @@ use gateway::config::Config;
 
 const KEY_A: &str = "ka-0123456789abcdef0123456789abcdef";
 const KEY_B: &str = "kb-0123456789abcdef0123456789abcdef";
+const KEY_NEW: &str = "kn-0123456789abcdef0123456789abcdef";
 const TOKEN: &str = "upstream-token-xyz";
 
 fn env(var: &str) -> Option<String> {
@@ -11,6 +12,7 @@ fn env(var: &str) -> Option<String> {
         "KEY_A" => Some(KEY_A.into()),
         "KEY_B" => Some(KEY_B.into()),
         "KEY_SAME" => Some(KEY_A.into()),
+        "KEY_NEW" => Some(KEY_NEW.into()),
         "KEY_SHORT" => Some("short".into()),
         "KEY_SPACE" => Some("has a space in it 0123456789abcdef".into()),
         "TOKEN" => Some(TOKEN.into()),
@@ -106,16 +108,127 @@ fn refused(change: (&str, &str), says: &str) {
 
 #[test]
 fn a_secret_not_set_or_unusable() {
-    refused(("\"KEY_A\"", "\"KEY_NONE\""), "KEY_NONE is not set");
+    refused(("\"TOKEN\"", "\"NONE\""), "NONE is not set");
     refused(("\"TOKEN\"", "\"EMPTY\""), "EMPTY is empty");
-    refused(("\"KEY_A\"", "\"KEY_SPACE\""), "has spaces");
-    refused(("\"KEY_A\"", "\"KEY_SHORT\""), "shorter than 32");
     refused(("\"KEY_A\"", "\"key_a\""), "not a variable name");
 }
 
+/// A caller whose key is missing or cannot be one is left out with why, and
+/// the other is served (#3318). Nothing gets in as the one left out: not its
+/// own bad key, not an empty one, and the other's key is the other's alone.
 #[test]
-fn two_callers_with_one_key() {
-    refused(("\"KEY_B\"", "\"KEY_SAME\""), "another caller's");
+fn a_caller_with_no_usable_key_is_left_out_alone() {
+    for (var, held, why) in [
+        ("KEY_NONE", "", "KEY_NONE is not set"),
+        ("EMPTY", "", "EMPTY is empty or has spaces"),
+        (
+            "KEY_SPACE",
+            "has a space in it 0123456789abcdef",
+            "KEY_SPACE is empty or has spaces",
+        ),
+        (
+            "KEY_SHORT",
+            "short",
+            "KEY_SHORT is shorter than 32 characters",
+        ),
+    ] {
+        let text = GOOD.replacen("\"KEY_A\"", &format!("{var:?}"), 1);
+        let c = parse(&text).unwrap();
+        assert_eq!(c.left_out, [format!("caller acme-web: {why}")]);
+        assert!(c.caller(held).is_none(), "{var}");
+        assert!(c.caller("").is_none(), "{var}");
+        assert!(c.caller(KEY_A).is_none(), "{var}");
+        assert_eq!(c.caller(KEY_B).unwrap().name, "millwright", "{var}");
+    }
+}
+
+/// Two callers that are both left out share no key, whatever they hold.
+#[test]
+fn two_callers_with_one_short_key_are_both_left_out() {
+    let text = GOOD.replace("\"KEY_A\"", "\"KEY_SHORT\"");
+    let c = parse(&text.replace("\"KEY_B\"", "\"KEY_SHORT\"")).unwrap();
+    assert_eq!(c.left_out.len(), 2, "{:?}", c.left_out);
+    assert!(c.caller("short").is_none());
+}
+
+/// [`GOOD`] with a caller more for each of `keys`, named `more-1` and on.
+fn with_more(keys: &[&str]) -> String {
+    let more = keys.iter().enumerate().map(|(i, key)| {
+        let n = i + 1;
+        format!("\n[[caller]]\nname = \"more-{n}\"\npool = \"main\"\nkey_env = {key:?}\n")
+    });
+    GOOD.to_owned() + &more.collect::<String>()
+}
+
+/// Whose a key is that callers share cannot be told, so each of them is left
+/// out and named with the others, and a caller with a key of its own is
+/// served (#3363). Once one of two has another key both are served.
+#[test]
+fn callers_with_one_key_are_all_left_out_and_the_others_served() {
+    let c = parse(&with_more(&["KEY_SAME"])).unwrap();
+    let two = [
+        "caller acme-web: its key is also that of caller more-1",
+        "caller more-1: its key is also that of caller acme-web",
+    ];
+    assert_eq!(c.left_out, two);
+    assert!(c.caller(KEY_A).is_none());
+    assert_eq!(c.caller(KEY_B).unwrap().name, "millwright");
+
+    let c = parse(&with_more(&["KEY_SAME", "KEY_A"])).unwrap();
+    let three = [
+        "caller acme-web: its key is also that of caller more-1 and of caller more-2",
+        "caller more-1: its key is also that of caller acme-web and of caller more-2",
+        "caller more-2: its key is also that of caller acme-web and of caller more-1",
+    ];
+    assert_eq!(c.left_out, three);
+    assert!(c.caller(KEY_A).is_none());
+    assert_eq!(c.caller(KEY_B).unwrap().name, "millwright");
+
+    let c = parse(&with_more(&["KEY_NEW"])).unwrap();
+    assert!(c.left_out.is_empty(), "{:?}", c.left_out);
+    assert_eq!(c.caller(KEY_A).unwrap().name, "acme-web");
+    assert_eq!(c.caller(KEY_NEW).unwrap().name, "more-1");
+}
+
+/// The key that millwright, the workshop and Obeya share is no exception,
+/// nor is a person's. A factory with models of its own is no caller, so its
+/// key is nobody's twin.
+#[test]
+fn a_shared_key_a_factory_s_and_a_person_s_are_held_alike() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.millwright = Some(settings::Millwright {
+        model: "m".into(),
+        pool: "main".into(),
+        tickets: "/srv/tickets.db".into(),
+        factories: std::collections::BTreeMap::new(),
+    });
+    let people = ["alice", "bob"].map(|n| (n.to_owned(), developer(n, "acme-web")));
+    s.developers.extend(people);
+    let held = |own: &'static str, alice: &'static str, bob: &'static str| {
+        move |var: &str| match var {
+            "INDUSTRY_GATEWAY_KEY_MILLWRIGHT" => Some(own.to_owned()),
+            "INDUSTRY_GATEWAY_KEY_DEV_ALICE" => Some(alice.to_owned()),
+            "INDUSTRY_GATEWAY_KEY_DEV_BOB" => Some(bob.to_owned()),
+            v => industry_env(v),
+        }
+    };
+    let c = Config::from_settings(&s, held(KEY_A, KEY_PERSON, KEY_B)).unwrap();
+    assert_eq!(c.left_out.len(), 2, "{:?}", c.left_out);
+    assert!(c.caller(KEY_A).is_none());
+    assert!(c.caller(KEY_PERSON).is_some() && c.caller(KEY_B).is_some());
+    let c = Config::from_settings(&s, held(KEY_B, KEY_PERSON, KEY_PERSON)).unwrap();
+    assert_eq!(c.left_out.len(), 2, "{:?}", c.left_out);
+    assert!(c.caller(KEY_PERSON).is_none());
+    assert_eq!(c.caller(KEY_A).unwrap().name, "acme-web");
+    assert_eq!(c.caller(KEY_B).unwrap().name, "millwright");
+    let own_models = s.factories["acme-web"].dir.join("models.json");
+    std::fs::create_dir_all(own_models.parent().unwrap()).unwrap();
+    std::fs::write(own_models, "{}").unwrap();
+    let c = Config::from_settings(&s, held(KEY_A, KEY_PERSON, KEY_B)).unwrap();
+    assert!(c.left_out.is_empty(), "{:?}", c.left_out);
+    assert_eq!(c.caller(KEY_A).unwrap().name, "millwright");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -348,25 +461,6 @@ fn industry_settings_give_the_pools_and_the_factories_as_callers() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[test]
-fn a_factory_using_industrys_models_needs_its_key() {
-    let dir = scratch();
-    let e = Config::from_settings(&industry(&dir), |v| match v {
-        "INDUSTRY_GATEWAY_KEY_ACME_WEB" => None,
-        v => industry_env(v),
-    })
-    .unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_GATEWAY_KEY_ACME_WEB is not set"),
-        "{e}"
-    );
-    assert!(
-        !e.contains("ACME_OWN"),
-        "a factory with its own models is no caller"
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// A server's token goes over plain http only to a local address (#1179). A
 /// server with no token is sent no key, and is taken in plain http anywhere.
 #[test]
@@ -451,6 +545,7 @@ fn chat_alone_is_a_gateway_caller() {
         model: "m".into(),
         pool: "main".into(),
         vision_model: None,
+        public_text: false,
         url: None,
         tickets: settings::Tickets::Labels,
         senders: Default::default(),
@@ -466,27 +561,13 @@ fn chat_alone_is_a_gateway_caller() {
         (caller.name.as_str(), caller.pool.as_str()),
         ("millwright", "main")
     );
-    let e = Config::from_settings(&s, industry_env).unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT is not set"),
-        "{e}"
+    // Without the key the factories are served all the same (#3318).
+    let c = Config::from_settings(&s, industry_env).unwrap();
+    assert_eq!(
+        c.left_out,
+        ["caller millwright: INDUSTRY_GATEWAY_KEY_MILLWRIGHT is not set"]
     );
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn a_caller_in_use_without_its_key_stops_the_gateway() {
-    let dir = scratch();
-    let s = industry(&dir);
-    let e = Config::from_settings(&s, |var| match var {
-        "INDUSTRY_GATEWAY_KEY_ACME_WEB" => None,
-        v => industry_env(v),
-    })
-    .unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_GATEWAY_KEY_ACME_WEB is not set"),
-        "{e}"
-    );
+    assert_eq!(c.caller(KEY_A).unwrap().name, "acme-web");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -556,6 +637,24 @@ fn a_person_is_a_caller_whose_calls_count_toward_their_project() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// One factory's settings merged before its key is set: it alone waits, and a
+/// factory with its own models is no caller (#3318).
+#[test]
+fn a_factory_without_a_key_is_left_out_and_the_others_still_run() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    let mut new = s.factories["acme-web"].clone();
+    new.name = "acme-new".to_owned();
+    s.factories.insert(new.name.clone(), new);
+    let c = Config::from_settings(&s, industry_env).unwrap();
+    assert_eq!(
+        c.left_out,
+        ["caller acme-new: INDUSTRY_GATEWAY_KEY_ACME_NEW is not set"]
+    );
+    assert_eq!(c.caller(KEY_A).unwrap().name, "acme-web");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_person_without_a_key_is_left_out_and_the_factories_still_run() {
     // `industry developer key` makes the key after the settings name the
@@ -570,21 +669,6 @@ fn a_person_without_a_key_is_left_out_and_the_factories_still_run() {
         ["caller alice: INDUSTRY_GATEWAY_KEY_DEV_ALICE is not set"]
     );
     assert_eq!(c.caller(KEY_A).unwrap().name, "acme-web");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn a_persons_short_key_stops_the_gateway() {
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.developers
-        .insert("alice".to_owned(), developer("alice", "acme-web"));
-    let e = Config::from_settings(&s, |var| match var {
-        "INDUSTRY_GATEWAY_KEY_DEV_ALICE" => Some("short".into()),
-        v => industry_env(v),
-    })
-    .unwrap_err();
-    assert!(e.contains("shorter than"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

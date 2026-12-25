@@ -104,8 +104,8 @@ pub(crate) fn refused_path() -> Response<Out> {
 }
 
 /// What the relay keeps: the one client it asks annexes' doors with, and
-/// each person's frame session for the relayed calls, by login, so a
-/// person's calls carry one session while it lives.
+/// each person's frame session for the relayed calls, by the key of
+/// their sign-in, so its calls carry one session while it lives.
 #[derive(Default)]
 pub(crate) struct Kept {
     client: OnceLock<ask::Asker>,
@@ -329,13 +329,11 @@ impl App {
         if !one_each(req.headers()) {
             return refused(StatusCode::BAD_REQUEST, "a relay header named twice");
         }
-        let cookie = req
-            .headers()
-            .get(header::COOKIE)
-            .and_then(|c| c.to_str().ok());
-        let Some(person) = auth.person(cookie, now()) else {
+        let cookie = cookies(req.headers());
+        let signed_in = || auth.person(cookie.as_deref(), now());
+        if signed_in().is_none() {
             return refused(StatusCode::UNAUTHORIZED, "sign in first");
-        };
+        }
         let Some((access, pinned)) = self.relay_access(annex) else {
             return refused(StatusCode::NOT_FOUND, NOTHING_HERE);
         };
@@ -388,7 +386,15 @@ impl App {
                 Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                     return refused(StatusCode::PAYLOAD_TOO_LARGE, "the call is too big");
                 }
-                Err(_) => return refused(StatusCode::BAD_REQUEST, "the call did not read"),
+                Err(r) => {
+                    let mut unread = refused(StatusCode::BAD_REQUEST, "the call did not read");
+                    // A late body closes its connection.
+                    if let Some(close) = r.headers().get(header::CONNECTION) {
+                        let close = close.clone();
+                        unread.headers_mut().insert(header::CONNECTION, close);
+                    }
+                    return unread;
+                }
             };
             if body.is_empty() {
                 None
@@ -397,6 +403,11 @@ impl App {
             } else {
                 Some(body)
             }
+        };
+        // Asked again now that the body is whole: whoever signed out while it
+        // came calls nothing, and no session is made for them.
+        let Some(person) = signed_in() else {
+            return refused(StatusCode::UNAUTHORIZED, "sign in first");
         };
         let Some(session) = self.relay_session(auth, &person) else {
             return said(
@@ -457,16 +468,16 @@ impl App {
     }
 
     /// A frame session of `person` for the relayed calls, as the annex's
-    /// own sign-in hands one: the one kept for them while it lives, or a
-    /// new one, made and taken here in one step, so no frame holds its
+    /// own sign-in hands one: the one kept for their sign-in while it lives,
+    /// or a new one, made and taken here in one step, so no frame holds its
     /// code. The person's sign-out ends it with their other frames.
     fn relay_session(&self, auth: &Auth, person: &auth::Person) -> Option<String> {
         let at = now();
         let mut frames = lock(&self.relay.frames);
-        if let Some(id) = frames.get(&person.login)
+        if let Some(id) = frames.get(person.key())
             && auth
                 .frame_person(Seat::Obeya, id, at)
-                .is_some_and(|p| p.login == person.login)
+                .is_some_and(|p| p.key() == person.key())
         {
             return Some(id.clone());
         }
@@ -478,7 +489,7 @@ impl App {
         let id = auth.frame_take(Seat::Obeya, &code, &verifier, at)?;
         // A session that ended, by sign-out or idle, leaves its entry.
         frames.retain(|_, f| auth.frame_alive(Seat::Obeya, f, at));
-        frames.insert(person.login.clone(), id.clone());
+        frames.insert(person.key().to_owned(), id.clone());
         Some(id)
     }
 }
@@ -705,6 +716,123 @@ mod tests {
         assert_eq!(a.status(), StatusCode::OK);
         let heard = r.heard.lock().unwrap().clone();
         assert_eq!(header_in(&heard[1].0, SESSION_HEADER), Some(session));
+    }
+
+    /// The frame session the next relayed call carries.
+    async fn relayed_as(r: &Rig) -> String {
+        let board = call(r, Method::GET, "/relay/obeya/f/acme-web/board");
+        assert_eq!(ask(r, board, Vec::new()).await.status(), StatusCode::OK);
+        let heard = r.heard.lock().unwrap();
+        header_in(&heard.last().unwrap().0, SESSION_HEADER).unwrap()
+    }
+
+    /// A relayed call goes as the account of the sign-in that makes it, in the
+    /// same browser or in another, and the end of the first one's token is its
+    /// own alone.
+    #[tokio::test]
+    async fn a_relayed_call_is_its_own_sign_ins() {
+        for same_browser in [true, false] {
+            let mut r = rig(json_answer(200, "{}", "")).await;
+            let auth = Arc::clone(&r.auth);
+            let at = now();
+            let signs_in = |account: &str, ends, held: Option<&str>| {
+                let token = format!("token-of-{account}");
+                let p = auth::Person::signed_in("jules".into(), account.into(), token, ends);
+                let id = auth.sign_in(LANDING, p, held, at).unwrap();
+                format!("{}={id}", auth::COOKIE)
+            };
+            let account = |frame: &str, at| {
+                let p = auth.frame_person(Seat::Obeya, frame, at)?;
+                Some(p.account().to_owned())
+            };
+            let first = signs_in("1", at + 60, None);
+            r.cookie = first.clone();
+            let one = relayed_as(&r).await;
+            assert_eq!(account(&one, at).as_deref(), Some("1"));
+            let second = signs_in("2", i64::MAX, same_browser.then_some(first.as_str()));
+            r.cookie = second.clone();
+            let two = relayed_as(&r).await;
+            assert_eq!(account(&two, at).as_deref(), Some("2"));
+            let ours = account(&one, at).is_some();
+            assert_eq!(ours, !same_browser, "the first one's frame");
+            assert_eq!(account(&one, at + 61), None, "its token's end");
+            assert!(auth.person(Some(&second), at + 61).is_some(), "signed in");
+            assert_eq!(account(&two, at + 61).as_deref(), Some("2"));
+        }
+    }
+
+    /// How the sign-in ends between the parts, or does not.
+    const ENDS: [&str; 3] = ["stays", "signs out", "is refused"];
+
+    /// A body in two parts, with something that happens between them: once the
+    /// first is read and before the second comes.
+    struct TwoParts<F>(std::vec::IntoIter<&'static str>, Option<F>);
+
+    impl<F: FnOnce() + Unpin> Body for TwoParts<F> {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+            if self.0.len() == 1
+                && let Some(between) = self.1.take()
+            {
+                between();
+            }
+            let part = self.0.next().map(|p| Bytes::from_static(p.as_bytes()));
+            std::task::Poll::Ready(part.map(|p| Ok(hyper::body::Frame::data(p))))
+        }
+    }
+
+    /// A write whose sign-in ends while its body still comes is nobody's: the
+    /// annex hears nothing of it, and no frame session of the person is left,
+    /// whether the relay had one for them before or not.
+    #[tokio::test]
+    async fn a_write_whose_sign_in_ends_between_its_parts_reaches_no_annex() {
+        for had_one in [false, true] {
+            for ends in ENDS {
+                let mut r = rig(json_answer(201, "{}", "")).await;
+                let token = "gho_two_parts".to_owned();
+                let person = auth::Person::signed_in("jules".into(), "7".into(), token, i64::MAX);
+                let id = r.auth.session_for(person.clone(), now()).unwrap();
+                r.cookie = format!("{}={id}", auth::COOKIE);
+                if had_one {
+                    let board = call(&r, Method::GET, "/relay/obeya/f/acme-web/board");
+                    let read = ask(&r, board, Vec::new()).await;
+                    assert_eq!(read.status(), StatusCode::CREATED);
+                }
+                let before = r.heard.lock().unwrap().len();
+                let (auth, cookie) = (Arc::clone(&r.auth), r.cookie.clone());
+                let between = move || match ends {
+                    "signs out" => auth.sign_out(Some(&cookie), now()),
+                    "is refused" => auth.end_sign_in(&person, now()),
+                    _ => {}
+                };
+                let parts = vec![r#"{"title":"#, r#""A"}"#].into_iter();
+                let write = call(&r, Method::POST, "/relay/obeya/f/1/drafts")
+                    .header(METHOD_HEADER, "POST")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Out::new(TwoParts(parts, Some(between))))
+                    .unwrap();
+                let a = Arc::clone(&r.app).ask_door(write).await;
+                let heard = r.heard.lock().unwrap().split_off(before);
+                let kept = lock(&r.app.relay.frames).clone();
+                let alive = |id: &String| r.auth.frame_alive(Seat::Obeya, id, now());
+                let left = kept.values().filter(|id| alive(id)).count();
+                let case = format!("{ends}, had one: {had_one}");
+                if ends == "stays" {
+                    assert_eq!((a.status(), left), (StatusCode::CREATED, 1), "{case}");
+                    assert_eq!(heard[0].1, br#"{"title":"A"}"#, "{case}");
+                    continue;
+                }
+                assert!(heard.is_empty(), "{case}: {}", heard[0].0);
+                assert_eq!(a.status(), StatusCode::UNAUTHORIZED, "{case}");
+                assert!(word(&a).is_some(), "{case}: the relay's own answer");
+                assert_eq!(left, 0, "{case}: a frame session is left");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1063,6 +1191,20 @@ mod tests {
         refused(&r, req, Vec::new(), StatusCode::UNAUTHORIZED).await;
     }
 
+    /// Another cookie of the browser in another script leaves ours as it is.
+    #[tokio::test]
+    async fn a_call_beside_a_cookie_in_another_script_is_signed_in() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        let both = format!("a=\u{e9}; {}", r.cookie);
+        let req = Request::builder()
+            .uri("/relay/obeya/f/1/board")
+            .header(header::HOST, "industry.tehas")
+            .header("sec-fetch-site", "same-origin")
+            .header(RELAY_HEADER, "call")
+            .header(header::COOKIE, both.as_bytes());
+        assert_eq!(ask(&r, req, Vec::new()).await.status(), StatusCode::OK);
+    }
+
     #[tokio::test]
     async fn only_a_served_annex_with_its_release_pinned_is_called() {
         let r = rig(json_answer(200, "{}", "")).await;
@@ -1192,6 +1334,22 @@ mod tests {
         )
         .await;
         assert_eq!(a.status(), StatusCode::OK);
+    }
+
+    /// A call whose body stops coming is refused, and its connection closes.
+    #[tokio::test]
+    async fn a_calls_late_body_closes_its_connection() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        tokio::time::pause();
+        let (_comes, rest) = mpsc::channel(1);
+        let late = call(&r, Method::POST, "/relay/obeya/f/1/drafts")
+            .header(METHOD_HEADER, "POST")
+            .body(axum::body::Body::new(Sse(rest, None)))
+            .unwrap();
+        let a = Arc::clone(&r.app).ask_door(late).await;
+        assert_eq!(a.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(a.headers()[header::CONNECTION], "close");
+        assert!(r.heard.lock().unwrap().is_empty(), "the annex heard it");
     }
 
     /// A call that names one of the relay's own headers twice is refused

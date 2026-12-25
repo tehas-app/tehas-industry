@@ -999,6 +999,7 @@ fn each_cause_says_its_10_7_words() {
         Cause::NotInstalled,
         Cause::NotAllowed,
         Cause::NotServed,
+        Cause::Query,
         Cause::Busy,
         Cause::Supplier,
         Cause::MintFailed,

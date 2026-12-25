@@ -32,7 +32,8 @@ the issue it files waits for triage like any other finding.
   work order unfiled and do the pass.
 - It never pushes, never opens a pull request, never queues, and never adds
   or removes a label. It writes to the backlog through `file-issue` and to
-  its own record through `industry remanufacture sent`, nothing else.
+  its own record through `industry remanufacture sent`, and notes in
+  `mw-mem` a finding it handed to the person, nothing else.
 
 ## What it needs
 
@@ -43,9 +44,10 @@ the issue it files waits for triage like any other finding.
 - A full clone of the factory's product (`TEHAS_REPO` in its
   `instance.env`), the millwright's own, never the factory's. Bring it up
   to date with `git fetch --tags origin` before counting; the commands
-  themselves never fetch or write to it. In the chat this works for a public
-  product alone, with no login: the workshop holds none that clones or
-  fetches a private one. There, say so in the report and stop.
+  themselves never fetch or write to it. There is no internet in the
+  workshop's chat to clone or fetch it with, so a session there says "Not in
+  the workshop's chat: its sessions have no internet. Run it on a machine of
+  yours." and stops.
 
 ## One work order
 
@@ -56,7 +58,8 @@ the issue it files waits for triage like any other finding.
    exit of 78 names a setting, a clone or a record that is wrong: fix that,
    do not work around it, and never delete the record to start again.
 2. **Pick.** The first module whose `verdict` is `remanufacture` and that
-   has no `sent`. None left: report "nothing to remanufacture" and stop.
+   has no `sent`, and that `mw-mem observed remanufacture:<module>` does not
+   show as handed over. None left: report "nothing to remanufacture" and stop.
    A module ranked `remove` is not remanufactured. Nothing reads it and
    nothing has touched it in a long time: report it for removal in the same
    way (step 5), as a removal finding, never as a work order to bring it up
@@ -89,6 +92,10 @@ the issue it files waits for triage like any other finding.
    - what is old, what the current way is, each with its files and lines;
    - what is out of scope: new features, fixes of behaviour (filed apart if
      found), other modules.
+   Exit 76 means that the person files it: give them the printed text as
+   `../millwright/references/tools.md` says, and count the module as handed
+   over: `mw-mem observe remanufacture:<module> "handed over at <commit>"`.
+   Record it (step 6) once the person gives the issue's number.
    A removal finding instead says why nothing reads the module, when it was
    last touched, and what checks would show it is safe to remove.
 6. **Record it.** `industry remanufacture sent <factory> <module>

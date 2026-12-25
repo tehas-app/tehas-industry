@@ -241,6 +241,8 @@ paths:
       responses:
         "200":
           description: The page.
+        "403":
+          description: The person signed in cannot read that factory's repository.
         "404":
           description: No such page view here, or a factory the annex is not on for.
   /annex/obeya/f/{factory}/activity:

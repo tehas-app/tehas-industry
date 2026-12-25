@@ -1,0 +1,21 @@
+# The network fence of the workshop's container, loaded at each start of it:
+# the rules die with the container's network. It comes before the agent's
+# socket and the adapter hosts, and so before the socket's own early start:
+# hence no default dependencies. It has no stop, which leaves the rules in
+# place. A second load takes the place of the first in one step. Written by
+# industry workshop create: an edit here is lost.
+[Unit]
+Description=industry-workshop: the network fence
+DefaultDependencies=no
+After=local-fs.target nftables.service
+Before=network-pre.target sysinit.target shutdown.target industry-agent.socket industry-workshop.service
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/industry-fence.nft
+
+[Install]
+WantedBy=sysinit.target

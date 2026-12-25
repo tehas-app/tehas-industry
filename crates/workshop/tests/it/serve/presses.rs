@@ -386,8 +386,11 @@ async fn a_reader_speaks_on_the_ticket_and_moves_and_releases_nothing() {
         ("top", 409, workshop_sync::ticket_chat::NOT_ALLOWED),
         ("prepare", 409, workshop_sync::milestones::MAY_NOT_WRITE),
         ("release", 409, "Prepare the release first."),
-        // The code host's own word on what the person writes.
-        ("milestones", 502, "does not allow it"),
+        (
+            "milestones",
+            403,
+            "Only the people this factory takes work from may change",
+        ),
     ] {
         let (got, said) = a.of(name);
         assert_eq!(got, status, "{name}: {said}");

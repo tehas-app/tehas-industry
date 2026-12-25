@@ -1,7 +1,7 @@
 //! Every case of the spec's "The decision" and "How long a factory has been
 //! held" (docs/specs/2026-10-17-industry.md), and the week it describes.
 
-use decision::{Allowance, Factory, Pool, Priority, Report, Seconds, State, Why, decide};
+use decision::{Allowance, Factory, Pool, Priority, Report, Seconds, State, Theirs, Why, decide};
 
 const DAY: Seconds = 86_400;
 const HOUR: Seconds = 3_600;
@@ -33,6 +33,86 @@ fn up(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
         wip: None,
         waiting_review: None,
         sandboxes: 0,
+        theirs: None,
+    }
+}
+
+/// `f` under a limit industry did not set, that lets it start `starts`.
+fn under_theirs(mut f: Factory, starts: u32) -> Factory {
+    f.theirs = Some(Theirs {
+        starts,
+        plan: false,
+    });
+    f
+}
+
+/// Such a factory gets no slot, whatever its priority and whatever holds the
+/// rest; what it may start is taken from the room of the others, and what
+/// it is allowed is said as the limit says it.
+#[test]
+fn a_limit_industry_did_not_set_takes_its_room_and_no_slot() {
+    for (ceiling, starts, left) in [(4, 0, 3), (4, 2, 1), (4, 3, 0), (4, u32::MAX, 0), (1, 1, 0)] {
+        for change in [|f| f, at_budget, disk_held] {
+            let a = under_theirs(change(up("a", Priority::High, 1, 5)), starts);
+            let b = up("b", Priority::Low, 0, 5);
+            let d = decide(&pool(ceiling), &[a, b], &State::default(), T0);
+            assert_eq!(
+                *get(&d, "a"),
+                Allowance {
+                    cycles: starts.saturating_add(1),
+                    plan: false,
+                    slots: 0,
+                    why: Why::NotOurs,
+                },
+                "{ceiling} {starts}"
+            );
+            assert_eq!(get(&d, "b").slots, left, "{ceiling} {starts}");
+        }
+    }
+}
+
+/// Down, it still counts at that limit; and time under it is no time held
+/// for priority nor time stuck.
+#[test]
+fn a_limit_industry_did_not_set_counts_when_down_and_runs_no_clock() {
+    let a = under_theirs(down("a", Priority::Normal, 1), 2);
+    let b = up("b", Priority::Normal, 0, 5);
+    let d = decide(&pool(4), &[a, b], &State::default(), T0);
+    assert_eq!((get(&d, "a").cycles, get(&d, "a").why), (3, Why::Down));
+    assert_eq!(get(&d, "b").slots, 1);
+
+    let a = under_theirs(roomy("a", Priority::Normal, 0, 5), 0);
+    let mut state = State::default();
+    for at in [T0, T0 + DAY, T0 + 2 * DAY] {
+        let d = decide(
+            &pool(1),
+            &[a.clone(), up("b", Priority::Normal, 0, 5)],
+            &state,
+            at,
+        );
+        assert!(d.stuck.is_empty());
+        let kept = &d.state.factories["a"];
+        assert_eq!((kept.held, kept.stuck_for), (0, 0));
+        state = d.state;
+    }
+}
+
+/// A limit is known as industry's by its whole reason.
+#[test]
+fn industry_knows_the_reasons_it_writes() {
+    for w in Why::ALL {
+        assert!(Why::wrote(w.reason()), "{w:?}");
+        assert!(!Why::wrote(&format!("{} ", w.reason())), "{w:?}");
+        assert!(!Why::wrote(w.word()), "{w:?}");
+    }
+    for r in [
+        "",
+        "industry",
+        "industry: ",
+        "industry: for the demo",
+        "draining",
+    ] {
+        assert!(!Why::wrote(r), "{r:?}");
     }
 }
 
@@ -265,6 +345,7 @@ fn a_stale_factory_does_not_hold_the_pool() {
             wip: None,
             waiting_review: None,
             sandboxes: 0,
+            theirs: None,
         },
         up("other", Normal, 0, 5),
     ];
@@ -432,6 +513,7 @@ fn the_clock_stops_while_down() {
         wip: None,
         waiting_review: None,
         sandboxes: 0,
+        theirs: None,
     };
     assert_eq!(stopped_by(down), 30 + HOUR);
 }
@@ -832,19 +914,7 @@ fn a_full_wip_runs_neither_the_held_nor_the_stuck_clock() {
 /// one fails here until it is in the list.
 #[test]
 fn every_why_has_a_word_and_a_reason() {
-    let all = [
-        Why::Down,
-        Why::Paused,
-        Why::NothingWaiting,
-        Why::AtOwnLimit,
-        Why::WipFull,
-        Why::Given,
-        Why::WaitingLimit,
-        Why::Priority,
-        Why::PoolFull,
-        Why::BudgetSpent,
-        Why::DiskHeld,
-    ];
+    let all = Why::ALL;
     let place = |w: Why| match w {
         Why::Down => 0,
         Why::Paused => 1,
@@ -857,6 +927,7 @@ fn every_why_has_a_word_and_a_reason() {
         Why::PoolFull => 8,
         Why::BudgetSpent => 9,
         Why::DiskHeld => 10,
+        Why::NotOurs => 11,
     };
     assert!(all.iter().enumerate().all(|(i, w)| place(*w) == i));
     let words: std::collections::BTreeSet<_> = all.iter().map(|w| w.word()).collect();

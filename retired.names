@@ -1905,3 +1905,7 @@ Reach::GitHub	#2932
 # The workshop's reader of the settings remote: the site reads a remote
 # back (Site::project_of).
 \brepo_of_remote\b	#2889
+
+# The end of every session of a login: a sign-in ends by one rule,
+# Auth::end_sign_in, and a refusal goes by the number of the account.
+\bend_login\b	#2926

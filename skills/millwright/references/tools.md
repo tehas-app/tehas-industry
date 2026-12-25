@@ -31,11 +31,11 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
 | `scripts/approvals` | The pass's approval digest (see "One approval digest a pass"): the first 5 issues that wait for a person's approval, in the order the queue would start them, as `approve #<n> <url> <title>`, or `changed #<n> ...` for one listed before whose body was edited since; then `waiting <n> shown <k>`. An issue closed or already carrying `tehas:ready` or `tehas:refine` is left out. Exit 2 when the adapter was not read and 3 when the queue was not: send no digest that pass, and say why |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` / `reserved drop <issue>` / `reserved why <issue>` | The reserved issues; `is` exits 0 when the issue is reserved or a person holds it on the code host (see "Holds"), 1 when neither, 2 when the hold was not read; `add` reserves more in the local settings, as when another session says it builds an issue by hand, and `drop` takes one back off them (never a person's hold); `why` says where a reservation comes from: the local list, the shared one, or a hold |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`). More than 200 pull requests merged since the last release is a failure, never a list cut short: name a later tag with `--since` |
-| `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker. Each writes only over the text it read: an edit someone made meanwhile is read again and the edit tried once more; a second one stops it, exit 1, nothing written |
+| `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker. Each writes only over the text it read: an edit someone made meanwhile is read again and the edit tried once more; a second one stops it, exit 1, nothing written. Exit 76: the new text is the person's to put in ("Exit 76" below) |
 | `scripts/release tag [<tag>] [--stuck-after <minutes>]` | A tag (the newest when none is named) and its release: `published`, `pending` while the release workflow may still run, `stuck` once the tag is older than the bound (60 minutes unless given) with no release, or `not-read`. Only `stuck` is a finding, and the line names its bound; `not-read` is neither a pending nor a stuck release |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository; refuses words that hold a token or key |
 | `scripts/file-issue new <component> <severity> <title> <body-file> [security]` | Files one finding in the backlog, labelled for triage; prints its URL. `security` adds that label. Refuses a title or body that holds a token or key |
-| `scripts/file-issue comment <backlog-issue> <body-file>` | Comments on one backlog issue, nowhere else; refuses a body that holds a token or key |
+| `scripts/file-issue comment <backlog-issue> <body-file>` | Comments on one backlog issue, nowhere else; refuses a body that holds a token or key. `new` and `comment` exit 76 on a public backlog beside a private repository: the text is the person's to post ("Exit 76" below) |
 | `scripts/audit-agent <clone> <brief-file>` | Starts an audit's agent, `MW_AUDIT_AGENT` from the factory's settings, in the audit's own clone, in a bubblewrap sandbox where no credential of the pass exists, with `MW_AUDIT=1` (`millwright-audit`, "One audit"); exits 78 when the setting is missing, `MW_AUDIT_AGENT_KEEP` or `MW_AUDIT_AGENT_ENV` is refused, a descriptor is left open, or the host cannot make the sandbox |
 | `scripts/mw-mem triage add/apply/outcome/open/stats` | The backlog's triage on record: one row per item, its verdict, ticket and outcome (`millwright-triage`) |
 | `scripts/mw-mem audit next/start/end/list` | The audits of a component: which lens is next, one running audit per lens, when each last ran and what it filed (`millwright-audit`); a bare `list` prints the 20 rows run most lately, `--all` every row |
@@ -63,6 +63,15 @@ settings need not name. None merges, tags, releases or pushes.
 | `industry-millwright close <n> done \| dropped` | Closes an item, `dropped` when nothing will come of it; prints nothing |
 
 Exits: 0 read or written, 1 a write failed or (branch) no such branch, 2 a
-read not answered, 64 bad argument, 77 a write from an audit's agent
-(`MW_AUDIT` set), 78 a setting missing or malformed, or the repository is
-not `MW_REPO`, `MW_BACKLOG` or one of `MW_COMPONENTS`.
+read not answered, 64 bad argument, 65 the text or the title of an edit, a
+comment or a new item looks like it holds a token or key, 76 not posted: the
+repository is public (below), 77 a write from an audit's agent (`MW_AUDIT`
+set), 78 a setting missing or malformed, or the repository is not `MW_REPO`,
+`MW_BACKLOG` or one of `MW_COMPONENTS`.
+
+Exit 76, of these verbs, `file-issue` and `release`: the text was not posted,
+and it is the person's to post. Give them what was printed, whole, in a code
+block whose fence is longer than any fence in the text, and do not try again.
+Do nothing that builds on that write: no `tehas:plan`, no `tehas:finish` and no
+other label, and no memory of it as done, until the person says that it is
+posted.

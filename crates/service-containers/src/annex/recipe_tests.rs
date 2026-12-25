@@ -29,6 +29,7 @@ fn yokoten() -> Spec {
         release_words: "a Yokoten release",
         key_words: "Yokoten's key",
         key_env: "INDUSTRY_ANNEX_YOKOTEN_KEY",
+        key_env_2_0: None,
         user: "yokoten",
         state: "/var/lib/tehas-yokoten",
         state_mode: "0700",

@@ -68,6 +68,7 @@ impl Blueprints for Handle {
                     sent: crate::Sent::Maybe,
                 });
             }
+            s.readable(no.get())?;
             whole(comments_of(s, &s.items[at].comments, false), bound)
         })
     }
@@ -82,8 +83,21 @@ impl Blueprints for Handle {
     fn body_edits(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>> {
         self.run(Pool::Calls, |s, _| {
             let at = no_blueprint(s, no)?;
+            s.readable(no.get())?;
             whole(s.items[at].body_edits.clone(), bound)
         })
+    }
+
+    fn body_edits_together(
+        &mut self,
+        nos: &[BlueprintNo],
+        bound: Bound,
+    ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
+        let unread = (nos.iter()).find_map(|no| self.world.lock().readable(no.get()).err());
+        match unread {
+            Some(why) => self.run(Pool::Calls, |_, _| Err(why)),
+            None => Ok(self.body_edits_of(nos, bound)),
+        }
     }
 
     /// The fake's order of relevance is the order blueprints were opened.

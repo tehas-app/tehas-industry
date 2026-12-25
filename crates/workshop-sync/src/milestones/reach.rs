@@ -34,7 +34,7 @@
 //! the ticket page's own press does. Reads are the factory's account's,
 //! through the site of the pass or the press.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -43,17 +43,20 @@ use port_site::{
     pass::{Handles, blocking},
     targets::milestone_of,
 };
-use queue::milestone::Closed;
+use queue::milestone::{Closed, Version, parse_title};
+use queue::ticket;
 use tehas_ports::{
-    Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState,
-    ChangeStates, CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable, NewChange, Outcome,
-    Overall, PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sha256, Site,
-    Standing, Sum, TagName, Takeover, TargetEdit, TargetId, TicketKey, TicketState, Window,
-    WorkItem,
+    Account, Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo,
+    ChangeState, ChangeStates, CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable,
+    NewChange, Outcome, Overall, PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope,
+    Sha256, Site, Standing, Sum, TagName, Takeover, TargetEdit, TargetId, TicketKey, TicketState,
+    Unread, Window, WorkItem,
 };
 
-use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, sort_of};
+use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, READ_MARGIN, sort_of};
+use crate::holders::{self, Shut};
 use crate::open_work::{self, QueueSite, outcome_says};
+use crate::whose_text::Epics;
 
 /// Who the reads are made as: the factory's account, whole, as 1.x's
 /// installation token read.
@@ -61,8 +64,12 @@ const READER: Actor = Actor::Ours(Scope::Full);
 
 /// The most tickets one read of a milestone, or of the closed ones, takes:
 /// ten pages of a hundred, as 1.x's lists read. Past it the read fails,
-/// never a short list.
+/// never a short list; for the closed ones a shorter one is made (`closed`).
 const TICKETS_MAX: u32 = 1000;
+
+/// How many shorter reads look for where one read of the closed tickets fits,
+/// each halving the time in question: to half an hour in five days.
+const SHORTER_READS: u32 = 8;
 
 /// The open changes that close a ticket the release rules read, as 1.x's
 /// five. More make that ticket's read fail, so the release waits.
@@ -70,6 +77,9 @@ const CLOSERS: NonZeroU32 = NonZeroU32::new(5).unwrap();
 
 /// The most bytes of a release file read: a version file is small.
 const FILE_MAX: u64 = 1 << 20;
+
+/// What [`Reach::may_write`] asks, as its failure says it.
+pub(super) const MAY_WRITE: &str = "whether the person may write to the repository";
 
 /// The one change a bump's read asks for. The read is its digest alone,
 /// never its files, reviews or comments, so a bump that has many of them
@@ -81,19 +91,24 @@ const FILE_MAX: u64 = 1 << 20;
 const ONE_CHANGE: u32 = 1;
 
 /// A failed read or write of the milestones' GitHub: what to say, in our
-/// words, and the port's outcome when one gave it, so a press can tell a
-/// person whose sign-in GitHub no longer takes.
+/// words, the port's outcome when one gave it, and whose sign-in it was, so
+/// a press can tell a person whose sign-in GitHub no longer takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Failed {
     pub(super) said: String,
     pub(super) outcome: Option<Outcome>,
+    /// GitHub no longer takes the sign-in of the person the call was made as.
+    /// The App's own refusal is never one.
+    pub(super) signed_out: bool,
 }
 
 impl Failed {
+    /// What a call as the App failed on.
     fn of(what: &str, o: Outcome) -> Failed {
         Failed {
             said: outcome_says(what, &o),
             outcome: Some(o),
+            signed_out: false,
         }
     }
 
@@ -101,6 +116,7 @@ impl Failed {
         Failed {
             said: said.into(),
             outcome: None,
+            signed_out: false,
         }
     }
 }
@@ -142,6 +158,7 @@ impl By {
                     port_site::entry::label()
                 ),
                 outcome: Some(o),
+                signed_out: true,
             },
             _ => Failed::of(what, o),
         }
@@ -251,25 +268,62 @@ impl Reach {
     /// The open epics, through the queue site as the sync reads them
     /// (`open_work::open_work`): a read at most `max_age` seconds old, 0 for
     /// one made now, which a press acts on.
-    pub(super) async fn epics(&self, max_age: i64) -> Result<Vec<Epic>, Failed> {
+    /// With them, what the read made of their texts. A ticket that did
+    /// not read fails the read: the milestones never place a release on epics
+    /// they could not all see.
+    pub(super) async fn epics(
+        &self,
+        max_age: i64,
+        allowed: &BTreeSet<String>,
+    ) -> Result<(Vec<Epic>, Epics), Failed> {
         let (work, _) = open_work::open_work(&self.queue, max_age)
             .await
             .map_err(|o| Failed::of("the epics' read", o))?;
-        open_work::epics_of(&work).map_err(Failed::said)
+        let (mut items, unread) = open_work::split_work(&work);
+        if let Some((n, o)) = unread.into_iter().next() {
+            return Err(Failed::of(&format!("the epics' read of #{n}"), o));
+        }
+        let judged = holders::judge(&self.queue, &items, allowed, net::now()).await;
+        let mut texts = Epics::default();
+        for item in &mut items {
+            texts.settle(item, &judged, allowed);
+        }
+        Ok((open_work::epics_of(&items), texts))
     }
 
     /// The tickets closed since `since`, seconds since the epoch, as the
-    /// milestones read them: every one, or the read fails.
-    pub(super) async fn closed(&self, since: i64) -> Result<Vec<Closed>, Failed> {
+    /// milestones read them, each with its author, and the time they are read
+    /// from: every one, or the read fails. Past what one read takes the port
+    /// gives none, so shorter reads look for the earliest time, up to `now`,
+    /// that one does take, and the log says that the older ones are left out.
+    async fn closed(&self, since: i64, now: i64) -> Result<(Vec<Closed>, Authors, i64), Failed> {
         let what = "the closed tickets' read";
-        let got = self
-            .read(what, move |h| {
+        let (mut from, mut fits, mut got) = (since, now.max(since), Vec::new());
+        let mut cut = since;
+        for _ in 0..=SHORTER_READS {
+            let read = self.read(what, move |h| {
                 h.board(&READER)?
-                    .closed_work(&plain_ask(), At::new(since), tickets_bound())
-            })
-            .await?;
-        let mut out = Vec::new();
-        for item in every(what, got.into_items())? {
+                    .closed_work(&plain_ask(), At::new(from), tickets_bound())
+            });
+            match read.await {
+                Ok(all) => (fits, got) = (from, all.into_items()),
+                Err(f) if f.outcome == Some(Outcome::Unread(Unread::Cut)) => cut = from,
+                Err(f) => return Err(f),
+            }
+            if fits == since {
+                break;
+            }
+            from = cut + (fits - cut) / 2;
+        }
+        if fits > since {
+            let from = crate::flow::stamp(fits);
+            eprintln!(
+                "industry-workshop: more than {TICKETS_MAX} closed tickets to read: those closed \
+                 before {from} are left out and join no milestone on their own"
+            );
+        }
+        let (mut out, mut authors) = (Vec::new(), Authors::new());
+        for item in every(what, got)? {
             let (Some(number), Some(closed_at)) = (number_of(&item), item.ticket.closed) else {
                 continue;
             };
@@ -288,8 +342,63 @@ impl Reach {
                 in_milestone: item.ticket.digest.target.is_some(),
                 closed_at: closed_at.secs(),
             });
+            authors.insert(number, item.ticket.digest.author);
         }
-        Ok(out)
+        Ok((out, authors, fits))
+    }
+
+    /// Of the tickets closed since `from` those that join the current
+    /// milestone (`ms::joins`, after `since`): who wrote or closed it may
+    /// write (`whose_text`), or a merged change or a commit closed it. With
+    /// them, what becomes the pass's `read_from`: `now`, or, while some wait
+    /// for the next pass to be asked about, where this read began (none for
+    /// `since`). When older ones were left out it is never before that, so
+    /// the next pass does not read them again. None when one cannot be told
+    /// of, so that nothing moves.
+    pub(super) async fn joined(
+        &self,
+        (from, since, now): (i64, i64, i64),
+        allowed: &BTreeSet<String>,
+    ) -> Result<Option<(Vec<u64>, Option<i64>)>, Failed> {
+        let (closed, authors, fits) = self.closed(from, now).await?;
+        let mut joins = queue::milestone::joins(&closed, since);
+        let author = |n: &u64| authors.get(n).and_then(Option::as_ref);
+        let who = joins.iter().filter_map(|n| ticket::person(author(n)));
+        let judged = holders::standings(&self.queue, who.collect(), allowed, net::now()).await;
+        let own = |n: &u64| judged.wrote(author(n), allowed).0;
+        let left = closed.iter().filter(|c| joins.contains(&c.number));
+        let left = left.filter(|c| own(&c.number) != Some(true));
+        let left: BTreeMap<u64, i64> = left.map(|c| (c.number, c.closed_at)).collect();
+        let Some(shut) = holders::closers(&self.queue, &left).await else {
+            return Ok(None);
+        };
+        let who = shut.values().filter_map(|s| match s {
+            Shut::By(a) => ticket::person(Some(a)),
+            _ => None,
+        });
+        let judged = holders::standings(&self.queue, who.collect(), allowed, net::now()).await;
+        let mut unknown = false;
+        joins.retain(|n| {
+            let counts = match shut.get(n) {
+                Some(Shut::Change) => Some(true),
+                // An author who is not known stays so beside a closer who may
+                // not.
+                Some(Shut::By(a)) => match judged.wrote(Some(a), allowed).0 {
+                    Some(true) => Some(true),
+                    closer => own(n).and(closer),
+                },
+                Some(Shut::Unsaid) => own(n),
+                None => Some(!left.contains_key(n)),
+            };
+            unknown |= counts.is_none();
+            counts == Some(true)
+        });
+        let later = left.keys().any(|n| !shut.contains_key(n));
+        // A start later than `since` never goes back: those before it were
+        // settled or left out.
+        let kept = (fits > since).then_some(fits + READ_MARGIN);
+        let next = if later { kept } else { kept.max(Some(now)) };
+        Ok((!unknown).then_some((joins, next)))
     }
 
     /// Every ticket of milestone `m`, read with `ask`: each must read.
@@ -371,7 +480,7 @@ impl Reach {
     /// failure, and only a refused sign-in of the person's own is one of
     /// theirs.
     pub(super) async fn may_write(&self, key: &PersonKey) -> Result<Option<bool>, Failed> {
-        let what = "whether the person may write to the repository";
+        let what = MAY_WRITE;
         let by = By::Person(key.clone());
         let me = move |h: &Handles, a: &Actor| h.identity(a)?.me();
         let me = self.write(&by, what, me).await?;
@@ -444,6 +553,47 @@ impl Reach {
         self.write(by, &what, move |h, a| {
             h.ticket_writes(a)?
                 .set_target(&key, Some(&TargetId::new(m.to_string())))
+        })
+        .await
+    }
+
+    /// Puts ticket `issue` in milestone `m`, as the App, when it is still in
+    /// the release `was` that the pass read it in, none for a ticket in no
+    /// open milestone, or a closed one in none at all. One that is not is left alone, and the release it is
+    /// in now is given, none when that is no release.
+    ///
+    /// It is read right before the write, through the same handle. The code
+    /// host has no write that asks for the milestone as it was, so what a
+    /// person sets between these two requests is still written over.
+    pub(super) async fn move_from(
+        &self,
+        was: Option<Version>,
+        issue: u64,
+        m: u64,
+    ) -> Result<Result<(), Option<Version>>, Failed> {
+        let what = format!("the milestone of #{issue}");
+        let key = ticket_key(issue).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
+        self.write(&By::App, &what, move |h, a| {
+            let mut tickets = h.ticket_writes(a)?;
+            let read = tickets.several(std::slice::from_ref(&key)).pop();
+            let read = match read.map(|(_, got)| got) {
+                // Gone since the queue was read: nothing to place.
+                None | Some(Err(Outcome::NotFound)) => return Ok(Err(None)),
+                Some(got) => got?,
+            };
+            // A closed ticket belongs to a closed release as well.
+            let closed = read.state != TicketState::Open;
+            let open = read.target.filter(|t| closed || t.open != Some(false));
+            let now = open.map(|t| parse_title(&t.title).map(|(v, _)| v.milestone()));
+            let same = match now {
+                None => was.is_none(),
+                Some(v) => v.is_some() && v == was.map(|w| w.milestone()),
+            };
+            if !same {
+                return Ok(Err(now.flatten()));
+            }
+            let to = TargetId::new(m.to_string());
+            tickets.set_target(&key, Some(&to)).map(Ok)
         })
         .await
     }
@@ -618,6 +768,7 @@ impl Reach {
             Err(Outcome::Conflict(Lost::Elsewhere)) => Err(Failed {
                 said: format!("the tag {tag} is already on another commit"),
                 outcome: Some(Outcome::Conflict(Lost::Elsewhere)),
+                signed_out: false,
             }),
             Err(o) => Err(Failed::of(&what, o)),
         }
@@ -695,6 +846,7 @@ fn short(by: &By, branch: &str, applied: Applied<ProposalPart>) -> Failed {
     Failed {
         said: why,
         outcome: Some(o),
+        signed_out: false,
     }
 }
 
@@ -780,6 +932,9 @@ impl Blobs for Files {
         Some(Box::new(bytes.as_slice()))
     }
 }
+
+/// Who wrote each ticket of a read, by its number.
+type Authors = BTreeMap<u64, Option<Account>>;
 
 /// What the milestones ask of each ticket: its fields alone.
 fn plain_ask() -> BoardAsk {

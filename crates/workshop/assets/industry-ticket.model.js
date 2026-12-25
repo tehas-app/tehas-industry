@@ -16,6 +16,13 @@ export function refusal(status, data) {
   return "The server answered " + status + ".";
 }
 
+// What a page that shows the ticket says when its stream is refused.
+/** @param {number} status @param {unknown} [data] */
+export function offText(status, data) {
+  const said = refusal(status, data).replace(/\.$/, "");
+  return "This page is not live now: " + said + ". Load it again to go on. What you typed here does not stay then, so copy it first.";
+}
+
 // A file's size in plain units, as the server writes it on a chip.
 /** @param {number} bytes */
 export function size(bytes) {

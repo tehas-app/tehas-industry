@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use millwright::{NotDropped, ReservedSettings, added, reserved_dropped, rewritten, settings};
 use port_site::testing::Hosts;
-use tehas_ports::fake::{BoardOp, Fault, Op, World};
+use tehas_ports::fake::{BoardOp, Fault, IdentityOp, Op, World};
 use tehas_ports::{AccountKind, Item, Site, Standing, TicketKey};
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake};
@@ -233,6 +233,36 @@ fn a_held_issue_is_reserved_and_says_who_held_it() {
     let o = run(&dir, &["is", "13"]);
     assert_eq!(code(&o), 0);
     assert_eq!(err(&o), "millwright: held #13 by=alice wait for the design");
+}
+
+/// Whose hold counts is read from the factory's own settings. Whenever they
+/// or the author's right do not say, it counts.
+#[test]
+fn a_hold_is_of_the_people_the_factory_takes_work_from() {
+    let is = |env: Option<&str>, fault: Option<IdentityOp>| {
+        let dir = factory();
+        if let Some(text) = env {
+            std::fs::write(dir.join("shared/instance.env"), text).unwrap();
+        }
+        let faults: Vec<_> = fault
+            .map(|op| (Op::Identity(op), Fault::Unreachable))
+            .into_iter()
+            .collect();
+        let _hosts = serve(&world(&[], Some(13)), &faults);
+        seam::point(&dir.join("bin"), &_hosts);
+        code(&run(&dir, &["is", "13"]))
+    };
+    let of =
+        |repo: &str, who: &str| format!("TEHAS_REPO={repo}\nTEHAS_ALLOWED_LABELERS=\"{who}\"\n");
+    let bob = of("o/local", "bob");
+    assert_eq!(is(Some(&bob), None), 1, "alice may only read");
+    assert_eq!(is(Some(&of("o/local", "bob Alice")), None), 0);
+    assert_eq!(is(Some(&of("o/local", "")), None), 0, "no list");
+    assert_eq!(is(Some(&of("o/other", "bob")), None), 0, "another's list");
+    assert_eq!(is(None, None), 0, "no settings");
+    for op in [IdentityOp::AccountByLogin, IdentityOp::Standing] {
+        assert_eq!(is(Some(&bob), Some(op)), 0, "{op:?}");
+    }
 }
 
 #[test]

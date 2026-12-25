@@ -327,6 +327,14 @@ fn a_key_is_read(tokens: &str) -> Result<(), String> {
 /// own (tehas-app/tehas-industry#3271).
 const TAKES_PAIRS: (&str, &str) = ("v2.2.0-alpha.5", "v2.2.2");
 
+/// The first release whose gateway refuses a pin that stands both in the
+/// settings and in the rows file.
+const PINS_ONCE: &str = "v2.2.0-alpha.10";
+
+/// The first release that reads `[workshop] public_text`: the settings of
+/// each one before it refuse a name they do not know.
+const READS_PUBLIC_TEXT: &str = "v2.2.3-alpha.1";
+
 /// The first release that reads the adapter's app's secrets under their
 /// new names, `INDUSTRY_ADAPTER_*` ([`settings::APP_SECRET_PAIRS`]), and the
 /// app's table of the settings as `[adapter]`. Every release before it
@@ -419,8 +427,7 @@ fn new_table_held(
         .map(|(_, old, new)| (*old, *new))
         .ok_or("the settings carry no name of the app's table")?;
     let key = new.trim_matches(&['[', ']'][..]);
-    let industry = Path::new("industry").with_extension("toml");
-    let mut files = vec![industry.display().to_string()];
+    let mut files = vec![industry_file()];
     files.extend(
         factories
             .iter()
@@ -429,18 +436,29 @@ fn new_table_held(
     );
     let mut held = Vec::new();
     for file in files {
-        let table = std::fs::read_to_string(root.join(&file))
-            .map_err(|e| e.to_string())
-            .and_then(|text| {
-                text.parse::<toml::Table>()
-                    .map_err(|e| redact::mask(&e.to_string()))
-            })
-            .map_err(|e| format!("{file}: {e}"))?;
-        if table.contains_key(key) {
+        if table_of(root, &file)?.contains_key(key) {
             held.push(file);
         }
     }
     Ok((old, new, held))
+}
+
+/// The name of the settings' own file.
+fn industry_file() -> String {
+    let industry = Path::new("industry").with_extension("toml");
+    industry.display().to_string()
+}
+
+/// The table `file` of the settings in `root` holds, or why it does not
+/// read, with its name.
+fn table_of(root: &Path, file: &str) -> Result<toml::Table, String> {
+    std::fs::read_to_string(root.join(file))
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            text.parse::<toml::Table>()
+                .map_err(|e| redact::mask(&e.to_string()))
+        })
+        .map_err(|e| format!("{file}: {e}"))
 }
 
 /// Upgrade to `wanted`, or the newest release. `current` is this
@@ -501,9 +519,15 @@ pub fn run<R: HostRunner>(
              putting it in place again with them"
         ));
     }
-    if to <= running && !force && !again {
+    let goes_on = cut(r, l, current)?.is_some_and(|c| version(&c.tag).is_ok_and(|v| v == to));
+    if to <= running && !force && !again && !goes_on {
         return Err(format!(
             "{tag} is not newer than this program's v{current}; --force to move to it anyway"
+        ));
+    }
+    if goes_on {
+        say(&format!(
+            "the upgrade to {tag} did not finish; going on with it"
         ));
     }
     if to < version(OLDEST)? {
@@ -536,21 +560,68 @@ pub fn run<R: HostRunner>(
             ));
         }
     }
+    // Before anything is fetched: the older release's check would refuse the
+    // line after the download, in its own words.
+    if to < version(READS_PUBLIC_TEXT)? {
+        let table = table_of(&pending.copy.0, &industry_file()).map_err(|e| {
+            format!(
+                "the settings in {}: {e}; nothing was changed",
+                dir.display()
+            )
+        })?;
+        if table
+            .get("workshop")
+            .is_some_and(|w| w.get("public_text").is_some())
+        {
+            return Err(format!(
+                "{tag} does not read the settings in {}: in industry.toml, take out the line public_text under [workshop], merge that, wait for the settings pull (systemctl status industry-pull.service), then run the upgrade again; nothing was changed",
+                dir.display()
+            ));
+        }
+    }
     // Said and no more: most hosts that ran such a release have a folder of
-    // this kind, and a stop here would hold the way back up on each.
+    // this kind, and a stop for each would hold the way back up on all of
+    // them. Two stop it, where adapter_spki of a factory whose files that
+    // release pins is still set: it names their key, and the release fails
+    // its check after the swap; or the key does not read, and the release
+    // writes over what may be the operator's.
     if older && to >= version(TAKES_PAIRS.0)? && to < version(TAKES_PAIRS.1)? {
         let settings = loaded.as_ref().ok().map(|s| &s.settings);
         match crate::adapter::unnamed_pairs(l, settings) {
-            Ok(folders) => folders.iter().for_each(|(factory, at)| {
-                say(&format!(
-                    "{at}: no adapter_client_cert of the settings names a certificate for \
-                     {factory}, and {tag} can replace or delete these files. If one of them is \
-                     yours, move the folder away: sudo mv {at} /root/{factory}-client-files. \
-                     While they stay there and adapter_spki is still named, each settings pull \
-                     of {tag} fails",
-                    at = at.display()
-                ));
-            }),
+            Ok(folders) => {
+                for (factory, folder) in &folders {
+                    let at = folder.display();
+                    let mv = format!("sudo mv {at} /root/{factory}-client-files");
+                    let named = settings.map(|s| crate::adapter::key_named(r, s, factory, folder));
+                    let held = match named {
+                        Some(Ok(true)) if to >= version(PINS_ONCE)? => Some(format!(
+                            "still names the key in {at}, and {tag} fails its check on that"
+                        )),
+                        Some(Err(e)) => Some(format!(
+                            "is still set, the key in {at} could not be read ({e}), and {tag} \
+                             can write over the files there"
+                        )),
+                        _ => None,
+                    };
+                    if let Some(held) = held {
+                        return Err(format!(
+                            "adapter_spki of {factory} {held}: move the folder away: {mv}. Then \
+                             run the upgrade again; nothing was changed"
+                        ));
+                    }
+                    let unknown = if settings.is_some() {
+                        ""
+                    } else {
+                        ". The settings do not read, so whether adapter_spki still names their \
+                         key is not known"
+                    };
+                    say(&format!(
+                        "{at}: no adapter_client_cert of the settings names a certificate for \
+                         {factory}, and {tag} can replace or delete these files. If one of them \
+                         is yours, move the folder away: {mv}{unknown}"
+                    ));
+                }
+            }
             Err(e) => say(&format!(
                 "{tag} can replace or delete client files that no setting names, and whether \
                  any stand here is not known: {e}"
@@ -592,6 +663,8 @@ pub fn run<R: HostRunner>(
         ],
         say,
     )?;
+    let mark = records_mark(l);
+    std::fs::write(&mark, "").map_err(|e| format!("{}: {e}", mark.display()))?;
     say(&format!("download {tag} for {arch}"));
     provision::layout::download(r, &tag, &provision::layout::files(&tag, arch), &work)
         .and_then(|()| release::sum_holds(&work, &tag, arch))
@@ -849,6 +922,175 @@ pub(crate) fn under_way(l: &Layout) -> bool {
     work_folder(l).exists() || l.home().join("upgrade").exists()
 }
 
+/// An upgrade whose swap began and did not end: the release it puts in
+/// place, the version before it, and the SHA-256 of its `industry`. Its
+/// record stands from the copies kept as `.prev` to a check that
+/// passed or a rollback that is whole. While it stands those copies are the
+/// only ones of the release before, and no run writes over them.
+struct Cut {
+    tag: String,
+    from: String,
+    sum: String,
+}
+
+fn cut_file(l: &Layout) -> std::path::PathBuf {
+    l.upgrade().join("cut")
+}
+
+/// What this release leaves in the work folder it makes. An unpacked
+/// release beside it was swapped only where the record says so.
+fn records_mark(l: &Layout) -> std::path::PathBuf {
+    work_folder(l).join("records-its-swap")
+}
+
+fn sum_of(p: &Path) -> Option<String> {
+    let bytes = std::fs::read(p).ok()?;
+    Some(crate::adapter::sha256_hex(&bytes))
+}
+
+/// The kept `industry` as it stands on the disk: its inode, its size and
+/// when it was last changed, which no copy brings along.
+fn kept_as(l: &Layout) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let kept = std::fs::metadata(prev(&l.bin().join("industry")));
+    kept.map_or_else(
+        |_| "none".to_owned(),
+        |m| format!("{}.{}.{}.{}", m.ino(), m.size(), m.ctime(), m.ctime_nsec()),
+    )
+}
+
+/// The record as it was written, and the kept `industry` it goes with.
+fn written(l: &Layout) -> Option<(Cut, String)> {
+    let text = std::fs::read_to_string(cut_file(l)).ok()?;
+    let mut words = text.split_whitespace().map(str::to_owned);
+    let cut = Cut {
+        tag: words.next()?,
+        from: words.next()?,
+        sum: words.next()?,
+    };
+    Some((cut, words.next()?))
+}
+
+/// The record, while it is of this host: the `industry` in place is the new
+/// one it names, or the one kept before it. An older release knows no
+/// record and leaves it on its way back and up again: another program there,
+/// or a kept `industry` written since, makes it an old one.
+fn recorded(l: &Layout) -> Option<Cut> {
+    let (cut, kept) = written(l)?;
+    let industry = l.bin().join("industry");
+    if kept != kept_as(l) {
+        return None;
+    }
+    let here = sum_of(&industry)?;
+    (here == cut.sum || sum_of(&prev(&industry)).as_ref() == Some(&here)).then_some(cut)
+}
+
+/// Whether an upgrade to `tag` by a release that writes no record was cut:
+/// its unpacked `industry` is the one in place.
+fn cut_unrecorded(l: &Layout, tag: &str) -> bool {
+    !records_mark(l).exists()
+        && members_of(&work_folder(l).join("new"), tag).is_ok_and(|at| {
+            let new = sum_of(&at.programs.join("industry"));
+            new.is_some() && new == sum_of(&l.bin().join("industry"))
+        })
+}
+
+/// The cut upgrade of this host, if there is one. One of a release that
+/// writes no record is recorded here, before the run clears the only trace
+/// of it; the version before is asked of the `industry` kept.
+fn cut<R: Runner>(r: &R, l: &Layout, current: &str) -> Result<Option<Cut>, String> {
+    let tag = format!("v{current}");
+    if let Some(cut) = recorded(l) {
+        return Ok(Some(cut));
+    }
+    if !cut_unrecorded(l, &tag) {
+        return Ok(None);
+    }
+    let industry = l.bin().join("industry");
+    let said = r.ask(&path(&prev(&industry)), &strs(&["version"]));
+    let said = said.ok().filter(|o| o.ok()).map(|o| o.stdout);
+    let said = String::from_utf8(said.unwrap_or_default()).unwrap_or_default();
+    let from = said.trim();
+    let (Ok(_), Some(sum)) = (version(from), sum_of(&industry)) else {
+        return Ok(None);
+    };
+    let from = from.strip_prefix('v').unwrap_or(from).to_owned();
+    let cut = Cut { tag, from, sum };
+    record(l, &cut).map_err(|e| format!("{e}; nothing was changed"))?;
+    Ok(Some(cut))
+}
+
+/// Writes the record whole: beside its place, to the disk, then renamed.
+fn record(l: &Layout, cut: &Cut) -> Result<(), String> {
+    use std::io::Write;
+    let (at, dir) = (cut_file(l), l.upgrade());
+    let fresh = at.with_extension("new");
+    root_only(&dir)?;
+    std::fs::File::create(&fresh)
+        .and_then(|mut f| {
+            writeln!(f, "{} {} {} {}", cut.tag, cut.from, cut.sum, kept_as(l))?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&fresh, &at))
+        .and_then(|()| std::fs::File::open(&dir)?.sync_all())
+        .map_err(|e| format!("{}: {e}", at.display()))
+}
+
+/// Takes the record away: the host is whole, on the one release or the other.
+fn whole(l: &Layout, say: &mut impl FnMut(&str)) {
+    if let Err(e) = std::fs::remove_file(cut_file(l))
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        say(&format!("{}: {e}; take it away", cut_file(l).display()));
+    }
+}
+
+/// What `industry doctor`, of the release `own`, says of an upgrade that
+/// did not finish: the programs still as they were before it, and the
+/// command.
+pub fn unfinished(l: &Layout, own: &str) -> Option<String> {
+    let old = |p: &&str| {
+        let at = l.bin().join(p);
+        sum_of(&at).is_some_and(|s| sum_of(&prev(&at)) == Some(s))
+    };
+    let left: Vec<&str> = programs().ok()?.into_iter().filter(old).collect();
+    let tag = match recorded(l) {
+        Some(cut) => cut.tag,
+        None if cut_unrecorded(l, own) => own.to_owned(),
+        None => return perhaps_unfinished(l, &left),
+    };
+    let which = if left.is_empty() {
+        String::new()
+    } else {
+        format!(" (still as before it: {})", left.join(", "))
+    };
+    Some(format!(
+        "the upgrade to {tag} did not finish{which}: unless it still runs, \
+         sudo industry upgrade --version {tag} finishes it"
+    ))
+}
+
+/// The record's new `industry` is in place and its kept one was changed
+/// since, by a `chmod` or a restore: the programs `left` as they were tell a
+/// cut upgrade from an old record. A program that is byte for byte the same
+/// in both releases counts as left too, so an old record can say this of a
+/// host that is whole: hence "may".
+fn perhaps_unfinished(l: &Layout, left: &[&str]) -> Option<String> {
+    let (cut, _) = written(l)?;
+    let bin = l.bin();
+    if left.is_empty() || left.contains(&"industry") || sum_of(&bin.join("industry"))? != cut.sum {
+        return None;
+    }
+    Some(format!(
+        "the upgrade to {tag} may not have finished (still as before it: {}), and industry.prev \
+         was changed since: copy the .prev files in {} away, then sudo industry upgrade \
+         --version {tag} --force finishes it and writes over them",
+        left.join(", "),
+        bin.display(),
+        tag = cut.tag
+    ))
+}
+
 /// A folder only root can change, made if it is not there: the upgrade's
 /// own, and in it the copy a root-run `industry settings check` judges.
 /// The host layout's ([`provision::layout::root_only`]), which root's
@@ -1009,7 +1251,8 @@ enum Rollback {
 /// rewrite, the swap, the units and the workshop, with the rollback.
 /// Each skills repository is read by the asking: as a stranger where it
 /// is shown, else with the one files token minted for that repository
-/// alone.
+/// alone. Where a cut upgrade is recorded ([`Cut`]), its `.prev` copies say
+/// what the host had before it, and a rollback goes to them.
 #[allow(clippy::too_many_arguments)]
 fn finish<R: HostRunner>(
     r: &R,
@@ -1110,6 +1353,14 @@ fn finish<R: HostRunner>(
     let older = version(tag)? < version(current)?;
     let added =
         added_programs(&at.programs, older).map_err(|e| format!("{e}; nothing was changed"))?;
+    let cut = recorded(l);
+    let already_kept = cut.is_some();
+    // The adapter folder kept is that of the tag the cut run put in place.
+    let same_tag = cut.as_ref().is_some_and(|c| c.tag == tag);
+    let before = cut.map_or_else(|| current.to_owned(), |c| c.from);
+    let had = |p: &Path| {
+        if already_kept { prev(p) } else { p.to_owned() }
+    };
     let kept = Kept {
         added: added_known()
             .map_err(|e| format!("{e}; nothing was changed"))?
@@ -1117,13 +1368,18 @@ fn finish<R: HostRunner>(
             .map(str::to_owned)
             .chain(added.iter().cloned())
             .fold(Vec::new(), |mut v, p| {
-                if !v.contains(&p) && bin.join(&p).is_file() {
+                if !v.contains(&p) && had(&bin.join(&p)).is_file() {
                     v.push(p);
                 }
                 v
             }),
-        skills: l.skills().is_dir(),
+        skills: had(&l.skills()).is_dir(),
     };
+    // The release to come needs it, and here nothing is replaced yet.
+    if !older && s.workshop.is_some() {
+        service_containers::nftables_first(r, say)
+            .map_err(|e| format!("{e}; this run changed nothing on the host"))?;
+    }
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten, the old names of the app's secrets first.
     old_secret_names(r, l, tag, say)?;
@@ -1134,9 +1390,45 @@ fn finish<R: HostRunner>(
     // read right here, just before the swap is made, and not before the
     // placing had its turn.
     if let Some(i) = installer.as_mut() {
-        i.stood = i.installed.exists();
+        let aside = prev(&i.installed);
+        if !same_tag && !i.installed.exists() && aside.exists() {
+            // A run cut between its keeping and its record left it there,
+            // and it is the only one.
+            std::fs::rename(&aside, &i.installed)
+                .map_err(|e| format!("{}: {e}; nothing was changed", aside.display()))?;
+        }
+        i.stood = if same_tag {
+            prev(&i.installed).exists()
+        } else {
+            i.installed.exists()
+        };
     }
-    let (keep, mut put) = swap(l, &at, tag, &kept, &added, installer.as_ref());
+    let (mut keep, mut put) = swap(l, &at, tag, &kept, &added, installer.as_ref());
+    let folder = installer.as_ref().map(|i| &i.installed);
+    if same_tag {
+        // The run before may have put its adapter folder in place, and the
+        // rename below lands on no folder that holds files.
+        let what = "clear the adapter folder of the run that was cut";
+        let clear = |at: &std::path::PathBuf| Step::new(what, "rm", vec!["-rf".into(), path(at)]);
+        keep = folder.map(clear).into_iter().collect();
+    } else if already_kept {
+        // The adapter folder's own keeping, two steps at the end, is left.
+        let of_folder = installer.as_ref().is_some_and(|i| i.stood);
+        keep.drain(..keep.len() - if of_folder { 2 } else { 0 });
+    } else {
+        // A copy left from before, of what this host no longer has, would
+        // read as kept by this run once it is cut.
+        let programs = added.iter().map(|p| bin.join(p));
+        let old = programs.chain([l.skills()]);
+        let old = old.filter(|at| !at.exists() && prev(at).exists());
+        let mut args: Vec<String> = old.map(|at| path(&prev(&at))).collect();
+        if !args.is_empty() {
+            args.insert(0, "-rf".into());
+            keep.push(Step::new("clear copies of what is not here", "rm", args));
+        }
+        let disk = vec!["-f".into(), path(&bin)];
+        keep.push(Step::new("write the copies to the disk", "sync", disk));
+    }
     // In the same list as the release's skills, after them: the release's
     // copy clears the directory, and a failure here puts the old skills,
     // these among them, back from skills.prev.
@@ -1150,10 +1442,18 @@ fn finish<R: HostRunner>(
     run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
     // The swap has begun: the placed program stands with the release now.
     take.done();
-    if let Err(e) = run_steps(r, &put, say) {
+    let swapped = sum_of(&unpacked_at(&at))
+        .ok_or_else(|| format!("{tag}'s industry cannot be read"))
+        .and_then(|sum| {
+            let (tag, from) = (tag.to_owned(), before.clone());
+            record(l, &Cut { tag, from, sum })
+        })
+        .and_then(|()| run_steps(r, &put, say));
+    if let Err(e) = swapped {
         // Halfway is worse than either release: the old ones go back.
         restore(r, l, &kept, &added, installer.as_ref(), say)?;
-        return Err(format!("{e}; v{current} is back in place"));
+        whole(l, say);
+        return Err(format!("{e}; v{before} is back in place"));
     }
     let mut enabled = Vec::new();
     match settle(r, l, s, Some(&mut enabled), say) {
@@ -1184,6 +1484,7 @@ fn finish<R: HostRunner>(
                     &["-rf".to_owned(), format!("{}.prev", i.installed.display())],
                 );
             }
+            whole(l, say);
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
             if fetched.is_empty() {
@@ -1288,9 +1589,10 @@ fn finish<R: HostRunner>(
             if let Some(line) = bridge_cause(&failed) {
                 say(&line);
             }
-            say(&format!("{tag} failed its check; putting v{current} back"));
+            say(&format!("{tag} failed its check; putting v{before} back"));
             restore(r, l, &kept, &added, installer.as_ref(), say)
                 .map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
+            whole(l, say);
             // What the new release turned on goes off again: the old program
             // may not have what those units run.
             let off: Vec<Step> = enabled
@@ -1310,15 +1612,15 @@ fn finish<R: HostRunner>(
             match settle(r, l, s, None, say) {
                 Ok(()) => Err(failed),
                 Err(again) if back == Rollback::CannotRead => Err(format!(
-                    "{failed}\nv{current} is back in place, but its units did not come back:\n\
-                     {again}\nv{current} cannot read the settings in {}, which only {tag} \
+                    "{failed}\nv{before} is back in place, but its units did not come back:\n\
+                     {again}\nv{before} cannot read the settings in {}, which only {tag} \
                      reads: the host stays without its units until the settings are put back \
-                     to what v{current} read and sudo industry init --units-only runs, or the \
+                     to what v{before} read and sudo industry init --units-only runs, or the \
                      cause is fixed and the upgrade runs again",
                     dir.display()
                 )),
                 Err(again) => Err(format!(
-                    "{failed}\nv{current} is back in place, but its units did not come back:\n\
+                    "{failed}\nv{before} is back in place, but its units did not come back:\n\
                      {again}\nrun industry doctor"
                 )),
             }
@@ -1850,4 +2152,26 @@ fn settle<R: HostRunner>(
         run_steps(r, &[step], say)?;
     }
     check::run(r, l, s, say).map_err(|lines| lines.join("\n"))
+}
+
+/// Why the workshop cannot have what its network fence needs
+/// ([`service_containers::nftables_unavailable`]), where `exe`, the program
+/// running, is the one an upgrade unpacked. The release before asks this one's
+/// settings check before it changes a program, so this is asked there; a
+/// person's own check of the settings asks nothing of the workshop.
+pub fn fence_refused<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &settings::Settings,
+    exe: &Path,
+) -> Option<String> {
+    let unpacked = [work_folder(l), l.home().join("upgrade")];
+    let within = |dir: &std::path::PathBuf| {
+        let real = (std::fs::canonicalize(exe), std::fs::canonicalize(dir));
+        matches!(real, (Ok(exe), Ok(dir)) if exe.starts_with(&dir))
+    };
+    if s.workshop.is_none() || !unpacked.iter().any(within) {
+        return None;
+    }
+    service_containers::nftables_unavailable(r)
 }

@@ -1044,3 +1044,40 @@ fn without_industry_millwright_on_path_it_stops_with_78() {
     assert!(stderr(&o).contains("release needs industry-millwright on PATH"));
     assert_eq!(s.log(), "");
 }
+
+/// An edit of the tracker refused on a public repository exits 76 and gives
+/// the person the text it was to have, whole, with a new title where there is
+/// one; on one that gives no facts it is a failed write.
+#[test]
+fn a_tracker_edit_refused_on_a_public_repository_is_the_persons() {
+    let w = patch();
+    let refused =
+        || Faulty::new(FakeSite::new(&w)).on(Op::Blueprints(BlueprintsOp::Edit), Fault::Forbidden);
+    let before = body(&w, 100);
+    for args in [
+        &["take", "100", "25", "an urgent fix"][..],
+        &["drop", "100", "23", "needs a schema change"],
+        &["shipped", "100", "v1.2.1", "v1.2.2"],
+    ] {
+        // What the same verb writes where it is not refused.
+        let taken = patch();
+        let old = title(&taken, 100);
+        assert_eq!(run(&taken, &Mem::default(), args).code, 0, "{args:?}");
+        let new = Some(title(&taken, 100)).filter(|t| *t != old);
+        assert_eq!(new.is_some(), args[0] == "shipped");
+        let new = new.map_or(String::new(), |t| format!(" Its new title: {t}"));
+        let text = body(&taken, 100);
+        let o = run_on(Arc::new(refused()), &Mem::default(), w.now(), args);
+        assert_eq!(o.code, 76, "{args:?}: {}", o.err);
+        let gives = format!(
+            "This repository is public, and this workshop also holds private ones, so the chat changes nothing there. Here is the text, to put in yourself.\n\nIt takes the place of the whole text of o/r#100.{new}\n\n{}\n",
+            text.trim_end_matches('\n')
+        );
+        assert_eq!(o.out, gives, "{args:?}");
+        let unread = refused().on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden);
+        let o = run_on(Arc::new(unread), &Mem::default(), w.now(), args);
+        assert_eq!((o.code, o.out.as_str()), (1, ""), "{args:?}");
+        assert!(o.err.contains("; nothing was written"), "{}", o.err);
+    }
+    assert_eq!(body(&w, 100), before);
+}

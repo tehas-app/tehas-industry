@@ -138,6 +138,11 @@ struct Guest {
     inputs: Vec<(String, Vec<u8>)>,
     exits: Vec<(String, Ran)>,
     valid: Option<Responder>,
+    /// The command on the machine, by its turn, that an interrupt meets, and
+    /// whether the interrupt ends it before it did anything.
+    cut: Option<(usize, bool)>,
+    turns: usize,
+    interrupted: bool,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site, public as the release
@@ -196,6 +201,15 @@ impl Default for Fake {
         port.guest(move |_, run, stdin, files| {
             let mut g = shared.lock().unwrap();
             let line = command_line(run);
+            g.turns += 1;
+            if let Some((at, ends)) = g.cut
+                && at == g.turns
+            {
+                g.interrupted = true;
+                if ends {
+                    return Some(ran(143, b"", "ended by a signal"));
+                }
+            }
             if run.stdin.is_some() {
                 g.inputs.push((line.clone(), stdin.to_vec()));
             }
@@ -896,6 +910,10 @@ impl Runner for Fake {
             Some((o, None)) => Ok(Box::new(Causeless(Box::new(CredRefused { o })))),
             None => Ok(Box::new(Causeless(self.credentials(repo)?))),
         }
+    }
+
+    fn interrupted(&self) -> bool {
+        self.guest.lock().unwrap().interrupted
     }
 
     /// The wait is kept and not waited.
@@ -4189,6 +4207,7 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         model: "m".to_owned(),
         pool: "main".to_owned(),
         vision_model: None,
+        public_text: false,
         url: None,
         tickets: settings::Tickets::Labels,
         senders: Default::default(),
@@ -4819,6 +4838,112 @@ fn a_successful_create_leaves_no_copies() {
         at(": cp -a --") < at(&format!("acme-web{LIVE_ENV}")),
         "copied aside before the push"
     );
+}
+
+/// Interrupt `run` at each command it runs on the machine in turn, once with
+/// the command ended and once with it done, on a machine of its own from
+/// `machine`; `after` gets what came of it.
+fn cut_everywhere(
+    machine: impl Fn() -> Fake,
+    run: impl Fn(&Fake) -> Result<(), String>,
+    after: impl Fn(&Fake, &str, Result<(), String>),
+) {
+    for ends in [true, false] {
+        for at in 1.. {
+            let fake = machine();
+            fake.guest.lock().unwrap().cut = Some((at, ends));
+            let done = run(&fake);
+            {
+                let mut g = fake.guest.lock().unwrap();
+                if !g.interrupted {
+                    assert!(at > 10, "the run has commands to cut");
+                    break;
+                }
+                (g.cut, g.interrupted) = (None, false);
+            }
+            let left = fake.paths();
+            let context = format!("cut at {at}, ended {ends}: {done:?}");
+            assert!(
+                left.iter().all(|p| !p.contains("industry-kept")),
+                "{context}: {left:#?}"
+            );
+            after(&fake, &context, done);
+        }
+    }
+}
+
+/// The push of a create or an upgrade of `fake`, which holds a factory
+/// already.
+fn push_again(fake: &Fake, d: &Dirs, upgrade: bool) -> Result<(), String> {
+    if !upgrade {
+        return run_create(fake, d, &d.release()).map(|_| ());
+    }
+    install(
+        fake,
+        &d.release(),
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        true,
+        true,
+        INDUSTRY_VERSION,
+        None,
+        None,
+        None,
+        &mut |_: &str| {},
+    )
+}
+
+/// tehas-app/tehas-industry#3322: wherever an interrupt meets a create or an
+/// upgrade, nothing is left that stops the same command run again.
+#[test]
+fn a_create_or_upgrade_cut_anywhere_is_finished_by_the_next_run() {
+    let d = Dirs::new();
+    for upgrade in [false, true] {
+        cut_everywhere(
+            running_factory,
+            |fake| push_again(fake, &d, upgrade),
+            |fake, context, _| {
+                let again = push_again(fake, &d, upgrade);
+                assert_eq!(again, Ok(()), "{context}");
+            },
+        );
+    }
+}
+
+/// Once interrupted, no further step of the work begins.
+#[test]
+fn an_interrupt_begins_no_further_step() {
+    let d = Dirs::new();
+    for upgrade in [false, true] {
+        let fake = running_factory();
+        fake.guest.lock().unwrap().cut = Some((1, false));
+        let e = push_again(&fake, &d, upgrade).unwrap_err();
+        assert!(e.contains("interrupted before: "), "{e}");
+        let calls = fake.calls();
+        assert!(!calls.iter().any(|c| c.contains(SETUP)), "{calls:#?}");
+    }
+}
+
+/// An interrupt that meets the putting back does not stop it.
+#[test]
+fn an_interrupt_does_not_cut_the_putting_back() {
+    let d = Dirs::new();
+    let before = running_factory().files_under(CONFIG);
+    for upgrade in [false, true] {
+        cut_everywhere(
+            || {
+                let fake = running_factory();
+                fake.exits(SETUP, 78, REFUSED);
+                fake
+            },
+            |fake| push_again(fake, &d, upgrade),
+            |fake, context, done| {
+                assert!(done.is_err(), "{context}");
+                assert_eq!(fake.files_under(CONFIG), before, "{context}");
+            },
+        );
+    }
 }
 
 #[test]
@@ -6507,7 +6632,7 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
 /// app: the two offline checks of the own-App arm tell a factory's own
 /// pair from industry's by key and ID alike.
 const FACTORY_APP_ID: u64 = 77;
-const OWN_APP_KEY: &str = include_str!("../../fixtures/test-app-key-pkcs8.pem");
+const OWN_APP_KEY: &str = include_str!("../../fixtures/test-own-app-key.pem");
 /// The login the site knows that app by, the slug of [`with_factory_app`].
 const OWN_APP_LOGIN: &str = "acme-web-app[bot]";
 
@@ -7774,7 +7899,7 @@ async fn a_create_at_a_2_1_release_refuses_the_client_pair_before_anything_is_as
             for part in [
                 "acme-web: ",
                 &format!("tehas {tag} cannot run behind the gateway"),
-                "adapter_client_cert, adapter_client_key and adapter_spki out of factories/acme-web/factory.toml",
+                "If the factory runs behind the gateway: take adapter_client_cert and adapter_client_key out of factories/acme-web/factory.toml, commit that, run the upgrade, and only then take adapter_spki out and commit that. If it does not: take all three out in one commit. The guide says how to see which, under \"Taking a factory off the gateway\".",
                 "v2.2.0 or later, but not v2.3.0-alpha.1 or v2.3.0-alpha.2",
             ] {
                 assert!(e.contains(part), "{tag}: no {part:?} in {e}");

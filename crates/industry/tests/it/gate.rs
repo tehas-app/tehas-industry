@@ -27,6 +27,7 @@ fn chat() -> settings::Workshop {
         model: "qwen3.8-flash-next".to_owned(),
         pool: "main".to_owned(),
         vision_model: None,
+        public_text: false,
         url: None,
         tickets: settings::Tickets::Labels,
         annexes: Vec::new(),
@@ -887,7 +888,7 @@ fn fake_bin(d: &TestDir) -> (PathBuf, PathBuf) {
 }
 
 /// [`fake_bin`] with `machine` as the script of the machine's command.
-fn fake_bin_with(d: &TestDir, machine: &str) -> (PathBuf, PathBuf) {
+pub(super) fn fake_bin_with(d: &TestDir, machine: &str) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt as _;
     let bin = d.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -913,7 +914,7 @@ fn fake_bin_with(d: &TestDir, machine: &str) -> (PathBuf, PathBuf) {
 /// The PATH with `bin` first. Every test that runs the gate puts the
 /// test's `logger` there, so no test writes to the journal of the machine
 /// it runs on.
-fn on_path(bin: &Path) -> String {
+pub(super) fn on_path(bin: &Path) -> String {
     let path = std::env::var("PATH").unwrap_or_default();
     format!("{}:{path}", bin.display())
 }
@@ -988,6 +989,33 @@ fn a_drain_through_the_gate_leaves_its_line_in_the_journal() {
             "the same line on stderr"
         );
     }
+}
+
+/// The work asked for through the gate goes on when who asked has gone and
+/// nothing it prints can be written.
+#[test]
+fn the_gates_work_outlives_who_asked_for_it() {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    let machine = "#!/bin/sh\ncase \"$*\" in *'limit --json') echo '{\"api\":1,\"state\":\"none\"}' ;; esac\n";
+    let (bin, journal) = fake_bin_with(&d, machine);
+    let (gone, to) = std::io::pipe().unwrap();
+    drop(gone);
+    let asked = "factory undrain acme-web";
+    let ended = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["millwright-gate", "--repo"])
+        .arg(&repo)
+        .env("SSH_ORIGINAL_COMMAND", asked)
+        .env("PATH", on_path(&bin))
+        .stdout(to.try_clone().unwrap())
+        .stderr(to)
+        .status()
+        .unwrap();
+    assert_eq!(ended.code(), Some(0));
+    let written = std::fs::read_to_string(&journal).unwrap();
+    let lines = journal_lines(&written);
+    assert_eq!(lines.len(), 2, "{written}");
+    assert!(!lines[1].contains("failed"), "{written}");
 }
 
 #[test]
@@ -1790,6 +1818,78 @@ fn gate_on_incus_with(
     )
 }
 
+/// A factory's history is longer than its other answers may be.
+#[test]
+fn a_history_longer_than_another_answer_is_read() {
+    let long = format!("{}{}", r#"{"api":1,"runs":[]}"#, " ".repeat(9 << 20));
+    let asked = "factory history acme-web --issue 12";
+    let ((code, _, err), _) = gate_on_incus(asked, &long, 0);
+    assert_eq!(code, 0, "{err}");
+    let ((code, _, err), _) = gate_on_incus("factory question acme-web 12", &long, 0);
+    assert_ne!(code, 0);
+    assert!(err.contains("longer than the 8388608 bytes"), "{err}");
+}
+
+/// What a factory's question holds reaches the reader as plain text.
+#[test]
+fn gate_question_prints_no_control_character() {
+    let mut plan: serde_json::Value = serde_json::from_str(factory_api::question_plan()).unwrap();
+    fn mark(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(o) => {
+                for (k, v) in o {
+                    match v {
+                        serde_json::Value::String(s) if s.contains(' ') || k == "text" => {
+                            s.push_str("\u{9b}2J");
+                        }
+                        v => mark(v),
+                    }
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(mark),
+            _ => {}
+        }
+    }
+    mark(&mut plan);
+    let asked = "factory question acme-web 12";
+    let ((code, out, err), _) = gate_on_incus(asked, &plan.to_string(), 0);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(" 2J"), "{out}");
+    assert!(!out.trim_end().chars().any(char::is_control), "{out:?}");
+}
+
+/// The disk guard's lines are its own: a further line of a machine's words is
+/// set in under the line it belongs to.
+#[test]
+fn a_line_of_a_machine_is_no_line_of_the_disk_guards() {
+    let d = dir();
+    let repo = settings_repo(&d, false);
+    let like_ours = "industry disk: pool default: all is well";
+    let api = serde_json::json!({
+        "api": 1, "tehas": "v2.2.0", "repo": "a/b", "features": factory_api::NEEDED,
+    });
+    let cycles = serde_json::json!({
+        "api": 1, "cycles": {"state": "unreadable", "why": format!("gone\n{like_ours}")},
+    });
+    let machine = format!(
+        "#!/bin/sh\ncase \"$*\" in *'api --json'*) printf '%s\\n' '{api}';; *'disk --cycles'*) printf '%s\\n' '{cycles}';; *) exit 1;; esac\n"
+    );
+    let (bin, _) = fake_bin_with(&d, &machine);
+    let state = d.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["disk", "guard", "--once", "--repo"])
+        .arg(&repo)
+        .arg("--state")
+        .arg(&state)
+        .env("PATH", on_path(&bin))
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(out.contains(&format!("\n    {like_ours}")), "{out}");
+    assert!(!out.lines().any(|l| l == like_ours), "{out}");
+}
+
 /// The question an issue waits on: an issue number of a factory of
 /// `[workshop]`, and nothing else.
 #[test]
@@ -1960,5 +2060,64 @@ fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
         assert_eq!(code, 1, "{status} {stdout}: {err}");
         assert!(out.is_empty(), "{out}");
         assert!(err.contains("failed"), "{err}");
+    }
+}
+
+/// The word that Caddy sends the workshop is in no output of the status in
+/// any of its forms, nor in a dry run of the cleaner, and neither asks the
+/// workshop's machine for it.
+#[test]
+fn no_status_and_no_dry_run_says_the_proxys_word() {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    let state = d.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("status.json"),
+        r#"{"at":1763000000,"pools":[],"lines":[]}"#,
+    )
+    .unwrap();
+    let records = d.path().join("records.jsonl");
+    std::fs::write(&records, "").unwrap();
+    let asked = d.path().join("asked");
+    // The machine answers a question about its secrets with the word.
+    let machine = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n\
+         case \"$*\" in *secrets*|*{}*) echo 5ecre7; exit 0;; esac\n\
+         echo 'not in this test' >&2\nexit 1\n",
+        asked.display(),
+        settings::bridge::CALLER_WORD
+    );
+    let (bin, _) = fake_bin_with(&d, &machine);
+    let status: &[&Path] = &[Path::new("status"), Path::new("--repo"), &repo];
+    let gate: &[&Path] = &[Path::new("millwright-gate"), Path::new("--repo"), &repo];
+    let with = [Path::new("--records"), &records];
+    let runs: [(&[&Path], &[&Path], &str); 7] = [
+        (status, &[], ""),
+        (status, &with, ""),
+        (status, &[Path::new("--json")], ""),
+        (status, &[Path::new("--line")], ""),
+        (gate, &[], "status --json"),
+        (gate, &[], "factory status acme-web"),
+        (gate, &[], "factory clean acme-web --dry-run"),
+    ];
+    for (command, more, request) in runs {
+        std::fs::write(&asked, "").unwrap();
+        let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(command)
+            .args([Path::new("--state"), &state])
+            .args(more)
+            .env("SSH_ORIGINAL_COMMAND", request)
+            .env("PATH", on_path(&bin))
+            .output()
+            .unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        let asked = std::fs::read_to_string(&asked).unwrap();
+        assert!(!said.is_empty(), "{more:?} {request}");
+        assert!(!said.contains("5ecre7"), "{more:?} {request}: {said}");
+        assert!(!said.contains("usage:"), "{more:?} {request}: {said}");
+        assert!(!asked.contains(settings::bridge::CALLER_WORD), "{asked}");
+        assert!(!request.contains("dry") || !asked.is_empty(), "{said}");
     }
 }

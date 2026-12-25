@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 
 use crate::archive::{self, Cursor};
 use crate::incus::factory::{Backend, Factory};
+use crate::machines::HISTORY_MAX;
 use factory_api::factory::ApiOutcome;
 
 /// How long a line is kept: the window the panel asks about is 7 days, and
@@ -50,13 +51,6 @@ const LOCK: &str = "history.lock";
 /// of it this module shows — so a reason the gate logs cannot be longer
 /// whatever the factory's tool printed.
 const REFUSAL_MAX: usize = 200;
-
-/// The most of standard output the gate reads from one history answer. One
-/// cycle line is a few hundred bytes (tehas prints six fields, and a sample
-/// line is ~139), and a factory finishes some tens of cycles a day, so the
-/// window of 8 days is a few thousand lines, well under a megabyte. 8 MiB is
-/// a further order of that, room to spare for one read.
-const ANSWER_MAX: usize = 8 << 20;
 
 /// Why a read stopped before it could ask the factory, or before its answer
 /// could be kept: the cursor file that is not a cursor, the directory that
@@ -161,7 +155,7 @@ async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: ApiOu
 /// the panel is never shown a 0 that was really a factory industry could not
 /// read.
 pub fn answer_of(out: &crate::incus::factory::Output) -> Read {
-    if out.stdout.len() > ANSWER_MAX {
+    if out.stdout.len() > HISTORY_MAX {
         return Read::NoAnswer("its answer is longer than this reads".to_owned());
     }
     let Ok(text) = std::str::from_utf8(&out.stdout) else {

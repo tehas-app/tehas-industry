@@ -13,7 +13,8 @@ mod values;
 #[cfg(feature = "fakes")]
 pub(crate) mod fake;
 
-pub use call_bounds::ASK_BOUND;
+pub(crate) use call_bounds::HISTORY_MAX;
+pub use call_bounds::{ANSWER_MAX, ASK_BOUND};
 pub(crate) use call_bounds::{
     LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND, PROGRAM_PUSH_BOUND,
     PUSH_BOUND, RESIZE_BOUND, WriteBound,

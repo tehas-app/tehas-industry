@@ -244,6 +244,9 @@ pub struct Spec {
     /// The variable in industry's secrets holding its key: [key_env]'s for
     /// [name], written out so the recipe holds no `String`.
     pub key_env: &'static str,
+    /// The variable that 2.0 held its key in, for an annex that 2.0 had: only
+    /// the copies left under it are looked for.
+    pub key_env_2_0: Option<&'static str>,
     /// The container, and the user that runs the service in it: [name].
     pub user: &'static str,
     /// The service's state directory, and the mode it is made with.
@@ -298,6 +301,7 @@ pub const OBEYA: Spec = Spec {
     release_words: "an Obeya release",
     key_words: "Obeya's key",
     key_env: ANNEX_OBEYA_KEY,
+    key_env_2_0: Some("INDUSTRY_OBEYA_KEY"),
     user: NAME,
     state: "/var/lib/tehas-obeya",
     state_mode: "0700",

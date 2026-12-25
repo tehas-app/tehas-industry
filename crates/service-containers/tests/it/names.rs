@@ -2,10 +2,10 @@
 //! the factory by the name's second label from the right, and with `[workshop]`
 //! sends the chat's names to its container and each chat factory's `/mcp`
 //! to that factory's MCP server and its `/host/*` to the workshop (spec
-//! `2026-11-08-host-bridge.md`). The chat's site and each factory site's
-//! `/host/*` refuse the bridge, other than the bridge's own address (spec
-//! `2026-11-01-chat-messages.md`, "The door", and `deploy/README.md`); no
-//! other site or path carries that rule.
+//! `2026-11-08-host-bridge.md`). With it the chat's site and the factories'
+//! pages refuse the bridge, other than the bridge's own address (spec
+//! `2026-11-01-chat-messages.md`, "The door", and `deploy/README.md`): a
+//! program there reads `/mcp` and `GET /health` of a factory of `[workshop]`.
 
 use crate::common;
 
@@ -15,8 +15,9 @@ use common::Host;
 use provision::layout::Layout;
 use service_containers::names::{REFUSED, apply, caddyfile_of};
 use service_containers::workshop::CONTAINER;
-use settings::bridge::{PREFIX, obeya_address};
+use settings::bridge::{CALLER_HEADER, PREFIX, obeya_address};
 use settings::view::{ObeyaNames, Sites, WorkshopNames};
+use sha2::{Digest, Sha256};
 
 /// The sites of a chat and a gateway, and no Obeya.
 fn two_sites(chat: Option<&WorkshopNames>, gateway: Option<std::net::SocketAddr>) -> Sites {
@@ -47,7 +48,7 @@ fn the_caddyfile_routes_dashboards_and_edges_by_name() {
         "{c}"
     );
     assert!(!c.contains("/mcp") && !c.contains("8082"), "{c}");
-    // The refusal is the chat's site alone, so without [workshop] there is none.
+    // Without [workshop] nothing refuses the bridge.
     assert!(!refuses(&c), "{c}");
 }
 
@@ -153,22 +154,66 @@ fn the_chats_site_refuses_the_bridge_except_its_own_address() {
     );
 }
 
+/// The factories' pages are for people: a program on the bridge reads a
+/// factory's `/mcp`, with a key, and its health, and no page of any.
 #[test]
-fn no_other_site_refuses_the_bridge() {
+fn a_factorys_pages_refuse_the_bridge_and_its_records_answer_it() {
     let c = caddyfile_of("tehas", bridge(), PREFIX, &two_sites(Some(&chat()), None));
     // The chat's site does carry the rule, so the negatives below mean something.
     assert!(refuses(site(&c, CHAT_SITE)), "{c}");
     for head in ["http://*.tehas {", "http://*.*.tehas {"] {
         let s = site(&c, head);
-        assert!(!refuses(s), "{head}");
+        assert!(shut_first(s), "{s}");
+        assert!(!s.contains("health"), "{s}");
     }
-    // A factory's site refuses on `/host/*` alone: `/mcp` and the dashboard
-    // are reached from the bridge as before.
     for f in &chat().factories {
-        let (mcp, host, dash) = handles(site(&c, &format!("http://{f}.tehas {{")));
-        assert!(!refuses(mcp) && !refuses(dash), "{f}");
-        assert!(refuses(host.unwrap()), "{f}");
+        let s = site(&c, &format!("http://{f}.tehas {{"));
+        let (mcp, host, dash) = handles(s);
+        assert!(!refuses(mcp), "{s}");
+        assert!(refuses(host.unwrap()) && shut_first(dash), "{s}");
     }
+}
+
+/// The door in full, the bridge's own address let through, ahead of the
+/// proxy.
+fn shut_first(s: &str) -> bool {
+    let lines: Vec<&str> = s.lines().map(str::trim).collect();
+    let net = format!("remote_ip {}/{PREFIX}", bridge_net());
+    let but = format!("not remote_ip {}", bridge());
+    let door = ["@denied {", &net, &but, "}"];
+    let at = lines.windows(4).position(|w| w == door);
+    let refused = format!("respond @denied \"{REFUSED}\" 403");
+    at.is_some_and(|at| lines[at + 4] == refused) && s.find("@denied") < s.find("reverse_proxy")
+}
+
+/// `GET /health` of a factory answers the bridge too: a sweep tells by it a
+/// factory that is down from one whose key is wrong. It is that one page:
+/// the path is matched whole and with case, any other method and any path
+/// under it goes on to the pages, and the factory is asked for that path as
+/// it is written here, whatever way the request spelled it.
+#[test]
+fn a_factorys_health_answers_the_bridge_and_nothing_beside_it() {
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &two_sites(Some(&chat()), None));
+    for f in &chat().factories {
+        let s = site(&c, &format!("http://{f}.tehas {{"));
+        let (_, _, dash) = handles(s);
+        let health = s
+            .split("    handle @health {\n")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{s}"));
+        let health = health.split("\n    }\n").next().unwrap();
+        assert!(!refuses(health), "{health}");
+        assert!(
+            health.contains(&format!("name {f}.incus")) && health.contains("port 8080"),
+            "{health}"
+        );
+        assert!(health.contains("rewrite * /health?\n"), "{health}");
+        let which = "    @health {\n        method GET\n        path_regexp ^/health$\n    }\n";
+        assert!(s.contains(which), "{s}");
+        assert!(!dash.contains("health"), "{dash}");
+        assert!(s.find("handle @health") < s.find("    handle {\n"), "{s}");
+    }
+    assert_eq!(c.matches("handle @health {").count(), 2, "{c}");
 }
 
 /// A factory site's three handles: `/mcp`, `/host/*` if it has one, and the
@@ -247,6 +292,39 @@ fn with_a_url_each_factory_gets_a_host_site_of_the_workshop_s() {
     }
 }
 
+/// A site that sends the workshop the word is one whole name, or a few:
+/// the workshop takes a name that comes with the word for one of this list.
+#[test]
+fn the_word_goes_with_whole_names_alone() {
+    let mut chat = chat();
+    chat.host_sites = true;
+    let sites = Sites {
+        chat: Some(chat),
+        gateway: Some("192.0.2.1:8480".parse().unwrap()),
+        obeya: Some(obeya_names()),
+        annex_views: vec!["obeya".into()],
+    };
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites);
+    let mut names = Vec::new();
+    for s in c.split("\nhttp://").skip(1) {
+        let head = s.split(" {").next().unwrap();
+        if s.contains("industry-workshop.word") {
+            names.extend(head.split(", ").map(|n| n.trim_start_matches("http://")));
+        }
+    }
+    let want = [
+        "chat.tehas",
+        "industry.tehas",
+        "acme-web.tehas",
+        "acme-api.tehas",
+        "acme-web-host.tehas",
+        "acme-api-host.tehas",
+        "obeya-view.tehas",
+    ];
+    assert_eq!(names, want, "{c}");
+    assert_eq!(c.matches("industry-workshop.word").count(), want.len() - 1);
+}
+
 #[test]
 fn the_refused_network_is_the_bridge_prefix() {
     // The mask Caddy refuses is the one the bridge is built with, and a
@@ -309,13 +387,13 @@ fn no_site_shuts_out_the_concierge() {
 }
 
 #[test]
-fn with_the_chat_alone_only_its_door_matches_an_address() {
+fn with_the_chat_alone_only_the_door_matches_an_address() {
     let c = caddyfile_of("tehas", bridge(), PREFIX, &two_sites(Some(&chat()), None));
-    // The chat's own door, and the same on each factory's `/host/*`, is all
-    // that matches on an address.
+    // The door of the chat's site, of the two wildcards, and of each
+    // factory's `/host/*` and pages, is all that matches on an address.
     assert_eq!(
         c.matches("remote_ip").count(),
-        2 * (1 + chat().factories.len()),
+        2 * (3 + 2 * chat().factories.len()),
         "{c}"
     );
 }
@@ -391,6 +469,148 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     assert!(h.ran("systemctl restart caddy"));
     let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
     assert!(text.contains("http://chat.tehas, http://industry.tehas {"));
+}
+
+/// One write of the names on `l`, `h` answering the commands.
+fn names_written(h: &Host, l: &Layout) -> Result<bool, String> {
+    apply(
+        h,
+        l,
+        "tehas",
+        (bridge(), PREFIX),
+        &Sites::default(),
+        &mut |_| {},
+    )
+}
+
+/// Caddy runs with the file that is written: a start or a reload that failed
+/// is made again by the next run, and by that one alone.
+#[test]
+fn a_start_of_caddy_that_failed_is_made_again() {
+    for failed in ["systemctl restart caddy", "systemctl daemon-reload"] {
+        let l = Layout::under(&root());
+        let h = Host::default();
+        h.answer(failed, 1, "");
+        names_written(&h, &l).expect_err(failed);
+        let h = Host::default();
+        assert!(names_written(&h, &l).unwrap(), "{failed}");
+        assert!(h.ran("systemctl daemon-reload"), "{failed}");
+        assert!(h.ran("systemctl restart caddy"), "{failed}");
+        let h = Host::default();
+        assert!(!names_written(&h, &l).unwrap(), "{failed}");
+        assert!(!h.ran("systemctl restart caddy"), "{failed}");
+    }
+}
+
+/// A Caddy that somebody stopped stays stopped: its files are what it last
+/// started with, so a run has nothing to start.
+#[test]
+fn a_caddy_stopped_on_purpose_stays_stopped() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let h = Host::default();
+    h.answer("systemctl is-active --quiet caddy", 3, "");
+    assert!(!names_written(&h, &l).unwrap());
+    for start in ["restart caddy", "start caddy", "enable --now caddy"] {
+        assert!(!h.ran(&format!("systemctl {start}")), "{start}");
+    }
+}
+
+/// The record of the last start is gone before the file changes, so a run
+/// that ends between the two is made good by the next.
+#[test]
+fn the_record_of_a_start_goes_before_caddys_file_changes() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    assert!(l.caddy_started().exists());
+    // A folder where the file belongs: it cannot be written.
+    let caddyfile = l.root.join("etc/caddy/Caddyfile");
+    std::fs::remove_file(&caddyfile).unwrap();
+    std::fs::create_dir_all(&caddyfile).unwrap();
+    names_written(&Host::default(), &l).expect_err("the file is not written");
+    assert!(!l.caddy_started().exists());
+}
+
+/// A host whose files are right and whose last start is not known, as one
+/// that comes from a version without the record, starts Caddy once and says
+/// so. The same goes for a record of other files.
+#[test]
+fn a_host_with_no_record_of_a_start_starts_caddy_once() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    // The file alone is not all Caddy starts with: there is the drop-in too.
+    let file = std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile")).unwrap();
+    let file = format!("{:x}\n", Sha256::digest(file));
+    for other in [None, Some("other files"), Some(file.as_str())] {
+        match other {
+            None => std::fs::remove_file(l.caddy_started()).unwrap(),
+            Some(text) => std::fs::write(l.caddy_started(), text).unwrap(),
+        }
+        let h = Host::default();
+        let mut said = Vec::new();
+        apply(
+            &h,
+            &l,
+            "tehas",
+            (bridge(), PREFIX),
+            &Sites::default(),
+            &mut |line| said.push(line.to_owned()),
+        )
+        .unwrap();
+        assert!(h.ran("systemctl restart caddy"), "{other:?}");
+        assert!(
+            said.iter()
+                .any(|line| line.contains("no record that Caddy started")),
+            "{said:?}"
+        );
+        let h = Host::default();
+        assert!(!names_written(&h, &l).unwrap(), "{other:?}");
+        assert!(!h.ran("systemctl restart caddy"), "{other:?}");
+    }
+}
+
+/// A drop-in that changes alone is read by systemd, and Caddy started with
+/// it.
+#[test]
+fn a_changed_drop_in_alone_starts_caddy() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    std::fs::write(l.units().join("caddy.service.d/industry.conf"), "old").unwrap();
+    let h = Host::default();
+    let sites = Sites::default();
+    let changed = apply(&h, &l, "tehas", (bridge(), PREFIX), &sites, &mut |line| {
+        assert!(!line.contains("no record that Caddy started"), "{line}");
+    });
+    assert!(changed.unwrap());
+    assert!(h.ran("systemctl daemon-reload"));
+    assert!(h.ran("systemctl restart caddy"));
+}
+
+/// Caddy has started with the files when the record is written: what fails
+/// after that does not start it again at each run.
+#[test]
+fn a_caddy_that_cannot_be_enabled_is_started_once() {
+    let l = Layout::under(&root());
+    for starts in [true, false] {
+        let h = Host::default();
+        h.answer("systemctl is-enabled --quiet caddy", 1, "");
+        h.answer("systemctl enable --now caddy", 1, "");
+        let e = names_written(&h, &l).expect_err("not enabled");
+        assert_eq!(h.ran("systemctl restart caddy"), starts);
+        assert!(
+            e.contains("Run this again after that: it sets Caddy to start with the host"),
+            "{e}"
+        );
+        assert!(!e.contains("it starts Caddy"), "{e}");
+    }
+    let h = Host::default();
+    h.answer("systemctl restart caddy", 1, "");
+    let l = Layout::under(&root());
+    let e = names_written(&h, &l).expect_err("not started");
+    assert!(
+        e.ends_with("Run this again after that: it starts Caddy"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -537,6 +757,7 @@ fn every_other_site_refuses_obeya() {
         let (mcp, host, rest) = handles(s);
         assert!(mcp.contains(OBEYA_GUARD), "{head}: {s}");
         assert!(rest.contains(OBEYA_GUARD), "{head}: {s}");
+        assert_eq!(s.matches(OBEYA_GUARD).count(), 3, "its health too: {s}");
         let host = host.unwrap();
         assert!(refuses(host) && !host.contains("not {"), "{head}: {s}");
     }
@@ -550,6 +771,37 @@ fn with_no_obeya_nothing_changes() {
     };
     let c = caddyfile_of("tehas", bridge(), PREFIX, &sites);
     assert!(!c.contains("obeya"), "{c}");
+}
+
+/// Caddy sets the header, whatever the caller wrote, on every way to the
+/// workshop and on no other.
+#[test]
+fn the_workshop_alone_is_told_the_address_a_request_came_from() {
+    let sites = Sites {
+        chat: Some(WorkshopNames {
+            host_sites: true,
+            ..chat()
+        }),
+        gateway: Some("192.0.2.1:8443".parse().unwrap()),
+        obeya: Some(obeya_names()),
+        annex_views: vec!["obeya".to_owned()],
+    };
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites);
+    let told = format!("header_up {CALLER_HEADER} {{remote_host}}\n");
+    let ways: Vec<&str> = c.split("reverse_proxy ").skip(1).collect();
+    let ours = |way: &&&str| way.contains(&format!("name {CONTAINER}.incus\n"));
+    // Both names of the workshop, two factories' /host/*, their two host
+    // sites and the annex's view site.
+    assert_eq!(ways.iter().filter(ours).count(), 6, "{c}");
+    for way in &ways {
+        let block = way.split("\n}").next().unwrap();
+        assert_eq!(block.contains(&told), ours(&way), "{way}");
+        assert!(way.matches("header_up").count() <= 1, "{way}");
+        assert_eq!(
+            block.contains("import industry-workshop.word\n"),
+            ours(&way)
+        );
+    }
 }
 
 /// The `compress` snippet, which every site but the gateway's imports.

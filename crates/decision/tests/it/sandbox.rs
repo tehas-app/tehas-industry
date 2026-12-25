@@ -30,6 +30,7 @@ fn factory(name: &str, running: u32, sandboxes: u32, waiting: u32) -> Factory {
         wip: None,
         waiting_review: None,
         sandboxes,
+        theirs: None,
     }
 }
 

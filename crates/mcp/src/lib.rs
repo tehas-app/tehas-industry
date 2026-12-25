@@ -129,6 +129,8 @@ pub struct Client {
     next_id: AtomicU64,
     /// The handshake and the tools it listed, once made.
     ready: Mutex<Option<(Conn, Vec<String>)>>,
+    /// Held while a whole log is asked for ([`Client::log_size`]).
+    whole_log: tokio::sync::Mutex<()>,
 }
 
 // The key is left out, so a log line of a client never holds it (rule 5).
@@ -175,6 +177,7 @@ impl Client {
             auth,
             next_id: AtomicU64::new(1),
             ready: Mutex::new(None),
+            whole_log: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -410,7 +413,7 @@ impl Client {
         if params.is_none() {
             return Ok((Value::Null, session));
         }
-        let answer = if sse {
+        let mut answer = if sse {
             from_stream(&bytes, id)
         } else {
             serde_json::from_slice(&bytes).ok()
@@ -422,8 +425,9 @@ impl Client {
                 err["message"].as_str().unwrap_or("").to_owned(),
             ));
         }
-        match answer.get("result") {
-            Some(r) => Ok((r.clone(), session)),
+        // Taken and not copied: a whole log may be in it.
+        match answer.get_mut("result") {
+            Some(r) => Ok((r.take(), session)),
             None => Err(Rpc::Failed(format!("{method}: the answer has no result"))),
         }
     }

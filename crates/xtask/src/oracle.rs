@@ -211,6 +211,7 @@ fn milestone_setup() -> MilestoneSetup {
         }),
         mode: settings::Milestones::Industry,
         control: None,
+        allowed: Default::default(),
     }
 }
 

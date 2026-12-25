@@ -2952,11 +2952,13 @@ mod vouched_tests {
 
     /// What the page of a view says of the factory its address names is that
     /// name, which the bar gives to whoever is signed in: with another name
-    /// it is the same page. A factory that is not known, one with no chat
-    /// and one with no name are the same 404, and with no `factory` the page
-    /// names none.
+    /// that the person may read it is the same page, and one they may not
+    /// read is refused. A factory that is not known, one with no chat and one
+    /// with no name are the same 404, and with no `factory` the page names
+    /// none.
     #[tokio::test]
     async fn the_page_of_a_view_says_the_name_of_its_factory_and_no_more() {
+        use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         struct Quiet;
@@ -2966,7 +2968,7 @@ mod vouched_tests {
         let d = testing::TestDir::new("workshop-view-page");
         let views = views_with(d.path(), ONE_VIEW, PINNED);
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
-        let on = ["acme-open", "acme-shut"].map(str::to_owned);
+        let on = ["acme-open", "acme-shut", "acme-held"].map(str::to_owned);
         let tabs = on.clone().map(|f| (f, Arc::new(Quiet) as _));
         let app = App::new(store, broadcast::channel(16).0, tabs.into());
         app.annex_views_in(views);
@@ -3001,11 +3003,24 @@ mod vouched_tests {
                 state,
             },
         );
-        app.synced("acme-shut", view, vec![1]).await.unwrap();
+        for f in ["acme-shut", "acme-held"] {
+            app.synced(f, view.clone(), vec![1]).await.unwrap();
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
         tokio::spawn(Arc::clone(&app).serve(listener));
         let stranger = auth::Person::new("mallory".into(), "gho_mallory".into());
+        let world = World::new().person(stranger.key(), "mallory");
+        let facts = Op::CodeHost(CodeHostOp::Facts);
+        let held = Faulty::new(FakeSite::new(&world)).on(facts, Fault::Forbidden);
+        let site = |f: &String| match f.as_str() {
+            "acme-held" => Arc::new(held.clone()) as Arc<dyn tehas_ports::Site>,
+            _ => Arc::new(FakeSite::new(&world)),
+        };
+        app.keep_tickets(
+            Vec::new(),
+            on.iter().map(|f| (f.clone(), site(f))).collect(),
+        );
         let id = auth.session_for(stranger, now()).unwrap();
         let get = async |query: &str, cookie: &str| {
             let mut c = tokio::net::TcpStream::connect(at).await.unwrap();
@@ -3046,6 +3061,9 @@ mod vouched_tests {
         for query in ["?factory=acme-alone", "?factory=", "?factory=a%2fb"] {
             assert_eq!(get(query, &mine).await, unknown, "{query}");
         }
+        // One whose repository they may not read answers as its own page does.
+        let held = get("?factory=acme-held", &mine).await;
+        assert_eq!(held.0, "403", "{}", held.1);
         // Somebody not signed in gets the sign-in, whatever the address names.
         for f in ["acme-shut", "acme-none"] {
             let (_, body) = get(&format!("?factory={f}"), "").await;
@@ -3442,5 +3460,73 @@ mod vouched_tests {
             )
             .await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// The page of a view opened for a factory follows the factory's
+    /// repository, with the answer of the factory's own page.
+    #[tokio::test]
+    async fn a_page_view_told_a_factory_answers_that_factorys_readers() {
+        use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+        let d = testing::TestDir::new("workshop-vouched-reader");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let store = Arc::new(Store::open(&d.path().join("reader.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(store, notify, vec![("acme-web".to_owned(), sink)]);
+        app.annex_views_in(views);
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        let auth = Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        }));
+        app.sign_in_with(Arc::clone(&auth));
+        app.obeya_with(
+            workshop_sync::obeya::ObeyaAccess::new(
+                "http://obeya.tehas".to_owned(),
+                "key-not-real".to_owned(),
+            )
+            .with_factories(["acme-web".to_owned()]),
+        );
+        app.set_known(workshop_sync::Known {
+            factories: ["acme-web".to_owned()].into(),
+            repos: BTreeMap::from([("acme-web".to_owned(), "acme/acme-web".to_owned())]),
+            endpoints: Vec::new(),
+        });
+        // The code host lets the person read nothing of the repository.
+        let person = auth::Person::new("jules".into(), "gho_secret".into());
+        let world = World::new().private().person(person.key(), "jules");
+        let site: Arc<dyn tehas_ports::Site> = Arc::new(
+            Faulty::new(FakeSite::new(&world))
+                .on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden),
+        );
+        app.keep_tickets(Vec::new(), BTreeMap::from([("acme-web".to_owned(), site)]));
+        let id = auth.session_for(person, now()).unwrap();
+        let ask = |path: &str| {
+            let req = Request::builder()
+                .uri(path)
+                .header(header::HOST, "industry.tehas")
+                .header(header::COOKIE, format!("{}={id}", auth::COOKIE))
+                .body(Out::empty())
+                .unwrap();
+            Arc::clone(&app).ask_door(req)
+        };
+        let title = async |path: &str| {
+            let r = ask(path).await;
+            let status = r.status();
+            let body = r.into_body().collect().await.unwrap().to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            (status, body["title"].clone())
+        };
+        // The answer is the factory's own page's.
+        let refused = title("/factory/acme-web").await;
+        assert!(!refused.0.is_success(), "{refused:?}");
+        assert_eq!(title("/v/obeya/room?factory=acme-web").await, refused);
+        let twice = "/v/obeya/room?x=1&factory=acme-web&factory=ghost";
+        assert_eq!(title(twice).await, refused);
+        // So is the answer for a name that is no factory.
+        let none = title("/factory/ghost").await;
+        assert_eq!(none.0, StatusCode::NOT_FOUND);
+        assert_eq!(title("/v/obeya/room?factory=ghost").await, none);
+        // Told no factory, the page is every signed-in person's.
+        assert_eq!(title("/v/obeya/room").await.0, StatusCode::OK);
     }
 }

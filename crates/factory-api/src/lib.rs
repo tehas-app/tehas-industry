@@ -1404,9 +1404,9 @@ impl AdapterState {
 /// The factory's adapter row: the plugin of kind `adapter` in the answer
 /// of `tehas plugin --json`, the adapter this release pins, with its tag,
 /// its commit and the two digests of its package (tehas
-/// `api/plugin.schema.json`, shipped by the vendored kit). The shape
-/// is closed as that schema is, so a field tehas adds must be added here
-/// too; the row is read whole or it does not read.
+/// `api/plugin.schema.json`, shipped by the vendored kit). A field of
+/// the row that is not here is passed over; one that is here is read, or
+/// the row does not read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdapterRow {
     /// The marker tehas prints on the row. Kept to the crate: the row is
@@ -1439,43 +1439,17 @@ struct PluginAnswer {
     plugins: Vec<serde_json::Value>,
 }
 
-/// One answer's adapter row, held to the kit's closed schema: every field
-/// `api/plugin.schema.json` requires of the plugin of kind `adapter` is
-/// here, and a field tehas adds must be added here too. Only the fields
-/// [`AdapterRow`] keeps are read: a row of another shape does not read.
+/// One answer's adapter row: the fields [`AdapterRow`] keeps. Any other is
+/// passed over, as a newer factory may print more of them than industry
+/// knows (#3360).
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AdapterEntry {
-    #[serde(rename = "name")]
-    _name: String,
     kind: String,
-    #[serde(rename = "url")]
-    _url: Option<String>,
-    #[serde(default, rename = "annex")]
-    _annex: Option<String>,
     commit: Option<String>,
     tag: Option<String>,
     asset_sha256: Option<String>,
     component_sha256: Option<String>,
-    #[serde(rename = "grants")]
-    _grants: Vec<String>,
     state: AdapterState,
-    #[serde(rename = "refusal")]
-    _refusal: Option<String>,
-    #[serde(rename = "manifest_sha256")]
-    _manifest_sha256: Option<String>,
-    #[serde(rename = "package_sha256")]
-    _package_sha256: Option<String>,
-    #[serde(rename = "vetted_serial")]
-    _vetted_serial: Option<u64>,
-    #[serde(rename = "standing")]
-    _standing: String,
-    #[serde(rename = "standing_why")]
-    _standing_why: Option<String>,
-    #[serde(rename = "last_run")]
-    _last_run: Option<serde_json::Value>,
-    #[serde(rename = "tokens_today")]
-    _tokens_today: u64,
 }
 
 /// Whether `s` is exactly `n` lower hex characters: the shape tehas's own
@@ -1499,10 +1473,10 @@ impl AdapterRow {
     /// None when the factory reports none (no plugin of kind `adapter`),
     /// and the words that say what does not read. The row of an unknown
     /// state, with an empty tag or one of whitespace alone, with a null or
-    /// absent tag (a pin the factory cannot read), with a pin or a digest
-    /// that is no lower hex, or with a field the closed type does not
-    /// know, is a row that does not read. A plugin that is not of the
-    /// adapter kind is not the row.
+    /// absent tag (a pin the factory cannot read), or with a pin or a
+    /// digest that is no lower hex, is a row that does not read. A field
+    /// that is not used is passed over, whatever it holds. A plugin that is
+    /// not of the adapter kind is not the row.
     /// The exit is the handle's to say: see
     /// [`factory::Factory::plugin_read`].
     pub fn parse(json: &str) -> Result<Option<AdapterRow>, Error> {

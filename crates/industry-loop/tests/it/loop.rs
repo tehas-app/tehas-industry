@@ -77,10 +77,13 @@ pub(super) fn machine() -> Machine {
         status: status(|_| {}),
         limit: ok(&json!({})),
         shown: shown(
-            &json!({"state": "ok", "cycles": 1, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+            &json!({"state": "ok", "cycles": 1, "plan": true, "until": "2030-01-01T00:00:00Z", "reason": OURS}),
         ),
     }
 }
+
+/// A reason of the loop's own: it sends no limit without one.
+const OURS: &str = "industry: nothing waiting";
 
 /// `tehas limit --json` showing `limit`.
 pub(super) fn shown(limit: &Value) -> Output {
@@ -2913,6 +2916,320 @@ async fn a_limit_in_an_unknown_state_is_left_alone() {
     }
 }
 
+/// A limit of `cycles` until `until` as somebody else set it, with `reason`.
+fn by_a_person(cycles: u32, until: i64, reason: Option<&str>) -> Value {
+    let mut v = json!({"state": "ok", "cycles": cycles, "plan": true,
+        "until": wire::stamp(until)});
+    if let Some(r) = reason {
+        v["reason"] = json!(r);
+    }
+    v
+}
+
+/// A factory with `waiting` issues in line, that has room for them all and
+/// shows `limit`.
+fn with_room(waiting: u32, limit: &Value) -> Machine {
+    let mut m = machine();
+    m.status = status(|v| {
+        v["running"] = json!([]);
+        v["demand"]["waiting"] = json!(waiting);
+        v["room"] = json!({"cycles": 9, "maxAwaiting": 9, "slice": 9});
+    });
+    m.shown = shown(limit);
+    m
+}
+
+/// A limit with an end time that industry did not set stands until it ends,
+/// whatever its reason, and also when that begins as industry's do. The loop
+/// says so once, asks the factory no more than before, and takes over in its
+/// first turn after the end (tehas-app/tehas-industry#3204).
+#[tokio::test]
+async fn a_limit_with_an_end_time_that_industry_did_not_set_stands_until_it_ends() {
+    for reason in [
+        None,
+        Some("quiet for the demo"),
+        Some("industry: quiet for the demo"),
+    ] {
+        let fake = Fake::default().with("a", with_room(1, &json!({"state": "none"})));
+        let s = settings(1, &[("a", Priority::Normal)]);
+        let mut m = Memory::default();
+        tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        assert_eq!(cycles_set(&fake.take(), "a"), Some(1), "{reason:?}");
+
+        fake.set("a", |m| m.shown = shown(&by_a_person(0, T + 3600, reason)));
+        let line =
+            "a: under a limit industry did not set, until 2027-01-15T09:00:00Z; no limit sent";
+        for at in [T + 30, T + 60, T + 120, T + 1800, T + 3570] {
+            let log = tick(&fake, &s, None, &UsageDb, &mut m, at).await;
+            assert_eq!(
+                log.contains(&line.to_owned()),
+                at == T + 30,
+                "{reason:?}: said once: {log:?}"
+            );
+            let calls = fake.take();
+            assert_eq!(cycles_set(&calls, "a"), None, "{reason:?}: {calls:?}");
+            let asked = calls.iter().filter(|c| *c == "a: limit --json").count();
+            assert_eq!(asked, 1, "{reason:?}: {calls:?}");
+        }
+
+        let mut over = by_a_person(0, T + 3600, reason);
+        over["state"] = json!("expired");
+        fake.set("a", |m| m.shown = shown(&over));
+        tick(&fake, &s, None, &UsageDb, &mut m, T + 3600).await;
+        assert_eq!(cycles_set(&fake.take(), "a"), Some(1), "{reason:?}");
+    }
+}
+
+/// A short one, or one cleared soon, ends less than a minute after the loop
+/// last sent the same limit. The factory no longer holds that one, so the
+/// loop sends it at once.
+#[tokio::test]
+async fn the_loop_takes_over_at_once_from_a_limit_that_was_short() {
+    let mut over = by_a_person(0, T + 40, None);
+    over["state"] = json!("expired");
+    for after in [over, json!({"state": "none"})] {
+        let fake = Fake::default().with("a", with_room(1, &json!({"state": "none"})));
+        let s = settings(1, &[("a", Priority::Normal)]);
+        let mut m = Memory::default();
+        tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        fake.set("a", |m| m.shown = shown(&by_a_person(0, T + 40, None)));
+        tick(&fake, &s, None, &UsageDb, &mut m, T + 20).await;
+        fake.take();
+        fake.set("a", |m| m.shown = shown(&after));
+        tick(&fake, &s, None, &UsageDb, &mut m, T + 50).await;
+        assert_eq!(cycles_set(&fake.take(), "a"), Some(1), "{after}");
+    }
+}
+
+/// A limit above what the decision would give stands too, and the pool's
+/// ceiling holds for the others: they get what the factory can still start
+/// under it leaves, turn after turn and with no line for each.
+#[tokio::test]
+async fn a_limit_industry_did_not_set_takes_its_room_from_the_others() {
+    // The limit, the issues in line under it, and what b gets of 3.
+    for (cycles, waiting, left) in [
+        (2, 5, 1),
+        (9999, 1, 2),
+        (9999, 0, 3),
+        (9999, 50, 0),
+        (0, 5, 3),
+    ] {
+        let fake = Fake::default()
+            .with(
+                "a",
+                with_room(waiting, &by_a_person(cycles, T + 3600, None)),
+            )
+            .with("b", with_room(5, &json!({"state": "none"})));
+        let s = settings(3, &[("a", Priority::Low), ("b", Priority::High)]);
+        let mut m = Memory::default();
+        for at in [T, T + 60, T + 120] {
+            let log = tick(&fake, &s, None, &UsageDb, &mut m, at).await;
+            let calls = fake.take();
+            let case = format!("{cycles} with {waiting} in line at {at}: {calls:?} {log:?}");
+            assert_eq!(cycles_set(&calls, "a"), None, "{case}");
+            assert_eq!(cycles_set(&calls, "b"), Some(left), "{case}");
+            assert_eq!(log.is_empty(), at != T, "{case}");
+        }
+    }
+}
+
+/// A factory that stops answering under such a limit may go on starting
+/// cycles, so it counts at the limit until that ends.
+#[tokio::test]
+async fn a_factory_not_read_counts_at_the_limit_industry_did_not_set() {
+    let fake = Fake::default()
+        .with("a", with_room(5, &by_a_person(2, T + 600, None)))
+        .with("b", with_room(5, &json!({"state": "none"})));
+    let s = settings(3, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    fake.take();
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    for (at, left) in [(T + 540, 1), (T + 600, 3)] {
+        tick(&fake, &s, None, &UsageDb, &mut m, at).await;
+        let calls = fake.take();
+        assert_eq!(cycles_set(&calls, "a"), None, "{calls:?}");
+        assert_eq!(cycles_set(&calls, "b"), Some(left), "{at}: {calls:?}");
+    }
+}
+
+/// A factory under an upgrade's mark is not asked for its limit, and counts
+/// at the one its status shows, whoever set it, as it always did.
+#[tokio::test]
+async fn a_marked_factory_counts_at_the_limit_its_status_shows() {
+    let mut marked = with_room(0, &json!({"state": "none"}));
+    marked.status = status(|v| v["limit"] = by_a_person(2, T + 3600, None));
+    let fake = Fake::default()
+        .with("a", marked)
+        .with("b", with_room(5, &json!({"state": "none"})));
+    let s = settings(3, &[("a", Priority::Normal), ("b", Priority::High)]);
+    let marks = [("a", Upgrading::Marked)];
+    let mut m = Memory::default();
+    tick(&fake, &s, Some(upgrading(&marks)), &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "a"), None, "{calls:?}");
+    assert_eq!(cycles_set(&calls, "b"), Some(1), "{calls:?}");
+}
+
+/// A stale factory under such a limit gets no down limit. When its own limit
+/// does not read, its status's copy holds no reason: one that ends later than
+/// any the loop sends is not the loop's, and any other goes as before.
+#[tokio::test]
+async fn a_stale_factory_keeps_a_limit_with_an_end_time_that_industry_did_not_set() {
+    let person = by_a_person(2, T + 3600, Some("for the demo"));
+    let far = by_a_person(2, T + 3600, None);
+    let near = by_a_person(2, T + 60, None);
+    for (copy, own, sent) in [
+        (old_lease(), shown(&person), None),
+        (far, failed(1, "cannot read"), None),
+        (near, failed(1, "cannot read"), Some(0)),
+    ] {
+        let fake = Fake::default().with("a", machine());
+        fake.set("a", |m| {
+            m.status = stale(copy.clone());
+            m.shown = own;
+        });
+        let s = settings(2, &[("a", Priority::Normal)]);
+        let mut m = Memory::default();
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        assert_eq!(cycles_set(&fake.take(), "a"), sent, "{copy}: {log:?}");
+    }
+}
+
+/// Such a limit that the loop has read stays known to it while the factory
+/// is stale and its own limit does not read, whatever the older copy in its
+/// status says: nothing is sent over it, and it goes on taking its room,
+/// until its end. After that the factory goes by the copy.
+#[tokio::test]
+async fn a_limit_once_read_outlives_an_older_copy() {
+    for copy in [
+        json!({"state": "none"}),
+        old_lease(),
+        by_a_person(1, T + 60, None),
+        by_a_person(1, T + 1800, None),
+    ] {
+        let fake = Fake::default()
+            .with("a", with_room(5, &by_a_person(2, T + 3600, None)))
+            .with("b", with_room(5, &json!({"state": "none"})));
+        let s = settings(3, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+        let mut m = Memory::default();
+        tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        fake.take();
+        fake.set("a", |m| {
+            m.status = stale(copy.clone());
+            m.shown = failed(1, "cannot read");
+        });
+        let line = "a: stale; under a limit industry did not set, until 2027-01-15T09:00:00Z; \
+            no limit sent";
+        for at in [T + 60, T + 120, T + 3540] {
+            let log = tick(&fake, &s, None, &UsageDb, &mut m, at).await;
+            assert_eq!(
+                log.contains(&line.to_owned()),
+                at == T + 60,
+                "{copy}: {log:?}"
+            );
+            let calls = fake.take();
+            assert_eq!(cycles_set(&calls, "a"), None, "{copy} at {at}: {calls:?}");
+            assert_eq!(
+                cycles_set(&calls, "b"),
+                Some(1),
+                "{copy} at {at}: {calls:?}"
+            );
+        }
+        tick(&fake, &s, None, &UsageDb, &mut m, T + 3600).await;
+        assert_eq!(cycles_set(&fake.take(), "a"), Some(0), "{copy}");
+    }
+}
+
+/// The disk guard's hold gives every factory a limit of 0, and leaves alone
+/// the one whose limit industry did not set.
+#[tokio::test]
+async fn a_limit_industry_did_not_set_stands_under_the_disk_guard_s_hold() {
+    let fake = Fake::default()
+        .with("a", with_room(5, &by_a_person(1, T + 3600, None)))
+        .with("b", with_room(5, &json!({"state": "none"})));
+    let s = settings(3, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let state = beside(std::path::Path::new("unused"), guard_read(T, 96, true));
+    tick(&fake, &s, Some(state), &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "a"), None, "{calls:?}");
+    assert_eq!(cycles_set(&calls, "b"), Some(0), "{calls:?}");
+}
+
+/// A factory that cannot read its limit file starts nothing. It is left as
+/// it is, fresh or stale, also when only its status says so. The log says it
+/// once and `industry status` while it lasts, its slot goes to the others,
+/// and it gets its limit once a person cleared the file.
+#[tokio::test]
+async fn a_limit_file_the_factory_cannot_read_is_left_alone() {
+    let unreadable = json!({"state": "unreadable"});
+    let line = "it cannot read its limit file, so it starts nothing; no limit sent: \
+        `tehas limit clear` on the factory ends it";
+    for (answer, own, said) in [
+        (status(|_| {}), shown(&unreadable), line.to_owned()),
+        (
+            stale(old_lease()),
+            shown(&unreadable),
+            format!("stale; {line}"),
+        ),
+        (
+            stale(unreadable.clone()),
+            failed(1, "cannot read"),
+            format!("stale; {line}"),
+        ),
+    ] {
+        let fake = Fake::default().with("a", machine()).with("b", machine());
+        fake.set("a", |m| {
+            m.status = answer;
+            m.shown = own;
+        });
+        let s = settings(1, &[("a", Priority::High), ("b", Priority::Low)]);
+        let mut m = Memory::default();
+        for at in [T, T + 60] {
+            let log = tick(&fake, &s, None, &UsageDb, &mut m, at).await;
+            assert_eq!(log.contains(&format!("a: {said}")), at == T, "{log:?}");
+            let calls = fake.take();
+            assert_eq!(cycles_set(&calls, "a"), None, "{said}: {calls:?}");
+            assert_eq!(cycles_set(&calls, "b"), Some(1), "{said}: {calls:?}");
+            let shot = industry_loop::status::snapshot(&s, &m, at);
+            assert_eq!(shot.pools[0].factories[0].problem.as_deref(), Some(&*said));
+        }
+        fake.set("a", |m| {
+            m.status = status(|_| {});
+            m.shown = shown(&json!({"state": "none"}));
+        });
+        tick(&fake, &s, None, &UsageDb, &mut m, T + 90).await;
+        assert!(cycles_set(&fake.take(), "a").is_some(), "{said}");
+    }
+}
+
+/// Every limit the loop sends is its own when it reads it back, so it goes
+/// on renewing it.
+#[tokio::test]
+async fn the_loop_replaces_every_limit_of_its_own() {
+    for reason in [
+        "industry: no fresh status from this factory",
+        "industry: paused",
+        "industry: nothing waiting",
+        "industry: at its own limits",
+        "industry: cycles and pull requests awaiting review fill its wip",
+        "industry: room given",
+        "industry: room given after the waiting limit",
+        "industry: held for a higher-priority project",
+        "industry: the pool is full",
+        "industry: token budget spent",
+        "industry: the host's disk is over its hold line",
+    ] {
+        let own = by_a_person(0, T + 3600, Some(reason));
+        let fake = Fake::default().with("a", with_room(1, &own));
+        let s = settings(1, &[("a", Priority::Normal)]);
+        let mut m = Memory::default();
+        tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        assert_eq!(cycles_set(&fake.take(), "a"), Some(1), "{reason}");
+    }
+}
+
 /// The status is a file the factory's poll publishes, so right after a drain
 /// it still shows the limit from before. The limit itself says the factory
 /// is held, and the loop goes by it.
@@ -3034,12 +3351,14 @@ fn a_reduction_that_fails(until: &str) -> Fake {
     let fake = Fake::default().with("a", machine()).with("b", machine());
     fake.set("a", |m| {
         m.status = status(|v| v["demand"]["waiting"] = json!(0));
-        m.shown = shown(&json!({"state": "ok", "cycles": 1, "plan": true, "until": until}));
+        m.shown = shown(
+            &json!({"state": "ok", "cycles": 1, "plan": true, "until": until, "reason": OURS}),
+        );
         m.limit = failed(1, "tehas: limit: cannot write");
     });
     fake.set("b", |m| {
         m.shown = shown(
-            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z", "reason": OURS}),
         );
     });
     fake
@@ -3091,7 +3410,7 @@ async fn a_reduction_confirmed_next_turn_gives_the_increase() {
     fake.set("a", |m| {
         m.limit = ok(&json!({}));
         m.shown = shown(
-            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z", "reason": OURS}),
         );
     });
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
@@ -3131,7 +3450,7 @@ fn holding(cycles: u32, waiting: u32) -> Machine {
     let mut m = machine();
     m.status = status(|v| v["demand"]["waiting"] = json!(waiting));
     m.shown = shown(
-        &json!({"state": "ok", "cycles": cycles, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+        &json!({"state": "ok", "cycles": cycles, "plan": true, "until": "2030-01-01T00:00:00Z", "reason": OURS}),
     );
     m
 }
@@ -3731,7 +4050,7 @@ impl Real {
                 let until = chrono::DateTime::from_timestamp(at + 90, 0)
                     .unwrap()
                     .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                json!({"state": "ok", "cycles": cycles, "plan": true, "until": until})
+                json!({"state": "ok", "cycles": cycles, "plan": true, "until": until, "reason": OURS})
             }
             Some(_) => json!({"state": "expired"}),
             None => json!({"state": "none"}),

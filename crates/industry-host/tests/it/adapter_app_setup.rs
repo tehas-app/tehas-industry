@@ -581,10 +581,17 @@ fn org_and_user_form_urls() {
         "https://github.com/settings/apps/new"
     );
     // A name that is no account's goes into no address.
-    for bad in ["", "a/b", "a?b", "-a", "a--b", "a.b", "a b"] {
+    for bad in ["", "a/b", "a?b", "-a", "_a", "a.b", "a b"] {
         assert!(form_url(bad, true).is_err(), "{bad:?}");
         assert!(manifest("a", bad, &[]).is_err(), "{bad:?}");
     }
+    // A managed user owns an app too.
+    assert!(form_url("person-1_acme", false).is_ok());
+    let theirs = manifest("a", "person-1_acme", &[]).unwrap();
+    assert!(
+        theirs.contains("https://github.com/person-1_acme"),
+        "{theirs}"
+    );
 }
 
 #[test]
@@ -1501,7 +1508,7 @@ fn a_conversion_whose_slug_has_a_double_hyphen_is_refused() {
 fn odd_owner(l: &Layout, o: Options) {
     let r = Fake::default();
     let o = Options {
-        owner: Some("acme--org".to_owned()),
+        owner: Some("acme.org".to_owned()),
         ..o
     };
     let e = setup(&r, l, &o, &mut pastes(CODE)).0.unwrap_err();
@@ -1511,12 +1518,12 @@ fn odd_owner(l: &Layout, o: Options) {
 }
 
 #[test]
-fn a_new_apps_owner_with_a_double_hyphen_is_refused_before_github_is_asked() {
+fn a_new_apps_owner_no_account_can_be_is_refused_before_github_is_asked() {
     odd_owner(&new_host().1, Options::default());
 }
 
 #[test]
-fn a_factory_apps_owner_with_a_double_hyphen_is_refused_before_github_is_asked() {
+fn a_factory_apps_owner_no_account_can_be_is_refused_before_github_is_asked() {
     odd_owner(&host().1, factory_options());
 }
 

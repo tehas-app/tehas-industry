@@ -10,8 +10,12 @@
 //! `WorkItem`, whose markers the adapter's reader took out of each text
 //! (1.0's hold comments too, as `industry:hold`).
 
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use queue::login::same_login;
 use queue::ticket::{self, Hold, Said};
-use tehas_ports::{Happened, WorkItem};
+use tehas_ports::{Happened, Identity, Login, Outcome, Standing, WorkItem};
 
 use crate::facts::{self, APPROVE};
 
@@ -51,10 +55,44 @@ pub fn live(item: &WorkItem) -> Option<Hold> {
         .history
         .items
         .iter()
-        .filter(|e| e.what == Happened::Marked(APPROVE))
+        .filter(|e| e.what == Happened::Marked(APPROVE) && ticket::releases(e.by.as_ref()))
         .filter_map(|e| e.at.map(|t| secs(t.secs())))
         .max();
     ticket::hold_live(&comments, ready_at)
+}
+
+/// The most accounts one read of an issue asks about; a hold of one past
+/// them counts.
+const ASKED_MAX: usize = 20;
+
+/// The accounts that hold `item` and whose hold does not count, in lower
+/// case: none of `allowed`, and `who` said they may not set labels. One that
+/// could not be asked about counts.
+pub fn strangers(item: &WorkItem, allowed: &[String], who: &mut dyn Identity) -> BTreeSet<String> {
+    let mut found = ticket::holders(item);
+    found.retain(|l| !allowed.iter().any(|a| same_login(a, l)));
+    let asked = found.into_iter().take(ASKED_MAX);
+    asked.filter(|l| may_not_label(who, l)).collect()
+}
+
+/// Whether the site says that `login` may not set labels in the project.
+fn may_not_label(who: &mut dyn Identity, login: &str) -> bool {
+    let standing = match who.account_by_login(&Login::new(login)).map(|a| a.id) {
+        Ok(Some(id)) => who.standing(&id),
+        Ok(None) => return true,
+        Err(o) => Err(o),
+    };
+    matches!(standing, Ok(s) if s < Standing::Triage) || standing == Err(Outcome::NotFound)
+}
+
+/// The accounts the factory of `repo` takes work from, by the `instance.env`
+/// in `dir`, its folder of the settings (`MW_SETTINGS_DIR`). None when they
+/// cannot be read or are another repository's: every hold counts then.
+pub fn allowed(dir: Option<&Path>, repo: &str) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(dir?.join("instance.env")).ok()?;
+    let is = settings::instance_in_env(&text);
+    let ours = is.repo.eq_ignore_ascii_case(repo) && !is.labellers.is_empty();
+    ours.then_some(is.labellers)
 }
 
 /// One line for the report: `held #<n> by=<login> <reason>`.

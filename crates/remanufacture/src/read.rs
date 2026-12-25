@@ -20,6 +20,10 @@ use crate::{At, Module, Seconds};
 /// and the count stops with a line to report instead of waiting for ever.
 pub const GIT_BOUND: Duration = Duration::from_secs(10 * 60);
 
+/// The most that is read of one answer of git: a list of every file or commit
+/// of a large history fits.
+const GIT_MAX: usize = 256 << 20;
+
 /// Why a count stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -342,7 +346,7 @@ impl Product {
             None,
             self.bound,
             Kill::Child,
-            Out::Capture,
+            Out::Capture(GIT_MAX),
         )
         .map_err(|f| {
             if f.timed_out {

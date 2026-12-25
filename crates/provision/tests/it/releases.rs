@@ -829,7 +829,7 @@ fn a_long_answer_of_a_strangers_git_is_refused() {
         &[],
     );
     assert!(
-        answer.contains("git's answer is longer than 65536 bytes"),
+        answer.contains("git: its answer was longer than the 65536 bytes"),
         "{answer}"
     );
 }

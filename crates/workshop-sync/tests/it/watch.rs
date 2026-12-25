@@ -822,6 +822,7 @@ fn setup_queue_faulty(
                     .times(times),
             ),
             me: workshop_sync::open_work::Me::known(),
+            holders: Default::default(),
         },
     };
     let (ordering, asked) = ordering(features);
@@ -831,7 +832,7 @@ fn setup_queue_faulty(
         project: FACTORY.into(),
         lanes: 2,
         reserved: Default::default(),
-        markers: Default::default(),
+        markers: ["acme-owner".to_owned()].into(),
         tickets,
         milestones: settings::Milestones::Industry,
         login: APP_LOGIN.into(),
@@ -1615,6 +1616,32 @@ async fn a_code_host_that_times_out_is_said_once_and_the_queue_runs_on() {
     assert_eq!(notice.worked(), None);
 }
 
+/// A read of the open tickets that failed whole, or was cut, stores nothing:
+/// the order a person made stands as it was, to the letter.
+#[tokio::test]
+async fn a_failed_read_of_the_open_tickets_leaves_the_stored_order() {
+    for fault in [Fault::Timeout, Fault::Cut, Fault::Malformed] {
+        let (s, _) = setup_queue_faulty(
+            Tickets::Managed,
+            None,
+            NEEDED_FEATURES.to_vec(),
+            Some((fault, 1)),
+        );
+        let made = queue::Order {
+            priority: vec![queue::Pin::Issue(2), queue::Pin::Epic(900)],
+            epics: vec![900],
+            loose: vec![8, 2, 5],
+        };
+        s.store.set_order(FACTORY, &made).unwrap();
+        workshop_sync::queue_pass(&*s.app, &s.store, &s.watched)
+            .await
+            .unwrap_err();
+        assert_eq!(s.store.order(FACTORY).unwrap(), made, "{fault:?}");
+        queue_pass(&s).await;
+        assert_ne!(s.store.order(FACTORY).unwrap(), made, "the next one stores");
+    }
+}
+
 /// The milestones read the epics through the factory's queue site (I4
 /// slices 18 and 19): the pass's view holds the epics of the open tickets.
 /// The seam keeps no reads, so each pass asks a read of its own.
@@ -1635,6 +1662,7 @@ async fn the_milestones_read_the_epics_through_the_queue_site() {
         release: None,
         mode: settings::Milestones::Hand,
         control: None,
+        allowed: Default::default(),
     };
     let got = workshop_sync::milestones::keep(&sites, &setup, &s.store, 1000)
         .await

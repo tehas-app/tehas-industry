@@ -76,6 +76,19 @@ pub struct Factory {
     /// Sandboxes running on it. Each takes one cycle's room against the
     /// pool's ceiling, as a cycle does, and none is a cycle of its limit.
     pub sandboxes: u32,
+    /// The limit it holds when somebody else set it and it ends by itself:
+    /// the loop leaves it until then. The factory gets no slot here, and
+    /// what it may start counts against the ceiling, so the others get only
+    /// the room it leaves.
+    pub theirs: Option<Theirs>,
+}
+
+/// What a factory may do under a limit industry did not set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theirs {
+    /// The new cycles it may start before the next call.
+    pub starts: u32,
+    pub plan: bool,
 }
 
 impl Factory {
@@ -184,9 +197,36 @@ pub enum Why {
     /// The host's disk is over the guard's hold line: a limit of 0, and
     /// what runs keeps running.
     DiskHeld,
+    /// Under a limit industry did not set, which stands until it ends.
+    NotOurs,
 }
 
 impl Why {
+    /// Every one of them.
+    pub const ALL: [Why; 12] = [
+        Why::Down,
+        Why::Paused,
+        Why::NothingWaiting,
+        Why::AtOwnLimit,
+        Why::WipFull,
+        Why::Given,
+        Why::WaitingLimit,
+        Why::Priority,
+        Why::PoolFull,
+        Why::BudgetSpent,
+        Why::DiskHeld,
+        Why::NotOurs,
+    ];
+
+    /// Whether a limit's `reason` is one industry writes, word for word. No
+    /// release since 2.0 writes another, and a person who begins one of
+    /// their own with `industry: ` keeps their limit. A reason that is
+    /// changed or taken out here makes the limits of the release before
+    /// look like a person's until they expire, 90 seconds at most.
+    pub fn wrote(reason: &str) -> bool {
+        Why::ALL.iter().any(|w| w.reason() == reason)
+    }
+
     /// Why in a few words: what `industry status` and the log say.
     pub fn word(self) -> &'static str {
         match self {
@@ -201,6 +241,7 @@ impl Why {
             Why::PoolFull => "the pool is full",
             Why::BudgetSpent => "token budget spent",
             Why::DiskHeld => "held by the disk guard",
+            Why::NotOurs => "under a limit industry did not set",
         }
     }
 
@@ -218,6 +259,7 @@ impl Why {
             Why::PoolFull => "industry: the pool is full",
             Why::BudgetSpent => "industry: token budget spent",
             Why::DiskHeld => "industry: the host's disk is over its hold line",
+            Why::NotOurs => "industry: a limit industry did not set stands",
         }
     }
 }
@@ -259,7 +301,7 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
     let could_use: Vec<u32> = factories
         .iter()
         .map(|f| match &f.report {
-            Some(r) if !r.paused && !f.budget_spent && !f.disk_held => r
+            Some(r) if !r.paused && !f.budget_spent && !f.disk_held && f.theirs.is_none() => r
                 .waiting
                 .min(r.startable)
                 .min(r.room.unwrap_or(u32::MAX))
@@ -268,7 +310,7 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         })
         .collect();
 
-    let mut free = u64::from(pool.ceiling).saturating_sub(taken(factories));
+    let mut free = u64::from(pool.ceiling).saturating_sub(taken(factories) + theirs(factories));
 
     let mut given = vec![0u32; factories.len()];
     let mut by_waiting_limit = vec![false; factories.len()];
@@ -320,6 +362,8 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         }
         let why = match &f.report {
             None => Why::Down,
+            // Nothing below reaches it: the loop sends it no limit.
+            _ if f.theirs.is_some() => Why::NotOurs,
             // The host's disk, before anything the factory says: it holds
             // every factory alike, and is what a person must fix first.
             _ if f.disk_held => Why::DiskHeld,
@@ -357,10 +401,13 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         }
         // A disk hold is a limit of 0, not of what runs: a cycle that ends
         // under it is not replaced, and the hold stops planning too.
-        let (cycles, plan) = if f.disk_held {
-            (0, false)
-        } else {
-            (f.running.saturating_add(given[i]), true)
+        // Under a limit industry did not set, the cycles are those running
+        // and those it may still start, which can be fewer than that limit's,
+        // and the plan is that limit's.
+        let (cycles, plan) = match f.theirs {
+            Some(t) => (f.running.saturating_add(t.starts), t.plan),
+            None if f.disk_held => (0, false),
+            None => (f.running.saturating_add(given[i]), true),
         };
         allowances.insert(
             f.name.clone(),
@@ -390,6 +437,16 @@ fn taken(factories: &[Factory]) -> u64 {
     factories
         .iter()
         .map(|f| u64::from(f.running) + u64::from(f.sandboxes))
+        .sum()
+}
+
+/// The new cycles the pool's factories may start under limits industry did
+/// not set.
+fn theirs(factories: &[Factory]) -> u64 {
+    factories
+        .iter()
+        .filter_map(|f| f.theirs)
+        .map(|t| u64::from(t.starts))
         .sum()
 }
 

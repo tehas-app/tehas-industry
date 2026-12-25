@@ -1,6 +1,9 @@
+use std::net::IpAddr;
+
 use workshop_auth::{
-    COOKIE, IDLE, NONCE, STATE_TTL, Sites, back_of, callback, clear_cookie, clear_nonce, form,
-    nonce_cookie, same_origin, session_of, set_cookie, unform, wants_data,
+    COOKIE, Caller, IDLE, NONCE, STATE_TTL, STATES_MAX, Sites, TRADES_EACH, TRADES_MAX, back_of,
+    callback, clear_cookie, clear_nonce, form, nonce_cookie, same_origin, set_cookie, unform,
+    wants_data,
 };
 
 /// The forge's sign-in page for `state` on `site`, faked as the caller
@@ -66,14 +69,15 @@ fn the_nonce_cookie_goes_to_the_sign_in_s_paths_only() {
 
 #[test]
 fn only_our_cookie_is_read() {
-    let id = "0123456789abcdef".repeat(4);
-    assert_eq!(
-        session_of(&format!("x=1; {COOKIE}={id}; y=2")),
-        Some(id.as_str())
-    );
-    assert_eq!(session_of("x=1"), None);
-    assert_eq!(session_of(&format!("{COOKIE}=short")), None);
-    assert_eq!(session_of(&format!("{COOKIE}={}", "z".repeat(64))), None);
+    let a = auth();
+    let id = a.session_for(jules(), 1_000).unwrap();
+    let who = |header: &str| a.person(Some(header), 1_001).map(|p| p.login);
+    let ours = format!("x=1; {COOKIE}={id}; y=2");
+    assert_eq!(who(&ours).as_deref(), Some("jules"));
+    assert_eq!(who("x=1"), None);
+    assert_eq!(who(&format!("x{COOKIE}={id}")), None);
+    assert_eq!(who(&format!("{COOKIE}=short")), None);
+    assert_eq!(who(&format!("{COOKIE}={}", "z".repeat(64))), None);
 }
 
 #[test]
@@ -137,17 +141,171 @@ fn a_query_value_goes_and_comes_back() {
 fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
     let auth = Auth::new(sites());
     let site = sites().site(false);
-    for _ in 0..workshop_auth::STATES_MAX + 50 {
-        auth.start(&site, "/", 1_000, link(&site)).unwrap();
+    for _ in 0..STATES_MAX + 50 {
+        auth.start(&site, "/", 1_000, None, link(&site)).unwrap();
     }
-    assert_eq!(auth.pending(), workshop_auth::STATES_MAX);
+    assert_eq!(auth.pending(), STATES_MAX);
     // A real person's start still goes through, after the flood.
-    assert!(auth.start(&site, "/", 1_100, link(&site)).is_ok());
-    assert_eq!(auth.pending(), workshop_auth::STATES_MAX);
+    assert!(auth.start(&site, "/", 1_100, None, link(&site)).is_ok());
+    assert_eq!(auth.pending(), STATES_MAX);
     // Expired starts are swept before any is dropped.
-    auth.start(&site, "/", 1_100 + STATE_TTL + 1, link(&site))
+    auth.start(&site, "/", 1_100 + STATE_TTL + 1, None, link(&site))
         .unwrap();
     assert_eq!(auth.pending(), 1);
+}
+
+/// The address `ip` as the one a sign-in counts under.
+fn from(ip: &str) -> Option<Caller> {
+    Some(ip.parse::<IpAddr>().unwrap().into())
+}
+
+/// A sign-in begun at `now` for `who`: its state and its browser's cookie.
+fn begun(auth: &Auth, now: i64, who: Option<Caller>) -> (String, String) {
+    let site = sites().site(false);
+    let s = auth.start(&site, "/", now, who, link(&site)).unwrap();
+    let state = s.url.split("state=").nth(1).unwrap();
+    let state = state.split('&').next().unwrap().to_owned();
+    (state, format!("{NONCE}={}", s.nonce))
+}
+
+/// Whether the sign-in can still be finished, which ends it.
+fn finishes(auth: &Auth, (state, cookie): &(String, String)) -> bool {
+    let site = sites().site(false);
+    auth.finish(&site, "good", state, Some(cookie), 1_000)
+        .is_ok()
+}
+
+#[test]
+fn an_address_that_begins_many_sign_ins_drops_its_own() {
+    let auth = Auth::new(sites());
+    let early = begun(&auth, 999, from("203.0.113.7"));
+    let unnamed = begun(&auth, 999, None);
+    for _ in 0..2 * STATES_MAX {
+        begun(&auth, 1_000, from("203.0.113.8"));
+    }
+    assert_eq!(auth.pending(), STATES_MAX);
+    assert!(finishes(&auth, &early));
+    assert!(finishes(&auth, &unnamed));
+}
+
+/// Where the host's proxy names no one, a caller may write any address. The
+/// people without one keep their sign-ins as long as they always did.
+#[test]
+fn many_addresses_of_one_start_each_drop_the_oldest_of_all() {
+    let auth = Auth::new(sites());
+    let ours: Vec<_> = (0..3).map(|_| begun(&auth, 999, None)).collect();
+    let mut last = u32::from(std::net::Ipv4Addr::new(198, 51, 100, 0));
+    let mut far = |now| {
+        last += 1;
+        begun(&auth, now, Some(IpAddr::V4(last.into()).into()))
+    };
+    let first = far(998);
+    for _ in 0..STATES_MAX - 4 {
+        far(1_000);
+    }
+    assert_eq!(auth.pending(), STATES_MAX);
+    far(1_000);
+    assert!(!finishes(&auth, &first));
+    assert!(ours.iter().all(|s| finishes(&auth, s)));
+}
+
+/// A person who begins on the chat holds two, the chat's ask and the
+/// landing site's own. A table full of single addresses pushes them out in
+/// their turn and no sooner, as if no address were known.
+#[test]
+fn the_few_sign_ins_of_one_person_go_in_their_turn() {
+    for known in [true, false] {
+        let auth = Auth::new(sites());
+        let mut last = u32::from(std::net::Ipv4Addr::new(198, 51, 100, 0));
+        let mut far = |now| {
+            last += 1;
+            let who = Some(IpAddr::V4(last.into()).into());
+            begun(&auth, now, who.filter(|_| known))
+        };
+        let before = far(997);
+        let person = from("203.0.113.7").filter(|_| known);
+        let two = [begun(&auth, 998, person), begun(&auth, 999, person)];
+        for _ in 0..STATES_MAX - 2 {
+            far(1_000);
+        }
+        assert_eq!(auth.pending(), STATES_MAX);
+        assert!(!finishes(&auth, &before), "{known}");
+        assert!(two.iter().all(|s| finishes(&auth, s)), "{known}");
+    }
+}
+
+/// Two addresses that hold as many: the one with the oldest sign-in makes
+/// room, whichever began last.
+#[test]
+fn of_two_addresses_alike_the_oldest_sign_in_goes() {
+    for (first, second) in [
+        ("203.0.113.7", "203.0.113.8"),
+        ("203.0.113.8", "203.0.113.7"),
+    ] {
+        let auth = Auth::new(sites());
+        let oldest = begun(&auth, 997, from(first));
+        let next = begun(&auth, 998, from(second));
+        for _ in 0..STATES_MAX / 2 - 1 {
+            begun(&auth, 999, from(second));
+        }
+        for _ in 0..STATES_MAX / 2 - 1 {
+            begun(&auth, 1_000, from(first));
+        }
+        assert_eq!(auth.pending(), STATES_MAX);
+        begun(&auth, 1_000, from("203.0.113.9"));
+        assert!(!finishes(&auth, &oldest), "{first}");
+        assert!(finishes(&auth, &next), "{second}");
+    }
+}
+
+/// Those without an address are many people: a full table drops the oldest
+/// of all for them, and not the few of one address.
+#[test]
+fn sign_ins_without_an_address_drop_the_oldest_of_all() {
+    let auth = Auth::new(sites());
+    let first = begun(&auth, 998, None);
+    let few: Vec<_> = (0..2)
+        .map(|_| begun(&auth, 999, from("203.0.113.7")))
+        .collect();
+    for _ in 0..STATES_MAX - 2 {
+        begun(&auth, 1_000, None);
+    }
+    assert_eq!(auth.pending(), STATES_MAX);
+    assert!(!finishes(&auth, &first));
+    assert!(few.iter().all(|s| finishes(&auth, s)));
+}
+
+#[test]
+fn an_address_has_its_share_of_the_places_to_trade_in() {
+    let auth = Auth::new(sites());
+    let a = from("203.0.113.7");
+    let mut held: Vec<_> = (0..TRADES_EACH).map(|_| auth.trade(a).unwrap()).collect();
+    assert!(auth.trade(a).is_none());
+    // Another's place given back is none of its own.
+    drop(auth.trade(from("203.0.113.8")).unwrap());
+    assert!(auth.trade(a).is_none());
+    held.push(auth.trade(from("203.0.113.8")).unwrap());
+    // One of its own given back is one more for it.
+    drop(held.remove(0));
+    held.push(auth.trade(a).unwrap());
+    assert!(auth.trade(a).is_none());
+    // Without an address there is the common bound alone.
+    while let Some(place) = auth.trade(None) {
+        held.push(place);
+    }
+    assert_eq!(held.len(), TRADES_MAX);
+    assert!(auth.trade(from("203.0.113.9")).is_none());
+    drop(held);
+    assert!(auth.trade(a).is_some());
+}
+
+#[test]
+fn an_ipv6_address_counts_by_its_64() {
+    let one = from("2001:db8:0:1::7");
+    assert_eq!(one, from("2001:db8:0:1:ffff::8"));
+    assert_ne!(one, from("2001:db8:0:2::7"));
+    assert_eq!(from("::ffff:203.0.113.7"), from("203.0.113.7"));
+    assert_ne!(from("203.0.113.7"), from("203.0.113.8"));
 }
 
 // --- The forge's side, which the caller trades the code with -----------------
@@ -160,6 +318,7 @@ fn started(a: &Auth) -> (String, String) {
             "http://industry.tehas",
             "/acme-web",
             1_000,
+            None,
             link("http://industry.tehas"),
         )
         .unwrap();
@@ -196,7 +355,7 @@ fn a_sign_in_s_code_comes_back_for_the_caller_to_trade() {
 fn a_link_the_caller_cannot_make_starts_no_sign_in() {
     let a = Auth::new(sites());
     let e = a
-        .start("http://industry.tehas", "/", 1_000, |_| {
+        .start("http://industry.tehas", "/", 1_000, None, |_| {
             Err("no sign-in here".to_owned())
         })
         .unwrap_err();
@@ -255,11 +414,31 @@ fn a_challenge_is_the_base64url_sha256_of_its_verifier() {
     );
 }
 
+/// Jules, signed in on the landing site.
+fn signed(a: &Auth) -> Person {
+    let p = jules();
+    a.session_for(p.clone(), 1_000).unwrap();
+    p
+}
+
+/// A code goes with the sign-in it was made in, also one made as that ended.
+#[test]
+fn a_frame_code_needs_its_sign_in() {
+    let a = auth();
+    let p = jules();
+    let challenge = challenge(VERIFIER);
+    let landing = a.session_for(p.clone(), 1_000).unwrap();
+    signed(&a);
+    a.sign_out(Some(&format!("{COOKIE}={landing}")), 1_000);
+    let code = a.frame_code(Seat::Obeya, &p, &challenge, 1_000).unwrap();
+    assert_eq!(a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001), None);
+}
+
 #[test]
 fn a_frame_code_is_used_once() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &signed(&a), &challenge(VERIFIER), 1_000)
         .unwrap();
     let id = a
         .frame_take(Seat::Obeya, &code, VERIFIER, 1_010)
@@ -279,7 +458,7 @@ fn a_frame_code_is_used_once() {
 fn a_frame_code_needs_its_verifier() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &signed(&a), &challenge(VERIFIER), 1_000)
         .unwrap();
     let other = "x".repeat(43);
     assert_eq!(a.frame_take(Seat::Obeya, &code, &other, 1_001), None);
@@ -288,7 +467,7 @@ fn a_frame_code_needs_its_verifier() {
     // A verifier too short to be one is refused, even with its own challenge.
     let short = "abc";
     let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(short), 1_000)
+        .frame_code(Seat::Obeya, &signed(&a), &challenge(short), 1_000)
         .unwrap();
     assert_eq!(a.frame_take(Seat::Obeya, &code, short, 1_001), None);
     assert_eq!(
@@ -301,14 +480,14 @@ fn a_frame_code_needs_its_verifier() {
 fn a_frame_code_is_dead_after_a_minute() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &signed(&a), &challenge(VERIFIER), 1_000)
         .unwrap();
     assert_eq!(
         a.frame_take(Seat::Obeya, &code, VERIFIER, 1_000 + HANDOFF_TTL + 1),
         None
     );
     let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &signed(&a), &challenge(VERIFIER), 1_000)
         .unwrap();
     assert!(
         a.frame_take(Seat::Obeya, &code, VERIFIER, 1_000 + HANDOFF_TTL)
@@ -320,7 +499,7 @@ fn a_frame_code_is_dead_after_a_minute() {
 fn a_frame_session_ends_when_idle() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &signed(&a), &challenge(VERIFIER), 1_000)
         .unwrap();
     let id = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_000).unwrap();
     assert!(a.frame_person(Seat::Obeya, &id, 1_000 + IDLE).is_some());
@@ -334,17 +513,19 @@ fn a_frame_session_ends_when_idle() {
 #[test]
 fn sign_out_ends_frame_sessions() {
     let a = auth();
-    let landing = a.session_for(jules(), 1_000).unwrap();
+    let p = jules();
+    let landing = a.session_for(p.clone(), 1_000).unwrap();
     let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &p, &challenge(VERIFIER), 1_000)
         .unwrap();
     let frame = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
-    let other = Person::new("someone".into(), "gho_other".into());
+    let other = signed_in("someone", "gho_other", i64::MAX);
+    a.session_for(other.clone(), 1_000).unwrap();
     let code = a
         .frame_code(Seat::Obeya, &other, &challenge(VERIFIER), 1_000)
         .unwrap();
     let theirs = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
-    a.sign_out(Some(&format!("{COOKIE}={landing}")));
+    a.sign_out(Some(&format!("{COOKIE}={landing}")), 1_000);
     assert!(a.frame_person(Seat::Obeya, &frame, 1_002).is_none());
     assert!(a.frame_person(Seat::Obeya, &theirs, 1_002).is_some());
     assert!(
@@ -357,7 +538,7 @@ fn sign_out_ends_frame_sessions() {
 fn a_frame_session_is_no_cookie_session() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &signed(&a), &challenge(VERIFIER), 1_000)
         .unwrap();
     let frame = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
     assert!(
@@ -387,7 +568,7 @@ fn a_factory_site_is_one_of_workshop_on_the_landing_suffix() {
 fn only_the_chat_and_host_sites_may_ask_for_a_hand_off() {
     let a = with_sites().with_host_sites(true);
     for site in ["http://chat.tehas", "http://acme-web-host.tehas"] {
-        let s = a.ask(site, "/x", 1_000).unwrap();
+        let s = a.ask(site, "/x", 1_000, None).unwrap();
         assert!(
             s.url.starts_with("http://industry.tehas/auth/pass?state="),
             "{}",
@@ -406,12 +587,12 @@ fn only_the_chat_and_host_sites_may_ask_for_a_hand_off() {
         "http://evil.example",
         "",
     ] {
-        assert!(a.ask(site, "/x", 1_000).is_err(), "{site}");
+        assert!(a.ask(site, "/x", 1_000, None).is_err(), "{site}");
     }
     // Without a label there is no host site to ask either.
     assert!(
         with_sites()
-            .ask("http://acme-web.tehas", "/x", 1_000)
+            .ask("http://acme-web.tehas", "/x", 1_000, None)
             .is_err()
     );
 }
@@ -427,7 +608,7 @@ fn the_chat_s_hand_off_is_as_before() {
     let landing = a.session_for(jules(), 1_000).unwrap();
     let cookie = format!("{COOKIE}={landing}");
     let asked = a
-        .ask("http://chat.tehas", "/acme-web/ticket/7", 1_000)
+        .ask("http://chat.tehas", "/acme-web/ticket/7", 1_000, None)
         .unwrap();
     let to = a
         .pass(state_of(&asked.url), Some(&cookie), 1_001)
@@ -452,6 +633,7 @@ fn a_github_sign_in_s_state_is_no_hand_off() {
             "http://industry.tehas",
             "/",
             1_000,
+            None,
             link("http://industry.tehas"),
         )
         .unwrap();
@@ -465,10 +647,7 @@ fn a_github_sign_in_s_state_is_no_hand_off() {
 
 // --- The host site (spec 2026-11-08-host-bridge.md, "The host site") ---------
 
-use workshop_auth::{
-    HOST_COOKIE, HOST_NONCE, clear_host_site_cookie, clear_host_site_nonce, host_names,
-    host_site_cookie, host_site_nonce_cookie,
-};
+use workshop_auth::{HOST_COOKIE, HOST_NONCE, cookie_names};
 
 fn with_host_sites() -> Auth {
     with_sites().with_host_sites(true)
@@ -496,15 +675,20 @@ fn a_host_site_is_a_sibling_of_its_factory_s_site() {
 }
 
 #[test]
-fn a_host_site_s_cookies_take_the_host_prefix_on_https() {
+fn each_site_s_cookies_take_the_host_prefix_on_https() {
     let id = "a".repeat(64);
     assert_eq!(
-        host_names("https://acme-web-host.example.org"),
+        cookie_names("https://acme-web-host.example.org"),
         (HOST_COOKIE, HOST_NONCE)
     );
-    assert_eq!(host_names("http://acme-web-host.tehas"), (COOKIE, NONCE));
+    for first in ["industry", "chat", "acme-web-host"] {
+        let https = format!("https://{first}.example.org");
+        assert_eq!(cookie_names(&https), (HOST_COOKIE, HOST_NONCE));
+        let http = format!("http://{first}.tehas");
+        assert_eq!(cookie_names(&http), (COOKIE, NONCE));
+    }
     assert_eq!(HOST_COOKIE, "__Host-industry_session");
-    let c = host_site_cookie("https://acme-web-host.example.org", &id);
+    let c = set_cookie("https://acme-web-host.example.org", &id);
     assert!(
         c.starts_with(&format!(
             "{HOST_COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax"
@@ -512,15 +696,15 @@ fn a_host_site_s_cookies_take_the_host_prefix_on_https() {
             && !c.contains("Domain"),
         "{c}"
     );
-    let n = host_site_nonce_cookie("https://acme-web-host.example.org", "n1");
+    let n = nonce_cookie("https://acme-web-host.example.org", "n1");
     assert!(
         n.starts_with(&format!("{HOST_NONCE}=n1; Path=/;")) && n.contains("Secure"),
         "{n}"
     );
     let site = "https://acme-web-host.example.org";
-    assert!(clear_host_site_cookie(site).starts_with(&format!("{HOST_COOKIE}=;")));
-    assert!(clear_host_site_nonce(site).contains("Max-Age=0"));
-    let c = host_site_cookie("http://acme-web-host.tehas", &id);
+    assert!(clear_cookie(site).starts_with(&format!("{HOST_COOKIE}=;")));
+    assert!(clear_nonce(site).contains("Max-Age=0"));
+    let c = set_cookie("http://acme-web-host.tehas", &id);
     assert!(
         c.starts_with(&format!("{COOKIE}={id}; Path=/;")) && !c.contains("Secure"),
         "{c}"
@@ -531,7 +715,7 @@ fn a_host_site_s_cookies_take_the_host_prefix_on_https() {
 fn with_host_sites_only_a_host_site_and_the_chat_ask_for_a_hand_off() {
     let a = with_host_sites();
     for site in ["http://chat.tehas", "http://acme-web-host.tehas"] {
-        assert!(a.ask(site, "/x", 1_000).is_ok(), "{site}");
+        assert!(a.ask(site, "/x", 1_000, None).is_ok(), "{site}");
     }
     for site in [
         "http://acme-web.tehas",
@@ -539,7 +723,7 @@ fn with_host_sites_only_a_host_site_and_the_chat_ask_for_a_hand_off() {
         "https://acme-web-host.tehas",
         "http://acme-web-host.tehas.evil",
     ] {
-        assert!(a.ask(site, "/x", 1_000).is_err(), "{site}");
+        assert!(a.ask(site, "/x", 1_000, None).is_err(), "{site}");
     }
 }
 
@@ -552,11 +736,11 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
         .with_host_sites(true);
     let site = "https://acme-web-host.example.org";
     let landing = a.session_for(jules(), 1_000).unwrap();
-    let asked = a.ask(site, "/ticket/7", 1_000).unwrap();
+    let asked = a.ask(site, "/ticket/7", 1_000, None).unwrap();
     let to = a
         .pass(
             state_of(&asked.url),
-            Some(&format!("{COOKIE}={landing}")),
+            Some(&format!("{HOST_COOKIE}={landing}")),
             1_001,
         )
         .unwrap()
@@ -567,11 +751,11 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
     // The nonce without the prefix, as another name could set it, is none.
     let plain = format!("{NONCE}={}", asked.nonce);
     assert!(a.take(site, code, Some(&plain), 1_002).is_err());
-    let asked = a.ask(site, "/ticket/7", 1_000).unwrap();
+    let asked = a.ask(site, "/ticket/7", 1_000, None).unwrap();
     let to = a
         .pass(
             state_of(&asked.url),
-            Some(&format!("{COOKIE}={landing}")),
+            Some(&format!("{HOST_COOKIE}={landing}")),
             1_001,
         )
         .unwrap()
@@ -589,7 +773,7 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
         a.person_at(site, Some(&mine), 1_003).unwrap().login,
         "jules"
     );
-    a.sign_out_at(site, Some(&mine));
+    a.sign_out_at(site, Some(&mine), 1_000);
     assert!(a.person_at(site, Some(&mine), 1_004).is_none());
 }
 
@@ -628,7 +812,9 @@ impl IdSource for NoIds {
 fn a_sign_in_walks_on_ids_from_the_source_it_was_given() {
     let a = Auth::new(sites()).with_ids(Counting::default());
     let site = sites().site(false);
-    let s = a.start(&site, "/acme-web", 1_000, link(&site)).unwrap();
+    let s = a
+        .start(&site, "/acme-web", 1_000, None, link(&site))
+        .unwrap();
     assert!(s.url.contains(&format!("state={}", hid(0))), "{}", s.url);
     assert_eq!(s.nonce, hid(1));
     let f = a
@@ -656,10 +842,11 @@ fn a_hand_off_and_a_frame_walk_on_counting_ids() {
     let a = Auth::new(sites())
         .with_ids(Counting::default())
         .with_factories(["acme-web".to_owned()]);
-    let landing = a.session_for(jules(), 1_000).unwrap();
+    let person = jules();
+    let landing = a.session_for(person.clone(), 1_000).unwrap();
     assert_eq!(landing, hid(0));
     let asked = a
-        .ask("http://chat.tehas", "/acme-web/ticket/7", 1_000)
+        .ask("http://chat.tehas", "/acme-web/ticket/7", 1_000, None)
         .unwrap();
     assert_eq!(state_of(&asked.url), hid(1));
     assert_eq!(asked.nonce, hid(2));
@@ -684,7 +871,7 @@ fn a_hand_off_and_a_frame_walk_on_counting_ids() {
     assert_eq!(chat, hid(4));
     assert_eq!(back, "/acme-web/ticket/7");
     let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_003)
+        .frame_code(Seat::Obeya, &person, &challenge(VERIFIER), 1_003)
         .unwrap();
     assert_eq!(code, hid(5));
     let frame = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_004).unwrap();
@@ -700,12 +887,12 @@ fn a_source_without_ids_stops_the_flows_that_need_one() {
     let a = Auth::new(sites()).with_ids(NoIds);
     let site = sites().site(false);
     assert_eq!(
-        a.start(&site, "/", 1_000, link(&site)).unwrap_err(),
+        a.start(&site, "/", 1_000, None, link(&site)).unwrap_err(),
         "no ids left"
     );
     assert_eq!(a.pending(), 0, "no state was kept");
     assert_eq!(
-        a.ask("http://chat.tehas", "/x", 1_000).unwrap_err(),
+        a.ask("http://chat.tehas", "/x", 1_000, None).unwrap_err(),
         "no ids left"
     );
     assert!(a.session_for(jules(), 1_000).is_err());
@@ -742,10 +929,13 @@ fn a_source_that_runs_out_stops_each_flow_and_keeps_nothing() {
 
     // The state is drawn and the nonce is not.
     let a = few(1);
-    assert_eq!(a.start(&site, "/", 1_000, link(&site)).unwrap_err(), none);
+    assert_eq!(
+        a.start(&site, "/", 1_000, None, link(&site)).unwrap_err(),
+        none
+    );
     assert_eq!(a.pending(), 0, "no state was kept");
     let a = few(1);
-    assert_eq!(a.ask(chat, "/acme-web", 1_000).unwrap_err(), none);
+    assert_eq!(a.ask(chat, "/acme-web", 1_000, None).unwrap_err(), none);
     assert_eq!(a.pending(), 0, "no state was kept");
 
     // `pass` has no code to give: the session, the state and the nonce took
@@ -753,7 +943,7 @@ fn a_source_that_runs_out_stops_each_flow_and_keeps_nothing() {
     let a = few(3);
     let landing = a.session_for(jules(), 1_000).unwrap();
     let cookie = format!("{COOKIE}={landing}");
-    let asked = a.ask(chat, "/acme-web/ticket/7", 1_000).unwrap();
+    let asked = a.ask(chat, "/acme-web/ticket/7", 1_000, None).unwrap();
     let state = state_of(&asked.url);
     assert_eq!(a.pass(state, Some(&cookie), 1_001).unwrap_err(), none);
     assert_ne!(a.pass(state, Some(&cookie), 1_001).unwrap_err(), none);
@@ -762,7 +952,7 @@ fn a_source_that_runs_out_stops_each_flow_and_keeps_nothing() {
     let a = few(4);
     let landing = a.session_for(jules(), 1_000).unwrap();
     let cookie = format!("{COOKIE}={landing}");
-    let asked = a.ask(chat, "/acme-web/ticket/7", 1_000).unwrap();
+    let asked = a.ask(chat, "/acme-web/ticket/7", 1_000, None).unwrap();
     let to = a
         .pass(state_of(&asked.url), Some(&cookie), 1_001)
         .unwrap()
@@ -837,7 +1027,7 @@ fn two_browsers_of_one_login_are_two_sessions_with_two_keys() {
     let id_one = a.open_session(one.clone(), 1_000).unwrap();
     let id_two = a.open_session(two.clone(), 1_000).unwrap();
     // One browser signs out; the other still presses with its own token.
-    a.sign_out(Some(&format!("{COOKIE}={id_one}")));
+    a.sign_out(Some(&format!("{COOKIE}={id_one}")), 1_000);
     let lent = a
         .person_by_key(two.key(), 1_001)
         .expect("the other session lends");
@@ -866,7 +1056,8 @@ fn a_key_of_no_session_lends_nothing() {
 #[test]
 fn a_sign_in_ends_with_its_sessions_and_frames_alone() {
     // Two sessions, a frame and a frame code of one sign-in share its token; the next
-    // sign-in of the login has its own.
+    // sign-in of the login, opened after the question, has its own. One opened
+    // before the question ends too.
     let a = Auth::new(sites());
     let old = signed_in("jules", "gho_first", i64::MAX);
     let new = signed_in("jules", "gho_second", i64::MAX);
@@ -874,16 +1065,22 @@ fn a_sign_in_ends_with_its_sessions_and_frames_alone() {
         let id = a.open_session(p.clone(), 1_000).unwrap();
         format!("{COOKIE}={id}")
     };
-    let (one, two, next) = (open(&old), open(&old), open(&new));
-    let framed = |p: &Person| {
+    let framed = |of: &str| {
+        let p = a.person(Some(of), 1_000).unwrap();
         let take = |code: String| a.frame_take(Seat::Obeya, &code, VERIFIER, 1_000).unwrap();
-        let code = || a.frame_code(Seat::Obeya, p, &challenge(VERIFIER), 1_000);
+        let code = || a.frame_code(Seat::Obeya, &p, &challenge(VERIFIER), 1_000);
         (take(code().unwrap()), code().unwrap())
     };
-    let (gone, kept) = (framed(&old), framed(&new));
-    a.end_sign_in(&old);
+    let before = open(&signed_in("jules", "gho_earlier", i64::MAX));
+    let (one, two) = (open(&old), open(&old));
+    let gone = framed(&one);
+    let asked = a.person(Some(&one), 1_000).unwrap();
+    let next = open(&new);
+    let kept = framed(&next);
+    a.end_sign_in(&asked, 1_000);
     assert!(a.person(Some(&one), 1_001).is_none());
     assert!(a.person(Some(&two), 1_001).is_none());
+    assert!(a.person(Some(&before), 1_001).is_none());
     assert!(a.person(Some(&next), 1_001).is_some());
     for ((frame, code), stays) in [(gone, false), (kept, true)] {
         assert_eq!(a.frame_alive(Seat::Obeya, &frame, 1_001), stays);
@@ -893,10 +1090,9 @@ fn a_sign_in_ends_with_its_sessions_and_frames_alone() {
 }
 
 #[test]
-fn the_kept_end_ends_every_session_of_the_login() {
-    // The kept end is end_login's second reason: a token that ends in the
-    // middle of the day takes the whole login's sessions with it, and
-    // after it nothing is lent.
+fn the_kept_end_ends_every_session_of_the_sign_in() {
+    // A token that ends in the middle of the day takes each session that
+    // holds it, and after it nothing is lent.
     let a = Auth::new(sites());
     let p = signed_in("jules", "gho_dying", 2_000);
     let key = p.key().to_owned();
@@ -906,7 +1102,7 @@ fn the_kept_end_ends_every_session_of_the_login() {
     assert!(a.person(Some(&format!("{COOKIE}={two}")), 2_000).is_none());
     assert!(
         a.person(Some(&format!("{COOKIE}={one}")), 2_000).is_none(),
-        "the whole login ends, not the one browser"
+        "each session of the token ends, not the one asked with"
     );
     assert!(
         a.person_by_key(&key, 2_000).is_none(),
@@ -923,4 +1119,562 @@ fn neither_a_person_nor_the_auth_shows_the_token() {
     assert!(!shown.contains("gho_secret"), "{shown}");
     assert!(shown.contains("Secret"), "the token shows as a Secret");
     assert!(!format!("{a:?}").contains("gho_secret"));
+}
+
+/// Two browsers of one login hold a token each. The first one's end, met by
+/// a page, a frame or the lender, takes that sign-in with its frame and
+/// leaves the second. A refusal by the code host ends both, unless it comes
+/// in the five minutes before the end: it is the end then. The second's own
+/// refusal ends the account's sign-ins all the same.
+#[test]
+fn a_tokens_end_is_its_own_sign_ins_and_a_refusal_the_accounts() {
+    for met_by in ["page", "frame", "lender", "refusal", "late refusal"] {
+        let a = Auth::new(sites());
+        let opened = |token, ends| {
+            let p = signed_in("jules", token, ends);
+            let id = a.open_session(p.clone(), 1_000).unwrap();
+            let code = a.frame_code(Seat::Obeya, &p, &challenge(VERIFIER), 1_000);
+            let frame = a.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, 1_000);
+            (p, format!("{COOKIE}={id}"), frame.unwrap())
+        };
+        let (first, one, one_frame) = opened("gho_first", 2_000);
+        let (second, two, two_frame) = opened("gho_second", 9_000);
+        let (_, three, _) = opened("gho_third", 9_000);
+        // The five minutes are a refusal's alone: until the end it is served.
+        assert!(a.person(Some(&one), 1_999).is_some(), "{met_by}");
+        assert!(a.frame_person(Seat::Obeya, &one_frame, 1_999).is_some());
+        assert!(a.person_by_key(first.key(), 1_999).is_some(), "{met_by}");
+        match met_by {
+            "page" => assert!(a.person(Some(&one), 2_000).is_none()),
+            "frame" => assert!(a.frame_person(Seat::Obeya, &one_frame, 2_000).is_none()),
+            "lender" => assert!(a.person_by_key(first.key(), 2_000).is_none()),
+            "refusal" => a.end_sign_in(&first, 1_699),
+            _ => a.end_sign_in(&first, 1_700),
+        }
+        // Asked at a time before the end, so that only what was ended is gone.
+        assert!(a.person(Some(&one), 1_999).is_none(), "{met_by}");
+        assert!(!a.frame_alive(Seat::Obeya, &one_frame, 1_999), "{met_by}");
+        assert!(a.person_by_key(first.key(), 1_999).is_none(), "{met_by}");
+        let stays = met_by != "refusal";
+        assert_eq!(a.person(Some(&two), 2_000).is_some(), stays, "{met_by}");
+        let framed = a.frame_alive(Seat::Obeya, &two_frame, 2_000);
+        assert_eq!(framed, stays, "{met_by}");
+        let lent = a.person_by_key(second.key(), 2_000).is_some();
+        assert_eq!(lent, stays, "{met_by}");
+        a.end_sign_in(&second, 2_000);
+        assert!(a.person(Some(&three), 2_001).is_none(), "{met_by}");
+    }
+}
+
+/// In one browser a sign-in of another account ends the frames of the one
+/// before, and the same account's again leaves them open, under a new login
+/// too. Where the number is not known the login says who it is.
+#[test]
+fn a_browser_is_one_accounts_at_a_time() {
+    let who = |(login, account): (&str, &str)| {
+        Person::signed_in(login.into(), account.into(), "gho_fake".into(), i64::MAX)
+    };
+    for (was, next, stays) in [
+        (("jules", "7"), ("Jules", "8"), false),
+        (("jules", "7"), ("Jules", "7"), true),
+        (("jules", "7"), ("renamed", "7"), true),
+        (("jules", ""), ("Jules", ""), true),
+        (("jules", ""), ("teammate", ""), false),
+    ] {
+        let account = format!("{was:?}, {next:?}");
+        let a = Auth::new(sites());
+        let site = "http://industry.tehas";
+        let first = who(was);
+        let held = a.sign_in(site, first.clone(), None, 1_000).unwrap();
+        let held = format!("{COOKIE}={held}");
+        let code = a.frame_code(Seat::Obeya, &first, &challenge(VERIFIER), 1_000);
+        let frame = a.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, 1_000);
+        let frame = frame.unwrap();
+        a.sign_in(site, who(next), Some(&held), 1_001).unwrap();
+        assert!(a.person(Some(&held), 1_002).is_none(), "{account}");
+        let alive = a.frame_alive(Seat::Obeya, &frame, 1_002);
+        assert_eq!(alive, stays, "{account}");
+    }
+}
+
+/// A frame's session lasts no longer than its person's token.
+#[test]
+fn the_kept_end_ends_a_frame_session() {
+    let a = Auth::new(sites());
+    let p = signed_in("jules", "gho_dying", 2_000);
+    a.session_for(p.clone(), 1_990).unwrap();
+    let code = a
+        .frame_code(Seat::Obeya, &p, &challenge(VERIFIER), 1_990)
+        .unwrap();
+    let id = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_991).unwrap();
+    assert!(a.frame_alive(Seat::Obeya, &id, 1_999));
+    assert!(a.frame_person(Seat::Obeya, &id, 1_999).is_some());
+    assert!(!a.frame_alive(Seat::Obeya, &id, 2_000), "its stream");
+    assert!(a.frame_person(Seat::Obeya, &id, 2_000).is_none(), "a call");
+}
+
+/// However often one sign-in is handed to the chat, few of the sessions
+/// made so are held, and the newest is one of them.
+#[test]
+fn a_sign_in_holds_few_sessions_on_one_site() {
+    let a = with_sites();
+    let site = "http://chat.tehas";
+    let landing = a.session_for(jules(), 1_000).unwrap();
+    let cookie = format!("{COOKIE}={landing}");
+    let mut made = Vec::new();
+    for _ in 0..200 {
+        let asked = a.ask(site, "/", 1_000, None).unwrap();
+        let to = a.pass(state_of(&asked.url), Some(&cookie), 1_000);
+        let to = to.unwrap().unwrap();
+        let code = to.split("code=").nth(1).unwrap();
+        let nonce = format!("{NONCE}={}", asked.nonce);
+        made.push(a.take(site, code, Some(&nonce), 1_000).unwrap().0);
+    }
+    let lives = |id: &String| a.person(Some(&format!("{COOKIE}={id}")), 1_001).is_some();
+    assert!(lives(made.last().unwrap()), "the newest");
+    assert!(lives(&landing), "the landing site's own");
+    let held = made.iter().filter(|id| lives(id)).count();
+    assert!(held <= 8, "{held} sessions are held");
+}
+
+/// However many frames the pages of one account open, under one login or two,
+/// few of their sessions are held: the one used longest ago goes. Another
+/// account's stay, also where the login is the same. Where no number is known
+/// each login has its own.
+#[test]
+fn an_account_holds_few_frame_sessions() {
+    for (one, renamed, other) in [
+        (("jules", "7"), ("renamed", "7"), ("jules", "8")),
+        (("jules", ""), ("Jules", ""), ("teammate", "")),
+    ] {
+        let a = Auth::new(sites());
+        let framed = |(login, account): (&str, &str), at| {
+            let p = Person::signed_in(login.into(), account.into(), "gho".into(), i64::MAX);
+            a.session_for(p.clone(), at).unwrap();
+            let code = a.frame_code(Seat::Obeya, &p, &challenge(VERIFIER), at);
+            a.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, at)
+                .unwrap()
+        };
+        let others = framed(other, 1_000);
+        let used = framed(one, 1_000);
+        let made: Vec<_> = (1..200)
+            .map(|n| {
+                assert!(a.frame_person(Seat::Obeya, &used, 1_000 + n).is_some());
+                framed(if n % 2 == 0 { one } else { renamed }, 1_000 + n)
+            })
+            .collect();
+        let lives = |id: &String| a.frame_alive(Seat::Obeya, id, 1_200);
+        assert!(lives(&others), "{other:?}");
+        assert!(lives(&used) && lives(made.last().unwrap()), "{one:?}");
+        let held = made.iter().filter(|id| lives(id)).count();
+        assert!(held <= 32, "{one:?}: {held} frame sessions are held");
+    }
+}
+
+/// Hands out ids, and signs the person out in the middle of the call that
+/// asks for the id numbered `at`.
+#[derive(Default)]
+struct EndsAt {
+    next: std::sync::atomic::AtomicU32,
+    at: std::sync::atomic::AtomicU32,
+    auth: std::sync::OnceLock<std::sync::Weak<Auth>>,
+}
+
+struct Shared(std::sync::Arc<EndsAt>);
+
+impl IdSource for Shared {
+    fn next_id(&self) -> Result<String, String> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let n = self.0.next.fetch_add(1, SeqCst) + 1;
+        if n == self.0.at.load(SeqCst) {
+            self.0.auth.get().unwrap().upgrade().unwrap().sign_out(
+                // The landing session's is the first id.
+                Some(&format!("{COOKIE}={:064x}", 1)),
+                1_000,
+            );
+        }
+        Ok(format!("{n:064x}"))
+    }
+}
+
+/// A sign-out in the middle of a hand-off, whichever of its steps it
+/// meets, leaves no session of the chat's and none of a frame's.
+#[test]
+fn a_sign_out_covers_what_opens_beside_it() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let chat = "http://chat.tehas";
+    // The landing session is id 1 and what the chat asks takes two; the
+    // pass, the take, and the frame's take draw one each.
+    for at in [4, 5, 7] {
+        let ids = std::sync::Arc::new(EndsAt::default());
+        let a = std::sync::Arc::new(with_sites().with_ids(Shared(std::sync::Arc::clone(&ids))));
+        ids.auth.set(std::sync::Arc::downgrade(&a)).unwrap();
+        ids.at.store(at, SeqCst);
+        let p = jules();
+        let landing = a.session_for(p.clone(), 1_000).unwrap();
+        let landing = format!("{COOKIE}={landing}");
+        let asked = a.ask(chat, "/", 1_000, None).unwrap();
+        let to = a.pass(state_of(&asked.url), Some(&landing), 1_000).unwrap();
+        let to = to.unwrap();
+        let nonce = format!("{NONCE}={}", asked.nonce);
+        let code = to.split("code=").nth(1).unwrap();
+        let took = a.take(chat, code, Some(&nonce), 1_000);
+        if at < 6 {
+            assert!(took.is_err(), "id {at}");
+            continue;
+        }
+        let (chat_id, _) = took.unwrap();
+        let code = a.frame_code(Seat::Obeya, &p, &challenge(VERIFIER), 1_000);
+        let frame = a.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, 1_000);
+        assert_eq!(frame, None, "id {at}");
+        let chat_cookie = format!("{COOKIE}={chat_id}");
+        assert!(a.person(Some(&chat_cookie), 1_000).is_none());
+    }
+}
+
+/// Whose frames a sign-out ends: those of its account, by the number, and
+/// those of its login where no number is known. Two people without a number
+/// are two.
+#[test]
+fn a_sign_out_ends_the_frames_of_its_account() {
+    let who = |login: &str, account: &str| {
+        Person::signed_in(login.into(), account.into(), "gho_fake".into(), i64::MAX)
+    };
+    for (out, other, stays) in [
+        (("jules", "7"), ("renamed", "7"), false),
+        (("jules", "7"), ("jules", "8"), true),
+        (("jules", ""), ("Jules", ""), false),
+        (("jules", ""), ("teammate", ""), true),
+    ] {
+        let a = Auth::new(sites());
+        let first = a.open_session(who(out.0, out.1), 1_000).unwrap();
+        let two = who(other.0, other.1);
+        a.open_session(two.clone(), 1_000).unwrap();
+        let code = a.frame_code(Seat::Obeya, &two, &challenge(VERIFIER), 1_000);
+        let frame = a.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, 1_000);
+        a.sign_out(Some(&format!("{COOKIE}={first}")), 1_000);
+        let alive = a.frame_alive(Seat::Obeya, &frame.unwrap(), 1_001);
+        assert_eq!(alive, stays, "{out:?}, {other:?}");
+    }
+}
+
+/// Whose sign-ins the refusal of a token ends: those of its account, by the
+/// number, whatever the login; those of the login where no number is known;
+/// and none where the sign-in it was asked for is over already.
+#[test]
+fn a_refusal_ends_the_sign_ins_of_its_account() {
+    let who = |login: &str, account: &str| {
+        Person::signed_in(login.into(), account.into(), "gho_fake".into(), i64::MAX)
+    };
+    for (refused, other, stays) in [
+        (("jules", "7"), ("jules", "8"), true),
+        (("jules", "7"), ("renamed", "7"), false),
+        (("jules", ""), ("Jules", ""), false),
+        (("jules", ""), ("teammate", ""), true),
+    ] {
+        for over in [false, true] {
+            let a = Auth::new(sites());
+            let (one, two) = (who(refused.0, refused.1), who(other.0, other.1));
+            let first = a.open_session(one.clone(), 1_000).unwrap();
+            let second = a.open_session(two.clone(), 1_000).unwrap();
+            let code = a.frame_code(Seat::Obeya, &two, &challenge(VERIFIER), 1_000);
+            let frame = a.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, 1_000);
+            if over {
+                a.sign_out(Some(&format!("{COOKIE}={first}")), 1_000);
+            }
+            // A sign-out ends the frames of the same person.
+            let framed = a.frame_alive(Seat::Obeya, frame.as_ref().unwrap(), 1_001);
+            a.end_sign_in(&one, 1_001);
+            let case = format!("{refused:?}, {other:?}, over: {over}");
+            let live = |id: &str| a.person(Some(&format!("{COOKIE}={id}")), 1_002).is_some();
+            assert!(!live(&first), "{case}");
+            assert_eq!(live(&second), stays || over, "{case}");
+            let alive = a.frame_alive(Seat::Obeya, frame.as_ref().unwrap(), 1_002);
+            assert_eq!(alive, framed && (stays || over), "{case}");
+        }
+    }
+}
+
+/// A refusal ends the account's sign-ins up to the question it answers, each
+/// with its session on the chat, its frame, its frame code and its hand-off
+/// under way. One that opened since stays with all of them, in the same second
+/// too, and ends by the refusal of its own token. A question of which nobody
+/// says when it began ends them all.
+#[test]
+fn a_refusal_ends_the_sign_ins_there_were_when_it_was_asked() {
+    const CHAT: &str = "http://chat.tehas";
+    let verified = challenge(VERIFIER);
+    for asked_at in ["its look up", "the lender's", "its frame's", "no time"] {
+        let a = with_sites();
+        let handed = |landing: &str| {
+            let asked = a.ask(CHAT, "/", 1_000, None).unwrap();
+            let to = a.pass(state_of(&asked.url), Some(landing), 1_000);
+            let to = to.unwrap().unwrap();
+            let code = to.split("code=").nth(1).unwrap().to_owned();
+            (code, format!("{NONCE}={}", asked.nonce))
+        };
+        let take = |(code, nonce): &(String, String)| a.take(CHAT, code, Some(nonce), 1_000);
+        let opens = |login: &str, account: &str| {
+            let who = Person::signed_in(login.into(), account.into(), "gho_fake".into(), i64::MAX);
+            let id = a.open_session(who, 1_000).unwrap();
+            let landing = format!("{COOKIE}={id}");
+            let who = a.person(Some(&landing), 1_000).unwrap();
+            let chat = format!("{COOKIE}={}", take(&handed(&landing)).unwrap().0);
+            let code = || a.frame_code(Seat::Obeya, &who, &verified, 1_000).unwrap();
+            let frame = a.frame_take(Seat::Obeya, &code(), VERIFIER, 1_000).unwrap();
+            (landing.clone(), chat, frame, code(), handed(&landing))
+        };
+        let lives = |s: &(String, String, String, String, (String, String))| {
+            let framed = a.frame_take(Seat::Obeya, &s.3, VERIFIER, 1_000);
+            [
+                a.person(Some(&s.0), 1_000).is_some(),
+                a.person(Some(&s.1), 1_000).is_some(),
+                a.frame_alive(Seat::Obeya, &s.2, 1_000),
+                framed.is_some(),
+                take(&s.4).is_ok(),
+            ]
+        };
+        let (asks, older) = (opens("jules", "7"), opens("jules", "7"));
+        let other = opens("ada", "8");
+        let person = a.person(Some(&asks.0), 1_000).unwrap();
+        let asked = match asked_at {
+            "its look up" => person.looked_up(),
+            "the lender's" => a.person_by_key(person.key(), 1_000).unwrap(),
+            "its frame's" => a.frame_person(Seat::Obeya, &asks.2, 1_000).unwrap(),
+            _ => Person::signed_in("jules".into(), "7".into(), "gho_fake".into(), i64::MAX),
+        };
+        let newer = opens("renamed", "7");
+        // A refused token ends its own sign-in, looked up before it opened too.
+        let early = Person::new("early".into(), "gho_fake".into()).looked_up();
+        let id = a.open_session(early.clone(), 1_000).unwrap();
+        a.end_sign_in(&early, 1_000);
+        assert!(a.person(Some(&format!("{COOKIE}={id}")), 1_000).is_none());
+        if asked_at == "no time" {
+            let id = a.open_session(asked.clone(), 1_000).unwrap();
+            a.end_sign_in(&asked, 1_000);
+            assert!(a.person(Some(&format!("{COOKIE}={id}")), 1_000).is_none());
+            assert_eq!(lives(&newer), [false; 5], "{asked_at}");
+            continue;
+        }
+        a.end_sign_in(&asked, 1_000);
+        for ended in [&older, &asks] {
+            assert_eq!(lives(ended), [false; 5], "{asked_at}");
+        }
+        assert_eq!(lives(&newer), [true; 5], "{asked_at}");
+        let next = a.person(Some(&newer.0), 1_000).unwrap();
+        a.end_sign_in(&next, 1_000);
+        assert!(a.person(Some(&newer.0), 1_000).is_none(), "{asked_at}");
+        assert!(!a.frame_alive(Seat::Obeya, &newer.2, 1_000), "{asked_at}");
+        assert_eq!(lives(&other), [true; 5], "{asked_at}");
+    }
+}
+
+/// A browser that `login` of `account` signs in with at 1_000: its cookie.
+fn browser(a: &Auth, login: &str, account: &str) -> String {
+    let who = Person::signed_in(login.into(), account.into(), "gho_fake".into(), i64::MAX);
+    format!("{COOKIE}={}", a.open_session(who, 1_000).unwrap())
+}
+
+/// The person of `cookie`, as who asks the code host with their token has
+/// them.
+fn asks(a: &Auth, cookie: &str) -> Person {
+    a.person(Some(cookie), 1_000).unwrap()
+}
+
+fn lives(a: &Auth, cookie: &str) -> bool {
+    a.person(Some(cookie), 1_000).is_some()
+}
+
+/// Two questions under way with a sign-in that opened between them, both
+/// refused: whichever answer comes first, those that were there when the
+/// later question began end, and one that opened since stays. The later one
+/// is the same sign-in's or an older one's.
+#[test]
+fn two_refusals_end_the_same_sign_ins_in_either_order() {
+    for later_first in [true, false] {
+        for of_the_same in [true, false] {
+            let a = Auth::new(sites());
+            let (older, own) = (browser(&a, "jules", "7"), browser(&a, "jules", "7"));
+            let other = browser(&a, "ada", "8");
+            let first = asks(&a, &own);
+            let between = browser(&a, "renamed", "7");
+            let second = asks(&a, if of_the_same { &own } else { &older });
+            let newer = browser(&a, "jules", "7");
+            let answers = match later_first {
+                true => [&second, &first],
+                false => [&first, &second],
+            };
+            for refused in answers {
+                a.end_sign_in(refused, 1_000);
+            }
+            let case = format!("later first: {later_first}, of the same: {of_the_same}");
+            for ended in [&older, &own, &between] {
+                assert!(!lives(&a, ended), "{case}");
+            }
+            assert!(lives(&a, &newer) && lives(&a, &other), "{case}");
+        }
+    }
+}
+
+/// How a sign-in may end while the code host is asked with its token.
+const GOES: [&str; 5] = [
+    "signs out",
+    "another took its browser",
+    "its frame signs out",
+    "its frame goes with another's sign-out",
+    "signs out of another site",
+];
+
+/// A question under way whose sign-in then ends as `goes` says: the auth, who
+/// asked, and the browsers of the account that were there before it and that
+/// opened after it.
+fn gone(goes: &str) -> (Auth, Person, Vec<String>, String) {
+    let a = with_sites();
+    let own = browser(&a, "jules", "7");
+    let older = browser(&a, "jules", "7");
+    let mut asker = asks(&a, &own);
+    let framed = || {
+        let code = a.frame_code(Seat::Obeya, &asker, &challenge(VERIFIER), 1_000);
+        let frame = a.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, 1_000);
+        frame.unwrap()
+    };
+    let mut left = vec![older.clone()];
+    match goes {
+        "signs out" => a.sign_out(Some(&own), 1_000),
+        "another took its browser" => {
+            let who = Person::signed_in("ada".into(), "8".into(), "gho_fake".into(), i64::MAX);
+            a.sign_in("http://industry.tehas", who, Some(&own), 1_000)
+                .unwrap();
+        }
+        "signs out of another site" => {
+            let asked = a.ask("http://chat.tehas", "/", 1_000, None).unwrap();
+            let to = a.pass(state_of(&asked.url), Some(&own), 1_000);
+            let to = to.unwrap().unwrap();
+            let code = to.split("code=").nth(1).unwrap();
+            let nonce = format!("{NONCE}={}", asked.nonce);
+            let took = a.take("http://chat.tehas", code, Some(&nonce), 1_000);
+            let chat = format!("{COOKIE}={}", took.unwrap().0);
+            a.sign_out_at("http://chat.tehas", Some(&chat), 1_000);
+        }
+        // Its session was idle too long; the frame was in use.
+        framed_alone => {
+            let frame = framed();
+            let near = 1_000 + IDLE;
+            assert!(a.frame_person(Seat::Obeya, &frame, near).is_some());
+            assert!(a.person(Some(&older), near).is_some());
+            assert!(a.person(Some(&own), near + 1).is_none());
+            asker = a.frame_person(Seat::Obeya, &frame, near + 1).unwrap();
+            if framed_alone == "its frame signs out" {
+                assert!(a.frame_end(Seat::Obeya, &frame, near + 1));
+            } else {
+                let third = browser(&a, "jules", "7");
+                a.sign_out(Some(&third), near + 1);
+                left.push(third);
+            }
+        }
+    }
+    let newer = browser(&a, "jules", "7");
+    (a, asker, left, newer)
+}
+
+/// The refusal of a token ends the account's other sign-ins also where the
+/// one it was asked for has ended meanwhile: those there were when it was
+/// asked, and none that opened since.
+#[test]
+fn a_refusal_counts_where_its_sign_in_ended_meanwhile() {
+    for goes in GOES {
+        let (a, asker, older, newer) = gone(goes);
+        // None but the one that was asked for has ended yet.
+        assert!(lives(&a, &older[0]), "{goes}");
+        a.end_sign_in(&asker, 1_010);
+        for o in &older {
+            assert!(!lives(&a, o), "{goes}");
+        }
+        assert!(lives(&a, &newer), "{goes}");
+    }
+}
+
+/// A sign-out alone ends no other browser's sign-in: not by itself, nor by a
+/// question that began before it and was lent no token after it. The code
+/// host refused nothing there.
+#[test]
+fn a_question_that_was_lent_no_token_ends_no_other_sign_in() {
+    let a = Auth::new(sites());
+    let (older, own) = (browser(&a, "jules", "7"), browser(&a, "jules", "7"));
+    let (first, second) = (asks(&a, &own), asks(&a, &own));
+    assert!(a.person_by_key(first.key(), 1_000).is_some());
+    a.sign_out(Some(&own), 1_000);
+    assert!(lives(&a, &older));
+    assert!(a.person_by_key(second.key(), 1_000).is_none());
+    a.end_sign_in(&second, 1_000);
+    assert!(lives(&a, &older), "nothing was refused");
+    // One that began after the end is lent nothing either.
+    let late = second.looked_up();
+    a.end_sign_in(&late, 1_000);
+    assert!(lives(&a, &older), "it began after the end");
+    a.end_sign_in(&first, 1_000);
+    assert!(!lives(&a, &older), "this one's token was refused");
+}
+
+/// A token that ran out, or is about to, ends its own sign-in alone, also
+/// where that one has signed out before the code host answers.
+#[test]
+fn a_token_that_ran_out_after_a_sign_out_ends_no_other() {
+    for (signs_out, answered) in [(true, 1_800), (true, 2_100), (false, 1_800), (false, 2_100)] {
+        let a = Auth::new(sites());
+        let older = browser(&a, "jules", "7");
+        let short = a
+            .open_session(signed_in("jules", "gho_fake", 2_000), 1_000)
+            .unwrap();
+        let own = format!("{COOKIE}={short}");
+        let asker = asks(&a, &own);
+        if signs_out {
+            a.sign_out(Some(&own), 1_500);
+        }
+        for _ in 0..2 {
+            a.end_sign_in(&asker, answered);
+        }
+        assert!(!lives(&a, &own), "{signs_out}, {answered}");
+        assert!(lives(&a, &older), "{signs_out}, {answered}");
+    }
+}
+
+/// What is kept of the sign-ins that ended is dropped after ten minutes, and
+/// the oldest first past the most that are kept.
+#[test]
+fn an_end_is_kept_for_a_short_while_and_few_are() {
+    for (answered, counts) in [(1_600, true), (1_601, false)] {
+        let a = Auth::new(sites());
+        let (older, own) = (browser(&a, "jules", "7"), browser(&a, "jules", "7"));
+        let asker = asks(&a, &own);
+        a.sign_out(Some(&own), 1_000);
+        a.end_sign_in(&asker, answered);
+        assert_eq!(lives(&a, &older), !counts, "{answered}");
+    }
+    for (more, counts) in [(1_023, true), (1_024, false)] {
+        let a = Auth::new(sites());
+        let (older, own) = (browser(&a, "jules", "7"), browser(&a, "jules", "7"));
+        let asker = asks(&a, &own);
+        a.sign_out(Some(&own), 1_000);
+        for _ in 0..more {
+            let other = browser(&a, "ada", "8");
+            a.sign_out(Some(&other), 1_000);
+        }
+        a.end_sign_in(&asker, 1_000);
+        assert_eq!(lives(&a, &older), !counts, "{more} more");
+    }
+}
+
+/// The sign-ins leave at least half of the adapter host's callers to the
+/// rest of the workshop. The host's number is in its own file alone.
+#[test]
+fn the_sign_ins_take_at_most_half_of_the_adapter_hosts_callers() {
+    let host = include_str!("../../../../vendor/tehas/console/adapter-api/src/serve.rs");
+    let callers: usize = host
+        .lines()
+        .find_map(|l| l.strip_prefix("const MAX_CONNECTIONS: usize = "))
+        .and_then(|n| n.trim_end_matches(';').parse().ok())
+        .expect("the host's most callers");
+    let ours = TRADES_MAX;
+    assert!(ours * 2 <= callers, "{ours} of {callers}");
 }

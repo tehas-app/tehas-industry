@@ -111,6 +111,12 @@ pub struct View {
     /// [`View::working`], and says it holds for the refresh.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub refreshing: BTreeMap<u64, u64>,
+    /// The open issues whose read failed, each with the epic here that
+    /// names it as a part. None is an [`Item`], so none is shown or
+    /// ranked; [`crate::keep`] holds their places in the stored order.
+    /// Never on the wire.
+    #[serde(skip)]
+    pub unread: BTreeMap<u64, Option<u64>>,
 }
 
 impl View {

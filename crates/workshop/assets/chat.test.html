@@ -36,7 +36,7 @@ function fakeServer(routes) {
     const key = method + " " + url.split("?")[0];
     const answer = routes[key];
     if (!answer) return new Response(JSON.stringify({ status: 404, title: "no route" }), { status: 404 });
-    const [status, body] = typeof answer === "function" ? answer(call) : answer;
+    const [status, body] = typeof answer === "function" ? await answer(call) : answer;
     return new Response(JSON.stringify(body), { status });
   };
   return { fetch, calls, posts: (path) => calls.filter((c) => c.method === "POST" && c.url === path) };
@@ -78,6 +78,11 @@ function fakeStreams() {
         if (s.closed) return;
         s.closed = true;
         out.close();
+      },
+      // The connection breaks.
+      break() {
+        s.closed = true;
+        out.error(new TypeError("network error"));
       },
     };
     const body = new ReadableStream({ start: (c) => (out = c), cancel: () => (s.closed = true) });
@@ -153,6 +158,7 @@ async function page(opts = {}) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
   const root = document.createElement("div");
+  root.setAttribute("data-login", opts.login || "");
   stage.append(root);
   const server = fakeServer(
     Object.assign(
@@ -178,12 +184,12 @@ async function page(opts = {}) {
   const copied = [];
   const laters = [];
   const hash = { fns: [] };
-  const location = { host: "chat.example.org", href: "https://chat.example.org/" + (opts.hash || ""), hash: opts.hash || "" };
+  const location = { host: "chat.example.org", href: "https://chat.example.org/" + (opts.hash || ""), hash: opts.hash || "", pathname: opts.path || "/" };
   const chat = Chat.start({
     root,
     fetch: server.fetch,
-    session: memory(),
-    local: memory(),
+    session: opts.session || memory(),
+    local: opts.local || memory(),
     location,
     confirm: (text) => {
       asked.push(text);
@@ -290,7 +296,292 @@ function costSpy(log) {
 
 const ASKING = "Industry is still finding out which factories you may read. What is missing comes by itself.";
 
+// The page at /chat/acme-api while only acme-web is known to be readable, so
+// that acme-web opened instead. `look` is the next look at the list, which
+// holds acme-api too by then.
+async function openedInstead() {
+  const HERE = "The chat of acme-api is here now. Press its tab to open it.";
+  const row = { issue: 4, link: "acme/acme-web/issues/4", question: "Ship it?", options: ["Yes", "No"] };
+  let answer = async () => [202, [FACTORIES[0]]];
+  const p = await page({
+    path: "/chat/acme-api",
+    routes: {
+      "GET /api/factories": () => answer(),
+      "POST /api/acme-web/waits": [200, { ok: true }],
+      "POST /api/acme-api/say": [200, { ok: true }],
+    },
+  });
+  check(p.stream().url.startsWith("/api/acme-web/"), "acme-web did not open: " + p.stream().url);
+  at(p, null);
+  p.stream().send("waits", [row]);
+  p.stream().send("queue", queue());
+  await settle();
+  const box = p.root.querySelector(".compose textarea");
+  // `waiting` runs while the look waits for its answer.
+  const look = async (status = 200, waiting = () => {}) => {
+    answer = async () => {
+      await settle();
+      waiting();
+      return [status, FACTORIES];
+    };
+    await p.laters.pop().fn();
+    await settle();
+  };
+  const log = () => p.root.querySelector(".stream").textContent;
+  const said = (name) => p.server.posts("/api/" + name + "/say").map((c) => JSON.parse(c.body).text);
+  // The tab stays, the wanted one is in the bar, one press away, and the page
+  // says so until it is pressed.
+  const stays = async () => {
+    check(p.stream().url.startsWith("/api/acme-web/"), "the page changed the tab by itself: " + p.stream().url);
+    const on = p.root.querySelector('.tab[aria-selected="true"]').dataset.factory;
+    check(on === "acme-web", "the bar shows another tab: " + on);
+    check(log().split(HERE).length === 2, "it is not said once: " + log());
+    p.root.querySelector('.tab[data-factory="acme-api"]').click();
+    await settle();
+    check(p.stream().url.startsWith("/api/acme-api/"), "the wanted tab is not one press away: " + p.stream().url);
+    check(!log().includes(HERE), "it is still said: " + log());
+  };
+  return { p, box, look, log, said, stays };
+}
+
+// A person's press on `node`, as far as a script can make one: the pointer
+// comes down, the node takes the focus, and the click follows.
+function press(node) {
+  node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  node.focus();
+  node.click();
+}
+
 const tests = {
+  async a_text_begun_in_the_tab_opened_instead_goes_to_that_tab() {
+    const { p, box, look, said, stays } = await openedInstead();
+    press(box);
+    box.value = "Restart the web server";
+    box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    await look();
+    p.root.querySelector(".compose").requestSubmit();
+    await settle();
+    check(said("acme-api").length === 0, "the text went to the other factory: " + said("acme-api"));
+    check(said("acme-web").join() === "Restart the web server", "the text did not go: " + said("acme-web"));
+    await stays();
+  },
+
+  async a_press_on_the_box_alone_keeps_the_tab() {
+    const { box, look, stays } = await openedInstead();
+    press(box);
+    box.blur();
+    await look();
+    await stays();
+  },
+
+  async the_box_reached_by_the_tab_key_keeps_the_tab() {
+    const { box, look, stays } = await openedInstead();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    box.focus();
+    await look();
+    await stays();
+  },
+
+  async a_page_nobody_touched_changes_to_the_tab_its_address_names() {
+    const { p, look, log } = await openedInstead();
+    await look();
+    check(!log().includes("is here now"), "it says to press the tab that is open");
+    check(p.stream().url.startsWith("/api/acme-api/"), "the wanted tab did not open: " + p.stream().url);
+    check(p.streams.open().length === 1, "the tab before is still followed");
+  },
+
+  // Neither a focus the page sets nor a press on the queue is a touch.
+  async a_focus_the_page_sets_is_no_touch() {
+    const { p, box, look } = await openedInstead();
+    box.focus();
+    check(document.activeElement === box, "the box has no focus");
+    p.root.querySelector(".queue-panel").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    await look();
+    check(p.stream().url.startsWith("/api/acme-api/"), "the wanted tab did not open: " + p.stream().url);
+  },
+
+  // Dictated, say: no key and no press comes with it.
+  async a_text_that_came_with_no_key_keeps_the_tab() {
+    const { box, look, stays } = await openedInstead();
+    box.value = "Restart the";
+    await look();
+    await stays();
+  },
+
+  // A text that stood in the box as the tab opened (the browser put it back)
+  // was not written for that tab, until the person changes it there.
+  async a_text_put_back_before_the_opening_goes_with_the_page() {
+    for (const [now, tab] of [["Restart", "acme-api"], ["Restart the", "acme-web"], ["", "acme-web"]]) {
+      let answer = [202, []];
+      const p = await page({ path: "/chat/acme-api", routes: { "GET /api/factories": () => answer } });
+      const box = p.root.querySelector(".compose textarea");
+      box.value = "Restart";
+      answer = [202, [FACTORIES[0]]];
+      await p.laters.pop().fn();
+      await settle();
+      check(p.stream().url.startsWith("/api/acme-web/"), "acme-web did not open: " + p.stream().url);
+      box.value = now;
+      answer = [200, FACTORIES];
+      await p.laters.pop().fn();
+      await settle();
+      check(p.stream().url.startsWith("/api/" + tab + "/"), "with '" + now + "' it is at " + p.stream().url);
+      check(box.value === now, "the text went: " + box.value);
+    }
+  },
+
+  // Who stayed in the tab opened instead and reloads comes back to it: the
+  // address names it by then, so nothing has to hold it.
+  async a_reload_opens_the_tab_that_was_kept() {
+    const { box, look } = await openedInstead();
+    press(box);
+    await look();
+    const path = window.location.pathname;
+    check(path === "/chat/acme-web", "the address names another tab: " + path);
+    let answer = [202, [FACTORIES[0]]];
+    const p = await page({ path, routes: { "GET /api/factories": () => answer } });
+    answer = [200, FACTORIES];
+    await p.laters.pop().fn();
+    await settle();
+    check(p.stream().url.startsWith("/api/acme-web/"), "another tab opened: " + p.stream().url);
+  },
+
+  // Before any tab is open: the first list is waited for, then it is empty.
+  // The box is shut, and a press in the panel holds nothing.
+  async nothing_counts_before_a_tab_is_open() {
+    let give;
+    let answer = new Promise((r) => (give = r));
+    const coming = page({ path: "/chat/acme-api", routes: { "GET /api/factories": () => answer } });
+    const box = () => /** @type {HTMLTextAreaElement} */ (document.querySelector("#stage .compose textarea"));
+    check(await eventually(box), "the box is not drawn");
+    const shut = (when) => {
+      check(box().disabled && document.querySelector("#stage .compose button").disabled, "the box is open " + when);
+      check(box().placeholder === "", "the box says: " + box().placeholder);
+      press(box());
+      press(document.querySelector("#stage .stream"));
+    };
+    shut("before the first answer");
+    give([202, []]);
+    const p = await coming;
+    shut("with no tab");
+    answer = [202, [FACTORIES[0]]];
+    await p.laters.pop().fn();
+    await settle();
+    check(p.stream().url.startsWith("/api/acme-web/") && !box().disabled, "the box is shut in an open tab");
+    answer = [200, FACTORIES];
+    await p.laters.pop().fn();
+    await settle();
+    check(p.stream().url.startsWith("/api/acme-api/"), "a press before the opening holds the page at " + p.stream().url);
+  },
+
+  async a_touch_while_the_look_waits_for_its_answer_keeps_the_tab() {
+    const { box, look, stays } = await openedInstead();
+    await look(200, () => press(box));
+    await stays();
+  },
+
+  // The tab is the person's own choice, and the sentence is not for it.
+  async a_tab_chosen_in_the_bar_stays_and_nothing_is_said_there() {
+    const third = { name: "acme-zoo", waiting: false, repo: "acme/acme-zoo" };
+    let answer = [202, [FACTORIES[0], third]];
+    const p = await page({ path: "/chat/acme-api", routes: { "GET /api/factories": () => answer } });
+    p.root.querySelector('.tab[data-factory="acme-zoo"]').click();
+    await settle();
+    answer = [200, [...FACTORIES, third]];
+    await p.laters.pop().fn();
+    await settle();
+    check(p.stream().url.startsWith("/api/acme-zoo/"), "the page left the chosen tab: " + p.stream().url);
+    check(!p.root.querySelector(".stream").textContent.includes("is here now"), "it is said in another tab");
+  },
+
+  // An address with a line names its tab in the hash.
+  async a_tab_named_by_the_hash_is_waited_for_too() {
+    for (const touched of [false, true]) {
+      let answer = [202, [FACTORIES[0]]];
+      const p = await page({ hash: "#acme-api/7", routes: { "GET /api/factories": () => answer } });
+      if (touched) press(p.root.querySelector(".compose textarea"));
+      answer = [200, FACTORIES];
+      await p.laters.pop().fn();
+      await settle();
+      const said = p.root.querySelector(".stream").textContent.includes("The chat of acme-api is here now.");
+      check(p.stream().url.startsWith(touched ? "/api/acme-web/" : "/api/acme-api/"), "touched " + touched + ": " + p.stream().url);
+      check(said === touched, "touched " + touched + ", said " + said);
+    }
+  },
+
+  async the_sentence_goes_when_the_tab_goes_away_again() {
+    let answer = [202, [FACTORIES[0]]];
+    const p = await page({ path: "/chat/acme-api", routes: { "GET /api/factories": () => answer } });
+    const said = () => p.root.querySelector(".stream").textContent.includes("is here now");
+    press(p.root.querySelector(".compose textarea"));
+    answer = [202, FACTORIES];
+    await p.laters.pop().fn();
+    await settle();
+    check(said(), "it is not said");
+    answer = [200, [FACTORIES[0]]];
+    await p.laters.pop().fn();
+    await settle();
+    check(!said(), "it is said of a tab that is not there");
+  },
+
+  // Sent before the look, and the box is empty again.
+  async a_message_sent_keeps_the_tab() {
+    const { p, box, look, said, stays } = await openedInstead();
+    box.value = "Hello";
+    p.root.querySelector(".compose button").click();
+    await settle();
+    check(said("acme-web").join() === "Hello" && box.value === "", "the message did not go");
+    await look();
+    await stays();
+  },
+
+  async a_choice_pressed_keeps_the_tab() {
+    const { p, look, said, stays } = await openedInstead();
+    p.root.querySelector(".waits button").click();
+    await settle();
+    check(said("acme-web").join() === "For #4: Yes", "the choice did not go: " + said("acme-web"));
+    await look();
+    await stays();
+  },
+
+  async a_press_in_the_conversation_keeps_the_tab() {
+    const { p, look, stays } = await openedInstead();
+    p.root.querySelector(".stream").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    await look();
+    await stays();
+  },
+
+  async a_log_scrolled_up_keeps_the_tab() {
+    for (const [deltaY, tab] of [[100, "acme-api"], [-100, "acme-web"]]) {
+      const { p, look } = await openedInstead();
+      p.root.querySelector(".stream").dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY }));
+      await look();
+      check(p.stream().url.startsWith("/api/" + tab + "/"), "a wheel of " + deltaY + " opened " + p.stream().url);
+    }
+  },
+
+  // More may still be missing: both sentences stand, each said once.
+  async the_tab_that_came_is_said_beside_what_is_still_asked() {
+    const { p, box, look, log, stays } = await openedInstead();
+    press(box);
+    await look(202);
+    await look(202);
+    check(log().split(ASKING).length === 2, "what is asked is not said once: " + log());
+    check(log().split("is here now").length === 2, "the tab is not said once: " + log());
+    await look();
+    check(!log().includes(ASKING), "the first sentence stands though all is settled");
+    await stays();
+  },
+
+  // An item dropped on the chat is a message too, so the tab stays from the
+  // moment the drag begins.
+  async an_item_being_dragged_keeps_the_tab() {
+    const { p, look, stays } = await openedInstead();
+    const nine = p.root.querySelector('.item[data-n="9"]');
+    nine.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: new DataTransfer() }));
+    await look();
+    await stays();
+  },
+
   async a_list_that_is_not_settled_is_read_again() {
     let answer = [202, []];
     const p = await page({ routes: { "GET /api/factories": () => answer } });
@@ -1070,6 +1361,140 @@ const tests = {
     } finally {
       clock.restore();
     }
+  },
+
+  // A refused stream says so above the box, and the line goes when the
+  // page, which asks again by itself, is let in.
+  async a_refused_stream_says_why_until_it_opens() {
+    for (const [status, title, says] of [
+      [401, "sign in first", "Sign in again to go on."],
+      [403, "Ask for it.", "Ask for it."],
+      [503, "no", "The chat is not live now. This page tries again by itself."],
+    ]) {
+      const clock = fastClock();
+      try {
+        let refuse = true;
+        const type = { "Content-Type": "application/json" };
+        const answer = () => new Response(JSON.stringify({ status, title }), { status, headers: type });
+        const p = await page({ events: () => (refuse ? answer() : null) });
+        const off = p.root.querySelector(".off");
+        check(await eventually(() => !off.hidden), status + ": nothing is said");
+        check(off.textContent.trim() === says, status + ": " + off.textContent);
+        const to = off.querySelector("a")?.getAttribute("href");
+        check(to === (status === 401 ? "/chat/acme-web" : undefined), status + " links to " + to);
+        refuse = false;
+        check(await eventually(() => p.streams.open().length === 1), status + ": it was not asked again");
+        check(await eventually(() => off.hidden), status + ": the line stayed");
+      } finally {
+        clock.restore();
+      }
+    }
+  },
+
+  // The same when the workshop does not answer, or the connection breaks.
+  // The kit asks again by itself.
+  async a_stream_without_an_answer_says_so_until_it_opens() {
+    const says = "The chat is not live now. This page tries again by itself.";
+    const clock = fastClock();
+    try {
+      let away = true;
+      const p = await page({ events: () => (away ? Promise.reject(new TypeError("Failed to fetch")) : null) });
+      const off = p.root.querySelector(".off");
+      check(await eventually(() => !off.hidden), "nothing is said");
+      check(off.textContent.trim() === says && !off.querySelector("a"), off.textContent);
+      away = false;
+      check(await eventually(() => p.streams.open().length === 1 && off.hidden), "the line stayed");
+      p.stream().break();
+      check(await eventually(() => !off.hidden), "nothing is said of a break");
+      check(await eventually(() => p.streams.open().length === 1 && off.hidden), "the line stayed after a break");
+      check(clock.waits.every((ms) => ms === 3000), "waits: " + JSON.stringify(clock.waits));
+    } finally {
+      clock.restore();
+    }
+  },
+
+  // What is typed stays while the stream is off, and is there again when the
+  // same person's page of this chat is loaded in this browser tab. Another
+  // chat's box starts empty, and another person's sign-in drops the text.
+  async typed_text_stays_until_it_is_sent() {
+    const session = memory();
+    let refuse = false;
+    const no = () => new Response("{}", { status: 401, headers: { "Content-Type": "application/json" } });
+    const p = await page({ session, login: "mona", events: () => (refuse ? no() : null) });
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose textarea");
+    box.value = "half\na thought";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const clock = fastClock();
+    try {
+      refuse = true;
+      p.stream().end();
+      check(await eventually(() => !p.root.querySelector(".off").hidden), "the line is missing");
+      check(box.value === "half\na thought", "the text went with the stream");
+    } finally {
+      clock.restore();
+    }
+    const load = async (login, chat = "acme-web") => {
+      const local = memory();
+      local.setItem("tab", chat);
+      const q = await page({ session, login, local });
+      return { q, box: q.root.querySelector(".compose textarea") };
+    };
+    check((await load("mona", "acme-api")).box.value === "", "another chat's box has it");
+    check((await load("")).box.value === "", "a page with nobody signed in has it");
+    const again = await load("mona");
+    check(again.box.value === "half\na thought", "it is gone after the sign-in");
+    check((await load("jules")).box.value === "", "another person's box has it");
+    check(!String(session.getItem("draft")).includes("half"), "it is still kept: " + session.getItem("draft"));
+    check((await load("mona")).box.value === "", "it came back after another person's sign-in");
+
+    const { q, box: last } = await load("mona");
+    at(q, null);
+    await settle();
+    last.value = "y".repeat(5000);
+    last.dispatchEvent(new Event("input", { bubbles: true }));
+    check(session.getItem("draft") === "mona\nacme-web\n" + "y".repeat(4000), "the kept text has no bound");
+    last.value = "send this";
+    last.dispatchEvent(new Event("input", { bubbles: true }));
+    q.root.querySelector(".compose").requestSubmit();
+    await settle();
+    check((await load("mona")).box.value === "", "a sent text came back");
+  },
+
+  // With nobody signed in nothing typed is kept: the text is nobody's. What a
+  // person's page kept in this tab before stays theirs.
+  async nothing_typed_is_kept_without_a_login() {
+    for (const before of [null, "mona\nacme-web\nhers"]) {
+      const session = memory();
+      if (before) session.setItem("draft", before);
+      const p = await page({ session });
+      at(p, null);
+      await settle();
+      const box = p.root.querySelector(".compose textarea");
+      box.value = "a secret";
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      check(session.getItem("draft") === before, "kept: " + session.getItem("draft"));
+    }
+  },
+
+  // A message on its way when the stream ends gets its answer.
+  async a_press_under_way_outlives_the_stream() {
+    const p = await page();
+    at(p, null);
+    await settle();
+    const server = window.fetch;
+    let answer;
+    window.fetch = (url, init) => (url.endsWith("/say") ? new Promise((r) => (answer = r)) : server(url, init));
+    const box = p.root.querySelector(".compose textarea");
+    box.value = "hello";
+    p.root.querySelector(".compose").requestSubmit();
+    await settle();
+    p.stream().end();
+    await settle();
+    answer(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    check(await eventually(() => box.value === ""), "the message got no answer");
+    check(!p.root.querySelector(".compose button").disabled, "the button stayed off");
   },
 
   // A stream that breaks or that the server ends is asked again after 3 s,

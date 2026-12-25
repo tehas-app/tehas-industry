@@ -1,6 +1,7 @@
 //! The project of the run (#1869, slice 4b): when the settings or a
 //! `--project` flag name one, every machine line the adapter asks carries
-//! Incus's project flag, written by the argv owner alone; when it names
+//! Incus's project flag, or a `query` the project in its address, written
+//! by the argv owner alone; when it names
 //! none, the lines are the ones of today, and the host's own questions
 //! (version, the selected project, storage, the bridge, first `init`) ask
 //! no project either way.
