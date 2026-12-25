@@ -14,7 +14,7 @@ use serde::Deserialize;
 use tokio::sync::Notify;
 
 use super::{
-    App, Asker, BODY_MAX, Out, Tab, Who, auth, kit, lock, logbook, not_found, readable, reader,
+    App, Asker, BODY_MAX, Out, Tab, Window, auth, kit, lock, logbook, not_found, readable, reader,
     refuse,
 };
 
@@ -268,6 +268,7 @@ impl App {
         call: &Call,
     ) -> Result<Response<Out>, Box<Response<Out>>> {
         self.may_press(f, what, &person)?;
+        let window = Window::of(viewer, Some(&person));
         let done = match what {
             Pressed::Milestone => {
                 let m = self.milestones.get();
@@ -287,14 +288,15 @@ impl App {
             }
             Pressed::Word => {
                 let login = Some(person.login);
-                self.say_as(f, self.tab(f)?, login, viewer, body)
+                self.say_as(f, self.tab(f)?, login, &window, body)
             }
-            Pressed::Wait => self.press_wait_as(f, self.tab(f)?, viewer, body),
+            Pressed::Wait => self.press_wait_as(f, self.tab(f)?, &window, body),
             Pressed::Move => {
-                let who = Who::Viewer(viewer.to_owned());
-                self.move_queue_as(f, self.tab(f)?, who, body).await
+                let tab = self.tab(f)?;
+                self.move_queue_as(f, tab, Some((window, Some(person.login))), body)
+                    .await
             }
-            Pressed::Control => self.control_as(f, self.tab(f)?, viewer),
+            Pressed::Control => self.control_as(f, self.tab(f)?, &window),
         };
         Ok(to_program(done).await)
     }

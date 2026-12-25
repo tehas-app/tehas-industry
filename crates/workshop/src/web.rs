@@ -54,7 +54,7 @@ use net::now;
 use site::markdown::{Refs, render};
 use site::param;
 use wire::View as Status;
-use workshop_auth::presence::Act;
+use workshop_auth::presence::{Act, Window};
 use workshop_auth::{self as auth, Auth, Seat};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 
@@ -4515,6 +4515,8 @@ impl App {
                         let viewer = param(query, "viewer");
                         match self.stream_place(&req) {
                             Ok(place) => {
+                                let person = self.person(&req);
+                                let viewer = (viewer, person.as_ref());
                                 Arc::clone(&self).events(&f, viewer, query, req.headers(), place)
                             }
                             Err(r) => *r,
@@ -6851,13 +6853,13 @@ impl App {
             .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
 
-    /// The presence rule for an act of `viewer`: refused when someone else
+    /// The presence rule for an act from `window`: refused when someone else
     /// has control, noted when it takes free control.
-    fn act(&self, f: &str, tab: &Tab, viewer: &str) -> Result<(), Box<Response<Out>>> {
+    fn act(&self, f: &str, tab: &Tab, window: &Window) -> Result<(), Box<Response<Out>>> {
         let (act, name) = {
             let mut p = lock(&tab.presence);
-            let act = p.act(viewer, now());
-            (act, p.name(viewer).unwrap_or_default())
+            let act = p.act(window.as_str(), now());
+            (act, p.name(window.as_str()).unwrap_or_default())
         };
         match act {
             Act::Locked { holder } => Err(Box::new(problem(
@@ -6879,10 +6881,14 @@ impl App {
     /// one of the factory's allowed labellers (`TEHAS_ALLOWED_LABELERS`).
     /// What goes in is the administrator's word to an agent that holds the
     /// factory's credentials, so any GitHub account is not enough, and the
-    /// window's `X-Viewer` names a window, never a person. Gives the login,
+    /// window's `X-Viewer` names a window, never a person. Gives the person,
     /// or none when this server has no sign-in at all: then the gate lets
     /// everything through, as it does every route, and only a test runs so.
-    fn operator<B>(&self, f: &str, req: &Request<B>) -> Result<Option<String>, Box<Response<Out>>> {
+    fn operator<B>(
+        &self,
+        f: &str,
+        req: &Request<B>,
+    ) -> Result<Option<auth::Person>, Box<Response<Out>>> {
         if self.auth.get().is_none() {
             return Ok(None);
         }
@@ -6892,12 +6898,16 @@ impl App {
         self.operator_as(f, person).map(Some)
     }
 
-    /// The login of `person`, who may act on `f`'s chat, or the refusal.
-    fn operator_as(&self, f: &str, person: auth::Person) -> Result<String, Box<Response<Out>>> {
+    /// `person`, who may act on `f`'s chat, or the refusal.
+    fn operator_as(
+        &self,
+        f: &str,
+        person: auth::Person,
+    ) -> Result<auth::Person, Box<Response<Out>>> {
         if !self.allowed(f, &person.login) {
             return Err(refuse(StatusCode::FORBIDDEN, NOT_AN_OPERATOR));
         }
-        Ok(person.login)
+        Ok(person)
     }
 
     async fn say<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
@@ -6905,8 +6915,8 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let login = match self.operator(f, &req) {
-            Ok(l) => l,
+        let person = match self.operator(f, &req) {
+            Ok(p) => p,
             Err(r) => return *r,
         };
         let viewer = match Self::viewer(req.headers()) {
@@ -6917,10 +6927,11 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        self.say_as(f, tab, login, &viewer, &body)
+        let window = Window::of(&viewer, person.as_ref());
+        self.say_as(f, tab, person.map(|p| p.login), &window, &body)
     }
 
-    /// The message `body` of the operator `login`, from the window `viewer`.
+    /// The message `body` of the operator `login`, from their `window`.
     /// One whose text was said under the same `key` before is answered as it
     /// was then, and nothing more is said: not even who has control matters.
     fn say_as(
@@ -6928,7 +6939,7 @@ impl App {
         f: &str,
         tab: &Tab,
         login: Option<String>,
-        viewer: &str,
+        window: &Window,
         body: &[u8],
     ) -> Response<Out> {
         let asked = serde_json::from_slice::<Value>(body).unwrap_or_default();
@@ -6953,7 +6964,7 @@ impl App {
                 Err(e) => return not_said(f, &e),
             }
         }
-        if let Err(r) = self.act(f, tab, viewer) {
+        if let Err(r) = self.act(f, tab, window) {
             return *r;
         }
         let line = Line {
@@ -7178,9 +7189,10 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        if let Err(r) = self.operator(f, &req) {
-            return *r;
-        }
+        let person = match self.operator(f, &req) {
+            Ok(p) => p,
+            Err(r) => return *r,
+        };
         let viewer = match Self::viewer(req.headers()) {
             Ok(v) => v,
             Err(r) => return *r,
@@ -7189,13 +7201,13 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        self.press_wait_as(f, tab, &viewer, &body)
+        self.press_wait_as(f, tab, &Window::of(&viewer, person.as_ref()), &body)
     }
 
-    /// The row that `body` names, pressed by an operator from the window
-    /// `viewer`. Its `question` is the sentence the page showed: a row that
+    /// The row that `body` names, pressed by an operator from their `window`.
+    /// Its `question` is the sentence the page showed: a row that
     /// asks another now stays, and the page sends no choice for it.
-    fn press_wait_as(&self, f: &str, tab: &Tab, viewer: &str, body: &[u8]) -> Response<Out> {
+    fn press_wait_as(&self, f: &str, tab: &Tab, window: &Window, body: &[u8]) -> Response<Out> {
         let asked = serde_json::from_slice::<Value>(body).unwrap_or_default();
         let Some(issue) = asked["issue"].as_u64().filter(|n| *n > 0) else {
             return error(StatusCode::BAD_REQUEST, "the wait has no issue");
@@ -7219,7 +7231,7 @@ impl App {
         }
         // Pressing a row is an act on the factory, so it follows the same
         // rule as sending a message: one person at the controls.
-        if let Err(r) = self.act(f, tab, viewer) {
+        if let Err(r) = self.act(f, tab, window) {
             return *r;
         }
         match self.pressed(f, issue) {
@@ -7233,31 +7245,49 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        if let Who::Viewer(_) = who
-            && let Err(r) = self.operator(f, &req)
-        {
-            return *r;
-        }
+        let by = match who {
+            Who::Millwright => None,
+            Who::Viewer(viewer) => match self.operator(f, &req) {
+                Ok(person) => Some((
+                    Window::of(&viewer, person.as_ref()),
+                    person.map(|p| p.login),
+                )),
+                Err(r) => return *r,
+            },
+        };
         let body = match read_body(req).await {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        self.move_queue_as(f, tab, who, &body).await
+        self.move_queue_as(f, tab, by, &body).await
     }
 
-    /// The move `body` of `who`, who may make it.
-    async fn move_queue_as(&self, f: &str, tab: &Tab, who: Who, body: &[u8]) -> Response<Out> {
+    /// The move `body`, `by` an operator from their window, with their login
+    /// where the site has a sign-in, or by millwright where it is None. The log
+    /// says both.
+    async fn move_queue_as(
+        &self,
+        f: &str,
+        tab: &Tab,
+        by: Option<(Window, Option<String>)>,
+        body: &[u8],
+    ) -> Response<Out> {
         let Ok(m) = serde_json::from_slice::<Move>(body) else {
             return error(StatusCode::BAD_REQUEST, "the body is not a queue move");
         };
-        let name = match &who {
-            Who::Viewer(v) => {
-                if let Err(r) = self.act(f, tab, v) {
+        let name = match &by {
+            Some((window, login)) => {
+                if let Err(r) = self.act(f, tab, window) {
                     return *r;
                 }
-                lock(&tab.presence).name(v).unwrap_or_default()
+                let name = lock(&tab.presence).name(window.as_str());
+                let name = name.unwrap_or_default();
+                match login {
+                    Some(login) => format!("{name} ({login})"),
+                    None => name,
+                }
             }
-            Who::Millwright => "Millwright".to_owned(),
+            None => "Millwright".to_owned(),
         };
         let note = {
             let _moves = tab.moves.lock().await;
@@ -7282,7 +7312,7 @@ impl App {
         };
         self.note(f, &note);
         // Millwright made its own move; it need not hear of it.
-        if let Who::Viewer(_) = who {
+        if by.is_some() {
             tab.sink.input(Input::Moved(note));
         }
         tab.sync.notify_one();
@@ -7297,22 +7327,23 @@ impl App {
     }
 
     fn control<B>(&self, f: &str, tab: &Tab, req: &Request<B>) -> Response<Out> {
-        if let Err(r) = self.operator(f, req) {
-            return *r;
-        }
+        let person = match self.operator(f, req) {
+            Ok(p) => p,
+            Err(r) => return *r,
+        };
         let viewer = match Self::viewer(req.headers()) {
             Ok(v) => v,
             Err(r) => return *r,
         };
-        self.control_as(f, tab, &viewer)
+        self.control_as(f, tab, &Window::of(&viewer, person.as_ref()))
     }
 
-    /// Control of `f`'s chat, taken by an operator for the window `viewer`.
-    fn control_as(&self, f: &str, tab: &Tab, viewer: &str) -> Response<Out> {
+    /// Control of `f`'s chat, taken by an operator for their `window`.
+    fn control_as(&self, f: &str, tab: &Tab, window: &Window) -> Response<Out> {
         let (lost, name) = {
             let mut p = lock(&tab.presence);
-            let lost = p.take(viewer, now());
-            (lost, p.name(viewer).unwrap_or_default())
+            let lost = p.take(window.as_str(), now());
+            (lost, p.name(window.as_str()).unwrap_or_default())
         };
         if lost.is_some() {
             self.note(f, &format!("{name} took control"));
@@ -7321,13 +7352,14 @@ impl App {
         json_answer(StatusCode::OK, &json!({"holder": name}))
     }
 
-    /// The stream of `f`'s chat for the window `viewer`, which is here for
+    /// The stream of `f`'s chat for the window `viewer` of a person or of
+    /// nobody, which is here for
     /// as long as it is open: from where `headers` or `query` say. It holds
     /// `place` for as long, which the program's window has none of.
     pub(crate) fn events(
         self: Arc<Self>,
         f: &str,
-        viewer: Option<&str>,
+        (viewer, person): (Option<&str>, Option<&auth::Person>),
         query: &str,
         headers: &HeaderMap,
         place: Option<OwnedSemaphorePermit>,
@@ -7338,6 +7370,7 @@ impl App {
                 "viewer is missing or not a viewer id",
             );
         };
+        let window = Window::of(viewer, person);
         // A reconnecting EventSource says where it got to.
         let after = headers
             .get("last-event-id")
@@ -7368,7 +7401,7 @@ impl App {
         let lines = self.board.notify.subscribe();
         let changes = self.board.changes.subscribe();
         let name = match self.board.tabs.get(f) {
-            Some(tab) => lock(&tab.presence).join(viewer, now()),
+            Some(tab) => lock(&tab.presence).join(window.as_str(), now()),
             None => return not_found(),
         };
         let _ = self.board.changes.send(Change::Presence(f.to_owned()));
@@ -7376,7 +7409,7 @@ impl App {
         let stream = Stream {
             app: Arc::clone(&self),
             factory: f.to_owned(),
-            viewer: viewer.to_owned(),
+            window,
             name,
             last: start,
             presence: Value::Null,
@@ -7539,7 +7572,7 @@ fn cookies(headers: &HeaderMap) -> Option<String> {
 struct Stream {
     app: Arc<App>,
     factory: String,
-    viewer: String,
+    window: Window,
     name: String,
     /// The last line sent.
     last: i64,
@@ -7558,7 +7591,7 @@ impl Stream {
     ) {
         let _ = self.go(&mut lines, &mut changes).await;
         if let Some(tab) = self.app.board.tabs.get(&self.factory) {
-            lock(&tab.presence).leave(&self.viewer, now());
+            lock(&tab.presence).leave(self.window.as_str(), now());
         }
         let _ = self
             .app
