@@ -298,6 +298,50 @@ const OPEN_TO_NOBODY: [(&str, &str, &str); 2] = [
     ),
 ];
 
+/// Why a call that is of every factory may answer nobody.
+const BY_CALLER: &str = "of each factory what its caller may read";
+/// Why the call of a framed view, which names its factory in a header, may.
+const OF_A_VIEW: &str = "it wants a person, and says so before it looks at the path";
+
+/// Every call that is not under `/v1/f/{f}/`, with why it may answer one that
+/// names no person. A factory's own calls belong under that path, where each is
+/// shut by [`every_call_of_a_factory_wants_a_person_or_is_named`].
+const OUTSIDE_A_FACTORY: [(&str, &str, &str); 17] = [
+    (
+        "GET",
+        "/v1/hello",
+        "the program's start: it names every factory, which is right for the \
+         program's own socket",
+    ),
+    ("GET", "/v1/status", BY_CALLER),
+    ("GET", "/v1/usage", BY_CALLER),
+    ("GET", "/v1/live", BY_CALLER),
+    ("GET", "/v1/known", BY_CALLER),
+    ("GET", "/v1/activity", BY_CALLER),
+    ("GET", "/v1/line", BY_CALLER),
+    ("GET", "/v1/annexes", BY_CALLER),
+    ("ANY", "/v1/public/{*rest}", "the public addresses alone"),
+    ("ANY", "/v1/relay/", OF_A_VIEW),
+    ("ANY", "/v1/relay/{*rest}", OF_A_VIEW),
+    ("DELETE", "/v1/people", "a sign-out, which tells nothing"),
+    ("POST", "/v1/people/link", "a sign-in has nobody yet"),
+    ("POST", "/v1/people/exchange", "a sign-in has nobody yet"),
+    ("GET", "/v1/people/reads/{f}", BY_CALLER),
+    ("GET", "/v1/factories", "it wants a person"),
+    ("POST", "/v1/people/frame", "it wants a person"),
+];
+
+/// A call outside a factory's path is on [`OUTSIDE_A_FACTORY`] with its why, so
+/// that none tells of a factory where the law of those calls does not look.
+#[test]
+fn every_call_outside_a_factory_is_named() {
+    let routes = crate::inside_calls::routes().into_iter();
+    let outside = routes.filter(|(_, shape)| !shape.starts_with("/v1/f/{f}/"));
+    let outside: BTreeSet<_> = outside.collect();
+    let named = OUTSIDE_A_FACTORY.map(|(method, shape, _)| (method.to_owned(), shape.to_owned()));
+    assert_eq!(outside, BTreeSet::from(named), "the router, and the list");
+}
+
 /// Every call of a factory that the router has, read from the router itself,
 /// refuses nobody signed in also where the repository is public, but for
 /// [`OPEN_TO_NOBODY`]. So a call that is added is shut, or named there.
@@ -307,7 +351,8 @@ async fn every_call_of_a_factory_wants_a_person_or_is_named() {
     let mut wrong = Vec::new();
     let (mut open, mut walked) = (BTreeSet::new(), 0);
     for (method, shape) in crate::inside_calls::routes() {
-        let Some(rest) = shape.strip_prefix("/v1/f/{f}") else {
+        let Some(rest) = shape.strip_prefix("/v1/f/{f}/") else {
+            // [`OUTSIDE_A_FACTORY`] has it.
             continue;
         };
         let rest = rest.split('/').map(|part| match part {
@@ -315,7 +360,7 @@ async fn every_call_of_a_factory_wants_a_person_or_is_named() {
             part if part.starts_with('{') => "1",
             part => part,
         });
-        let path = format!("/v1/f/{FACTORY}{}", rest.collect::<Vec<_>>().join("/"));
+        let path = format!("/v1/f/{FACTORY}/{}", rest.collect::<Vec<_>>().join("/"));
         let named = OPEN_TO_NOBODY
             .iter()
             .find(|o| (o.0, o.1) == (&method, &shape));

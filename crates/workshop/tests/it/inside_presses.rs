@@ -829,6 +829,8 @@ enum Gone {
     Right,
     /// The sign-in.
     SignIn,
+    /// Neither: the press is done.
+    Nothing,
 }
 
 /// The body of a press of each kind that would be done, by its path.
@@ -847,11 +849,12 @@ fn good(shape: &str) -> String {
 }
 
 /// A press at the people's address whose right, or whose sign-in, is gone when
-/// its body is whole does nothing and is told so.
+/// its body is whole does nothing and is told so. The same press is done where
+/// nothing is gone, so what stops it is not its body.
 #[tokio::test]
 async fn a_press_is_asked_again_when_its_body_is_whole() {
     let mut wrong = Vec::new();
-    for gone in [Gone::Right, Gone::SignIn] {
+    for gone in [Gone::Right, Gone::SignIn, Gone::Nothing] {
         for (site, shape) in workshop::web::App::presses() {
             let (r, persons) = rig_of_readers().await;
             let (host, cookie) = r.sites().await.remove(site).unwrap();
@@ -863,36 +866,34 @@ async fn a_press_is_asked_again_when_its_body_is_whole() {
                 WINDOW
             };
             let path = shape.replace("{f}", FACTORY).replace("{n}", "9");
-            let head = format!(
-                "POST {path} HTTP/1.1\r\nhost: {host}\r\norigin: http://{host}\r\n\
-                 cookie: {cookie}\r\nx-viewer: {window}\r\nconnection: close\r\n\
-                 content-length: {}\r\n\r\n",
-                body.len()
-            );
-            let mut stream = TcpStream::connect(r.w.addr).await.unwrap();
-            stream.write_all(head.as_bytes()).await.unwrap();
-            // The door has let it by.
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            let origin = format!("http://{host}");
+            let headers = [
+                ("origin", origin.as_str()),
+                ("cookie", &cookie),
+                ("x-viewer", window),
+            ];
             let status = match gone {
+                Gone::Right => 403,
+                Gone::SignIn => 401,
+                Gone::Nothing => 200,
+            };
+            let goes = || match gone {
                 Gone::Right => {
                     persons.hide(true);
                     r.w.app.rights_run_out();
-                    403
                 }
-                Gone::SignIn => {
-                    r.auth.sign_out(Some(&cookie), net::now());
-                    401
-                }
+                Gone::SignIn => r.auth.sign_out(Some(&cookie), net::now()),
+                Gone::Nothing => {}
             };
-            stream.write_all(body.as_bytes()).await.unwrap();
-            let mut got = String::new();
-            let end = stream.read_to_string(&mut got);
-            tokio::time::timeout(SOON, end).await.unwrap().unwrap();
-            if !got.starts_with(&format!("HTTP/1.1 {status} ")) || r.all() != before {
-                let line = got.lines().next().unwrap_or_default();
-                wrong.push(format!("{gone:?}, {site} {shape}: {line}"));
+            let stream = TcpStream::connect(r.w.addr).await.unwrap();
+            let (got, said) = post_late(stream, (&host, &path), &headers, &body, goes).await;
+            let (done, stays) = (r.all() != before, status == 200);
+            if got != status || done != stays {
+                wrong.push(format!(
+                    "{gone:?}, {site} {shape}: {got} {said}, done: {done}"
+                ));
             }
-            if r.woken().await {
+            if !stays && r.woken().await {
                 wrong.push(format!("{gone:?}, {site} {shape}: the pass was woken"));
             }
         }
@@ -1065,20 +1066,41 @@ async fn a_press_that_is_too_long_is_refused_before_its_end() {
 #[tokio::test]
 async fn a_call_is_asked_again_when_its_body_is_whole() {
     let hold = press(20).with(json!({"kind": "hold", "reason": "Wait."}));
-    for p in presses().into_iter().chain([hold]) {
+    let each = presses().into_iter().chain([hold]);
+    let each =
+        each.flat_map(|p| [Gone::Right, Gone::SignIn, Gone::Nothing].map(|gone| (gone, p.clone())));
+    for (gone, p) in each {
         let (r, persons) = rig_of_readers().await;
         let before = r.all();
-        let (mut stream, body) = r.begun(&p).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        persons.hide(true);
-        r.w.app.rights_run_out();
-        stream.write_all(body.as_bytes()).await.unwrap();
-        let mut got = String::new();
-        let end = stream.read_to_string(&mut got);
-        tokio::time::timeout(SOON, end).await.unwrap().unwrap();
-        assert!(got.starts_with("HTTP/1.1 403 "), "{}: {got}", p.n);
-        assert!(!r.woken().await, "{}", p.n);
-        assert_eq!(r.all(), before, "{}", p.n);
+        let path = format!("/v1/f/{FACTORY}/{}", p.path);
+        let headers = [
+            ("x-industry-person", r.handle(PERSON)),
+            ("x-industry-viewer", p.window.unwrap_or(WINDOW)),
+        ];
+        // An act of 24 has no body, and one is no harm.
+        let body = format!("{} ", p.text());
+        let status = match gone {
+            Gone::Right => 403,
+            Gone::SignIn => 401,
+            Gone::Nothing => 200,
+        };
+        let goes = || match gone {
+            Gone::Right => {
+                persons.hide(true);
+                r.w.app.rights_run_out();
+            }
+            Gone::SignIn => r.w.app.people().end(r.handle(PERSON)),
+            Gone::Nothing => {}
+        };
+        let stream = UnixStream::connect(&r.w.socket).await.unwrap();
+        let (got, said) = post_late(stream, ("ui.sock", &path), &headers, &body, goes).await;
+        assert_eq!(got, status, "{gone:?}, {}: {said}", p.n);
+        if status == 200 {
+            assert_ne!(r.all(), before, "{}: nothing was done", p.n);
+            continue;
+        }
+        assert!(!r.woken().await, "{gone:?}, {}", p.n);
+        assert_eq!(r.all(), before, "{gone:?}, {}", p.n);
     }
 }
 

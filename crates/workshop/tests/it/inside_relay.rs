@@ -799,16 +799,25 @@ async fn a_no_does_not_say_why() {
     assert_eq!(rig.r.persons.facts_asked(), asked + 1);
 }
 
-/// No answer about the right is no no: the call may be made again. The annex
-/// is not asked meanwhile.
+/// No answer about the right is no no, whatever the kind: the call may be made
+/// again. The annex is not asked meanwhile.
 #[tokio::test]
 async fn a_doubt_about_a_right_is_no_refusal() {
+    for n in 0..every_kind().len() {
+        a_doubt_is_no_refusal_of(n).await;
+    }
+}
+
+/// [`a_doubt_about_a_right_is_no_refusal`] for the kind `n` of [`every_kind`],
+/// in a workshop of its own.
+async fn a_doubt_is_no_refusal_of(n: usize) {
     use tehas_ports::{At, Outcome, Passing, Pool, Sent};
     let rig = rig().await;
+    let kind = every_kind().swap_remove(n).head;
     // Each is asked for: another sign-in has no doubt kept.
     let ask = || {
         let person = Person::signed_in("person-1".into(), "1".into(), "made-up".into(), i64::MAX);
-        let of = call("POST", "memo/a").of(&open(&rig.r, &person));
+        let of = every_kind().swap_remove(n).of(&open(&rig.r, &person));
         of.factory(FACTORY)
     };
     for o in [
@@ -823,7 +832,8 @@ async fn a_doubt_about_a_right_is_no_refusal() {
         },
     ] {
         rig.r.persons.facts_fail(Some(o.clone()));
-        assert_eq!(ask().ask(&rig).await.says(), "503 down", "{o:?}");
+        let says = ask().ask(&rig).await.says();
+        assert_eq!(says, "503 down", "{o:?}: {kind}");
     }
     rig.r.persons.facts_fail(None);
     let held = rig.r.persons.hold();
@@ -843,14 +853,15 @@ async fn a_doubt_about_a_right_is_no_refusal() {
     };
     let got = tokio::select! {
         got = answer(&mut s) => got,
-        () = clock => panic!("no answer"),
+        () = clock => panic!("no answer: {kind}"),
     };
     let took = began.elapsed().as_secs();
+    tokio::time::resume();
     drop(held);
-    assert_eq!(got.says(), "503 down");
-    assert!((8..10).contains(&took), "{took}");
-    assert_eq!(rig.r.persons.facts_asked(), asked + 1);
-    assert_eq!(rig.memo.heard(), Vec::<String>::new());
+    assert_eq!(got.says(), "503 down", "{kind}");
+    assert!((8..10).contains(&took), "{took}: {kind}");
+    assert_eq!(rig.r.persons.facts_asked(), asked + 1, "{kind}");
+    assert_eq!(rig.memo.heard(), Vec::<String>::new(), "{kind}");
 }
 
 /// A factory whose repository was not read yet is one more doubt.
@@ -1333,6 +1344,30 @@ async fn a_stream_ends_with_what_let_it_open() {
     of_factory.ends().await;
     of_none.ends().await;
     rig.memo.has_closed(2).await;
+}
+
+/// A factory that is there no more is no doubt: its stream ends at the next
+/// question, and a new call of any kind is refused. A stream of no factory goes
+/// on.
+#[tokio::test]
+async fn a_factory_that_is_gone_is_no_doubt() {
+    let rig = rig().await;
+    rig.memo.does(Does::Stream);
+    let mut of_factory = Open::of(&rig, &rig.handle, Some(FACTORY)).await;
+    let mut of_none = Open::of(&rig, &rig.handle, None).await;
+    rig.r.w.app.set_known(Known {
+        factories: [OFF.to_owned()].into(),
+        ..Known::default()
+    });
+    for of in every_kind() {
+        let kind = of.head.clone();
+        let got = of.of(&rig.handle).factory(FACTORY).ask(&rig).await;
+        assert_eq!(got.says(), "404 refused", "{kind}");
+        assert_eq!(rig.memo.heard(), Vec::<String>::new(), "{kind}");
+    }
+    of_factory.ends().await;
+    of_none.is_open(&rig).await;
+    rig.memo.has_closed(1).await;
 }
 
 /// The annex may end the session itself, or another of the sign-in may take

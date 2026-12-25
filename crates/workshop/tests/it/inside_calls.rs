@@ -183,6 +183,15 @@ async fn is_answered(socket: &Path, a: &Asked) -> bool {
     body["type"] != NO_CALL
 }
 
+/// How the router begins, and what stands in it beside its calls. Read as it
+/// is, so that no router is joined to it where [`routes`] does not look.
+const HEAD: &str = "\nfn router(state: Arc<Inside>) -> Router {\n    Router::new()";
+const NO_CALLS: [&str; 3] = [
+    "fallback(no_such_call)",
+    "method_not_allowed_fallback(no_such_method)",
+    "with_state(state)",
+];
+
 /// The router's own lines, as method and pattern; `ANY` is every method. A
 /// call added in another form is one this cannot read, and says so.
 pub(crate) fn routes() -> Vec<(String, String)> {
@@ -191,11 +200,10 @@ pub(crate) fn routes() -> Vec<(String, String)> {
     let router = &source[from..];
     let router = &router[..router.find("\n}").unwrap()];
     let mut all = Vec::new();
-    for part in router.split("\n        .").skip(1) {
-        if ["fallback(", "method_not_allowed_fallback(", "with_state("]
-            .iter()
-            .any(|known| part.starts_with(known))
-        {
+    let mut parts = router.split("\n        .");
+    assert_eq!(parts.next(), Some(HEAD), "how the router begins");
+    for part in parts {
+        if NO_CALLS.contains(&part) {
             continue;
         }
         let read = part
@@ -222,6 +230,17 @@ pub(crate) fn routes() -> Vec<(String, String)> {
         assert!(methods > 0, "{path}: a line with no method");
     }
     all
+}
+
+/// The socket answers by the one router that [`routes`] reads, and by nothing
+/// joined to it: a call added beside it would be held to no law.
+#[test]
+fn the_socket_has_the_one_router_that_is_read() {
+    let source = include_str!("../../src/inside/mod.rs");
+    assert_eq!(source.matches("Router::").count(), 1, "one router is made");
+    let served = "    axum::serve(listener, router(state)).await\n}\n";
+    assert_eq!(source.matches("axum::serve").count(), 1);
+    assert!(source.contains(served), "it is served as it is");
 }
 
 /// Whether the line `(method, pattern)` of the router is the one of `a`.
