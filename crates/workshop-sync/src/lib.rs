@@ -20,6 +20,7 @@ pub mod ticket_chat;
 
 mod activity;
 mod board;
+mod factory_reads;
 mod failure;
 mod fields;
 mod flow;
@@ -37,6 +38,7 @@ pub use activity::{Act, Kept as ActivityKept, LATEST, is_action, memory_path, re
 pub use board::{
     Board, Book, Change as BoardChange, Known, Lines as BoardLines, OTHERS, Tab, Usage, read_live,
 };
+pub use factory_reads::{FactoryReads, Said, Unread};
 pub use failure::{Failure, FailureKind, ReadError};
 pub use fields::{
     Org, Report, Write, cost, cycle_line, held_back, keep, kind_name, named, now, org, place, plan,
@@ -46,6 +48,7 @@ pub use flow::{
     ANSWER_MAX, BODY_MAX, CUT, Event, answer, epoch, factory_events, merge, press_events,
     state_events, state_now, timeline_events,
 };
+pub use gate_client::{By, Place as GatePlace, Places};
 pub use holders::{ASKED_MAX, Holders, Judged, judge, standing_of};
 pub use liveness::due;
 pub use news::{News, REPEAT_WINDOW};

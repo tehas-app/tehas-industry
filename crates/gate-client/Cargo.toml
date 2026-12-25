@@ -18,7 +18,7 @@ wire = { path = "../wire" }
 
 [dev-dependencies]
 testing = { path = "../testing" }
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

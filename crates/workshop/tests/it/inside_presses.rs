@@ -23,7 +23,7 @@ use workshop_auth::presence::Window;
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Input, Keep, Kind};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
-use workshop_sync::{AnswerFault, Answering, Floor, Known};
+use workshop_sync::{AnswerFault, Answering, Floor, GatePlace as Place, Known};
 
 use crate::inside::{Workshop, own_uid};
 use crate::inside_public::send;
@@ -2418,11 +2418,11 @@ async fn a_hold_that_may_be_written_is_never_told_as_not_done() {
 struct Floors(fn() -> Result<AnswerOutcome, AnswerFault>);
 
 impl Floor for Floors {
-    fn status<'a>(&'a self, _: &'a str) -> Fut<'a, factory_api::Status> {
+    fn status<'a>(&'a self, _: &'a str, _: Place) -> Fut<'a, factory_api::Status> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
 
-    fn history<'a>(&'a self, _: &'a str, _: u64) -> Fut<'a, factory_api::History> {
+    fn history<'a>(&'a self, _: &'a str, _: u64, _: Place) -> Fut<'a, factory_api::History> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
 
@@ -2430,11 +2430,12 @@ impl Floor for Floors {
         &'a self,
         _: &'a str,
         _: factory_api::ChatHost,
+        _: Place,
     ) -> Fut<'a, factory_api::PluginSkills> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
 
-    fn question<'a>(&'a self, _: &'a str, n: u64) -> Fut<'a, QuestionOutcome> {
+    fn question<'a>(&'a self, _: &'a str, n: u64, _: Place) -> Fut<'a, QuestionOutcome> {
         Box::pin(async move {
             let sample = include_str!("../../../../vendor/tehas/api/question.plan.json");
             let mut asked: Value = serde_json::from_str(sample).unwrap();
@@ -2449,7 +2450,7 @@ impl Floor for Floors {
         })
     }
 
-    fn answer<'a>(&'a self, _: &'a str, _: &'a AnswerAsk) -> Answering<'a> {
+    fn answer<'a>(&'a self, _: &'a str, _: &'a AnswerAsk, _: Place) -> Answering<'a> {
         let how = self.0;
         Box::pin(async move { how() })
     }
@@ -2472,7 +2473,7 @@ async fn an_answer_that_may_be_kept_is_not_known() {
     ] {
         let r = rig().await;
         r.w.app.board().answer_read(FACTORY, true);
-        r.w.app.keep_floor(Arc::new(Floors(how)));
+        r.w.app.keep_floor(Arc::new(Floors(how)), Arc::default());
         let asks = tehas_ports::Mark::State(tehas_ports::State::Question);
         r.world
             .clone()

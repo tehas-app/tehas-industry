@@ -396,7 +396,8 @@ class: `bad-request` (400, 422 and another 4xx), `sign-in` (401),
 (413), `too-many` (429), `bad-gateway` (502), `unavailable` (503) and
 `internal` (500 and another 5xx). For example 401 sign
 in, 403 not allowed, 404 not there, 409 not now, 422 the code host would
-not, 502 the code host failed, 503 the factory cannot be reached. Within
+not, 502 the code host failed, 503 the factory cannot be reached, or there is
+no place to read it just now. Within
 one kind the refusals are not told apart for programs: a 409 is a running
 cycle, a stale plan or a release not prepared, among others. A refusal
 may carry members of its own beside these (the millwright's `ask` on a
@@ -633,7 +634,7 @@ sentence but 200:
 | 409 | The same answer waits already | |
 | 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
 | 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
-| 503 | The workshop has no way to the factory, or has not read its features yet, or read them and found one industry needs missing (each with its own sentence, above) | |
+| 503 | The workshop has no way to the factory, or has not read its features yet, or read them and found one industry needs missing (each with its own sentence, above), or has no place to ask the factory just now; nothing was sent | |
 | 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
 
 The press is public from industry 2.0.0. The ticket page's own press,
@@ -4956,6 +4957,31 @@ at `code_host`.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `GET /annex/<name>/who` has `account` and `code_host`; `obeya` is at 2.2 and `door` at 2.1, in `x-industry-apis` and `industry status --json` | field, added | Every annex. One that does not read them goes on as before; one that needs them declares `obeya` 2.2 or `door` 2.1 |
+
+No `factory-api` item changes.
+
+### The reads of the factories have places
+
+What the workshop asks a factory through the gate has a place until its
+program has ended: 16 at once for the people at the pages, 12 for the annexes
+and 8 for what the workshop asks by itself. In each of the first two one person
+has at most 6, one factory at most 4, and one person at one factory at most 3.
+The workshop itself asks one thing of a factory at a time. A call that finds no
+place waits 2 seconds at most, and the next place goes to whoever has the
+fewest. One person has at most 24 such waits. Those who ask the same at the same
+time share one read. A read that found no place is not kept as an answer, so the
+next call asks again.
+
+What a call without a place is told depends on which places are taken. Where
+the share is full, or the caller's part of it, the call is answered 503 with a
+sentence. Where only the factory's part is, a ticket is shown without what the
+factory did not say, and the box of its line says that there was no place to
+read the factory. Skills, and an answer's press, are 503 there too.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `GET /api/<factory>/ticket/<n>`, and a press on it that asks the factory, are answered 503 where there is no place. An open page's stream says it and tries again | status, words | The Interface's pages |
+| `ticket/<n>`, `releases`, `skills` and an answer press of Obeya's routes are answered 503 where there is no place, and nothing is sent. At a full factory `releases` leaves out the previews. A press that is done and whose ticket cannot be shown for it is a 502 | status, words | Obeya, which knows both statuses |
 
 No `factory-api` item changes.
 

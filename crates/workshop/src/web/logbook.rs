@@ -208,7 +208,7 @@ impl App {
                 Err(_) => return told(LOOK_FIRST),
             }
         }
-        let by = By::of(person);
+        let by = Presser::of(person);
         let equal = t.turn(f, number).is_there(&What { by, asked });
         equal.then(|| refuse(StatusCode::BAD_GATEWAY, LOOK_FIRST))
     }

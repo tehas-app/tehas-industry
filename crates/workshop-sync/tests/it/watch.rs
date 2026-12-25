@@ -464,29 +464,33 @@ async fn a_kept_ticket_that_is_no_longer_open_is_done() {
 async fn the_floor_reads_a_failing_factorys_status() {
     use workshop_sync::Floor;
     use workshop_sync::GateFloor;
+    let place = || {
+        let places = std::sync::Arc::new(workshop_sync::Places::default());
+        places.take(&workshop_sync::By::Own, None).ok().unwrap()
+    };
     let status = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../vendor/tehas/api/status.busy.json"
     ))
     .unwrap();
     let floor = |code: i32| GateFloor {
-        gate: Gate {
-            program: "/bin/sh".into(),
-            args: vec![
+        gate: Gate::new(
+            "/bin/sh",
+            vec![
                 "-c".into(),
                 format!("cat <<'EOF'\n{status}\nEOF\nexit {code}"),
                 "sh".into(),
             ],
-        },
+        ),
         projects: [("acme".to_owned(), "acme".to_owned())].into(),
     };
-    assert!(floor(0).status("acme").await.is_ok());
+    assert!(floor(0).status("acme", place()).await.is_ok());
     assert!(
-        floor(3).status("acme").await.is_ok(),
+        floor(3).status("acme", place()).await.is_ok(),
         "exit 3 is a failing factory's status"
     );
-    assert!(floor(1).status("acme").await.is_err());
-    assert!(floor(2).status("acme").await.is_err());
+    assert!(floor(1).status("acme", place()).await.is_err());
+    assert!(floor(2).status("acme", place()).await.is_err());
 }
 
 /// The start order goes through the gate as one request the gate matches
@@ -498,16 +502,17 @@ async fn the_start_order_goes_through_the_gate_in_its_own_words() {
     // The fake gate answers an order holding what it was asked, and names
     // the words it got in the reason.
     let orders = GateOrders {
-        gate: Gate {
-            program: "/bin/sh".into(),
-            args: vec![
+        gate: Gate::new(
+            "/bin/sh",
+            vec![
                 "-c".into(),
                 r#"printf '{"api":1,"state":"ok","issues":[12,8],"only":true,"reason":"%s"}' "$*""#
                     .into(),
                 "sh".into(),
             ],
-        },
+        ),
         project: "acme".into(),
+        factory: "acme-web".into(),
     };
     let shown = orders.set(&[12, 8]).await.unwrap();
     assert_eq!(

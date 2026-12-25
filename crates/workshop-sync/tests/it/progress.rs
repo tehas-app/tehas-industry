@@ -32,6 +32,7 @@ fn facts(now: &Ticket) -> Facts<'_> {
         run: None,
         turn: None,
         turns_unread: false,
+        not_asked: false,
         history: None,
         pr: None,
         milestone: None,
@@ -335,6 +336,24 @@ fn planning_turns_that_were_not_read_are_said_as_not_read() {
         "The factory's planning turns could not be read."
     );
     assert!(part(&p, "value").is_none());
+}
+
+/// A line of a factory that was not asked says so last, whatever it shows.
+#[test]
+fn a_factory_that_was_not_asked_is_said() {
+    for now in [Ticket::Planning, Ticket::Running, Ticket::Question] {
+        let row = |not_asked| {
+            let v = shown(&Facts {
+                not_asked,
+                ..facts(&now)
+            });
+            v["detail"]["rows"].as_array().unwrap().last().cloned()
+        };
+        let said = row(true).unwrap();
+        let text = said[0]["text"].as_str().unwrap();
+        assert!(text.starts_with("There is no place to read the factory just now"));
+        assert_ne!(row(false), Some(said));
+    }
 }
 
 #[test]

@@ -2727,7 +2727,6 @@ dependencies = [
 name = "workshop-sync"
 version = "0.1.0"
 dependencies = [
- "bounded",
  "chrono",
  "factory-api",
  "gate-client",

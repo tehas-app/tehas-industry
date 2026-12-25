@@ -1,0 +1,3 @@
+### Changes
+
+- The workshop asks the factories at most 36 things at once: 16 for the people at the pages, 12 for the annexes and 8 for itself, with at most 6 for one person, 4 for one factory and 3 for one person at one factory. The next place goes to whoever has the fewest. Who finds no place within two seconds is told so with a 503 and can try again; an open page tries again by itself. Where only the one factory has no place left, a ticket is shown without what the factory did not say, and says so. People who look at the same ticket at the same time share one read of the factory, and connections to the host begin at most eight at a time (tehas-app/tehas-interface#116).

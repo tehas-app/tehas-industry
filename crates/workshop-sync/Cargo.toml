@@ -8,8 +8,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# Every program is started by its `program`, without a group of ours.
-bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
 gate-client = { path = "../gate-client" }
@@ -32,6 +30,7 @@ workshop-sessions = { path = "../workshop-sessions" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
