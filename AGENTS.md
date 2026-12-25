@@ -30,8 +30,12 @@ priority between them. tehas is a separate product in its own repository.
 
 ## Releasing industry
 
-A release of industry is a tag `vX.Y.Z` on a commit of main. Pushing the tag
-runs `.github/workflows/release.yml`: its job `gate` runs the checks, `build`
+A release of industry is a tag `vX.Y.Z` on a commit of main. An alpha or a beta
+may be on a commit of its minor's branch, `vX.Y`, and so may the candidate and
+the final of a patch, once main holds a candidate or a final of a later minor
+and the patch holds the last published final of its own. Keep the branch until
+the release is out: without it the tag is refused. An admin of the repository
+pushes the tag, which runs `.github/workflows/release.yml`: its job `gate` runs the checks, `build`
 builds the programs and packs them, and `release` signs the packs and publishes
 them. The release is built on one machine and signed and published on another.
 `millwright-release` is about a factory's product, not this. The steps, in
@@ -59,9 +63,23 @@ order:
    the storage, the packs of a new build are refused there: after the seven
    days a person takes the files of a tag that was never published out of the
    storage, or the next version is tagged. A publication that failed can
-   leave a draft on GitHub's page: delete it, then rerun `release`. For a
+   leave a draft on GitHub's page: delete it, then rerun `release`. Each job
+   checks that it works on the tagged commit, and `release` asks GitHub for the
+   tag's commit again before it publishes. When the tag names another commit by
+   then, files in the storage or a draft can be left, and the run says so. For a
    final, `latest` in the storage names the tag before GitHub's page does, so
    finish such a release and do not leave it.
+   **Before you approve a release run**, look yourself; green jobs do not show this:
+   the run is of the workflow `release`; its commit is the one meant to be tagged;
+   in your own clone, after a fetch, that commit is on `origin/main`, or on
+   `origin/vX.Y` for an alpha, a beta or a patch of an older minor;
+   `.github/workflows/release.yml` of that commit is the one you know; you read
+   `git log <last final>..<commit>`, and every commit in it came by a pull request
+   you know; the attempt is 1, or you know why not.
+
+   Before you approve a patch from `vX.Y`: the branch and the `v*` tags are
+   protected, and you read `git log <last final>..<commit>`; every commit in it
+   came by a pull request you know.
 4. **Host upgrades are the owner's.** An agent never runs `industry upgrade`
    or `industry factory upgrade` on a host.
 5. **Re-read the pull request before every push.** After any long local step

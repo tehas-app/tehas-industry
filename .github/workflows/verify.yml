@@ -94,7 +94,7 @@ jobs:
             mkdir -p "$root"
             find "$root" -maxdepth 1 -name '.new.*' -mmin +120 -exec rm -rf {} +
             new=$(mktemp -d "$root/.new.XXXXXX")
-            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
               -o "$new/node.tar.xz" \
               "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
             echo "$NODE_SHA256  $new/node.tar.xz" | sha256sum -c -
