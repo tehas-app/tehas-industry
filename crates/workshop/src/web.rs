@@ -3325,9 +3325,9 @@ impl App {
 
     /// The answer of annex `annex`'s view site (#2528): read from its copy
     /// in [`annex_view::FOLDER`] when this workshop serves it, at the tag
-    /// the settings clone pins now, framed only by the landing site and
-    /// the factories' sites. No session is read and no cookie set. With
-    /// [`annex_view::UNDER_WAY`] answers under way it is a 503 at once.
+    /// the settings clone pins now, framed only by the landing site. No
+    /// session is read and no cookie set. With [`annex_view::UNDER_WAY`]
+    /// answers under way it is a 503 at once.
     fn annex_view(&self, annex: &str, req: &AxumRequest) -> Response<Out> {
         let Ok(place) = Arc::clone(&self.view_places).try_acquire_owned() else {
             return try_again("Too many view files are under way. Try again in a moment.");
@@ -3344,22 +3344,14 @@ impl App {
                 .map_or(std::path::Path::new(annex_view::FOLDER), |d| d.as_path());
             (dir, pinned)
         });
-        let ancestors: Vec<String> = self
-            .landing_site()
-            .map(|landing| {
-                let factories = self
-                    .board
-                    .tabs
-                    .keys()
-                    .filter_map(|f| settings::dashboard_origin(&landing, f));
-                std::iter::once(landing.clone()).chain(factories).collect()
-            })
-            .unwrap_or_default();
         annex_view::answer(
             views,
             annex,
             &annex_view::Ask::of(req),
-            &ancestors,
+            annex_view::Named {
+                own: self.view_site(annex).as_deref(),
+                landing: self.landing_site().as_deref(),
+            },
             Some(place),
         )
     }

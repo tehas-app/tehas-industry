@@ -430,7 +430,7 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
             Some((views, pinned)),
             annex,
             &super::annex_view::Ask::get(path),
-            &[],
+            super::annex_view::Named::default(),
             None,
         )
     };
