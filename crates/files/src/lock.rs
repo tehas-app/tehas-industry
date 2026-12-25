@@ -6,7 +6,9 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::clock;
 
 /// Why a lock was not taken.
 #[derive(Debug)]
@@ -59,6 +61,13 @@ impl Default for Lock {
     }
 }
 
+/// What a lock file says of the run that took it last, for a line that names
+/// the holder. Empty where nobody wrote one.
+pub fn holder(path: &str) -> String {
+    let said = fs::read_to_string(path).unwrap_or_default();
+    said.trim().to_owned()
+}
+
 impl Lock {
     /// The lock [`lock_as`] takes.
     pub const fn new() -> Lock {
@@ -94,6 +103,19 @@ impl Lock {
         }
     }
 
+    /// [`Lock::take`], its folder made and the file written with who holds it
+    /// now, `who` and this process, for [`holder`].
+    pub fn take_as(&self, path: &Path, who: &str) -> Result<Held, Locked> {
+        let failed = |e: std::io::Error| Locked::Failed(format!("{}: {e}", path.display()));
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(failed)?;
+        }
+        let held = self.take(path)?;
+        let holder = format!("{who}, process {}\n", std::process::id());
+        fs::write(path, holder).map_err(failed)?;
+        Ok(held)
+    }
+
     /// Take the lock on the file at `path`. It lasts as long as the
     /// returned value lives.
     pub fn take(&self, path: &Path) -> Result<Held, Locked> {
@@ -115,12 +137,14 @@ impl Lock {
             .mode(self.mode)
             .open(path)
             .map_err(failed)?;
-        let started = Instant::now();
+        let started = clock::now();
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Held(file)),
                 Err(TryLockError::WouldBlock) => match self.wait {
-                    Some(w) if started.elapsed() < w.bound => std::thread::sleep(w.step),
+                    Some(w) if clock::now().saturating_sub(started) < w.bound => {
+                        clock::sleep(w.step)
+                    }
                     _ => return Err(Locked::Held(path.display().to_string())),
                 },
                 Err(TryLockError::Error(e)) => return Err(failed(e)),

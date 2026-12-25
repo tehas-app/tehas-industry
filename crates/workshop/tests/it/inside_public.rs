@@ -37,6 +37,8 @@ const CHAT: &str = "chat.example.org";
 const HOST_SITE: &str = "acme-web-host.example.org";
 const VIEW_SITE: &str = "obeya-view.example.org";
 const SENDER_KEY: &str = "sender-key-made-up";
+/// The key of a second sender.
+const OTHERS_KEY: &str = "others-key-made-up";
 pub(crate) const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 pub(crate) const KEY: [(&str, &str); 2] = [
     ("x-industry-annex", "obeya"),
@@ -90,11 +92,15 @@ pub(crate) async fn workshop() -> (Workshop, String) {
     let access = AnnexAccess::new("http://memo.tehas".to_owned(), [FACTORY.to_owned()]);
     w.app
         .annexes_with(BTreeMap::from([("memo".to_owned(), access)]));
-    w.app.senders_with(vec![Sender {
-        name: "work-session".into(),
-        key: redact::Secret::new(SENDER_KEY),
+    let sender = |name: &str, key| Sender {
+        name: name.into(),
+        key: redact::Secret::new(key),
         factories: BTreeSet::from([FACTORY.to_owned()]),
-    }]);
+    };
+    w.app.senders_with(vec![
+        sender("work-session", SENDER_KEY),
+        sender("night-session", OTHERS_KEY),
+    ]);
     let person = w.person.clone().unwrap();
     let world = World::new()
         .private()
@@ -980,12 +986,13 @@ async fn an_annex_s_stream_comes_event_by_event() {
 }
 
 /// How many connections the port keeps for those with no good key yet, one
-/// annex, its event streams, all the annexes, and the senders, in a process of
-/// 1024 descriptors as a test is.
+/// annex, its event streams, all the annexes, and how many calls one sender and
+/// all of them may have open, in a process of 1024 descriptors as a test is.
 const NEW: usize = 32;
 const ONE_ANNEX: usize = 128;
 const STREAMS: usize = 96;
 const ANNEXES: usize = 256;
+const ONE_SENDER: usize = 8;
 const SENDERS: usize = 16;
 
 /// The head of a call on the port, which a body of nine bytes follows when it
@@ -1001,8 +1008,6 @@ fn head((method, host, path): (&str, &str, &str), headers: &[(&str, &str)]) -> S
     head + "\r\n"
 }
 
-const BEARER: [(&str, &str); 1] = [("authorization", "Bearer sender-key-made-up")];
-
 /// What an annex, or a sender, asks that is answered with a good key alone.
 fn serves(key: &[(&str, &str); 2]) -> String {
     head(
@@ -1012,8 +1017,35 @@ fn serves(key: &[(&str, &str); 2]) -> String {
 }
 
 fn message() -> String {
+    message_by(SENDER_KEY)
+}
+
+/// [`message`] with the key of another sender, say.
+fn message_by(key: &str) -> String {
     let path = format!("/api/{FACTORY}/messages/nobody-sent-it");
-    head(("GET", CHAT, &path), &BEARER)
+    let bearer = format!("Bearer {key}");
+    head(("GET", CHAT, &path), &[("authorization", &bearer)])
+}
+
+/// A message of the sender with `key` whose body does not come to its end.
+async fn open_message(w: &Workshop, key: &str) -> TcpStream {
+    let path = format!("/api/{FACTORY}/messages");
+    let bearer = format!("Bearer {key}");
+    let call = head(("POST", CHAT, &path), &[("authorization", &bearer)]) + "{";
+    let mut stream = TcpStream::connect(w.annexes).await.unwrap();
+    stream.write_all(call.as_bytes()).await.unwrap();
+    stream
+}
+
+/// Asks `call` until it is answered with `status`.
+async fn until_answered(w: &Workshop, call: &str, status: u16) {
+    let answered = async {
+        while called(w, call).await.0 != Some(status) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let answered = tokio::time::timeout(Duration::from_secs(20), answered).await;
+    answered.unwrap_or_else(|_| panic!("never answered {status}: {call}"));
 }
 
 /// The status of the next answer on `stream`, whose body comes with it, or
@@ -1049,8 +1081,9 @@ async fn unfinished(w: &Workshop, key: &[(&str, &str); 2]) -> TcpStream {
 }
 
 /// An annex has its places and all of them theirs, whatever they send, and the
-/// senders have their own. Of an annex's, its event streams leave some for its
-/// other calls. A place is free once its call and its connection end.
+/// senders have their own, of which one sender leaves some for the next. Of an
+/// annex's, its event streams leave some for its other calls. An annex's place
+/// is free once its call and its connection end.
 #[tokio::test]
 async fn no_annex_takes_the_places_of_others() {
     let (w, cookie) = workshop().await;
@@ -1087,35 +1120,48 @@ async fn no_annex_takes_the_places_of_others() {
     }
     assert_eq!(called(&w, &serves(&KEY)).await.0, Some(503));
     let mut senders = Vec::new();
-    for _ in 0..SENDERS {
-        let (said, stream) = called(&w, &message()).await;
-        assert_eq!(said, Some(404), "{}", senders.len());
-        senders.push(stream);
+    for key in [SENDER_KEY, OTHERS_KEY] {
+        assert_eq!(called(&w, &message_by(key)).await.0, Some(404), "{key}");
+        for _ in 0..ONE_SENDER {
+            senders.push(open_message(&w, key).await);
+        }
+        until_answered(&w, &message_by(key), 503).await;
     }
-    let (said, mut one_more) = called(&w, &message()).await;
-    assert_eq!(said, Some(503));
-    // Each of theirs is answered on, and the one refused once there is room.
-    for stream in &mut senders {
-        stream.write_all(message().as_bytes()).await.unwrap();
-        assert_eq!(status(stream).await, Some(404));
-    }
+    assert_eq!(senders.len(), SENDERS);
     drop(senders);
     drop(obeya.pop());
-    let free = async {
-        loop {
-            one_more.write_all(message().as_bytes()).await.unwrap();
-            if status(&mut one_more).await == Some(404) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        while called(&w, &serves(&KEY)).await.0 != Some(200) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let free = tokio::time::timeout(Duration::from_secs(20), free).await;
-    free.expect("the places are not free again");
+    until_answered(&w, &message(), 404).await;
+    until_answered(&w, &serves(&KEY), 200).await;
     assert_eq!(memo.len(), ONE_ANNEX);
+}
+
+/// A sender with no call open is answered, whoever used the connection before
+/// and however many calls the senders had: each closes after its answer and
+/// holds no place from then on.
+#[tokio::test]
+async fn a_sender_with_no_call_open_is_answered() {
+    let (w, _) = workshop().await;
+    // The connections of an annex that rest, as Caddy keeps them.
+    let mut rest = Vec::new();
+    for n in 0..SENDERS * 2 {
+        let (said, stream) = called(&w, &serves(&KEY)).await;
+        assert_eq!(said, Some(200), "{n}");
+        rest.push(stream);
+    }
+    for (n, stream) in rest.iter_mut().enumerate() {
+        let key = [SENDER_KEY, OTHERS_KEY][n % 2];
+        stream.write_all(message_by(key).as_bytes()).await.unwrap();
+        let mut said = String::new();
+        let all = stream.read_to_string(&mut said);
+        let all = tokio::time::timeout(Duration::from_secs(20), all).await;
+        all.expect("it stays open").unwrap();
+        assert!(said.starts_with("HTTP/1.1 404 "), "{n}: {said}");
+        assert!(said.contains("\r\nconnection: close\r\n"), "{n}: {said}");
+    }
+    // The first call of one is as good as the last.
+    for n in 0..SENDERS * 2 {
+        assert_eq!(called(&w, &message()).await.0, Some(404), "{n}");
+    }
 }
 
 /// A body of which nothing comes for half a minute is one that cannot be read,
@@ -1134,15 +1180,15 @@ async fn a_body_that_stops_coming_ends_the_call() {
 }
 
 /// Connections that say nothing, and those whose head never ends, make no room
-/// scarce for a call with a good key; nor is one that had such a call closed
-/// for them while it rests.
+/// scarce for a call with a good key; nor is one that had an annex's call
+/// closed for them while it rests.
 #[tokio::test]
 async fn those_with_no_key_shut_nobody_out() {
     let (w, _) = workshop().await;
     let mut rests = Vec::new();
-    for call in [serves(&KEY), serves(&MEMO_KEY), message()] {
+    for call in [serves(&KEY), serves(&MEMO_KEY)] {
         let (said, stream) = called(&w, &call).await;
-        assert!(matches!(said, Some(200 | 404)), "{said:?}");
+        assert_eq!(said, Some(200));
         rests.push((call, said, stream));
     }
     let mut others = Vec::new();

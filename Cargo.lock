@@ -908,6 +908,7 @@ version = "0.1.0"
 dependencies = [
  "argv-owners",
  "base64",
+ "files",
  "flate2",
  "net",
  "provision",

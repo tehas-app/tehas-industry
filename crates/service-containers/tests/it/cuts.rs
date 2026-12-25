@@ -11,13 +11,15 @@ use std::sync::{Arc, Mutex};
 
 use provision::{Call, Ended, FakeMachines, GuestPath, Keep, Ran, Said, Service, Target};
 use provision::{Fault, Op, Refusal, Times};
+use service_containers::names;
 use service_containers::workshop::{
-    PROGRAM, PROGRAM_USER, ServedBy, annexes_unheard, nobody_answers, people_wait, program_units,
+    Alone, PROGRAM, PROGRAM_USER, SECRETS, ServedBy, Stop, alone, annexes_led_past,
+    annexes_unheard, nobody_answers, people_wait, program_units,
 };
 
 use crate::common::Fake;
 use crate::common::fake::{exec_text, shown};
-use crate::program::{run_served_by, stand_ins, with_a_sender};
+use crate::program::{run_saying, run_served_by, stand_ins, with_a_sender};
 use crate::workshop::{World, fake, fix_repo_answers, fresh, full_world, host_answers, made};
 
 const UNITS: &str = "/etc/systemd/system";
@@ -29,6 +31,11 @@ const SERVICE: &str = "industry-interface.service";
 const WORKSHOP: &str = "industry-workshop.service";
 /// Caddy's way to the annexes' port.
 const TO_THE_PORT: &str = "port 811\n";
+/// What a run says of the time until the workshop has its sockets.
+const AMISS: &str =
+    "annexes and senders get no answer, everyone shares the sign-ins of one address";
+/// The step in which Caddy starts with the names.
+const CADDY_STARTS: &str = "Caddy: the factories' names";
 
 type Files = BTreeMap<GuestPath, Vec<u8>>;
 
@@ -340,9 +347,59 @@ fn runs(
     by: ServedBy,
     cut: Option<&Cut>,
 ) -> (Result<(), String>, Vec<Cut>) {
+    acts(state, w, cut, |f| creates(f, w, by))
+}
+
+/// One run of `create`. Where it hands the workshop its sockets, people are
+/// answered as before until the stop: Caddy changes right before it. The run
+/// says what is amiss until the workshop is back, before Caddy changes, and
+/// before anything else where Caddy has changed already.
+fn creates(f: &Fake, w: &World, by: ServedBy) -> Result<(), Stop> {
+    let changes = || {
+        let calls = f.port().calls();
+        calls.iter().filter(|c| !shown(c).0).count()
+    };
+    let has = |path: &str| {
+        let path = GuestPath::new(path).unwrap();
+        let on = Target::Service(Service::Workshop);
+        f.port().files(&on).contains_key(&path)
+    };
+    let turns = by == ON && !has(HANDS_OVER);
+    let there = !f
+        .port()
+        .files(&Target::Service(Service::Workshop))
+        .is_empty();
+    let amiss = turns && caddy_leads(w) && there;
+    let mut said: Vec<(String, usize)> = Vec::new();
+    let done = run_saying(by, f, w, &mut |line| {
+        said.push((line.to_owned(), changes()));
+    });
+    let at = |what: &str| said.iter().position(|(line, _)| line.contains(what));
+    let told = said.iter().filter(|(line, _)| line.contains(AMISS));
+    assert!(told.count() <= usize::from(turns), "{said:#?}");
+    if amiss {
+        let (_, changed) = &said[at(AMISS).expect("it says what is amiss")];
+        assert_eq!(*changed, 0, "{said:#?}");
+    }
+    if turns && let Some(caddy) = at(CADDY_STARTS) {
+        let next = said[caddy + 1..].iter().find(|(l, _)| !l.contains("Caddy"));
+        let stops = next.is_none_or(|(line, _)| line.contains("stop the workshop"));
+        assert!(stops, "{said:#?}");
+    }
+    done
+}
+
+/// One run on `state`, `cut` or whole: whether it went through, and every place
+/// at which it could have been cut.
+fn acts(
+    state: &mut State,
+    w: &World,
+    cut: Option<&Cut>,
+    run: impl FnOnce(&Fake) -> Result<(), Stop>,
+) -> (Result<(), String>, Vec<Cut>) {
     let shared = Arc::new(Mutex::new(state.clone()));
     let f = host(&shared, w, cut);
-    let done = run_served_by(by, &f, w).map(|_| ());
+    let done = run(&f);
     let failed = |line: &str| matches!(cut, Some(Cut::Host(at)) if line == at);
     let ran = f.ran();
     let mut cuts = Vec::new();
@@ -388,6 +445,30 @@ fn runs(
     }
     let done = done.map_err(|stop| format!("{stop:?}"));
     (done, cuts)
+}
+
+/// Whether the host's names send the annexes to their port.
+fn caddy_leads(w: &World) -> bool {
+    std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile"))
+        .is_ok_and(|names| names.contains(TO_THE_PORT))
+}
+
+/// The lock of the workshop's container, as `init` takes it.
+fn init(w: &World) -> Alone {
+    alone(&w.l, "init").unwrap()
+}
+
+/// The names written as `init` and an annex's apply write them, in a release
+/// whose program gets the people's address: Caddy leads to the annexes' port
+/// where the workshop has it, and nowhere else.
+fn names_go_with_the_workshop(state: &mut State, w: &World, what: &str) {
+    let write = |f: &Fake| {
+        let s = provision::layout::load_settings(&w.l, &w.repo).unwrap();
+        names::write_until(ON, f, &w.l, &init(w), "example", &s, &mut |_| {}).map(|_| ())
+    };
+    let (done, _) = acts(state, w, None, write);
+    done.unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(caddy_leads(w), state.has(HANDS_OVER), "{what}: the names");
 }
 
 /// What holds at every moment between two steps.
@@ -504,6 +585,16 @@ fn cut_everywhere(before: &[ServedBy], to: ServedBy, changed: bool) {
             done.unwrap_or_else(|e| panic!("{what}, then {next:?}: {e}"));
             is_whole(&again, next, &format!("{what}, then {next:?}"));
         }
+        if to == ON {
+            put_back(&w.l.root, &left);
+            let what = format!("{what}, then the names");
+            let mut named = at.clone();
+            names_go_with_the_workshop(&mut named, &w, &what);
+            holds(&named, &w, to, &what);
+            let (done, _) = runs(&mut named, &w, to, None);
+            done.unwrap_or_else(|e| panic!("{what}: {e}"));
+            is_whole(&named, to, &what);
+        }
         seen = Some((at, left));
     }
 }
@@ -524,6 +615,140 @@ fn a_first_run_with_it_off_cut_anywhere() {
 #[test]
 fn a_run_that_turns_it_on_cut_anywhere() {
     cut_everywhere(&[OFF], ON, false);
+}
+
+/// The run that turns it on writes Caddy's names once all else stands: from
+/// Caddy's start on the next step in the container stops the workshop, which
+/// comes back with its sockets. The run says before it what is amiss till then.
+/// The next run has nothing to turn.
+#[test]
+fn the_names_change_right_before_the_workshop_stops() {
+    let w = named_world();
+    let mut state = State::new();
+    runs(&mut state, &w, OFF, None).0.unwrap();
+    let was = tree(&w.l.root);
+    let shared = Arc::new(Mutex::new(state.clone()));
+    let f = host(&shared, &w, None);
+    let said = run_served_by(ON, &f, &w).unwrap();
+    let ran = f.ran();
+    let at = |what: &str| ran.iter().position(|line| line.contains(what)).unwrap();
+    let caddy = at("systemctl restart caddy");
+    let next = ran[caddy + 1..].iter().find(|l| l.contains("workshop"));
+    let next = next.unwrap();
+    assert!(
+        next.contains(&format!("systemctl stop {WORKSHOP}")),
+        "{next}: {ran:#?}"
+    );
+    assert!(at("industry-workshop-relay.service") < caddy, "{ran:#?}");
+    let told = |said: &[String]| said.iter().position(|l| l.contains(AMISS));
+    let starts = said.iter().position(|l| l == CADDY_STARTS);
+    assert!(told(&said).unwrap() < starts.unwrap(), "{said:#?}");
+
+    put_back(&w.l.root, &was);
+    runs(&mut state, &w, ON, None).0.unwrap();
+    // The workshop knows Caddy by the word that Caddy sends from here on.
+    let word = std::fs::read_to_string(w.l.root.join("etc/caddy/industry-workshop.word")).unwrap();
+    let word = word.trim_end().rsplit(' ').next().unwrap();
+    let at = format!("{SECRETS}/{}", settings::bridge::CALLER_WORD);
+    let given = &state.files[&GuestPath::new(&at).unwrap()];
+    assert_eq!(String::from_utf8_lossy(given), format!("{word}\n"));
+
+    let f = host(&Arc::new(Mutex::new(state)), &w, None);
+    let said = run_served_by(ON, &f, &w).unwrap();
+    assert_eq!(told(&said), None, "{said:#?}");
+    let applied = "workshop's files, programs and skills: already applied";
+    assert!(said.iter().any(|l| l == applied), "{said:#?}");
+}
+
+/// At every line of the run that turns it on an `init` finds the container
+/// taken, and the names it writes when it has it lead to the port.
+#[test]
+fn an_init_beside_the_run_that_turns_it_on_leaves_its_names() {
+    let w = named_world();
+    let mut state = State::new();
+    runs(&mut state, &w, OFF, None).0.unwrap();
+    let mut lines = 0;
+    let (done, _) = acts(&mut state, &w, None, |f| {
+        run_saying(ON, f, &w, &mut |line| {
+            lines += 1;
+            let Err(Stop::Failed(why)) = alone(&w.l, "init") else {
+                panic!("init has it at: {line}");
+            };
+            assert!(why.contains("industry workshop create, process "), "{why}");
+        })
+    });
+    done.unwrap();
+    assert!(lines > 10, "{lines}");
+    let (done, _) = acts(&mut state, &w, None, |f| {
+        let s = provision::layout::load_settings(&w.l, &w.repo).unwrap();
+        names::write_until(ON, f, &w.l, &init(&w), "example", &s, &mut |_| {}).map(|_| ())
+    });
+    done.unwrap();
+    is_whole(&state, ON, "init after it");
+    assert!(caddy_leads(&w));
+}
+
+/// A workshop with its sockets and Caddy's names of before is told apart, and
+/// the next run puts it right.
+#[test]
+fn names_that_lead_past_the_sockets_are_seen_and_written_again() {
+    let w = named_world();
+    let mut state = State::new();
+    runs(&mut state, &w, OFF, None).0.unwrap();
+    let old = tree(&w.l.root);
+    let past = |state: &State| {
+        let f = host(&Arc::new(Mutex::new(state.clone())), &w, None);
+        annexes_led_past(&f, &w.l)
+    };
+    assert!(!past(&state), "it has no sockets");
+    runs(&mut state, &w, ON, None).0.unwrap();
+    assert!(!past(&state), "whole");
+    put_back(&w.l.root, &old);
+    assert!(!caddy_leads(&w) && past(&state));
+    runs(&mut state, &w, ON, None).0.unwrap();
+    assert!(!past(&state));
+    is_whole(&state, ON, "after names of before");
+}
+
+/// A workshop that lost its sockets is handed them again, whatever the record of
+/// what a run applied says.
+#[test]
+fn a_workshop_without_its_sockets_is_handed_them() {
+    for runs_still in [true, false] {
+        let w = named_world();
+        let mut state = State::new();
+        runs(&mut state, &w, ON, None).0.unwrap();
+        state.files.remove(&GuestPath::new(HANDS_OVER).unwrap());
+        if !runs_still {
+            state.shop = Shop::Down;
+        }
+        runs(&mut state, &w, ON, None).0.unwrap();
+        is_whole(&state, ON, "its sockets gone");
+    }
+}
+
+/// Where the container does not say whether the workshop has its sockets, the
+/// names lead where they led.
+#[test]
+fn names_stay_where_the_container_does_not_answer() {
+    for (runs_before, by) in [(&[OFF][..], OFF), (&[OFF, ON][..], ON)] {
+        for op in [Op::State, Op::Read] {
+            let w = named_world();
+            let mut state = State::new();
+            for by in runs_before {
+                runs(&mut state, &w, *by, None).0.unwrap();
+            }
+            let was = caddy_leads(&w);
+            assert_eq!(was, by == ON);
+            let f = host(&Arc::new(Mutex::new(state)), &w, None);
+            let fault = Fault::Refused(Refusal::Invalid, Said::new("no answer"));
+            f.port().fail(op, Times::Always, fault);
+            let s = provision::layout::load_settings(&w.l, &w.repo).unwrap();
+            // It may refuse to write them, too.
+            let _ = names::write_until(ON, &f, &w.l, &init(&w), "example", &s, &mut |_| {});
+            assert_eq!(caddy_leads(&w), was, "{by:?} {op:?}");
+        }
+    }
 }
 
 #[test]

@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::http::header::{COOKIE, HOST};
+use axum::http::header::{CONNECTION, COOKIE, HOST, HeaderValue};
 use axum::http::{Extensions, Request, StatusCode};
 use axum::response::Response;
 use hyper::body::Incoming;
@@ -66,8 +66,10 @@ pub const PROGRAMS_CALLS: usize = 992 + 160 + 512 + 192 + 257 + 256 + 64;
 /// a page open, all under its one name, and asks its other calls beside them.
 /// With [`DESCRIPTORS`] an annex has 512 connections, of which 384 may be
 /// streams, so a call always finds one of the other 128. All the annexes have
-/// 1024 and the senders 16, which no annex can take. With fewer descriptors
-/// the annexes' numbers are smaller in proportion. The 32 with no good key yet
+/// 1024. The senders may have 16 calls open, which no annex can take, and one
+/// sender 8 of them: another's message finds a place while it alone holds all
+/// it can. Two together can hold all 16. With fewer descriptors the annexes'
+/// numbers are smaller in proportion. The 32 with no good key yet
 /// are enough for Caddy, which sends a call soon on most it opens.
 ///
 /// Caddy closes a connection it does not use after two minutes, also one that
@@ -87,6 +89,7 @@ const fn limits(descriptors: usize) -> Limits {
             one_annex: annexes / 2,
             streams: annexes / 2 / 4 * 3,
             annexes,
+            one_sender: 8,
             senders: 16,
         },
         head: Duration::from_secs(150),
@@ -260,7 +263,7 @@ impl FullSaid {
 }
 
 /// The answer of one call on `connection`, whose place is its caller's from
-/// the first good key on.
+/// the first good key on. A sender's is closed after it.
 async fn answer(
     app: Arc<App>,
     connection: &Connection,
@@ -276,6 +279,7 @@ async fn answer(
     parts.extensions = Extensions::new();
     let req = Request::from_parts(parts, Body::new(Paced::new(body, body_within)));
     let who = app.asks(&req).filter(|_| known);
+    let from_sender = matches!(who, Some(Asks::Sender { .. }));
     if let Some((who, Err(why))) = who.map(|who| (who, connection.is_of(who))) {
         let (what, title) = match why {
             Full::Share => (
@@ -290,7 +294,7 @@ async fn answer(
         if full.is_said(Instant::now()) {
             let who = match who {
                 Asks::Annex { name, .. } => format!("the annex {name}"),
-                Asks::Sender => "the senders".to_owned(),
+                Asks::Sender { name } => format!("the sender {name}"),
             };
             eprintln!(
                 "industry-workshop: the annexes' port: {who} asked with all the {what} open that are theirs"
@@ -302,10 +306,17 @@ async fn answer(
         true => app.keyed(req).await,
         false => None,
     };
-    says_served_apis(match answer {
+    let mut answer = says_served_apis(match answer {
         Some(answer) => answer,
         None => nothing().await,
-    })
+    });
+    // Its places are for open calls: one that rests, whoever opened it, would
+    // keep the next call out.
+    if from_sender {
+        let close = HeaderValue::from_static("close");
+        answer.headers_mut().insert(CONNECTION, close);
+    }
+    answer
 }
 
 /// The whole answer, as bytes, of a connection whose call is not read.
@@ -515,17 +526,18 @@ mod tests {
                 one_annex,
                 streams,
                 annexes,
+                one_sender,
                 senders,
                 new,
             } = limits(descriptors).most;
-            [one_annex, streams, annexes, senders, new]
+            [one_annex, streams, annexes, one_sender, senders, new]
         };
         for much in [4096, 524_288, usize::MAX] {
-            assert_eq!(of(much), [512, 384, 1024, 16, 32]);
+            assert_eq!(of(much), [512, 384, 1024, 8, 16, 32]);
             assert_eq!(few(much), None);
         }
-        assert_eq!(of(4095), [511, 381, 1023, 16, 32]);
-        assert_eq!(of(1024), [128, 96, 256, 16, 32]);
+        assert_eq!(of(4095), [511, 381, 1023, 8, 16, 32]);
+        assert_eq!(of(1024), [128, 96, 256, 8, 16, 32]);
         let said = few(1024).unwrap();
         for part in [
             "1024 files, not 4096",

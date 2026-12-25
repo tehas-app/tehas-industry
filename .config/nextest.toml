@@ -1,6 +1,6 @@
 # The words of these tests stand at the end of a run though they are green: a
 # machine that makes no network namespace for a plain user cannot ask the real
-# nft, and they say so there.
+# nft, and one without Caddy not the real Caddy, and they say so there.
 [[profile.default.overrides]]
-filter = 'test(=workshop::fence::the_file_loads_over_itself_with_one_brace_on_a_line) or test(=workshop::fence::the_annexes_port_is_open_to_all_but_the_fenced)'
+filter = 'test(=annex_names::a_real_caddy_sends_each_where_the_file_says) or test(=workshop::fence::the_file_loads_over_itself_with_one_brace_on_a_line) or test(=workshop::fence::the_annexes_port_is_open_to_all_but_the_fenced)'
 success-output = "final"

@@ -74,7 +74,9 @@ use std::time::Duration;
 use crate::gone;
 use crate::machine;
 use crate::service;
-use crate::workshop::{CONTAINER, SECRETS, SERVED_BY, ServedBy, Stop, has_container, host_put};
+use crate::workshop::{
+    Alone, CONTAINER, SECRETS, SERVED_BY, ServedBy, Stop, has_container, host_put,
+};
 use files::{Held, Lock, Locked};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
@@ -439,9 +441,7 @@ fn caller_word<R: Runner>(
         }
     };
     let lacks = theirs.is_none();
-    let sent = std::fs::read_to_string(etc.join("Caddyfile"))
-        .is_ok_and(|text| text.contains(&format!("import {WORD_FILE}")));
-    if lacks && stands && sent {
+    if lacks && stands && sends_the_word(l) {
         if gives {
             let unit = "industry-workshop.service";
             let script = format!(
@@ -825,14 +825,34 @@ fn file(
 /// longer run, or no longer at its address, is stopped first, as its guard
 /// goes with this write. One run at a time, from that question to Caddy's
 /// start ([`alone`]).
+///
+/// `held` is the caller's lock of the workshop's container: who has the
+/// people's address is asked of it here, and a `workshop create` that hands it
+/// over writes the names of its own.
 pub fn write<R: Runner>(
     r: &R,
     l: &Layout,
+    held: &Alone,
     domain: &str,
     loaded: &Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, Stop> {
-    write_for(SERVED_BY, r, l, domain, loaded, false, say).map(|(changed, _)| changed)
+    write_until(SERVED_BY, r, l, held, domain, loaded, say)
+}
+
+/// [`write`], where `by` gets the people's address from `workshop create`:
+/// until that has given it, the names stay those of who has it now.
+pub fn write_until<R: Runner>(
+    by: ServedBy,
+    r: &R,
+    l: &Layout,
+    _held: &Alone,
+    domain: &str,
+    loaded: &Loaded,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, Stop> {
+    let by = crate::workshop::served_now(by, r, l);
+    write_for(by, r, l, domain, loaded, false, say).map(|(changed, _)| changed)
 }
 
 /// [`write`], where `by` has the people's address, and with a workshop the
@@ -873,6 +893,26 @@ pub(crate) fn write_for<R: Runner>(
     let changed = put_names(r, l, &text, sites.chat.is_some(), gives, say).map_err(Stop::Failed)?;
     stopped.forget().map_err(Stop::Failed)?;
     Ok(changed)
+}
+
+/// Whether Caddy sends the word: the workshop answers people, and knows
+/// Caddy by it.
+pub(crate) fn sends_the_word(l: &Layout) -> bool {
+    std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile"))
+        .is_ok_and(|text| text.contains(&format!("import {WORD_FILE}")))
+}
+
+/// The word [`write_for`] will give a run that `gives` it, before the names
+/// are written.
+pub(crate) fn word_for<R: Runner>(
+    r: &R,
+    l: &Layout,
+    domain: &str,
+    loaded: &Loaded,
+    say: &mut impl FnMut(&str),
+) -> Result<CallerWord, Stop> {
+    let _alone = settled(l, Some(domain), loaded, say)?;
+    caller_word(r, l, true, say).map_err(Stop::Failed)
 }
 
 /// Takes away the record of what Caddy last started with.

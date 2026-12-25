@@ -306,27 +306,37 @@ fn the_gateway_key_goes_over_plain_http_only_to_a_local_address() {
 
 /// The relay's listener serves within the limits of `net::serve`: a head
 /// has its time, and a caller past the most is refused.
+///
+/// The clock stands while bytes are under way. The end of a connection may be
+/// late too: a program that another test of this process starts holds a copy of
+/// every socket until its own first step.
 #[tokio::test(start_paused = true)]
 async fn the_relay_serves_within_its_limits() {
     let relay = relay_to("http://127.0.0.1:9").await;
-    let mut held = Vec::new();
-    for _ in 0..net::RELAY_MOST {
-        let mut s = TcpStream::connect(relay).await.unwrap();
-        s.write_all(b"POST / HTTP/1.1\r\n").await.unwrap();
-        held.push(s);
-    }
     let soon = std::time::Duration::from_secs(3);
-    let mut past = TcpStream::connect(relay).await.unwrap();
-    past.write_all(ASK.as_bytes()).await.unwrap();
-    let mut got = String::new();
-    let end = tokio::time::timeout(soon, past.read_to_string(&mut got)).await;
-    assert!(end.is_ok(), "past the most and not refused");
+    let mut held = Vec::new();
+    // The callers are taken in their order, so the time of each one held runs
+    // once the one past them has its answer.
+    let refused = testing::standing(async {
+        for _ in 0..net::RELAY_MOST {
+            let mut s = TcpStream::connect(relay).await.unwrap();
+            s.write_all(b"POST / HTTP/1.1\r\n").await.unwrap();
+            held.push(s);
+        }
+        let mut past = TcpStream::connect(relay).await.unwrap();
+        past.write_all(ASK.as_bytes()).await.unwrap();
+        let mut got = String::new();
+        let end = tokio::time::timeout(soon, past.read_to_string(&mut got)).await;
+        end.map(|_| got)
+    });
     assert_eq!(
-        *got,
+        *refused.await.expect("past the most and not refused"),
         *net::refusal("text/plain; charset=utf-8", net::TOO_MANY)
     );
+    tokio::time::sleep(net::HEAD_TIME + soon).await;
     for s in &mut held {
-        let end = tokio::time::timeout(net::HEAD_TIME + soon, s.read(&mut [0; 9])).await;
+        let mut rest = [0; 9];
+        let end = testing::standing(tokio::time::timeout(soon, s.read(&mut rest))).await;
         assert_eq!(end.expect("open past the head's time").unwrap(), 0);
     }
 }

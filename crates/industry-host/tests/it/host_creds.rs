@@ -5,13 +5,14 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use industry_host::creds::{doubts, layer, list, names, set, set_value, unset, unset_line};
+use industry_host::creds::{doubts, layer, list, names, set, set_value};
 use provision::create::Runner;
 use provision::layout::Layout;
 use provision::{
     Call, Ended, FakeMachines, Fault, GuestPath, Op, Output, Presence, Ran, Refusal, Said, Service,
     Target, Times,
 };
+use service_containers::workshop::{Alone, alone};
 
 struct Fake {
     /// What `systemd-creds decrypt` prints.
@@ -175,6 +176,36 @@ const SECRET: &str = "ghp_not_a_real_token_0123456789";
 
 fn host() -> Layout {
     Layout::under(Path::new("/nonexistent-host"))
+}
+
+/// [`industry_host::creds::unset`] on `l`, whose run holds the container of a
+/// host of its own: the one of `l` cannot be made.
+fn unset(
+    r: &Fake,
+    l: &Layout,
+    factory: Option<&str>,
+    names: &[&str],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let alone = held();
+    industry_host::creds::unset(r, l, Some(&alone), factory, names, say)
+}
+
+/// [`industry_host::creds::unset_line`], as [`unset`].
+fn unset_line(
+    r: &Fake,
+    l: &Layout,
+    factory: Option<&str>,
+    n: usize,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let alone = held();
+    industry_host::creds::unset_line(r, l, Some(&alone), factory, n, say)
+}
+
+fn held() -> Alone {
+    let dir = testing::TestDir::new("industry-unset");
+    alone(&Layout::under(&dir), "secrets unset").unwrap()
 }
 
 #[test]
@@ -2422,6 +2453,53 @@ fn an_unset_that_was_cut_before_its_restart_is_finished_by_the_next() {
         let e = unset(&r, &host(), None, &[name], &mut |_| {}).unwrap_err();
         assert!(e.contains("holds no copy of it"), "{e}");
         assert_eq!(restarted(&r), [unit], "{name}");
+    }
+}
+
+/// A `workshop create` that was killed took the record away, and a file it was
+/// putting comes to its place while the unset runs. The unset takes that one too.
+#[test]
+fn an_unset_takes_the_copy_that_a_killed_create_puts_late() {
+    for (name, files, unit) in copied() {
+        let r = holding(name, &[], Presence::Running);
+        provision::Machines::remove_file(&&r.port, &workshop(), &at(APPLIED)).unwrap();
+        let late = std::sync::Mutex::new(Some(files.clone()));
+        r.port.guest(move |_, run, _, there| {
+            if run.cmd.args().first().is_some_and(|a| a == "try-restart") {
+                for file in late.lock().unwrap().take().into_iter().flatten() {
+                    there.insert(at(&file), b"made-up-value\n".to_vec());
+                }
+            }
+            looked(run, there)
+        });
+        let mut said = Vec::new();
+        unset(&r, &host(), None, &[name], &mut |l| said.push(l.to_owned())).unwrap();
+        assert!(!left(&r).iter().any(|f| f.contains(name)), "{name}");
+        assert!(told_taken(&said, name), "{said:#?}");
+        // The program may have read it when it was started again.
+        assert_eq!(restarted(&r), [unit, unit], "{name}");
+    }
+}
+
+/// A new value of a secret the workshop has a copy of is not there yet: the
+/// words say what gives it, and that a create at work now may have read the one
+/// before. A secret it has no copy of, and another layer, need none.
+#[test]
+fn a_set_says_what_gives_the_workshop_the_value() {
+    let mcp = "INDUSTRY_MCP_KEY_ACME_WEB";
+    for (factory, name, told) in [
+        (None, mcp, true),
+        (Some("millwright"), mcp, true),
+        (Some("acme-web"), mcp, false),
+        (None, "GH_X", false),
+    ] {
+        let r = Fake::default();
+        let mut said = Vec::new();
+        let say = &mut |l: &str| said.push(l.to_owned());
+        set(&r, &host(), factory, name, "made-up", say).unwrap();
+        let words = "run sudo industry workshop create, after any that runs now";
+        let says = said.iter().any(|l| l.contains(words));
+        assert_eq!(says, told, "{factory:?} {name}: {said:#?}");
     }
 }
 

@@ -83,7 +83,7 @@ fn the_concierges_commands_are_unknown_commands() {
 fn main_gives_the_workshop_the_hosts_skills_record() {
     let main = include_str!("../../src/main.rs");
     let at = main
-        .find("fn workshop_create(")
+        .find("fn workshop_create<")
         .expect("main.rs has workshop_create");
     let end = at + 1 + main[at + 1..].find("\nfn ").unwrap();
     let body = &main[at..end];
@@ -97,4 +97,21 @@ fn main_gives_the_workshop_the_hosts_skills_record() {
         .find("service_containers::workshop::create(")
         .expect("workshop_create calls the container's create");
     assert!(read < given && given < create, "{body}");
+}
+
+/// What an upgrade asks of the release it puts in place: the file that its
+/// `workshop create` locks. Anybody may ask, and nothing is read or touched.
+#[test]
+fn the_release_names_the_lock_of_its_create() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["workshop", "lock"])
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let l = provision::layout::Layout::system();
+    let at = service_containers::workshop::lock_file(&l);
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(said, format!("{}\n", at.display()));
+    assert_eq!(said, "/run/industry-workshop.lock\n");
 }

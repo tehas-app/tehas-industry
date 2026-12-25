@@ -7,6 +7,7 @@ use settings::envfile::{problems, sets, value_of};
 
 use provision::create::Runner;
 use provision::layout::{Layout, USER};
+use service_containers::workshop::{Alone, Stop};
 use std::path::Path;
 
 /// The layer a factory's own secrets are in, or the shared one.
@@ -429,7 +430,14 @@ pub fn set<R: Runner>(
     }
     let layer = layer(factory);
     let kept = store(r, l, &layer, name, value, say)?;
-    restart_readers(r, &layer, say).map_err(|e| kept_at(e, &layer, kept.as_deref()))
+    restart_readers(r, &layer, say).map_err(|e| kept_at(e, &layer, kept.as_deref()))?;
+    if workshop_reads(&layer) && !service_containers::workshop::given(&[name]).is_empty() {
+        say(&format!(
+            "the workshop's container keeps the value it has of {name}: run sudo industry \
+             workshop create, after any that runs now"
+        ));
+    }
+    Ok(())
 }
 
 /// Write `name` as `value` in `layer`, and restart nothing. Where the copy of
@@ -458,9 +466,15 @@ fn store<R: Runner>(
 /// once, however many names go, so a run of removals does not hit systemd's
 /// start limit. When the layer sets none of the names, the copies that an
 /// earlier unset left in the workshop's container go ([`take_what_is_left`]).
+///
+/// Where the workshop reads the layer, whichever that is, all of it is done
+/// under the lock of its container: `held` by the caller, or taken here. A
+/// `workshop create` reads the layers under it as well, so none writes a value
+/// that this takes away.
 pub fn unset<R: Runner>(
     r: &R,
     l: &Layout,
+    held: Option<&Alone>,
     factory: Option<&str>,
     names_out: &[&str],
     say: &mut impl FnMut(&str),
@@ -469,6 +483,8 @@ pub fn unset<R: Runner>(
     if names_out.is_empty() {
         return Err("no name to remove".to_owned());
     }
+    let own = taken(l, &layer, held)?;
+    let alone = held.or(own.as_ref()).filter(|_| workshop_reads(&layer));
     let mut text = read(r, l, &layer)?;
     let there = names(&text);
     let mut problems = Vec::new();
@@ -488,7 +504,7 @@ pub fn unset<R: Runner>(
     }
     if !problems.is_empty() {
         if names_out.iter().all(|n| absent.contains(n)) {
-            return take_what_is_left(r, l, &layer, &text, &absent, say);
+            return take_what_is_left(r, l, alone, &layer, &text, &absent, say);
         }
         let left = service_containers::workshop::given(&absent);
         if workshop_reads(&layer) && !left.is_empty() {
@@ -506,7 +522,53 @@ pub fn unset<R: Runner>(
             gone.push(name);
         }
     }
-    take_out(r, l, &layer, &text, &gone, "names", say)
+    let gone = Gone {
+        what: "names",
+        each: &gone,
+    };
+    take_out(r, l, alone, &layer, &text, &gone, say)
+}
+
+/// The lock of the workshop's container for a removal from `layer`, where the
+/// workshop reads that and nobody holds it for this run yet.
+fn taken(l: &Layout, layer: &str, held: Option<&Alone>) -> Result<Option<Alone>, String> {
+    if held.is_some() || !workshop_reads(layer) {
+        return Ok(None);
+    }
+    let own = service_containers::workshop::alone(l, "secrets unset");
+    own.map(Some).map_err(|stop| {
+        let (Stop::Settings(why) | Stop::Failed(why)) = stop;
+        format!(
+            "{why}. {layer} is as it was: a key that is to go is good at the gateway, and \
+             wherever else it is taken, until this command has gone through"
+        )
+    })
+}
+
+/// Industry's keys for the workshop and the annexes: the shared layer with
+/// millwright's over it. A service manager gives a unit its credentials when
+/// it starts, and a unit that waited for the container's lock since would go
+/// by keys that have been taken back. So where `secrets` is the folder of the
+/// unit's own, `credentials`, on a host that `init` set up, both layers are
+/// decrypted again here, and nothing is read in that folder.
+pub fn keys_now<R: Runner>(
+    r: &R,
+    l: &Layout,
+    repo: &Path,
+    secrets: &Path,
+    credentials: Option<&Path>,
+) -> Result<String, String> {
+    if credentials != Some(secrets) || provision::layout::load(l)?.is_none() {
+        return provision::create::tokens(secrets, repo, settings::MILLWRIGHT);
+    }
+    let [shared, own] = workshop_layers();
+    let (shared, own) = (load(r, l, &shared)?, load(r, l, &own)?);
+    provision::create::tokens_of(
+        &l.credstore(),
+        shared.as_deref(),
+        own.as_deref(),
+        settings::MILLWRIGHT,
+    )
 }
 
 fn not_set(name: &str, layer: &str) -> String {
@@ -715,6 +777,7 @@ const NO_WORKSHOP: &str = "no workshop container here, so nothing was taken out 
 fn take_what_is_left<R: Runner>(
     r: &R,
     l: &Layout,
+    alone: Option<&Alone>,
     layer: &str,
     text: &str,
     absent: &[&str],
@@ -759,8 +822,8 @@ fn take_what_is_left<R: Runner>(
         .into_iter()
         .filter(|n| !set.iter().any(|(s, _)| s == n))
         .collect();
-    if !take.is_empty() {
-        match forget_copies(r, &take, say) {
+    if let Some(alone) = alone.filter(|_| !take.is_empty()) {
+        match forget_copies(r, alone, &take, say) {
             Ok(done) => {
                 for n in rest {
                     let twin = set.iter().find(|(s, _)| spellings(n).contains(s));
@@ -817,11 +880,14 @@ fn take_what_is_left<R: Runner>(
 pub fn unset_line<R: Runner>(
     r: &R,
     l: &Layout,
+    held: Option<&Alone>,
     factory: Option<&str>,
     n: usize,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let layer = unset_layer(factory)?;
+    let own = taken(l, &layer, held)?;
+    let alone = held.or(own.as_ref()).filter(|_| workshop_reads(&layer));
     let text = read(r, l, &layer)?;
     let told = |(line, i): (&str, usize)| i == n && unnamed(line);
     if !text.split('\n').zip(1..).any(told) {
@@ -835,8 +901,11 @@ pub fn unset_line<R: Runner>(
         .filter(|(_, i)| *i != n)
         .map(|(line, _)| line)
         .collect();
-    let gone = format!("line {n}");
-    take_out(r, l, &layer, &left, &[&gone], "line", say)
+    let gone = Gone {
+        what: "line",
+        each: &[&format!("line {n}")],
+    };
+    take_out(r, l, alone, &layer, &left, &gone, say)
 }
 
 /// The layer a removal is from, refused unless something reads it or 1.x did.
@@ -849,34 +918,40 @@ fn unset_layer(factory: Option<&str>) -> Result<String, String> {
     Ok(layer(factory))
 }
 
+/// What a removal takes out of a layer, and the word for it.
+struct Gone<'a> {
+    what: &'a str,
+    each: &'a [&'a str],
+}
+
 /// Write the layer, which is there, as `text`, which no longer holds `gone`,
-/// and restart its readers once. `what` is the word for what went. When the
-/// workshop reads the layer, its container then loses its copies of each
-/// secret that went, so none is left there (tehas-app/tehas-industry#3162,
-/// tehas-app/tehas-industry#3202), also when a reader did not restart: the
-/// error says all that went wrong.
+/// and restart its readers once. When the workshop reads the layer, its
+/// container then loses its copies of each secret that went, so none is left
+/// there (tehas-app/tehas-industry#3162, tehas-app/tehas-industry#3202), also
+/// when a reader did not restart: the error says all that went wrong.
 fn take_out<R: Runner>(
     r: &R,
     l: &Layout,
+    alone: Option<&Alone>,
     layer: &str,
     text: &str,
-    gone: &[&str],
-    what: &str,
+    gone: &Gone<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let kept = replace(r, l, layer, true, text, say)?;
-    for g in gone {
+    for g in gone.each {
         say(&format!("{g} removed from {layer}"));
     }
     let mut problems: Vec<String> = restart_readers(r, layer, say).err().into_iter().collect();
-    if workshop_reads(layer) {
-        problems.extend(take_copies(r, l, layer, text, gone, say).err());
+    if let Some(alone) = alone {
+        problems.extend(take_copies(r, l, alone, layer, text, gone.each, say).err());
     }
     if !problems.is_empty() {
         return Err(kept_at(problems.join("\n"), layer, kept.as_deref()));
     }
     // A name is often removed because it leaked; the copy still holds it.
     if let Some(k) = kept {
+        let what = gone.what;
         say(&format!(
             "{k} still holds the removed {what}; delete it with rm {k} once the units run"
         ));
@@ -891,6 +966,7 @@ fn take_out<R: Runner>(
 fn take_copies<R: Runner>(
     r: &R,
     l: &Layout,
+    alone: &Alone,
     layer: &str,
     text: &str,
     gone: &[&str],
@@ -902,7 +978,7 @@ fn take_copies<R: Runner>(
         return Ok(());
     }
     let every = all_spellings(&given);
-    let done = forget_copies(r, &every, say);
+    let done = forget_copies(r, alone, &every, say);
     match &done {
         Ok(done) if !done.here => say(NO_WORKSHOP),
         Ok(done) => {

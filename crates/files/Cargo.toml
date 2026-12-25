@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# A clock that a test pauses. Only dev-dependencies turn it on.
+fakes = []
+
 [dev-dependencies]
 testing = { path = "../testing" }
 
