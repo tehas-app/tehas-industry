@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
 use factory_api::mcp::Event;
@@ -972,6 +973,33 @@ pub async fn keep_activity(
     }
 }
 
+/// Sets its flag when it is dropped: held by a task whose blocking work looks
+/// at the flag, it tells that work that the task is gone, as every task is
+/// when the program ends.
+#[derive(Default)]
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, atomic::Ordering::Relaxed);
+    }
+}
+
+/// `measure` off the async threads, given the flag it must look at as it
+/// goes. The runtime waits at its end for blocking work already begun, so
+/// without the flag a stop of the workshop waited for a whole reading (#3176).
+/// None: the reading was told to stop, or died.
+async fn measured<T, F>(measure: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+{
+    let gone = StopOnDrop::default();
+    let stop = Arc::clone(&gone.0);
+    let read = tokio::task::spawn_blocking(move || measure(&stop)).await;
+    read.ok().flatten()
+}
+
 /// Measures `tmp`, the container's memory-backed `/tmp`, and the scratch
 /// under `root` every `SCRATCH_EVERY`, off the async threads. When `/tmp`
 /// passes `workshop_sessions::TMP_WARN`, and when it is back under, the log and every
@@ -980,7 +1008,7 @@ pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
     let mut watch = workshop_sessions::Watch::default();
     loop {
         let (t, r) = (tmp.clone(), root.clone());
-        if let Ok(reading) = tokio::task::spawn_blocking(move || Reading::take(&t, &r)).await
+        if let Some(reading) = measured(move |stop| Reading::take(&t, &r, stop)).await
             && let Some(said) = watch.on(reading)
         {
             eprintln!("industry-workshop: {said}");
@@ -989,5 +1017,45 @@ pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
             }
         }
         tokio::time::sleep(SCRATCH_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// The runtime's end waits for a reading already begun, so the reading
+    /// hears that its task is gone and ends: one that heard nothing goes on
+    /// here until it gives up, and says so.
+    #[test]
+    fn a_reading_under_way_ends_with_the_runtime() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (began, begun) = mpsc::channel();
+        let (says, said) = mpsc::channel();
+        rt.spawn(super::measured(move |stop| {
+            began.send(()).unwrap();
+            let from = Instant::now();
+            while !stop.load(Ordering::Relaxed) && from.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            says.send(stop.load(Ordering::Relaxed)).unwrap();
+            None::<()>
+        }));
+        begun.recv().unwrap();
+        drop(rt);
+        assert_eq!(said.recv(), Ok(true), "the reading was not told to stop");
+    }
+
+    /// A reading nobody stops gives what it read.
+    #[tokio::test]
+    async fn a_reading_nobody_stops_gives_its_figure() {
+        let got = super::measured(|stop| (!stop.load(Ordering::Relaxed)).then_some(7)).await;
+        assert_eq!(got, Some(7));
     }
 }
