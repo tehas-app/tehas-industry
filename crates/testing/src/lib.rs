@@ -202,17 +202,27 @@ pub fn under_umask(mask: &str, name: &str) -> bool {
 }
 
 /// A group of the user running this test beside `mine`: a file can be given to
-/// it without root. A user in no second group is a failure, not a skip, as a
-/// tool that is not there is one to `scripts/verify.sh`.
-pub fn second_group(mine: u32) -> u32 {
+/// it without root. `None` on GitHub's runners alone, whose user is in one
+/// group: the test that asks then stops, and counts as not run.
+pub fn second_group(mine: u32) -> Option<u32> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let groups = status.lines().find_map(|l| l.strip_prefix("Groups:"));
-    groups
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(|g| g.parse().unwrap())
-        .find(|g| *g != mine)
-        .expect("the user running this test has to be in a second group: see `id -G`")
+    let on_github = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
+    group_beside(mine, groups.unwrap_or_default(), on_github)
+}
+
+/// The first of `groups` that is not `mine`. A user in no second group is a
+/// failure, not a skip, as a tool that is not there is one to
+/// `scripts/verify.sh`; `on_github` it is a skip, which is printed.
+pub fn group_beside(mine: u32, groups: &str, on_github: bool) -> Option<u32> {
+    let mut groups = groups.split_whitespace().map(|g| g.parse().unwrap());
+    let second = groups.find(|g| *g != mine);
+    if second.is_none() {
+        let why = "the user running this test has to be in a second group: see `id -G`";
+        assert!(on_github, "{why}");
+        eprintln!("skipped: {why}");
+    }
+    second
 }
 
 /// The settings' listener certificate: the PEM the settings' adapter

@@ -4,6 +4,7 @@
 
 mod caddy;
 mod fake_host;
+mod group;
 mod node;
 mod one_of_each;
 #[cfg(feature = "fakes")]

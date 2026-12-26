@@ -151,7 +151,9 @@ mod tests {
         let kept = Some((0o644, (was.uid(), was.gid())));
         assert_eq!(place(&at).unwrap(), (at.clone(), kept));
 
-        let group = testing::second_group(was.gid());
+        let Some(group) = testing::second_group(was.gid()) else {
+            return;
+        };
         std::os::unix::fs::chown(&at, None, Some(group)).unwrap();
         a.names = Some("acme".to_owned());
         save(&l, &a).unwrap();
