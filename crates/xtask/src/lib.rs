@@ -88,6 +88,13 @@ pub const TEHAS_BRANCH: &str = "v22_riphub";
 /// repository's branch of the same name.
 pub const INDUSTRY_BRANCH: &str = "v22_riphub";
 
+/// The tehas branch whose head `cargo xtask tehas trial main` takes, for the
+/// scheduled job that runs industry's tests against the factory ahead of
+/// the pin (tehas-app/tehas-industry#3459). Its manifest names this branch,
+/// which [`Manifest::parse`] refuses, so a trial never passes a check and
+/// is never committed.
+pub const TRIAL_BRANCH: &str = "main";
+
 /// The files taken from the release tarball by exact path. The fonts are
 /// taken by pattern, see [`from_release`]. `pages.css` is the factory
 /// dashboard's base, top bar, panel and foot, which the workshop's pages
@@ -1436,6 +1443,128 @@ pub fn take_commit(
         branch: TEHAS_BRANCH.to_owned(),
     };
     Ok((Manifest::of(pin, commit, &files), files))
+}
+
+/// The commit `refs/heads/{branch}` names in `ls_remote`, the output of
+/// `git ls-remote`.
+pub fn branch_head(ls_remote: &str, branch: &str) -> Result<Commit, String> {
+    let want = format!("refs/heads/{branch}");
+    ls_remote
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(_, name)| *name == want)
+        .ok_or_else(|| format!("{REPO} has no branch {branch}"))
+        .and_then(|(sha, _)| Commit::parse(sha))
+}
+
+/// The newest prerelease tag in `ls_remote`, the output of `git ls-remote
+/// --tags`, by tehas's tag order ([`queue::milestone::release_tag`]). A
+/// final release, or a tag of any other shape, is not one.
+pub fn newest_prerelease(ls_remote: &str) -> Option<String> {
+    ls_remote
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(_, name)| name.strip_prefix("refs/tags/"))
+        .filter(|t| !t.ends_with("^{}"))
+        .filter_map(|t| {
+            queue::milestone::release_tag(t)
+                .filter(|g| g.pre.is_some())
+                .map(|g| (g, t))
+        })
+        .max()
+        .map(|(_, t)| t.to_owned())
+}
+
+/// The newest prerelease tag of tehas, as its repository lists it now.
+pub fn tehas_newest_prerelease() -> Result<String, String> {
+    let listed = git(&["ls-remote", "--tags", &repo_url()])?;
+    newest_prerelease(&String::from_utf8_lossy(&listed))
+        .ok_or_else(|| format!("{REPO} has no prerelease tag"))
+}
+
+/// A trial of tehas's [`TRIAL_BRANCH`]: the files at its head, unsigned,
+/// and the newest release tag that head reaches, which the trial's
+/// [`PIN`] names. Industry's laws read the PIN as the release a factory
+/// runs, and a commit is no release a machine can run, so the trial
+/// speaks as the release the branch last passed.
+pub struct Trial {
+    pub manifest: Manifest,
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub reached: String,
+}
+
+/// Take a [`Trial`] of the head of tehas's [`TRIAL_BRANCH`] from its source,
+/// for a run that is never committed: the source must still carry the
+/// trusted `key`. git fetches the branch's and the tags' commits, with no
+/// trees or files, to find the tag the head reaches.
+pub fn pull_trial_head(key: &str) -> Result<Trial, String> {
+    let refs = format!("refs/heads/{TRIAL_BRANCH}");
+    let listed = git(&["ls-remote", &repo_url(), &refs])?;
+    let commit = branch_head(&String::from_utf8_lossy(&listed), TRIAL_BRANCH)?;
+    let reached = with_scratch(|scratch| {
+        let dir = scratch.to_string_lossy();
+        git(&["init", "-q", "--bare", &dir])?;
+        git(&[
+            "-C",
+            &dir,
+            "fetch",
+            "-q",
+            "--filter=tree:0",
+            &repo_url(),
+            &format!("{refs}:{refs}"),
+            "refs/tags/v*:refs/tags/v*",
+        ])?;
+        let found = git(&[
+            "-C",
+            &dir,
+            "describe",
+            "--tags",
+            "--abbrev=0",
+            "--match",
+            "v[0-9]*",
+            commit.as_str(),
+        ])?;
+        let found = String::from_utf8_lossy(&found).trim().to_owned();
+        queue::milestone::release_tag(&found)
+            .map(|_| found.clone())
+            .ok_or_else(|| not_a_release_tag(&found))
+    })?;
+    let (mut manifest, files) = take_commit(&commit, &fetch(&source_url(&commit))?, key)?;
+    manifest.pin = Pin::Commit {
+        branch: TRIAL_BRANCH.to_owned(),
+    };
+    Ok(Trial {
+        manifest,
+        files,
+        reached,
+    })
+}
+
+/// The manifest of a [`Trial`]: the commit form's, with a `tag` line naming
+/// the release the head reaches, as the laws that hold the PIN to the
+/// manifest read it. A tag with a branch is a mix [`Manifest::parse`]
+/// refuses, so no check takes the folder.
+pub fn trial_manifest(manifest: &Manifest, reached: &str) -> String {
+    format!(
+        "# A TRIAL of tehas's {TRIAL_BRANCH}, written by `cargo xtask tehas trial main`\n\
+         # for the scheduled job factory-ahead. Never commit it. The files are\n\
+         # the branch's at the commit below; the tag line is the newest\n\
+         # release tag that commit reaches, which the PIN names.\n\
+         {}tag {reached}\n",
+        manifest.render()
+    )
+}
+
+/// Write a [`Trial`] to the vendored folder below `root`, as a pull is
+/// written, with its manifest and its PIN.
+pub fn write_trial(root: &Path, trial: &Trial) -> Result<(), String> {
+    write_pull(root, &trial.manifest, &trial.files)?;
+    let dir = root.join(VENDOR);
+    let to = dir.join(PIN);
+    std::fs::write(&to, &trial.reached).map_err(|e| format!("{}: {e}", to.display()))?;
+    let to = dir.join(MANIFEST);
+    std::fs::write(&to, trial_manifest(&trial.manifest, &trial.reached))
+        .map_err(|e| format!("{}: {e}", to.display()))
 }
 
 /// Take the factory's files at `commit` of tehas's [`TEHAS_BRANCH`] from its

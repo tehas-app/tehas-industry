@@ -12,11 +12,12 @@ use testing::TestDir;
 use xtask::{
     ADAPTER_BUILD_OUTPUTS, ADAPTER_MEMBERS, ADAPTER_PIN, AdapterPin, Commit, FRONT_PIN,
     INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin, REDACT_SHAPES,
-    RELEASE_FILES, TEHAS_BRANCH, VENDOR, adapter_pin_refused, check_folder, check_kit, check_mode,
-    differences, from_release, from_source, front_pin, front_pin_from, is_world_file,
-    kit_pin_refused, on_branch, pin_refused, pull_kit, read_folder, redact_shapes,
-    redact_shapes_refused, root, sha256_hex, shapes_hash, tag_commit, take_commit, untar,
-    verify_release, with_kit, without_kit, write_pull,
+    RELEASE_FILES, TEHAS_BRANCH, TRIAL_BRANCH, VENDOR, adapter_pin_refused, branch_head,
+    check_folder, check_kit, check_mode, differences, from_release, from_source, front_pin,
+    front_pin_from, is_world_file, kit_pin_refused, newest_prerelease, on_branch, pin_refused,
+    pull_kit, read_folder, redact_shapes, redact_shapes_refused, root, sha256_hex, shapes_hash,
+    tag_commit, take_commit, trial_manifest, untar, verify_release, with_kit, without_kit,
+    write_pull,
 };
 
 /// A commit of 40 `c`s, or of any other hex digit.
@@ -1319,4 +1320,68 @@ fn a_pull_writes_the_table_beside_the_folder_and_a_refused_one_writes_nothing() 
     assert_eq!(check_folder(&dir.join(VENDOR)).unwrap(), manifest);
     let after = std::fs::read_to_string(dir.join(REDACT_SHAPES)).unwrap();
     assert_eq!(after, table);
+}
+
+/// The trial of the factory's main takes the head its branch names, and
+/// no other ref's (tehas-app/tehas-industry#3459).
+#[test]
+fn a_trial_takes_the_head_of_its_branch() {
+    let listed = format!(
+        "{a}\trefs/heads/mainline\n{b}\trefs/heads/{TRIAL_BRANCH}\n{a}\trefs/tags/{TRIAL_BRANCH}\n",
+        a = "a".repeat(40),
+        b = "b".repeat(40),
+    );
+    assert_eq!(branch_head(&listed, TRIAL_BRANCH).unwrap(), commit('b'));
+    assert!(branch_head("", TRIAL_BRANCH).is_err());
+    let short = format!("{}\trefs/heads/{TRIAL_BRANCH}\n", "b".repeat(12));
+    assert!(branch_head(&short, TRIAL_BRANCH).is_err());
+}
+
+/// The trial of main never passes as a pin: its manifest names a branch
+/// beside a tag, which the parse refuses, so no check takes the folder and
+/// it cannot merge. The tag line is the one the laws hold the PIN to.
+#[test]
+fn a_trial_of_main_is_refused_as_a_pin() {
+    let files = BTreeMap::from([("api/a.json".to_owned(), b"{}".to_vec())]);
+    let trial = Manifest::of(
+        Pin::Commit {
+            branch: TRIAL_BRANCH.to_owned(),
+        },
+        &commit('c'),
+        &files,
+    );
+    assert!(Manifest::parse(&trial.render()).is_err());
+    let text = trial_manifest(&trial, "v2.2.3");
+    assert!(text.lines().any(|l| l == "tag v2.2.3"));
+    assert!(text.lines().any(|l| l == format!("branch {TRIAL_BRANCH}")));
+    assert!(Manifest::parse(&text).is_err());
+}
+
+/// The newest prerelease is by tehas's tag order, not by the listing's,
+/// and a final or a tag of another shape is never one.
+#[test]
+fn the_newest_prerelease_is_by_tag_order() {
+    let sha = "d".repeat(40);
+    let listed: String = [
+        "v2.2.3",
+        "v2.3.0-alpha.9",
+        "v2.3.0-beta.10",
+        "v2.3.0-beta.10^{}",
+        "v2.3.0-beta.2",
+        "v2.2.3-rc.1",
+        "v9.0.0-preview.1",
+        "v3.0.0",
+    ]
+    .iter()
+    .map(|t| format!("{sha}\trefs/tags/{t}\n"))
+    .collect();
+    assert_eq!(
+        newest_prerelease(&listed).as_deref(),
+        Some("v2.3.0-beta.10")
+    );
+    assert_eq!(
+        newest_prerelease(&format!("{sha}\trefs/tags/v2.2.3\n")),
+        None
+    );
+    assert_eq!(newest_prerelease(""), None);
 }
