@@ -34,6 +34,16 @@ const NAMES: &str = "GENERIC_NAMES:${{secrets.GENERIC_NAMES}}";
 /// What may start a workflow.
 const EVENTS: [&str; 2] = ["push:", "pull_request:"];
 
+/// The one workflow a schedule starts, or a person by hand: it runs the tests
+/// against the factory ahead of the pin and reports, and gates nothing
+/// (tehas-app/tehas-industry#3459).
+const AHEAD: &str = "factory-ahead.yml";
+const AHEAD_EVENTS: [&str; 2] = ["schedule:", "workflow_dispatch:"];
+
+/// The job of [`AHEAD`] that reports, and the one right it has.
+const REPORT: &str = "factory-ahead.yml, report";
+const REPORT_RIGHT: &str = "      issues: write";
+
 /// The keys a workflow has, and the keys a job has.
 const HEAD: [&str; 5] = ["name", "on", "permissions", "defaults", "concurrency"];
 const OWN: [&str; 9] = [
@@ -554,6 +564,11 @@ fn a_push_or_a_pull_request_starts_a_workflow_and_nothing_else() {
             "{}: `on:` stands alone on its line, with the events as keys under it",
             flow.file
         );
+        if flow.file == AHEAD {
+            let events: Vec<&str> = events.iter().map(|e| e.trim_start()).collect();
+            assert_eq!(events, AHEAD_EVENTS, "{}", flow.file);
+            continue;
+        }
         for event in events {
             assert!(
                 EVENTS.contains(&event.trim_start()),
@@ -585,11 +600,15 @@ fn only_the_job_that_releases_has_rights_and_it_runs_on_a_hosted_machine() {
         for job in &flow.jobs {
             if job.says("permissions").is_some() {
                 let given = under(&job.lines, "    permissions:");
-                assert!(
-                    given == ["      contents: read"] || given == ["      contents: write"],
-                    "{}: its permissions are contents, read or write: {given:?}",
-                    job.at
-                );
+                if job.at == REPORT {
+                    assert_eq!(given, [REPORT_RIGHT], "{}: issues, and only them", job.at);
+                } else {
+                    assert!(
+                        given == ["      contents: read"] || given == ["      contents: write"],
+                        "{}: its permissions are contents, read or write: {given:?}",
+                        job.at
+                    );
+                }
             }
             if job.has_rights() {
                 assert_eq!(
@@ -604,7 +623,7 @@ fn only_the_job_that_releases_has_rights_and_it_runs_on_a_hosted_machine() {
     }
     assert_eq!(
         with,
-        ["release.yml, release"],
+        [REPORT, "release.yml, release"],
         "the jobs that can write, have an environment or take a secret"
     );
     let release = &read("release.yml").jobs[3];

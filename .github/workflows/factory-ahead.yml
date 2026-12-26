@@ -1,0 +1,147 @@
+# Industry's tests against the factory ahead of the pin: once a day, the
+# workspace's tests run with vendor/tehas taken from tehas-factory's main
+# and, apart, from its newest prerelease tag, so a change there that breaks
+# what industry calls is seen before the pin moves
+# (tehas-app/tehas-industry#3459). The factory guards its own side with an
+# add-only test of its surface; this is the consumer's half.
+#
+# It only reports. No pull request and no push starts it, it gates nothing,
+# and it never commits or pushes the folder it takes: `cargo xtask tehas
+# trial` writes it in the job's checkout alone, and a trial of main names a
+# branch that every check refuses. When a leg fails, the job report opens
+# one issue, or comments on it and reopens it, always under the same title;
+# when both legs pass again, it comments on that issue and closes it. It is
+# the one workflow a schedule starts, and report the one job besides the
+# release's with a right to write (crates/testing/tests/it/workflows.rs).
+#
+# The tests are the workspace's, as scripts/verify.sh runs them, but for
+# xtask's vendored:: tests, which hold the folder to a signed pin and so
+# always fail on a trial. CI is unset for them, so the page tests that need a
+# browser, node or tsc skip as they do on a laptop: those test industry's
+# own pages, which verify.yml covers. Cargo.lock may move with the vendored
+# crates, so the build is not --locked; the summary says when it moved.
+name: factory-ahead
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: factory-ahead
+  cancel-in-progress: false
+jobs:
+  trial:
+    if: github.repository == 'tehas-app/tehas-industry'
+    # The org's own runner: rustup, cargo, curl and git on its PATH.
+    runs-on: [self-hosted, tehas]
+    timeout-minutes: 120
+    outputs:
+      failed: ${{ steps.legs.outputs.failed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: the cargo build kept between runs
+        run: |
+          # Outside the workspace, so the checkout's git clean keeps it: one
+          # per runner instance, so two jobs never wait on each other's lock.
+          dir=$HOME/.cache/tehas-industry-target/$RUNNER_NAME-ahead
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+      - name: the tests against the factory's main and its newest prerelease
+        id: legs
+        env:
+          CI: ""
+        run: |
+          # main: the head of tehas-factory's main, unsigned. prerelease: its
+          # newest prerelease tag, signed and checked as a pull is. Each leg
+          # starts from the checkout as committed.
+          pinned=$(cat vendor/tehas/PIN)
+          # Main is source, not a packed release: the pack resolves
+          # PI_RUKAS_FOLLOW in host/versions.env to a commit, so these two
+          # laws of a packed release's bytes fail on any source.
+          SOURCE_NOT_RELEASE=(
+            --skip workshop::the_release_pins_pi_rukas_by_commit
+            --skip create::the_vendored_bootstrap_root_part_run_again_at_its_tag_converges
+          )
+          failed=
+          for leg in main prerelease; do
+            git checkout -q -- . && git clean -fdq -- vendor crates
+            log=$RUNNER_TEMP/$leg.log
+            rc=0
+            tried=
+            if cargo xtask tehas trial "$leg" > "$log" 2>&1; then
+              tried="\`$(cat vendor/tehas/PIN)\`, commit \`$(sed -n 's/^commit //p' vendor/tehas/MANIFEST)\`"
+              skip=(--skip vendored::)
+              [ "$leg" != main ] || skip+=("${SOURCE_NOT_RELEASE[@]}")
+              cargo test --workspace --all-targets --no-fail-fast -- "${skip[@]}" >> "$log" 2>&1 || rc=$?
+            else
+              rc=$?
+            fi
+            {
+              echo "### $leg"
+              echo
+              echo "Pinned: \`$pinned\`. Tried: ${tried:-nothing, the trial itself failed}."
+              echo
+              git diff --quiet -- Cargo.lock || echo "Cargo.lock moved with the vendored crates."
+              echo
+              if [ "$rc" = 0 ]; then
+                echo "Every test passed."
+              else
+                echo "It failed. The first failures:"
+                echo
+                echo '```'
+                grep -E '^test .* FAILED$|^error(\[|:)' "$log" | head -n 40 || true
+                tail -n 5 "$log"
+                echo '```'
+              fi
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" != 0 ]; then
+              failed="$failed $leg"
+              echo "::group::the end of the $leg leg's log"
+              tail -n 200 "$log"
+              echo "::endgroup::"
+            fi
+          done
+          git checkout -q -- . && git clean -fdq -- vendor crates
+          echo "failed=${failed# }" >> "$GITHUB_OUTPUT"
+          [ -z "$failed" ]
+
+  report:
+    needs: trial
+    # After the trial, whatever it ended in, but not when the run was
+    # cancelled or the trial was skipped.
+    if: always() && github.repository == 'tehas-app/tehas-industry' && (needs.trial.result == 'success' || needs.trial.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.trial.result }}
+      FAILED: ${{ needs.trial.outputs.failed }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TITLE: "The factory ahead of the pin breaks industry's tests"
+    steps:
+      - name: open, update or close the one issue
+        run: |
+          # The newest issue with exactly this title, open or closed.
+          number=$(gh issue list --state all --search "\"$TITLE\" in:title" \
+            --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          state=
+          [ -z "$number" ] || state=$(gh issue view "$number" --json state --jq .state)
+          if [ "$RESULT" = failure ]; then
+            body="Industry's tests fail against tehas-factory ahead of the pin (\`vendor/tehas/PIN\`), on: ${FAILED:-the trial itself}. The run: $RUN. Its summary names, for each leg (main, and the newest prerelease tag), what was tried and the first failures. This job only reports: the pin is left alone."
+            if [ -z "$number" ]; then
+              gh issue create --title "$TITLE" --body "$body"
+            else
+              [ "$state" = OPEN ] || gh issue reopen "$number"
+              gh issue comment "$number" --body "$body"
+            fi
+          elif [ "$state" = OPEN ]; then
+            gh issue comment "$number" --body "Both legs pass again: $RUN."
+            gh issue close "$number"
+          fi
