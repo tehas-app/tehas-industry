@@ -129,18 +129,7 @@ pub struct Suite {
     pub service_key: &'static str,
 }
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), t).unwrap();
-        }
-    }
-}
+use testing::copy_tree as copy;
 
 fn append(path: &Path, text: &str) {
     let old = std::fs::read_to_string(path).unwrap_or_default();
