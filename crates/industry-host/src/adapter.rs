@@ -1171,17 +1171,7 @@ pub fn adapter_unit_name(id: &str) -> String {
     provision::layout::adapter_unit_name(id)
 }
 
-/// Write a file when its contents differ. True when it changed.
-fn put(path: &Path, text: &str) -> Result<bool, String> {
-    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
-        return Ok(false);
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(true)
-}
+use crate::machine::put;
 
 /// Whether a socket answers: someone has bound it. The check opens every
 /// row this way and says which do not answer.
