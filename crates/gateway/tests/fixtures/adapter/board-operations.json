@@ -74,6 +74,12 @@
       "type": "query"
     },
     {
+      "name": "IssueText",
+      "sha256": "59d8f791dccb88214d7d2750583be4a7d1ceb237bc703a12634eceba7152bd74",
+      "text": "query IssueText($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { number title body lastEditedAt editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } } } }",
+      "type": "query"
+    },
+    {
       "name": "Branch",
       "sha256": "76817f0fa7a8fb95096788db752c2965f2a5dfdeb7f0dfc264851be999c837ba",
       "text": "query Branch($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { name prefix target { __typename oid } } } }",

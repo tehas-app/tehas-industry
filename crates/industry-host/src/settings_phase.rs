@@ -265,7 +265,7 @@ fn mark_stale(path: PathBuf) -> Result<(), String> {
 /// first where its key is not there. With `[adapter]`, only the
 /// app's key is asked (and the sign-in's client ID and secret for a
 /// workshop).
-fn secrets<R: Runner, P: Prompt>(
+fn secrets<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
     s: &Settings,
@@ -404,11 +404,59 @@ fn secrets<R: Runner, P: Prompt>(
         // The loop reads the App's key and ID from the same layer; a
         // restart of it stops no cycle, so any change restarts it.
         mark_stale(l.loop_stale())?;
+        let (_locks, then) = new_mcp_keys(r, l, s, &before);
         creds::write(r, l, &layer, &text, say)?;
         say("the secrets: written");
+        then.iter().for_each(|line| say(line));
     }
     let app_key = no_app && settings::app_key(&before).is_ok();
     Ok((missing, no_app, app_key))
+}
+
+/// Marks the install of each factory of the chat that has no MCP key, in
+/// `before` or in a layer over it, and that has a machine, as `secrets renew` does and before the new
+/// key is stored, so that the next upgrade hands it over. The locks are to be
+/// held until then. The lines say, once it is stored, what hands it over; a
+/// mark that could not be made stops nothing, and its line names the way that
+/// makes the key and the mark together.
+fn new_mcp_keys<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    before: &str,
+) -> (Vec<Option<settings::Held>>, Vec<String>) {
+    let (mut locks, mut then) = (Vec::new(), Vec::new());
+    for f in s.workshop.iter().flat_map(|w| &w.factories) {
+        if envfile::value_of(before, &settings::mcp_key_env(f)).is_some() {
+            continue;
+        }
+        let hands = format!(
+            "sudo industry factory upgrade {f}, and after it sudo industry workshop create"
+        );
+        let tag = s.factories.get(f).map_or("", |f| &f.tag);
+        let begun = match (creds::mcp_key_over(r, l, f), r.on_project_of(s)) {
+            (Ok(Some(_)), _) => continue,
+            (Err(e), _) => Err(settings::Locked::Failed(e)),
+            (_, Some(r)) => provision::lifecycle::begin_again(&r, l, f, tag),
+            (_, None) => provision::lifecycle::begin_again(r, l, f, tag),
+        };
+        let why = match begun {
+            Ok((lock, there)) => {
+                locks.push(lock);
+                if there {
+                    then.push(format!("{f} does not have its new MCP key yet: {hands}"));
+                }
+                continue;
+            }
+            Err(settings::Locked::Held(_)) => "a create or upgrade of it runs".to_owned(),
+            Err(settings::Locked::Failed(e)) => e,
+        };
+        then.push(format!(
+            "{f} may not have its new MCP key, and its install is not marked for it: {why}. Once \
+             that is over: sudo industry secrets renew {f}, then {hands}"
+        ));
+    }
+    (locks, then)
 }
 
 /// The settings phase. `facts` is the preflight's, for the bridge's clash

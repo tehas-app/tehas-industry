@@ -909,7 +909,15 @@ pub trait Tickets: Reports + Cites {
     /// `bound` changes. It may hold fewer, or none: where the next change is
     /// held back, or where all that was read is passed over. Its `next` may
     /// then be where the read began or another. A change held back comes with
-    /// a later read, also after newer ones.
+    /// a later read, also after newer ones. A change is held back for less
+    /// than a minute after it was last touched, by the site's clock. A caller
+    /// that asks again at once may get the same answer until then; it leaves
+    /// it to its next run. A change that the site does not answer for in full
+    /// waits by reads and not by time. The later ones are given meanwhile
+    /// where they can be, and a page given while it waits says `more`; where
+    /// nothing can be given, the read may fail instead. It may be left out,
+    /// at once or after a few reads. While the sign-in is over or a limit is
+    /// spent it waits as long as that lasts.
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta>;
     /// A link a visitor opens to file a ticket with this text filled in.
     fn new_ticket_link(&self, title: &str, text: &str) -> WebLink;

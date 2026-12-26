@@ -139,7 +139,7 @@ const KEPT: [(&str, &str); 42] = [
     ),
     (
         "gate: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository",
-        "02ee53f813e065d8671f2cb3bd490e3497dca48058653e6e95ee2f6bf072cf3c",
+        "d6e8a649151f5c8b0eaf40fbc36dfd4d6025e21fe6983455e70ef9411923f563",
     ),
     (
         "gate: the commit is the one the run is of",
@@ -231,7 +231,7 @@ const KEPT: [(&str, &str); 42] = [
     ),
     (
         "release: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository",
-        "02ee53f813e065d8671f2cb3bd490e3497dca48058653e6e95ee2f6bf072cf3c",
+        "d6e8a649151f5c8b0eaf40fbc36dfd4d6025e21fe6983455e70ef9411923f563",
     ),
     (
         "release: the commit is the one the run is of",
@@ -263,15 +263,15 @@ const KEPT: [(&str, &str); 42] = [
     ),
     (
         "release: nothing of this release stands yet, or the same bytes",
-        "3b4f164569b001a9f24edee50a355f8e601a8376fc4fccb86ed99ce1d3776c2d",
+        "c85c9c23af853d60f025dfaad035d79749c27accb1fe17392a00f3111d954913",
     ),
     (
         "release: copy the release to object storage, where it downloads with no credential",
-        "6c899d3b6d7d28706cd26b042f3f2cbff8d4a8c12c9eb90df48f0f4377d95b6d",
+        "708116a84f638ec5f8351719572caa4ff7c2c2e0bafbb0a734499e4b9eaee6a0",
     ),
     (
         "release: publish the release",
-        "eb01d8b08d8c2b15027692bf2ea9c8908c342a883d44ce328d1bab96c6ed17b8",
+        "795e46d7f0d401e03d6843068c6045eaf9e544365cd8c58f4978c2cbd0011803",
     ),
 ];
 
@@ -864,8 +864,9 @@ const ASKS: &str = r#"[[ $* != *made-up-token* ]] || { echo "the token is an arg
 type Place<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, bool);
 
 /// A commit on main has any tag, and one elsewhere none. On its minor's branch it has an
-/// alpha's or a beta's, and a patch's once main holds a candidate or a final of a higher
-/// minor and the patch holds the last published final of its own.
+/// alpha's or a beta's, and a patch's once main holds a tag of a higher minor, an alpha's
+/// too, and the patch holds the last published final of its own. A commit that holds a
+/// tag of a higher minor has none of a lower one.
 #[test]
 fn a_release_is_of_a_commit_on_main_or_on_its_minors_branch() {
     let at = Folder::new("workflows-stands");
@@ -879,7 +880,7 @@ esac"#;
     let git = "git init -q . && git config user.name a && git config user.email a@example.com
         new() { git commit -q --allow-empty -m \"$1\"; git update-ref \"refs/at/$1\" HEAD; [ $# = 1 ] || git tag -a -m x \"$2\"; }
         on() { git checkout -q --detach \"refs/at/$1\"; }
-        new base; new first v2.3.0; new early v2.4.0-alpha.1; new candidate v2.4.0-rc.1
+        new base; new first v2.3.0; new seed v2.4.0-alpha.0.1; new early v2.4.0-alpha.1; new candidate v2.4.0-rc.1
         new second v2.4.0; new ninth v2.9.0; new tenth v2.10.0
         on first; new patch v2.3.1; new next v2.3.10; on first; new again
         on ninth; new patch-9; on tenth; new patch-10; on base; new other";
@@ -896,8 +897,9 @@ esac"#;
         let (out, said) = at.runs(&put, &[]);
         assert!(out, "{said}");
         let row = |t: &str| {
-            let pre = t.contains('-');
-            format!(r#"{{"tag_name": "{t}", "draft": false, "prerelease": {pre}}}"#)
+            let (t, kind) = t.split_once('=').unwrap_or((t, ""));
+            let (draft, pre) = (kind == "draft", t.contains('-') || kind == "prerelease");
+            format!(r#"{{"tag_name": "{t}", "draft": {draft}, "prerelease": {pre}}}"#)
         };
         let list = finals.split(' ').map(row).collect::<Vec<_>>().join(", ");
         let list = match finals {
@@ -917,7 +919,7 @@ esac"#;
     };
     let person = ("person-1", "admin");
     let (own, both) = ("v2.3 next", "v2.3.0 v2.3.1 v2.4.0");
-    let places: [Place; 32] = [
+    let places: [Place; 45] = [
         ("v2.3.0", "first", "second", own, "none", true),
         ("v2.4.0-rc.1", "candidate", "tenth", own, "none", true),
         ("v2.4.0-alpha.1", "early", "second", own, "none", true),
@@ -925,9 +927,9 @@ esac"#;
         ("v2.3.2-beta.2", "next", "first", own, "none", true),
         ("v2.4.0-alpha.1", "next", "first", own, "none", false),
         ("v2.3.2-alpha.1", "other", "tenth", own, "none", false),
-        // A patch, once main holds a candidate or a final of a higher minor.
+        // A patch, once main holds a tag of a higher minor.
         ("v2.3.1", "patch", "first", own, "v2.3.0", false),
-        ("v2.3.1", "patch", "early", own, "v2.3.0", false),
+        ("v2.3.1", "patch", "early", own, "v2.3.0", true),
         ("v2.3.1", "patch", "candidate", own, "v2.3.0", true),
         ("v2.3.1-rc.1", "patch", "candidate", own, "v2.3.0", true),
         ("v2.3.1", "patch", "second", own, "v2.3.0 v2.4.0", true),
@@ -975,6 +977,43 @@ esac"#;
         ("v2.3.1", "patch", "second", own, "none", false),
         ("v2.3.1", "patch", "second", own, "{}", false),
         ("v2.3.01", "patch", "second", own, "v2.3.0", false),
+        // Main is on a later minor from its first tag, one before the first alpha too.
+        ("v2.3.1", "patch", "seed", own, "v2.3.0", true),
+        ("v2.3.1-rc.1", "patch", "seed", own, "v2.3.0", true),
+        // A commit that holds a tag of a higher minor has none of a lower one.
+        ("v2.3.0", "seed", "second", own, "none", false),
+        ("v2.3.1", "early", "second", own, "v2.3.0", false),
+        ("v2.3.1", "early", "first", "v2.3 early", "v2.3.0", false),
+        (
+            "v2.3.1-alpha.1",
+            "early",
+            "first",
+            "v2.3 early",
+            "v2.3.0",
+            false,
+        ),
+        ("v2.9.1", "tenth", "tenth", own, "v2.9.0", false),
+        ("v2.10.1", "tenth", "tenth", own, "none", true),
+        // A tag of another shape stands nowhere.
+        ("v2.10.0-other.1", "tenth", "tenth", own, "none", false),
+        ("v2.10", "tenth", "tenth", own, "none", false),
+        (
+            "v2.3.1",
+            "patch",
+            "second",
+            own,
+            "v2.3.0 v2.3.10=draft",
+            true,
+        ),
+        (
+            "v2.3.1",
+            "patch",
+            "second",
+            own,
+            "v2.3.0 v2.3.10=prerelease",
+            true,
+        ),
+        ("v2.3.1", "patch", "second", own, "v2.3.0=draft", false),
     ];
     let people = [
         ("person-1", "write"),
@@ -986,7 +1025,7 @@ esac"#;
     for job in [&flow.jobs[1], &flow.jobs[3]] {
         let look = job.script(PLACE);
         assert!(look.lines().any(|l| l.trim() == PLAIN), "{}", job.at);
-        for ask in ["git merge-base", "git tag"] {
+        for ask in ["git merge-base", "git tag", "git show-ref"] {
             assert!(!look.contains(ask), "{}: {ask} by itself", job.at);
         }
         for place in places {
@@ -1000,6 +1039,51 @@ esac"#;
             let (ended, said) = run(&look, places[0], who);
             assert!(!ended, "{}: {who:?}: {said}", job.at);
         }
+        // One who can put it right reads how.
+        let (_, said) = run(&look, places[23], person);
+        let words = "merge the tag v2.3.1 into v2.3, not main, and tag the next version";
+        assert!(said.contains(words), "{said}");
+        // A tag that has a missing branch's whole name is not that branch.
+        let named = "refs/remotes/origin/v2.3";
+        let (made, said) = at.runs(&format!("git tag {named} refs/at/next"), &[]);
+        assert!(made, "{said}");
+        for (tag, finals) in [("v2.3.2-alpha.1", "none"), ("v2.3.2", both)] {
+            let place = (tag, "next", "second", "v9.9 base", finals, false);
+            let (ended, said) = run(&look, place, person);
+            assert!(!ended, "{}: {tag} without its branch: {said}", job.at);
+            let taken = format!("git merge-base --is-ancestor HEAD {named}");
+            let (taken, said) = at.runs(&taken, &[]);
+            assert!(taken, "git alone takes the tag for the branch: {said}");
+        }
+        assert!(at.runs(&format!("git tag -d {named}"), &[]).0);
+        // Nor is a tag with the whole name of a final's missing tag that final.
+        let place = ("v2.3.11", "next", "second", own, "v2.3.0 v2.3.10", true);
+        let (ended, said) = run(&look, place, person);
+        assert!(ended, "{}: the final's own tag is there: {said}", job.at);
+        let gone = "git update-ref refs/kept/last refs/tags/v2.3.10 && git tag -d v2.3.10 &&
+             git tag refs/tags/v2.3.10 refs/at/next";
+        let (made, said) = at.runs(gone, &[]);
+        assert!(made, "{said}");
+        let (ended, said) = run(&look, place, person);
+        assert!(!ended, "{}: without the final's own tag: {said}", job.at);
+        let words = "v2.3.11 does not hold the last published final of v2.3 (v2.3.10)";
+        assert!(said.contains(words), "{said}");
+        let taken = "git merge-base --is-ancestor 'refs/tags/v2.3.10^{commit}' HEAD";
+        let (taken, said) = at.runs(taken, &[]);
+        assert!(taken, "git alone takes the one tag for the other: {said}");
+        let back =
+            "git tag -d refs/tags/v2.3.10 && git update-ref refs/tags/v2.3.10 refs/kept/last";
+        let (made, said) = at.runs(back, &[]);
+        assert!(made, "{said}");
+        // Tags that cannot be read stop it on main too.
+        at.stand_in(
+            "git",
+            "for a; do [ \"$a\" != --merged ] || exit 1; done; PATH=${PATH#*:} exec git \"$@\"",
+        );
+        let (ended, said) = run(&look, places[0], person);
+        assert!(!ended, "{}: tags that cannot be read: {said}", job.at);
+        assert!(said.contains("cannot read the tags"), "{said}");
+        std::fs::remove_file(at.0.join("bin/git")).unwrap();
         // What an earlier run left in the clone puts no commit on main.
         let place = ("v9.0.0", "other", "second", own, "none", false);
         for (forge, back) in [
@@ -1022,7 +1106,7 @@ esac"#;
         assert!(at.runs("git tag -l 'v*' | xargs git tag -d", &[]).0);
         let (ended, said) = run(&look, places[11], person);
         assert!(!ended, "{}: a clone without tags: {said}", job.at);
-        let tags = "git tag -a -m x v2.3.0 refs/at/first; git tag -a -m x v2.4.0-rc.1 refs/at/candidate
+        let tags = "git tag -a -m x v2.3.0 refs/at/first; git tag -a -m x v2.4.0-alpha.0.1 refs/at/seed; git tag -a -m x v2.4.0-rc.1 refs/at/candidate
             git tag -a -m x v2.4.0-alpha.1 refs/at/early; git tag -a -m x v2.4.0 refs/at/second
             git tag -a -m x v2.9.0 refs/at/ninth; git tag -a -m x v2.10.0 refs/at/tenth; git tag -a -m x v2.3.1 refs/at/patch; git tag -a -m x v2.3.10 refs/at/next";
         assert!(at.runs(tags, &[]).0);
@@ -1034,9 +1118,9 @@ const PLAIN: &str = "GIT_GRAFT_FILE=/dev/null git --no-replace-objects -c core.c
 
 /// Each call of curl goes where it says: none passes over a certificate, by a proxy or by
 /// settings kept in a file, and one that an answer may send on stays at https. In a
-/// release the token goes in on standard input, no answer sends it on, and each call
-/// begins with `-q`, the one place where it keeps curl from the file of settings in the
-/// home folder.
+/// release the token goes in on standard input, no answer sends it on, and there and in
+/// its gate each call begins with `-q`, the one place where it keeps curl from the file
+/// of settings in the home folder. A question to GitHub has an end, 60 seconds.
 #[test]
 fn the_calls_of_a_workflow_go_where_they_say() {
     for flow in every_workflow() {
@@ -1061,7 +1145,7 @@ fn the_calls_of_a_workflow_go_where_they_say() {
                 // Behind a `#` stands a comment.
                 let said = words.iter().take_while(|w| **w != "#");
                 for (at, word) in said.enumerate() {
-                    if flow.file == "release.yml"
+                    if ["release.yml", "verify.yml"].contains(&&*flow.file)
                         && word.rsplit(['(', '"', '`', '=', ';']).next() == Some("curl")
                     {
                         let next = words.get(at + 1);
@@ -1091,6 +1175,13 @@ fn the_calls_of_a_workflow_go_where_they_say() {
                     let by =
                         words[from].ends_with("github") || line.contains(r#""$GH_TOKEN" | curl "#);
                     assert!(by, "{}: a question without `github`: {line}", job.at);
+                    let sends = ["-X", "--data-binary"].iter().any(|w| given.contains(w));
+                    let time = given.windows(2).any(|w| w == ["--max-time", "60"]);
+                    assert!(
+                        sends || time,
+                        "{}: a question without a time: {line}",
+                        job.at
+                    );
                 }
                 if has('L') || given.iter().any(|w| w.starts_with("--loc")) {
                     let https = given.windows(2).any(|w| w == ["--proto", "'=https'"]);
@@ -1124,7 +1215,7 @@ case $url in
     if [ -n "$put" ]; then
       cat >/dev/null; mkdir -p storage; cp "$put" "$kept"; echo "put ${url#https://storage/}" >>sent
     elif [ -e "$kept" ]; then
-      cp "$kept" "$out"; [ -z "$code" ] || printf 200
+      cat "$kept" >"${out:-/dev/stdout}"; [ -z "$code" ] || printf 200
     else
       [ -n "$code" ] || exit 22
       printf 404
@@ -1140,9 +1231,13 @@ fn a_release_goes_out_only_while_its_tag_names_the_commit_of_the_run() {
     let flow = read("release.yml");
     let release = &flow.jobs[3];
     let (copy, publish) = (release.script(COPY), release.script(PUBLISH));
-    let run = |script: &str, answers: &[&str]| {
+    let stands = |script: &str, answers: &[&str], latest: &str| {
         let at = Folder::new("workflows-sends");
         at.stand_in("curl", SENDS);
+        if !latest.is_empty() {
+            std::fs::create_dir(at.0.join("storage")).unwrap();
+            std::fs::write(at.0.join("storage/latest"), format!("{latest}\n")).unwrap();
+        }
         std::fs::create_dir(at.0.join("dist")).unwrap();
         std::fs::write(at.0.join("dist/one"), "one").unwrap();
         std::fs::write(at.0.join("answers"), answers.join("\n") + "\n").unwrap();
@@ -1167,6 +1262,11 @@ fn a_release_goes_out_only_while_its_tag_names_the_commit_of_the_run() {
         let sent = std::fs::read_to_string(at.0.join("sent")).unwrap_or_default();
         (ended, said, sent)
     };
+    // As the step before left it: `latest` names this tag once the files are copied.
+    let run = |script: &str, answers: &[&str]| {
+        let latest = if script == publish { "v2.3.0" } else { "" };
+        stands(script, answers, latest)
+    };
 
     let (ended, said, sent) = run(&copy, &[ONE, ONE]);
     assert!(ended, "{said}");
@@ -1185,6 +1285,29 @@ fn a_release_goes_out_only_while_its_tag_names_the_commit_of_the_run() {
     assert!(sent[1].contains("/releases/7/assets?name=one"));
     assert!(sent[2].contains("-X PATCH") && sent[2].contains(r#""draft": false"#));
     assert!(sent[2].contains(r#""make_latest": "true""#), "{}", sent[2]);
+
+    // Another final may have come while the files went up.
+    let asks = |l: &&str| l.contains("$RELEASES_ROOT/latest\"");
+    let ask = publish.lines().find(asks).unwrap();
+    assert!(ask.contains(" --max-time 60 "), "{ask}");
+    for (latest, is) in [
+        ("v2.4.0", "false"),
+        ("v2.10.0", "false"),
+        ("v2.2.9", "true"),
+    ] {
+        let (ended, said, sent) = stands(&publish, &[ONE], latest);
+        let last = sent.lines().last().unwrap_or_default();
+        assert!(ended && last.contains("-X PATCH"), "{latest}: {said}");
+        let names = format!(r#""make_latest": "{is}""#);
+        assert!(last.contains(&names), "{latest}: {last}");
+    }
+    for latest in ["", "v2.4.0-rc.1", "<html>"] {
+        let (ended, said, sent) = stands(&publish, &[ONE], latest);
+        assert!(!ended && !sent.contains("PATCH"), "{latest}: {sent}");
+        assert!(said.contains("cannot read latest"), "{said}");
+        let left = "the draft of v2.3.0 stays unpublished: delete it";
+        assert!(said.contains(left), "{said}");
+    }
 
     let long = format!("{ONE}1");
     for answer in [TWO, "none", "", "1111111", &long, "no commit"] {

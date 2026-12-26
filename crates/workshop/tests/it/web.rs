@@ -284,6 +284,27 @@ impl Server {
     }
 }
 
+/// Where nobody signs in, a message under a key is said once, and its row
+/// names nobody.
+#[tokio::test]
+async fn without_sign_in_a_message_under_a_key_is_said_once() {
+    let s = server().await;
+    let path = format!("/api/{FACTORY}/say");
+    for (key, said) in [("k-1", 1), ("k-1", 1), ("k-2", 2)] {
+        let body = json!({"text": "start epic 1", "key": key});
+        let (status, v) = s.ask("POST", &path, Some("w1"), Some(body)).await;
+        assert_eq!(status, 200, "{v}");
+        let lines = s.lines().into_iter().filter(|l| l.kind == Kind::Admin);
+        let from: Vec<_> = lines.map(|l| l.from).collect();
+        assert_eq!(from, vec![None; said], "{key}");
+    }
+    let db = rusqlite::Connection::open(&s.db).unwrap();
+    let mut q = db.prepare("SELECT login FROM said_keys").unwrap();
+    let rows = q.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    let whose: Vec<_> = rows.map(Result::unwrap).collect();
+    assert_eq!(whose, ["", ""]);
+}
+
 struct Stream {
     body: Incoming,
     buf: String,

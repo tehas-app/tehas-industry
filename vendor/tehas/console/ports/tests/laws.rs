@@ -2118,11 +2118,16 @@ fn code_host_recent_tags_and_releases_are_newest_first() {
         let w = w.tag("v1.0.0", &old).release("v1.0.0", &[]);
         let site = FakeSite::new(&w);
         let mut h = site.code_host(&full(), C).unwrap();
-        ok(laws::code_host::recent_tags_and_releases_are_newest_first(
+        ok(laws::code_host::recent_tags_are_newest_first(
             h.as_mut(),
             n32(2),
             b(50),
             &["v2.0.0", "v1.1.0"].map(|t| TagName::new(t).unwrap()),
+        ));
+        ok(laws::code_host::recent_releases_are_newest_first(
+            h.as_mut(),
+            n32(2),
+            b(50),
             &TagName::new("v1.0.0").unwrap(),
         ));
         let one = h.recent_tags(n32(1)).unwrap();
@@ -2735,6 +2740,45 @@ fn deltas_page_oldest_first_past_the_bound() {
             t.as_mut(),
             Some(&first.next),
             b(1),
+        ));
+    }
+}
+
+#[test]
+fn what_was_just_touched_waits_a_minute() {
+    for w in both() {
+        let (no, ch) = (first_blueprint(&w), first_change(&w));
+        let w = w
+            .ticket(1, |t| t.title("one"))
+            .blueprint(no, |b| b)
+            .change(ch, "work-1", |c| c);
+        w.hold_touched();
+        let w = w
+            .ticket(2, |t| t.title("two"))
+            .blueprint(no + 2, |b| b)
+            .change(ch + 1, "work-2", |c| c);
+        let site = FakeSite::new(&w);
+        let mut t = site.tickets(&full(), C).unwrap();
+        ok(laws::delta::a_touched_ticket_waits_a_minute(
+            t.as_mut(),
+            &w.key(2),
+            &mut || w.minute_over(),
+        ));
+        w.hold_touched();
+        let w = w.blueprint(no + 3, |b| b);
+        let mut bl = site.blueprints(&full(), C).unwrap();
+        ok(laws::delta::a_touched_blueprint_waits_a_minute(
+            bl.as_mut(),
+            bp(no + 3),
+            &mut || w.minute_over(),
+        ));
+        w.hold_touched();
+        let w = w.change(ch + 2, "work-3", |c| c);
+        let mut c = site.code_host(&full(), C).unwrap();
+        ok(laws::delta::a_touched_change_waits_a_minute(
+            c.as_mut(),
+            cn(ch + 2),
+            &mut || w.minute_over(),
         ));
     }
 }

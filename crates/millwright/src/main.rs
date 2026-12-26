@@ -884,7 +884,7 @@ fn write_record(path: &std::path::Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    settings::write_atomic(path, text.as_bytes(), 0o666).map_err(|e| e.to_string())
+    settings::write_atomic(path, text.as_bytes(), 0o640).map_err(|e| e.to_string())
 }
 
 fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {

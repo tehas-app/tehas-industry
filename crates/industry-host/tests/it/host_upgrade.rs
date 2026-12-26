@@ -3396,6 +3396,43 @@ fn a_good_tar_stands_the_pinned_folder_and_a_refused_fetch_leaves_none_standing(
     );
 }
 
+/// Each adapter host runs its program as a user of its own, so the folders the
+/// program is put in are open to all whatever the umask of root's shell.
+#[test]
+fn the_pinned_folder_is_open_under_a_strict_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    if !testing::under_umask(
+        "077",
+        "host_upgrade::the_pinned_folder_is_open_under_a_strict_umask",
+    ) {
+        return;
+    }
+    let d = testing::TestDir::new("industry-placing-umask");
+    let l = Layout::under(&d);
+    let names = member_names();
+    let bodies: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|n| (n.as_str(), b"the member" as &[u8]))
+        .collect();
+    let mut pin_text = "tag v9.9.9\n".to_owned();
+    for (name, body) in &bodies {
+        pin_text.push_str(&format!("file {} libexec/{name}\n", sha(body)));
+    }
+    let pin = industry_host::adapter::parse_pin(&pin_text).unwrap();
+    let tar = d.join("adapter.tar");
+    std::fs::write(&tar, adapter_tar(&bodies)).unwrap();
+    industry_host::adapter::place_program(&l, &pin, Some(&tar), None, &mut |_| {}).unwrap();
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    let above = [dir.as_path(), dir.parent().unwrap()];
+    let members = names.iter().map(|n| dir.join(n));
+    let closed: Vec<_> = members
+        .flat_map(|m| [m.parent().unwrap().to_owned(), m])
+        .chain(above.map(Path::to_owned))
+        .filter(|at| std::fs::metadata(at).unwrap().permissions().mode() & 0o004 == 0)
+        .collect();
+    assert!(closed.is_empty(), "closed to others: {closed:?}");
+}
+
 /// What an upgrade to `tag` said, to the error or the end.
 fn said_by(h: &Host, l: &Layout, tag: &str) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();

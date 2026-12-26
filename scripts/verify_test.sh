@@ -26,6 +26,7 @@ cat >"$T/bin/cargo" <<'EOF'
 case "$*" in
   "nextest --version") [ ! -e "$T/on.no-nextest" ] ;;
   *" -- changed "*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.sel-fails" ] || { echo "no merge base" >&2; exit 1; }; cat "$T/selection" ;;
+  "tree "*" -p millwright "*) cat "$T/deps.millwright" 2>/dev/null || cat "$T/deps" 2>/dev/null ;;
   "tree "*" -p industry "*) cat "$T/deps.industry" 2>/dev/null || cat "$T/deps" 2>/dev/null ;;
   tree*) cat "$T/deps" 2>/dev/null ;;
   fmt*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.fmt" ] ;;
@@ -52,7 +53,7 @@ run() { # args...: runs the gate in the scratch copy, sets out and rc
   calls=$(cat "$T/calls" 2>/dev/null)
 }
 fresh() {
-  rm -f "$T"/on.* "$T/deps" "$T/deps.industry" "$T/reds" "$T/redtest" "$T/before"
+  rm -f "$T"/on.* "$T/deps" "$T/deps.industry" "$T/deps.millwright" "$T/reds" "$T/redtest" "$T/before"
   rm -rf "$tree/.tehas"
   echo all >"$T/selection"
   unset CI
@@ -80,7 +81,7 @@ run
 check "the whole gate passes and runs every step" [ "$rc" = 0 ]
 check "the cheap steps run before the tests" [ "$(grep -n '^fmt' <<<"$calls" | cut -d: -f1)" -lt "$(grep -n '^nextest run' <<<"$calls" | cut -d: -f1)" ]
 check "the whole gate runs the hop from 2.0" has "$calls" "-- hop 2.0"
-check "and the one from 2.1" has "$calls" "-- hop 2.1"
+check "and those from 2.1 and 2.2, in one run" has "$calls" "-- hop 2.1 2.2"
 check "the whole gate runs no property step: the Interface's gate runs them" lacks "$calls" "the_property_files_run_at_their_larger_numbers"
 check "the whole gate runs the millwright cases" has "$calls" "ran skills/millwright/scripts/test.sh"
 check "the whole gate filters no test" lacks "$(grep '^nextest run' <<<"$calls")" " -E "
@@ -129,21 +130,27 @@ printf '%s\n' millwright odd.name >"$T/deps"
 run --changed
 check "a package name with a dot is read, not passed over" has "$calls" "ran skills/millwright/scripts/test.sh"
 
-# The hop from 2.1 starts this tree's industry, which xtask is not built from.
+# The hops from 2.1 and 2.2 start this tree's industry, which xtask is not built
+# from, and the one from 2.2 its industry-millwright.
 fresh
 echo "filter rdeps(=industry-host)" >"$T/selection"
 printf '%s\n' xtask workshop >"$T/deps"
 printf '%s\n' industry industry-host >"$T/deps.industry"
 run --changed
-check "a change of the industry program alone runs the hop from 2.1" has "$calls" "-- hop 2.1"
+check "a change of the industry program alone runs the hops from 2.1 and 2.2" has "$calls" "-- hop 2.1 2.2"
 check "and not the one from 2.0, which starts no program of the tree" lacks "$calls" "-- hop 2.0"
 printf '%s\n' industry >"$T/deps.industry"
 run --changed
 check "a change that reaches neither runs no hop" lacks "$calls" "-- hop"
+printf '%s\n' millwright industry-host >"$T/deps.millwright"
+run --changed
+check "a change of the millwright program alone runs the hop from 2.2" has "$calls" "-- hop 2.2"
+check "and no other" lacks "$calls" "-- hop 2.1"
+rm "$T/deps.millwright"
 printf '%s\n' xtask industry-host >"$T/deps"
 run --changed
 check "a change that reaches xtask alone runs the hop from 2.0" has "$calls" "-- hop 2.0"
-check "and the one from 2.1" has "$calls" "-- hop 2.1"
+check "and those from 2.1 and 2.2" has "$calls" "-- hop 2.1 2.2"
 
 fresh
 echo none >"$T/selection"

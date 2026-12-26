@@ -823,7 +823,7 @@ impl Keeper {
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| settings::write_atomic(&path, text.as_bytes(), 0o666));
+            .and_then(|()| settings::write_atomic(&path, text.as_bytes(), 0o644));
         match written {
             Ok(()) => self.beat_written = Some(self.beat),
             Err(e) => eprintln!("industry-workshop: {}: {e}", path.display()),
@@ -1730,7 +1730,7 @@ fn agent_stream(
 
 fn write_system(state: &Path) -> Result<(), String> {
     let path = state.join("system.md");
-    settings::write_atomic(&path, SYSTEM.as_bytes(), 0o666)
+    settings::write_atomic(&path, SYSTEM.as_bytes(), 0o644)
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 

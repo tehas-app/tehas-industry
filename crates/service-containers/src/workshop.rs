@@ -449,10 +449,6 @@ pub struct WorkshopMachine<'a> {
     /// Whether the people's address is held for a workshop that answers there
     /// itself, and is let go of right before it starts.
     pub lets_go: bool,
-    /// Whether a user the sockets go by is missing: what was applied before is
-    /// forgotten before one is made again, since the workshop knows its uid
-    /// only from a start after that.
-    pub user_missing: bool,
     /// `[workshop] url`, which is in none of those files: the workshop reads it from
     /// the clone when it starts.
     pub url: Option<&'a str>,
@@ -618,11 +614,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<[Vec<Step>; 3]> {
         ),
     ];
     tools.extend(fence::nftables()?);
-    let mut steps = Vec::new();
-    if c.user_missing {
-        steps.push(forget_applied()?);
-    }
-    steps.extend([
+    let mut steps = vec![
         unless(
             exec(
                 "make the workshop's user",
@@ -653,7 +645,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<[Vec<Step>; 3]> {
             root(&["id", "-u", RELAY_USER])?,
         ),
         dir_of(RELAY_USER, RELAY_HOME, "0700")?,
-    ]);
+    ];
     // What the sessions of before had, which the records of 2.1 are carried to.
     steps.extend(mills::user_steps(AGENT_USER, AGENT_ROOT)?);
     steps.push(
@@ -2504,7 +2496,6 @@ fn create_all<R: Runner>(
         )?,
         program: on.then_some(chat.listen),
         lets_go: false,
-        user_missing: false,
         url: chat.url.as_deref(),
         start_settings: settings::workshop_files(
             loaded.dir(),
@@ -2533,13 +2524,17 @@ fn create_all<R: Runner>(
     if on && let Some(why) = program::own_proxy(s, names_of_init(l).is_some()) {
         say(&why);
     }
-    c.user_missing = on && !program::users_there(r);
     // A container that this run makes has nothing of the program.
     let may_have_it = !on && program::is_there(r)?;
     // A run before this one may have ended between Caddy and the workshop.
     let turned = on && program::annexes_unheard(r, l);
+    let was_down = turned && workshop_is_down(r);
     if turned {
-        say(program::TURNS);
+        say(if was_down {
+            program::TURNS
+        } else {
+            program::TURNED
+        });
     }
     let [made, packages, rest] = container_steps(&c).map_err(Stop::Failed)?;
     run_steps(r, &made, say).map_err(Stop::Failed)?;
@@ -2549,6 +2544,14 @@ fn create_all<R: Runner>(
              starts there without it; put that right and run sudo industry workshop create again"
         ))
     })?;
+    // Asked once the container runs: one that is stopped says of no user that
+    // it is there. What was applied before is forgotten before a user is made
+    // again, since the workshop knows its uid only from a start after that.
+    let user_missing = on && !program::users_there(r);
+    if user_missing {
+        let forget = forget_applied().map_err(Stop::Failed)?;
+        run_steps(r, &[forget], say).map_err(Stop::Failed)?;
+    }
     let (names, shut) = fence::records(r, s, bridge.into());
     shut.iter().for_each(|line| say(line));
     // With the program in the address, these keep the annexes' port root's
@@ -2562,21 +2565,23 @@ fn create_all<R: Runner>(
         c.lets_go = cleared.held;
     }
     // Caddy sends the word from here on, and the workshop asks for it only
-    // once these files are there and it starts again. The container runs by
-    // now, so the word it holds can be read.
-    // A workshop that this run hands its sockets answers people until then,
-    // and the names wait for that: with them it gives everyone one address,
-    // and nobody hears the annexes. Whatever Caddy's file says by now.
-    let turns = names_of_init(l).filter(|_| on && !program::is_handed(r));
-    let word = match &turns {
-        // The names of now, with a log that leaves the word out, before a new
-        // word stands beside them.
-        Some(_) if crate::names::logs_the_word(l) => {
-            names_served_by(ServedBy::Workshop, r, l, loaded, true, say)?
-        }
-        Some(domain) => Some(crate::names::word_for(r, l, domain, loaded, say)?),
-        None => names_served_by(served_by, r, l, loaded, true, say)?,
-    };
+    // once these files are there and it starts again, which it may do by
+    // itself at any moment after. The container runs by now, so the word it
+    // holds can be read.
+    // A workshop that this run hands its sockets answers people until then, and
+    // the program's names wait for that: with them it gives everyone one
+    // address, and nobody hears the annexes. Until then Caddy has the names of
+    // now, also where a run before this one ended with the program's.
+    let turns = on
+        && names_of_init(l).is_some()
+        && !program::is_handed(r).map_err(|why| {
+            Stop::Failed(format!(
+                "the workshop's container does not say whether the workshop has its sockets: \
+                 {why}. Caddy was not changed; run sudo industry workshop create again"
+            ))
+        })?;
+    let until_the_stop = if turns { ServedBy::Workshop } else { served_by };
+    let word = names_served_by(until_the_stop, r, l, loaded, true, say)?;
     let lacks_word = word.as_ref().is_some_and(|w| w.lacks);
     c.puts.extend(word.map(|w| Put {
         path: format!("{SECRETS}/{}", settings::bridge::CALLER_WORD),
@@ -2654,7 +2659,7 @@ fn create_all<R: Runner>(
         say("workshop's secrets hold a sign-in file that belongs in root's folder");
         applied = None;
     }
-    if c.user_missing {
+    if user_missing {
         say("a user the workshop's sockets go by was not there: the workshop is started again");
         applied = None;
     }
@@ -2674,7 +2679,7 @@ fn create_all<R: Runner>(
         c.puts.push(hosts);
         applied = None;
     }
-    if lacks_word || turns.is_some() {
+    if lacks_word || turns {
         // A file is gone, whatever the record says.
         applied = None;
     }
@@ -2717,23 +2722,21 @@ fn create_all<R: Runner>(
     // Those of a run that writes stop the workshop, some before its restart:
     // for the records of 2.1, and to hand it its sockets.
     cleared.stopped |= on || found.applied.as_deref() != Some(found.digest.as_str());
-    let steps = match turns {
-        Some(_) => {
-            // The factories' parts of the memory are among these.
-            let (before, after) = program::at_the_stop(steps);
-            run_steps(r, &before, say)
-                .map_err(|why| Stop::Failed(mills::no_chat_yet(&mills, why)))?;
-            if !turned && !workshop_is_down(r) {
-                say(program::TURNS);
-            }
-            // The workshop that runs is the one of before still.
-            names_served_by(served_by, r, l, loaded, true, say).map_err(|stop| match stop {
-                Stop::Settings(why) => Stop::Settings(mills::before_the_stop(&why)),
-                Stop::Failed(why) => Stop::Failed(mills::before_the_stop(&why)),
-            })?;
-            after
+    let steps = if turns {
+        // The factories' parts of the memory are among these.
+        let (before, after) = program::at_the_stop(steps);
+        run_steps(r, &before, say).map_err(|why| Stop::Failed(mills::no_chat_yet(&mills, why)))?;
+        if !was_down && !workshop_is_down(r) {
+            say(program::TURNS);
         }
-        None => steps,
+        // The workshop that runs is the one of before still.
+        names_served_by(served_by, r, l, loaded, true, say).map_err(|stop| match stop {
+            Stop::Settings(why) => Stop::Settings(mills::before_the_stop(&why)),
+            Stop::Failed(why) => Stop::Failed(mills::before_the_stop(&why)),
+        })?;
+        after
+    } else {
+        steps
     };
     run_steps(r, &steps, say).map_err(|why| {
         Stop::Failed(program::with_last_words(r, mills::no_chat_yet(&mills, why)))

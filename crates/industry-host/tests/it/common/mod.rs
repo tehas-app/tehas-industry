@@ -138,7 +138,31 @@ pub struct Host(
     RefCell<Vec<Asked>>,
     /// What a program does while the host waits for it, by a part of its line.
     RefCell<Vec<(String, Does)>>,
+    /// The machines of the project the settings name, where they are not the
+    /// run's own.
+    std::cell::OnceCell<FakeMachines>,
 );
+
+/// A runner that reaches [`Host::elsewhere`]'s machines and nothing else.
+struct Elsewhere<'a>(&'a FakeMachines);
+
+impl Runner for Elsewhere<'_> {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machines(&self) -> impl Machines + '_ {
+        self.0
+    }
+
+    fn ask(&self, program: &str, _: &[String]) -> io::Result<Output> {
+        panic!("{program} is asked of the machines alone")
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.ask(program, args)
+    }
+}
 
 /// What a stand-in program does.
 type Does = Box<dyn FnOnce()>;
@@ -202,6 +226,7 @@ impl Default for Host {
             RefCell::default(),
             RefCell::default(),
             RefCell::default(),
+            std::cell::OnceCell::new(),
         );
         h.incus(true, true)
             .with_bridge(Some(BRIDGE_AT))
@@ -229,7 +254,21 @@ impl Host {
         self.4.borrow_mut().push(starts.to_owned());
     }
 
-    /// The next bounded run whose line has `part` in it does `does`.
+    /// The settings' machines are in another project than the run's own.
+    pub fn elsewhere(&self) -> &FakeMachines {
+        self.10.get_or_init(FakeMachines::new)
+    }
+
+    /// What the program of `line` does while the host waits for it, if any.
+    fn at_work(&self, line: &str) {
+        let at = self.9.borrow().iter().position(|(p, _)| line.contains(p));
+        if let Some(at) = at {
+            let (_, does) = self.9.borrow_mut().remove(at);
+            does();
+        }
+    }
+
+    /// The next bounded or fed run whose line has `part` in it does `does`.
     pub fn does(&self, part: &str, does: impl FnOnce() + 'static) {
         self.9.borrow_mut().push((part.to_owned(), Box::new(does)));
     }
@@ -323,11 +362,7 @@ impl Runner for Host {
         let line = format!("{program} {}", args.join(" "));
         self.bounds.borrow_mut().push((line.clone(), bound));
         let reply = self.call_env(program, args, env);
-        let at = self.9.borrow().iter().position(|(p, _)| line.contains(p));
-        if let Some(at) = at {
-            let (_, does) = self.9.borrow_mut().remove(at);
-            does();
-        }
+        self.at_work(&line);
         if self.4.borrow().iter().any(|s| line.starts_with(s.as_str())) {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -347,6 +382,7 @@ impl Runner for Host {
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        self.at_work(&format!("{program} {}", args.join(" ")));
         out(self.call_input(program, args, stdin))
     }
 
@@ -392,6 +428,10 @@ impl Runner for Host {
 }
 
 impl HostRunner for Host {
+    fn on_project_of(&self, _: &settings::Settings) -> Option<impl Runner + '_> {
+        self.10.get().map(Elsewhere)
+    }
+
     fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
         &self.3
     }

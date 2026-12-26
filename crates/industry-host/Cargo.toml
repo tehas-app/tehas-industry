@@ -57,6 +57,7 @@ rustls-pki-types.workspace = true
 # the front member inside it, as the pack writes one.
 flate2.workspace = true
 tar.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

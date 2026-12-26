@@ -96,6 +96,7 @@ fn stand_tehas<R: HostRunner>(
         std::fs::write(&stale, "")
             .map_err(|e| Stop::Failed(format!("{}: {e}", stale.display())))?;
     }
+    crate::adapter::open_program_folders(l, &pin).map_err(Stop::Failed)?;
     match r.tehas_command(l) {
         Ok(Some(m)) => say(&m),
         Ok(None) => {}

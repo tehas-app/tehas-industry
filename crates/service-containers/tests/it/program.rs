@@ -451,10 +451,10 @@ fn doctor_says_where_the_word_is_off() {
     }
 }
 
-/// This release leaves the people's address with the workshop.
+/// This release gives the program the people's address.
 #[test]
-fn this_release_leaves_the_address_with_the_workshop() {
-    assert_eq!(SERVED_BY, ServedBy::Workshop);
+fn this_release_gives_the_address_to_the_program() {
+    assert_eq!(SERVED_BY, ServedBy::Program);
 }
 
 /// `create` makes the program's part exactly where this release gives it the
@@ -597,6 +597,48 @@ fn a_second_run_writes_nothing_until_a_user_is_made_again() {
         gone.answer(&[&format!("id -u {user}")], 1, "");
         run_on(&gone, &w).unwrap();
         position(&gone.ran(), RESTART);
+    }
+}
+
+/// A stopped container answers for no user. It is started first, so a run that
+/// finds all applied says of no user that it is missing, and applies nothing
+/// again. A user that is missing in it is found, and the mark goes before it is
+/// made.
+#[test]
+fn the_users_of_a_stopped_container_are_asked_once_it_runs() {
+    use provision::Machines as _;
+    let w = full_world();
+    let f = first(&w);
+    run_on(&f, &w).unwrap();
+    let applied = f.input_of(APPLIED).expect("the mark");
+    written_on_the_host(&f, &w);
+    let stopped = || {
+        let f = after(&w, &applied);
+        f.answer(&["is-out"], 1, "");
+        f.port().stop(&Target::Service(Service::Workshop)).unwrap();
+        f
+    };
+    let missing = |l: &String| l.contains("a user the workshop's sockets go by was not there");
+
+    let there = stopped();
+    let said = run_on(&there, &w).unwrap();
+    assert!(!said.iter().any(missing), "{said:#?}");
+    assert!(
+        said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
+    );
+    let ran = there.ran();
+    assert!(!ran.iter().any(|l| l.contains(RESTART)), "{ran:#?}");
+
+    for user in [PROGRAM_USER, workshop::AGENT_USER] {
+        let gone = stopped();
+        gone.answer(&[&format!("id -u {user}")], 1, "");
+        let said = run_on(&gone, &w).unwrap();
+        assert!(said.iter().any(missing), "{user}: {said:#?}");
+        let ran = gone.ran();
+        let forgotten = position(&ran, &format!("rm -f -- {APPLIED}"));
+        assert!(forgotten < position(&ran, "useradd"), "{user}: {ran:#?}");
+        assert!(forgotten < position(&ran, RESTART), "{user}: {ran:#?}");
     }
 }
 

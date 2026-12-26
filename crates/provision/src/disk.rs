@@ -1238,5 +1238,5 @@ pub fn load(dir: &Path) -> Result<Option<Finding>, String> {
 /// Write the finding whole, or not at all.
 pub fn save(dir: &Path, finding: &Finding) -> std::io::Result<()> {
     let text = serde_json::to_vec_pretty(finding).map_err(std::io::Error::other)?;
-    settings::write_atomic(&dir.join(FINDING), &text, 0o666)
+    settings::write_atomic(&dir.join(FINDING), &text, 0o644)
 }

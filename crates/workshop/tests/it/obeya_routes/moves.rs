@@ -248,8 +248,14 @@ async fn to_the_top_is_finished_by_the_people_the_factory_takes_work_from() {
     let session = r.session().await;
     *r.tracker.shaped.state.lose.lock().unwrap() = Some(crate::site_shaped::Loss::Posted);
     assert_eq!(top(&r, &session).await.0, 502);
-    let cut = r.store.cut(FACTORY, 432, "jules").unwrap().unwrap();
-    r.store.set_cut(FACTORY, 432, "teammate", &cut).unwrap();
+    let cut = r.store.cut(FACTORY, 432, JULES).unwrap().unwrap();
+    let teammate = workshop_sync::Whose {
+        login: "teammate",
+        account: "id-teammate",
+    };
+    r.store
+        .set_cut(FACTORY, 432, teammate, &cut, now())
+        .unwrap();
     let theirs = r.signed_in("teammate", TOKEN).await;
     let before = left(&r);
     let (status, said) = top(&r, &theirs).await;

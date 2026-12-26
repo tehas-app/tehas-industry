@@ -21,6 +21,7 @@ mod host_release;
 mod host_settings;
 mod host_upgrade;
 mod host_view_lists;
+mod new_mcp_key;
 mod ops;
 mod settings_pull;
 mod sums;

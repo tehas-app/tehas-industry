@@ -257,7 +257,7 @@ impl App {
     /// one on a factory that is not there: [`App::may_be_shown`] refuses the
     /// others.
     pub(crate) async fn may_begin(
-        &self,
+        self: &Arc<Self>,
         f: &str,
         what: &Pressed,
         person: &auth::Person,
@@ -341,10 +341,7 @@ impl App {
                 let app = Arc::clone(&self);
                 app.ticket_act_as(f, n, number, a, body, Some(call)).await
             }
-            Pressed::Word => {
-                let login = Some(person.login);
-                self.say_as(f, self.tab(f)?, login, &window, body)
-            }
+            Pressed::Word => self.say_as(f, self.tab(f)?, Some(&person), &window, body),
             Pressed::Wait => self.press_wait_as(f, self.tab(f)?, &window, body),
             Pressed::Move => {
                 let tab = self.tab(f)?;

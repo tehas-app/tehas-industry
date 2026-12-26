@@ -4,6 +4,7 @@
 
 mod a2ui;
 mod config_check;
+mod file_modes;
 mod from_2_1;
 mod guides;
 mod ignored;

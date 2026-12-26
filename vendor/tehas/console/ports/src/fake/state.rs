@@ -294,6 +294,8 @@ pub(crate) struct State {
     pub untold: Vec<crate::Untold>,
     /// Where the delta of the changes stops (`World::hold_changes`).
     pub held_from: Option<u64>,
+    /// Where each of the three deltas stops (`World::hold_touched`).
+    pub touched_from: Option<u64>,
     /// The changes that a delta goes on past, each with how many reads do not
     /// give it (`World::give_change_late`).
     pub late: Vec<(u64, u32)>,
@@ -609,6 +611,7 @@ impl State {
             project_labels: Vec::new(),
             untold: Vec::new(),
             held_from: None,
+            touched_from: None,
             late: Vec::new(),
             cursor_len: 0,
             untold_ours: Vec::new(),

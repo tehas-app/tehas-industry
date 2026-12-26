@@ -1,5 +1,5 @@
 //! `cargo xtask hop`: what a host's released program and this tree make of
-//! the same settings and state, in two hops.
+//! the same settings and state, in three hops.
 //!
 //! From 2.0: the released 2.0 program reads the settings of each state of
 //! deploy/README.md, "Obeya from 2.0" (#2335), as the guide says it does.
@@ -9,6 +9,13 @@
 //!
 //! From 2.1 ([`from_2_1`]): the released 2.1 programs write a host's state
 //! on 2.1's settings, and this tree's programs go on from there.
+//!
+//! From 2.2 ([`from_2_2`]): the same with the released 2.2 programs and two
+//! factories, with cuts on the way, and then back to 2.2 and forward again.
+//!
+//! The hops run side by side, each in a folder of its own and on ports of its
+//! own, and what one says is printed in one piece when it has ended. This
+//! tree's programs are built once.
 //!
 //! The programs are industry's signed releases for this machine
 //! ([`Release`]), from the object storage hosts download them from, with the
@@ -23,15 +30,21 @@
 //! and with nothing kept, it fails and says why: the step never passes
 //! unrun, and the no-network path has a test of its own.
 
-// The made-up adapter host this tree's workshop of the hop from 2.1 reaches.
+// A person's browser at the made-up host of the hops from 2.1 and 2.2.
+mod browser;
+// The made-up adapter host the workshops of those hops reach.
 mod fake_adapter;
 // The made-up GitHub the 2.1 programs of the hop from 2.1 talk to.
 mod fake_github;
 mod from_2_1;
+mod from_2_2;
+// The made-up host of the hops from 2.1 and 2.2, and the programs on it.
+mod host;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use host::{Said, Tree};
 use provision::create::{Runner, System};
 use provision::layout::{arch, download, files, sum_matches, verify_industry};
 
@@ -74,6 +87,21 @@ const HEX_2_1: [(&str, &str); 2] = [
     ),
 ];
 
+/// The release a host on 2.2 runs: v2.2.3, signed, with the sums that its two
+/// `tehas-industry-v2.2.3-linux-<arch>.tar.gz.sha256` files hold, as
+/// [`HEX_2_1`] has them of v2.1.0. After changing them, run
+/// `cargo xtask hop 2.2`.
+const HEX_2_2: [(&str, &str); 2] = [
+    (
+        "x86_64",
+        "ce7a45a20717cbf06d09ca63f0276f2c060b374d77fdaab014f906c72aa90a34",
+    ),
+    (
+        "aarch64",
+        "df75d0d1f7409c13a6f3186540fdb5ebaf10c990ec51c0bdf9ebdef461ea3ba1",
+    ),
+];
+
 fn release_2_0() -> Release {
     Release {
         tag: "v2.0.0",
@@ -85,6 +113,13 @@ fn release_2_1() -> Release {
     Release {
         tag: "v2.1.0",
         sums: HEX_2_1.map(|(a, s)| (a, s.to_owned())),
+    }
+}
+
+fn release_2_2() -> Release {
+    Release {
+        tag: "v2.2.3",
+        sums: HEX_2_2.map(|(a, s)| (a, s.to_owned())),
     }
 }
 
@@ -101,31 +136,46 @@ const STATES: [(&str, i32, &str); 4] = [
     ("on-2.1", 78, "unknown field `annexes`"),
 ];
 
-/// The hops `which` names, `2.0` or `2.1`, or both: one line for each
-/// release and each thing checked, then Err naming what was not as it
-/// should be. A hop that fails does not keep the other from running.
-pub fn run(which: Option<&str>) -> Result<(), String> {
+/// The hops, by the names `which` takes.
+pub const HOPS: [&str; 3] = ["2.0", "2.1", "2.2"];
+
+/// The hops that `which` names, or all of [`HOPS`]: one line for each release
+/// and each thing checked, then Err naming what was not as it should be. A hop
+/// that fails does not keep the others from running.
+pub fn run(which: &[&str]) -> Result<(), String> {
     let root = xtask::root();
     clear_left(&cache()?)?;
-    let releases = [release_2_0(), release_2_1()];
+    let tree = Tree::default();
+    let asked: Vec<(&str, Release, Hop)> = [
+        (HOPS[0], release_2_0(), states as Hop),
+        (HOPS[1], release_2_1(), from_2_1::run as Hop),
+        (HOPS[2], release_2_2(), from_2_2::run as Hop),
+    ]
+    .into_iter()
+    .filter(|(name, ..)| which.is_empty() || which.contains(name))
+    .collect();
     let mut wrong = Vec::new();
-    for (name, release, hop) in [
-        ("2.0", &releases[0], states as Hop),
-        ("2.1", &releases[1], from_2_1::run as Hop),
-    ] {
-        if which.is_some_and(|w| w != name) {
-            continue;
+    std::thread::scope(|s| {
+        let hops: Vec<_> = asked
+            .iter()
+            .map(|(name, release, hop)| {
+                let said = Said::default();
+                let (to, root, tree) = (said.clone(), &root, &tree);
+                (
+                    *name,
+                    said,
+                    s.spawn(move || one(root, name, release, *hop, tree, &to)),
+                )
+            })
+            .collect();
+        for (name, said, hop) in hops {
+            let done = hop
+                .join()
+                .unwrap_or_else(|_| Err(format!("the hop from {name} broke off")));
+            print!("{}", said.all());
+            wrong.extend(done.err());
         }
-        let started = std::time::Instant::now();
-        let done = kept(&root, release).and_then(|tarball| {
-            let scratch = fresh(&cache()?, "run")?;
-            let done = hop(&root, release.tag, &tarball, &scratch);
-            let _ = std::fs::remove_dir_all(&scratch);
-            done
-        });
-        println!("from {name}: {} s", started.elapsed().as_secs());
-        wrong.extend(done.err());
-    }
+    });
     if wrong.is_empty() {
         Ok(())
     } else {
@@ -133,13 +183,33 @@ pub fn run(which: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// A hop: the repository, the release's tag, its tarball and a directory of
-/// this run's own.
-type Hop = fn(&Path, &str, &[u8], &Path) -> Result<(), String>;
+/// One hop with its release, from the download on, and how long it took.
+fn one(
+    root: &Path,
+    name: &str,
+    release: &Release,
+    hop: Hop,
+    tree: &Tree,
+    said: &Said,
+) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let done = kept(root, release, said).and_then(|tarball| {
+        let scratch = fresh(&cache()?, "run")?;
+        let done = hop(root, release.tag, &tarball, &scratch, tree, said);
+        let _ = std::fs::remove_dir_all(&scratch);
+        done
+    });
+    said.line(&format!("from {name}: {} s", started.elapsed().as_secs()));
+    done
+}
+
+/// A hop: the repository, the release's tag, its tarball, a directory of this
+/// run's own, this tree's programs, and where it says what it did.
+type Hop = fn(&Path, &str, &[u8], &Path, &Tree, &Said) -> Result<(), String>;
 
 /// The release's checked tarball for this machine, kept or downloaded.
-fn kept(root: &Path, release: &Release) -> Result<Vec<u8>, String> {
-    kept_at(root, release, &cache()?.join(release.tag), &System)
+fn kept(root: &Path, release: &Release, said: &Said) -> Result<Vec<u8>, String> {
+    kept_at(root, release, &cache()?.join(release.tag), &System, said)
 }
 
 /// `kept`, with the keeping directory and the runner of the call: the
@@ -151,6 +221,7 @@ fn kept_at(
     release: &Release,
     keep: &Path,
     runner: &dyn Runner,
+    said: &Said,
 ) -> Result<Vec<u8>, String> {
     let tag = release.tag;
     // The file whole, as the upgrade gives it (industry_host::release).
@@ -159,14 +230,17 @@ fn kept_at(
     let names = files(tag, arch);
     match checked(keep, &names, &key, release, arch) {
         Ok(t) => {
-            println!("{tag}: kept in {}, checked", keep.display());
+            said.line(&format!("{tag}: kept in {}, checked", keep.display()));
             Ok(t)
         }
         Err(why) => {
-            println!("{tag}: {why}; downloading");
+            said.line(&format!("{tag}: {why}; downloading"));
             fetch(runner, tag, keep, &names)?;
             let t = checked(keep, &names, &key, release, arch)?;
-            println!("{tag}: downloaded into {}, checked", keep.display());
+            said.line(&format!(
+                "{tag}: downloaded into {}, checked",
+                keep.display()
+            ));
             Ok(t)
         }
     }
@@ -262,7 +336,14 @@ fn make(dir: &Path) -> Result<(), String> {
 }
 
 /// The hop from 2.0: each state of the guide, read by the 2.0 program.
-fn states(root: &Path, tag: &str, tarball: &[u8], scratch: &Path) -> Result<(), String> {
+fn states(
+    root: &Path,
+    tag: &str,
+    tarball: &[u8],
+    scratch: &Path,
+    _tree: &Tree,
+    to: &Said,
+) -> Result<(), String> {
     let program = scratch.join("industry");
     unpack(tarball, "industry", &program)?;
     let mut wrong = Vec::new();
@@ -281,13 +362,13 @@ fn states(root: &Path, tag: &str, tarball: &[u8], scratch: &Path) -> Result<(), 
             String::from_utf8_lossy(&out.stderr)
         );
         let good = code == want && said.contains(says);
-        println!(
+        to.line(&format!(
             "{} {state}: {tag} exits {code}, the guide wants {want} saying {says:?}",
             if good { "ok  " } else { "FAIL" }
-        );
+        ));
         if !good {
             for line in said.lines() {
-                println!("      {line}");
+                to.line(&format!("      {line}"));
             }
             wrong.push(state);
         }
@@ -333,8 +414,8 @@ fn checked(
     Ok(data)
 }
 
-/// The regular file `name` at the top of the gzipped tarball, written to
-/// `to` with mode 755.
+/// The regular file at the path `name` in the gzipped tarball, written to `to`
+/// with mode 755.
 fn unpack(gz: &[u8], name: &str, to: &Path) -> Result<(), String> {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
@@ -374,7 +455,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Release, System, checked, clear_left, files, fresh, kept_at, make, read, release_2_1,
+        Release, Said, System, checked, clear_left, files, fresh, kept_at, make, read, release_2_1,
     };
     use std::path::PathBuf;
 
@@ -535,8 +616,14 @@ mod tests {
         let p = parent("no-network");
         let from = release_2_1();
         let keep = p.join(from.tag);
-        let why = kept_at(&xtask::root(), &from, &keep, &NoNet(System))
-            .expect_err("a hop with no network and nothing kept was taken");
+        let why = kept_at(
+            &xtask::root(),
+            &from,
+            &keep,
+            &NoNet(System),
+            &Said::default(),
+        )
+        .expect_err("a hop with no network and nothing kept was taken");
         assert!(why.contains("cannot download it"), "{why}");
         assert!(why.contains("cannot reach it"), "{why}");
         // The attempt kept nothing: the keeping directory is empty and

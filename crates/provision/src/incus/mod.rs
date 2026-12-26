@@ -34,8 +34,8 @@ use crate::machines::{
     Run, Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
 };
 use crate::machines::{
-    LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND, PROGRAM_PUSH_BOUND,
-    PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, USER_PUT_BOUND, WriteBound,
+    DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND,
+    PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, USER_PUT_BOUND, WriteBound,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -418,8 +418,9 @@ impl<T: Transport> Machines for IncusMachines<T> {
             Op::Delete,
             &what,
             &argv::delete(&self.project, t.name(), force),
-            How::Ask,
+            How::AskWithin(DELETE_BOUND.within),
         )
+        .map_err(|f| named(f, DELETE_BOUND))
     }
 
     fn wait_booted(&self, t: &Target, limit: Duration, seen: &mut dyn FnMut(&str)) -> Got<Boot> {

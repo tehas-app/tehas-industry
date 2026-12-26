@@ -32,7 +32,7 @@ use tehas_ports::RepoName;
 
 use crate::caller::Down;
 use crate::site::{AdapterSite, Lender};
-use crate::sockets::Socket;
+use crate::sockets::{Serve, Socket};
 
 /// The seconds a caller waits for its child to say `ready`: long
 /// enough for the component's compile on the smallest host, since the
@@ -283,7 +283,8 @@ impl Child {
             });
         }
         let bot = bot.map(|b| b.get());
-        AdapterSite::connect_as(&self.dir.join(&self.folder), self.socket, pin, bot, keys)
+        let folder = self.dir.join(&self.folder);
+        AdapterSite::connect_as(&folder, Serve::Child(self.socket), pin, bot, keys)
     }
 
     /// Where the child's directory stands, said by its ready line.

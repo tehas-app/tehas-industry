@@ -31,7 +31,7 @@ use workshop_sessions::Sink;
 use workshop_sync::{By, Floor, GatePlace as Place, Places};
 
 use crate::ports_fake;
-use crate::support::{Quiet, item, page_file, seconds};
+use crate::support::{Quiet, item, page_file, person, seconds};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
 use workshop_sync::{ChatKind, ChatRow, HistoryRow, Store, Whose};
 
@@ -483,15 +483,12 @@ async fn server_read(
         .with_host_sites(host_sites),
     );
     let at = seconds();
-    let jules = Person::new("jules".into(), "tok-jules".into());
+    let jules = person("jules", "tok-jules");
     // Each has an account of their own: a refusal of a token ends each sign-in
     // of its account.
-    let of = |login: &str, account: &str, token: &str| {
-        Person::signed_in(login.into(), account.into(), token.into(), i64::MAX)
-    };
-    let ghost = of("ghost", "2", "tok-ghost");
-    let mate = of("teammate", "3", "tok-mate");
-    let reader = of("reader", "4", "tok-reader");
+    let ghost = person("ghost", "tok-ghost");
+    let mate = person("teammate", "tok-mate");
+    let reader = person("reader", "tok-reader");
     let jules_id = auth.open_session(jules.clone(), at).unwrap();
     let mate_id = auth.open_session(mate.clone(), at).unwrap();
     let reader_id = auth.open_session(reader.clone(), at).unwrap();
@@ -1537,7 +1534,7 @@ async fn a_press_goes_to_the_question_it_names_alone() {
             ("{", json!(1), 503, ticket_chat::QUESTION_UNREAD),
             (
                 QUESTION_PLAN,
-                json!("1"),
+                json!("id-jules"),
                 400,
                 "the question is not a number",
             ),
@@ -1680,7 +1677,7 @@ async fn an_account_has_one_share_of_the_places_whatever_its_login() {
             Person::signed_in(login.into(), account.into(), "tok".into(), i64::MAX)
         };
         // The account of jules, under a login it had before.
-        let before = By::person(of("person-1", "1").counted_as());
+        let before = By::person(of("person-1", "id-jules").counted_as());
         let one = |n: usize| s.places.take(&before, Some(&format!("f-{n}"))).ok();
         let full: Vec<_> = (0..100).map_while(one).collect();
         let path = format!("/api/{MANAGED}/ticket/398");
@@ -2474,10 +2471,10 @@ fn a_part_waits_only_on_its_blockers_not_on_the_parts_before_it() {
 /// with; `JuleS` is how rows from before the number name `jules`.
 fn who(login: &str) -> Whose<'_> {
     let account = match login {
-        "teammate" => "3",
-        "reader" => "4",
+        "teammate" => "id-teammate",
+        "reader" => "id-reader",
         "JuleS" => "",
-        _ => "1",
+        _ => "id-jules",
     };
     Whose { login, account }
 }
@@ -3537,7 +3534,7 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     let hold = json!({"kind": "hold", "reason": "not yet"});
     let (status, why) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
     assert_eq!(status, 502, "{why}");
-    assert!(s.store.cut(MANAGED, 398, "reader").unwrap().is_some());
+    assert!(s.store.cut(MANAGED, 398, who("reader")).unwrap().is_some());
     reader_may_write(&s);
     let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
     assert_eq!(status, 200, "{why}");
@@ -3546,7 +3543,7 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
     let ready = queue::ticket::mark_of("tehas:ready");
     assert!(!marks_of(&s, 398).contains(&ready));
-    assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
+    assert_eq!(s.store.cut(MANAGED, 398, who("reader")).unwrap(), None);
 }
 
 impl Server {
@@ -3703,7 +3700,11 @@ impl Server {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_equal_press_has_the_answer_of_the_same_account_alone() {
     let top = json!({"kind": "top"});
-    for (login, account, made) in [("jules", "1", 1), ("jules", "99", 2), ("renamed", "1", 1)] {
+    for (login, account, made) in [
+        ("jules", "id-jules", 1),
+        ("jules", "99", 2),
+        ("renamed", "id-jules", 1),
+    ] {
         let s = server().await;
         let other = s.session_of(login, account, (seconds(), 10), i64::MAX);
         let (first, second) = s
@@ -3734,7 +3735,7 @@ async fn a_press_whose_sign_in_ends_while_it_waits_is_told_to_sign_in() {
                 Some(true) => (2, at + 4),
                 _ => (10, i64::MAX),
             };
-            let own = s.session_of("jules", "1", (at, within), ends);
+            let own = s.session_of("jules", "id-jules", (at, within), ends);
             let meanwhile = async {
                 s.waits(&own, (at, within)).await;
                 match runs_out {
@@ -3776,7 +3777,7 @@ async fn a_press_whose_sign_in_ends_between_its_parts_is_not_made() {
             "runs out" => (2, at + 4),
             _ => (10, i64::MAX),
         };
-        let own = s.session_of("jules", "1", (at, within), until);
+        let own = s.session_of("jules", "id-jules", (at, within), until);
         let press = json!({"kind": "top"}).to_string();
         let (one, two) = press.split_at(5);
         let mut stream = TcpStream::connect(s.addr).await.unwrap();
@@ -3849,7 +3850,7 @@ async fn a_press_behind_one_that_hangs_waits_for_a_while_only() {
             // One whose sign-in runs out meanwhile is not told of it.
             s.app.presses_wait_for(4100);
             let at = seconds();
-            let own = s.session_of("jules", "1", (at, 2), at + 4);
+            let own = s.session_of("jules", "id-jules", (at, 2), at + 4);
             let press = s.act(&own, MANAGED, 398, first.clone());
             let (told, ()) = tokio::join!(press, s.waits(&own, (at, 2)));
             assert_eq!(told.0, 401);
@@ -3908,7 +3909,7 @@ async fn a_cut_press_refused_again_is_still_finished_with_one_note() {
         let (status, why) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
         assert_eq!(status, 502, "{press}: {why}");
         assert!(
-            s.store.cut(MANAGED, 398, "reader").unwrap().is_some(),
+            s.store.cut(MANAGED, 398, who("reader")).unwrap().is_some(),
             "{press} leaves what is left to finish"
         );
     }
@@ -3917,7 +3918,7 @@ async fn a_cut_press_refused_again_is_still_finished_with_one_note() {
     assert_eq!(status, 200, "{why}");
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "one note: {writes:?}");
-    assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
+    assert_eq!(s.store.cut(MANAGED, 398, who("reader")).unwrap(), None);
 }
 
 /// A close cut after its note is finished the same way: no second note,
@@ -3949,9 +3950,11 @@ async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
         let (status, _) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
         assert_eq!(status, 502);
         // As GitHub's answer to the note had been lost: no id is known.
-        let mut cut = s.store.cut(MANAGED, 398, "reader").unwrap().unwrap();
+        let mut cut = s.store.cut(MANAGED, 398, who("reader")).unwrap().unwrap();
         cut.posted.take().unwrap();
-        s.store.set_cut(MANAGED, 398, "reader", &cut).unwrap();
+        s.store
+            .set_cut(MANAGED, 398, who("reader"), &cut, seconds())
+            .unwrap();
         if !landed {
             s.fake.world().clear_comments(398);
         }
@@ -4706,7 +4709,7 @@ async fn signed_in_the_shell_serves_a_ticket_page() {
     assert!(cookies(&h).is_empty(), "{h:?}");
     for want in [
         "<title>#398 · acme-web</title>",
-        "<header class=\"shell-bar\" data-login=\"jules\" data-account=\"1\">",
+        "<header class=\"shell-bar\" data-login=\"jules\" data-account=\"id-jules\">",
         "data-factory=\"acme-web\"",
         "data-issue=\"398\"",
         "data-login=\"jules\"",
@@ -5517,4 +5520,40 @@ async fn each_press_on_one_connection_asks_for_its_own_person() {
         + &raw_note("POST", &act, "connection: close\r\n", &s.mate);
     assert_eq!(statuses_of(&s, &both).await, [200, 403]);
     assert_eq!(s.fake.writes().len(), 1);
+}
+
+/// A cut hold's note at the code host is known by its id, whatever its words
+/// are by now, where the number of its author does not speak against it. The
+/// row names the login alone, so that both sign-ins find it.
+#[tokio::test]
+async fn a_cut_holds_note_is_known_by_its_id_and_its_authors_number() {
+    let old = Whose {
+        login: "reader",
+        account: "",
+    };
+    for (number, notes) in [("id-reader", 1), ("", 1), ("22", 2)] {
+        let s = server().await;
+        let hold = json!({"kind": "hold", "reason": "not yet"});
+        let (status, why) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
+        assert_eq!(status, 502, "{why}");
+        let mut cut = s.store.cut(MANAGED, 398, who("reader")).unwrap().unwrap();
+        let item = ports_fake::item(&s.fake.site, 398);
+        let last = item.ticket_comments().items.last().unwrap().id.clone();
+        assert_eq!(cut.posted.as_deref(), Some(last.as_str()));
+        // The note was edited there since: its words do not find it.
+        cut.note = Some("Other words.".to_owned());
+        s.store.clear_cut(MANAGED, 398, who("reader")).unwrap();
+        s.store.set_cut(MANAGED, 398, old, &cut, seconds()).unwrap();
+        let db = rusqlite::Connection::open(s._dir.path().join("chat.db")).unwrap();
+        let done = db.execute("UPDATE cut_presses SET login = 'reader'", []);
+        assert_eq!(done.unwrap(), 1);
+        reader_may_write(&s);
+        let next = s.session_of("reader", number, (seconds(), 600), i64::MAX);
+        let (status, view) = s.act(&next, MANAGED, 398, hold).await;
+        assert_eq!(status, 200, "{number:?}: {view}");
+        let writes = s.fake.writes();
+        assert_eq!(writes.len(), notes, "{number:?}: {writes:?}");
+        let ready = queue::ticket::mark_of("tehas:ready");
+        assert!(!marks_of(&s, 398).contains(&ready), "{number:?}");
+    }
 }

@@ -1,0 +1,50 @@
+# The settings of a host on 2.2 with two factories, for `cargo xtask hop 2.2`.
+# Made up, as the example settings are. The two ports of 127.0.0.1 are changed
+# to free ones in the copy a run makes.
+
+[adapter]
+app_id = 123456
+
+[backend]
+kind = "incus"
+user = "tehas"
+
+[pool.main]
+ceiling = 2
+servers = [
+  { url = "https://models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
+]
+
+[pool.main.budget]
+tokens_per_day = 50000000
+
+[models]
+default = "qwen3.8-flash-next"
+
+[alerts]
+pause_after = "2h"
+freeze_after = "90m"
+
+[gateway]
+listen = "127.0.0.1:8480"
+url = "http://127.0.0.1:8480"
+records = "/hop/gateway/records.jsonl"
+
+[archive]
+dir = "/hop/archive"
+
+[fleet.acme]
+factories = ["acme-web", "acme-api"]
+tag = "v2.0.0"
+
+[workshop]
+listen = "127.0.0.1:8490"
+url = "https://industry.example.org"
+factories = ["acme-web", "acme-api"]
+model = "qwen3.8-flash-next"
+vision_model = "qwen3.8-flash-next"
+pool = "main"
+tickets = "managed"
+
+[workshop.senders.work-session]
+factories = ["acme-web", "acme-api"]

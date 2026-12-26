@@ -104,6 +104,15 @@ impl Counted {
             }
             site.code_host(by, c)
         }));
+        // A note's id is the same on writing as on reading.
+        let s = Arc::clone(&shared);
+        hooks.ticket_writes = Some(Arc::new(move |site: &dyn Site, by, c| {
+            let s = Arc::clone(&s);
+            Ok(Box::new(crate::ports_forward::PassWrites::naming(
+                site.ticket_writes(by, c)?,
+                Box::new(move |id| read_as(&id, &s.names.lock().unwrap())),
+            )))
+        }));
         // The view with a deadline is told the same.
         hooks.until = Some(Arc::new(|pass, until| {
             Arc::new(pass.rebase(pass.inner().until(until)))
@@ -223,11 +232,7 @@ fn numbered(item: &mut WorkItem, names: &BTreeMap<String, String>) {
     let issue = format!("https://github.com/acme/acme-web/issues/{n}");
     item.ticket.digest.link = tehas_ports::WebLink::new(issue.clone()).unwrap();
     let fix = |c: &mut tehas_ports::Comment| {
-        if let Some(id) = names.get(c.id.as_str()) {
-            c.id = CommentId::new(id.clone());
-        } else if let Some(n) = c.id.as_str().strip_prefix("comment-") {
-            c.id = CommentId::new(n.to_owned());
-        }
+        c.id = read_as(&c.id, names);
         c.link =
             tehas_ports::WebLink::new(format!("{issue}#issuecomment-{}", c.id.as_str())).unwrap();
     };
@@ -235,6 +240,13 @@ fn numbered(item: &mut WorkItem, names: &BTreeMap<String, String>) {
     for b in &mut item.blueprints {
         b.comments.items.iter_mut().for_each(fix);
     }
+}
+
+/// The id a comment of the World is read by: see [`numbered`].
+fn read_as(id: &CommentId, names: &BTreeMap<String, String>) -> CommentId {
+    let own = id.as_str();
+    let number = own.strip_prefix("comment-").unwrap_or(own);
+    CommentId::new(names.get(own).map_or(number, String::as_str))
 }
 
 /// The time of a 1.x read's `createdAt`.

@@ -282,7 +282,6 @@ fn with_workshop<T>(f: impl FnOnce(&WorkshopMachine<'_>) -> T) -> T {
         ],
         program: None,
         lets_go: false,
-        user_missing: false,
         url: Some("http://industry.lan"),
         start_settings: Vec::new(),
         mills: &mills,

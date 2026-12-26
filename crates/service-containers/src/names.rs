@@ -860,8 +860,12 @@ pub fn caddyfile_split(
 
 /// Caddy may start before Incus brings the bridge up, when it cannot bind
 /// the address yet: it starts again until it can, and never gives up.
+///
+/// Told to end, Caddy takes nobody new and waits for all that is open, a page's
+/// stream too, for as long as it is let. So the time in which nobody comes in is
+/// named here, whatever the package's unit says. What is open after it is cut.
 const DROPIN: &str = "# Written by industry init.\n[Unit]\nStartLimitIntervalSec=0\n\n\
-[Service]\nRestart=on-failure\nRestartSec=5s\n";
+[Service]\nRestart=on-failure\nRestartSec=5s\nTimeoutStopSec=5s\n";
 
 fn put(path: &Path, text: &str) -> Result<bool, String> {
     if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
@@ -1099,30 +1103,9 @@ pub(crate) fn sends_the_word(l: &Layout) -> bool {
     caddyfile(l).contains(&format!("import {WORD_FILE}"))
 }
 
-/// Whether Caddy sends the word by a file without [`log`].
-pub(crate) fn logs_the_word(l: &Layout) -> bool {
-    sends_the_word(l) && !caddyfile(l).contains(&log())
-}
-
 /// Caddy's file as it stands, empty where there is none.
 fn caddyfile(l: &Layout) -> String {
     std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile")).unwrap_or_default()
-}
-
-/// The word [`write_for`] will give a run that `gives` it, before the names
-/// are written. Not where Caddy [`logs_the_word`]: a new one is for a file that
-/// leaves it out.
-pub(crate) fn word_for<R: Runner>(
-    r: &R,
-    l: &Layout,
-    domain: &str,
-    loaded: &Loaded,
-    say: &mut impl FnMut(&str),
-) -> Result<CallerWord, Stop> {
-    let _alone = settled(l, Some(domain), loaded, say)?;
-    let word = caller_word(r, l, true, say).map_err(Stop::Failed)?;
-    put_word(r, l, &word, say).map_err(Stop::Failed)?;
-    Ok(word)
 }
 
 /// Systemd's drop-in for Caddy, [`DROPIN`].

@@ -201,7 +201,7 @@ impl App {
         let (t, _, number) = self.ticket_of(f, n).ok()?;
         let asked: Value = serde_json::from_slice(body).ok()?;
         if let Some(key) = Comment::read(&asked).ok()?.key {
-            match self.key_claim(f, number, &person.login, &key, true).await {
+            match self.key_claim(f, number, person, &key, true).await {
                 Ok(CommentKey::Posted(_)) => return told(POSTED_UNSEEN),
                 Ok(CommentKey::Pending) => return told(ON_ITS_WAY),
                 Ok(CommentKey::Claimed) => {}
@@ -246,12 +246,11 @@ impl App {
     ) -> Result<Value, Box<Response<Out>>> {
         let (t, setup, n) = self.ticket_of(f, &n.to_string())?;
         let f = setup.factory.as_str();
-        let login = a.person.login.as_str();
         // A key that posted is answered from what was kept, whatever has
         // become of the ticket since, and posts nothing more.
         let posted = match &c.key {
             Some(key) => matches!(
-                self.key_claim(f, n, login, key, true).await?,
+                self.key_claim(f, n, &a.person, key, true).await?,
                 CommentKey::Posted(_)
             ),
             None => false,
@@ -268,7 +267,7 @@ impl App {
             if let Some(key) = &c.key
                 && reader::is_doubt(&r)
                 && !matches!(
-                    self.key_claim(f, n, login, key, true).await,
+                    self.key_claim(f, n, &a.person, key, true).await,
                     Ok(CommentKey::Claimed)
                 )
             {
@@ -307,13 +306,12 @@ impl App {
         c: &Comment,
     ) -> Result<(), Box<Response<Out>>> {
         let f = setup.factory.as_str();
-        let login = person.login.as_str();
         let action = queue::ticket::Action::Log {
             text: c.text.clone(),
         };
-        let cut = self.cut_of(f, n, login, &action)?;
+        let cut = self.cut_of(f, n, super::whose(person), &action)?;
         if let Some(key) = &c.key {
-            match self.key_claim(f, n, login, key, false).await? {
+            match self.key_claim(f, n, person, key, false).await? {
                 CommentKey::Posted(_) => return Ok(()),
                 CommentKey::Pending if cut.is_none() => {
                     return Err(refuse(StatusCode::BAD_GATEWAY, ON_ITS_WAY));
@@ -332,19 +330,19 @@ impl App {
         match done {
             Ok(url) => {
                 if let Some(key) = &c.key {
-                    kept(self.store.record(f, n, login, key, &url));
+                    kept(self.store.record(f, n, super::whose(person), key, &url));
                 }
                 Ok(())
             }
             Err(r)
                 if r.extensions().get::<Begun>().is_some()
-                    || self.cut_of(f, n, login, &action)?.is_some() =>
+                    || self.cut_of(f, n, super::whose(person), &action)?.is_some() =>
             {
                 Err(after_writing(r).await)
             }
             Err(r) => {
                 if let Some(key) = &c.key {
-                    kept(self.store.release(f, n, login, key));
+                    kept(self.store.release(f, n, super::whose(person), key));
                 }
                 Err(r)
             }
@@ -357,16 +355,18 @@ impl App {
         &self,
         f: &str,
         n: u64,
-        login: &str,
+        person: &auth::Person,
         key: &str,
         peek: bool,
     ) -> Result<CommentKey, Box<Response<Out>>> {
         let store = Arc::clone(&self.store);
-        let (f, login, key) = (f.to_owned(), login.to_owned(), key.to_owned());
-        tokio::task::spawn_blocking(move || store.claim(&f, n, &login, &key, now(), peek))
-            .await
-            .unwrap_or_else(|_| Err("store: the comment key was not read".to_owned()))
-            .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))
+        let (f, person, key) = (f.to_owned(), person.clone(), key.to_owned());
+        tokio::task::spawn_blocking(move || {
+            store.claim(&f, n, super::whose(&person), &key, now(), peek)
+        })
+        .await
+        .unwrap_or_else(|_| Err("store: the comment key was not read".to_owned()))
+        .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))
     }
 }
 

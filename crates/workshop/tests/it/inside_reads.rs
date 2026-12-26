@@ -1320,3 +1320,32 @@ async fn the_room_is_the_same_from_both() {
     assert_eq!((status, page), (200, ours));
     program.stop().await;
 }
+
+/// The program drops a read while the code host is slow, as it does when its
+/// browser goes and when the read takes too long. The question goes on: the
+/// person's next read waits for the same answer, and no second one is asked.
+#[tokio::test]
+async fn a_question_outlasts_the_call_that_began_it() {
+    let r = rig(false).await;
+    let before = r.persons.facts_asked();
+    let answer = r.persons.hold();
+    let mut call = UnixStream::connect(&r.w.socket).await.unwrap();
+    let ask = format!(
+        "GET /v1/f/{FACTORY}/queue HTTP/1.1\r\nhost: industry\r\n\
+         x-industry-person: {READER}\r\n\r\n"
+    );
+    call.write_all(ask.as_bytes()).await.unwrap();
+    while r.persons.facts_asked() == before {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    call.shutdown().await.unwrap();
+    // The socket has let go of the call once it closes its own end.
+    let mut said = Vec::new();
+    let _ = call.read_to_end(&mut said).await;
+    assert!(said.is_empty(), "it was answered before the code host was");
+    let release = async { drop(answer) };
+    let reader = of(READER);
+    let (next, ()) = tokio::join!(r.inside.queue(FACTORY, &reader), release);
+    assert_eq!(self::said(next), "answered");
+    assert_eq!(r.persons.facts_asked() - before, 1, "the questions");
+}

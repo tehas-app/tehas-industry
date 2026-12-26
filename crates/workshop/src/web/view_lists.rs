@@ -718,7 +718,7 @@ impl Kept {
         let body = serde_json::to_vec(&self.entries(now)).expect("the entries are JSON");
         let path = dir.join(wire::view_list::FILE);
         let said = path.clone();
-        let done = tokio::task::spawn_blocking(move || settings::write_atomic(&path, &body, 0o666))
+        let done = tokio::task::spawn_blocking(move || settings::write_atomic(&path, &body, 0o644))
             .await
             .map_err(|_| format!("{}: the write task died", said.display()))
             .and_then(|w| w.map_err(|e| format!("{}: {e}", said.display())));

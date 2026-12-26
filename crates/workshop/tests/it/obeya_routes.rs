@@ -46,7 +46,7 @@ use workshop_sync::{By, Floor, GatePlace as Place, Places};
 
 use crate::ports_forward::PassWrites;
 use crate::samples;
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded};
+use crate::support::{FACTORY, JULES, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded, person};
 
 mod frames;
 mod held;
@@ -58,6 +58,7 @@ mod refiled;
 mod refused;
 mod socket_headers;
 mod who;
+mod whose;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 /// A managed user of an enterprise, on the factory's list.
@@ -1420,7 +1421,7 @@ async fn rig_reporting(
     });
     // The person of the rig: the World knows them, and the report's
     // World too, by the key their session holds.
-    let jules = Person::new("jules".into(), TOKEN.into());
+    let jules = person("jules", TOKEN);
     let tracker = Arc::new(Tracker::new());
     tracker.sign_in(&jules);
     let setup = listed.then(|| Setup {
@@ -1602,7 +1603,7 @@ impl Rig {
     /// A session of `login` beside the rig's own: opened, known to the
     /// World by the key of their own session, and handed to a frame.
     async fn signed_in(&self, login: &str, token: &str) -> String {
-        let p = Person::new(login.into(), token.into());
+        let p = person(login, token);
         self.tracker.sign_in(&p);
         let id = self.auth.session_for(p, now()).unwrap();
         self.session_of(&format!("industry_session={id}")).await
@@ -2168,7 +2169,7 @@ async fn an_account_has_one_share_among_the_annexes_whatever_its_login() {
         Person::signed_in(login.into(), account.into(), TOKEN.into(), i64::MAX)
     };
     // The account of jules, under a login it had before.
-    let before = By::annex(Some(of("person-1", "1").counted_as()));
+    let before = By::annex(Some(of("person-1", "id-jules").counted_as()));
     let one = |n: usize| r.places.take(&before, Some(&format!("f-{n}"))).ok();
     let full: Vec<_> = (0..100).map_while(one).collect();
     let press = Some(json!({"issue": 434, "choice": "option:2", "by": "jules"}));
@@ -3597,7 +3598,7 @@ async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
         .await;
     assert_ne!(status, 200, "the press with no answer: {body}");
     assert!(
-        r.store.cut(FACTORY, 431, "jules").unwrap().is_some(),
+        r.store.cut(FACTORY, 431, JULES).unwrap().is_some(),
         "the press left a cut"
     );
     assert_eq!(note_posts(&r, "One word."), 1, "the note is at GitHub once");
@@ -3612,7 +3613,7 @@ async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
         if f.fetch_add(1, Ordering::SeqCst) == 0 {
             let s = Arc::clone(&store);
             p.after_read(move || {
-                s.clear_cut(FACTORY, 431, "jules").unwrap();
+                s.clear_cut(FACTORY, 431, JULES).unwrap();
             });
         }
     });
@@ -4089,7 +4090,7 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
 #[tokio::test]
 async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     let r = rig().await;
-    let revoked = Person::new("jules".into(), "gho_revoked".into());
+    let revoked = person("jules", "gho_revoked");
     let id = r.auth.session_for(revoked.clone(), now()).unwrap();
     let session = r.session_of(&format!("industry_session={id}")).await;
     // GitHub no longer takes this session's token.
@@ -4797,7 +4798,7 @@ async fn the_stream_ends_when_the_session_does() {
 async fn the_stream_ends_when_its_sign_ins_token_does() {
     let r = rig().await;
     let ends = now() + 5;
-    let p = Person::signed_in("jules".into(), "1".into(), "gho_first".into(), ends);
+    let p = Person::signed_in("jules".into(), "id-jules".into(), "gho_first".into(), ends);
     r.tracker.sign_in(&p);
     let id = r.auth.session_for(p, now()).unwrap();
     let first = r.session_of(&format!("industry_session={id}")).await;
@@ -4910,7 +4911,7 @@ async fn a_filing_whose_answer_did_not_read_files_again_once_it_is_old() {
         at: Some(now() - 301),
     };
     r.store
-        .set_filed(FACTORY, "jules", "obeya-p-d9", &old)
+        .set_filed(FACTORY, JULES, "obeya-p-d9", &old)
         .unwrap();
     let (status, body) = press().await;
     assert_eq!((status, &body["number"]), (200, &json!(52)), "{body}");
@@ -5040,7 +5041,7 @@ async fn a_lost_press_is_never_matched_to_another_drafts_ticket() {
             at: Some(now() - 301),
         };
         r.store
-            .set_filed(FACTORY, "jules", "obeya-p-a", &old)
+            .set_filed(FACTORY, JULES, "obeya-p-a", &old)
             .unwrap();
         let (status, body) = press(of("a", "Text A")).await;
         assert_eq!((status, &body["number"]), (200, &json!(53)), "{lost:?}");
@@ -6378,7 +6379,13 @@ fn sse_block(event: &str, data: &Value) -> String {
 /// (see `samples`). tehas-obeya parses each one through its own client.
 #[tokio::test]
 async fn the_samples_are_what_the_routes_answer() {
-    let r = rig().await;
+    let mut r = rig().await;
+    // The number of the account that the samples name.
+    let one = Person::signed_in("jules".into(), "1".into(), TOKEN.into(), i64::MAX);
+    r.tracker.sign_in(&one);
+    r.report.register(&one);
+    let id = r.auth.session_for(one, now()).unwrap();
+    r.cookie = format!("industry_session={id}");
     let key = ("x-industry-annex-key", OBEYA_KEY);
 
     // The gate.
@@ -9519,7 +9526,7 @@ async fn a_comment_cut_off_while_it_is_posted_is_not_posted_twice() {
     go.send(()).unwrap();
     ends("the comment's address is recorded", || {
         matches!(
-            r.store.claim(FACTORY, 432, "jules", "chat-9", 0, true),
+            r.store.claim(FACTORY, 432, JULES, "chat-9", 0, true),
             Ok(workshop_sync::CommentKey::Posted(_))
         )
     })
@@ -9555,7 +9562,7 @@ async fn finished_once(host: &str, path: &str, headers: &[(&str, &str)]) {
         .obeya(&session, "POST", "ticket/432/act", Some(hold.clone()))
         .await;
     assert_eq!(status, 502, "{body}");
-    let left = || r.store.cut(FACTORY, 432, "jules").unwrap().is_some();
+    let left = || r.store.cut(FACTORY, 432, JULES).unwrap().is_some();
     assert!(left(), "the first press is cut short");
     let (writing, go) = hold_write(&r);
     hang_up(&r, host, &session, path, headers, hold.clone(), writing).await;
@@ -9859,7 +9866,7 @@ async fn a_debug_report_that_is_refused_counts_from_its_filing() {
     let (between, seen) = std::sync::mpsc::channel();
     let auth = Arc::clone(&r.auth);
     *r.report.first.lock().unwrap() = Some(Box::new(move || {
-        let who = Person::new("jules".into(), "gho_between".into());
+        let who = person("jules", "gho_between");
         between.send(auth.session_for(who, now()).unwrap()).unwrap();
     }));
     *r.report.shaped.state.fail_file.lock().unwrap() = Some(Outcome::SignedOut);

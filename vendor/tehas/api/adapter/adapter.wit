@@ -185,7 +185,8 @@ interface outcome {
     /// How its author stands to the project, as the site records it with
     /// the item; None where the site does not say.
     author-relation: option<relation>,
-    /// The last account to edit the body; None when unedited.
+    /// The last account to edit the body; None when unedited. Where the site
+    /// names nobody any more: ghost, with no id.
     editor: option<account>,
     /// When it was opened.
     created: at,
@@ -425,7 +426,7 @@ interface outcome {
     /// When its title or body was last edited; None when unedited.
     edited: option<at>,
     /// The last account to edit the change's title or body; None when
-    /// unedited, or where the site names nobody.
+    /// unedited. Where the site names nobody any more: ghost, with no id.
     editor: option<account>,
     /// Where a person opens it.
     link: web-link,
@@ -739,7 +740,9 @@ interface outcome {
     id: comment-id,
     /// Who wrote it; None where the site names nobody.
     author: option<account>,
-    /// None when unedited. An answer or a marker counts from this account.
+    /// None when unedited. Where the site names nobody any more: ghost, with
+    /// no id. None with a time in `edited` where no version of the edit shows
+    /// this text. An answer or a marker counts from this account.
     editor: option<account>,
     /// When it was written.
     created: at,
@@ -3050,7 +3053,15 @@ interface site {
     /// `bound` changes. It may hold fewer, or none: where the next change is
     /// held back, or where all that was read is passed over. Its `next` may
     /// then be where the read began or another. A change held back comes with
-    /// a later read, also after newer ones.
+    /// a later read, also after newer ones. A change is held back for less
+    /// than a minute after it was last touched, by the site's clock. A caller
+    /// that asks again at once may get the same answer until then; it leaves
+    /// it to its next run. A change that the site does not answer for in full
+    /// waits by reads and not by time. The later ones are given meanwhile
+    /// where they can be, and a page given while it waits says `more`; where
+    /// nothing can be given, the read may fail instead. It may be left out,
+    /// at once or after a few reads. While the sign-in is over or a limit is
+    /// spent it waits as long as that lasts.
     delta: func(%from: option<cursor>, bound: bound) -> result<ticket-delta, outcome>;
     /// A link a visitor opens to file a ticket with this text filled in.
     new-ticket-link: func(title: string, text: string) -> web-link;
@@ -3214,7 +3225,15 @@ interface site {
     /// at most `bound` changes. It may hold fewer, or none: where the next
     /// change is held back, or where all that was read is passed over. Its
     /// `next` may then be where the read began or another. A change held back
-    /// comes with a later read, also after newer ones.
+    /// comes with a later read, also after newer ones. A change is held back
+    /// for less than a minute after it was last touched, by the site's clock.
+    /// A caller that asks again at once may get the same answer until then;
+    /// it leaves it to its next run. A change that the site does not answer
+    /// for in full waits by reads and not by time. The later ones are given
+    /// meanwhile where they can be, and a page given while it waits says
+    /// `more`; where nothing can be given, the read may fail instead. It may
+    /// be left out, at once or after a few reads. While the sign-in is over
+    /// or a limit is spent it waits as long as that lasts.
     delta: func(%from: option<cursor>, bound: bound) -> result<blueprint-delta, outcome>;
   }
 
@@ -3392,7 +3411,16 @@ interface site {
     /// page with `more` holds at most `bound` changes. It may hold fewer, or
     /// none: where the next change is held back, or where all that was read is
     /// passed over. Its `next` may then be where the read began or another. A
-    /// change held back comes with a later read, also after newer ones.
+    /// change held back comes with a later read, also after newer ones. A
+    /// change is held back for less than a minute after it was last touched,
+    /// by the site's clock. A caller that asks again at once may get the same
+    /// answer until then; it leaves it to its next run. A change that the
+    /// site does not answer for in full waits by reads and not by time. The
+    /// later ones are given meanwhile where they can be, and a page given
+    /// while it waits says `more`; where nothing can be given, the read may
+    /// fail instead. It may be left out, at once or after a few reads. While
+    /// the sign-in is over or a limit is spent it waits as long as that
+    /// lasts.
     delta: func(%from: option<cursor>, bound: bound) -> result<change-delta, outcome>;
     /// The remote for git, with a credential for this handle's actor.
     remote: func(access: access) -> result<git-remote, outcome>;

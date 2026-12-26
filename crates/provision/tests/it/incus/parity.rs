@@ -325,7 +325,8 @@ fn start_asks_as_lifecycle_did() {
 /// The whole of what `lifecycle::destroy` asked: the state, then the delete.
 #[tokio::test]
 async fn delete_asks_as_lifecycle_did() {
-    let today = asked(&["incus query /1.0/instances/a/state", "incus delete a"]);
+    let mut today = asked(&["incus query /1.0/instances/a/state", "incus delete a"]);
+    today[1].0 = "ask_within 1800s".to_owned();
     let r = stopped();
     lifecycle::destroy(&r, &NoFactory, "a", true, &mut quiet())
         .await
@@ -622,7 +623,8 @@ async fn the_delete_fails_in_lifecycle_s_words() {
         lifecycle::destroy(&broken, &NoFactory, "a", true, &mut quiet())
             .await
             .unwrap_err(),
-        "incus: broken",
+        "incus: broken. Incus may still be deleting it: sudo industry factory destroy a \
+         --delete-disk, run again, says whether it is gone",
         "delete broke"
     );
     assert_eq!(

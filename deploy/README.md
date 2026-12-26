@@ -222,6 +222,11 @@ a host with names and no workshop run `sudo industry init` once after the
 upgrade. A Caddy that does not start stops the run: `sudo journalctl -u caddy`
 says why.
 
+By industry's drop-in for its unit Caddy has 5 seconds to end, unless a drop-in
+of your own with a later name, such as `override.conf`, says otherwise: nobody
+new gets in meanwhile, and what is still open then is cut. A page whose press
+was cut says that it is not known whether it was done.
+
 In a site of your own in Caddy's files, never import
 `industry-workshop.word` under a name with a wildcard: with the word the
 workshop takes the name of a request as one that Caddy has checked whole.
@@ -249,8 +254,8 @@ came which it did not know as the proxy's. The line gives the program's words,
 and a few of the names that were asked for. Such a request came without Caddy, or
 while Caddy and the program did not have one word, as during `workshop create`:
 the program cannot tell the two apart. `doctor` says so when it could not read
-the program's log. While the workshop itself answers people, as in this release,
-nothing writes this down, and `doctor` does not say it.
+the program's log. Until the program has the people's address nothing writes
+this down, and `doctor` does not say it.
 
 ### Obeya and the annexes at Caddy's door
 
@@ -395,7 +400,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-interface` | The programs, from the release; `.prev` beside each after an upgrade. `industry-interface` is the Interface's program (tehas-app/tehas-interface). This release leaves people's address with the workshop, so nothing starts it yet |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-interface` | The programs, from the release; `.prev` beside each after an upgrade. `industry-interface` is the Interface's program (tehas-app/tehas-interface). `workshop create` puts it into the workshop's container, where it answers people |
 | `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release and from the `[[skills]]` repositories; `skills.prev` beside it after an upgrade |
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
@@ -2528,22 +2533,27 @@ to set or to undo.
 
 ### Where the Interface's program answers people
 
-No release does this yet. In the run that hands the people's address to the
-program, Caddy's names change right before the workshop stops. That run is the
-first `workshop create` of a release that does it, or the next one when that
-was cut before the workshop had its sockets. Until then `industry init` and
-`annex apply` leave the names as they are. From Caddy's start until the
-workshop has stopped, everyone shares the sign-ins of one address, and where
-the answer `names` and `[workshop] url` have different suffixes the pages under
-`names` read 404. The annexes and the senders get no answer from Caddy's start
-until the workshop runs again. A run that ends in between leaves it so until
-the next one: `sudo industry doctor` says it.
+The Interface's program answers people at `[workshop] listen`, in the workshop's
+container. The first `workshop create` of this release hands it that address, or
+the next one when that was cut before the workshop had its sockets. Until then
+`industry init` and `annex apply` write Caddy's names of before, also where a
+run that was cut had changed them. Caddy may start twice in that run: early,
+with the names it has and the word it shares with the workshop, and right before
+the workshop stops, with the names that go with the program. From this last
+start until the workshop has stopped, everyone shares the sign-ins of one
+address, and where the answer `names` and `[workshop] url` have different
+suffixes the pages under `names` read 404. The annexes and the senders get no
+answer from that start until the workshop runs again. A run that ends in between
+leaves it so, and `sudo industry doctor` says it. The next run gives Caddy the
+names of before first, so that they are heard again where the workshop still
+runs, until it comes to the same place.
 
 On the way back to an older release, `industry upgrade` also takes the program
 out of the container and lets go of the people's address, as an older release
 does not know how to take over an address that is held ("The workshop on the way
-back to 2.2" says how long people are refused). Within one release they wait in
-place of being refused.
+back to 2.2" says how long people are refused). A `workshop create` that gives
+the address back to the workshop lets people's requests wait while it runs, and
+those that still wait at its end are refused: load the page again.
 
 ### Skills from other repositories
 

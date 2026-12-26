@@ -16,6 +16,7 @@ fakes = []
 libc.workspace = true
 
 [dev-dependencies]
+nix = { workspace = true, features = ["inotify"] }
 testing = { path = "../testing" }
 
 [lints]

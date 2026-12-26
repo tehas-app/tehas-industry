@@ -55,6 +55,8 @@ pub struct State {
     /// While it is set, a ticket reads with no author, as one of a deleted
     /// account does.
     pub no_author: AtomicBool,
+    /// While it is set, no comment's author reads with a number.
+    pub no_numbers: AtomicBool,
     /// GitHub's address of the project, `https://github.example/<repo>`.
     web: String,
     /// While it holds one, the next press of a note is answered as GitHub
@@ -103,6 +105,7 @@ impl Shaped {
             fail_board: Mutex::default(),
             debug: Mutex::default(),
             no_author: AtomicBool::new(false),
+            no_numbers: AtomicBool::new(false),
             web: format!("https://github.example/{repo}"),
             lose: Mutex::default(),
             unread_once_written: AtomicBool::new(false),
@@ -153,7 +156,8 @@ impl Shaped {
                     });
                 }
                 let report = c == port_site::callers::WORKSHOP_REPORT;
-                if !report && !state.no_author.load(Ordering::SeqCst) {
+                let bare = state.no_numbers.load(Ordering::SeqCst);
+                if !report && !bare && !state.no_author.load(Ordering::SeqCst) {
                     return Ok(inner);
                 }
                 let state = Arc::clone(&state);
@@ -161,6 +165,15 @@ impl Shaped {
                     inner,
                     move |inner, key, ask| {
                         let mut item = inner.work_item(key, ask)?;
+                        if !report && bare {
+                            let both = item.blueprints.iter_mut().map(|b| &mut b.comments);
+                            for c in both.chain([&mut item.notes]).flat_map(|t| &mut t.items) {
+                                if let Some(a) = &mut c.author {
+                                    a.id = None;
+                                }
+                            }
+                            return Ok(item);
+                        }
                         if !report {
                             item.ticket.digest.author = None;
                             return Ok(item);

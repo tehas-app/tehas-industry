@@ -301,8 +301,7 @@ else
   if [ -d "$src/adapter" ]; then
     hold=$ADAPTER/.new-$version.$$
     kept=$ADAPTER/.kept-$version.$$
-    mkdir -p "$ADAPTER"
-    chmod 0755 "$ADAPTER"
+    install -d -m 0755 "$(dirname "$ADAPTER")" "$ADAPTER"
     rm -rf "$hold"
     cp -R "$src/adapter" "$hold"
     find "$hold" -type d -exec chmod 0755 {} +

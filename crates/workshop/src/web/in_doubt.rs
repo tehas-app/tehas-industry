@@ -85,7 +85,11 @@ impl App {
     /// [`App::read_gate`] for a press on `f`, whether there is such a factory or
     /// not. A right that is known is answered as there, at once, and a yes that
     /// comes lets the press by as soon as it is here.
-    pub(crate) async fn press_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
+    pub(crate) async fn press_gate(
+        self: &Arc<Self>,
+        person: &auth::Person,
+        f: &str,
+    ) -> Option<Response<Out>> {
         let came = Instant::now();
         let known = lock(&self.board.known).clone();
         let there = known.repos.contains_key(f);
@@ -184,7 +188,7 @@ mod tests {
     }
 
     /// The status and the time of a press on `f`.
-    async fn press(app: &App, person: &auth::Person, f: &str) -> (u16, Duration) {
+    async fn press(app: &Arc<App>, person: &auth::Person, f: &str) -> (u16, Duration) {
         let came = Instant::now();
         let refused = app.press_gate(person, f).await.unwrap();
         (refused.status().as_u16(), came.elapsed())

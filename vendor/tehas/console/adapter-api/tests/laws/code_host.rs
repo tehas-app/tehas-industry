@@ -489,11 +489,16 @@ fn code_host_recent_tags_and_releases_are_newest_first_and_the_marked_is_the_lat
         w.advance(60);
         let w = w.tag("v1.0.0", &old).release("v1.0.0", &[]);
         let (_a, mut h) = through(&w, Lie::None);
-        ok(laws::code_host::recent_tags_and_releases_are_newest_first(
+        ok(laws::code_host::recent_tags_are_newest_first(
             h.as_mut(),
             n32(2),
             b(50),
             &["v2.0.0", "v1.1.0"].map(|t| TagName::new(t).unwrap()),
+        ));
+        ok(laws::code_host::recent_releases_are_newest_first(
+            h.as_mut(),
+            n32(2),
+            b(50),
             &TagName::new("v1.0.0").unwrap(),
         ));
         let w = w.mark_latest("v1.0.0");

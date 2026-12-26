@@ -16,8 +16,8 @@ use super::{
     Secret, Sent, Service, Size, Status, Target, UserName, Version, Who,
 };
 use super::{
-    LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND,
-    USER_PUT_BOUND, WriteBound,
+    DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND,
+    RESIZE_BOUND, USER_PUT_BOUND, WriteBound,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -163,7 +163,7 @@ fn bounded_no_answer(op: Op, b: WriteBound) -> Fault {
 }
 
 /// The bound of its own the Incus adapter names when `op` gets no answer:
-/// a launch, a resize, a change of the network device and a push name
+/// a launch, a resize, a delete, a change of the network device and a push name
 /// theirs, a program's install its push's, the first of its two, and the
 /// bridge probe (`Op::Reach`) its launch's, the one call of a probe whose
 /// lack of an answer it says; for the probe the adapter puts its own words
@@ -177,6 +177,7 @@ fn write_bound(op: Op) -> Option<WriteBound> {
     match op {
         Op::Launch => Some(LAUNCH_BOUND),
         Op::Resize => Some(RESIZE_BOUND),
+        Op::Delete => Some(DELETE_BOUND),
         Op::SetNic => Some(NIC_BOUND),
         Op::Push => Some(PUSH_BOUND),
         Op::InstallProgram => Some(PROGRAM_PUSH_BOUND),

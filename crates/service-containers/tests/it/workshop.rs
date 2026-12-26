@@ -744,6 +744,8 @@ fn at_every_step_the_workshop_asks_for_what_caddy_sends() {
 /// With nothing else to do: where the workshop's file is lost it is given the
 /// word again, though the record says all is applied. Then a run changes
 /// nothing.
+/// With the program in the people's address the run also asks, each time, whether
+/// the users are apart, which writes nothing: that one line and no other.
 #[test]
 fn a_file_that_is_lost_is_put_back_and_then_nothing_changes() {
     let (w, f) = with_words(Some(KEPT), Some(KEPT));
@@ -753,7 +755,7 @@ fn a_file_that_is_lost_is_put_back_and_then_nothing_changes() {
     let ran = next_run(&w, &f, None);
     position(&ran, WORKSHOPS_PUT);
     let ran = next_run(&w, &f, Some(KEPT));
-    assert!(ran.is_empty(), "{ran:#?}");
+    changed_nothing(&ran);
 }
 
 /// A workshop that cannot say its word stops the run before Caddy changes,
@@ -4109,6 +4111,11 @@ fn with_github_the_workshop_gets_no_old_app_id() {
 /// A host whose machines cannot be reached: the run stops at the first
 /// question about the container, in its words, and nothing is written there or
 /// on the host's gate.
+///
+/// Where the workshop has the people's address, that is whether the container
+/// may hold the program, which would be taken out. Where the program has it
+/// there is nothing to take out, so nothing asks that, and the first question is
+/// the launch's own: whether the container is there already.
 #[test]
 fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let w = full_world();
@@ -4119,15 +4126,28 @@ fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("the run must stop");
     };
-    assert!(
-        e.starts_with("cannot tell whether the workshop's container is there: "),
-        "{e}"
-    );
+    let (says, ran): (_, &[&str]) = match SERVED_BY {
+        ServedBy::Workshop => (
+            "cannot tell whether the workshop's container is there: ",
+            &[],
+        ),
+        ServedBy::Program => (
+            "make the container workshop: cannot reach the machine host",
+            &["launch workshop"],
+        ),
+    };
+    assert!(e.starts_with(says), "{e}");
     assert!(f.port().bodies().is_empty());
     assert!(
         !f.ran().iter().any(|l| l.contains("sudoers")),
         "{:#?}",
         f.ran()
+    );
+    let all = f.ran();
+    assert_eq!(all.len(), ran.len(), "{all:#?}");
+    assert!(
+        all.iter().zip(ran).all(|(l, r)| l.starts_with(r)),
+        "{all:#?}"
     );
 }
 

@@ -34,7 +34,8 @@ use tehas_core::release::Package;
 use tehas_core::rukas::{reach, Reach, FOLLOW_FLOOR, FOLLOW_LINE};
 use tehas_core::{release, version};
 use tehas_ports::{
-    Actor, CodeHost, FileName, Got, Outcome, Passing, Release, Scope, Sent, TagName, ALL_MAX,
+    Actor, CodeHost, FileName, Got, Outcome, Passing, Release, Scope, Sent, TagName, Unread,
+    ALL_MAX,
 };
 
 /// Seconds for each call out: a remote that stops answering fails the update.
@@ -526,6 +527,27 @@ fn bound(seconds: u32) -> Duration {
     Duration::from_secs(seconds.into())
 }
 
+/// What of the list of releases was too much, where that is why it was not
+/// read. The texts are, where the host cut the answer for its length (`long`)
+/// or a page was past what the adapter can hold. Cut without a length, it is
+/// the number of releases.
+fn too_much(
+    repo: &str,
+    why: &Outcome,
+    long: Option<tehas_adapter_api::caller::TooLong>,
+) -> Option<String> {
+    match (why, long) {
+        (Outcome::Unread(Unread::Cut), None) => Some(format!(
+            "{repo} has more than {} releases, the most that are read at once",
+            ALL_MAX.get()
+        )),
+        (Outcome::Unread(Unread::Cut | Unread::TooLarge), _) => Some(format!(
+            "the list of all releases of {repo} with their texts is too long to be read whole"
+        )),
+        _ => None,
+    }
+}
+
 /// The published releases, newest first.
 pub(crate) fn list(site: Releases) -> Result<Vec<Published>, u8> {
     let repo = repo()?;
@@ -538,6 +560,13 @@ pub(crate) fn list(site: Releases) -> Result<Vec<Published>, u8> {
             ));
             if stopped.not_public() {
                 tell(&not_public_words(&repo));
+            }
+            if let Some(why) = too_much(&repo, &stopped.why, tehas_adapter_api::caller::too_long())
+            {
+                tell(&format!(
+                    "release: {why}; nothing was changed, and the factory goes on as it is. Try again later; if it stays so, report it at https://github.com/{}/issues",
+                    release::pinned_repo()
+                ));
             }
             Err(1)
         }

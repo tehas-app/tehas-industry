@@ -179,7 +179,7 @@ pub struct ChangeDigest {
     /// When its title or body was last edited; None when unedited.
     pub edited: Option<At>,
     /// The last account to edit the change's title or body; None when
-    /// unedited, or where the site names nobody.
+    /// unedited. Where the site names nobody any more: ghost, with no id.
     pub editor: Option<Account>,
     /// Where a person opens it.
     pub link: WebLink,
@@ -1018,7 +1018,16 @@ pub trait CodeHost: Reports + Cites {
     /// page with `more` holds at most `bound` changes. It may hold fewer, or
     /// none: where the next change is held back, or where all that was read is
     /// passed over. Its `next` may then be where the read began or another. A
-    /// change held back comes with a later read, also after newer ones.
+    /// change held back comes with a later read, also after newer ones. A
+    /// change is held back for less than a minute after it was last touched,
+    /// by the site's clock. A caller that asks again at once may get the same
+    /// answer until then; it leaves it to its next run. A change that the
+    /// site does not answer for in full waits by reads and not by time. The
+    /// later ones are given meanwhile where they can be, and a page given
+    /// while it waits says `more`; where nothing can be given, the read may
+    /// fail instead. It may be left out, at once or after a few reads. While
+    /// the sign-in is over or a limit is spent it waits as long as that
+    /// lasts.
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta>;
     /// The remote for git, with a credential for this handle's actor.
     fn remote(&mut self, access: Access) -> Got<Remote>;

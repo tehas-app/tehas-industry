@@ -3,7 +3,9 @@
 use queue::{Item, State};
 use serde_json::{Value, json};
 use std::sync::Mutex;
+use workshop_auth::Person;
 use workshop_sessions::{Input, Sink};
+use workshop_sync::Whose;
 use workshop_sync::obeya::{AnnexKeys, Grant, Grants};
 
 /// The factory most tests run.
@@ -14,6 +16,18 @@ pub const LANDING: &str = "industry.example.org";
 pub const OFF: &str = "acme-api";
 pub const OBEYA: &str = "http://obeya.tehas";
 pub const OBEYA_KEY: &str = "obeya-key-not-real";
+
+/// jules, as the store keeps what a press of theirs leaves.
+pub const JULES: Whose<'_> = Whose {
+    login: "jules",
+    account: "id-jules",
+};
+
+/// `login` signed in, with the number the World gives their account.
+pub fn person(login: &str, token: &str) -> Person {
+    let number = format!("id-{login}");
+    Person::signed_in(login.into(), number, token.into(), i64::MAX)
+}
 
 /// The grants the rigs give Obeya: every one a person's route asks, so
 /// a route's test meets the route and not a grant's refusal (#2271).

@@ -1,7 +1,7 @@
 //! What the crates' tests share: the helper that writes a script and then
 //! runs it, a scratch directory that removes itself, a held port, a fake
 //! host that answers command lines and records them, and the runner of the
-//! scripts' Node tests, and the reading of a directory's files for a pure
+//! scripts' Node tests, the way to a real Caddy, and the reading of a directory's files for a pure
 //! crate. With
 //! the `fakes` feature, the fake servers too: a factory's MCP server and a
 //! plain server that answers each path what the test gives it, and a paused
@@ -23,6 +23,7 @@
 //! Here the file is only ever open for writing inside the `install` child, so
 //! no fork of the test process can hold it.
 
+mod caddy;
 #[cfg(feature = "fakes")]
 mod clock;
 pub mod fake_host;
@@ -41,6 +42,7 @@ pub use port::Port;
 #[cfg(feature = "schema")]
 pub use schema::check;
 
+pub use caddy::{CADDY_REQUIRED, RealCaddy, real_caddy};
 #[cfg(feature = "fakes")]
 pub use clock::standing;
 pub use keep_rules::{Keeper, keeps_as_the_store_does};
@@ -174,6 +176,43 @@ thread_local! {
 /// `std::mem::forget` a `TestDir`: nothing removes it then.
 pub fn keep(dir: TestDir) {
     KEPT.with_borrow_mut(|kept| kept.push(dir));
+}
+
+/// Runs the test `name` of this program again in a process of its own, whose
+/// umask is `mask`, and says whether this is that run, which goes on with the
+/// test. A umask is the whole process's, so no test changes it beside others.
+pub fn under_umask(mask: &str, name: &str) -> bool {
+    const UNDER: &str = "TESTING_UNDER_UMASK";
+    let this = format!("{mask} {name}");
+    if std::env::var(UNDER).is_ok_and(|run| run == this) {
+        return true;
+    }
+    let out = Command::new("sh")
+        .args(["-c", "umask \"$1\" && shift && exec \"$@\"", "sh", mask])
+        .arg(std::env::current_exe().expect("this test"))
+        .args(["--exact", name, "--nocapture"])
+        .env(UNDER, this)
+        .output()
+        .expect("sh runs");
+    let said = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "no test {name}: {said}");
+    false
+}
+
+/// A group of the user running this test beside `mine`: a file can be given to
+/// it without root. A user in no second group is a failure, not a skip, as a
+/// tool that is not there is one to `scripts/verify.sh`.
+pub fn second_group(mine: u32) -> u32 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let groups = status.lines().find_map(|l| l.strip_prefix("Groups:"));
+    groups
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|g| g.parse().unwrap())
+        .find(|g| *g != mine)
+        .expect("the user running this test has to be in a second group: see `id -G`")
 }
 
 /// The settings' listener certificate: the PEM the settings' adapter

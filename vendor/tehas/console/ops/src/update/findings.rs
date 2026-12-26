@@ -6,9 +6,9 @@
 //! exit 78 when there is one; exit 0 when there is none. A warning of the load,
 //! such as a setting that is no longer used, is a line that opens with
 //! `tehas: warning: `, printed before the findings: it is shown, and it is not
-//! a finding, so it alone leaves the exit 0. What the
-//! instance's own shell prints while its instance.env is sourced goes to
-//! standard error, as `console settings load` leaves it. `<euid>` and `<bash>`
+//! a finding, so it alone leaves the exit 0. What
+//! instance.env prints itself is not shown, as `console settings load` leaves
+//! it out. `<euid>` and `<bash>`
 //! are what lib/config.sh gives `console settings load`.
 //!
 //! In order, and the first two stop at their first finding:

@@ -3188,6 +3188,32 @@ pub fn lock_place(l: &Layout, project: &str) -> Result<(), String> {
     archive::owner(&l.home()).map_or(Ok(()), |industry| archive::give(&at, industry))
 }
 
+/// Record the install of `project` as begun where it has a machine: an upgrade
+/// to the tag it runs then installs, where it would else find nothing to do.
+/// `tag` is what the record names where there is none yet. The answer is the
+/// lock of its creates and upgrades ([`change_lock`]) and whether there is a
+/// machine. The lock is to be held until what the install gives is in place: an
+/// install at work has read that already.
+pub fn begin_again<R: Runner>(
+    runner: &R,
+    l: &Layout,
+    project: &str,
+    tag: &str,
+) -> Result<(Option<settings::Held>, bool), Locked> {
+    let lock = change_lock(l, project)?;
+    let machine = Target::Factory(hold::machine(project).map_err(Locked::Failed)?);
+    let there = runner.machines().exists(&machine);
+    let there = there.map_err(|e| Locked::Failed(e.to_string()))?;
+    if there {
+        let begun = match installed::read(runner, project).map_err(Locked::Failed)? {
+            Some(Install::Begun(tag) | Install::Done(tag)) => tag,
+            None => tag.to_owned(),
+        };
+        installed::write(runner, project, &Install::Begun(begun)).map_err(Locked::Failed)?;
+    }
+    Ok((lock, there))
+}
+
 /// Take the one lock of a create or an upgrade of `project`. The process that
 /// does the work holds it, so the kernel frees it with that process. Held by
 /// another, it answers with the unit that one runs in, empty when the file
@@ -3420,6 +3446,12 @@ pub async fn stop<R: Runner, B: Backend>(
     Ok(())
 }
 
+/// Ask the port to delete the machine `t`, said before: a big disk goes slowly.
+fn delete<R: Runner>(runner: &R, t: &Target, force: Force, say: &mut impl FnMut(&str)) -> Did {
+    say("asking Incus to delete the machine and its disk; a big disk can take minutes");
+    runner.machines().delete(t, force)
+}
+
 /// Ask the port to delete `name`'s machine, and answer as `destroy` does:
 /// a machine that is not there is done, a machine that really runs is
 /// refused the usual way, and anything else is said with `why`, the word
@@ -3437,8 +3469,19 @@ fn deleted(did: Did, name: &str, why: &str, say: &mut impl FnMut(&str)) -> Resul
         Err(Fault::Refused(Refusal::Running, _)) => Err(format!(
             "the machine runs: drain and stop it first (industry factory stop {name})"
         )),
-        Err(e) if why.is_empty() => Err(e.to_string()),
-        Err(e) => Err(format!("{why}; the delete: {e}")),
+        Err(e) => {
+            let mut said = match why {
+                "" => e.to_string(),
+                why => format!("{why}; the delete: {e}"),
+            };
+            if matches!(e, Fault::NoAnswer { .. } | Fault::Lost { .. }) {
+                said.push_str(&format!(
+                    ". Incus may still be deleting it: sudo industry factory destroy {name} \
+                     --delete-disk, run again, says whether it is gone"
+                ));
+            }
+            Err(said)
+        }
     }
 }
 
@@ -3484,7 +3527,7 @@ pub async fn destroy<R: Runner, B: Backend>(
                         Err(l) if never_ran(&l)
                     );
                     if proved {
-                        let did = runner.machines().delete(&t, Force::Yes);
+                        let did = delete(runner, &t, Force::Yes, say);
                         match did {
                             Ok(()) => {
                                 say(&format!("destroyed, with its disk; {}", idle.said()));
@@ -3493,12 +3536,8 @@ pub async fn destroy<R: Runner, B: Backend>(
                             e => deleted(e, name, "the machine runs", say),
                         }
                     } else {
-                        deleted(
-                            runner.machines().delete(&t, Force::No),
-                            name,
-                            "the machine runs",
-                            say,
-                        )
+                        let did = delete(runner, &t, Force::No, say);
+                        deleted(did, name, "the machine runs", say)
                     }
                 }
                 _ => Err(format!(
@@ -3508,7 +3547,8 @@ pub async fn destroy<R: Runner, B: Backend>(
         }
         Shape::There(Machine::Stopped) => {
             let t = found(name)?;
-            deleted(runner.machines().delete(&t, Force::No), name, "", say)
+            let did = delete(runner, &t, Force::No, say);
+            deleted(did, name, "", say)
         }
         // Half created, already gone, or out of reach: not cleanly
         // stopped either way, and the person asked for it to go. The
@@ -3516,16 +3556,13 @@ pub async fn destroy<R: Runner, B: Backend>(
         // there: a machine that really runs is still refused.
         Shape::There(Machine::Missing) | Shape::Disagrees => {
             let t = found(name)?;
-            deleted(
-                runner.machines().delete(&t, Force::No),
-                name,
-                GONE_AND_THERE,
-                say,
-            )
+            let did = delete(runner, &t, Force::No, say);
+            deleted(did, name, GONE_AND_THERE, say)
         }
         Shape::Unreachable(w) => {
             let t = found(name)?;
-            deleted(runner.machines().delete(&t, Force::No), name, &w, say)
+            let did = delete(runner, &t, Force::No, say);
+            deleted(did, name, &w, say)
         }
     }
 }

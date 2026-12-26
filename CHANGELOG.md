@@ -4,6 +4,32 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.3.0-beta.2 (2026-12-27)
+
+### Changes
+
+- The Interface's program answers people at `[workshop] listen`. `industry workshop create`, which `industry upgrade` runs, sets it up in the workshop's container (tehas-app/tehas-interface#116).
+- The annexes and the senders have a port of their own, 811 of the workshop's container, and Caddy sends them there. An annex may have 512 connections open, 384 of them event streams, and all the annexes 1024. A sender may have 8 calls open, and all the senders 16. A call over that is answered 503 (tehas-app/tehas-interface#116).
+- The program knows Caddy by the bridge's address and by the word that Caddy shares with the workshop (tehas-app/tehas-interface#116).
+- `/v/<part>/<view>` with no factory opens for somebody who is signed in where the landing page shows them a way to the view, and is 404 where it does not.
+- Caddy has 5 seconds to end when it stops or starts again, whatever the unit of its package says. What is still open then is cut, and a page whose press was cut says that it is not known whether it was done (tehas-app/tehas-interface#116).
+- A person whose login at the code host changes keeps what they pressed: a comment, a filed ticket or a chat message that is sent again under its key is known and not made twice, and a press that was cut part way is finished when they make the same press again. Where the code host gives no number for the account, the login decides.
+- A filing whose last press left no time is looked for among the person's tickets of the last seven days before it is filed. A person who filed too many tickets for that look is told to look for the ticket, and to file it from a new draft if it is not there.
+- A person who loads a page of a factory again while the code host is slow waits for the answer that is already on its way. Whether they may read the factory is asked in one question at a time for each of their sign-ins: for the pages, for the calls of the Interface's program, before a call or a press of Obeya's about the factory is taken, and for each annex that asks who the person is and what they may do there. The question goes on when they leave the page and ends after thirty seconds at the latest. Its answer counts from the moment it was asked. What a press of Obeya's asks beyond that, such as whether the person may close the ticket, it asks by itself.
+- Obeya's routes about a factory, and `who` of each annex, answer 504 when the code host has not said in that time whether the person may read the factory.
+- A file that industry replaces whole has the mode industry asks for, whatever the umask of the shell that runs the command. Under a umask of 077 too, `sudo industry init` makes `/etc/industry/adapter/rows.json` and a new `/etc/industry/init.toml` readable to all, and the folders it makes for them open to look into; an `init.toml` that stands keeps its mode, owner and group, but a hard link beside it no longer follows its changes. The installer and `init` open the folders of the adapter hosts' program, `/usr/local/lib/industry` and `/usr/local/lib/industry/adapter`, also where they stand closed, and `init` opens those of the pinned program in them, so the adapter hosts can run it. A file with a secret stays its owner's alone, also while it is written.
+- When `sudo industry init` makes a new MCP key for a factory of the chat that has a machine, as after `industry secrets unset` of the one it had, it marks the factory's install as begun, as `industry secrets renew` does. The next `sudo industry factory upgrade <name>`, also one to the tag the factory runs, then hands the key over, and `init` says so and names `sudo industry workshop create` for after it. Where the factory's own layer or millwright's sets the key, that key stays in use, and nothing is marked or said. Where the install cannot be marked, for example while a create or an upgrade of the factory runs, `init` makes the key and goes on, and names `sudo industry secrets renew <name>` as the way to bring the two together.
+- `industry factory destroy <name> --delete-disk` waits up to 30 minutes for Incus to delete the machine with its disk and snapshots, and says before it that a big disk can take minutes. When Incus gives no answer by then, or its answer is lost, the command ends with 1 and says that Incus may still be deleting it, and that the same command, run again, says whether it is gone.
+- Industry carries the kit, the adapter host and the front of tehas v2.3.0-beta.3, which has the GitHub plugin v2.1.0-beta.4. The gateway passes on the one query that is new in it. For a new factory, name that release with `--tag` (tehas-app/tehas-industry#3182).
+- The gate runs a hop from 2.2 too: the signed v2.2.3 release writes the state of a made-up host with two factories, this tree goes on from it after a first start and a parting of the memory that were cut, 2.2.3 goes on from this tree's, and this tree once more. `cargo xtask hop` runs its hops side by side. No program of industry changes.
+
+### Adopter action
+
+- The first `industry workshop create` or `industry init` after the upgrade starts Caddy again, and it may start twice. From the last start until the workshop runs, the annexes and the senders get no answer. `industry upgrade` runs both, so take an hour in which nobody works (`deploy/README.md`, "Where the Interface's program answers people") (tehas-app/tehas-interface#116).
+- Upgrade industry first, then the factories behind it. To move a factory, run `sudo industry factory upgrade <project> --tag v2.3.0-beta.3`. Without the tag the command does not take a beta. Then make the same change of `tag` in the settings repository, as the command says. A factory of that release starts no cycle behind an older industry (tehas-app/tehas-industry#3182).
+- Before you move a factory, look for a line with `echo` or `printf` in its `instance.env`, and take the printing out: tehas v2.3.0-beta.3 does not show it any more. `NAME=$(printf ...)` prints nothing itself and can stay (tehas-app/tehas-industry#3182).
+- To go back to v2.3.0-beta.1, take the factories back to tehas v2.3.0-beta.2 first, then run `sudo industry upgrade --version v2.3.0-beta.1 --force`. It takes the Interface's program out of the workshop's container, and people are refused from then on until that release's `workshop create` ends (tehas-app/tehas-interface#116).
+
 ## v2.3.0-beta.1 (2026-12-26)
 
 ### Changes

@@ -8,7 +8,7 @@ use queue::ticket::{self, Action, Ticket};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::{AccountKind, At, Standing, WorkItem};
 use workshop_sync::open_work::{QueueSite, hold_of, recall};
-use workshop_sync::{ASKED_MAX, judge, ticket_chat};
+use workshop_sync::{ASKED_MAX, Whose, judge, ticket_chat};
 
 use super::support;
 
@@ -341,9 +341,59 @@ async fn a_cut_hold_is_found_though_it_does_not_count() {
         reason: "not yet".into(),
     };
     let cut = ticket_chat::Cut::of(&hold, &step, &[], None, T);
-    assert!(cut.noted(&item, "rhea"));
+    let rhea = Whose {
+        login: "rhea",
+        account: "",
+    };
+    assert!(cut.noted(&item, rhea));
     ticket::settle(&mut item, &["rhea".to_owned()].into());
-    assert!(cut.noted(&item, "rhea"));
+    assert!(cut.noted(&item, rhea));
+}
+
+/// The note of a cut press is its author's by the number of the account, also
+/// where its id is kept. Where one of the two numbers is missing or empty, the
+/// kept id finds it, and without one the login.
+#[test]
+fn a_cut_note_is_found_by_the_number_of_its_author() {
+    let (_, mut item) = of(&["rhea"]);
+    let c = &item.ticket_comments().items[0];
+    let step = tehas_ports::Step {
+        note: Some(c.body.clone()),
+        markers: c.markers.clone(),
+        ..Default::default()
+    };
+    let log = Action::Log {
+        text: "not yet".into(),
+    };
+    let mut cut = ticket_chat::Cut::of(&log, &step, &[], None, T);
+    let id = c.id.as_str().to_owned();
+    // Whether it is found by its words, and by its id.
+    for (author, login, account, by_words, by_id) in [
+        (Some("7"), "rhea", "7", true, true),
+        (Some("7"), "rhea-new", "7", true, true),
+        (Some("7"), "rhea", "8", false, false),
+        (Some("7"), "Rhea", "", true, true),
+        (Some("7"), "tom", "", false, true),
+        (Some(""), "rhea", "7", true, true),
+        (Some(""), "tom", "7", false, true),
+        (Some(""), "tom", "", false, true),
+        (None, "rhea", "7", true, true),
+        (None, "tom", "7", false, true),
+    ] {
+        let plans = item.blueprints.iter_mut().map(|b| &mut b.comments);
+        for c in plans.chain([&mut item.notes]).flat_map(|t| &mut t.items) {
+            c.author.as_mut().unwrap().id = author.map(tehas_ports::AccountId::new);
+        }
+        for (posted, theirs) in [(None, by_words), (Some(id.clone()), by_id)] {
+            cut.posted = posted;
+            assert_eq!(
+                cut.noted(&item, Whose { login, account }),
+                theirs,
+                "a note of rhea, number {author:?}, for {login}, number {account:?}, by {:?}",
+                cut.posted
+            );
+        }
+    }
 }
 
 /// The button that ends a hold says that the ticket starts, since the press

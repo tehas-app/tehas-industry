@@ -2308,8 +2308,8 @@ async fn a_machine_whose_create_was_cut_before_setup_is_destroyed() {
             .await
             .unwrap();
         assert_eq!(f.port().presence(&a()), Presence::Missing);
-        assert!(said[0].starts_with("destroyed"), "{said:?}");
-        assert!(said[0].contains("no tehas program"), "{said:?}");
+        assert!(said[1].starts_with("destroyed"), "{said:?}");
+        assert!(said[1].contains("no tehas program"), "{said:?}");
     }
 }
 
@@ -3177,6 +3177,31 @@ async fn upgrade_at_the_tag_already_does_nothing() {
             ]
         );
         assert_eq!(said, ["already at v2.30.0"]);
+    }
+}
+
+/// Once its install is begun again, as for a new key, an upgrade to the tag the
+/// factory runs installs, and the record says that it is done.
+#[tokio::test]
+async fn upgrade_at_the_tag_installs_what_was_begun_again() {
+    for note in [Some("done v2.31.0"), None] {
+        let d = Dirs::release("v2.31.0");
+        let f = upgradable("v2.31.0", "v2.31.0");
+        if let Some(text) = note {
+            f.install_note(text);
+        }
+        let l = provision::layout::Layout::under(&d.root);
+        let (held, there) =
+            provision::lifecycle::begin_again(&f, &l, "a", "v2.31.0").expect("the record is kept");
+        assert!(held.is_some() && there);
+        drop(held);
+        let (r, said) = run_upgrade(&f, &d).await;
+        r.unwrap();
+        assert_eq!(installs(&f.calls()), 1, "{said:?} {:#?}", f.calls());
+        assert_eq!(
+            provision::install_read(&f, "a"),
+            Ok(Some(provision::Install::Done("v2.31.0".to_owned())))
+        );
     }
 }
 
@@ -11427,7 +11452,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "e1accd9c179ac89af9c9a0322fe56b54bc024da55b9539f7da3a86b15dcb31ab",
+        "0111a5124f95332a39434b2d077af37d63397099ba34f27ea5fd590692dbae50",
     ),
     (
         "finish.rs",
@@ -11479,7 +11504,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "release.rs",
-        "eb31f7399bce3e64553a138dd66624a835e6ac40b00e10e64592f9dd7da21d09",
+        "6aa42f4a1b6af8671c3af55672f5c5907aaa3528e25188c64dd757dcaddcc056",
     ),
     (
         "report.rs",
@@ -11499,7 +11524,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "sandbox.rs",
-        "6887a99aac19ac0241610d2587bb0736cd63c810f3549f69905adcd5bb27d2ea",
+        "466b883a5fa7ffdeefaa27471a5a0333ba6eaf205fdad4aabba8a455e7085712",
     ),
     (
         "sources.rs",

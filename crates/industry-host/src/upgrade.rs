@@ -877,24 +877,8 @@ fn unpack_release(tarball: &Path, top: Option<&str>, new: &Path) -> Result<(), S
     use std::io::BufReader;
     let file = std::fs::File::open(tarball).map_err(|e| format!("{tarball:?}: {e}"))?;
     // A folder the walk makes is written by its owner alone, the folders
-    // above it too: create_dir_all gives every new ancestor the mode of
-    // the umask, and a release must not lean on that.
-    let made = |what: &Path| -> std::io::Result<()> {
-        let mut missing = Vec::new();
-        let mut at = what;
-        while !at.exists() {
-            missing.push(at.to_owned());
-            match at.parent() {
-                Some(p) => at = p,
-                None => break,
-            }
-        }
-        std::fs::create_dir_all(what)?;
-        for dir in missing {
-            std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-        }
-        Ok(())
-    };
+    // above it too: a release must not lean on the umask.
+    let made = files::make_open_folders;
     let shown = tarball.display().to_string();
     provision::layout::walk_release(
         BufReader::new(file),

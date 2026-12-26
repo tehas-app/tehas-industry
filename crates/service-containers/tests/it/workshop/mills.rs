@@ -1366,6 +1366,11 @@ fn a_run_that_leaves_the_workshop_stopped_says_so() {
 
 /// A run that finds the workshop's files applied stops nothing. Where it ends
 /// early with the workshop stopped it does not say that it left it so.
+///
+/// Where the program has the people's address, their requests would wait at the
+/// socket for a stopped workshop. So the run says that it starts it again, which
+/// makes it one that writes, and where that one ends early the workshop is
+/// stopped until the next, which it says.
 #[test]
 fn a_run_that_writes_nothing_says_nothing_of_a_stopped_workshop() {
     let w = rows_world();
@@ -1384,11 +1389,12 @@ fn a_run_that_writes_nothing_says_nothing_of_a_stopped_workshop() {
     let Err(Stop::Failed(why)) = done else {
         panic!("the run went on: {said:#?}");
     };
-    assert!(
-        said.iter().any(|l| l.contains("already applied")),
-        "{said:#?}"
-    );
-    assert!(!why.contains("the workshop is stopped"), "{why}");
+    let on = SERVED_BY == ServedBy::Program;
+    let says = |what: &str| said.iter().any(|l| l.contains(what));
+    assert_eq!(says("already applied"), !on, "{said:#?}");
+    let again = "the workshop does not run: it is started again";
+    assert_eq!(says(again), on, "{said:#?}");
+    assert_eq!(why.contains("the workshop is stopped"), on, "{why}");
 }
 
 /// Which keys are to be renewed is kept before the first of the steps, also

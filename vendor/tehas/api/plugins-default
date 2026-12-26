@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "8057a02c5b038c6a6f9f7f32d9ce418195b969a5",
-        "version": "2.1.0-beta.1",
-        "dist_sha256": "de1092d29035c3b2c3190ae4b81624d8238dc8ed63f6c785a8573e176a8f5e03",
+        "commit": "75c1a8ba5be2e2cdcd6480a05ab54605c49c51ab",
+        "version": "2.1.0-beta.4",
+        "dist_sha256": "af2e675fff0d0f2011fb066c6e95db8860f72123e7bbda297d02dfde9a6713fa",
         "manifest_sha256": "999dd846df8a32b505cdcd89b6c9e603729a9c15d3d74145e23c1839fb73102f",
-        "routes_sha256": "0926f02c6b22609fd6f27b0f40ce8f6f438b27f544fadc528c087f363e8fca5d",
+        "routes_sha256": "1f9d5b7cdee9a1c621a20e4fb03dc7123a2f1515835158c75388db9acf149542",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "168a6694275130ca01af252384f7a064c9386255f0be7a313738d0db30dfdf2c",
+            "sha256": "53a7734b81e45293b0f340a607a6f2e65ba091cbefbf09ffad4e9a23c9d2d631",
             "rebuilt": true
           }
         },
@@ -100,6 +100,7 @@
           "IssueMentions": "7290ba211a638ff5c8914e945b62ac3c7fc7478a908eb235e125486a4ad60ded",
           "IssueParents": "f19b47ccc7684913a603457090019354d9464b6a4a26147b3c635e860f16b27b",
           "IssueParts": "e462754b08dfe94f79ba7be4e2ace2f1689802b02422644c72e5a098a1a9d597",
+          "IssueText": "59d8f791dccb88214d7d2750583be4a7d1ceb237bc703a12634eceba7152bd74",
           "IssueTypes": "59a623a45133e072faf3df14677f8333b31d61fcac79c831f8533e471bb1002f",
           "IssuesWithClosers": "69b9232ab1c42476fdddd1e3a8e25d01e771889e90348ddf53dfbbae303b9421",
           "Items": "8f222cf32d678444eb5d8aa38f8f3412a7b63d1969a65e8c1a8c7410b2ce0635",

@@ -173,7 +173,9 @@ impl Fake {
                         String::new(),
                     )
                 });
-                let said = if status != 0 && err.is_empty() {
+                // `test` writes nothing, whatever it answers.
+                let quiet = run.cmd.program() == "test";
+                let said = if status != 0 && err.is_empty() && !quiet {
                     "failed".to_owned()
                 } else {
                     err

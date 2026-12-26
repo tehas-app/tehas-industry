@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,6 +27,7 @@ use tehas_ports::{
     AccountKind, Actor, At, Caller, Outcome, Passing, PersonKey, PortName, Sent, Site, Standing,
 };
 use testing::TestDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, Chatless, NOT_A_LABELLER};
@@ -88,6 +90,8 @@ struct GateSite {
     takes: Arc<Mutex<Duration>>,
     /// The next read of the facts waits until the other end is dropped.
     held: Arc<Mutex<Option<Receiver<()>>>>,
+    /// How often a person's sign-in asked for the repository.
+    asked: Arc<AtomicU32>,
 }
 
 impl GateSite {
@@ -99,6 +103,7 @@ impl GateSite {
         let held: Arc<Mutex<Option<Receiver<()>>>> = Arc::default();
         let lender: Arc<Mutex<Option<Arc<dyn Lender>>>> = Arc::default();
         let refused: Arc<Mutex<Vec<String>>> = Arc::default();
+        let asked: Arc<AtomicU32> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
         {
             let (lender, refused) = (Arc::clone(&lender), Arc::clone(&refused));
@@ -106,7 +111,11 @@ impl GateSite {
             let hidden = Arc::clone(&hidden_from);
             let takes = Arc::clone(&takes);
             let held = Arc::clone(&held);
+            let asked = Arc::clone(&asked);
             hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
+                if matches!(by, Actor::Person(_)) {
+                    asked.fetch_add(1, SeqCst);
+                }
                 if let (Actor::Person(who), Some(from)) = (by, &*hidden.lock().unwrap())
                     && who == from
                 {
@@ -172,6 +181,7 @@ impl GateSite {
             hidden_from,
             takes,
             held,
+            asked,
         }
     }
 
@@ -362,6 +372,16 @@ impl Rig {
             },
             instance,
         }]);
+    }
+
+    /// The person asks for `path` on a connection that is the caller's to
+    /// close. No answer is read.
+    async fn asks_alone(&self, path: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+        let cookie = &self.cookie;
+        let ask = format!("GET {path} HTTP/1.1\r\nhost: {LANDING}\r\ncookie: {cookie}\r\n\r\n");
+        stream.write_all(ask.as_bytes()).await.unwrap();
+        stream
     }
 
     async fn request(&self, path: &str, cookie: Option<&str>) -> Response<Incoming> {
@@ -1037,6 +1057,30 @@ async fn each_sign_in_of_a_login_reads_its_own_answer() {
             assert_eq!(status, wanted, "{body}");
         }
     }
+}
+
+/// A person asks for a page of the factory while the code host is slow, and
+/// their browser goes before the answer. The question goes on: whoever asks
+/// for a page next waits for the same answer, and no second one is asked.
+#[tokio::test]
+async fn a_question_outlasts_the_browser_that_began_it() {
+    let r = rig(false).await;
+    let before = r.person.asked.load(SeqCst);
+    let (answer, held) = channel();
+    *r.person.held.lock().unwrap() = Some(held);
+    let mut browser = r.asks_alone("/factory/acme-web/releases.json").await;
+    while r.person.held.lock().unwrap().is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    browser.shutdown().await.unwrap();
+    // The server has let go of the request once it closes its own end.
+    let mut said = Vec::new();
+    let _ = browser.read_to_end(&mut said).await;
+    assert!(said.is_empty(), "it was answered before the code host was");
+    let release = async { drop(answer) };
+    let (status, ()) = tokio::join!(r.reads(&r.cookie), release);
+    assert_eq!(status, 200);
+    assert_eq!(r.person.asked.load(SeqCst) - before, 1, "the questions");
 }
 
 // --- The end of a sign-in, with the workshop's own lender ---------------------

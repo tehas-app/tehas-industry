@@ -19,7 +19,7 @@ use super::{
 };
 use crate::machine::{self, Built, root, step, unless};
 use provision::create::{Runner, Step, run_steps};
-use provision::{Machines, STEP_BOUND, Target};
+use provision::{Ended, Machines, STEP_BOUND, Target};
 use settings::bridge::ANNEXES_PORT;
 
 /// Who answers people at `[workshop] listen`.
@@ -34,7 +34,7 @@ pub enum ServedBy {
 /// program takes the address from [`PEOPLE_UNIT`] from v2.3.0-alpha.10 of
 /// tehas-app/tehas-interface on, so this and the tag that `Cargo.toml` pins
 /// change together.
-pub const SERVED_BY: ServedBy = ServedBy::Workshop;
+pub const SERVED_BY: ServedBy = ServedBy::Program;
 
 /// The program, and the user it runs as and the workshop answers.
 pub const PROGRAM: &str = "industry-interface";
@@ -345,6 +345,14 @@ pub(super) const TURNS: &str = "Caddy changes before the workshop does: until th
     started again, annexes and senders get no answer, everyone shares the sign-ins of one address, \
     and where the answer names and [workshop] url have different suffixes the pages under names \
     read 404";
+
+/// The same where a run before this one ended past Caddy's change and the
+/// workshop runs on: with the names of now they have their answers again, until
+/// this run says [`TURNS`].
+pub(super) const TURNED: &str = "a run before this one ended between Caddy and the workshop: \
+    until Caddy has started again, annexes and senders get no answer, everyone shares the \
+    sign-ins of one address, and where the answer names and [workshop] url have different \
+    suffixes the pages under names read 404";
 
 /// A socket does not start while the service it is for runs, so the workshop
 /// stops, and the program with it, before the restart that hands each its own.
@@ -894,14 +902,18 @@ pub(super) fn clear<R: Runner>(
         .map_err(Stop::Failed)
 }
 
-/// Whether the workshop's container says that the workshop is handed its
-/// sockets, so that the program has the people's address.
-pub(super) fn is_handed<R: Runner>(r: &R) -> bool {
-    root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")]).is_ok_and(|ask| {
-        r.machines()
-            .exec(&Target::Service(ON), &ask)
-            .is_ok_and(|out| out.ended.ok())
-    })
+/// Whether the workshop is handed its sockets, so that the program has the
+/// people's address. An error where its container does not say so.
+pub(super) fn is_handed<R: Runner>(r: &R) -> Built<bool> {
+    let ask = root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")])?;
+    let asked = r.machines().exec(&Target::Service(ON), &ask);
+    let asked = asked.map_err(|e| e.to_string())?;
+    match asked.ended {
+        Ended::Exit(0) => Ok(true),
+        // `test` writes nothing, so words are of whoever could not run it.
+        Ended::Exit(1) if asked.said.is_empty() => Ok(false),
+        _ => Err(asked.failure()),
+    }
 }
 
 /// Who has the people's address on this host now, where `by` has it once
@@ -958,7 +970,7 @@ pub fn annexes_unheard<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool 
 /// address, where the program answers none of them. False on a host with no names,
 /// and where the container cannot be asked.
 pub fn annexes_led_past<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool {
-    super::names_of_init(l).is_some() && !leads_to_the_port(l) && is_handed(r)
+    super::names_of_init(l).is_some() && !leads_to_the_port(l) && is_handed(r) == Ok(true)
 }
 
 /// Whether the workshop's container says that the workshop does not run.

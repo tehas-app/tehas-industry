@@ -43,7 +43,7 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// A host whose settings checkout is the example, already cloned.
-fn host() -> (testing::TestDir, Layout) {
+pub fn host() -> (testing::TestDir, Layout) {
     let root = testing::TestDir::new("industry-init");
     let l = Layout::under(&root);
     copy(
@@ -71,7 +71,7 @@ fn with_servers(settings: &Path) {
     std::fs::write(toml, text).unwrap();
 }
 
-fn answers() -> Answers {
+pub fn answers() -> Answers {
     Answers {
         settings_url: "git@github.com:acme/settings.git".to_owned(),
         settings_dir: None,
@@ -897,7 +897,7 @@ fn the_secrets_init_writes_keep_the_previous_layer_first() {
 }
 
 /// The example's workshop, which asks for the sign-in client.
-fn with_workshop(l: &Layout) {
+pub fn with_workshop(l: &Layout) {
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();

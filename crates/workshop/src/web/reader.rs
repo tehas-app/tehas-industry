@@ -525,7 +525,9 @@ impl App {
     /// person it answers None for may not read, and its error of what GitHub
     /// cannot tell is no page either, fail closed, as the Obeya gate's. A
     /// refused sign-in was ended by [`App::right_to`], which knows when it asked.
-    fn shown(read: Result<Option<bool>, ticket_acts::Reply>) -> Result<(), Box<Response<Out>>> {
+    pub(super) fn shown(
+        read: Result<Option<bool>, ticket_acts::Reply>,
+    ) -> Result<(), Box<Response<Out>>> {
         match read {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(refuse(StatusCode::FORBIDDEN, NOT_A_READER)),
@@ -544,8 +546,11 @@ impl App {
     /// they may not read it. One question is asked at a time for each sign-in
     /// and factory: whoever comes meanwhile waits for it and takes how it
     /// ended. One without an answer after [`READS_ASKING`] is a doubt.
+    ///
+    /// Who leaves gives up their place in the line. A question that is under way
+    /// goes on, and its answer is there for who asks next.
     pub(super) async fn right_to(
-        &self,
+        self: &Arc<Self>,
         person: &auth::Person,
         f: &str,
     ) -> Result<Option<bool>, ticket_acts::Reply> {
@@ -561,7 +566,7 @@ impl App {
     /// [`App::right_within`], with an end: a question without an answer after
     /// [`READS_ASKING`] is a doubt.
     pub(super) async fn right_asked(
-        &self,
+        self: &Arc<Self>,
         person: &auth::Person,
         f: &str,
         old: i64,
@@ -572,18 +577,35 @@ impl App {
     }
 
     /// [`App::right_to`], by a word that is not `old` seconds old yet, or else
-    /// asked now.
+    /// asked now, in a task of its own that has the turn until it ends, after
+    /// [`READS_ASKING`] at the latest.
     async fn right_within(
-        &self,
+        self: &Arc<Self>,
         person: &auth::Person,
         f: &str,
         old: i64,
     ) -> Result<Option<bool>, ticket_acts::Reply> {
         let came = tokio::time::Instant::now();
-        let _turn = self.rights.turn(f, person).await;
+        let turn = self.rights.turn(f, person).await;
         if let Some(r) = self.rights.unsure(f, person, came.elapsed()) {
             return Err(r);
         }
+        let (app, person, f) = (Arc::clone(self), person.clone(), f.to_owned());
+        let question = tokio::spawn(async move {
+            let _turn = turn;
+            let said = tokio::time::timeout(READS_ASKING, app.right_now(&person, &f, old)).await;
+            said.unwrap_or_else(|_| Err(app.rights.ran_out(&f, &person)))
+        });
+        question.await.expect("the question runs to its end")
+    }
+
+    /// The question of [`App::right_within`], for who has the turn.
+    async fn right_now(
+        &self,
+        person: &auth::Person,
+        f: &str,
+        old: i64,
+    ) -> Result<Option<bool>, ticket_acts::Reply> {
         let known = lock(&self.board.known).clone();
         let on = OnFor(known.factories);
         let env = self.read_env(&known.repos, &on);
@@ -757,7 +779,11 @@ impl App {
     /// repository, or of anybody but the labellers where the workshop knows none.
     /// What the code host said of the person is kept for [`KEEP`], so a press costs
     /// no question of its own.
-    pub(super) async fn read_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
+    pub(super) async fn read_gate(
+        self: &Arc<Self>,
+        person: &auth::Person,
+        f: &str,
+    ) -> Option<Response<Out>> {
         self.auth.get()?;
         let known = lock(&self.board.known).clone();
         if !known.repos.contains_key(f) {
@@ -780,6 +806,11 @@ pub(super) mod tests {
     thread_local! {
         /// The time a test set for [`now`], on its own thread.
         static TIME: Cell<Option<i64>> = const { Cell::new(None) };
+    }
+
+    /// From now on in this test the time is `at`, for [`now`] alone.
+    pub(in crate::web) fn set_now(at: i64) {
+        TIME.set(Some(at));
     }
 
     /// The gate's clock in this file's tests: the time one set, else the
@@ -915,6 +946,142 @@ pub(super) mod tests {
         let refused = asks.await.unwrap().expect("nobody is let by");
         assert_eq!(refused.status(), StatusCode::GATEWAY_TIMEOUT);
         assert!(is_doubt(&refused));
+    }
+
+    /// A workshop with one factory, a person the code host knows in two
+    /// sign-ins, and the site whose questions about them wait for the gate.
+    fn slow_factory(
+        d: &testing::TestDir,
+    ) -> (Arc<App>, [auth::Person; 2], Faulty<FakeSite>, Opened) {
+        let gate = Gate::new();
+        let again = auth::Person::new("person-1".into(), "made-up-too".into());
+        let site = OnceLock::new();
+        let (app, person) = one_factory(d, |world| {
+            let world = world.clone().person(again.key(), "person-1");
+            let held = Fault::Held(gate);
+            let slow = Faulty::new(FakeSite::new(&world));
+            let slow = slow.on(Op::CodeHost(CodeHostOp::Facts), held);
+            site.get_or_init(|| slow).clone()
+        });
+        let site = site.into_inner().unwrap();
+        (app, [person, again], site, Opened(gate))
+    }
+
+    /// Asks for `person` whether they may read `f`, and leaves.
+    async fn asks_and_leaves(app: &Arc<App>, person: &auth::Person, f: &str) {
+        let (app, person, f) = (Arc::clone(app), person.clone(), f.to_owned());
+        let asks = tokio::spawn(async move { app.press_gate(&person, &f).await });
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        asks.abort();
+        let _ = asks.await;
+    }
+
+    /// However often somebody asks and leaves, one question of each sign-in and
+    /// factory goes on without them. For a name that is no factory there is none.
+    #[tokio::test]
+    async fn who_asks_and_leaves_leaves_one_question_running() {
+        let d = testing::TestDir::new("reader-leaves");
+        let (app, sign_ins, site, _gate) = slow_factory(&d);
+        let asked = || site.calls(Op::CodeHost(CodeHostOp::Facts));
+        let running = || {
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks()
+        };
+        for (n, person) in (1..).zip(&sign_ins) {
+            for _ in 0..50 {
+                asks_and_leaves(&app, person, "acme-web").await;
+                asks_and_leaves(&app, person, "no-such").await;
+            }
+            let began = std::time::Instant::now();
+            while asked() < n {
+                assert!(began.elapsed() < Duration::from_secs(10), "not asked");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!((asked(), running()), (n, n as usize), "sign-in {n}");
+        }
+    }
+
+    /// A question that goes on alone ends in its time, and the next one has its
+    /// turn.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_left_alone_ends_in_its_time() {
+        let d = testing::TestDir::new("reader-alone");
+        let (app, [person, _], _, gate) = slow_factory(&d);
+        let running = || {
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks()
+        };
+        asks_and_leaves(&app, &person, "acme-web").await;
+        let held = gate.0;
+        tokio::task::spawn_blocking(move || held.arrived())
+            .await
+            .unwrap();
+        tokio::time::advance(READS_ASKING - Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(running(), 1, "before its end");
+        tokio::time::advance(Duration::from_millis(2)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(running(), 0, "after its end");
+        let turn = app.rights.turn("acme-web", &person);
+        let turn = tokio::time::timeout(Duration::ZERO, turn).await;
+        assert!(turn.is_ok(), "its turn is still taken");
+    }
+
+    /// A question that its own time ends is a doubt, for who asked it and for
+    /// who waits behind them: no yes, no no, and no second question.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_that_its_time_ends_is_a_doubt() {
+        let d = testing::TestDir::new("reader-ran-out");
+        let (app, [person, _], site, gate) = slow_factory(&d);
+        let asks = || {
+            let (app, person) = (Arc::clone(&app), person.clone());
+            tokio::spawn(async move { app.right_within(&person, "acme-web", KEEP).await })
+        };
+        let first = asks();
+        let held = gate.0;
+        tokio::task::spawn_blocking(move || held.arrived())
+            .await
+            .unwrap();
+        let sooner = Duration::from_secs(10);
+        tokio::time::advance(sooner).await;
+        let behind = asks();
+        tokio::task::yield_now().await;
+        tokio::time::advance(READS_ASKING - sooner + Duration::from_millis(1)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        for (who, asked) in [("first", first), ("behind", behind)] {
+            assert!(asked.is_finished(), "{who} still waits");
+            let said = asked.await.unwrap();
+            let said = said.map_err(|r| (r.status, r.signed_out));
+            assert_eq!(said, Err((504, false)), "{who}");
+        }
+        assert_eq!(site.calls(Op::CodeHost(CodeHostOp::Facts)), 1);
+        assert_eq!(app.word(&person, "acme-web"), None);
+    }
+
+    /// An answer that was long in coming counts from the moment of its question.
+    #[tokio::test]
+    async fn a_late_answer_is_as_old_as_its_question() {
+        let d = testing::TestDir::new("reader-late-answer");
+        let (app, [person, _], _, gate) = slow_factory(&d);
+        let start = net::now() - 100;
+        TIME.set(Some(start));
+        asks_and_leaves(&app, &person, "acme-web").await;
+        let held = gate.0;
+        tokio::task::spawn_blocking(move || held.arrived())
+            .await
+            .unwrap();
+        TIME.set(Some(start + 25));
+        gate.0.open();
+        assert_eq!(app.reads(Some(&person), "acme-web", None).await, Reads::Yes);
+        assert_eq!(app.word(&person, "acme-web"), Some((start, true)));
     }
 
     /// Calls at once of one person wait for one question of the code host, and
