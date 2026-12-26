@@ -37,7 +37,7 @@ fn script() -> PathBuf {
 /// A server that logs each request on a line of `gh.log` in `d` (its
 /// method and where it went) and fails every one, as a GitHub that is
 /// down: what stops before GitHub leaves the log empty.
-fn logged(d: &Path, a: &Seen) -> Answer {
+pub fn logged(d: &Path, a: &Seen) -> Answer {
     {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()

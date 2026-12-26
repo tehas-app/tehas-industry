@@ -24,7 +24,7 @@ use tehas_ports::{
     CodeHostWrites, Got, Identity, Mark, MeterRow, Named, Realm, Site, SitePage, State, TicketKey,
     TicketWrites, Tickets, WebLink,
 };
-use testing::fake_http::{Answer, Fake, Seen};
+use testing::fake_http::Fake;
 use testing::{TestDir, write_exe};
 
 /// The memory's log: what `act` was asked, one line each.
@@ -896,21 +896,7 @@ fn the_bound_is_where_a_pending_tag_turns_stuck() {
     assert_eq!(tag_reading(&undated, 0, 60).0, TagState::NotRead);
 }
 
-/// A server that logs each request on a line of `gh.log` in `d` and fails
-/// every one, as a GitHub that is down: what stops before GitHub leaves the
-/// log empty.
-fn logged(d: &Path, a: &Seen) -> Answer {
-    {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(d.join("gh.log"))
-            .unwrap();
-        writeln!(f, "{} {}", a.method, a.path).unwrap();
-    }
-    Answer::new(502, r#"{"message":"bad gateway"}"#)
-}
+use crate::file_issue::logged;
 
 /// The skill's script, its settings and a `gh` that is logged in, against
 /// a GitHub that logs and fails every request.
