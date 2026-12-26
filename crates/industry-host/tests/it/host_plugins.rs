@@ -11,18 +11,7 @@ use std::path::{Path, PathBuf};
 use industry_host::plugin_list_refused;
 use testing::TestDir;
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), t).unwrap();
-        }
-    }
-}
+use testing::copy_tree as copy;
 
 const PINNED: &str = "\n[annex.obeya.release]\ntag = \"v1.1.0\"\nkey = \"obeya-minisign.pub\"\n";
 

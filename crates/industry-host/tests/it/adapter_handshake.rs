@@ -97,19 +97,7 @@ impl Runner for Prod {
     }
 }
 
-/// `from`'s tree under `to`.
-fn copy(from: &std::path::Path, to: &std::path::Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), &t).unwrap();
-        }
-    }
-}
+use testing::copy_tree as copy;
 
 /// The pin a file's first certificate carries, as the two sides read pins.
 fn pin_at(path: &std::path::Path) -> [u8; 32] {
