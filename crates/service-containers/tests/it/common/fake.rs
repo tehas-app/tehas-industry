@@ -127,8 +127,6 @@ pub struct Fake {
     pub other_scope: RefCell<Option<Scope>>,
     /// The repositories a stranger is shown.
     pub shown: RefCell<Vec<String>>,
-    /// Who each site was made to act as.
-    pub reaches: RefCell<Vec<&'static str>>,
     /// The containers there before the run: a launch of one is refused,
     /// and changes nothing.
     there: RefCell<BTreeSet<Target>>,
@@ -202,7 +200,6 @@ impl Fake {
             app: RefCell::new(installed(SETTINGS_REPO)),
             other_scope: RefCell::default(),
             shown: RefCell::default(),
-            reaches: RefCell::default(),
             there: RefCell::default(),
             host_runs: RefCell::default(),
         }
@@ -262,11 +259,6 @@ impl Fake {
     /// A step whose line holds `part` fails when it runs.
     pub fn fail(&self, part: &str) {
         self.shared().fails.push(part.to_owned());
-    }
-
-    /// A host command whose line starts so cannot be started.
-    pub fn unstarted(&self, starts: &str) {
-        self.shared().unstarted.push(starts.to_owned());
     }
 
     /// The service's container there from an earlier run, at `presence`,
