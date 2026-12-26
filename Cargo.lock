@@ -918,7 +918,6 @@ dependencies = [
  "redact",
  "rpassword",
  "rustls",
- "rustls-pki-types",
  "serde_json",
  "service-containers",
  "settings",
