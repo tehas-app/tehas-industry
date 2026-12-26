@@ -11171,24 +11171,7 @@ fn at_its_tag_a_create_with_the_word_closed_runs_no_root_step() {
 
 // --- The create's rerun at its tag, on the factory's own installer (#2701) --
 
-/// tehas's release as the pull step pinned it. At a release pull the PIN
-/// names the release tag, bare or behind a `tag ` word. At a commit pull
-/// of this line the PIN names the factory commit and the folder is no
-/// release: the machine of these laws then stands at the newest published
-/// release of the line, the plain final the pinned files are moving past
-/// ([`LINE_RELEASE`]). Every law of this section reads the world through
-/// this and never a literal.
-fn pinned_tag() -> &'static str {
-    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
-    match pin.strip_prefix("commit ") {
-        Some(_) => LINE_RELEASE,
-        None => pin.strip_prefix("tag ").unwrap_or(pin),
-    }
-}
-
-/// The newest published tehas release of this line: what a machine runs
-/// while the pinned commit of the line works toward its next final.
-const LINE_RELEASE: &str = "v2.1.0";
+use crate::upstream_push::kit_tag as pinned_tag;
 
 /// The installer the create runs on every run, as the pull step vendored
 /// it from the pinned release's tarball. The laws of this section read the

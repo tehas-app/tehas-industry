@@ -77,7 +77,7 @@ fn closed() -> Vec<&'static str> {
 /// when the kit moves: a release pull pins a tag, bare or behind a `tag `
 /// word, and a commit pull of this line pins the factory commit, whose
 /// machine stands at the newest published release of the line.
-fn kit_tag() -> &'static str {
+pub fn kit_tag() -> &'static str {
     let pin = include_str!("../../../../vendor/tehas/PIN").trim();
     match pin.strip_prefix("commit ") {
         Some(_) => LINE_RELEASE,

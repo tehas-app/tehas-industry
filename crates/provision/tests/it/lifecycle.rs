@@ -8598,26 +8598,7 @@ async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options(
     );
 }
 
-/// The release of the vendored world, read from its PIN and never as a
-/// literal. A release pull pins the kit by tag, bare or behind a `tag `
-/// word; a commit pull of this line pins the factory commit and the
-/// folder is no release, so the machine of these laws stands at the
-/// newest published release of the line ([`LINE_RELEASE`]), the plain
-/// final the pinned files are moving past. It is also the release the
-/// update module under `vendor/tehas/console/ops/src/update/` is read
-/// beside, whose bytes the same-tag laws keep in `UPDATE_PINS` at the
-/// pinned world's own bytes.
-fn kit_tag() -> &'static str {
-    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
-    match pin.strip_prefix("commit ") {
-        Some(_) => LINE_RELEASE,
-        None => pin.strip_prefix("tag ").unwrap_or(pin),
-    }
-}
-
-/// The newest published tehas release of this line: what a machine runs
-/// while the pinned commit of the line works toward its next final.
-const LINE_RELEASE: &str = "v2.1.0";
+use crate::upstream_push::kit_tag;
 
 /// At the kit's tag the plugins call is given the four options.
 #[tokio::test]
