@@ -65,17 +65,6 @@ pub fn work_item(number: u64, comments: &[Value]) -> Value {
     }}}})
 }
 
-/// A comment of issue `on` by `login`, as the adapter's question reads one.
-pub fn comment(id: u64, on: u64, login: &str, at: &str, body: &str) -> Value {
-    json!({
-        "databaseId": id,
-        "url": format!("https://github.com/acme/acme-web/issues/{on}#issuecomment-{id}"),
-        "body": body, "createdAt": at, "lastEditedAt": null,
-        "author": {"__typename": "User", "login": login, "databaseId": 2},
-        "editor": null, "issue": {"number": on},
-    })
-}
-
 /// `answer` with an empty list of issues beside what it holds, so the same
 /// answer serves the board's list (`Board::open_work`) and its question of
 /// one issue: each reads its own fields and leaves the others.
