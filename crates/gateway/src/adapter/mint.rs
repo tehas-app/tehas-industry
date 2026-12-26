@@ -1265,7 +1265,7 @@ impl Minter {
         // or of another shape tells neither state: it fails closed.
         let standing = match body.get("suspended_at") {
             Some(serde_json::Value::Null) => true,
-            Some(serde_json::Value::String(at)) if app::epoch_of(at).is_some() => {
+            Some(serde_json::Value::String(at)) if queue::epoch_of(at).is_some() => {
                 return Ok(Facts {
                     account_id,
                     account_login,
