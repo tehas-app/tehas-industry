@@ -3,8 +3,6 @@
 //! one. A test that reads GitHub gives its runner tehas's fake site over a
 //! `World` (`Runner::code_host_site`).
 
-#![allow(dead_code)]
-
 use std::cell::RefCell;
 use std::io;
 use std::ops::Deref;

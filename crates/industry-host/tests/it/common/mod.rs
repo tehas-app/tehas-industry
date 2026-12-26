@@ -3,8 +3,6 @@
 //! code host (I4 slice 22b) and the machine port's fake world as its
 //! machines, and a prompt that answers from a script.
 
-#![allow(dead_code)]
-
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;

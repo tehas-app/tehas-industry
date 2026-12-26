@@ -48,11 +48,7 @@ mod own_right;
 mod pages;
 mod pages_frozen;
 mod parts_escaped;
-#[allow(dead_code)]
-// the parts of this rig that only the modules the test binary keeps out read, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 mod ports_fake;
-#[allow(dead_code)]
-// the parts of this rig that only the modules the test binary keeps out read, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 mod ports_forward;
 mod program;
 mod prototype_kit;
@@ -65,15 +61,9 @@ mod secrets;
 mod sent_keys;
 mod serve;
 mod shell_command;
-#[allow(dead_code)]
-// the parts of this rig that only the modules the test binary keeps out read, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 mod site_shaped;
 mod starts;
-#[allow(dead_code)]
-// the parts of this rig that only the modules the test binary keeps out read, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 mod support;
 mod ticket_page;
-#[allow(dead_code)]
-// the parts of this rig that only the modules the test binary keeps out read, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 mod watch;
 mod web;

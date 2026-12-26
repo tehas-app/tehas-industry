@@ -7,8 +7,6 @@
 //! between them is in each suite's [`Suite`], in the `prepare` it passes to
 //! [`world`] and in the address it passes to [`well_host`].
 
-#![allow(dead_code)]
-
 use std::io;
 use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;

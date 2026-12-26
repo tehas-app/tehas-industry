@@ -8,10 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 # tests/it runs again as one binary through its own entry below; autotests
-# stays off so only the named targets build. Four of its files stand out of
-# the module list in tests/it/main.rs, each named there with its laws:
-# serve, obeya_api and obeya_routes come with tehas-app/tehas-industry#2921,
-# ticket_page with tehas-app/tehas-industry#2934.
+# stays off so only the named targets build.
 autotests = false
 [[bin]]
 name = "industry-workshop"

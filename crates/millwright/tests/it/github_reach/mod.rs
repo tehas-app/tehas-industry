@@ -2,8 +2,6 @@
 //! binary reaches through `MW_GITHUB_API`, and a `gh` on its PATH that gives
 //! the ambient token and nothing else.
 
-#![allow(dead_code)]
-
 use std::path::Path;
 
 use serde_json::{Value, json};
