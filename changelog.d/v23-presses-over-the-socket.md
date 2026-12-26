@@ -1,5 +1,0 @@
-### Changes
-
-- The Interface's program can bring a signed-in person's presses to the workshop over its own socket: on the Milestones view, on a ticket, a message to the operator's agent, a row that waits, a move in the queue and control of the chat. Each is done and answered as at the people's address. A press runs to its end when the program's call is cut, and a sign-in that ends before the press is whole presses nothing. The program names the version in each release it asks for (tehas-app/tehas-interface#115).
-- A release from the Milestones view can name the version the page showed. When another one waits now, nothing is made, and the person is told to load the page again (tehas-app/tehas-interface#115).
-- An answer to a factory's question whose outcome does not read says that it is not known whether the factory has it, and to look at the ticket before pressing again. A move in the queue that is kept, when the queue cannot be shown after it, says that it is kept (tehas-app/tehas-interface#115).

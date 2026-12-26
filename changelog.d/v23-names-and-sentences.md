@@ -1,3 +1,0 @@
-### Changes
-
-- The pages of a factory with a public repository, their files and their streams show somebody who is not signed in the milestones, the releases and the token use, and name no person: people's local work through the gateway is one sum, and a release that waits for its pull request is shown without who pressed it. What a person or an agent wrote in industry alone, as why a factory is paused or why millwright changed an issue, and the text of an error are for people who are signed in. A Milestones page with nothing to show says so to everybody, and why to them, in at most 120 characters and without the secrets industry knows.
