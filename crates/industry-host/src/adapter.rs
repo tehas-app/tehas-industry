@@ -18,7 +18,7 @@ use provision::create::{Runner, Step};
 use provision::layout::Layout;
 use settings::Settings;
 use settings::view::Named;
-use settings::view::{Place, RowId, listener_of, row_id, rows};
+use settings::view::{Place, listener_of, rows};
 
 /// The name the release carries the adapter's files under at the top of
 /// the package: one uncompressed tar, so a host of 2.1, which puts in
@@ -1237,10 +1237,4 @@ fn systemctl(verb: &str, flags: &[&str], unit: &str) -> Vec<String> {
         .into_iter()
         .map(str::to_owned)
         .collect()
-}
-
-/// The id of one repository's row at one place, for the tests and the
-/// renderer alike.
-pub fn id_for(place: Place, repository: &str) -> RowId {
-    row_id(place, repository)
 }
