@@ -26,7 +26,7 @@ pub use ask::{
     waits_of,
 };
 pub use leftovers::{MARK_ENV, kill, mark, marked};
-pub use line::{Kind, Line, fold};
+pub use line::{Kind, Line};
 pub use pacer::{
     Action, DONE_PROMPT, HELD_LABEL, IMPROVE_PROMPT, Input, PASS_PROMPT, Pacer, REPORT_PROMPT,
     STRANDED_PROMPT, Schedule, TRIAGE_PROMPT, UNANSWERED_PROMPT, quote_sender, sender_frame,

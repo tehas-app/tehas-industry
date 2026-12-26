@@ -36,19 +36,3 @@ pub struct Line {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
 }
-
-/// Events millwright said nothing about, as one line that counts them.
-pub fn fold(events: &[String], at: i64) -> Option<Line> {
-    let text = match events.len() {
-        0 => return None,
-        1 => "1 event, nothing to act on".to_string(),
-        n => format!("{n} events, nothing to act on"),
-    };
-    Some(Line {
-        kind: Kind::Folded,
-        text,
-        links: Vec::new(),
-        at,
-        from: None,
-    })
-}
