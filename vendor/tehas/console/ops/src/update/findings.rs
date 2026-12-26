@@ -41,6 +41,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde_json::Value;
+use tehas_core::kept::{self, Folder};
 use tehas_core::models;
 use tehas_core::settings::load::Vars;
 
@@ -106,15 +107,15 @@ pub(crate) fn findings(
     load: impl FnOnce(&mut Vars) -> Result<(), String>,
 ) -> Vec<String> {
     let dir = settings::instance_dir(&vars);
-    let config = format!("{}/.config/tehas", vars.text("HOME"));
+    let config = Folder::of_home(Path::new(&vars.text("HOME")));
     for file in [
-        format!("{config}/env"),
-        format!("{config}/instance-dir"),
-        dir.clone(),
-        format!("{dir}/instance.env"),
-        format!("{dir}/sandbox.Dockerfile"),
+        config.file(kept::ENV),
+        config.file(kept::INSTANCE_DIR),
+        dir.bare_path().to_path_buf(),
+        dir.file(kept::INSTANCE_ENV),
+        dir.file(kept::SANDBOX),
     ] {
-        if let Some(line) = not_ours(&file, me) {
+        if let Some(line) = not_ours(&file.display().to_string(), me) {
             return vec![line];
         }
     }
@@ -129,7 +130,7 @@ pub(crate) fn settings_findings(
     load: impl FnOnce(&mut Vars) -> Result<(), String>,
 ) -> Vec<String> {
     let dir = settings::instance_dir(&vars);
-    let config = format!("{}/.config/tehas", vars.text("HOME"));
+    let config = Folder::of_home(Path::new(&vars.text("HOME")));
     if let Err(line) = load(&mut vars) {
         return settings::refused(line, &dir, &config, &vars, bash);
     }
@@ -163,10 +164,13 @@ pub(crate) fn not_ours(file: &str, me: &Me) -> Option<String> {
 }
 
 /// The findings about `<dir>/models.json`, with the settings loaded in `vars`.
-fn model_findings(dir: &str, vars: &Vars) -> Vec<String> {
-    let file = format!("{dir}/models.json");
+fn model_findings(dir: &Folder, vars: &Vars) -> Vec<String> {
+    let file = dir.file(kept::MODELS).display().to_string();
     let Ok(bytes) = fs::read(&file) else {
-        return vec![format!("tehas: no models.json in {dir}")];
+        return vec![format!(
+            "tehas: no models.json in {}",
+            dir.bare_path().display()
+        )];
     };
     // jq -e . also refuses a file that is only null or false.
     let json = match serde_json::from_slice::<Value>(&bytes) {

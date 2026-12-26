@@ -1207,16 +1207,67 @@ async fn the_landing_s_stream_is_the_same_from_both() {
     set_live(&w.app, 3);
     let program = Program::start(&w).await;
     let theirs = program.sign_in().await;
-    // A page gives the program its colours, as a browser's first ask does.
-    let with = [("cookie", theirs.as_str())];
-    let (status, _, _) = raw(program.addr, "GET", LANDING, "/", &with, None).await;
-    assert_eq!(status, 200);
     let want = blocks(w.addr, &cookie, 1).await.remove(0);
     assert!(want.contains("now, 6 requests in flight"), "{want}");
     // The program's first block is of the numbers alone.
     let got = blocks(program.addr, &theirs, 2).await.remove(1);
     assert!(got == want, "the blocks differ");
     program.stop().await;
+}
+
+/// A token use of `rows`, each a factory, a model and its tokens in the hour.
+fn used(rows: &[(&str, &str, u64)]) -> wire::Answer {
+    let rows = rows.iter().map(|(f, model, tokens)| {
+        json!({"at": "2026-11-01T11", "factory": f, "person": "-", "pool": "main",
+            "model": model, "requests": 1, "unknown": 0, "input": tokens,
+            "output": 0, "cached": 0})
+    });
+    serde_json::from_value(json!({
+        "at": "2026-11-01T12:00:07Z", "live_at": null, "behind_bytes": 0,
+        "in_flight": null, "last_5m": [], "hours": rows.collect::<Vec<_>>(),
+        "days": [], "unreadable": 0, "first_error": null,
+    }))
+    .unwrap()
+}
+
+/// A model has one colour on the workshop's own pages and on the program's, after
+/// each start of the program and whichever page is asked for first: where another
+/// model is the biggest now, where one is gone, and where there are more models
+/// than colours.
+#[tokio::test]
+async fn a_model_has_the_same_colour_from_both_over_a_restart() {
+    let (w, cookie) = Workshop::open(State::Read).await;
+    let before = [(OFF, "gone", 90), (OFF, "large", 80), (FACTORY, "small", 7)];
+    w.app.set_usage(used(&before), net::now()).unwrap();
+    let now = [(OFF, "large", 5), (FACTORY, "small", 70)];
+    let mut many = now.to_vec();
+    many.extend(["a", "b", "c", "d", "e"].map(|m| (OFF, m, 50)));
+    many.push((FACTORY, "least", 1));
+    let one = format!("/factory/{FACTORY}");
+    let files = ["/usage.json".to_owned(), format!("{one}/usage.json")];
+    let panel = async |addr, cookie: &str, path: &str| {
+        let with = [("cookie", cookie)];
+        let (status, _, body) = raw(addr, "GET", LANDING, path, &with, None).await;
+        assert_eq!(status, 200, "{path}");
+        json(&body)["panel"].as_str().unwrap().to_owned()
+    };
+    for rows in [&now[..], &many] {
+        w.app.set_usage(used(rows), net::now()).unwrap();
+        for first in ["/", &one] {
+            let program = Program::start(&w).await;
+            let theirs = program.sign_in().await;
+            let with = [("cookie", theirs.as_str())];
+            let (status, _, _) = raw(program.addr, "GET", LANDING, first, &with, None).await;
+            assert_eq!(status, 200);
+            for file in &files {
+                let want = panel(w.addr, &cookie, file).await;
+                assert!(want.contains("swatch m"), "{file}: {want}");
+                let got = panel(program.addr, &theirs, file).await;
+                assert_eq!(got, want, "{first} first, {file}");
+            }
+            program.stop().await;
+        }
+    }
 }
 
 /// The first `count` blocks of `/live` at `addr`.

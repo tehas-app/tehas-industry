@@ -129,6 +129,11 @@ async fn rig() -> Rig {
     *w.people.lock().unwrap() = people.into_iter().collect();
     app.set_known(known(&[FACTORY, OFF, HIDDEN]));
     app.set_status(status(&[FACTORY, OFF, HIDDEN]));
+    // The board keeps the colour of a model that is used no more.
+    let mut before = usage();
+    before.hours[0].model = format!("model-of-{HIDDEN}");
+    before.hours[0].input = 1000;
+    app.set_usage(before, NOW - 50).unwrap();
     app.set_usage(usage(), NOW - 20).unwrap();
     app.board().set_live(live(), net::now());
     let acts = [OFF, FACTORY, HIDDEN].into_iter().enumerate();
@@ -679,6 +684,69 @@ async fn what_they_may_read_is_whole() {
         (tabs.as_array().unwrap().len(), &tabs[0]["name"]),
         (1, &json!(OFF))
     );
+}
+
+/// The colours are of the models that stand in the very answer, each with the
+/// number the board keeps for it: nobody is told of a model that is gone.
+#[tokio::test]
+async fn the_colours_name_the_models_of_the_answer_alone() {
+    let r = rig().await;
+    let gone = format!("model-of-{HIDDEN}");
+    let kept = r.w.store.colours().unwrap();
+    assert_eq!(
+        (kept[0].as_deref(), kept[1].as_deref()),
+        (Some(&*gone), Some("model"))
+    );
+    for handle in ["", STRANGER.0, READER.0, WORKER.0] {
+        let got = r.json(handle, "/v1/usage").await;
+        assert_eq!(got["colours"], json!({"model": 2}), "{handle}");
+        assert!(!got.to_string().contains(&gone), "{handle}: {got}");
+    }
+    // One that only the line of seconds has is in the answer too.
+    let mut line = live();
+    line.in_flight.as_mut().unwrap()[0].model = gone.clone();
+    r.w.app.board().set_live(line, net::now());
+    let got = r.json(READER.0, "/v1/usage").await;
+    assert_eq!(got["colours"], json!({"model": 2, &*gone: 1}));
+
+    // So is one that stands in a single row of the answer, whichever part has it.
+    type Put = for<'a> fn(&'a mut wire::Answer, &'a mut wire::LiveLine) -> &'a mut String;
+    let places: [(&str, Put); 7] = [
+        ("last_5m", |u, _| &mut u.last_5m[0].model),
+        ("last_60m", |u, _| &mut u.last_60m[0].model),
+        ("minutes", |u, _| &mut u.minutes[0].model),
+        ("hours", |u, _| &mut u.hours[0].model),
+        ("days", |u, _| &mut u.days[0].model),
+        ("in_flight", |u, _| {
+            &mut u.in_flight.as_mut().unwrap()[0].model
+        }),
+        ("seconds", |_, l| {
+            &mut l.seconds.as_mut().unwrap().rows[0].model
+        }),
+    ];
+    for (n, (place, model)) in places.into_iter().enumerate() {
+        let (mut read, mut line) = (usage(), live());
+        model(&mut read, &mut line).clone_from(&gone);
+        r.w.app.set_usage(read, NOW - 19 + n as i64).unwrap();
+        r.w.app.board().set_live(line, net::now());
+        let got = r.json(READER.0, "/v1/usage").await;
+        assert_eq!(got["colours"], json!({"model": 2, &*gone: 1}), "{place}");
+    }
+
+    // More models than there are colours.
+    let mut many = usage();
+    let row = many.hours[0].clone();
+    many.hours.extend((0..9).map(|n| wire::Group {
+        model: format!("model-{n}"),
+        input: 1000 - n,
+        ..row.clone()
+    }));
+    r.w.app.set_usage(many, NOW - 10).unwrap();
+    let got = r.json(READER.0, "/v1/usage").await;
+    let colours = got["colours"].as_object().unwrap();
+    let mut numbers: Vec<_> = colours.values().map(|n| n.as_u64().unwrap()).collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6], "{colours:?}");
 }
 
 /// The endpoints, the host and its disk are for somebody a factory takes work

@@ -1,6 +1,8 @@
 //! How a text copied into a refusal prints: the one rule of every reader of
 //! a plugin's files, here and in tehas-core.
 
+use crate::unseen::{hidden, ignorable};
+
 /// The most characters a text copied into a refusal prints as between its
 /// quotes, its escapes and the mark of a cut counted. It is one bound for
 /// every reader, so a reason that copies a text twice still fits.
@@ -140,7 +142,7 @@ fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
 /// characters such as bidi overrides, a combining mark, and what [`blank`]
 /// names), else as it is.
 pub fn printed(c: char) -> String {
-    if !c.is_ascii() && (crate::unseen::hidden(c) || blank(c)) {
+    if !c.is_ascii() && (hidden(c) || ignorable(c) || blank(c)) {
         c.escape_unicode().to_string()
     } else {
         c.escape_debug().to_string()
@@ -148,21 +150,51 @@ pub fn printed(c: char) -> String {
 }
 
 /// A character std may take for printable that prints blank: a space
-/// other than U+0020, the zero width space and joiners, the Hangul
-/// fillers, the Mongolian vowel separator and the braille blank.
+/// other than U+0020, and the braille blank.
 fn blank(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '\u{200b}'
-                ..='\u{200d}'
-                    | '\u{115f}'
-                    | '\u{1160}'
-                    | '\u{3164}'
-                    | '\u{ffa0}'
-                    | '\u{180e}'
-                    | '\u{2800}'
-        )
+    c.is_whitespace() || c == '\u{2800}'
+}
+
+/// Whether a person does not see `c`, or it turns the order of the line it
+/// stands in. A space that shows as one is seen, and so is a combining mark.
+pub fn unseen(c: char) -> bool {
+    c.is_control() || hidden(c) || ignorable(c) || c == '\u{2800}'
+}
+
+/// One line for a person that holds text of a plugin, as it stands but for
+/// each [`unseen`] character, a line end among them, shown by its code.
+pub fn coded(line: &str) -> String {
+    line.chars().map(coded_char).collect()
+}
+
+fn coded_char(c: char) -> String {
+    if unseen(c) {
+        printed(c)
+    } else {
+        c.to_string()
+    }
+}
+
+/// Each [`unseen`] character of `text` but its tabs and line ends, once: its
+/// code, the line and the character of the line where it first stands, both
+/// from 1, and how many there are of it. Of the characters `most` at most.
+pub fn unseen_in(text: &str, most: usize) -> Vec<(String, usize, usize, usize)> {
+    let mut found: Vec<(char, usize, usize, usize)> = Vec::new();
+    for (n, line) in text.split('\n').enumerate() {
+        for (at, c) in line.chars().enumerate() {
+            if !unseen(c) || matches!(c, '\t' | '\r') {
+                continue;
+            }
+            let kinds = found.len();
+            match found.iter_mut().find(|f| f.0 == c) {
+                Some(f) => f.3 += 1,
+                None if kinds < most => found.push((c, n + 1, at + 1, 1)),
+                None => {}
+            }
+        }
+    }
+    let coded = |(c, line, at, many)| (coded_char(c), line, at, many);
+    found.into_iter().map(coded).collect()
 }
 
 /// Why `reason` breaks the rule of a copied text, or None when it keeps
@@ -295,6 +327,49 @@ mod tests {
             .map(|(got, want)| format!("{got}, not {want}"))
             .collect();
         assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// Default_Ignorable_Code_Point as DerivedCoreProperties-17.0.0.txt has
+    /// it, line by line, and the two that are blank and not in it.
+    const IGNORABLE: &str = "00AD 034F 061C 115F..1160 17B4..17B5 180B..180D 180E 180F \
+        200B..200F 202A..202E 2060..2064 2065 2066..206F 3164 FE00..FE0F FEFF FFA0 \
+        FFF0..FFF8 1BCA0..1BCA3 1D173..1D17A E0000 E0001 E0002..E001F E0020..E007F \
+        E0080..E00FF E0100..E01EF E01F0..E0FFF 16FE4 1D159";
+
+    /// Every character of every range is shown by its code both ways, and is
+    /// found; the one before and the one after a range are no part of it.
+    #[test]
+    fn each_character_that_no_program_need_show_is_shown_by_its_code() {
+        let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
+        let ranges: Vec<_> = IGNORABLE
+            .split_whitespace()
+            .map(|r| r.split_once("..").unwrap_or((r, r)))
+            .map(|(a, b)| hex(a)..=hex(b))
+            .collect();
+        let listed = |n: u32| ranges.iter().any(|r| r.contains(&n));
+        let mut got = Vec::new();
+        for n in ranges.iter().flat_map(|r| r.start() - 1..=r.end() + 1) {
+            let c = char::from_u32(n).unwrap();
+            let code = format!("\\u{{{n:x}}}");
+            let ways = [
+                printed(c) == code,
+                coded(&c.to_string()) == code,
+                unseen_in(&c.to_string(), 9) == [(code, 1, 1, 1)],
+            ];
+            // Unseen by another rule: a separator and a format character.
+            let other = matches!(c, '\u{2029}' | '\u{fff9}');
+            if ignorable(c) != listed(n)
+                || (listed(n) && ways != [true; 3])
+                || (!listed(n) && !other && ways[1..] != [false; 2])
+            {
+                got.push(format!("{n:x}: {ways:?}"));
+            }
+        }
+        assert!(got.is_empty(), "{} of them: {got:?}", got.len());
+        assert_eq!(
+            ranges.iter().map(|r| r.clone().count()).sum::<usize>(),
+            4176
+        );
     }
 
     /// The characters that print blank or stack on the one before them

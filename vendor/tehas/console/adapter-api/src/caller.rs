@@ -371,7 +371,7 @@ impl Connection {
     }
 
     /// Whether the host has sent a byte on this connection yet.
-    pub(crate) fn heard(&self) -> bool {
+    pub fn heard(&self) -> bool {
         self.heard
     }
 

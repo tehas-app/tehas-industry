@@ -2107,23 +2107,48 @@ fn a_change_records_its_base_commit_and_what_its_text_closes() {
 #[test]
 fn code_host_recent_tags_and_releases_are_newest_first() {
     for w in both() {
-        let at = w.head("main").unwrap();
-        let w = w.tag("v1.0.0", &at).release("v1.0.0", &[]);
-        w.advance(60);
-        let w = w.tag("v1.1.0", &at).release("v1.1.0", &[]);
+        // The last tag is made on the oldest commit.
+        let old = w.head("main").unwrap();
+        let mid = w.push("main", "more", "alice");
+        let at = w.push("main", "and more", "alice");
+        let w = w.tag("v1.1.0", &mid).release("v1.1.0", &[]);
         w.advance(60);
         let w = w.tag("v2.0.0", &at).release("v2.0.0", &[]);
+        w.advance(60);
+        let w = w.tag("v1.0.0", &old).release("v1.0.0", &[]);
         let site = FakeSite::new(&w);
         let mut h = site.code_host(&full(), C).unwrap();
         ok(laws::code_host::recent_tags_and_releases_are_newest_first(
             h.as_mut(),
             n32(2),
             b(50),
-            &TagName::new("v2.0.0").unwrap(),
+            &["v2.0.0", "v1.1.0"].map(|t| TagName::new(t).unwrap()),
+            &TagName::new("v1.0.0").unwrap(),
         ));
         let one = h.recent_tags(n32(1)).unwrap();
         assert_eq!(one.items[0].name.as_str(), "v2.0.0");
         assert!(one.more);
+    }
+}
+
+/// A tag made last on an older commit comes after those of newer ones.
+#[test]
+fn code_host_recent_tags_go_by_the_commit_and_not_by_the_tag() {
+    for w in both() {
+        let old = w.head("main").unwrap();
+        let new = w.push("main", "more", "alice");
+        let w = w.tag("v2.0.0", &new);
+        w.advance(60);
+        let w = w.tag("v1.0.1", &old);
+        let site = FakeSite::new(&w);
+        let mut h = site.code_host(&full(), C).unwrap();
+        let took = h.recent_tags(n32(2)).unwrap();
+        let names: Vec<_> = took.items.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["v2.0.0", "v1.0.1"]);
+        assert!(
+            took.items[0].at < took.items[1].at,
+            "made in the other order"
+        );
     }
 }
 
@@ -2702,7 +2727,7 @@ fn deltas_page_oldest_first_past_the_bound() {
         for page in [1, 2] {
             ok(laws::delta::tickets_page_on(t.as_mut(), None, b(page)));
             ok(laws::delta::blueprints_page_on(bl.as_mut(), None, b(page)));
-            ok(laws::delta::changes_page_on(c.as_mut(), None, b(page)));
+            ok(laws::delta::changes_page_on(c.as_mut(), None, b(page), &[]));
         }
         let first = t.delta(None, b(1)).unwrap();
         assert!(first.more);
@@ -2711,6 +2736,36 @@ fn deltas_page_oldest_first_past_the_bound() {
             Some(&first.next),
             b(1),
         ));
+    }
+}
+
+/// A change that the list goes on past comes with a later page: the first,
+/// one in the middle or the last of the list.
+#[test]
+fn a_change_given_late_is_in_the_pages_once() {
+    for (late, reads) in [(1, 1), (0, 2), (2, 3)] {
+        for w in both() {
+            let ch = first_change(&w);
+            let w = (0..3).fold(w, |w, n| {
+                w.change(ch + n, &format!("work-{n}"), |c| c.comment("alice", "c"))
+            });
+            w.give_change_late(ch + late, reads);
+            let mut h = FakeSite::new(&w).code_host(&full(), C).unwrap();
+            for page in [1, 2] {
+                let late = [cn(ch + late)];
+                ok(laws::delta::changes_page_on(
+                    h.as_mut(),
+                    None,
+                    b(page),
+                    &late,
+                ));
+            }
+            let first = h.delta(None, b(50)).unwrap();
+            assert_eq!((first.changes.len(), first.comments.len()), (2, 3));
+            let none = h.delta(Some(&first.next), b(50)).unwrap();
+            assert_eq!(none.changes.is_empty() && none.more, reads > 1);
+            assert_ne!(none.next, first.next);
+        }
     }
 }
 

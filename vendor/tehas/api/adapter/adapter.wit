@@ -226,10 +226,12 @@ interface outcome {
     blueprints: list<blueprint-change>,
     /// The comments that changed, each with its blueprint.
     comments: list<tuple<blueprint-no, comment>>,
-    /// Where the next delta starts: after the last change it holds.
+    /// Where the next delta starts: after the last change read. It carries a
+    /// change held back that the list went on past.
     next: cursor,
-    /// More changes wait past `next`: the bound cut this delta. A component
-    /// answers false when none wait.
+    /// More is still to be read: the bound cut this delta, one is held back
+    /// for a later read, or the lists were not read to their end. A component
+    /// answers false when nothing is.
     more: bool,
   }
 
@@ -301,8 +303,8 @@ interface outcome {
 
   /// The most items a caller takes. More than this is `unread` of `cut`, but
   /// for the delta read of tickets, blueprints or changes: past the bound a
-  /// delta answers a page of its first changes, oldest first, at most `bound`
-  /// and never none, with `more` and a `next` that resumes after them.
+  /// delta answers a page of its first changes, oldest first, at most `bound`,
+  /// with `more` and a `next` that resumes after them.
   type bound = u32;
 
   /// A branch. Checked when made: git's rules for a ref name.
@@ -350,7 +352,10 @@ interface outcome {
 
   /// Changes and their comments changed since a cursor, with their bodies.
   record change-delta {
-    /// The changes that changed.
+    /// The changes that changed. One the component cannot give whole may be
+    /// left out: its comments are given, the component's log names it, and
+    /// it comes again when it changes. `more` does not count it, so a delta
+    /// that left one out answers `more` false where nothing else waits.
     changes: list<change-digest>,
     /// The comments on changes written or edited since the cursor, each
     /// with its change, beside the tickets' notes of `ticket-delta`: the
@@ -358,10 +363,12 @@ interface outcome {
     /// comment of a ticket or a blueprint is never here. Empty when none was
     /// written or edited.
     comments: list<tuple<change-no, comment>>,
-    /// Where the next delta starts: after the last change it holds.
+    /// Where the next delta starts: after the last change read. It carries a
+    /// change held back that the list went on past.
     next: cursor,
-    /// More changes wait past `next`: the bound cut this delta. A component
-    /// answers false when none wait.
+    /// More is still to be read: the bound cut this delta, one is held back
+    /// for a later read, or the lists were not read to their end. A component
+    /// answers false when nothing is, also where `changes` left one out.
     more: bool,
   }
 
@@ -2103,9 +2110,10 @@ interface outcome {
     /// Without the product's merge grant, a cycle's token is this one.
     cycle,
     /// A cycle's token with the product's merge grant: what `cycle` may,
-    /// and merge its own change. Still no tag or release. tehas mints it in
-    /// place of `cycle` only when the product opts in to a cycle merging
-    /// its own change; the grant is off by default.
+    /// and merge a change that the factory's own account opened, another
+    /// cycle's too. Still no tag or release. tehas mints it in place of
+    /// `cycle` only when the product opts in to a cycle merging; the grant
+    /// is off by default.
     cycle-merge,
     /// A planning turn or a dev session: a cycle's reads and change writes,
     /// and the ticket and blueprint reads planning asks for. No ticket or
@@ -2429,10 +2437,12 @@ interface outcome {
     tickets: list<ticket-change>,
     /// The notes that changed, each with its ticket.
     notes: list<tuple<ticket-key, comment>>,
-    /// Where the next delta starts: after the last change it holds.
+    /// Where the next delta starts: after the last change read. It carries a
+    /// change held back that the list went on past.
     next: cursor,
-    /// More changes wait past `next`: the bound cut this delta. A component
-    /// answers false when none wait.
+    /// More is still to be read: the bound cut this delta, one is held back
+    /// for a later read, or the lists were not read to their end. A component
+    /// answers false when nothing is.
     more: bool,
   }
 
@@ -3037,7 +3047,10 @@ interface site {
     /// Past it, a page of the first changes with `more`, and a `next` that
     /// resumes after the last change of either list: never `unread` of `cut`,
     /// so a long history spreads over passes. A page with `more` holds at most
-    /// `bound` changes and never none; it may hold fewer.
+    /// `bound` changes. It may hold fewer, or none: where the next change is
+    /// held back, or where all that was read is passed over. Its `next` may
+    /// then be where the read began or another. A change held back comes with
+    /// a later read, also after newer ones.
     delta: func(%from: option<cursor>, bound: bound) -> result<ticket-delta, outcome>;
     /// A link a visitor opens to file a ticket with this text filled in.
     new-ticket-link: func(title: string, text: string) -> web-link;
@@ -3198,7 +3211,10 @@ interface site {
     /// first. `bound` counts both lists together. Past it, a page of the
     /// first changes with `more`, and a `next` that resumes after the last
     /// change of either list: never `unread` of `cut`. A page with `more` holds
-    /// at most `bound` changes and never none; it may hold fewer.
+    /// at most `bound` changes. It may hold fewer, or none: where the next
+    /// change is held back, or where all that was read is passed over. Its
+    /// `next` may then be where the read began or another. A change held back
+    /// comes with a later read, also after newer ones.
     delta: func(%from: option<cursor>, bound: bound) -> result<blueprint-delta, outcome>;
   }
 
@@ -3335,9 +3351,11 @@ interface site {
     /// The project's tags, whole, in the site's order: no order is
     /// promised, so a caller that wants the newest asks `recent-tags`.
     tags: func(bound: bound) -> result<whole-tag, outcome>;
-    /// The newest `first` tags, with `more`: newest first by the time each
-    /// was made, ties and tags with no time in the site's order. A caller
-    /// that reads one page of the newest asks this, never `tags`.
+    /// The newest `first` tags, with `more`: newest first by the date of the
+    /// commit each names, ties in the site's order. That is not the order of
+    /// `Tag.at`: a tag made later on an older commit comes after one made
+    /// earlier on a newer commit. A caller that reads one page of the newest
+    /// asks this, never `tags`.
     recent-tags: func(first: u32) -> result<took-tag, outcome>;
     /// The commit a tag names, an annotated tag peeled.
     resolve-tag: func(name: tag-name) -> result<commit-id, outcome>;
@@ -3371,8 +3389,10 @@ interface site {
     /// each list oldest first. `bound` counts both lists together. Past
     /// it, a page of the first changes with `more`, and a `next` that
     /// resumes after the last change of either list: never `unread` of `cut`. A
-    /// page with `more` holds at most `bound` changes and never none; it may
-    /// hold fewer.
+    /// page with `more` holds at most `bound` changes. It may hold fewer, or
+    /// none: where the next change is held back, or where all that was read is
+    /// passed over. Its `next` may then be where the read began or another. A
+    /// change held back comes with a later read, also after newer ones.
     delta: func(%from: option<cursor>, bound: bound) -> result<change-delta, outcome>;
     /// The remote for git, with a credential for this handle's actor.
     remote: func(access: access) -> result<git-remote, outcome>;

@@ -169,7 +169,7 @@ impl Blueprints for Handle {
 
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
         self.run(Pool::Calls, |s, _| {
-            let after = since(from);
+            let after = since(s, from)?;
             let mut blueprints = Vec::new();
             let mut comments = Vec::new();
             for item in &s.items {
@@ -191,7 +191,8 @@ impl Blueprints for Handle {
                     }
                 }
             }
-            let (blueprints, comments, next, more) = page(s, blueprints, comments, bound);
+            let (blueprints, comments, next, more) =
+                page(s, (after, None), blueprints, comments, bound);
             let mut delta = BlueprintDelta::new(next);
             delta.blueprints = blueprints;
             delta.comments = comments;

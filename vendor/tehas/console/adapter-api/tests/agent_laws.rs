@@ -724,7 +724,7 @@ fn a_merge_as_is_held_to_its_base_on_every_socket() {
 /// The laws of the scopes of what the minor 3.1.0 added to the code
 /// host's writes, over each socket that serves writes, with a site behind
 /// it that refuses nothing: `merge-as` needs the merge grant and merges
-/// the cycle's own change alone, keeps the head pin, and a draft is made
+/// no change that another account opened, keeps the head pin, and a draft is made
 /// and undone under every scope that writes changes.
 #[test]
 fn the_laws_of_the_scopes_of_merge_as_and_set_draft_hold_on_every_socket() {
@@ -765,7 +765,7 @@ fn the_laws_of_the_scopes_of_merge_as_and_set_draft_hold_on_every_socket() {
         assert_eq!(
             w.wrote().len(),
             wrote + 1,
-            "{socket:?}: the merge of its own change alone was written"
+            "{socket:?}: one merge was written, of the change its own account opened"
         );
     }
 }

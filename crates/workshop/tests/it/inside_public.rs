@@ -14,6 +14,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Frame, Incoming};
+use hyper::client::conn::http1::SendRequest;
 use hyper::header::HeaderMap;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
@@ -126,7 +127,7 @@ pub(crate) async fn workshop() -> (Workshop, String) {
 /// One request on `stream`, answered as far as its head.
 pub(crate) async fn send<S, B>(
     stream: S,
-    (method, host, path): (&str, &str, &str),
+    ask: Ask<'_>,
     headers: &[(&str, &str)],
     body: B,
 ) -> Response<Incoming>
@@ -135,10 +136,32 @@ where
     B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-        .await
-        .unwrap();
+    send_on(line_on(stream).await, ask, headers, body).await
+}
+
+/// `stream` as a line that requests with a body `B` go over.
+pub(crate) async fn line_on<S, B>(stream: S) -> SendRequest<B>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let shaken = hyper::client::conn::http1::handshake(TokioIo::new(stream));
+    let (line, conn) = shaken.await.unwrap();
     tokio::spawn(conn);
+    line
+}
+
+/// One request on `line`, answered as far as its head.
+pub(crate) async fn send_on<B>(
+    mut line: SendRequest<B>,
+    (method, host, path): Ask<'_>,
+    headers: &[(&str, &str)],
+    body: B,
+) -> Response<Incoming>
+where
+    B: hyper::body::Body<Data = Bytes> + Send + 'static,
+{
     let mut req = Request::builder()
         .method(method)
         .uri(path)
@@ -146,7 +169,7 @@ where
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let answer = tx.send_request(req.body(body).unwrap());
+    let answer = line.send_request(req.body(body).unwrap());
     // Longer than any press may take, for a test that moves the clock.
     let answer = tokio::time::timeout(Duration::from_secs(150), answer).await;
     answer.expect("no answer").unwrap()

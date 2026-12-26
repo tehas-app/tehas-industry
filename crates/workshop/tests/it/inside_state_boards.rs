@@ -5,7 +5,7 @@
 
 use interface_pages::routes::{Handler, Site, core_routes};
 use serde_json::json;
-use tehas_ports::{Outcome, Passing, Sent};
+use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 use workshop_sessions::{Keep, Kind, Line};
 use workshop_sync::milestones::{self, Epic, Kind as Bump, Milestone, Pending, Row, View};
 use workshop_sync::{FailureKind, Known};
@@ -14,9 +14,10 @@ use crate::inside::State;
 use crate::inside_reads::SECOND;
 use crate::inside_routes::{
     Both, DEEDS_AWAITED, NO_FACTORY_YET, NO_VIEW_YET, NONE, NOT_REACHED_YET, PRESS_AWAITED,
-    PRESS_NOT_REACHED, PRESS_OF_NONE, SET_OF_NO_USE, WHY_NOT_KNOWN, WHY_NOT_KNOWN_AT_HOME, Who,
+    PRESSES_OF_ONE, PRIVATE, SET_OF_NO_USE, WHY_NOT_KNOWN, WHY_NOT_KNOWN_AT_HOME, Who, host,
+    know_the_second, no_milestones, not_a_reader, press_in_doubt, request_of,
 };
-use crate::inside_states::{EVERYBODY, Found, NASTY, few_models, odd, queue_of, same, whole};
+use crate::inside_states::{EVERYBODY, Found, NASTY, few_models, good, odd, queue_of, same, whole};
 use crate::pages_frozen::{
     BAD, NOW, acts, blank, each_status, failed, flight, flow, full_status, full_usage, span,
 };
@@ -387,6 +388,230 @@ pub(crate) fn know_nobodys(both: &Both) {
     app.set_known(known);
 }
 
+/// The doubts of a person's right: what the code host said, and whether it said so of
+/// the person's own account.
+fn doubts() -> Vec<(Outcome, bool)> {
+    let quiet = |why| Outcome::Unavailable {
+        why,
+        sent: Sent::Maybe,
+    };
+    let spent = Outcome::Spent {
+        pool: Pool::Calls,
+        until: At::new(net::now() + 600),
+    };
+    vec![
+        (quiet(Passing::Timeout), false),
+        (quiet(Passing::Unreachable), false),
+        (spent, false),
+        (Outcome::Forbidden, false),
+        (Outcome::Forbidden, true),
+        (Outcome::NotFound, true),
+        (Outcome::Conflict(Lost::Changed), false),
+        (Outcome::Refused(Refusal::Invalid), false),
+        (Outcome::Unread(Unread::TooLarge), false),
+    ]
+}
+
+/// A press while the right of `who` is in doubt has one answer from each of the two,
+/// the whole of it, whatever the doubt is and whatever name is asked for: a factory,
+/// one that is not reached, and two that are none.
+async fn one_answer_in_every_doubt(who: Who) {
+    let mut wrong = Vec::new();
+    for (doubt, of_the_account) in doubts() {
+        let both = Both::of(who).await;
+        let cookies = both.signed_in().await;
+        know_nobodys(&both);
+        match of_the_account {
+            true => both.r.persons.me_fails(Some(doubt.clone())),
+            false => both.r.persons.facts_fail(Some(doubt.clone())),
+        }
+        let mut asked = 0;
+        for (site, cookies) in Site::ALL.into_iter().zip(&cookies) {
+            for route in core_routes(site) {
+                let of_one = route.registration.prefix.as_str().contains("{factory}");
+                let is = PRESSES_OF_ONE.contains(&route.handler) && of_one;
+                if !is || !route.registration.methods.admits("POST") {
+                    continue;
+                }
+                asked += 1;
+                let says = good(route.handler);
+                for side in [0, 1] {
+                    let ask = async |f| {
+                        let (_, path) = request_of(&route, f);
+                        both.press((side, site), &path, &cookies[side], says).await
+                    };
+                    let got = tokio::join!(ask(FACTORY), ask(NOBODYS), ask(SECOND), ask(NONE));
+                    let got = [got.0, got.1, got.2, got.3];
+                    let mut want = [FACTORY, NOBODYS, SECOND, NONE].map(|_| press_in_doubt(side));
+                    // The code host hides the factory's repository from a stranger, which
+                    // is a word and no doubt, so it is not asked for the account. The
+                    // press has the 403 that the page has
+                    // ([`a_press_tells_no_more_of_a_name_than_its_page`]; decision 2030).
+                    if who == Who::Stranger && of_the_account {
+                        want[0] = not_a_reader(PRIVATE);
+                    }
+                    if got != want {
+                        let at = format!("{site:?} {:?}", route.handler);
+                        wrong.push(format!("{doubt:?} {of_the_account} {side} {at}: {got:#?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(asked, 7, "the presses of the pages that name a factory");
+        both.program.stop().await;
+    }
+    assert!(wrong.is_empty(), "{who:?}:\n{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn an_operators_press_has_one_answer_in_every_doubt_from_each() {
+    one_answer_in_every_doubt(Who::Operator).await;
+}
+
+/// The same of a reader who is no operator.
+#[tokio::test]
+async fn a_readers_press_has_one_answer_in_every_doubt_from_each() {
+    one_answer_in_every_doubt(Who::Reader).await;
+}
+
+/// The same of somebody who may not read the factory.
+#[tokio::test]
+async fn a_strangers_press_has_one_answer_in_every_doubt_from_each() {
+    one_answer_in_every_doubt(Who::Stranger).await;
+}
+
+/// A press tells a stranger no more of a name than the page there tells them in the same
+/// state: neither which name is the factory's, nor of names that are no factory's or of a
+/// factory that is not reached (decision 2030). A stranger, from whom the code host hides the repository,
+/// has the 403 of it from both, and so may tell the factory's name from one that is none
+/// where every word is known, and where the code host says nothing of their account.
+#[tokio::test]
+async fn a_press_tells_no_more_of_a_name_than_its_page() {
+    const NAMES: [&str; 4] = [FACTORY, NOBODYS, SECOND, NONE];
+    let account = [None, Some(Outcome::Forbidden), Some(Outcome::NotFound)];
+    let mut wrong = Vec::new();
+    for (state, page_first) in account.iter().flat_map(|s| [(s, true), (s, false)]) {
+        let both = Both::of(Who::Stranger).await;
+        let cookies = both.signed_in().await;
+        match state {
+            None => {
+                // Each has the word on every factory there is.
+                for side in [0, 1] {
+                    let at = (
+                        "GET",
+                        host(Site::Landing, FACTORY),
+                        &*format!("/factory/{FACTORY}"),
+                    );
+                    both.ask_one(side, at, &cookies[0][side], "").await;
+                }
+            }
+            Some(_) => {
+                know_nobodys(&both);
+                both.r.persons.me_fails(state.clone());
+            }
+        }
+        let mut asked = 0;
+        for (site, cookies) in Site::ALL.into_iter().zip(&cookies) {
+            for route in core_routes(site) {
+                let is = PRESSES_OF_ONE.contains(&route.handler);
+                if !is || !route.registration.methods.admits("POST") {
+                    continue;
+                }
+                asked += 1;
+                for side in [0, 1] {
+                    let page = async |f: &str| {
+                        let path = match site {
+                            Site::Landing => format!("/factory/{f}"),
+                            Site::Chat => format!("/chat/{f}"),
+                            Site::Host => "/ticket/9".to_owned(),
+                        };
+                        let at = ("GET", host(site, f), path.as_str());
+                        both.ask_one(side, at, &cookies[side], "").await
+                    };
+                    let press = async |f: &str| {
+                        let (_, path) = request_of(&route, f);
+                        let at = ("POST", host(site, f), path.as_str());
+                        let says = good(route.handler);
+                        both.ask_one(side, at, &cookies[side], says).await
+                    };
+                    let (mut pages, mut presses) = (Vec::new(), Vec::new());
+                    for f in NAMES {
+                        if page_first {
+                            pages.push(page(f).await);
+                        }
+                        presses.push(press(f).await);
+                        if !page_first {
+                            pages.push(page(f).await);
+                        }
+                    }
+                    let at = format!("{state:?} {page_first} {side} {site:?} {:?}", route.handler);
+                    for (n, f) in NAMES.iter().enumerate().skip(1) {
+                        let told = presses[0] != presses[n];
+                        // By the status alone: a page may name what it is asked for.
+                        if told && pages[0].status == pages[n].status {
+                            wrong.push(format!(
+                                "{at}: the press tells {FACTORY} from {f}: {:?} {:?}, the page: {:?} {:?}",
+                                presses[0], presses[n], pages[0], pages[n]
+                            ));
+                        }
+                    }
+                    if presses[0] != not_a_reader(PRIVATE) {
+                        wrong.push(format!("{at}: {:?}", presses[0]));
+                    }
+                    let same = presses[1..].iter().all(|got| *got == presses[1]);
+                    if presses[1] == presses[0] || site != Site::Host && !same {
+                        wrong.push(format!("{at}: {:?}", &presses[1..]));
+                    }
+                }
+            }
+        }
+        assert_eq!(asked, 8, "the presses of the pages");
+        both.program.stop().await;
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A press on the milestones is answered by each of the two for a factory that has none
+/// as for a name that is no factory at all: to a reader, to a stranger and to nobody.
+/// Only a stranger to its repository has the 403 there, as its page says it too
+/// ([`a_press_tells_no_more_of_a_name_than_its_page`]; decision 2030).
+#[tokio::test]
+async fn a_press_on_no_milestones_tells_no_factory_from_none() {
+    for who in [Who::Reader, Who::Stranger, Who::Nobody] {
+        let both = Both::of(who).await;
+        let cookies = both.cookies(Site::Landing).await;
+        know_the_second(&both);
+        both.r.second.hide(who == Who::Stranger);
+        for side in [0, 1] {
+            let ask = async |method: &str, path: String| {
+                let at = (method, host(Site::Landing, FACTORY), path.as_str());
+                let says = good(Handler::PressMilestone);
+                both.ask_one(side, at, &cookies[side], says).await
+            };
+            // So each has the word on every factory.
+            for f in [FACTORY, SECOND] {
+                ask("GET", format!("/factory/{f}")).await;
+            }
+            let press = async |f: &str| ask("POST", format!("/factory/{f}/milestones")).await;
+            let none = press(NONE).await;
+            match who {
+                Who::Nobody => assert_eq!(none.status, 401, "{side}: {none:?}"),
+                _ => assert_eq!(none, no_milestones(side), "{who:?} {side}"),
+            }
+            assert_eq!(press(OFF).await, none, "{who:?} {side}");
+            let second = press(SECOND).await;
+            match who {
+                Who::Stranger => assert_eq!(second, not_a_reader(PRIVATE), "{side}"),
+                _ => assert_eq!(second, none, "{who:?} {side}"),
+            }
+            if who == Who::Nobody {
+                assert_eq!(press(FACTORY).await, none, "{side}");
+            }
+        }
+        both.program.stop().await;
+    }
+}
+
 /// While nobody can say yet what somebody may read, the bar waits for the word,
 /// and what hangs on it alone is refused. So it is of a factory for which nobody
 /// is ever asked. The program says the same of each name, on every route and to each
@@ -410,8 +635,6 @@ async fn a_bar_that_waits_for_a_word_is_the_same_from_both() {
             &NO_FACTORY_YET,
             &NO_VIEW_YET,
             &PRESS_AWAITED,
-            &PRESS_OF_NONE,
-            &PRESS_NOT_REACHED,
             &DEEDS_AWAITED,
         ];
         let names = [FACTORY, NOBODYS, SECOND, NONE];

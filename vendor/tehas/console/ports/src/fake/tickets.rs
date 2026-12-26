@@ -272,21 +272,61 @@ fn target_counts(s: &State, t: &Target) -> Target {
     t
 }
 
-fn seq_of(c: Option<&Cursor>) -> u64 {
+pub(crate) fn seq_of(c: Option<&Cursor>) -> u64 {
     c.and_then(|c| c.as_str().strip_prefix('s'))
+        .and_then(|n| n.split(['.', '+']).next())
         .and_then(|n| n.parse().ok())
         .unwrap_or(0)
 }
 
-pub(crate) fn since(c: Option<&Cursor>) -> u64 {
-    seq_of(c)
+/// The changes a cursor carries that the list went on past, each with how
+/// often it was asked for.
+pub(crate) fn late_in(c: Option<&Cursor>) -> Vec<(u64, u32)> {
+    let text = c.map_or("", |c| c.as_str());
+    let named = text.split('.').next().unwrap_or("").split('+').skip(1);
+    named
+        .filter_map(|one| one.split_once('x'))
+        .filter_map(|(no, asked)| Some((no.parse().ok()?, asked.parse().ok()?)))
+        .collect()
+}
+
+/// Where a delta reads on from. A world of long cursors takes back only
+/// those it gave, byte for byte.
+pub(crate) fn since(s: &State, c: Option<&Cursor>) -> Got<u64> {
+    let after = seq_of(c);
+    match c {
+        Some(c) if s.cursor_len > 0 && *c != cursor(s, after, &late_in(Some(c))) => {
+            Err(Outcome::Refused(Refusal::Invalid))
+        }
+        _ => Ok(after),
+    }
+}
+
+/// The cursor after change `last` that carries `late`, filled up to the
+/// world's length with digits that name their own place, so a lost or moved
+/// byte shows.
+pub(crate) fn cursor(s: &State, last: u64, late: &[(u64, u32)]) -> Cursor {
+    let mut text = format!("s{last}");
+    for (no, asked) in late {
+        text.push_str(&format!("+{no}x{asked}"));
+    }
+    if text.len() < s.cursor_len {
+        text.push('.');
+        while text.len() < s.cursor_len {
+            text.push(char::from(b'0' + (text.len() % 7) as u8));
+        }
+    }
+    Cursor::new(text)
 }
 
 /// A delta's page: the items and the notes, each with the sequence of its
 /// change, oldest change first, the first `bound` of them, the cursor after
-/// the last one taken, and whether more wait past it.
+/// the last one taken, and whether more wait past it. The page ends
+/// before the change `held`, with the cursor `after` where nothing came
+/// before it.
 pub(crate) fn page<A, B>(
     s: &State,
+    (after, held): (u64, Option<u64>),
     mut items: Vec<(u64, A)>,
     mut notes: Vec<(u64, B)>,
     bound: Bound,
@@ -297,8 +337,14 @@ pub(crate) fn page<A, B>(
     seqs.extend(notes.iter().map(|(q, _)| *q));
     seqs.sort_unstable();
     let n = bound.get() as usize;
-    let (last, more) = if seqs.len() > n {
+    let given = seqs
+        .iter()
+        .take_while(|q| held.is_none_or(|h| **q < h))
+        .count();
+    let (last, more) = if given > n {
         (seqs[n - 1], true)
+    } else if given < seqs.len() {
+        (seqs[..given].last().copied().unwrap_or(after), true)
     } else {
         (s.seq, false)
     };
@@ -312,7 +358,7 @@ pub(crate) fn page<A, B>(
         .filter(|(q, _)| *q <= last)
         .map(|(_, x)| x)
         .collect();
-    (items, notes, Cursor::new(format!("s{last}")), more)
+    (items, notes, cursor(s, last, &[]), more)
 }
 
 fn has_marker(markers: &[Marker], kind: &MarkerKind, key: &MarkerKey) -> bool {
@@ -561,7 +607,7 @@ impl Tickets for Handle {
 
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
         self.run(Pool::Calls, |s, _| {
-            let after = since(from);
+            let after = since(s, from)?;
             let mut tickets = Vec::new();
             let mut notes = Vec::new();
             for (at, item) in s.items.iter().enumerate() {
@@ -582,7 +628,7 @@ impl Tickets for Handle {
                     }
                 }
             }
-            let (tickets, notes, next, more) = page(s, tickets, notes, bound);
+            let (tickets, notes, next, more) = page(s, (after, None), tickets, notes, bound);
             let mut delta = TicketDelta::new(next);
             delta.tickets = tickets;
             delta.notes = notes;

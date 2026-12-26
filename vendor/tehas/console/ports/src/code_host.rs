@@ -479,7 +479,10 @@ pub struct ChangeFilter {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChangeDelta {
-    /// The changes that changed.
+    /// The changes that changed. One the component cannot give whole may be
+    /// left out: its comments are given, the component's log names it, and
+    /// it comes again when it changes. `more` does not count it, so a delta
+    /// that left one out answers `more` false where nothing else waits.
     pub changes: Vec<ChangeDigest>,
     /// The comments on changes written or edited since the cursor, each
     /// with its change, beside the tickets' notes of `ticket-delta`: the
@@ -488,10 +491,12 @@ pub struct ChangeDelta {
     /// written or edited.
     #[serde(default)]
     pub comments: Vec<(ChangeNo, Comment)>,
-    /// Where the next delta starts: after the last change it holds.
+    /// Where the next delta starts: after the last change read. It carries a
+    /// change held back that the list went on past.
     pub next: Cursor,
-    /// More changes wait past `next`: the bound cut this delta. A component
-    /// answers false when none wait.
+    /// More is still to be read: the bound cut this delta, one is held back
+    /// for a later read, or the lists were not read to their end. A component
+    /// answers false when nothing is, also where `changes` left one out.
     #[serde(default)]
     pub more: bool,
 }
@@ -974,9 +979,11 @@ pub trait CodeHost: Reports + Cites {
     /// The project's tags, whole, in the site's order: no order is
     /// promised, so a caller that wants the newest asks `recent-tags`.
     fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>>;
-    /// The newest `first` tags, with `more`: newest first by the time each
-    /// was made, ties and tags with no time in the site's order. A caller
-    /// that reads one page of the newest asks this, never `tags`.
+    /// The newest `first` tags, with `more`: newest first by the date of the
+    /// commit each names, ties in the site's order. That is not the order of
+    /// `Tag.at`: a tag made later on an older commit comes after one made
+    /// earlier on a newer commit. A caller that reads one page of the newest
+    /// asks this, never `tags`.
     fn recent_tags(&mut self, first: NonZeroU32) -> Got<Took<Tag>>;
     /// The commit a tag names, an annotated tag peeled.
     fn resolve_tag(&mut self, name: &TagName) -> Got<CommitId>;
@@ -1008,8 +1015,10 @@ pub trait CodeHost: Reports + Cites {
     /// each list oldest first. `bound` counts both lists together. Past
     /// it, a page of the first changes with `more`, and a `next` that
     /// resumes after the last change of either list: never `unread` of `cut`. A
-    /// page with `more` holds at most `bound` changes and never none; it may
-    /// hold fewer.
+    /// page with `more` holds at most `bound` changes. It may hold fewer, or
+    /// none: where the next change is held back, or where all that was read is
+    /// passed over. Its `next` may then be where the read began or another. A
+    /// change held back comes with a later read, also after newer ones.
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta>;
     /// The remote for git, with a credential for this handle's actor.
     fn remote(&mut self, access: Access) -> Got<Remote>;

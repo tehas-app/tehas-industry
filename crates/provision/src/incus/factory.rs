@@ -561,7 +561,7 @@ const BETWEEN: &str = " / ";
 /// Words of a tehas notice about a name it still reads. A line without them
 /// may be a notice as well, or the reason itself: `is no longer read` is
 /// said by both.
-const NOTICE: [&str; 2] = ["is deprecated in", "notice until"];
+const NOTICE: [&str; 3] = ["is deprecated in", "is deprecated since", "notice until"];
 
 /// What a tehas command said on standard error, as one line. tehas says its
 /// notices first, one line each, and the reason it ends for after them, at
@@ -672,6 +672,13 @@ mod tests {
         2.3, so rename the line";
     const SH: &str = "tehas: lib/github-app.sh: 2.2 renamed it lib/adapter-app.sh, and the old \
         name is read with a notice until 2.3";
+    /// The same notices as tehas says them from v2.3.0-beta.2 on, and the one
+    /// of a word that nothing uses any more.
+    const SINCE: &str = "tehas: setting `TEHAS_GITHUB_APP_ID` is deprecated since 2.2: use \
+        `TEHAS_ADAPTER_APP_ID`. The old name is still read; a later release ends that and says so \
+        one release ahead.";
+    const UNUSED: &str = "tehas: setting `TEHAS_GITHUB_WRITES_LOG` is deprecated since 2.2 and \
+        nothing uses it any more: take it out";
     const REASON: &str = "tehas: TEHAS_REPO: not owner/name";
 
     /// tehas says its notices first. What a person is shown is why the
@@ -685,6 +692,11 @@ mod tests {
             ("no notice", format!("{REASON}\n"), &alone),
             ("one notice", format!("{PEM}\n{REASON}\n"), &alone),
             ("two notices", format!("{PEM}\n{SH}\n\n{REASON}\n"), &alone),
+            (
+                "the notices of 2.3",
+                format!("{SINCE}\n{UNUSED}\n{REASON}\n"),
+                &alone,
+            ),
             (
                 "a line that may be one",
                 format!("{PEM}\n{unknown}\n{REASON}\n"),

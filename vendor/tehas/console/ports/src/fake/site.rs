@@ -217,7 +217,7 @@ fn may_make(by: &Actor, scope: Option<Scope>, port: PortName, write: bool) -> Go
 /// never a file, a merge, a tag or a release. A cycle's or a session's
 /// proposes, opens, edits, comments on and drafts a change, and merges,
 /// tags and releases nothing; a cycle's with the product's merge grant
-/// also merges its own change (checked in the merge). A cycle's also files, notes and edits a
+/// also merges a change its own account opened (checked in the merge). A cycle's also files, notes and edits a
 /// ticket and opens, comments on and edits a blueprint, as its relay does,
 /// with text alone (`Ctx::text_alone`); a session's writes no ticket or
 /// blueprint. Anonymous asks identity only about others. A person's

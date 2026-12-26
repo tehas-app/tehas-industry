@@ -10,7 +10,7 @@ use super::site::{
     Handle,
 };
 use super::state::{ChangeRec, ProposalRec, State};
-use super::tickets::{close_item, page, since};
+use super::tickets::{close_item, cursor, late_in, page, seq_of, since};
 use super::world::{Status, StatusState};
 use crate::{
     Access, Actor, Applied, Blobs, Branch, Change, ChangeDelta, ChangeDigest, ChangeEvent,
@@ -366,11 +366,12 @@ impl CodeHost for Handle {
         self.run(Pool::Calls, |s, _| resolve(s, &Rev::Tag(name.clone())))
     }
 
-    /// Newest made first; ties and tags with no time newest held first.
+    /// By the date of the commit each names, newest first; ties newest held
+    /// first.
     fn recent_tags(&mut self, n: NonZeroU32) -> Got<Took<Tag>> {
         self.run(Pool::Calls, |s, _| {
             let mut all: Vec<Tag> = s.tags.iter().rev().cloned().collect();
-            all.sort_by_key(|t| std::cmp::Reverse(t.at));
+            all.sort_by_key(|t| std::cmp::Reverse(s.commit(&t.commit).map(|c| c.made)));
             Ok(first(all, n.get()))
         })
     }
@@ -462,13 +463,18 @@ impl CodeHost for Handle {
 
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
         self.run(Pool::Calls, |s, ctx| {
-            let after = since(from);
+            let after = since(s, from)?;
             let mut changes = Vec::new();
+            let mut passed = Vec::new();
             let mut comments = Vec::new();
             for c in &s.changes {
                 if c.seq > after {
-                    let digest = change_digest(s, c, true);
-                    changes.push((c.seq, told_change(&ctx.untold, digest)));
+                    if s.late.iter().any(|(no, _)| *no == c.no.get()) {
+                        passed.push((c.seq, c.no.get()));
+                    } else {
+                        let digest = change_digest(s, c, true);
+                        changes.push((c.seq, told_change(&ctx.untold, digest)));
+                    }
                 }
                 for id in &c.comments {
                     if let Some(at) = s.comment_at(id) {
@@ -479,11 +485,30 @@ impl CodeHost for Handle {
                     }
                 }
             }
-            let (changes, comments, next, more) = page(s, changes, comments, bound);
-            let mut delta = ChangeDelta::new(next);
-            delta.changes = changes;
+            let (changes, comments, next, more) =
+                page(s, (after, s.held_from), changes, comments, bound);
+            let last = seq_of(Some(&next));
+            let (mut found, mut late) = (Vec::new(), Vec::new());
+            for (no, asked) in late_in(from) {
+                let reads = s.late.iter().find(|(n, _)| *n == no).map_or(0, |l| l.1);
+                let room = found.len() + changes.len() + comments.len() < bound.get() as usize;
+                if passed.iter().any(|(_, n)| *n == no) {
+                    // Touched since: the list meets it again.
+                } else if more || (asked >= reads && !room) {
+                    late.push((no, asked));
+                } else if asked < reads {
+                    late.push((no, asked + 1));
+                } else if let Some(c) = s.changes.iter().find(|c| c.no.get() == no) {
+                    found.push(told_change(&ctx.untold, change_digest(s, c, true)));
+                }
+            }
+            passed.sort_unstable();
+            late.extend(passed.iter().filter(|p| p.0 <= last).map(|p| (p.1, 1)));
+            found.extend(changes);
+            let mut delta = ChangeDelta::new(cursor(s, last, &late));
+            delta.changes = found;
             delta.comments = comments;
-            delta.more = more;
+            delta.more = more || !late.is_empty();
             Ok(delta)
         })
     }

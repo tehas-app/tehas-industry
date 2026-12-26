@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
@@ -27,6 +27,8 @@ use crate::ticket_page::{comment, hold_comment, issue};
 /// Longer than any of these waits takes when all is well.
 const SOON: Duration = Duration::from_secs(10);
 const TICKET: u64 = 9;
+/// Longer than any row of these tests has waited, in seconds: each test makes its own.
+const WAITED_MAX: u64 = 600;
 
 /// A stream as a page holds it: the last of each part, and every line.
 struct Heard {
@@ -84,6 +86,8 @@ struct Two {
     at: String,
     path: String,
     heard: [Heard; 2],
+    /// Since when they may have been drawn.
+    began: Instant,
     /// Which parts came at all.
     said: String,
 }
@@ -93,6 +97,7 @@ impl Two {
         let at = host(site, FACTORY);
         let cookies = both.cookies(site).await;
         let [ours, theirs] = both.addrs();
+        let began = Instant::now();
         let heard = [
             Heard::open(ours, &at, path, cookies[0].as_deref()).await,
             Heard::open(theirs, &at, path, cookies[1].as_deref()).await,
@@ -103,6 +108,7 @@ impl Two {
             at,
             path: path.to_owned(),
             heard,
+            began,
             said: String::new(),
         }
     }
@@ -130,7 +136,10 @@ impl Two {
             plain: None,
         };
         settled(asked, &[], &mut ours, &mut theirs);
-        (ours.body != theirs.body).then(|| {
+        if ours.body == theirs.body {
+            return self.waited_apart();
+        }
+        Some({
             let (ours, theirs): (Vec<_>, Vec<_>) =
                 (ours.body.chars().collect(), theirs.body.chars().collect());
             let same = ours.iter().zip(&theirs).take_while(|(a, b)| a == b).count();
@@ -140,6 +149,17 @@ impl Two {
             };
             format!("workshop: {}\nprogram:  {}", near(&ours), near(&theirs))
         })
+    }
+
+    /// How long the rows of the chat have waited, where the two do not agree on it.
+    /// Each stream counts by its own clock at the moment it draws, so they may be
+    /// apart by the seconds these streams have been open, and one for the rounding.
+    fn waited_apart(&self) -> Option<String> {
+        let [ours, theirs] = self.heard.each_ref().map(|h| waited(&h.whole()));
+        let open = self.began.elapsed().as_secs() + 1;
+        let agree = |(a, b): (&u64, &u64)| a.abs_diff(*b) <= open && *a.max(b) < WAITED_MAX;
+        let all = ours.len() == theirs.len() && ours.iter().zip(&theirs).all(agree);
+        (!all).then(|| format!("waiting, workshop: {ours:?}\nwaiting, program:  {theirs:?}"))
     }
 
     /// Each says `word`, and then the same as the other.
@@ -178,16 +198,32 @@ fn without(whole: &str, name: &str) -> String {
     events.filter(|e| !e.starts_with(&head)).collect()
 }
 
-/// `whole` without how old each thing was when it was said.
+/// `whole` without how old each thing was, and how long each row had waited, when it
+/// was said.
 fn ageless(whole: &str) -> String {
-    let mut out = String::new();
-    let mut rest = whole;
-    while let Some(at) = rest.find("\"age\":") {
-        let (before, after) = rest.split_at(at + "\"age\":".len());
-        out += before;
-        rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+    let mut out = whole.to_owned();
+    for name in ["\"age\":", "\"waiting\":"] {
+        let mut parts = out.split(name);
+        let mut less = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            less += name;
+            less += part.trim_start_matches(|c: char| c.is_ascii_digit());
+        }
+        out = less;
     }
-    out + rest
+    out
+}
+
+/// How long each row of `whole` had waited, in seconds.
+fn waited(whole: &str) -> Vec<u64> {
+    let rows = whole.split("\"waiting\":").skip(1);
+    rows.map(|row| {
+        let end = row.find(|c: char| !c.is_ascii_digit());
+        let digits = &row[..end.unwrap_or(row.len())];
+        // What is no such number is as wrong as one that is too long.
+        digits.parse().unwrap_or(u64::MAX)
+    })
+    .collect()
 }
 
 /// The chat of a factory: each kind of line, the queue as it moves and as it

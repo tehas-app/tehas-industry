@@ -2756,8 +2756,8 @@ mod tests {
     }
 
     /// A merge that sets its subject or drops its head under the merge
-    /// grant is held to the cycle's own change as `merge` is: one of
-    /// another's is `Forbidden` and writes nothing, and one whose five
+    /// grant is held to a change the cycle's own account opened, as `merge`
+    /// is: one of another account's is `Forbidden` and writes nothing, and one whose five
     /// arguments do not read is refused as invalid before anything is
     /// read or written.
     #[test]
