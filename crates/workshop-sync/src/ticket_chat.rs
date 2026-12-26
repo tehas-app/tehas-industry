@@ -98,14 +98,6 @@ pub fn key(n: u64) -> Option<TicketKey> {
     NonZeroU64::new(n).map(TicketKey::Number)
 }
 
-/// The number of `item`'s ticket; 0 for a ticket of another tracker.
-pub fn number_of(item: &WorkItem) -> u64 {
-    match item.ticket.digest.key {
-        TicketKey::Number(n) => n.get(),
-        _ => 0,
-    }
-}
-
 /// A press's step as the tickets port applies it: its note with its
 /// markers, the labels it takes off and puts on as marks, and its close. A
 /// duplicate closes as a duplicate of `of`; GitHub, which may not take the
