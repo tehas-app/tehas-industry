@@ -1381,19 +1381,9 @@ fn published(code: &mut dyn CodeHost, tag: &TagName) -> Got<Release> {
     Ok(release)
 }
 
-/// The names of the files `repo`'s release at `tag` carries, read as a
-/// stranger. None when there is no published release at `tag`, for a
-/// caller that words that its own way.
-pub fn release_files_if_any(
-    site: &Arc<dyn Site>,
-    repo: &str,
-    tag: &str,
-) -> Result<Option<Vec<String>>, Unanswered> {
-    release_files_if_any_as(site, Actor::Anonymous, repo, tag)
-}
-
-/// [`release_files_if_any`] read as `by`: the eye the asking answered,
-/// and no other.
+/// The names of the files `repo`'s release at `tag` carries, read as `by`:
+/// the eye the asking answered, and no other. None when there is no
+/// published release at `tag`, for a caller that words that its own way.
 pub fn release_files_if_any_as(
     site: &Arc<dyn Site>,
     by: Actor,
@@ -1417,18 +1407,8 @@ pub fn release_files_if_any_as(
     })
 }
 
-/// The names of the files `repo`'s release at `tag` carries, read as a
-/// stranger.
-pub fn release_files(
-    site: &Arc<dyn Site>,
-    repo: &str,
-    tag: &str,
-) -> Result<Vec<String>, Unanswered> {
-    release_files_as(site, Actor::Anonymous, repo, tag)
-}
-
-/// [`release_files`] read as `by`: the eye the asking answered, and no
-/// other ([`files_actor`]).
+/// The names of the files `repo`'s release at `tag` carries, read as `by`:
+/// the eye the asking answered, and no other ([`files_actor`]).
 pub fn release_files_as(
     site: &Arc<dyn Site>,
     by: Actor,
