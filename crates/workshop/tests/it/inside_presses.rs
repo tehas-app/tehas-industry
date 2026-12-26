@@ -36,6 +36,9 @@ use crate::web::{managed, milestones_world, report};
 
 mod alike;
 
+#[path = "inside_presses_by_the_program.rs"]
+mod by_the_program;
+
 const CHAT: &str = "chat.example.org";
 /// Writes to the repository, and is an operator of the factory.
 const PERSON: &str = "person-1";
@@ -144,6 +147,19 @@ async fn rig_with(
     factories: &[&str],
     on: impl FnOnce(FakeSite) -> Arc<dyn Site>,
 ) -> Rig {
+    rig_at("http", who, releases, factories, on).await
+}
+
+/// The same, where the people's sites are reached by `scheme`.
+async fn rig_at(
+    scheme: &str,
+    who: &'static str,
+    releases: bool,
+    factories: &[&str],
+    on: impl FnOnce(FakeSite) -> Arc<dyn Site>,
+) -> Rig {
+    let origin = format!("{scheme}://{LANDING}");
+    let session = workshop_auth::cookie_names(&origin).0;
     let w = Workshop::bare_of(own_uid(), factories).await;
     for f in factories {
         let mut view = queue::View::default();
@@ -161,9 +177,7 @@ async fn rig_with(
             .collect(),
         endpoints: Vec::new(),
     });
-    let auth = Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    });
+    let auth = Auth::new(Sites { origin });
     let auth = auth.with_factories([FACTORY.to_owned()]);
     let auth = Arc::new(auth.with_host_sites(true));
     w.app.sign_in_with(Arc::clone(&auth));
@@ -192,7 +206,7 @@ async fn rig_with(
         }
         let handle = w.app.people().open(p, Moment::now()).unwrap();
         let id = auth.session_for(web, net::now()).unwrap();
-        let cookie = format!("industry_session={id}");
+        let cookie = format!("{session}={id}");
         people.insert(login, (handle.expose().to_owned(), cookie));
     }
     w.app.keep_milestones(
@@ -747,6 +761,55 @@ async fn a_press_asks_who_may_read_before_anything_else() {
         assert_eq!(read_of(&persons), read, "{web}");
         assert!(!r.woken().await, "{web}");
         assert_eq!(r.all(), before, "{web}");
+    }
+}
+
+/// The status of a press in doubt, by the way `web` says.
+fn in_doubt(web: bool) -> u16 {
+    if web { 502 } else { 503 }
+}
+
+/// The repository being public, whom the code host refuses reads what anybody
+/// reads and presses nothing: no word in the chat, no hold, no note and no other. Each
+/// press is told that the right could not be checked. The refusal is the one reason: once the code host answers of the same person, each good
+/// press and the hold are done, by either way.
+#[tokio::test]
+async fn whom_the_code_host_refuses_presses_nothing_on_a_public_repository() {
+    let (r, persons) = rig_of_readers().await;
+    let public: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
+    let sites = BTreeMap::from([(FACTORY.to_owned(), public)]);
+    r.w.app.read_public_words(&sites).await;
+    let nine = tehas_ports::TicketKey::Number(9.try_into().unwrap());
+    r.world.label(&nine, "tehas:ready");
+    let hold = || press(20).with(json!({"kind": "hold", "reason": "Wait."}));
+    persons.facts_fail(Some(Outcome::Forbidden));
+    let (before, read) = (r.all(), read_of(&persons));
+    for web in [true, false] {
+        for p in presses().into_iter().chain(telling()) {
+            let (status, v) = r.by(web, &p).await;
+            assert_eq!(status, in_doubt(web), "{web} {p:?}: {v}");
+        }
+        let path = format!("/v1/people/reads/{FACTORY}");
+        let (status, _, body) = r.w.call_as(r.handle(PERSON), "GET", &path).await;
+        let word: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!((status, word), (200, json!({"reads": "yes"})));
+    }
+    assert_eq!(read_of(&persons), read);
+    assert!(!r.woken().await);
+    assert_eq!(r.all(), before);
+
+    for web in [true, false] {
+        let (r, persons) = rig_of_readers().await;
+        r.world.label(&nine, "tehas:ready");
+        persons.facts_fail(Some(Outcome::Forbidden));
+        assert_eq!(r.by(web, &hold()).await.0, in_doubt(web), "{web}");
+        persons.facts_fail(None);
+        for p in presses().into_iter().chain([hold()]) {
+            let before = r.all();
+            let (status, v) = r.by(web, &p).await;
+            assert_eq!(status, 200, "{web} {p:?}: {v}");
+            assert_ne!(r.all(), before, "{web} {p:?} did nothing");
+        }
     }
 }
 
@@ -2206,18 +2269,20 @@ async fn a_press_that_waited_for_the_gate_alone_did_nothing() {
 
 /// Where it cannot be found out who may read the repository, both doors refuse
 /// every press with the same sentence, and nothing is done. Each has its own
-/// status for it.
+/// status for it, the same where the code host refuses the person.
 #[tokio::test]
 async fn both_doors_refuse_every_press_in_doubt() {
     let (r, persons) = rig_of_readers().await;
-    persons.facts_fail(Some(Fault::Timeout.outcome()));
     let before = r.all();
-    for p in presses() {
-        let (inside, of_the_socket) = r.by(false, &p).await;
-        let (web, of_the_web) = r.by(true, &p).await;
-        assert_eq!((inside, web), (503, 502), "{p:?}: {of_the_web}");
-        assert_eq!(kind(&of_the_socket), "unsure", "{p:?}");
-        assert_eq!(of_the_socket["title"], of_the_web["title"], "{p:?}");
+    for o in [Fault::Timeout.outcome(), Outcome::Forbidden] {
+        persons.facts_fail(Some(o));
+        for p in presses() {
+            let (inside, of_the_socket) = r.by(false, &p).await;
+            let (web, of_the_web) = r.by(true, &p).await;
+            assert_eq!((inside, web), (503, 502), "{p:?}: {of_the_web}");
+            assert_eq!(kind(&of_the_socket), "unsure", "{p:?}");
+            assert_eq!(of_the_socket["title"], of_the_web["title"], "{p:?}");
+        }
     }
     assert_eq!(r.all(), before);
 }

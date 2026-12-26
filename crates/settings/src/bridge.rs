@@ -11,19 +11,21 @@ use crate::Settings;
 pub const PREFIX: u8 = 24;
 
 /// The header in which the host's Caddy, on the bridge's address, names to
-/// the workshop the address a request came from. Caddy sets it on every
-/// request it sends there, so no value a caller wrote gets through, and the
-/// workshop reads it from the bridge's address alone.
+/// whoever answers people, the workshop or the Interface's program, the address
+/// a request came from. Caddy sets it on every request it sends there, so no
+/// value a caller wrote gets through, and it is read from the bridge's address
+/// and beside [`CALLER_WORD`]'s word alone.
 pub const CALLER_HEADER: &str = "x-industry-caller";
 
-/// The header beside it with the word by which the workshop knows its Caddy
-/// from any other connection that comes from the bridge's address. The file
-/// of the workshop's secrets that holds the word has this name too.
+/// The header beside it with the word by which they know their Caddy from any
+/// other connection that comes from the bridge's address. The program has the
+/// word from the workshop, in `hello`. The file of the workshop's secrets that
+/// holds the word has this name too.
 ///
 /// The word says that Caddy took the request in: that Caddy wrote the
 /// address, which helps to COUNT, and that the `Host` is a whole name of
-/// Caddy's list, by which the workshop takes a site's name. It never says who
-/// a person is, and no right may rest on it.
+/// Caddy's list, by which a site's name is taken. It never says who a person
+/// is, and no right may rest on it.
 pub const CALLER_WORD: &str = "x-industry-caller-word";
 
 /// The bridge's address: `[gateway] listen`, which must be IPv4.

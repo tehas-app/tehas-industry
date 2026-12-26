@@ -27,7 +27,7 @@ use crate::support::FACTORY;
 /// The Interface's tag that [`every_call`] was written from. When the pin
 /// moves, look which calls its client has gained or lost, and bring
 /// `every_call` and [`NOT_SERVED`] up to it with this.
-const CLIENT: &str = "v2.3.0-alpha.11";
+const CLIENT: &str = "v2.3.0-alpha.12";
 
 /// The calls of the client that the router does not answer yet, by the
 /// client's name of each, and the ticket each waits for.

@@ -46,6 +46,8 @@ pub use bootstrap::{
     download, init_command, install_steps as bootstrap_install_steps,
     programs_of as bootstrap_programs, remote_preseed,
 };
+#[doc(hidden)]
+pub use check::doctor_served_by;
 pub use check::{doctor, extra_milestones, fits, run as check_run, sizes, workshop_held};
 pub use front::{Pin, dir, install, install_from, parse, pinned, refused};
 pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};

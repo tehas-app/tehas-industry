@@ -679,11 +679,39 @@ pub fn write_extra(state: &std::path::Path, setup: &Setup, view: &View) -> Resul
 /// press, pending release or login (spec
 /// `docs/specs/2026-11-12-release-target.md`, "On the factory's dashboard").
 pub fn public(v: &View) -> View {
+    // Written down whole, so that a new field is looked at before anybody gets
+    // it.
+    let issues = |all: &[Row]| -> Vec<Row> {
+        let one = |i: &Row| Row {
+            number: i.number,
+            title: i.title.clone(),
+        };
+        all.iter().map(one).collect()
+    };
+    let shown = |m: &Shown| Shown {
+        number: m.number,
+        title: m.title.clone(),
+        version: m.version.clone(),
+        open_issues: m.open_issues,
+        closed_issues: m.closed_issues,
+        epics: issues(&m.epics),
+    };
     View {
-        buttons: Buttons::default(),
+        repo: v.repo.clone(),
+        latest: v.latest.clone(),
+        own_releases: v.own_releases,
+        hand: v.hand,
+        current: v.current.as_ref().map(shown),
+        next: v.next.as_ref().map(shown),
+        later: v.later.iter().map(shown).collect(),
+        backlog: v.backlog.as_ref().map(shown),
+        target: v.target.clone(),
+        epics: issues(&v.epics),
+        patch_holds: issues(&v.patch_holds),
         pending: None,
+        buttons: Buttons::default(),
         bump: None,
-        ..v.clone()
+        dropped: None,
     }
 }
 

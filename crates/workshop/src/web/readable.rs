@@ -164,6 +164,9 @@ fn key(f: &str, person: &auth::Person) -> Key {
 pub(crate) struct Readable {
     /// None: every factory, in a workshop without a sign-in.
     only: Option<BTreeSet<String>>,
+    /// Those of them that are here since anybody may read them: the code host has not
+    /// said that this person may.
+    anybodys: BTreeSet<String>,
     /// Whether something is not settled for them yet. Never which factory,
     /// nor how many.
     pub(crate) asking: bool,
@@ -174,6 +177,7 @@ impl Default for Readable {
     fn default() -> Readable {
         Readable {
             only: Some(BTreeSet::new()),
+            anybodys: BTreeSet::new(),
             asking: false,
         }
     }
@@ -188,6 +192,7 @@ impl Readable {
     pub(crate) fn all() -> Readable {
         Readable {
             only: None,
+            anybodys: BTreeSet::new(),
             asking: false,
         }
     }
@@ -199,6 +204,23 @@ impl Readable {
 
     pub(crate) fn has(&self, f: &str) -> bool {
         self.only.as_ref().is_none_or(|only| only.contains(f))
+    }
+
+    /// Whether `f` is there for them as for anybody alone.
+    pub(crate) fn as_anybody(&self, f: &str) -> bool {
+        self.anybodys.contains(f)
+    }
+
+    /// Whether they have some, and each as anybody does.
+    pub(crate) fn all_as_anybody(&self) -> bool {
+        let only = self.only.as_ref();
+        only.is_some_and(|only| !only.is_empty() && *only == self.anybodys)
+    }
+
+    /// The code host says that they may read `f`.
+    fn has_a_right(&mut self, f: String) {
+        self.anybodys.remove(&f);
+        self.add(f);
     }
 
     fn add(&mut self, f: String) {
@@ -225,6 +247,11 @@ impl Readable {
             hash.update(part);
             hash.update(b"\n");
         }
+        for name in &self.anybodys {
+            hash.update(b"anybody's ");
+            hash.update(name);
+            hash.update(b"\n");
+        }
         let digits: String = hash.finalize()[..8]
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -238,6 +265,7 @@ impl Readable {
     pub(crate) fn of(names: &[&str], asking: bool) -> Readable {
         Readable {
             only: Some(names.iter().map(|n| (*n).to_owned()).collect()),
+            anybodys: BTreeSet::new(),
             asking,
         }
     }
@@ -281,9 +309,11 @@ impl App {
         for (f, mut answer) in asked {
             let said = tokio::time::timeout_at(until, answer.wait_for(Option::is_some)).await;
             match said.ok().and_then(Result::ok).and_then(|said| *said) {
-                Some(Reads::Yes) => may.add(f),
-                Some(Reads::No | Reads::NoFactory | Reads::Shut) => {}
+                Some(Reads::Yes) => may.has_a_right(f),
                 Some(Reads::SignedOut) => return Err(SignedOut),
+                // What anybody reads waits for no word.
+                _ if may.as_anybody(&f) => {}
+                Some(Reads::No | Reads::NoFactory | Reads::Shut) => {}
                 Some(Reads::Unsure) | None => may.asking = true,
             }
         }
@@ -295,9 +325,11 @@ impl App {
         let (mut may, asked) = self.look(person);
         for (f, answer) in asked {
             match *answer.borrow() {
-                Some(Reads::Yes) => may.add(f),
+                Some(Reads::Yes) => may.has_a_right(f),
+                Some(Reads::SignedOut) => may.asking = true,
+                _ if may.as_anybody(&f) => {}
                 Some(Reads::No | Reads::NoFactory | Reads::Shut) => {}
-                Some(Reads::SignedOut | Reads::Unsure) | None => may.asking = true,
+                Some(Reads::Unsure) | None => may.asking = true,
             }
         }
         may
@@ -316,15 +348,21 @@ impl App {
                 }
                 continue;
             }
-            if self.open_to_anyone(&f) {
-                may.add(f);
-                continue;
+            let open = self.open_to_anyone(&f);
+            if open {
+                may.add(f.clone());
             }
             let Some(person) = person else {
+                if open {
+                    continue;
+                }
                 may.asking |= self.public_word_to_come(&f);
                 continue;
             };
             let word = self.word(person, &f);
+            if open && !word.is_some_and(|(_, may)| may) {
+                may.anybodys.insert(f.clone());
+            }
             if word.is_none_or(|(at, _)| now() - at >= AGAIN) {
                 let answer = self.asking_of(person, &f, AGAIN);
                 if word.is_none() {

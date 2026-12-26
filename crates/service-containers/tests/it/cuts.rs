@@ -20,7 +20,10 @@ use service_containers::workshop::{
 use crate::common::Fake;
 use crate::common::fake::{exec_text, shown};
 use crate::program::{run_saying, run_served_by, stand_ins, with_a_sender};
-use crate::workshop::{World, fake, fix_repo_answers, fresh, full_world, host_answers, made};
+use crate::workshop::{
+    CADDYS, KEPT, NEVER_LOGGED, WORKSHOPS, World, fake, fix_repo_answers, fresh, full_world,
+    host_answers, made,
+};
 
 const UNITS: &str = "/etc/systemd/system";
 const HANDS_OVER: &str = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
@@ -34,6 +37,8 @@ const TO_THE_PORT: &str = "port 811\n";
 /// What a run says of the time until the workshop has its sockets.
 const AMISS: &str =
     "annexes and senders get no answer, everyone shares the sign-ins of one address";
+/// The line by which Caddy sends the word.
+const CADDYS_WORD: &str = "import industry-workshop.word";
 /// The step in which Caddy starts with the names.
 const CADDY_STARTS: &str = "Caddy: the factories' names";
 
@@ -70,6 +75,9 @@ struct State {
     limit: bool,
     user: bool,
     caddy: Option<String>,
+    /// The word Caddy runs with, and the one the workshop goes by.
+    sends: Option<String>,
+    asks: Option<String>,
     /// What systemd was asked for that these units cannot do.
     wrong: Vec<String>,
 }
@@ -85,12 +93,20 @@ impl State {
             limit: false,
             user: false,
             caddy: None,
+            sends: None,
+            asks: None,
             wrong: Vec::new(),
         }
     }
 
     fn has(&self, path: &str) -> bool {
         self.files.contains_key(&GuestPath::new(path).unwrap())
+    }
+
+    /// The word in the workshop's file.
+    fn word(&self) -> Option<String> {
+        let text = self.files.get(&GuestPath::new(WORKSHOPS).unwrap())?;
+        Some(String::from_utf8_lossy(text).trim_end().to_owned())
     }
 
     /// The program's unit started: what it runs, by its files.
@@ -110,7 +126,7 @@ impl State {
             .filter(|w| !w.starts_with("--"))
             .collect();
         match words[..] {
-            ["stop", WORKSHOP] => self.shop = Shop::Down,
+            ["stop", WORKSHOP] => (self.shop, self.asks) = (Shop::Down, None),
             ["stop", SERVICE] => self.unit = Unit::Down,
             ["stop", PEOPLE] => self.held = false,
             ["start", PEOPLE] => self.held = true,
@@ -127,6 +143,7 @@ impl State {
                         .push("the port opens before it is root's".to_owned());
                 }
                 self.shop = Shop::Handed;
+                self.asks = self.word();
                 if self.unit == Unit::Down {
                     self.start_unit();
                 }
@@ -136,6 +153,7 @@ impl State {
                     self.wrong.push("its address is another's".to_owned());
                 }
                 self.shop = Shop::Alone;
+                self.asks = self.word();
             }
             _ => {}
         }
@@ -252,6 +270,13 @@ fn does(s: &mut State, line: &str, args: &[String], program: &str) -> Option<boo
     }
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     Some(match (program, &words[..]) {
+        ("sh", ["-c", text]) if text.starts_with(&format!("rm -f -- {WORKSHOPS} ")) => {
+            s.files.remove(&GuestPath::new(WORKSHOPS).unwrap());
+            if s.shop != Shop::Down {
+                s.systemctl(&["restart", WORKSHOP]);
+            }
+            true
+        }
         ("sh", _) if named("limit-stands") => s.limit,
         ("sh", _) if named("set-limit") => {
             s.limit = true;
@@ -370,6 +395,8 @@ fn creates(f: &Fake, w: &World, by: ServedBy) -> Result<(), Stop> {
         .files(&Target::Service(Service::Workshop))
         .is_empty();
     let amiss = turns && caddy_leads(w) && there;
+    let names = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile"));
+    let logs = names.is_ok_and(|names| names.contains(CADDYS_WORD) && its_log(&names).is_none());
     let mut said: Vec<(String, usize)> = Vec::new();
     let done = run_saying(by, f, w, &mut |line| {
         said.push((line.to_owned(), changes()));
@@ -381,7 +408,13 @@ fn creates(f: &Fake, w: &World, by: ServedBy) -> Result<(), Stop> {
         let (_, changed) = &said[at(AMISS).expect("it says what is amiss")];
         assert_eq!(*changed, 0, "{said:#?}");
     }
-    if turns && let Some(caddy) = at(CADDY_STARTS) {
+    let starts = |line: &str| line.contains(CADDY_STARTS);
+    // A log that leaves the word out comes before a new word, with the names of
+    // before, and no answer changes by it.
+    let started = said.iter().filter(|(line, _)| starts(line)).count();
+    assert!(started <= 1 + usize::from(turns && logs), "{said:#?}");
+    let last = said.iter().rposition(|(line, _)| starts(line));
+    if turns && let Some(caddy) = last.filter(|_| !logs || started == 2) {
         let next = said[caddy + 1..].iter().find(|(l, _)| !l.contains("Caddy"));
         let stops = next.is_none_or(|(line, _)| line.contains("stop the workshop"));
         assert!(stops, "{said:#?}");
@@ -441,7 +474,12 @@ fn acts(
         .any(|l| l == "systemctl restart caddy" && !failed(l))
     {
         let names = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile"));
-        state.caddy = Some(names.unwrap());
+        let names = names.unwrap();
+        state.sends = names.contains(CADDYS_WORD).then(|| {
+            let text = std::fs::read_to_string(w.l.root.join(CADDYS)).unwrap();
+            text.trim_end().rsplit(' ').next().unwrap().to_owned()
+        });
+        state.caddy = Some(names);
     }
     let done = done.map_err(|stop| format!("{stop:?}"));
     (done, cuts)
@@ -471,9 +509,35 @@ fn names_go_with_the_workshop(state: &mut State, w: &World, what: &str) {
     assert_eq!(caddy_leads(w), state.has(HANDS_OVER), "{what}: the names");
 }
 
+/// The part of Caddy's file by which its log leaves the word out.
+fn its_log(names: &str) -> Option<&str> {
+    let from = names.find("    log {\n")?;
+    let end = "\n    }\n";
+    let log = &names[from..from + names[from..].find(end)? + end.len()];
+    log.contains("X-Industry-Caller-Word delete").then_some(log)
+}
+
+/// The workshop goes by the word Caddy runs with, or by none. Caddy may start at
+/// any moment, with what stands there: a word that its file says no log had is
+/// one that it does not send without the log that leaves it out.
+fn the_word_holds(state: &State, w: &World, what: &str) {
+    let State { asks, sends, .. } = state;
+    assert!(asks.is_none() || asks == sends, "{what}: two words");
+    let read = |at: &str| std::fs::read_to_string(w.l.root.join(at)).unwrap_or_default();
+    let names = read("etc/caddy/Caddyfile");
+    let sent = names.contains(CADDYS_WORD);
+    let word = read(CADDYS);
+    assert!(!sent || !word.is_empty(), "{what}: Caddy does not start");
+    assert!(
+        !sent || !word.starts_with(NEVER_LOGGED) || its_log(&names).is_some(),
+        "{what}: a new word is for a Caddy that logs it"
+    );
+}
+
 /// What holds at every moment between two steps.
 fn holds(state: &State, w: &World, by: ServedBy, what: &str) {
     assert!(state.wrong.is_empty(), "{what}: {:?}", state.wrong);
+    the_word_holds(state, w, what);
     let leads = state
         .caddy
         .as_ref()
@@ -513,6 +577,10 @@ fn is_whole(state: &State, by: ServedBy, what: &str) {
     assert!(!state.has(WAITS_FILE), "{what}: requests wait");
     let caddy = state.caddy.as_ref().expect("Caddy's names");
     assert_eq!(caddy.contains(TO_THE_PORT), on, "{what}: {caddy}");
+    assert!(its_log(caddy).is_some(), "{what}: {caddy}");
+    assert!(state.asks.is_some(), "{what}: the workshop has no word");
+    assert_eq!(state.asks, state.sends, "{what}: two words");
+    assert_ne!(state.asks.as_deref(), Some(KEPT), "{what}: a logged word");
     let mills = [Mill::of("acme-web")];
     for (name, _) in program_units("0.0.0.0:8490".parse().unwrap(), &mills) {
         let at = format!("{UNITS}/{name}");
@@ -540,14 +608,43 @@ fn named_world() -> World {
 /// After each cut the run is made again, and in a second pass the one that goes
 /// the other way.
 fn cut_everywhere(before: &[ServedBy], to: ServedBy, changed: bool) {
-    let what = format!("{before:?} to {to:?}");
     let w = named_world();
-    let mut start = State::new();
+    let start = after(&w, before);
+    cut_from(&w, start, &format!("{before:?} to {to:?}"), to, changed);
+}
+
+/// The host after the runs `before`.
+fn after(w: &World, before: &[ServedBy]) -> State {
+    let mut state = State::new();
     for by in before {
-        let (done, _) = runs(&mut start, &w, *by, None);
-        done.unwrap_or_else(|e| panic!("{what}: {e}"));
-        is_whole(&start, *by, &what);
+        let (done, _) = runs(&mut state, w, *by, None);
+        done.unwrap_or_else(|e| panic!("{before:?}: {e}"));
+        is_whole(&state, *by, &format!("{before:?}"));
     }
+    state
+}
+
+/// The host as a release leaves it whose Caddy logs the word: [`KEPT`], in both
+/// files and in both programs.
+fn with_a_logged_word(w: &World) -> State {
+    let mut state = after(w, &[OFF]);
+    let at = w.l.root.join("etc/caddy/Caddyfile");
+    let names = std::fs::read_to_string(&at).unwrap();
+    let names = names.replace(its_log(&names).unwrap(), "");
+    std::fs::write(at, &names).unwrap();
+    let line = format!("header_up x-industry-caller-word {KEPT}\n");
+    std::fs::write(w.l.root.join(CADDYS), line).unwrap();
+    std::fs::write(w.l.caddy_started(), "of that release\n").unwrap();
+    let theirs = GuestPath::new(WORKSHOPS).unwrap();
+    state.files.insert(theirs, format!("{KEPT}\n").into());
+    state.caddy = Some(names);
+    (state.sends, state.asks) = (Some(KEPT.to_owned()), Some(KEPT.to_owned()));
+    state
+}
+
+/// Every cut of the run on `w` that goes `to` from `start`, as
+/// [`cut_everywhere`] says.
+fn cut_from(w: &World, start: State, what: &str, to: ServedBy, changed: bool) {
     if changed {
         for name in [PROGRAM, "industry-workshop"] {
             std::fs::write(w.l.bin().join(name), "another build").unwrap();
@@ -555,9 +652,9 @@ fn cut_everywhere(before: &[ServedBy], to: ServedBy, changed: bool) {
     }
     let host = tree(&w.l.root);
     let mut whole = start.clone();
-    let (done, cuts) = runs(&mut whole, &w, to, None);
+    let (done, cuts) = runs(&mut whole, w, to, None);
     done.unwrap_or_else(|e| panic!("{what}: {e}"));
-    is_whole(&whole, to, &what);
+    is_whole(&whole, to, what);
     assert!(cuts.len() > 30, "{what}: only {} cuts", cuts.len());
     let other = match to {
         ServedBy::Program => ServedBy::Workshop,
@@ -569,8 +666,8 @@ fn cut_everywhere(before: &[ServedBy], to: ServedBy, changed: bool) {
         let what = format!("{what}, cut before {cut:?}");
         let mut at = start.clone();
         // Some steps may fail and the run goes on: then it is whole.
-        let (done, _) = runs(&mut at, &w, to, Some(cut));
-        holds(&at, &w, to, &what);
+        let (done, _) = runs(&mut at, w, to, Some(cut));
+        holds(&at, w, to, &what);
         if done.is_ok() {
             is_whole(&at, to, &what);
         }
@@ -582,7 +679,7 @@ fn cut_everywhere(before: &[ServedBy], to: ServedBy, changed: bool) {
         for next in [to, other] {
             put_back(&w.l.root, &left);
             let mut again = at.clone();
-            let (done, _) = runs(&mut again, &w, next, None);
+            let (done, _) = runs(&mut again, w, next, None);
             done.unwrap_or_else(|e| panic!("{what}, then {next:?}: {e}"));
             is_whole(&again, next, &format!("{what}, then {next:?}"));
         }
@@ -590,9 +687,9 @@ fn cut_everywhere(before: &[ServedBy], to: ServedBy, changed: bool) {
             put_back(&w.l.root, &left);
             let what = format!("{what}, then the names");
             let mut named = at.clone();
-            names_go_with_the_workshop(&mut named, &w, &what);
-            holds(&named, &w, to, &what);
-            let (done, _) = runs(&mut named, &w, to, None);
+            names_go_with_the_workshop(&mut named, w, &what);
+            holds(&named, w, to, &what);
+            let (done, _) = runs(&mut named, w, to, None);
             done.unwrap_or_else(|e| panic!("{what}: {e}"));
             is_whole(&named, to, &what);
         }
@@ -611,6 +708,33 @@ fn a_first_run_with_it_on_cut_anywhere() {
 #[test]
 fn a_first_run_with_it_off_cut_anywhere() {
     cut_everywhere(&[], OFF, false);
+}
+
+/// The upgrade of a host whose Caddy logged the word makes a new one by itself,
+/// with each of its cuts and whoever answers people after it. The run after it
+/// changes nothing.
+#[test]
+fn a_run_that_makes_a_logged_word_new_cut_anywhere() {
+    for to in [OFF, ON] {
+        let w = named_world();
+        let start = with_a_logged_word(&w);
+        let mut state = start.clone();
+        let host = tree(&w.l.root);
+        runs(&mut state, &w, to, None).0.unwrap();
+        is_whole(&state, to, "a new word");
+        let word = state.asks.clone();
+        let f = host_of(&state, &w);
+        run_served_by(to, &f, &w).unwrap();
+        assert!(!f.ran().iter().any(|l| l.contains("restart")), "{to:?}");
+        assert_eq!(state.word(), word);
+        put_back(&w.l.root, &host);
+        cut_from(&w, start, &format!("a logged word, to {to:?}"), to, true);
+    }
+}
+
+/// The fake host over `state`, which is not changed.
+fn host_of(state: &State, w: &World) -> Fake {
+    host(&Arc::new(Mutex::new(state.clone())), w, None)
 }
 
 #[test]

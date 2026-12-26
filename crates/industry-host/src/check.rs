@@ -6,11 +6,12 @@
 //! before them and a failed upgrade check puts the old release back.
 
 use service_containers::workshop::{
-    NobodyAnswers, SERVED_BY, annexes_led_past, annexes_unheard, nobody_answers, sockets_not_open,
+    NobodyAnswers, PastProxy, SERVED_BY, ServedBy, annexes_led_past, annexes_unheard,
+    came_past_the_proxy, nobody_answers, sockets_not_open,
 };
 use settings::bridge::ANNEXES_PORT;
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 
 use settings::Settings;
@@ -20,8 +21,8 @@ use provision::layout::Layout;
 use provision::layout::{ENABLE, units};
 use provision::releases::EntryHost;
 use provision::{
-    BridgeProbe, GuestPath, HostName, MachineName, MachineState, Machines, Reach, Service, Status,
-    Target,
+    BRIDGE, Bridge, BridgeProbe, GuestPath, HostName, MachineHost, MachineName, MachineState,
+    Machines, Reach, Service, Status, Target,
 };
 
 use super::HostRunner;
@@ -738,7 +739,7 @@ pub fn run<R: HostRunner>(
     s: &Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
-    check(r, l, s, LastRun::Said, say)
+    check(r, l, s, (SERVED_BY, LastRun::Said), say)
 }
 
 /// The check `doctor` runs: as `run`, and millwright's last run, a secret not
@@ -752,12 +753,24 @@ pub fn doctor<R: HostRunner>(
     s: &Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
+    doctor_served_by(SERVED_BY, r, l, s, say)
+}
+
+/// [`doctor`], where `by` has the people's address: a test asks for both.
+#[doc(hidden)]
+pub fn doctor_served_by<R: HostRunner>(
+    by: ServedBy,
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Vec<String>> {
     extra_milestones(r, s, say);
     doubts(r, l, s, say);
     unnamed_pairs(l, s, say);
     let shared = service_containers::public_text_notes(r, s);
     shared.iter().for_each(|n| say(n));
-    check(r, l, s, LastRun::Fails, say)
+    check(r, l, s, (by, LastRun::Fails), say)
 }
 
 /// Says each line of the host's secrets that may be a value with no name, by
@@ -823,11 +836,67 @@ fn in_words<R: Runner>(r: &R, why: NobodyAnswers) -> String {
     )
 }
 
+/// What `doctor` says where the bridge, whose address the host has as `have`,
+/// is not where the settings `want` it. The people's proxy calls from the
+/// bridge's address, and the Interface's program believes it from the settings'
+/// one alone.
+fn proxy_elsewhere(
+    by: ServedBy,
+    have: Result<Option<Bridge>, String>,
+    want: Result<Ipv4Addr, String>,
+) -> Option<String> {
+    if by == ServedBy::Workshop {
+        return None;
+    }
+    let at = match (have, want) {
+        (Ok(Some(Bridge::At(have, _))), Ok(want)) if have == want => return None,
+        (Ok(Some(have)), Ok(want)) => format!("{BRIDGE} is at {have}, the settings want {want}"),
+        (Ok(None), Ok(want)) => format!("there is no {BRIDGE}, the settings want it at {want}"),
+        (Err(why), _) => format!("where {BRIDGE} is cannot be read: {why}"),
+        (_, Err(why)) => why,
+    };
+    Some(format!(
+        "{at}. Where the people's proxy calls from another address than the settings say, all \
+         visitors who are not signed in count as one, and share one part of the places"
+    ))
+}
+
+/// What `doctor` says of the requests that came past industry's proxy, in the
+/// program's own lines, on a host that has `names` or not. The program knows a
+/// request as the proxy's by its address and its word alone, so what else
+/// brought it is not known here.
+fn past_the_proxy(came: &PastProxy, names: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if came.unread {
+        out.push(
+            "whether requests came past industry's proxy is not known: the log of the \
+             Interface's program, in the workshop's container, could not be read, or not to its \
+             end (journalctl -u industry-interface)"
+                .to_owned(),
+        );
+    }
+    if !came.lines.is_empty() {
+        let own = if names {
+            " Where a proxy of your own sends people to the container itself, let it send them \
+             to Caddy (deploy/README.md, \"How Caddy names a visitor\")."
+        } else {
+            ""
+        };
+        out.push(format!(
+            "past industry's proxy: in the last day the Interface's program had requests that it \
+             did not know as the proxy's. They came without it, or while the two did not have \
+             one word, as during industry workshop create.{own} The program's words: {}",
+            came.lines.join(", ")
+        ));
+    }
+    out
+}
+
 fn check<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
-    last: LastRun,
+    (by, last): (ServedBy, LastRun),
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
@@ -885,6 +954,20 @@ fn check<R: HostRunner>(
         failed.extend(chat_keys(r, l, s));
     }
     adapter_hosts(r, l, s, &mut failed, say);
+    let proxy = s.workshop.iter().flat_map(|_| -> Vec<String> {
+        let have = r.host().bridge().map_err(|f| f.to_string());
+        let want = settings::bridge::bridge(s).map(|(at, _)| at);
+        // An upgrade makes the word right after its check, by itself.
+        let asks = matches!(last, LastRun::Fails);
+        let mut proxy: Vec<String> = proxy_elsewhere(by, have, want).into_iter().collect();
+        if asks {
+            proxy.extend(service_containers::names::word_off(r, l, s));
+            proxy.extend(past_the_proxy(&came_past_the_proxy(r, by), names.is_some()));
+        }
+        proxy
+    });
+    let proxy: Vec<String> = proxy.collect();
+    proxy.iter().for_each(|line| say(line));
     let amiss = s.workshop.as_ref().and_then(|chat| {
         if service_containers::workshop::people_wait(r) {
             Some(
@@ -893,7 +976,7 @@ fn check<R: HostRunner>(
                  workshop create"
                     .to_owned(),
             )
-        } else if let Some(why) = nobody_answers(r, SERVED_BY, chat.listen.port()) {
+        } else if let Some(why) = nobody_answers(r, by, chat.listen.port()) {
             Some(in_words(r, why))
         } else if annexes_led_past(r, l) {
             Some(format!(
@@ -917,9 +1000,10 @@ fn check<R: HostRunner>(
     });
     amiss.iter().for_each(|line| say(line));
     if failed.is_empty() {
-        say(match amiss {
-            None => "the check passed",
-            Some(_) => "the check passed, but for what it says of the workshop above",
+        say(if amiss.is_none() && proxy.is_empty() {
+            "the check passed"
+        } else {
+            "the check passed, but for what it says of the workshop above"
         });
         Ok(())
     } else {
@@ -932,6 +1016,61 @@ mod tests {
     use provision::{Call, FakeMachines};
 
     use super::*;
+
+    /// A bridge that is not where the settings want it is said where the
+    /// program has the people's address, and only there.
+    #[test]
+    fn a_proxy_at_another_address_is_said() {
+        let want = Ipv4Addr::new(192, 0, 2, 1);
+        let said = |have| proxy_elsewhere(ServedBy::Program, have, Ok(want));
+        assert_eq!(said(Ok(Some(Bridge::At(want, 24)))), None);
+        let moved = || Ok(Some(Bridge::At(Ipv4Addr::new(192, 0, 2, 9), 24)));
+        for (have, words) in [
+            (moved(), "is at 192.0.2.9/24, the settings want 192.0.2.1."),
+            (Ok(Some(Bridge::Other("none".to_owned()))), "is at none, "),
+            (Ok(None), "there is no "),
+            (Err("no answer".to_owned()), "cannot be read: no answer."),
+        ] {
+            let line = said(have).unwrap();
+            assert!(line.contains(words), "{line}");
+            assert!(line.contains("count as one"), "{line}");
+        }
+        let unset = proxy_elsewhere(ServedBy::Program, moved(), Err("no [gateway]".to_owned()));
+        assert!(unset.unwrap().starts_with("no [gateway]. "));
+        assert_eq!(proxy_elsewhere(ServedBy::Workshop, moved(), Ok(want)), None);
+    }
+
+    /// It blames no proxy of the operator's own, which it cannot know, and on a
+    /// host without names it sends nobody to a Caddy that is not there.
+    #[test]
+    fn what_came_past_the_proxy_is_said_in_the_program_s_words() {
+        let came = |lines: &[&str], unread| PastProxy {
+            lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+            unread,
+        };
+        assert_eq!(past_the_proxy(&came(&[], false), true), [""; 0]);
+        let said = past_the_proxy(&came(&["\"one\"", "\"two\""], false), true);
+        let [line] = said.as_slice() else {
+            panic!("{said:#?}");
+        };
+        assert!(line.starts_with("past industry's proxy: "), "{line}");
+        assert!(line.ends_with("\"one\", \"two\""), "{line}");
+        assert!(
+            line.contains("or while the two did not have one word"),
+            "{line}"
+        );
+        assert!(line.contains("Where a proxy of your own"), "{line}");
+        let bare = past_the_proxy(&came(&["\"one\""], false), false).concat();
+        assert!(
+            !bare.contains("your own") && !bare.contains("Caddy"),
+            "{bare}"
+        );
+
+        let unread = past_the_proxy(&came(&["\"one\""], true), true);
+        assert_eq!(unread.len(), 2, "{unread:#?}");
+        assert!(unread[0].contains("could not be read"), "{unread:#?}");
+        assert_eq!(past_the_proxy(&came(&[], true), true).len(), 1);
+    }
 
     /// With no host to ask, the probe asks the gateway alone, the check says
     /// what it did not look at, and nothing fails for it.

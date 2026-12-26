@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::http::header::{CONNECTION, COOKIE, HOST, HeaderValue};
+use axum::http::header::{CONNECTION, HOST, HeaderValue};
 use axum::http::{Extensions, Request, StatusCode};
 use axum::response::Response;
 use hyper::body::Incoming;
@@ -33,6 +33,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::connections::{Connection, Connections, Full, Most};
 use super::paced::Paced;
+use super::public::not_for_these;
 use super::{AnnexSocket, is_a_site, nothing, peer, refuse};
 use crate::web::{App, Asks, lock, says_served_apis, served_apis};
 
@@ -275,7 +276,9 @@ async fn answer(
     // The site is its whole name, as on the program's socket.
     let host = parts.headers.get(HOST).and_then(|h| h.to_str().ok());
     let known = host.is_some_and(|h| is_a_site(&app, h));
-    parts.headers.remove(COOKIE);
+    // The proxy sends this port neither of its own two, and nobody here goes by
+    // them. Another caller may write them.
+    not_for_these(&mut parts.headers);
     parts.extensions = Extensions::new();
     let req = Request::from_parts(parts, Body::new(Paced::new(body, body_within)));
     let who = app.asks(&req).filter(|_| known);

@@ -592,6 +592,127 @@ fn the_workshop_s_handles_are_its_own_people_s() {
     assert_eq!(named, want);
 }
 
+/// The code that holds the word where it could be shown, each from its first
+/// line to its last: where it is read, compared and handed on, and the request
+/// while its header is there.
+const HOLDS_THE_WORD: [(&str, &str, &str); 8] = [
+    (
+        "main.rs",
+        "let word = settings::bridge::CALLER_WORD;",
+        "// A sender with no key",
+    ),
+    (
+        "main.rs",
+        "if let Some((ip, word)) = r.proxy {",
+        "\n    }\n",
+    ),
+    ("web.rs", "pub fn behind(", "\n    }\n"),
+    ("web.rs", "pub(crate) fn behind_whom(", "\n    }\n"),
+    (
+        "web.rs",
+        "let (mut parts, body) = req.into_parts();\n                    parts.extensions.insert(Peer(peer));",
+        "let areq",
+    ),
+    ("web/caller.rs", "", "#[cfg(test)]"),
+    ("inside/mod.rs", "async fn h_hello(", "\n}\n"),
+    ("inside/mod.rs", "fn named(", "\n}\n"),
+];
+
+/// Nothing there makes a text of anything: no macro is called but those that
+/// only look.
+#[test]
+fn nothing_that_holds_the_proxy_s_word_writes() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (file, from, to) in HOLDS_THE_WORD {
+        let text = std::fs::read_to_string(src.join(file)).unwrap();
+        assert!(
+            from.is_empty() || text.matches(from).count() == 1,
+            "{file}: {from}"
+        );
+        let code = &text[text.find(from).unwrap()..];
+        let code = &code[..code.find(to).unwrap_or_else(|| panic!("{file}: {to}"))];
+        for line in code.lines().map(str::trim) {
+            let code = !line.starts_with("//") && !line.starts_with('#');
+            for (at, _) in line.match_indices('!').filter(|_| code) {
+                let before = line[..at].rsplit(|c: char| !c.is_alphanumeric() && c != '_');
+                let name = before.into_iter().next().unwrap_or_default();
+                // An empty one is a `not`.
+                let looks = ["", "env", "matches"].contains(&name);
+                assert!(looks, "{file}: {line}");
+            }
+        }
+    }
+}
+
+/// Few read the word's header or its file: whoever begins to is seen here.
+#[test]
+fn the_name_of_the_proxy_s_word_is_read_in_few_places() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let mut found = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let name = file.strip_prefix(&src).unwrap().display().to_string();
+        let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
+        let word = settings::bridge::CALLER_WORD;
+        for line in code.lines().map(str::trim) {
+            let of_it = line.contains("CALLER_WORD") || line.contains(word);
+            if of_it && !line.starts_with("//") && !line.starts_with("use ") {
+                found.push(format!("{name}: {line}"));
+            }
+        }
+    }
+    found.sort();
+    let want = [
+        "inside/public.rs: for name in [COOKIE.as_str(), CALLER_HEADER, CALLER_WORD] {",
+        "main.rs: let word = settings::bridge::CALLER_WORD;",
+        "web/caller.rs: let word = one(headers, CALLER_WORD);",
+    ];
+    assert_eq!(found, want);
+}
+
+/// The proxy's word goes to the program in `hello` and nowhere else: each line
+/// that has the proxy of the workshop in its hands is one of these.
+#[test]
+fn the_proxy_s_word_goes_into_hello_alone() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let mut found = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let name = file.strip_prefix(&src).unwrap().display().to_string();
+        let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
+        for line in code.lines().map(str::trim) {
+            let of_it = [
+                ".behind.",
+                ".behind(",
+                "behind_whom",
+                "proxy.word",
+                "word.expose()",
+            ];
+            if of_it.iter().any(|w| line.contains(w)) && !line.starts_with("//") {
+                found.push(format!("{name}: {line}"));
+            }
+        }
+    }
+    found.sort();
+    let want = [
+        "inside/mod.rs: match Word::new(word.expose()) {",
+        "inside/mod.rs: proxy: s.app.behind_whom().map_or(Proxied::Unnamed, named),",
+        // Another word: the state or the code of a sign-in.
+        "inside/people.rs: let word = word.expose();",
+        "main.rs: app.behind(ip, word);",
+        "web.rs: let _ = self.behind.set(caller::Proxy { ip, word });",
+        "web.rs: let from = caller::of(peer.ip(), &mut parts.headers, app.behind.get());",
+        "web.rs: pub(crate) fn behind_whom(&self) -> Option<(Ipv4Addr, &redact::Secret)> {",
+        "web.rs: self.behind.get().map(|proxy| (proxy.ip, &proxy.word))",
+        "web/caller.rs: if peer != ip || !word.is_some_and(|w| same(w.as_bytes(), proxy.word.expose().as_bytes())) {",
+    ];
+    assert_eq!(found, want);
+}
+
 /// The two names are written in one file, which only the socket's own
 /// modules can read them from: no other place reads them or sends them on.
 #[test]

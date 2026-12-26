@@ -75,8 +75,7 @@ async fn nobody_hears_the_same_of_all_that_is_not_public() {
 }
 
 /// What the code host does not say of a person is never a no and never a yes,
-/// and is not asked again at once. Nobody signed in goes by the word read
-/// ahead.
+/// and is not asked again at once.
 #[tokio::test]
 async fn what_the_code_host_does_not_say_is_no_no() {
     let quiet = |why| Outcome::Unavailable {
@@ -87,22 +86,135 @@ async fn what_the_code_host_does_not_say_is_no_no() {
         pool: Pool::Calls,
         until: At::new(net::now() + 600),
     };
-    for o in [
-        quiet(Passing::Timeout),
-        quiet(Passing::Unreachable),
-        spent,
-        Outcome::Forbidden,
-    ] {
-        let r = rig(true).await;
+    for o in [quiet(Passing::Timeout), quiet(Passing::Unreachable), spent] {
+        let r = rig(false).await;
         r.persons.facts_fail(Some(o.clone()));
+        let (status, said) = word_of(&r, READER, FACTORY).await;
+        assert_eq!((status, said), (200, json!({"reads": "unsure"})), "{o:?}");
         let said = reads(&r, FACTORY, [READER, ""]).await;
-        assert_eq!(said, [Reads::Unsure, Reads::Yes], "{o:?}");
+        assert_eq!(said, [Reads::Unsure, Reads::No], "{o:?}");
         let asked = r.persons.facts_asked();
         r.persons.facts_fail(None);
         let said = reads(&r, FACTORY, [READER, ""]).await;
-        assert_eq!(said, [Reads::Unsure, Reads::Yes], "{o:?}");
+        assert_eq!(said, [Reads::Unsure, Reads::No], "{o:?}");
         assert_eq!(r.persons.facts_asked(), asked, "{o:?}");
     }
+}
+
+/// What 27 answers the person of `handle` about `f`, as it is written.
+async fn word_of(r: &Rig, handle: &str, f: &str) -> (u16, serde_json::Value) {
+    let path = format!("/v1/people/reads/{f}");
+    let (status, _, body) = r.w.call_as(handle, "GET", &path).await;
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+/// [`word_of`], whose answer is a problem: its status, its kind and its title.
+async fn refusal_of(r: &Rig, handle: &str, f: &str) -> (u16, String, String) {
+    let (status, said) = word_of(r, handle, f).await;
+    let text = |k: &str| said[k].as_str().unwrap_or_default().to_owned();
+    assert!(said.get("reads").is_none(), "{said}");
+    let kind = text("type").replace("urn:tehas:industry:", "");
+    (status, kind, text("title"))
+}
+
+/// A person whom the code host refuses the question hears it as their page
+/// does, for the factory it is about and no other. It is no word of who may
+/// read and no end of their sign-in. A program that knows no such answer has
+/// it as a doubt.
+#[tokio::test]
+async fn whom_the_code_host_refuses_hears_why() {
+    for of_the_account in [false, true] {
+        let r = rig(false).await;
+        let forbidden = Some(Outcome::Forbidden);
+        match of_the_account {
+            true => r.persons.me_fails(forbidden),
+            false => r.persons.facts_fail(forbidden),
+        }
+        let why = "GitHub does not let you read the repository";
+        let want = (403, "forbidden".to_owned(), why.to_owned());
+        assert_eq!(refusal_of(&r, READER, FACTORY).await, want);
+        let asked = r.persons.facts_asked();
+        assert_eq!(refusal_of(&r, READER, FACTORY).await, want);
+        assert_eq!(r.persons.facts_asked(), asked, "it is asked again at once");
+        assert_eq!(
+            reads(&r, FACTORY, [READER, ""]).await,
+            [Reads::Unsure, Reads::No]
+        );
+        for (handle, f, said) in [
+            (READER, "no-such", "none"),
+            (READER, OFF, "no"),
+            ("", FACTORY, "no"),
+            ("", "no-such", "no"),
+        ] {
+            let want = (200, json!({"reads": said}));
+            assert_eq!(word_of(&r, handle, f).await, want, "{handle} {f}");
+        }
+        r.persons.facts_fail(None);
+        r.persons.me_fails(None);
+        r.inside.reads(FACTORY, &of(STRANGER)).await;
+        let (status, _, _) = r.w.call_as(READER, "GET", "/v1/status").await;
+        assert_eq!(status, 200, "their sign-in stands");
+    }
+}
+
+/// A factory whose repository the workshop has no way to is said so to a person,
+/// and to nobody signed in as every other that is not public.
+#[tokio::test]
+async fn a_factory_that_is_not_reached_is_told_to_a_person() {
+    let r = rig(false).await;
+    r.w.app.set_known(workshop_sync::Known {
+        factories: [FACTORY, OFF].map(str::to_owned).into(),
+        repos: [(FACTORY, REPO), (OFF, "acme/acme-api")]
+            .map(|(f, repo)| (f.to_owned(), repo.to_owned()))
+            .into(),
+        endpoints: Vec::new(),
+    });
+    let why = "the workshop does not reach GitHub for this factory";
+    let want = (503, "unavailable".to_owned(), why.to_owned());
+    assert_eq!(refusal_of(&r, READER, OFF).await, want);
+    let path = format!("/v1/live?factory={OFF}");
+    let (status, _, body) = r.w.call_as(READER, "GET", &path).await;
+    let live: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!((status, &live["title"]), (503, &json!(why)));
+    assert_eq!(
+        reads(&r, OFF, [READER, ""]).await,
+        [Reads::Unsure, Reads::No]
+    );
+    assert_eq!(reads(&r, FACTORY, [READER]).await, [Reads::Yes]);
+    let none = (200, json!({"reads": "none"}));
+    assert_eq!(word_of(&r, READER, "no-such").await, none);
+}
+
+/// Where the code host knows no account of the sign-in, asking again tells no
+/// more, and the answer says so in a kind of its own. The kind tells it from
+/// a factory that is not reached.
+#[tokio::test]
+async fn an_account_that_is_not_found_is_marked_as_no_way_to_tell() {
+    let r = rig(false).await;
+    r.persons.me_fails(Some(Outcome::NotFound));
+    let (status, kind, title) = refusal_of(&r, READER, FACTORY).await;
+    assert_eq!((status, kind.as_str()), (503, "no-way-to-tell"));
+    assert_eq!(title, "GitHub finds no account for your sign-in");
+    // Every other call that reads says the same, and a press says what each says in
+    // doubt.
+    let doubt = "What your account may do could not be checked. Try again in a moment.";
+    for (method, path) in [
+        ("GET", "/v1/live?factory=acme-web"),
+        ("GET", "/v1/f/acme-web/milestones"),
+        ("GET", "/v1/f/acme-web/waits"),
+        ("POST", "/v1/f/acme-web/milestones"),
+        ("POST", "/v1/f/acme-web/ticket/9/act"),
+    ] {
+        let (status, _, body) = r.w.call_as(READER, method, path).await;
+        let said: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let (kind, title) = match method {
+            "POST" => ("urn:tehas:industry:unsure", doubt),
+            _ => ("urn:tehas:industry:no-way-to-tell", &*title),
+        };
+        let got = (status, &said["type"], &said["title"]);
+        assert_eq!(got, (503, &json!(kind), &json!(title)), "{method} {path}");
+    }
+    assert_eq!(reads(&r, FACTORY, [READER]).await, [Reads::Unsure]);
 }
 
 /// A person is told `none` of a name that is no factory, in a word of its own.
@@ -127,7 +239,7 @@ async fn a_person_is_told_which_name_is_no_factory() {
 /// one question, and its answer is there for the next one.
 #[tokio::test]
 async fn a_slow_code_host_is_asked_once() {
-    let r = std::sync::Arc::new(rig(true).await);
+    let r = std::sync::Arc::new(rig(false).await);
     let hold = r.persons.hold();
     // The clock moves by this test alone while a read waits.
     tokio::time::pause();

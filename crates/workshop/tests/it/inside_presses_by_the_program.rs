@@ -1,0 +1,301 @@
+//! The same presses from a page of the Interface's program, whole: from the
+//! browser's request to what is written, beside the workshop's own page. Each side
+//! presses in a workshop of its own, since a press changes what the next one finds.
+
+use super::*;
+use crate::inside::Program;
+use crate::inside_routes::session_on;
+
+const HOST: &str = "acme-web-host.example.org";
+const SITES: [&str; 3] = [LANDING, CHAT, HOST];
+
+/// Which program a page is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Workshop,
+    Program,
+}
+
+/// Where a page of [`PERSON`] presses, with their cookie on each site.
+struct Page {
+    r: Rig,
+    program: Option<Program>,
+    cookies: BTreeMap<&'static str, String>,
+}
+
+/// An answer: its status, its headers but for those of the connection, and its
+/// data.
+type Whole = (u16, BTreeMap<String, String>, Value);
+
+impl Page {
+    async fn by(by: By) -> Page {
+        let site = |site| -> Arc<dyn Site> { Arc::new(site) };
+        let r = rig_at("https", PERSON, false, &[FACTORY], site).await;
+        let nine = tehas_ports::TicketKey::Number(9.try_into().unwrap());
+        r.world.label(&nine, "tehas:ready");
+        // Millwright has a socket of its own, as wherever the program answers
+        // people. Without it a call from this machine that names no window, as each
+        // of this test, is taken for millwright's.
+        let mill = r.w.socket.with_file_name("mill.sock");
+        let mill = workshop::MillSocket {
+            name: workshop::mill_socket(FACTORY),
+            listener: std::os::unix::net::UnixListener::bind(mill).unwrap(),
+            uid: 1,
+        };
+        tokio::spawn(workshop::serve_mill(Arc::clone(&r.w.app), mill));
+        if by == By::Workshop {
+            let cookie = &r.people[PERSON].1;
+            let cookies = SITES.map(|site| (site, cookie.clone())).into();
+            return Page {
+                program: None,
+                cookies,
+                r,
+            };
+        }
+        // The handle that the program is given at its sign-in.
+        let person = r.w.app.people().person(r.handle(PERSON), Moment::now());
+        let person = ("made-up".to_owned(), person.unwrap());
+        r.w.people.lock().unwrap().extend([person]);
+        let program = Program::start(&r.w).await;
+        let landing = program.sign_in().await;
+        let mut cookies = BTreeMap::from([(LANDING, landing.clone())]);
+        for (site, page) in [(CHAT, "/"), (HOST, "/ticket/9")] {
+            let its = session_on(program.addr, site, &landing, page).await;
+            cookies.insert(site, its);
+        }
+        Page {
+            r,
+            program: Some(program),
+            cookies,
+        }
+    }
+
+    /// `p` with these headers beside the cookie.
+    async fn send(&self, p: &Press, headers: &[(&str, &str)]) -> Whole {
+        self.ask("POST", p, headers).await
+    }
+
+    async fn ask(&self, method: &str, p: &Press, headers: &[(&str, &str)]) -> Whole {
+        let addr = self.program.as_ref().map_or(self.r.w.addr, |p| p.addr);
+        let mut with = vec![("cookie", &*self.cookies[p.web.0])];
+        with.extend(headers);
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let body = Full::new(Bytes::from(p.text()));
+        let call = send(stream, (method, p.web.0, &p.web.1), &with, body);
+        let got = tokio::time::timeout(SOON, call).await.unwrap();
+        let named = got.headers().iter().map(|(k, v)| {
+            let value = v.to_str().unwrap().to_owned();
+            (k.to_string(), value)
+        });
+        let of_the_connection = ["connection", "content-length", "date"];
+        let headers = named.filter(|(k, _)| !of_the_connection.contains(&&**k));
+        let headers = headers.collect();
+        let (status, mut body) = answer(got).await;
+        still(&mut body);
+        (status, headers, body)
+    }
+
+    /// `p` as the page sends it.
+    async fn press(&self, p: &Press) -> Whole {
+        let origin = format!("https://{}", p.web.0);
+        let mut headers = vec![("origin", &*origin), ("content-type", "application/json")];
+        headers.extend(p.window.map(|w| ("x-viewer", w)));
+        self.send(p, &headers).await
+    }
+
+    /// Everything a press can leave behind, without the time.
+    fn left(&self) -> Value {
+        let mut all = json!([self.r.all()]);
+        still(&mut all);
+        all
+    }
+
+    async fn stop(self) {
+        if let Some(program) = self.program {
+            program.stop().await;
+        }
+    }
+}
+
+/// Each press that is good, on every site that has it.
+fn good() -> Vec<Press> {
+    let mut all = Vec::from(presses());
+    let acts = [
+        press(20).body,
+        json!({"kind": "hold", "reason": "Wait for the copy."}),
+        json!({"kind": "top"}),
+    ];
+    for (site, path) in [
+        (LANDING, format!("/api/{FACTORY}/ticket/9/act")),
+        (CHAT, format!("/api/{FACTORY}/ticket/9/act")),
+        (HOST, "/api/ticket/9/act".to_owned()),
+    ] {
+        for act in &acts {
+            let mut p = press(20).with(act.clone());
+            p.web = (site, path.clone());
+            all.push(p);
+        }
+    }
+    let loose = json!({"kind": "loose", "issue": 9, "at": 1});
+    all.push(press(23).with(loose));
+    let said = json!({"text": "One without a key."});
+    all.push(press(21).with(said));
+    all
+}
+
+/// A press that is done is answered the same from both, and leaves the same
+/// behind.
+#[tokio::test]
+async fn a_press_that_is_done_is_the_same_from_both() {
+    let mut wrong = String::new();
+    for p in good() {
+        let (ours, theirs) = (Page::by(By::Workshop).await, Page::by(By::Program).await);
+        let before = [&ours, &theirs].map(Page::left);
+        assert_eq!(before[0], before[1]);
+        let answers = [ours.press(&p).await, theirs.press(&p).await];
+        for (page, got) in [&ours, &theirs].into_iter().zip(&answers) {
+            assert_eq!(got.0, 200, "{p:?}: {got:?}");
+            assert_ne!(got.2, json!({}), "{p:?}");
+            assert_ne!(page.left(), before[0], "{p:?} did nothing");
+        }
+        if answers[0] != answers[1] {
+            wrong += &format!("{p:?}:\n  {:?}\n  {:?}\n", answers[0], answers[1]);
+        }
+        assert_eq!(ours.left(), theirs.left(), "{p:?}");
+        ours.stop().await;
+        theirs.stop().await;
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The `Origin` headers of what is no page of `p`'s site: none, one that is no
+/// address, and those of another website, of another site of ours, and of the
+/// site by another way.
+fn elsewhere(p: &Press) -> [Vec<String>; 8] {
+    let own = format!("https://{}", p.web.0);
+    let another = SITES.into_iter().find(|site| *site != p.web.0).unwrap();
+    [
+        vec![],
+        vec!["null".to_owned()],
+        vec![String::new()],
+        vec!["https://elsewhere.example".to_owned()],
+        vec![format!("https://{another}")],
+        vec![format!("http://{}", p.web.0)],
+        vec![format!("{own}.elsewhere.example")],
+        vec![format!("{own}:8080")],
+    ]
+}
+
+fn from<'h>(origins: &'h [String], more: &[(&'h str, &'h str)]) -> Vec<(&'h str, &'h str)> {
+    let origins = origins.iter().map(|o| ("origin", &**o));
+    origins.chain(more.iter().copied()).collect()
+}
+
+const JSON: (&str, &str) = ("content-type", "application/json");
+
+/// A press that does not come from a page of its own site does nothing, and is
+/// answered the same from both. Those of the chat, which name a window, are the
+/// next test's.
+#[tokio::test]
+async fn a_press_from_elsewhere_does_nothing_at_both() {
+    let pages = [Page::by(By::Workshop).await, Page::by(By::Program).await];
+    let before = pages.each_ref().map(Page::left);
+    let mut wrong = String::new();
+    for p in good().into_iter().filter(|p| p.window.is_none()) {
+        for origins in elsewhere(&p) {
+            let headers = from(&origins, &[JSON]);
+            let ours = pages[0].send(&p, &headers).await;
+            let theirs = pages[1].send(&p, &headers).await;
+            assert_eq!((ours.0, theirs.0), (403, 403), "{origins:?} {p:?}");
+            if ours != theirs {
+                wrong += &format!("{origins:?} {p:?}:\n  {ours:?}\n  {theirs:?}\n");
+            }
+        }
+    }
+    assert_eq!(pages.each_ref().map(Page::left), before);
+    for page in pages {
+        page.stop().await;
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// A known difference: of a press of the chat, which names its window, the
+/// program asks the origin too, and the workshop the window alone. It is allowed
+/// since a browser sends that name to another site only after the site said that it
+/// may, and neither says so; without it nothing is done at either.
+#[tokio::test]
+async fn a_press_of_the_chat_is_kept_to_its_site_by_both() {
+    let pages = [Page::by(By::Workshop).await, Page::by(By::Program).await];
+    let before = pages.each_ref().map(Page::left);
+    let mut chat = good();
+    chat.retain(|p| p.window.is_some());
+    assert_eq!(
+        chat.iter().map(|p| p.n).collect::<BTreeSet<_>>(),
+        [21, 22, 23, 24].into()
+    );
+    for p in &chat {
+        let window = [JSON, ("x-viewer", p.window.unwrap())];
+        for origins in elsewhere(p) {
+            let what = format!("{origins:?} {p:?}");
+            for (page, refused) in pages.iter().zip([400, 403]) {
+                // What a page may send anywhere without being let.
+                for kind in ["text/plain", "application/x-www-form-urlencoded"] {
+                    let simple = [("content-type", kind)];
+                    let got = page.send(p, &from(&origins, &simple)).await;
+                    assert_eq!(got.0, refused, "{what}: {got:?}");
+                }
+                let asks = [
+                    ("access-control-request-method", "POST"),
+                    ("access-control-request-headers", "content-type,x-viewer"),
+                ];
+                let got = page.ask("OPTIONS", p, &from(&origins, &asks)).await;
+                let lets = got.1.keys().any(|k| k.starts_with("access-control-"));
+                assert!(!lets && got.0 >= 400, "{what}: {got:?}");
+            }
+            let got = pages[1].send(p, &from(&origins, &window)).await;
+            assert_eq!(got.0, 403, "{what}: {got:?}");
+        }
+    }
+    assert_eq!(pages.each_ref().map(Page::left), before);
+    // The difference itself.
+    for p in &chat {
+        let ours = Page::by(By::Workshop).await;
+        let headers = [JSON, ("x-viewer", p.window.unwrap())];
+        assert_eq!(ours.send(p, &headers).await.0, 200, "{p:?}");
+    }
+    for page in pages {
+        page.stop().await;
+    }
+}
+
+/// Once millwright has a socket of its own, nobody is taken for it at the people's
+/// address: from this machine too the queue is neither read nor moved without a
+/// sign-in, and a person moves it from a window alone.
+#[tokio::test]
+async fn nobody_is_millwright_at_the_people_s_address_of_both() {
+    let queue = press(23);
+    let path = queue.web.1.as_str();
+    let origin = format!("https://{CHAT}");
+    for by in [By::Workshop, By::Program] {
+        let page = Page::by(by).await;
+        let before = page.left();
+        let addr = page.program.as_ref().map_or(page.r.w.addr, |p| p.addr);
+        let own = [JSON, ("origin", &*origin)];
+        for method in ["GET", "POST"] {
+            for headers in [&[][..], &own, &[("cookie", "industry_session=made-up")]] {
+                let stream = TcpStream::connect(addr).await.unwrap();
+                let body = Full::new(Bytes::from(queue.text()));
+                let got = send(stream, (method, CHAT, path), headers, body).await;
+                let (status, body) = answer(got).await;
+                assert_eq!(status, 401, "{by:?} {method} {headers:?}: {body}");
+                assert!(!body.to_string().contains("Issue 9"), "{by:?}: {body}");
+            }
+        }
+        // Whoever is signed in reads it as a person.
+        assert_eq!(page.ask("GET", &queue, &[]).await.0, 200, "{by:?}");
+        let got = page.send(&queue, &own).await;
+        assert_eq!(got.0, 400, "{by:?}: {got:?}");
+        assert_eq!(page.left(), before, "{by:?}");
+        page.stop().await;
+    }
+}

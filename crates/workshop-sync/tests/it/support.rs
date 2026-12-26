@@ -23,6 +23,8 @@ use workshop_sync::{Board, BoardChange as Change, Usage};
 pub struct Hubbed {
     store: Arc<Store>,
     board: Board,
+    /// Why the last read of the milestones failed.
+    pub unread: std::sync::Mutex<Option<String>>,
 }
 
 impl Hubbed {
@@ -36,6 +38,7 @@ impl Hubbed {
         Arc::new(Hubbed {
             store,
             board: Board::new(notify, tabs, Default::default()),
+            unread: Default::default(),
         })
     }
 }
@@ -79,7 +82,9 @@ impl Hub for Hubbed {
         Some(Arc::default())
     }
 
-    fn milestones_read(&self, _factory: &str, _read: Result<milestones::View, String>) {}
+    fn milestones_read(&self, _factory: &str, read: Result<milestones::View, String>) {
+        *self.unread.lock().unwrap() = read.err();
+    }
 
     fn lineup(&self, _f: &str) -> Option<milestones::Lineup> {
         None

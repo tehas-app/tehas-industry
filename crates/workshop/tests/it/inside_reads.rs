@@ -43,7 +43,7 @@ pub(crate) struct Rig {
     pub(crate) w: Workshop,
     pub(crate) cookie: String,
     pub(crate) inside: Inside,
-    world: World,
+    pub(crate) world: World,
     /// The site as a person reaches it, which can hide its repository.
     pub(crate) persons: PersonSite,
     /// The same for a second factory, [`SECOND`], which a test makes known.
@@ -68,10 +68,21 @@ pub(crate) async fn rig_of(read: (Workshop, String), public: bool) -> Rig {
 /// ahead of the calls, or never yet, and whose factory takes work from
 /// `markers`.
 pub(crate) async fn rig_with(
-    (w, cookie): (Workshop, String),
+    read: (Workshop, String),
     public: bool,
     heard: bool,
     markers: BTreeSet<String>,
+) -> Rig {
+    rig_reached(read, (public, heard), markers, true).await
+}
+
+/// [`rig_with`], where the workshop has a way to the code host for its first
+/// factory only if that is `reached`.
+pub(crate) async fn rig_reached(
+    (w, cookie): (Workshop, String),
+    (public, heard): (bool, bool),
+    markers: BTreeSet<String>,
+    reached: bool,
 ) -> Rig {
     let world = World::new().with_account(PERSON, AccountKind::Person, Standing::Read);
     let world = world.with_account("stranger", AccountKind::Person, Standing::None);
@@ -99,6 +110,10 @@ pub(crate) async fn rig_with(
     let reader = w.person.as_ref().unwrap();
     let of_second = of_second.private().person(reader.key(), PERSON);
     let second = PersonSite::new(Counted::new(&of_second).site());
+    let mut sites = BTreeMap::from([(SECOND.to_owned(), second.site())]);
+    if reached {
+        sites.insert(FACTORY.to_owned(), persons.site());
+    }
     w.app.keep_tickets(
         vec![Setup {
             factory: FACTORY.into(),
@@ -107,17 +122,16 @@ pub(crate) async fn rig_with(
             markers,
             machine: Default::default(),
         }],
-        BTreeMap::from([
-            (FACTORY.to_owned(), persons.site()),
-            (SECOND.to_owned(), second.site()),
-        ]),
+        sites,
     );
     // Read ahead, and not by the person's site, which counts what is asked.
     let ahead = BTreeMap::from([(FACTORY.to_owned(), site.site())]);
     if heard {
         w.app.read_public_words(&ahead).await;
     }
-    w.app.milestones_read(FACTORY, Ok(milestone_view(true)));
+    if !w.milestones_unread {
+        w.app.milestones_read(FACTORY, Ok(milestone_view(true)));
+    }
     w.app.note(FACTORY, "one");
     w.app.note(FACTORY, "two");
     let mut held = w.store.waits(FACTORY).unwrap();
@@ -442,6 +456,89 @@ async fn nobody_reads_a_public_repository_alone() {
     }
 }
 
+/// The status of a page or a call, whose body is not read: it may be a stream.
+async fn status_of(r: &Rig, host: Option<&str>, path: &str, with: &[(&str, &str)]) -> u16 {
+    let nothing = Full::new(Bytes::new());
+    let got = match host {
+        None => {
+            let stream = UnixStream::connect(&r.w.socket).await.unwrap();
+            send(stream, ("GET", "ui.sock", path), with, nothing).await
+        }
+        Some(host) => {
+            let stream = tokio::net::TcpStream::connect(r.w.addr).await.unwrap();
+            send(stream, ("GET", host, path), with, nothing).await
+        }
+    };
+    got.status().as_u16()
+}
+
+/// A person has of a public repository what nobody signed in has, whatever the
+/// code host says of them, at the first try as at each after it. Its chat, a
+/// ticket's data and their streams ask for the person's own right. The chat's
+/// queue is not among the pages here: this host's own millwright reads it.
+#[tokio::test]
+async fn a_public_repository_is_shown_to_a_person_as_to_nobody() {
+    let away = Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent: Sent::Maybe,
+    };
+    for (o, strict, page) in [
+        (Outcome::Forbidden, "403 forbidden", 403),
+        (Outcome::NotFound, "403 not-a-reader", 403),
+        (away, "503 unsure", 502),
+    ] {
+        // Each door is the first one that is tried.
+        for first in 0..4 {
+            let r = rig(true).await;
+            r.persons.facts_fail(Some(o.clone()));
+            for at in 0..12 {
+                let said = format!("{o:?}, try {at} from {first}");
+                match (first + at) % 4 {
+                    0 => {
+                        let word = r.inside.reads(FACTORY, &of(READER)).await;
+                        assert_eq!(word, interface_inside::Reads::Yes, "{said}");
+                    }
+                    1 => {
+                        let as_a_person = [("x-industry-person", READER)];
+                        let path = "/v1/live?factory=acme-web";
+                        let live = status_of(&r, None, path, &as_a_person).await;
+                        assert_eq!(live, 200, "{said}");
+                    }
+                    2 => {
+                        let open = [(9, "answered"), (10, "answered"), (11, "answered")];
+                        let got = every(&r, FACTORY, &of(READER)).await;
+                        assert_eq!(got, all_but(strict, &open), "{said}");
+                    }
+                    _ => {
+                        let cookie = [("cookie", r.cookie.as_str())];
+                        for (host, path, nobody, person) in [
+                            (LANDING, "/factory/acme-web", 200, 200),
+                            (LANDING, "/factory/acme-web/milestones", 200, 200),
+                            (LANDING, "/factory/acme-web/milestones.json", 200, 200),
+                            (LANDING, "/factory/acme-web/releases", 200, 200),
+                            (LANDING, "/factory/acme-web/releases.json", 200, 200),
+                            (LANDING, "/factory/acme-web/live", 200, 200),
+                            (LANDING, "/f/acme-web/t/9", 200, 200),
+                            (CHAT, "/acme-web/ticket/9", 200, 200),
+                            (LANDING, "/api/acme-web/ticket/9", 401, page),
+                            (LANDING, "/api/acme-web/ticket/9/events", 401, page),
+                            (CHAT, "/api/acme-web/lines", 401, page),
+                            (CHAT, "/api/acme-web/events?viewer=w1", 401, page),
+                            (CHAT, "/api/acme-web/waits", 401, page),
+                        ] {
+                            let got = [
+                                status_of(&r, Some(host), path, &[]).await,
+                                status_of(&r, Some(host), path, &cookie).await,
+                            ];
+                            assert_eq!(got, [nobody, person], "{said}: {host}{path}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A person reads a private repository when the code host lets them.
 #[tokio::test]
 async fn a_person_reads_what_they_may_read() {
@@ -586,7 +683,8 @@ async fn two_windows_are_none() {
 /// Where the code host does not say who may read, nobody reads: a failure of
 /// its own opens a repository to no person, and its silence to nobody signed
 /// in, though the repository is public. A person hears that it is not known,
-/// whatever was answered in the word's place, and never that they may not.
+/// whatever was answered in the word's place, and that they may not only where
+/// it refuses the person themselves.
 #[tokio::test]
 async fn a_code_host_that_does_not_answer_lets_nobody_in() {
     let away = |why| Outcome::Unavailable {
@@ -602,6 +700,7 @@ async fn a_code_host_that_does_not_answer_lets_nobody_in() {
         (Outcome::Refused(Refusal::Invalid), 422),
     ];
     let unsure = all_but("503 unsure", &[(9, "answered")]);
+    let forbidden = all_but("403 forbidden", &[(9, "answered")]);
     let answered = all_but("answered", &[]);
     for (o, page) in no_word {
         let read = Workshop::read().await;
@@ -609,11 +708,15 @@ async fn a_code_host_that_does_not_answer_lets_nobody_in() {
         r.persons.facts_fail(Some(o.clone()));
         let want = all_but("401 sign-in", &[]);
         assert_eq!(every(&r, FACTORY, &Call::none()).await, want, "{o:?}");
-        assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure, "{o:?}");
+        let (want, live) = match o {
+            Outcome::Forbidden => (&forbidden, (403, json!("urn:tehas:industry:forbidden"))),
+            _ => (&unsure, (503, json!(UNSURE))),
+        };
+        assert_eq!(&every(&r, FACTORY, &of(READER)).await, want, "{o:?}");
         let path = "/v1/live?factory=acme-web";
         let (status, _, body) = r.w.call_as(READER, "GET", path).await;
         let kind = json(&body)["type"].clone();
-        assert_eq!((status, kind), (503, json!(UNSURE)), "{o:?}");
+        assert_eq!((status, kind), live, "{o:?}");
 
         // The sentence is the page's, which keeps its status.
         let cookie = [("cookie", r.cookie.as_str())];
@@ -634,8 +737,11 @@ async fn a_code_host_that_does_not_answer_lets_nobody_in() {
     }
     // Whose sign-in it is, is not found; and the App's own was refused.
     let r = rig(true).await;
+    let open = [(9, "answered"), (10, "answered"), (11, "answered")];
+    let unsure = all_but("503 unsure", &open);
     r.persons.me_fails(Some(Outcome::NotFound));
-    assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure);
+    let no_way = all_but("503 no-way-to-tell", &open);
+    assert_eq!(every(&r, FACTORY, &of(READER)).await, no_way);
     r.persons.me_fails(None);
     r.persons.standing_fails(Some(Outcome::SignedOut));
     assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure);
@@ -926,7 +1032,7 @@ async fn second(s: &mut Live) -> LiveLine {
     event.line().unwrap()
 }
 
-fn set_live(app: &App, n: u64) -> LiveLine {
+pub(crate) fn set_live(app: &App, n: u64) -> LiveLine {
     app.board().set_live(line(n), net::now());
     serde_json::from_value(serde_json::to_value(line(n)).unwrap()).unwrap()
 }
@@ -995,6 +1101,80 @@ async fn the_program_s_streams_take_no_place_of_the_others() {
         chats.push(r.inside.events(FACTORY, None, None, &call).await.unwrap());
     }
     assert_eq!((live.len(), chats.len()), (70, 70));
+}
+
+/// Asks `path` of `host` at `addr` with `cookie`: the connection, and how the
+/// answer begins.
+async fn opened(
+    addr: std::net::SocketAddr,
+    (host, path): (&str, &str),
+    cookie: &str,
+) -> (tokio::net::TcpStream, String) {
+    let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let ask = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {cookie}\r\n\r\n");
+    c.write_all(ask.as_bytes()).await.unwrap();
+    let mut buf = [0; 1024];
+    let n = tokio::time::timeout(SOON, c.read(&mut buf)).await;
+    let n = n.expect("an answer in time").unwrap();
+    (c, String::from_utf8_lossy(&buf[..n]).into_owned())
+}
+
+/// The program holds a stream for each page of each person and counts them
+/// itself. So it has every one it asks for, also for one person, and while that
+/// person has their whole share at the people's address, where the streams of
+/// all kinds are one count.
+#[tokio::test]
+async fn the_program_s_streams_are_in_no_account_s_share() {
+    testing::needs_files(2048);
+    let r = rig(true).await;
+    set_live(&r.w.app, 1);
+    let factory = format!("/factory/{FACTORY}/live");
+    let chat = format!("/api/{FACTORY}/events?viewer=v");
+    let ticket = format!("/api/{FACTORY}/ticket/9/events");
+    let kinds = [
+        (LANDING, "/live"),
+        (LANDING, &factory),
+        (CHAT, &chat),
+        (CHAT, &ticket),
+    ];
+    let mut held = Vec::new();
+    for n in 0..24 {
+        let (c, got) = opened(r.w.addr, kinds[n % 4], &r.cookie).await;
+        assert!(got.starts_with("HTTP/1.1 200 "), "{n}: {got}");
+        held.push(c);
+    }
+    for kind in kinds {
+        let got = opened(r.w.addr, kind, &r.cookie).await.1;
+        assert!(got.starts_with("HTTP/1.1 503 "), "{kind:?}: {got}");
+        assert!(got.contains("Close one."), "{kind:?}: {got}");
+    }
+    let call = of(READER).window(WINDOW);
+    let (mut live, mut events) = (Vec::new(), Vec::new());
+    for n in 0..200 {
+        let i = &r.inside;
+        match n % 4 {
+            0 => live.push(i.live(None, None, &call).await.unwrap()),
+            1 => live.push(i.live(Some(FACTORY), None, &call).await.unwrap()),
+            2 => events.push(i.events(FACTORY, None, None, &call).await.unwrap()),
+            _ => events.push(i.ticket_events(FACTORY, 9, None, &call).await.unwrap()),
+        }
+    }
+    assert_eq!(live.len() + events.len(), 200);
+    // The first and the last are open: each has something to say.
+    for one in [0, 99] {
+        let said = tokio::time::timeout(SOON, live[one].next()).await;
+        assert!(said.expect("a line in time").unwrap().is_some());
+    }
+    // One that ends leaves its place to the same person.
+    held.pop();
+    for _ in 0..500 {
+        let (_c, got) = opened(r.w.addr, kinds[0], &r.cookie).await;
+        if got.starts_with("HTTP/1.1 200 ") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the place did not come back");
 }
 
 /// A line too old to draw is none: the stream opens with no line.

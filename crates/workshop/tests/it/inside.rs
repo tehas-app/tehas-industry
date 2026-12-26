@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use interface_auth::{Exchange, Framed, Secret, Told};
 use interface_inside::{Call, Inside, READ_FAILED};
-use interface_model::hello::{Hello, OriginSite};
+use interface_model::hello::{Hello, OriginSite, Proxied};
 use interface_model::{Known as KnownModel, LineRows, activity, reading, status, usage};
 use interface_program::sessions::{Mount, default_bar};
 use serde_json::{Value, json};
@@ -43,7 +44,7 @@ use crate::route_snapshots::raw;
 use crate::support::{Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item};
 
 /// Half a minute after the fixture of the token use was made.
-const NOW: i64 = 1_793_534_437;
+pub(crate) const NOW: i64 = 1_793_534_437;
 pub(crate) const PERSON: &str = "person-1";
 /// The number of their account, which both sides know.
 pub(crate) const ACCOUNT: &str = "7";
@@ -51,7 +52,7 @@ pub(crate) const ACCOUNT: &str = "7";
 const HANDLE: &str = "handle-of-person-1";
 pub(crate) const FACTORY_SITE: &str = "acme-web.example.org";
 
-fn fixture(name: &str) -> Value {
+pub(crate) fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     serde_json::from_str(&std::fs::read_to_string(path.join(name)).unwrap()).unwrap()
 }
@@ -103,6 +104,8 @@ pub(crate) enum State {
     ActivityFailed,
     /// Millwright's memory never read, and the last time it failed.
     ActivityNeverRead,
+    /// All but the milestones.
+    MilestonesUnread,
 }
 
 impl State {
@@ -142,6 +145,8 @@ pub(crate) struct Workshop {
     pub(crate) people: Arc<Mutex<BTreeMap<String, Person>>>,
     /// The web's sessions, of [`Workshop::at`].
     pub(crate) auth: Option<Arc<Auth>>,
+    /// Whether the milestones were not read yet.
+    pub(crate) milestones_unread: bool,
     /// Who the session cookie of [`Workshop::at`] is of.
     pub(crate) person: Option<Person>,
 }
@@ -214,6 +219,7 @@ impl Workshop {
             agent,
             people,
             auth: None,
+            milestones_unread: false,
             person: None,
         }
     }
@@ -225,13 +231,55 @@ impl Workshop {
 
     /// One in `state`, else as the route snapshots build it, with Obeya in its
     /// registry and with the session cookie of [`PERSON`].
-    async fn at(state: State) -> (Workshop, String) {
+    pub(crate) async fn at(state: State) -> (Workshop, String) {
         let w = Workshop::bare(own_uid()).await;
         let dir = TestDir::new("inside-registry");
         let settings = crate::annex_door::settings_with(&dir, &[], None);
         let annexes = ViewListAnnexes::of(&settings, &dir.join("repo"));
         w.app.view_list_annexes(annexes);
         w.in_state(state).await
+    }
+
+    /// [`Workshop::read`] with a second factory of its own, `other`, which has a
+    /// chat, a repository and a place in all that the board holds, and no ticket
+    /// setup.
+    pub(crate) async fn of_two(other: &str) -> (Workshop, String) {
+        let w = Workshop::bare_of(own_uid(), &[FACTORY, other]).await;
+        let dir = TestDir::new("inside-registry");
+        let settings = crate::annex_door::settings_with(&dir, &[], None);
+        let annexes = ViewListAnnexes::of(&settings, &dir.join("repo"));
+        w.app.view_list_annexes(annexes);
+        let (w, cookie) = w.in_state(State::Read).await;
+        let app = &w.app;
+        let known = app.board().known.lock().unwrap().clone();
+        let repos = [(FACTORY, REPO), (other, "acme/another-repo")];
+        app.set_known(Settings {
+            factories: repos.map(|(f, _)| f.to_owned()).into(),
+            repos: repos.map(|(f, r)| (f.to_owned(), r.to_owned())).into(),
+            ..known
+        });
+        // In place of the factory without a chat.
+        let named = |v: Value| v.to_string().replace(OFF, other);
+        app.set_status(serde_json::from_str(&named(status())).unwrap());
+        let used = serde_json::from_str(&named(fixture("usage.json"))).unwrap();
+        app.set_usage(used, NOW - 20).unwrap();
+        let live = serde_json::from_str(&named(live_line(true))).unwrap();
+        app.board().set_live(live, net::now());
+        let act = |seq: i64, factory: &str| Act {
+            seq,
+            at: NOW - 90,
+            factory: factory.to_owned(),
+            issue: 9,
+            verb: "start".to_owned(),
+            detail: format!("It was next in {factory}."),
+        };
+        let acts = vec![act(1, FACTORY), act(2, other)];
+        app.board().set_activity(acts, NOW - 40);
+        let mut view = queue::View::default();
+        view.loose.insert(9, item(9, queue::State::CanStart));
+        app.synced(other, view, vec![9]).await.unwrap();
+        app.note(other, &format!("one of {other}"));
+        (w, cookie)
     }
 
     /// [`Workshop::read`] of `factories` with the annexes of `annexes`, whose own
@@ -260,7 +308,7 @@ impl Workshop {
             Auth::new(Sites {
                 origin: origin.clone(),
             })
-            .with_factories([FACTORY.to_owned()])
+            .with_factories(app.board().tabs.keys().cloned())
             .with_host_sites(true),
         );
         app.sign_in_with(Arc::clone(&auth));
@@ -314,6 +362,7 @@ impl Workshop {
         let id = auth.session_for(person.clone(), net::now()).unwrap();
         let cookie = format!("{}={id}", workshop_auth::cookie_names(&origin).0);
         w.person = Some(person);
+        w.milestones_unread = state == State::MilestonesUnread;
         w.auth = Some(auth);
         (self, cookie)
     }
@@ -411,7 +460,7 @@ impl Workshop {
 
 /// A line of the gate's `live --json`: two in flight, and with `seconds` the
 /// tokens of each of the last ones, for this factory and for another.
-fn live_line(seconds: bool) -> Value {
+pub(crate) fn live_line(seconds: bool) -> Value {
     let row = |factory: &str, each: usize| {
         let tokens: Vec<usize> = (0..wire::LIVE_SECONDS).map(|at| at % 7 * each).collect();
         json!({"factory": factory, "person": "-", "pool": "main", "model": "m",
@@ -487,6 +536,22 @@ async fn each_call_answers_its_model() {
     assert_eq!(got, [(FACTORY.to_owned(), 9, "start".to_owned())]);
 
     let hello: Hello = w.model("/v1/hello").await;
+    assert_eq!(hello.proxy, Proxied::Unnamed);
+    // A word that somebody wrote by hand is told apart from none, so that the
+    // program's log can name the cure, and it goes no further.
+    let (odd, _) = Workshop::open(State::Read).await;
+    odd.app
+        .behind([192, 0, 2, 1].into(), redact::Secret::new("n0t-hex"));
+    let hello: Hello = odd.model("/v1/hello").await;
+    assert_eq!(hello.proxy, Proxied::Odd);
+    let said: serde_json::Value = odd.model("/v1/hello").await;
+    assert!(!said.to_string().contains("n0t-hex"), "{said}");
+    w.app
+        .behind([192, 0, 2, 1].into(), redact::Secret::new("5ec2e7"));
+    let hello: Hello = w.model("/v1/hello").await;
+    let proxy = hello.proxy.proxy().expect("the proxy");
+    assert_eq!(proxy.address.to_string(), "192.0.2.1");
+    assert_eq!(proxy.word.expose(), "5ec2e7");
     assert_eq!(hello.listen, w.listen.to_string());
     assert_eq!(hello.factories, [FACTORY]);
     assert_eq!(hello.milestones, [FACTORY]);
@@ -957,35 +1022,50 @@ impl Exchange for Provider {
 /// The program, started on a workshop's socket.
 pub(crate) struct Program {
     pub(crate) addr: SocketAddr,
+    /// What its clock says, which stands until a test moves it.
+    pub(crate) clock: Arc<AtomicI64>,
     stop: oneshot::Sender<()>,
     life: tokio::task::JoinHandle<Result<(), interface_program::Error>>,
 }
 
 impl Program {
     pub(crate) async fn start(w: &Workshop) -> Program {
+        Program::start_with(w, Path::new(interface_program::views::COPIES_FOLDER)).await
+    }
+
+    /// The same, with the copies of the annexes' views in `copies`.
+    pub(crate) async fn start_with(w: &Workshop, copies: &Path) -> Program {
         // The handle of [`Provider`] names the person the workshop's page has.
         if let Some(person) = &w.person {
             let mut people = w.people.lock().unwrap();
             people.insert("made-up".to_owned(), person.clone());
         }
+        Program::start_by(w, copies, Provider).await
+    }
+
+    /// The same, where `exchange` signs people in.
+    pub(crate) async fn start_by<E: Exchange>(w: &Workshop, copies: &Path, exchange: E) -> Program {
         let (stop, stopped) = oneshot::channel::<()>();
+        let clock = Arc::new(AtomicI64::new(NOW));
+        let told = Arc::clone(&clock);
         let mount = Mount {
-            exchange: Box::new(|_| Provider),
+            exchange: Box::new(|_| exchange),
             bar: default_bar(),
-            clock: Arc::new(|| NOW),
+            clock: Arc::new(move || told.load(Ordering::SeqCst)),
         };
-        let socket = w.socket.clone();
+        let (socket, copies) = (w.socket.clone(), copies.to_owned());
         let life = tokio::spawn(async move {
             let stopped = async move {
                 let _ = stopped.await;
             };
             let listener = interface_program::Listener::BindsItself;
-            interface_program::run_with(&socket, &listener, stopped, mount).await
+            interface_program::run_with_copies(&socket, &listener, stopped, mount, &copies).await
         });
         for _ in 0..200 {
             if TcpStream::connect(w.listen).await.is_ok() {
                 return Program {
                     addr: w.listen,
+                    clock,
                     stop,
                     life,
                 };
@@ -1003,6 +1083,7 @@ impl Program {
         assert_eq!(status, 303, "the button");
         let to = headers["location"].to_str().unwrap();
         let state = to.split_once("state=").unwrap().1;
+        let state = state.split('&').next().unwrap();
         let path = format!("/auth/callback?code=good&state={state}");
         let nonce = cookie_of(&headers);
         let with = [("cookie", nonce.as_str())];
@@ -1073,7 +1154,7 @@ pub(crate) fn cut_run(html: &mut String) -> bool {
 }
 
 /// Takes the mark of the rights that the program's page is drawn by off its bar,
-/// and says whether there was one: of a person whose rights are all known.
+/// and says whether there was one.
 pub(crate) fn cut_seen(html: &mut String) -> bool {
     let marked = |html: &str| {
         let bar = html.find("<header class=\"shell-bar\"")?;
@@ -1082,8 +1163,9 @@ pub(crate) fn cut_seen(html: &mut String) -> bool {
         let from = tag.find(start)?;
         let value = &tag[from + start.len()..];
         let value = &value[..value.find('"')?];
-        let hex = value.strip_prefix("whole ")?;
-        let is = hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        let (says, hex) = value.split_once(' ')?;
+        let is = ["whole", "waiting"].contains(&says);
+        let is = is && hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit());
         let from = bar + from;
         is.then(|| from..from + start.len() + value.len() + 1)
     };

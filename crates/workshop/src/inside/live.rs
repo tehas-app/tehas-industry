@@ -11,7 +11,7 @@ use axum::response::Response;
 
 use super::board::marked;
 use super::{Inside, refuse, signed_out};
-use crate::web::{Reads, UNSURE};
+use crate::web::{Reads, To, UNSURE};
 
 /// One event for each line, the last one first. They have no id: each line
 /// is the whole of the last seconds, so there is nothing to catch up on.
@@ -56,6 +56,9 @@ pub(super) async fn h_live(
         Reads::Yes => {}
         Reads::SignedOut => return signed_out(),
         Reads::Unsure | Reads::Shut => {
+            if let Some(refused) = s.app.shut(person.as_ref(), &f).await {
+                return refused;
+            }
             let title = "Industry could not find out who may read this factory. Try again.";
             let status = StatusCode::SERVICE_UNAVAILABLE;
             return site::problem(status, UNSURE, title).map(Body::new);
@@ -65,7 +68,12 @@ pub(super) async fn h_live(
         }
     }
     let name = f.clone();
-    Arc::clone(&s.app).live_lines(f, move |app| {
-        again().is_some_and(|person| app.readable_now(person.as_ref()).has(&name))
+    let to = s.app.to_caller(person.as_ref(), &f).await;
+    // It ends too when they are somebody here no more, or are from now on.
+    Arc::clone(&s.app).live_lines(f, to, move |app| {
+        again().is_some_and(|person| {
+            let may = app.readable_now(person.as_ref());
+            may.has(&name) && to == To::now(person.as_ref(), &may, &name)
+        })
     })
 }

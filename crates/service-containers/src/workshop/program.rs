@@ -446,6 +446,11 @@ const LINE_MAX: usize = 200;
 /// of industry's: its first line that is not empty, without a character that
 /// steers the terminal or hides, cut, and in quotes that it cannot close.
 pub fn quoted(entry: &[u8]) -> Option<String> {
+    quoted_to(entry, LINE_MAX)
+}
+
+/// [`quoted`], cut after `most` characters.
+fn quoted_to(entry: &[u8], most: usize) -> Option<String> {
     let text = String::from_utf8_lossy(entry);
     let shown = |line: &str| {
         let seen = line.chars().filter(|c| !wire::view_list::hides_char(*c));
@@ -453,7 +458,7 @@ pub fn quoted(entry: &[u8]) -> Option<String> {
         seen.trim().to_owned()
     };
     let line = text.lines().map(shown).find(|line| !line.is_empty())?;
-    let mut cut: String = line.chars().take(LINE_MAX).collect();
+    let mut cut: String = line.chars().take(most).collect();
     if cut.len() < line.len() {
         cut.push('\u{2026}');
     }
@@ -468,6 +473,64 @@ fn last_words<R: Runner>(r: &R) -> String {
     match entry.and_then(|out| quoted(&out.stdout)) {
         Some(line) => format!("its last line: {line}"),
         None => "it wrote no line".to_owned(),
+    }
+}
+
+/// What the program wrote in the last day of requests that came past industry's
+/// proxy, without the lines that only count. First each kind of line that tells
+/// how visitors count, once, and then three of those with a name that somebody
+/// asked for: anybody can ask for many. It ends in failure where the journal
+/// was not read to its end.
+pub const PAST_PROXY_SH: &str = r#"{ journalctl -q --no-pager -o cat --since=-1day \
+    _SYSTEMD_UNIT=industry-interface.service || echo unread; } | awk '
+    $0 == "unread" { unread = 1; next }
+    index($0, "more in the last minute") { next }
+    index($0, "and not with its word") { without = $0; next }
+    index($0, "from this machine itself") { here = $0; next }
+    index($0, "a request came past industry") { past = $0; next }
+    index($0, "did not come through a proxy") && !($0 in seen) && names < 3 {
+        seen[$0]; name[++names] = $0
+    }
+    END {
+        if (without) print without
+        if (past) print past
+        if (here) print here
+        for (n = 1; n <= names; n++) print substr(name[n], 1, 1000)
+        exit unread
+    }'"#;
+
+/// The most characters of such a line that are shown: the program's longest
+/// whole, with what it says to do last.
+const PAST_LINE_MAX: usize = 400;
+
+/// What the program wrote of requests that came past industry's proxy.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PastProxy {
+    /// Its lines, in quotes.
+    pub lines: Vec<String>,
+    /// Its log could not be read, or not to its end.
+    pub unread: bool,
+}
+
+/// Those lines, where `by` has the people's address. Nothing where the
+/// container does not run, which is another line's to say.
+pub fn came_past_the_proxy<R: Runner>(r: &R, by: ServedBy) -> PastProxy {
+    if by == ServedBy::Workshop || !crate::workshop_runs(r) {
+        return PastProxy::default();
+    }
+    let said = root(&["sh", "-c", PAST_PROXY_SH, "past-proxy"])
+        .ok()
+        .and_then(|ask| r.machines().exec(&Target::Service(ON), &ask).ok());
+    let Some(said) = said else {
+        return PastProxy {
+            unread: true,
+            ..PastProxy::default()
+        };
+    };
+    let lines = said.stdout.split(|b| *b == b'\n');
+    PastProxy {
+        lines: lines.filter_map(|l| quoted_to(l, PAST_LINE_MAX)).collect(),
+        unread: !said.ended.ok(),
     }
 }
 

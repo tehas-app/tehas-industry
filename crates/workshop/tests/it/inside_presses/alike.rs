@@ -27,6 +27,49 @@ enum Right {
     Unasked,
 }
 
+/// Why nobody can say what the person may read.
+#[derive(Clone, Copy, Debug)]
+enum Why {
+    /// The code host does not answer in time.
+    Late,
+    /// It refuses the person the question.
+    Refused,
+    /// It finds no account of theirs.
+    NoAccount,
+    /// The workshop has no way to it for the factory.
+    NotReached,
+    /// The factory's repository has no name that can be asked for.
+    NoName,
+}
+
+/// Every reason that asking again does not end.
+const LASTING: [Why; 4] = [Why::Refused, Why::NoAccount, Why::NotReached, Why::NoName];
+
+impl Why {
+    /// Lets it be so in `r`, and names the factory it is so of. That is as long as
+    /// [`MADE_UP`] too.
+    fn begins(self, r: &Rig, persons: &PersonSite) -> &'static str {
+        let only = |f: &str, repo: &str| {
+            r.w.app.set_known(Known {
+                factories: BTreeSet::from([f.to_owned()]),
+                repos: BTreeMap::from([(f.to_owned(), repo.to_owned())]),
+                endpoints: Vec::new(),
+            });
+        };
+        match self {
+            Why::Late => persons.facts_fail(Some(Fault::Timeout.outcome())),
+            Why::Refused => persons.facts_fail(Some(Outcome::Forbidden)),
+            Why::NoAccount => persons.me_fails(Some(Outcome::NotFound)),
+            Why::NotReached => {
+                only("acme-far", REPO);
+                return "acme-far";
+            }
+            Why::NoName => only(FACTORY, "acme"),
+        }
+        FACTORY
+    }
+}
+
 /// One press by one door, on whichever name.
 #[derive(Clone, Debug)]
 struct Way {
@@ -81,6 +124,18 @@ impl Told {
     /// The whole seconds that passed.
     fn seconds(&self) -> u64 {
         self.after.as_secs()
+    }
+
+    /// Whether it is the refusal of a press in doubt by the door `web` says, which
+    /// has one status, one kind and one sentence.
+    fn is_the_one(&self, web: bool) -> bool {
+        let v: Value = serde_json::from_str(&self.words).unwrap_or_default();
+        let (status, name) = match web {
+            true => (502, "bad-gateway"),
+            false => (503, "unsure"),
+        };
+        let why = "What your account may do could not be checked. Try again in a moment.";
+        (self.status, kind(&v), &v["title"]) == (status, name, &json!(why))
     }
 }
 
@@ -144,10 +199,12 @@ impl Rig {
     }
 }
 
-/// What `way` is answered on `name` by a workshop where the right is `right`.
-async fn asked(way: Way, name: &'static str, right: Right) -> Told {
+/// What `way` is answered on a factory, or on [`MADE_UP`] where `made_up`, by a
+/// workshop where the right is `right` for this reason.
+async fn asked(way: Way, made_up: bool, right: Right, why: Why) -> Told {
     let (r, persons) = rig_of_readers().await;
-    persons.facts_fail(Some(Fault::Timeout.outcome()));
+    let real = why.begins(&r, &persons);
+    let name = if made_up { MADE_UP } else { real };
     if matches!(right, Right::Awaited | Right::SlowDoubt) {
         persons.takes(SLOW);
     }
@@ -172,20 +229,45 @@ async fn asked(way: Way, name: &'static str, right: Right) -> Told {
     told
 }
 
+/// Every way to find a right that is not known.
+const EVERY: [Right; 4] = [
+    Right::Awaited,
+    Right::Doubt,
+    Right::SlowDoubt,
+    Right::Unasked,
+];
+
 /// Every press by every door, on a factory and on a made-up name, wherever the
 /// right is not known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_press_in_doubt_does_not_tell_whether_there_is_such_a_factory() {
+    alike(&EVERY.map(|right| (Why::Late, right))).await;
+}
+
+/// The same where the code host refuses the person the question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_of_a_refused_person_does_not_tell_it_either() {
+    alike(&EVERY.map(|right| (Why::Refused, right))).await;
+}
+
+/// The same for every other reason that asking again does not end. Nothing is
+/// awaited there: the answer is found without the repository.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_in_a_doubt_that_lasts_does_not_tell_it_either() {
+    let whys = LASTING.into_iter().filter(|w| !matches!(w, Why::Refused));
+    let all = whys.flat_map(|why| [(why, Right::Doubt), (why, Right::Unasked)]);
+    alike(&all.collect::<Vec<_>>()).await;
+}
+
+/// Presses all there is for each of `cases`, and holds the two names against each
+/// other and both against the one refusal of a press in doubt.
+async fn alike(cases: &[(Why, Right)]) {
     let mut wrong = String::new();
-    for right in [
-        Right::Awaited,
-        Right::Doubt,
-        Right::SlowDoubt,
-        Right::Unasked,
-    ] {
+    for &(why, right) in cases {
         let pairs = ways().into_iter().map(|way| {
-            let real = tokio::spawn(asked(way.clone(), FACTORY, right));
-            (way.clone(), real, tokio::spawn(asked(way, MADE_UP, right)))
+            let real = tokio::spawn(asked(way.clone(), false, right, why));
+            let made_up = tokio::spawn(asked(way.clone(), true, right, why));
+            (way, real, made_up)
         });
         for (way, real, made_up) in pairs.collect::<Vec<_>>() {
             let (real, made_up) = (real.await.unwrap(), made_up.await.unwrap());
@@ -195,6 +277,11 @@ async fn a_press_in_doubt_does_not_tell_whether_there_is_such_a_factory() {
                 ("headers", real.headers != made_up.headers),
                 ("words", real.words != made_up.words),
                 ("time", real.seconds() != made_up.seconds()),
+                // What is no press is told that by the socket, on any name.
+                (
+                    "the one refusal",
+                    real.status != 400 && !real.is_the_one(way.site.is_some()),
+                ),
             ] {
                 if differs {
                     parts.push(part);
@@ -203,15 +290,18 @@ async fn a_press_in_doubt_does_not_tell_whether_there_is_such_a_factory() {
             let door = way.site.unwrap_or("socket");
             let Way { shape, n, body, .. } = &way;
             let body: String = body.chars().take(24).collect();
-            let line = format!("{right:?}, {door} {shape} {n} {body}: {real} | {made_up}");
+            let line = format!("{why:?}, {right:?}, {door} {shape} {n} {body}: {real} | {made_up}");
             println!("{line}: {}", parts.join(", "));
             if !parts.is_empty() {
                 writeln!(wrong, "{line}: {}", parts.join(", ")).unwrap();
             }
             // A code host that fails sooner or later is not heard in the time.
-            assert!(real.after >= Duration::from_secs(1), "{line}");
-            let names = [FACTORY, REPO, MADE_UP].map(|name| real.words.contains(name));
-            assert_eq!(names, [false; 3], "{line}");
+            let whole = real.after >= Duration::from_secs(1);
+            let names = [FACTORY, REPO, MADE_UP, "acme-far"];
+            let named = names.map(|name| real.words.contains(name));
+            if !whole || named != [false; 4] {
+                writeln!(wrong, "{line}: after a second {whole}, named {named:?}").unwrap();
+            }
         }
     }
     assert!(wrong.is_empty(), "\n{wrong}");
@@ -312,6 +402,54 @@ async fn a_press_in_doubt_does_not_say_what_failed() {
         }
         told.dedup();
         assert_eq!(told.len(), 1, "{told:?}");
+    }
+}
+
+/// A page and the program's reads say why nobody can tell what a person may read. A
+/// press by the same person is told the one refusal, by both doors, whether the
+/// repository is private or open to anybody, and does nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_does_not_say_why_where_a_read_does() {
+    let one = |way: Way, why: Why, public: bool| async move {
+        let (r, persons) = rig_of_readers().await;
+        let f = why.begins(&r, &persons);
+        if public {
+            let site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
+            let sites = BTreeMap::from([(f.to_owned(), site)]);
+            r.w.app.read_public_words(&sites).await;
+        }
+        let what = format!("{why:?}, public: {public}, {way:?}");
+        let (handle, cookie) = &r.people[PERSON];
+        let headers = [("cookie", &**cookie)];
+        let path = format!("/api/{f}/ticket/9");
+        let (web, _, by_web) = raw(r.w.addr, "GET", LANDING, &path, &headers, None).await;
+        let path = format!("/v1/f/{f}/lines");
+        let (socket, _, by_socket) = r.w.call_as(handle, "GET", &path).await;
+        let word = |body: &[u8]| serde_json::from_slice::<Value>(body).unwrap();
+        let (by_web, by_socket) = (word(&by_web), word(&by_socket));
+        let want = match why {
+            Why::Late => (502, 503, "unsure"),
+            Why::Refused => (403, 403, "forbidden"),
+            Why::NotReached => (503, 503, "unavailable"),
+            Why::NoAccount | Why::NoName => (404, 503, "no-way-to-tell"),
+        };
+        let got = (web, socket, kind(&by_socket));
+        assert_eq!(got, want, "{what}: {by_web} {by_socket}");
+        assert_eq!(by_web["title"], by_socket["title"], "{what}");
+        let before = r.all();
+        let told = r.press_on(PERSON, &way, f).await;
+        assert!(told.is_the_one(way.site.is_some()), "{what}: {told}");
+        // The socket asks for the right to a ticket again once the body is here.
+        let twice = way.site.is_none() && way.shape.ends_with("/act");
+        assert_eq!(told.seconds(), if twice { 2 } else { 1 }, "{what}: {told}");
+        assert_eq!(r.all(), before, "{what}");
+    };
+    for why in [Why::Late].into_iter().chain(LASTING) {
+        let all = good_ways().flat_map(|way| [(way.clone(), false), (way, true)]);
+        let all = all.map(|(way, public)| tokio::spawn(one(way, why, public)));
+        for one in all.collect::<Vec<_>>() {
+            one.await.unwrap();
+        }
     }
 }
 

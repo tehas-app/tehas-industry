@@ -191,7 +191,8 @@ paths:
             too large, of a type the relay does not pass on, or a 101,
             which is no final answer, failed.
         "503":
-          description: No session can be made for the person. down.
+          description: No session can be made for the person, or too many
+            live streams are open, of the person or of everybody. down.
         "504":
           description: The annex did not answer in time. down.
     post:
@@ -315,7 +316,8 @@ paths:
         "502":
           description: GitHub could not answer.
         "503":
-          description: The read was not ready.
+          description: The read was not ready, or too many live streams
+            are open, of the person or of everybody.
   /annex/obeya/f/{factory}/queue:
     parameters:
       - name: factory
