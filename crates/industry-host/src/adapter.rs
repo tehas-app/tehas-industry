@@ -18,7 +18,7 @@ use provision::create::{Runner, Step};
 use provision::layout::Layout;
 use settings::Settings;
 use settings::view::Named;
-use settings::view::{Place, RowId, credential_row, listener_of, row_id, rows};
+use settings::view::{Place, RowId, listener_of, row_id, rows};
 
 /// The name the release carries the adapter's files under at the top of
 /// the package: one uncompressed tar, so a host of 2.1, which puts in
@@ -1181,11 +1181,6 @@ fn put(path: &Path, text: &str) -> Result<bool, String> {
     }
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(true)
-}
-
-/// The credential host's socket, beside the rows'.
-pub fn credential_socket(l: &Layout) -> PathBuf {
-    sock_dir(l, credential_row().as_str()).join("console.sock")
 }
 
 /// Whether a socket answers: someone has bound it. The check opens every
