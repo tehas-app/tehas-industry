@@ -34,7 +34,7 @@ fn dir() -> TestDir {
 }
 
 /// Epic #1 with parts #2 and #3; loose #9 and #10.
-fn view() -> View {
+pub fn view() -> View {
     let mut epics = BTreeMap::new();
     epics.insert(
         1,
