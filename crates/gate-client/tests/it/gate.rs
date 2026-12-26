@@ -18,12 +18,6 @@ fn place() -> Place {
     Arc::<Places>::default().take(&By::Own, None).ok().unwrap()
 }
 
-#[test]
-fn a_command_line_splits_into_the_program_and_its_words() {
-    assert!(Gate::command("ssh -i key  gate").is_some());
-    assert!(Gate::command("  ").is_none());
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn a_failing_factory_s_status_is_still_an_answer() {
     let dir = TestDir::new("gate-client-status");

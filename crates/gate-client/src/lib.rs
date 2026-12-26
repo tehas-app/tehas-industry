@@ -53,14 +53,6 @@ impl Gate {
             ],
         )
     }
-
-    /// The gate as one command line, its words split on white space. None
-    /// when it holds no word.
-    pub fn command(line: &str) -> Option<Gate> {
-        let mut words = line.split_whitespace().map(str::to_owned);
-        let program = words.next()?;
-        Some(Gate::new(program, words.collect()))
-    }
 }
 
 /// What the gate printed for a read: JSON text, checked to be JSON, which
