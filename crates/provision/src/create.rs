@@ -4940,24 +4940,6 @@ pub fn endpoint(models: &str, provider: &str) -> Result<String, String> {
         })
 }
 
-/// Industry's shared tokens alone, [`SHARED`] in `secrets`: what a program
-/// that is no factory's reads, such as the loop acting as the App.
-pub fn shared_tokens(secrets: &Path, repo: &Path) -> Result<String, String> {
-    match tokens_file(secrets, repo, SHARED)? {
-        Some(p) => read_tokens(&p),
-        None => Err(format!("no {}/{SHARED}", secrets.display())),
-    }
-}
-
-/// A tokens file's text, refused when a line of it is not one the secrets
-/// file's grammar takes (`settings::envfile`): a line the reader cannot name
-/// is one no filter can keep off a factory.
-fn read_tokens(p: &Path) -> Result<String, String> {
-    let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    settings::envfile::checked(&p.display().to_string(), &text)?;
-    Ok(text)
-}
-
 /// Every refusal of the tokens of factory `name` in `secrets`: each line of
 /// `<secrets>/industry.env` and `<secrets>/<name>.env` the grammar does not
 /// take, and each token industry refuses. A command asks this before it
