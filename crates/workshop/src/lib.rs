@@ -43,9 +43,7 @@ pub use inside::{
 };
 pub use issues_kept::IssuesKept;
 pub use people::{Moment, People};
-pub use ticket_acts::{
-    Appended, Changed, Reply, SHAPED, Who, Withdrawn, may_close, reason_of, walk_back,
-};
+pub use ticket_acts::{Reply, SHAPED, may_close, reason_of, walk_back};
 pub use ui::assets::{
     CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS, KIT_JS, LANDING_JS,
     MILESTONES_JS, PAGES_CSS, SOLID_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
