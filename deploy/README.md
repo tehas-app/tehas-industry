@@ -1,5 +1,8 @@
 # Running industry on one machine
 
+This is the text of 2.3, which is a release candidate. The text of the newest
+release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-industry/blob/v2.2.3/deploy/README.md).
+
 `industry init` sets a host up: Incus 7.7 or newer, the `industry` user, the
 settings checkout, the secrets and the system units below. Industry's settings
 are not in this repository. They are in a repository of their own, with the layout of
