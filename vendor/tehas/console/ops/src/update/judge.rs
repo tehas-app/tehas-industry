@@ -248,7 +248,8 @@ mod tests {
     }
 
     /// The store of 2.3.0-alpha.2 has no `poll_cost.adapter`: the column under
-    /// another name of the same length makes one.
+    /// another name of the same length makes one, at the 37 that a 2.2 release
+    /// brought it to.
     #[test]
     fn the_store_of_2_3_0_alpha_2_stops_the_update_before_current_moves() {
         let (status, line) = refused_with(|bytes| {
@@ -258,6 +259,7 @@ mod tests {
                 .collect();
             assert_eq!(at.len(), 1);
             bytes[at[0]..at[0] + 7].copy_from_slice(b"adaptor");
+            bytes[60..64].copy_from_slice(&37i32.to_be_bytes());
         });
         assert_eq!(status, 78, "{line}");
         let quoted = line.replace('\'', "'\\''");

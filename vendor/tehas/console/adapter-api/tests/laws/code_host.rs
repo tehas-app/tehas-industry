@@ -479,18 +479,22 @@ fn a_change_gives_its_base_and_what_its_text_closes() {
 #[test]
 fn code_host_recent_tags_and_releases_are_newest_first_and_the_marked_is_the_latest() {
     for w in both() {
-        let at = w.head("main").unwrap();
-        let w = w.tag("v1.0.0", &at).release("v1.0.0", &[]);
-        w.advance(60);
-        let w = w.tag("v1.1.0", &at).release("v1.1.0", &[]);
+        // The last tag is made on the oldest commit.
+        let old = w.head("main").unwrap();
+        let mid = w.push("main", "more", "alice");
+        let at = w.push("main", "and more", "alice");
+        let w = w.tag("v1.1.0", &mid).release("v1.1.0", &[]);
         w.advance(60);
         let w = w.tag("v2.0.0", &at).release("v2.0.0", &[]);
+        w.advance(60);
+        let w = w.tag("v1.0.0", &old).release("v1.0.0", &[]);
         let (_a, mut h) = through(&w, Lie::None);
         ok(laws::code_host::recent_tags_and_releases_are_newest_first(
             h.as_mut(),
             n32(2),
             b(50),
-            &TagName::new("v2.0.0").unwrap(),
+            &["v2.0.0", "v1.1.0"].map(|t| TagName::new(t).unwrap()),
+            &TagName::new("v1.0.0").unwrap(),
         ));
         let w = w.mark_latest("v1.0.0");
         w.advance(60);
@@ -530,8 +534,55 @@ fn deltas_page_oldest_first_past_the_bound() {
             .change(ch + 2, "work-3", |c| c.comment("bob", "d"));
         let (_a, mut h) = through(&w, Lie::None);
         for page in [1, 2] {
-            ok(laws::delta::changes_page_on(h.as_mut(), None, b(page)));
+            ok(laws::delta::changes_page_on(h.as_mut(), None, b(page), &[]));
         }
+        w.give_change_late(ch + 1, 2);
+        let late = [cn(ch + 1)];
+        ok(laws::delta::changes_page_on(h.as_mut(), None, b(1), &late));
+    }
+}
+
+/// A change held back for a later read: the page holds none, says `more`
+/// and gives the cursor it was asked with, as the site answered it.
+#[test]
+fn a_delta_that_holds_a_change_back_says_more_with_none() {
+    for w in both() {
+        let ch = first_change(&w);
+        let w = w.change(ch, "work-1", |c| c);
+        let (_a, mut h) = through(&w, Lie::None);
+        let from = h.delta(None, b(50)).unwrap().next;
+        w.hold_changes();
+        let w = w.change(ch + 1, "work-2", |c| c.comment("alice", "c"));
+        for _ in 0..2 {
+            let held = h.delta(Some(&from), b(50)).unwrap();
+            assert!(held.changes.is_empty() && held.comments.is_empty());
+            assert!(held.more, "a change waits");
+            assert_eq!(held.next, from);
+        }
+        w.give_changes();
+        let given = h.delta(Some(&from), b(50)).unwrap();
+        assert_eq!((given.changes.len(), given.more), (1, false));
+    }
+}
+
+/// A cursor of 1024 bytes comes from the component and goes back to it
+/// whole: this world refuses one that lost a byte.
+#[test]
+fn a_long_cursor_goes_there_and_back_whole() {
+    for w in both() {
+        let ch = first_change(&w);
+        let w = w
+            .change(ch, "work-1", |c| c.comment("alice", "c"))
+            .change(ch + 1, "work-2", |c| c);
+        w.long_cursors(1024);
+        let (_a, mut h) = through(&w, Lie::None);
+        let first = h.delta(None, b(1)).unwrap();
+        assert_eq!(first.next.as_str().len(), 1024);
+        let rest = h.delta(Some(&first.next), b(50)).unwrap();
+        assert_eq!(rest.next.as_str().len(), 1024);
+        ok(laws::delta::changes_page_on(h.as_mut(), None, b(1), &[]));
+        let cut = tehas_ports::Cursor::new(&first.next.as_str()[..1023]);
+        assert!(h.delta(Some(&cut), b(50)).is_err(), "the world looks");
     }
 }
 

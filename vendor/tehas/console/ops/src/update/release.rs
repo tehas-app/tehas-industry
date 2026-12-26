@@ -29,6 +29,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
+use tehas_core::kept;
 use tehas_core::release::Package;
 use tehas_core::rukas::{reach, Reach, FOLLOW_FLOOR, FOLLOW_LINE};
 use tehas_core::{release, version};
@@ -402,7 +403,7 @@ fn follow_refusal(follow: &str, target: &str) -> Option<String> {
 /// the instance is authoritative over the line of versions.env and over the
 /// pin a release carries (src/settings/load.rs).
 fn instance_follow() -> Option<String> {
-    let file = PathBuf::from(instance_dir()).join("instance.env");
+    let file = kept::INSTANCE_ENV.within(Path::new(&instance_dir()));
     let text = fs::read_to_string(file).ok()?;
     tehas_core::env_file::value(&text, "PI_RUKAS_FOLLOW")
 }
@@ -1065,7 +1066,7 @@ fn image_id(image: &str) -> Option<String> {
 /// The sum of the instance's sandbox.Dockerfile, empty without one, None when
 /// it cannot be read.
 fn layer_now() -> Option<String> {
-    let file = PathBuf::from(instance_dir()).join("sandbox.Dockerfile");
+    let file = kept::SANDBOX.within(Path::new(&instance_dir()));
     if !file.exists() {
         return Some(String::new());
     }
@@ -1317,8 +1318,10 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
             return 1;
         }
     }
-    let (unknown, unread) =
-        unknown_keys(&tree, &PathBuf::from(instance_dir()).join("instance.env"));
+    let (unknown, unread) = unknown_keys(
+        &tree,
+        &kept::INSTANCE_ENV.within(Path::new(&instance_dir())),
+    );
     for key in unknown {
         tell(&format!(
             "WARN: {}/instance.env sets {key}, which {target} does not know",

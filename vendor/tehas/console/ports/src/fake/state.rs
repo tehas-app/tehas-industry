@@ -154,6 +154,8 @@ pub(crate) struct CommitRec {
     pub message: String,
     pub by: String,
     pub files: Vec<(RepoPath, Vec<u8>)>,
+    /// How many commits the world had made when it made this one: its date.
+    pub made: usize,
 }
 
 /// Where the fake's store keeps a file, under its site.
@@ -212,6 +214,9 @@ pub(crate) struct State {
     /// comments, as the site that wires both faces of one issue does.
     /// Off by default: a same-item ticket answers none.
     pub same_item_notes: bool,
+    /// The user number of a login on the code host (`World::user_ids`); None
+    /// for the world's own words, `id-<login>`.
+    pub user_ids: Option<fn(&str) -> u64>,
     pub changes: Vec<ChangeRec>,
     /// Whether a list of changes gives bodies only where its filter names
     /// the changes. Off by default.
@@ -287,6 +292,13 @@ pub(crate) struct State {
     pub project_labels: Vec<String>,
     /// What the reads do not tell a handle that is not the factory's own.
     pub untold: Vec<crate::Untold>,
+    /// Where the delta of the changes stops (`World::hold_changes`).
+    pub held_from: Option<u64>,
+    /// The changes that a delta goes on past, each with how many reads do not
+    /// give it (`World::give_change_late`).
+    pub late: Vec<(u64, u32)>,
+    /// The bytes of a delta's cursor (`World::long_cursors`).
+    pub cursor_len: usize,
     /// The same for the factory's own handles: empty on a sound site.
     pub untold_ours: Vec<crate::Untold>,
     pub grant_projects: Vec<ProjectName>,
@@ -555,6 +567,7 @@ impl State {
             broken_comments: Vec::new(),
             unread_items: Vec::new(),
             same_item_notes: false,
+            user_ids: None,
             changes: Vec::new(),
             bodies_by_number: false,
             lean_lists: false,
@@ -595,6 +608,9 @@ impl State {
             part_events_on: true,
             project_labels: Vec::new(),
             untold: Vec::new(),
+            held_from: None,
+            late: Vec::new(),
+            cursor_len: 0,
             untold_ours: Vec::new(),
             grant_projects: Vec::new(),
             wrote: Vec::new(),
@@ -651,8 +667,19 @@ impl State {
         Account {
             realm,
             login: crate::Login::new(login),
-            id: Some(account_id(login, realm)),
+            id: Some(self.id_of(login, realm)),
             kind,
+        }
+    }
+
+    /// The id of `login` in a realm: the number the world was given, or its
+    /// own word.
+    pub fn id_of(&self, login: &str, realm: Realm) -> crate::AccountId {
+        match self.user_ids {
+            Some(of) if realm == Realm::CodeHost && login != FACTORY => {
+                crate::AccountId::new(of(login).to_string())
+            }
+            _ => account_id(login, realm),
         }
     }
 
@@ -801,7 +828,7 @@ impl State {
     pub fn login_of(&self, id: &crate::AccountId, realm: Realm) -> Option<&AccountRec> {
         self.accounts
             .iter()
-            .find(|a| account_id(&a.login, realm) == *id)
+            .find(|a| account_id(&a.login, realm) == *id || self.id_of(&a.login, realm) == *id)
     }
 
     /// Bump the world's version, the one every change token and cursor
@@ -989,6 +1016,7 @@ impl State {
             message: message.to_string(),
             by: by.to_string(),
             files: tree,
+            made: self.commits.len(),
         });
         id
     }

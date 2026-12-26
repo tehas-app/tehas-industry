@@ -9,7 +9,8 @@ use interface_pages::routes::{Handler, Site, core_routes};
 
 use crate::inside::{NOW, PERSON, Workshop};
 use crate::inside_routes::{
-    Both, CHAT, Came, FAILED_SIGN_IN, NONCE_TAKEN_BACK, SESSION_LIFE, SignsIn, Who, host,
+    Both, CHAT, Came, FAILED_SIGN_IN, NONCE_TAKEN_BACK, OF_THE_SIGN_IN, PRIVATE, SESSION_LIFE,
+    SignsIn, Who, host,
 };
 use crate::inside_states::Found;
 use crate::support::{FACTORY, LANDING};
@@ -111,6 +112,12 @@ impl Browsers {
             .both
             .ask_each((at, FACTORY), asked, &cookies, self.takes)
             .await;
+        // Each step of the way has a code, a state, a nonce or a session: the program
+        // says of each that nobody keeps it, also where the workshop does not.
+        if OF_THE_SIGN_IN.contains(&handler) {
+            let kept = came[1].got.header("cache-control");
+            assert_eq!(kept, Some(PRIVATE), "{at}{}: {:?}", paths[1], came[1].got);
+        }
         for (jar, came) in self.jars.iter_mut().zip(&came) {
             jar.take(at, came);
         }

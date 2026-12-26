@@ -147,6 +147,29 @@ impl Default for World {
     }
 }
 
+/// The accounts of items, of their events and of their edits.
+fn on_items(items: &mut [super::state::ItemRec]) -> impl Iterator<Item = &mut Option<Account>> {
+    items.iter_mut().flat_map(|i| {
+        let events = i.history.iter_mut().map(|e| &mut e.by);
+        let edits = i.body_edits.iter_mut().map(|e| &mut e.by);
+        [&mut i.author, &mut i.editor]
+            .into_iter()
+            .chain(events)
+            .chain(edits)
+    })
+}
+
+/// The accounts of changes and of their events.
+fn on_changes(
+    changes: &mut [super::state::ChangeRec],
+) -> impl Iterator<Item = &mut Option<Account>> {
+    changes.iter_mut().flat_map(|c| {
+        [&mut c.author]
+            .into_iter()
+            .chain(c.events.iter_mut().map(|e| &mut e.by))
+    })
+}
+
 impl World {
     /// A world where every ticket is its own blueprint: `same_item`.
     pub fn new() -> Self {
@@ -210,6 +233,33 @@ impl World {
         self.clock.advance(secs);
     }
 
+    /// `CodeHost::delta` holds back what is made from now on: it stops
+    /// before the first such change or comment with `more`, and gives none
+    /// where nothing came before it, until `give_changes`.
+    pub fn hold_changes(&self) {
+        let mut s = self.lock();
+        s.held_from = Some(s.seq + 1);
+    }
+
+    /// `CodeHost::delta` holds nothing back any more.
+    pub fn give_changes(&self) {
+        self.lock().held_from = None;
+    }
+
+    /// `CodeHost::delta` goes on past change `no` where it meets it: that read
+    /// and the next `reads - 1` that get to the end of the list say `more`
+    /// and do not give it, its number stands in the cursor, and the read after
+    /// them gives it.
+    pub fn give_change_late(&self, no: u64, reads: u32) {
+        self.lock().late.push((no, reads));
+    }
+
+    /// The cursors of the deltas are `len` bytes long from now on. One that
+    /// lost a byte on its way names no place: the read is refused.
+    pub fn long_cursors(&self, len: usize) {
+        self.lock().cursor_len = len;
+    }
+
     /// Every write applied so far, oldest first.
     pub fn wrote(&self) -> Vec<Wrote> {
         self.lock().wrote.clone()
@@ -265,6 +315,66 @@ impl World {
             Layout::SameItem => TicketKey::Number(nz(n)),
             Layout::Split => split_key(n),
         }
+    }
+
+    /// The same world where each of `logins` is an app's bot, as the site says
+    /// of one, in all it has and takes. An account a test gave another id
+    /// stays what the test made it.
+    pub fn apps(self, logins: &[&str]) -> Self {
+        {
+            let mut s = self.lock();
+            for login in logins {
+                let had = s.accounts.iter_mut().find(|a| a.login == *login);
+                match had {
+                    Some(a) => a.kind = AccountKind::Bot,
+                    None => s.add_account(login, AccountKind::Bot, Standing::None),
+                }
+            }
+            let s = &mut *s;
+            let ids: Vec<_> = (logins.iter())
+                .map(|l| s.id_of(l, Realm::CodeHost))
+                .collect();
+            let own = |a: &Account| {
+                let at = logins.iter().position(|l| *l == a.login.as_str());
+                at.is_some_and(|i| {
+                    let word = super::state::account_id(logins[i], Realm::CodeHost);
+                    a.id.as_ref().is_some_and(|id| *id == word || *id == ids[i])
+                })
+            };
+            for a in (on_items(&mut s.items)
+                .chain(on_changes(&mut s.changes))
+                .flatten())
+            .filter(|a| own(a))
+            {
+                a.kind = AccountKind::Bot;
+            }
+        }
+        self
+    }
+
+    /// The same world whose accounts of the code host carry the user number
+    /// `of` gives a login, as a host's do, in every comment, ticket and
+    /// change it already has and in all it takes. An id a test gave an account stays.
+    pub fn user_ids(self, of: fn(&str) -> u64) -> Self {
+        {
+            let mut s = self.lock();
+            s.user_ids = Some(of);
+            let s = &mut *s;
+            let given = s
+                .comments
+                .iter_mut()
+                .flat_map(|c| [&mut c.author, &mut c.editor])
+                .chain(on_items(&mut s.items))
+                .chain(on_changes(&mut s.changes))
+                .flatten();
+            for a in given.filter(|a| a.login.as_str() != FACTORY) {
+                let own = super::state::account_id(a.login.as_str(), Realm::CodeHost);
+                if a.id == Some(own) {
+                    a.id = Some(crate::AccountId::new(of(a.login.as_str()).to_string()));
+                }
+            }
+        }
+        self
     }
 
     /// An account of the world in a realm, by login.
@@ -858,12 +968,14 @@ impl World {
         let mut s = self.lock();
         if !s.commits.iter().any(|c| c.id == id) {
             let parent = s.branch_at(&name).into_iter().collect();
+            let made = s.commits.len();
             s.commits.push(CommitRec {
                 id: id.clone(),
                 parents: parent,
                 message: "as the host made it".to_string(),
                 by: FACTORY.to_string(),
                 files: Vec::new(),
+                made,
             });
         }
         s.set_branch(&name, id.clone());
@@ -1161,26 +1273,61 @@ impl World {
         }
     }
 
+    /// `edit_elsewhere` by the account `editor` itself, with the history of the
+    /// edit that `Blueprints::body_edits_together` answers.
+    pub fn edit_as(&self, key: &TicketKey, text: &str, editor: Account) {
+        let at = self.now();
+        self.edit_elsewhere(key, text, editor.login.as_str());
+        let mut s = self.lock();
+        if let Some(i) = s.ticket_at(key) {
+            s.items[i].editor = Some(editor.clone());
+            let markers = s.items[i].markers.clone();
+            s.items[i].body_edits.push(crate::Edit {
+                by: Some(editor),
+                at,
+                after: text.to_string(),
+                markers,
+            });
+        }
+    }
+
+    /// The account that wrote a ticket, in the place of the one its spec names.
+    pub fn written_by(&self, key: &TicketKey, author: Account) {
+        let mut s = self.lock();
+        if let Some(i) = s.ticket_at(key) {
+            s.items[i].author = Some(author);
+        }
+    }
+
     /// Edit a comment as another account does, outside the ports: its
     /// text, its last editor and the history `Blueprints::comment_edits`
     /// and `Tickets::note_edits` answer. The text is kept as given: the
     /// world strips no markers.
     pub fn edit_comment_elsewhere(&self, id: &CommentId, text: &str, by: &str) {
+        let editor = {
+            let s = self.lock();
+            s.account(by, s.ticket_realm())
+        };
+        self.edit_comment_as(id, text, editor);
+    }
+
+    /// The same edit by an account given whole, its id and its kind as a test
+    /// wants them, or by one the site does not name.
+    pub fn edit_comment_as(&self, id: &CommentId, text: &str, editor: impl Into<Option<Account>>) {
+        let editor = editor.into();
         let now = self.now();
         let mut s = self.lock();
         if let Some(at) = s.comment_at(id) {
-            let realm = s.ticket_realm();
-            let editor = s.account(by, realm);
             let seq = s.bump();
             let c = &mut s.comments[at];
             c.body = text.to_string();
             c.raw = Some(text.to_string());
-            c.editor = Some(editor.clone());
+            c.editor.clone_from(&editor);
             c.edited = Some(now);
             c.revision += 1;
             c.seq = seq;
             c.edits.push(Edit {
-                by: Some(editor),
+                by: editor,
                 at: now,
                 after: text.to_string(),
                 markers: Vec::new(),

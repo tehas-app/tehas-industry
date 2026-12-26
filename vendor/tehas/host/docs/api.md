@@ -263,16 +263,16 @@ tehas status --json
 | `demand.waiting` | Open issues that would start if there were room, approved the way a start reads it: `tehas start` on the host, an approval comment where `TEHAS_COMMENT_APPROVAL` is on, `tehas:ready` applied last by an account in `TEHAS_ALLOWED_LABELERS` or the millwright, unless the approval the millwright's label rests on ended when `tehas:ready` was taken off the issue or a comment held it, or a `tehas:blocked` applied last by an account in `TEHAS_ALLOWED_LABELERS` whose blockers are all closed, with no cycle and no planning session open, the parked issues where an allowed labeller answered `retry` to the park comment, by a reply or through `tehas answer`, and the refresh requests waiting, unless refreshes are held |
 | `demand.oldestWait` | Seconds since the oldest of them was approved or asked for; left out when none waits |
 | `demand.labelAlone` | The issues `tehas:blocked` holds by the label alone, by number, at most 50: the label counts, and no comment of an allowed labeller or the millwright names their blockers, so they never start until one does or a person takes the label off. A marker in the issue's body is not read. Left out when there are none |
-| `demand.refreshHold` | Why refresh requests start nothing on this host, for a person: the sandbox image cannot continue a pull request, or `tehas:ready` was taken off the issue, or off the epic it was approved through, or a comment holds it after the approval a refresh rests on, or whether either did could not be read, or the issue changed after its epic was approved again. Left out when nothing holds them or there are none |
+| `demand.refreshHold` | Why refresh requests start nothing on this host, for a person: the sandbox image cannot continue a pull request, or `tehas:ready` was taken off the issue, or off the epic it was approved through, or a comment holds it, or that epic, after the approval a refresh rests on, or whether either did could not be read, or the issue changed after its epic was approved again. Left out when nothing holds them or there are none |
 | `demand` | `null` when no poll counted it in the last ten minutes, or the last poll could not read the queue |
 | `hold.why` | One word for what holds new cycles back: `pause`, `slice`, `unreadable`, `resources`, `disk`, `limit`, `red`, `unknown-gate`, `count`, `awaiting`, `room`, `pressure`, `full` or `lane`. Treat it as an open list: later releases add words |
 | `hold.text` | The same for a person. Do not parse it |
 | `hold` | `null` when nothing holds |
 | `held` | The ready issues the last poll held one by one while it had room, each with its own reason; empty when none. An issue here starts nothing until a person clears its hold, so do not show it as next |
 | `held.issue` | The issue number |
-| `held.why` | One word for the reason: `parked` when its last cycle parked and its body has not changed since. Treat it as an open list |
+| `held.why` | One word for the reason: `parked` when its last cycle parked and its body has not changed since, `account` when a reply or a comment it waits for is there and does not count for the login it names ([accounts by user id](/tools-update#accounts-by-user-id)). Treat it as an open list |
 | `held.text` | The reason for a person. Do not parse it |
-| `held.clear` | What a person does to release it, such as editing the body or replying `retry` to the park comment |
+| `held.clear` | What a person does to release it, such as editing the body or replying `retry` to the park comment, or the command that makes the login count |
 | `queued` | The issues queued for a cycle, from `live/status.json` as the queue's own file last wrote it: what the dashboard shows as its In line. Left out when the queue's file is not there, cannot be read, or is not valid JSON, as on a host that never polled. A row is left out when it cannot be shown or followed |
 | `queued.number` | The issue number |
 | `queued.title` | The issue's title, as the code host holds it |
@@ -1180,7 +1180,7 @@ then the label `tehas:finish`, from the same account within ten minutes.
 The one ask a caller with no SSH makes of the factory through the code host alone: the
 factory opens the draft pull request of a stopped cycle from what its kept
 workspace holds, with [`tehas-cycle
-finish`](/tools-tehasbot#the-pull-request-of-a-stopped-cycle). A factory whose `tehas
+finish`](/tools-tehasbot#tehasbot-cycle). A factory whose `tehas
 api` lists the feature `finish` takes it; one that does not leaves the label
 and the comment alone. [Finishing a stopped
 cycle](/operating#finishing-a-stopped-cycle) is the whole of it.
@@ -1372,8 +1372,11 @@ The copy a person reads afterwards. For every line `tehas history` gives after
 (`plan-show`), with `issue`, `session`, `turns`, `options`, `pending`,
 `pending_outcome`, `failed`, `running`, `started_at`, `comment_id`, `lost`,
 `by`, `label`, `brief`, `turn_rc`, `opened_at`, `ended_at` (times in Unix
-seconds), `answers` (each `turn`, `by` and `millwright`, whether the millwright
-answered it), `filed`, `answer` and `notes`
+seconds), `auto`, `event_id` (the label event it was opened on) and `epic_issue` (the
+epic that event is on, none for the issue itself), both `null` where the record
+does not say, `answers` (each `turn`, `by` and `millwright`, whether the
+millwright answered it, and `at`, when the reply was given, where the record
+says it), `filed`, `answer` and `notes`
 (`millwright_refused` and `held`). A session that ended stays
 on the store until the next `tehas:plan` of the issue replaces it, so a turn
 that never made a session still brings the one it ended; a turn whose session
@@ -1560,7 +1563,7 @@ factory's store read only.
 
 Exit 0 when the copy is made; 1, with the reason in one line on standard
 error and nothing written, when `<file>` is there, its directory is not, it
-is under `live/`, which the docs server serves, or the store did not answer in
+is under `live/`, which the docs server serves files of, or the store did not answer in
 time; 64 on a bad argument; 78 without an instance or a state store that can
 be used. No call to the adapter, Docker or the network. `tehas api` lists the
 feature `state-copy`.
@@ -2154,17 +2157,17 @@ events.addEventListener("tehas:cycle.ended", (e) => show(e.detail.data));
 
 ## Files under live/
 
-The docs server publishes what a host keeps under `~/tehas/live/`: under
-`/live/` at the paths below, and at `/health` and `/healthz` for
+The docs server publishes the files of this table, which a host keeps under
+`~/tehas/live/`: under `/live/` at these paths, and at `/health` and `/healthz` for
 `health.json`. The names are one list, and the docs server holds it too: in
 `host/edge/docs.Caddyfile` the `/live/` handler answers 404 for any name the
 list does not hold, so a file a new writer puts under `live/` is not served
 until both the table and the Caddyfile name it. Every file here is plain and
 written through a side name and a rename, so a reader sees a whole file or the
 last one. The console files mask tokens, keys and passwords as they are
-written, and still: treat all of it as public. The two console names are
-served only where the instance sets `TEHAS_SITE_CONSOLE=on`; without it they
-answer 404 like a name the list does not hold ([The live console on
+written, and still: treat all of it as public. The console is
+served only where the instance sets `TEHAS_SITE_CONSOLE=on`; without it its
+name answers 404 like a name the list does not hold ([The live console on
 the site](/host#the-live-console-on-the-site)).
 
 | Name | Written by | Read by |
@@ -2174,21 +2177,39 @@ the site](/host#the-live-console-on-the-site)).
 | `endings.json` | the store's `publish` (`console/store/src/live.rs`) | `console/ops/src/health.rs`; the MCP server (`factory_endings`) |
 | `epics.json` | `console/src/epics.rs`, run by `tehasbot status` | `host/fun/epics-view.js`; `console/ops/src/health.rs` |
 | `health.json` | `console/ops/src/health.rs` run as `tehasbot health`, published by the store's `publish` ([tehasbot health](/tools-health#tehasbot-health)) | `/health` and `/healthz`, and `host/fun/versions.js`; `console/src/status.rs`, `console/ops/src/update/report.rs`; the MCP server (`factory_status`, `factory_issue`) |
-| `health.down` | the store's `publish`, which makes it before a `fail` health report (and takes it back when that report cannot be written) and removes it after any other | the docs server's `/health` and `/healthz`, which answer 503 while it is there |
-| `dispatch.json` | `console/dispatch/src/poll.rs` of `tehas dispatch`, published by the store's `publish` ([tehas dispatch](/tools-dispatch#tehas-dispatch)) | `console/ops/src/health.rs`, `console/src/queue.rs`, `console/analytics/src/sample.rs`; the MCP server (`factory_status`) |
-| `demand.json` | `console/dispatch/src/poll.rs` of `tehas dispatch`, at every real poll | `console/ops/src/health.rs` |
-| `disk.json` | `console/ops/src/disk.rs` with `--publish`, run hourly by `tehasbot clean` ([`tehas disk`](#tehas-disk)) | the MCP server (`factory_disk`) |
-| `platform.json` | `console/src/platform.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.platform` |
-| `rukas.json` | `console/ops/src/rukas.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.harness` |
 | `previews.json` | `console/src/preview/list.rs` of `tehasbot preview` ([tehasbot preview](/tools-clean#tehasbot-preview)) | `host/fun/factory/tehas-factory-previews.*`; `console/ops/src/health.rs`, `console/src/status.rs`, which answers it as `previews` |
 | `plugins.json` | `console/ops/src/plugin/update.rs` of `tehas update`: each ready plugin granted `menu` or the bare v1 word `view`, its label and the views the menu lists ([The plugins menu](/plugins#the-plugins-menu)); none while the feature is off | `host/fun/dock.js`, the dock's plugins menu |
-| `cycles/<n>.json` | the store's `publish`, one file per running cycle and the last that finished | the pages that read `running.json` (the plain dashboard's console island, `host/fun/console-tabs.js`) draw the same view; no page asks for the file by its own path |
 | `console-<n>.txt` | `console` (`console/src/tail.rs`), started by the cycle's watch (`console/cycle/src/watch.rs`) | `host/fun/factory/tehas-factory-tail.js`, by the name in `running.json`, and the console of the MCP server (`factory_console`) |
-| `console-<n>.txt.now` | the cycle's watch (`console/cycle/src/watch.rs`), the two lines of the console's status line | `console/cycle/src/watch.rs` and the record of the cycle that ended |
 
-Two of these the edge serves outside `/live/`: `/health` and `/healthz`
-rewrite to `/health.json` and answer 503 with the same body while
-`health.down` is there. Neither is read through `/live/` by a page.
+These stand in the same folder and are not served: under `/live/` each answers
+404. No page reads them; the programs named here read them from the disk.
+
+- `disk.json`: `console/ops/src/disk.rs` with `--publish`, run hourly by
+  `tehasbot clean` ([`tehas disk`](#tehas-disk)), writes it; the MCP server
+  (`factory_disk`) reads it.
+- `health.down`: the store's `publish` makes it before a `fail` health report
+  (and takes it back when that report cannot be written) and removes it after
+  any other; the docs server looks for it on the disk and answers `/health` and
+  `/healthz` with 503 while it is there.
+- `dispatch.json`: `console/dispatch/src/poll.rs` of `tehas dispatch` writes
+  it, through the store's `publish` ([tehas dispatch](/tools-dispatch#tehas-dispatch));
+  `console/ops/src/health.rs`, `console/src/queue.rs`,
+  `console/analytics/src/sample.rs` and the MCP server (`factory_status`) read
+  it.
+- `demand.json`: `console/dispatch/src/poll.rs` of `tehas dispatch` writes it
+  at every real poll; `console/ops/src/health.rs` reads it.
+- `platform.json`: `console/src/platform.rs`, run by `tehasbot status`, writes
+  it; `console/ops/src/health.rs` reads it and answers it as `checks.platform`.
+- `rukas.json`: `console/ops/src/rukas.rs`, run by `tehasbot status`, writes
+  it; `console/ops/src/health.rs` reads it and answers it as `checks.harness`.
+- `cycles/<n>.json`: the store's `publish` writes one file per running cycle
+  and the last that finished. Pages draw the same view from `running.json`.
+- `console-<n>.txt.now`: the cycle's watch (`console/cycle/src/watch.rs`)
+  writes the two lines of the console's status line; the watch and the record
+  of the cycle that ended read it.
+
+Outside `/live/` the edge answers `/health` and `/healthz` with `health.json`,
+and with status 503 and the same body while `health.down` is there.
 
 ## The host bridge
 

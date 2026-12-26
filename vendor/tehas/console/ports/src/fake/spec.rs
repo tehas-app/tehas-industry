@@ -658,6 +658,14 @@ impl ChangeSpec {
         self
     }
 
+    /// Its last note on a file edited at `at`.
+    pub fn note_edited(mut self, at: At) -> Self {
+        if let Some(n) = self.notes.last_mut() {
+            n.edited = Some(at);
+        }
+        self
+    }
+
     /// The site holds no author for it: the digest's author and its
     /// relation answer as they do for a change the site gives no person
     /// for, whatever `author` was given beside this.

@@ -11273,8 +11273,10 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
             return 1;
         }
     }
-    let (unknown, unread) =
-        unknown_keys(&tree, &PathBuf::from(instance_dir()).join("instance.env"));
+    let (unknown, unread) = unknown_keys(
+        &tree,
+        &kept::INSTANCE_ENV.within(Path::new(&instance_dir())),
+    );
     for key in unknown {
         tell(&format!(
             "WARN: {}/instance.env sets {key}, which {target} does not know",
@@ -11409,7 +11411,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "carry.rs",
-        "0da47524395d720e21b07ad4046e4debd0a1b1f84f798675c24d4841efe52184",
+        "29c07d3ab6412bfc8141d0f4124e92bd1e8a8d55121913e592a24cf79e8a4f57",
     ),
     (
         "checkout.rs",
@@ -11425,11 +11427,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "87600a8e478298c1410d9ea2ba2cfdc9c71778cdeef7f4385931bc70d47a8cca",
+        "e1accd9c179ac89af9c9a0322fe56b54bc024da55b9539f7da3a86b15dcb31ab",
     ),
     (
         "finish.rs",
-        "ed0374d21ba0b607e4ee1937ef9f53436292787828c6bac38a2d6cadf3951fec",
+        "abfa32bba6bf18961e1a693f021f46416015831639be81a039bc0d0fcceaacb1",
     ),
     (
         "host.rs",
@@ -11437,7 +11439,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "judge.rs",
-        "1f63219e906cd2579d3735da9f1d5ff1d82b2fca3f168b567c5f686f27fa6558",
+        "39c68038a6c9b475d79d68e0c36ac6b53ffbbb9ba33ab9b80e6cca551ba085fb",
     ),
     (
         "kit.rs",
@@ -11461,7 +11463,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "pi.rs",
-        "afd0e17c48149fbbbb0c3574d742debde8c2d1829f7d5c14f3821bf0062dd50d",
+        "4d8e7e46a2a85984f6fb6e42a58819c2ee492e757af89887fb244d974579e72d",
     ),
     (
         "programs.rs",
@@ -11477,7 +11479,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "release.rs",
-        "b4c4bef5b7f2c3df4212c2cb86f2f3341b89d44331463a4ef4d26508d9b12bba",
+        "eb31f7399bce3e64553a138dd66624a835e6ac40b00e10e64592f9dd7da21d09",
     ),
     (
         "report.rs",
@@ -11489,7 +11491,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "root.rs",
-        "1c481781fda28f5a282a24822ec45df3f35e61d188e3ca57d491ccc36069420b",
+        "3773ff87fc5a3883091fcb87cb6c660e8993895c9c8fbb1672bc6a19591ea317",
     ),
     (
         "run.rs",
@@ -11521,7 +11523,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "way.rs",
-        "121814b85c4ff78ae82841d7ca286c2999a419f2104fd822760064d99d9dca7c",
+        "0e1fffa106fe23a44bc470876ea649e61185c11439d9ff90e4da6175200b8ff0",
     ),
 ];
 

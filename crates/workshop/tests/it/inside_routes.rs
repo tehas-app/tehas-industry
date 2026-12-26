@@ -102,7 +102,7 @@ impl Got {
 }
 
 const NO_CACHE: &str = "no-cache";
-const PRIVATE: &str = "private, no-store";
+pub(crate) const PRIVATE: &str = "private, no-store";
 
 /// An answer written down whole, which a cache may keep as `kept` says.
 fn answer(status: u16, kept: &str, kind: &str, body: String) -> Got {
@@ -153,7 +153,7 @@ fn page(kept: &str, body: String) -> Got {
     got.with("content-security-policy", POLICY)
 }
 
-fn not_a_reader(kept: &str) -> Got {
+pub(crate) fn not_a_reader(kept: &str) -> Got {
     let title = "Your account cannot read this factory's repository.";
     refusal(403, kept, "not-a-reader", title)
 }
@@ -182,6 +182,9 @@ fn bar(login: Option<&str>, links: &[(&str, &str)]) -> Shell {
     });
     Shell::bar(login, entries.collect()).of_account(login.map(|_| ACCOUNT))
 }
+
+/// The header in which a page names its person.
+pub(crate) const NAMED: &str = "x-industry-login";
 
 /// Whether the workshop's answer is `was` and the program's `is`, each whole. Then
 /// the first becomes the second.
@@ -450,7 +453,7 @@ pub(crate) const FAILED_SIGN_IN: Known = Known {
         is && {
             ours.set("content-type", "text/html; charset=utf-8");
             ours.set("content-security-policy", POLICY);
-            ours.set("cache-control", "no-store");
+            ours.set("cache-control", PRIVATE);
             ours.set("vary", "accept");
             ours.body = page;
             true
@@ -554,7 +557,14 @@ pub(crate) const ENDED_BY_THE_CODE_HOST: Known = Known {
     ],
     undo: |asked, ours, theirs| {
         let title = "GitHub does not accept your sign-in. Sign in again.";
-        let was = refusal(401, NO_CACHE, "sign-in", title);
+        // The workshop marks it as it does every answer to somebody signed in. That is
+        // no difference where the program leads to the sign-in, which nobody keeps, and
+        // is taken out before this where it does not.
+        let kept = match asked.handler {
+            Handler::HostTicketPage => PRIVATE,
+            _ => NO_CACHE,
+        };
+        let was = refusal(401, kept, "sign-in", title);
         // To nobody both say the same.
         let nobody = asked.plain.map(|[_, theirs]| unmarked(theirs));
         nobody.is_some_and(|nobody| instead(ours, theirs, &was, nobody))
@@ -792,7 +802,7 @@ const DATA_OF_ONE: &[Handler] = &[
 ];
 
 /// The presses of one factory.
-const PRESSES_OF_ONE: &[Handler] = &[
+pub(crate) const PRESSES_OF_ONE: &[Handler] = &[
     Handler::PressMilestone,
     Handler::TicketAct,
     Handler::MoveQueue,
@@ -876,41 +886,21 @@ pub(crate) const NO_VIEW_YET: Known = Known {
     },
 };
 
+/// The answer to a press while it is not known whether who presses may, of the
+/// workshop, which is side 0, and of the program.
+pub(crate) fn press_in_doubt(side: usize) -> Got {
+    let (status, kind) = [(502, "bad-gateway"), (503, "unsure")][side];
+    refusal(status, PRIVATE, kind, PRESS_IN_DOUBT)
+}
+
 pub(crate) const PRESS_AWAITED: Known = Known {
     name: "a press while a right is awaited",
     why: "the program passes on what industry says to its call, by the status and the \
           kind of the calls; the sentence is the workshop's own and nothing is done",
     on: PRESSES_OF_ONE,
-    undo: |asked, ours, theirs| {
-        let was = refusal(502, PRIVATE, "bad-gateway", PRESS_IN_DOUBT);
-        let is = refusal(503, PRIVATE, "unsure", PRESS_IN_DOUBT);
-        asked.of == FACTORY && instead(ours, theirs, &was, is)
-    },
-};
-
-pub(crate) const PRESS_OF_NONE: Known = Known {
-    name: "a press on a name of no factory, while a right is awaited",
-    why: "the workshop says of every name that it could not be checked; the program \
-          asks industry for a press of a factory alone, and says that there is none \
-          of this name; nothing is done at both",
-    on: PRESSES_OF_ONE,
-    undo: |asked, ours, theirs| {
-        let was = refusal(502, PRIVATE, "bad-gateway", PRESS_IN_DOUBT);
-        let is = none_of(asked.handler, PRIVATE);
-        [SECOND, NONE].contains(&asked.of) && instead(ours, theirs, &was, is)
-    },
-};
-
-pub(crate) const PRESS_NOT_REACHED: Known = Known {
-    name: "a press of a factory that is not reached",
-    why: "industry has no press of a factory for which it asks nobody, so the program \
-          has none either; the workshop says that it could not be checked, and nothing \
-          is done at both",
-    on: PRESSES_OF_ONE,
-    undo: |asked, ours, theirs| {
-        let was = refusal(502, PRIVATE, "bad-gateway", PRESS_IN_DOUBT);
-        let is = none_of(asked.handler, PRIVATE);
-        asked.of == NOBODYS && instead(ours, theirs, &was, is)
+    undo: |_, ours, theirs| {
+        // It is the same whatever name is asked for.
+        instead(ours, theirs, &press_in_doubt(0), press_in_doubt(1))
     },
 };
 
@@ -991,7 +981,7 @@ pub(crate) const DOT_AT_THE_END: Known = Known {
             while cut(&mut was.body, "<a href=\"//", "</a>") {}
         }
         // Its ages may have counted on since.
-        if between(&was.body, &ours.body, &ours.body) {
+        if between(asked.handler, [&was.body, &ours.body, &ours.body]) {
             was.body.clone_from(&ours.body);
         }
         instead(ours, theirs, &was, no_site())
@@ -1054,62 +1044,55 @@ pub(crate) const SET_OF_NO_USE: Known = Known {
     },
 };
 
-pub(crate) const COLOURS: Known = Known {
-    name: "OPEN: the colour of a model",
-    why: "the workshop keeps the colours in its store from the first read \
-          on, and the program in its memory from the first page on",
-    on: &[
-        Handler::Landing,
-        Handler::UsageJson,
-        Handler::FactoryPage,
-        Handler::FactoryUsage,
-    ],
-    undo: |_, ours, theirs| {
-        let same = colours_in_order(&ours.body) == colours_in_order(&theirs.body);
-        let is = same && ours.body != theirs.body;
-        if is {
-            ours.body = theirs.body.clone();
-        }
-        is
-    },
-};
+/// The routes of the sign-in. Whatever they answer has a code, a state, a nonce or a
+/// session in it, or may have one in the address it was asked by.
+pub(crate) const OF_THE_SIGN_IN: [Handler; 6] = [
+    Handler::AuthSignin,
+    Handler::AuthCallback,
+    Handler::AuthSignout,
+    Handler::AuthPass,
+    Handler::AuthFrame,
+    Handler::AuthTake,
+];
 
-/// `body` with the colours of its models numbered as they come in it, and the
-/// one that several share as it is.
-fn colours_in_order(body: &str) -> String {
-    let (mut seen, mut out, mut rest) = (Vec::new(), String::new(), body);
-    let is = |at: usize, rest: &str| {
-        let digit = rest.as_bytes().get(at + 1).is_some_and(u8::is_ascii_digit);
-        // In a page, and in a page's part within JSON.
-        let class = ["swatch ", "class=\"", "class=\\\""];
-        digit && class.iter().any(|c| rest[..at].ends_with(c))
-    };
-    while let Some((at, _)) = rest.match_indices('m').find(|(at, _)| is(*at, rest)) {
-        out.push_str(&rest[..=at]);
-        let (slot, after) = rest[at + 1..].split_at(1);
-        if slot != "0" && !seen.contains(&slot) {
-            seen.push(slot);
-        }
-        let place = seen.iter().position(|s| *s == slot);
-        out += &place.map_or("0".to_owned(), |n| format!("{}", n + 1));
-        rest = after;
-    }
-    out + rest
+/// Whether `got` begins a sign-in: it leads away with a mark for the browser, as a page
+/// of the chat or of a factory's own site does too.
+fn begins(got: &Got) -> bool {
+    let sets = got.header("set-cookie");
+    got.status == 303 && sets.is_some_and(|set| set.contains("<nonce>"))
 }
 
-/// What no cache keeps of the workshop's, where the program lets one ask again.
+/// Whether the program lets nobody keep its answer to `asked`: a route of the sign-in's
+/// that both have, or an answer that begins one.
+fn is_nobodys_to_keep(asked: Asked<'_>, ours: &Got, theirs: &Got) -> bool {
+    OF_THE_SIGN_IN.contains(&asked.handler) && ours.status != 404 || begins(theirs)
+}
+
+/// What no cache keeps of the workshop's, where the program lets one ask again. Never
+/// an answer of the sign-in, which the program lets nobody keep either.
 fn kept_less(asked: Asked<'_>, ours: &mut Got, theirs: &mut Got) -> bool {
-    use Handler::{AuthCallback, AuthFrame, AuthPass, AuthSignin, AuthTake, Health};
-    let own = matches!(
-        asked.handler,
-        AuthCallback | AuthFrame | AuthPass | AuthSignin | AuthTake | Health
-    ) || ours.status >= 300;
+    let own = asked.handler == Handler::Health || ours.status >= 300;
+    let own = own && !is_nobodys_to_keep(asked, ours, theirs);
     let is = !matches!(asked.who, Who::Nobody | Who::Visitor)
         && own
         && ours.header("cache-control") == Some(PRIVATE)
         && theirs.header("cache-control") == Some(NO_CACHE);
     if is {
         ours.set("cache-control", NO_CACHE);
+    }
+    is
+}
+
+/// What nobody keeps of the program's sign-in, where the workshop lets one ask again:
+/// its own routes, and the way to it that a page of the chat or of a factory's own
+/// site answers, with the mark of its browser.
+fn kept_by_nobody(asked: Asked<'_>, ours: &mut Got, theirs: &mut Got) -> bool {
+    let is = is_nobodys_to_keep(asked, ours, theirs)
+        && ours.status == theirs.status
+        && ours.header("cache-control") == Some(NO_CACHE)
+        && theirs.header("cache-control") == Some(PRIVATE);
+    if is {
+        ours.set("cache-control", PRIVATE);
     }
     is
 }
@@ -1127,16 +1110,44 @@ fn unmarked(theirs: &Got) -> Got {
 const EVERY_FACTORY: &str = "This factory's pages are for those who may read its repository or, \
                              where it has none, for the people on its list.";
 
+/// What a press on the milestones of a name without any is answered where the right is
+/// known, of the workshop, which is side 0, and of the program.
+pub(crate) fn no_milestones(side: usize) -> Got {
+    let title = "There is nothing here by that name.";
+    [nothing(PRIVATE), refusal(404, PRIVATE, "not-found", title)][side].clone()
+}
+
 /// How the program may answer otherwise than the workshop. A difference that is
 /// not here fails the test, and so does one here that is gone.
 const KNOWN: &[Known] = &[
     Known {
+        name: "a press on the milestones of a name that has none",
+        why: "the workshop answers with the text of a page, of which the page's script \
+              could say no more than that the press failed; the program hands on the \
+              answer of the calls, whose title the script shows",
+        on: &[Handler::PressMilestone],
+        undo: |asked, ours, theirs| {
+            // Of a name without milestones, by somebody whose right to it is known.
+            asked.method == "POST"
+                && [OFF, NONE].contains(&asked.of)
+                && instead(ours, theirs, &no_milestones(0), no_milestones(1))
+        },
+    },
+    Known {
         name: "what no cache keeps",
         why: "the workshop marks every answer to somebody signed in, and the \
-              program its pages and their data: not a refusal, the sign-in or \
-              the word that it is there",
+              program its pages and their data and the sign-in: not a refusal \
+              or the word that it is there",
         on: &[],
         undo: kept_less,
+    },
+    Known {
+        name: "what nobody keeps of the sign-in",
+        why: "an answer of the sign-in, or the address it was asked by, has a code, a \
+              state, a nonce or a session in it, so the program lets no browser keep \
+              one; the workshop says so to somebody signed in alone",
+        on: &[],
+        undo: kept_by_nobody,
     },
     Known {
         name: "the chat of no factory",
@@ -1324,17 +1335,21 @@ pub(crate) fn settled(
     met.map(|known| known.name).collect()
 }
 
-/// `body` in the pieces between its ages, and the ages: how many seconds something
-/// has waited or is old, which the data of a page counts by the clock.
-fn ages(body: &str) -> (Vec<&str>, Vec<u64>) {
-    const AGES: [&str; 2] = ["\"age\":", "\"waiting\":"];
+/// What the answer of `handler` counts by the clock, in whole seconds: how old the
+/// queue is, and how long each row has waited. No other answer counts anything.
+fn counted(handler: Handler) -> Option<&'static str> {
+    match handler {
+        Handler::Queue => Some("\"age\":"),
+        Handler::Waits => Some("\"waiting\":"),
+        _ => None,
+    }
+}
+
+/// `body` in the pieces between its ages, and the ages: the numbers after `name`.
+fn ages<'a>(body: &'a str, name: &str) -> (Vec<&'a str>, Vec<u64>) {
     let (mut pieces, mut all, mut rest) = (Vec::new(), Vec::new(), body);
-    let next = |rest: &str| {
-        let ends = AGES.iter().filter_map(|a| Some(rest.find(a)? + a.len()));
-        ends.min()
-    };
-    while let Some(at) = next(rest) {
-        let (before, after) = rest.split_at(at);
+    while let Some(at) = rest.find(name) {
+        let (before, after) = rest.split_at(at + name.len());
         let digits = after.bytes().take_while(u8::is_ascii_digit).count();
         pieces.push(before);
         all.extend(after[..digits].parse::<u64>());
@@ -1344,15 +1359,27 @@ fn ages(body: &str) -> (Vec<&str>, Vec<u64>) {
     (pieces, all)
 }
 
-/// Whether two bodies are the same but for their ages.
-fn differ_by_age(ours: &str, theirs: &str) -> bool {
-    ours != theirs && ages(ours).0 == ages(theirs).0
+/// Whether two answers of `handler`, the workshop's and then the program's, are the
+/// same but for ages, each of which is one second more in the second at most.
+fn a_second_apart(handler: Handler, ours: &str, theirs: &str) -> bool {
+    let Some(name) = counted(handler) else {
+        return false;
+    };
+    let [ours, theirs] = [ours, theirs].map(|body| ages(body, name));
+    let mut all = ours.1.iter().zip(&theirs.1);
+    ours.0 == theirs.0
+        && ours.1.len() == theirs.1.len()
+        && all.all(|(ours, theirs)| (*ours..=ours + 1).contains(theirs))
 }
 
-/// Whether `theirs`, asked after `first` and before `then`, has no age that is not
-/// between theirs: the clock went on, and nothing else is different.
-fn between(first: &str, theirs: &str, then: &str) -> bool {
-    let [first, theirs, then] = [first, theirs, then].map(ages);
+/// Whether the second of three answers of `handler`, asked one after the other, has
+/// no age that is not between those of the first and the last: the clock went on,
+/// and nothing else is different.
+fn between(handler: Handler, asked: [&str; 3]) -> bool {
+    let Some(name) = counted(handler) else {
+        return false;
+    };
+    let [first, theirs, then] = asked.map(|body| ages(body, name));
     let same = first.0 == theirs.0 && theirs.0 == then.0;
     let counts = [&first, &theirs, &then].map(|(_, all)| all.len());
     let mut all = first.1.iter().zip(&theirs.1).zip(&then.1);
@@ -1403,6 +1430,15 @@ pub(crate) enum SignsIn {
     Provider,
     /// The workshop, over its socket, as in a program that runs.
     Industry,
+}
+
+/// The `cookie` of [`PERSON`], and beside it their name where `method` does more than
+/// read: so a page of theirs sends each of its presses.
+fn of_its_person<'c>(method: &str, cookie: &'c Option<String>) -> Vec<(&'c str, &'c str)> {
+    let cookie = cookie.as_deref().map(|c| ("cookie", c));
+    let named = cookie.filter(|_| !["GET", "HEAD"].contains(&method));
+    let named = named.map(|_| (NAMED, PERSON));
+    cookie.into_iter().chain(named).collect()
 }
 
 /// The two in front of one workshop, and what was found of them.
@@ -1611,7 +1647,8 @@ impl Both {
             .await
     }
 
-    /// The answer of one `side` alone to a press of [`FACTORY`] that says `says`.
+    /// The answer of one `side` alone to a press at `path` of `site` that says `says`,
+    /// by a page of [`PERSON`]'s.
     pub(crate) async fn press(
         &self,
         (side, site): (usize, Site),
@@ -1619,15 +1656,27 @@ impl Both {
         cookie: &Option<String>,
         says: &'static str,
     ) -> Got {
-        let at = host(site, FACTORY);
+        let asked = ("POST", host(site, FACTORY), path);
+        self.ask_one(side, asked, cookie, says).await
+    }
+
+    /// The answer of one `side` alone to `method` at `path` of the host `at`, as a page
+    /// of [`PERSON`]'s asks it.
+    pub(crate) async fn ask_one(
+        &self,
+        side: usize,
+        (method, at, path): (&str, String, &str),
+        cookie: &Option<String>,
+        says: &'static str,
+    ) -> Got {
         let origin = format!("https://{at}");
         let mut with = vec![
             ("origin", origin.as_str()),
             ("content-type", "application/json"),
             ("x-viewer", "w0123456789abcdef01234567"),
         ];
-        with.extend(cookie.as_deref().map(|c| ("cookie", c)));
-        let asked = ("POST", at.as_str(), path);
+        with.extend(of_its_person(method, cookie));
+        let asked = (method, at.as_str(), path);
         ask_saying(self.addrs()[side], asked, &with, says).await.got
     }
 
@@ -1655,7 +1704,8 @@ impl Both {
     }
 
     /// The same, where each side is asked by its own of `paths`, which name what
-    /// that side made up. Of `more` a header with no value is not sent at all.
+    /// that side made up. Of `more` a header with no value is not sent at all. Whatever
+    /// does more than read names its person, as each page of theirs does.
     pub(crate) async fn ask_each(
         &mut self,
         (at, f): (&str, &str),
@@ -1674,15 +1724,16 @@ impl Both {
                 ("content-type", "application/json"),
                 ("x-viewer", "w0123456789abcdef01234567"),
             ];
-            with.extend(cookie.as_deref().map(|c| ("cookie", c)));
+            with.extend(of_its_person(method, cookie));
             with.retain(|(name, _)| more.iter().all(|(other, _)| other != name));
             with.extend(more.iter().filter(|(_, value)| !value.is_empty()));
             two.push(ask_saying(addr, (method, at, path), &with, self.says).await);
-            // A second may turn between the two questions. Then the workshop is asked
-            // again, and the program's age has to be between its two answers.
+            // A second may turn between the two questions. Then the program's age is one
+            // more. The workshop is asked again, and it has to be between its two answers.
             if let [ours, theirs] = &mut two[..]
                 && method == "GET"
-                && differ_by_age(&ours.got.body, &theirs.got.body)
+                && ours.got.body != theirs.got.body
+                && a_second_apart(handler, &ours.got.body, &theirs.got.body)
             {
                 if let (Some(ours), Some(theirs)) = (&cookies[0], &cookies[1]) {
                     let theirs = ("cookie", theirs.as_str());
@@ -1692,7 +1743,7 @@ impl Both {
                 let addr = self.r.w.addr;
                 let then = ask_saying(addr, (method, at, path), &with, self.says).await;
                 let [first, last] = [&ours.got.body, &then.got.body];
-                if between(first, &theirs.got.body, last) {
+                if between(handler, [first, &theirs.got.body, last]) {
                     ours.got.body.clone_from(&theirs.got.body);
                 }
             }
@@ -1762,6 +1813,80 @@ impl Both {
         }
         out
     }
+}
+
+/// The presses that the tests of a doubt and of the names go through are all there are:
+/// every route of the program's table that takes a `POST`, but for the sign-in's and
+/// the one of the senders, whose calls are no person's.
+#[test]
+fn the_presses_of_one_factory_are_all_the_program_has() {
+    let routes = Site::ALL.into_iter().flat_map(core_routes);
+    let presses = routes.filter(|r| r.registration.methods.admits("POST"));
+    let named = |of: &mut dyn Iterator<Item = Handler>| -> BTreeSet<String> {
+        of.map(|handler| format!("{handler:?}")).collect()
+    };
+    let others = [
+        Handler::AuthSignout,
+        Handler::AuthOther,
+        Handler::PostMessage,
+    ];
+    let mut presses = presses.map(|r| r.handler).filter(|h| !others.contains(h));
+    assert_eq!(
+        named(&mut PRESSES_OF_ONE.iter().copied()),
+        named(&mut presses)
+    );
+}
+
+/// Nobody keeps an answer of the program's sign-in, whoever asks and whatever it says,
+/// nor one by which a page begins a sign-in. Each side is held to its own header, since
+/// two that are the same can both be wrong: the workshop lets nobody keep what it says
+/// to somebody signed in, and has nobody signed in ask again.
+#[tokio::test]
+async fn an_answer_of_the_sign_in_has_the_header_it_must_have_at_each() {
+    let mut wrong = String::new();
+    for who in [Who::Nobody, Who::Operator] {
+        let mut both = Both::of(who).await;
+        let (mut own, mut begun, mut led) = (BTreeSet::new(), 0, 0);
+        for site in Site::ALL {
+            for route in core_routes(site) {
+                let page = [Handler::ChatPage, Handler::HostTicketPage].contains(&route.handler);
+                let of_it = OF_THE_SIGN_IN.contains(&route.handler);
+                if !(of_it || page && who == Who::Nobody) {
+                    continue;
+                }
+                let (method, path) = request_of(&route, FACTORY);
+                let asked = (route.handler, method, &*path);
+                let cookies = both.cookies(site).await;
+                let [ours, theirs] = both.ask_at((site, FACTORY), asked, &cookies, &[]).await;
+                if of_it {
+                    own.insert(format!("{:?}", route.handler));
+                } else {
+                    assert!(begins(&theirs), "{site:?} {path}: {theirs:?}");
+                    begun += 1;
+                }
+                led += usize::from(theirs.status == 303);
+                // It ends the sign-in of every site.
+                if route.handler == Handler::AuthSignout {
+                    both.program.stop().await;
+                    both = Both::of(who).await;
+                }
+                let must = match who {
+                    Who::Nobody => [NO_CACHE, PRIVATE],
+                    _ => [PRIVATE, PRIVATE],
+                };
+                for (got, must) in [ours, theirs].iter().zip(must) {
+                    if got.header("cache-control") != Some(must) || got.header("etag").is_some() {
+                        let _ = writeln!(wrong, "{who:?} {site:?} {path}, not {must}: {got:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(own.len(), OF_THE_SIGN_IN.len(), "{own:?}");
+        assert_eq!(begun, if who == Who::Nobody { 4 } else { 0 });
+        assert!(led > 0, "{who:?} was led nowhere");
+        both.program.stop().await;
+    }
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 #[tokio::test]
@@ -2155,7 +2280,7 @@ enum Word {
 
 /// From now on the workshop knows the second factory, of which nobody has asked
 /// yet who may read it.
-fn know_the_second(both: &Both) {
+pub(crate) fn know_the_second(both: &Both) {
     both.r.w.app.set_known(workshop_sync::Known {
         factories: [FACTORY, OFF, SECOND].map(str::to_owned).into(),
         repos: [(FACTORY, REPO), (SECOND, "acme/second")]
@@ -2366,13 +2491,42 @@ async fn a_factory_that_is_not_reached_is_opened_by_no_program() {
 /// An age is one that counted on between the two asks, or a difference.
 #[test]
 fn an_age_is_let_through_only_between_two_answers() {
-    let of = |n: u64| format!("[{{\"waiting\":{n},\"age\":7}}]");
-    assert!(between(&of(0), &of(1), &of(1)));
-    assert!(between(&of(0), &of(0), &of(1)));
+    let of = |n: u64| format!("[{{\"issue\":7,\"waiting\":{n}}}]");
+    let between = |all: [&str; 3]| between(Handler::Waits, all);
+    assert!(between([&of(0), &of(1), &of(1)]));
+    assert!(between([&of(0), &of(0), &of(1)]));
     for (first, theirs, then) in [(0, 1, 0), (1, 0, 1), (0, 2, 1)] {
-        assert!(!between(&of(first), &of(theirs), &of(then)));
+        assert!(!between([&of(first), &of(theirs), &of(then)]));
     }
-    assert!(differ_by_age(&of(0), &of(1)));
-    assert!(!differ_by_age(&of(0), "[]"));
-    assert!(!between(&of(0), "[{\"waiting\":null,\"age\":7}]", &of(1)));
+    assert!(!between([
+        &of(0),
+        "[{\"issue\":7,\"waiting\":null}]",
+        &of(1)
+    ]));
+}
+
+/// The program is asked second, so its age may be one second more, and not two, nor
+/// less. All else is the same, and an answer that counts nothing is so whole.
+#[test]
+fn an_age_is_one_second_more_at_most() {
+    let of = |age: &str, held: u8| format!("{{{age}\"held\":{held},\"waiting\":3}}");
+    let was = of("\"age\":1,", 5);
+    let is = |handler, theirs: &str| a_second_apart(handler, &was, theirs);
+    assert!(is(Handler::Queue, &was));
+    assert!(is(Handler::Queue, &of("\"age\":2,", 5)));
+    for (age, held) in [
+        ("\"age\":3,", 5),
+        ("\"age\":0,", 5),
+        ("\"age\":2,", 6),
+        ("\"age\":null,", 5),
+        ("", 5),
+    ] {
+        assert!(!is(Handler::Queue, &of(age, held)), "{age} {held}");
+    }
+    let waits = was.replace("\"waiting\":3", "\"waiting\":4");
+    assert!(!is(Handler::Queue, &waits));
+    assert!(is(Handler::Waits, &waits));
+    for other in [Handler::Waits, Handler::Lines, Handler::UsageJson] {
+        assert!(!is(other, &of("\"age\":2,", 5)), "{other:?}");
+    }
 }

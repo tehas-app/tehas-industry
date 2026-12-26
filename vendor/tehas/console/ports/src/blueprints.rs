@@ -224,10 +224,12 @@ pub struct BlueprintDelta {
     pub blueprints: Vec<BlueprintChange>,
     /// The comments that changed, each with its blueprint.
     pub comments: Vec<(BlueprintNo, Comment)>,
-    /// Where the next delta starts: after the last change it holds.
+    /// Where the next delta starts: after the last change read. It carries a
+    /// change held back that the list went on past.
     pub next: Cursor,
-    /// More changes wait past `next`: the bound cut this delta. A component
-    /// answers false when none wait.
+    /// More is still to be read: the bound cut this delta, one is held back
+    /// for a later read, or the lists were not read to their end. A component
+    /// answers false when nothing is.
     #[serde(default)]
     pub more: bool,
 }
@@ -317,7 +319,10 @@ pub trait Blueprints: Reports + Cites {
     /// first. `bound` counts both lists together. Past it, a page of the
     /// first changes with `more`, and a `next` that resumes after the last
     /// change of either list: never `unread` of `cut`. A page with `more` holds
-    /// at most `bound` changes and never none; it may hold fewer.
+    /// at most `bound` changes. It may hold fewer, or none: where the next
+    /// change is held back, or where all that was read is passed over. Its
+    /// `next` may then be where the read began or another. A change held back
+    /// comes with a later read, also after newer ones.
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta>;
 }
 

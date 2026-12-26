@@ -2,9 +2,11 @@
 //! browser's request to what is written, beside the workshop's own page. Each side
 //! presses in a workshop of its own, since a press changes what the next one finds.
 
+use interface_pages::routes::{Handler, Site as PageSite, core_routes};
+
 use super::*;
 use crate::inside::Program;
-use crate::inside_routes::session_on;
+use crate::inside_routes::{NAMED, session_on};
 
 const HOST: &str = "acme-web-host.example.org";
 const SITES: [&str; 3] = [LANDING, CHAT, HOST];
@@ -98,7 +100,7 @@ impl Page {
     /// `p` as the page sends it.
     async fn press(&self, p: &Press) -> Whole {
         let origin = format!("https://{}", p.web.0);
-        let mut headers = vec![("origin", &*origin), ("content-type", "application/json")];
+        let mut headers = vec![("origin", &*origin), JSON, OWN];
         headers.extend(p.window.map(|w| ("x-viewer", w)));
         self.send(p, &headers).await
     }
@@ -168,6 +170,44 @@ async fn a_press_that_is_done_is_the_same_from_both() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// A known difference: a press that names nobody. Industry promises in its contract
+/// that one is taken, and the program carries none out: each page of its own names its
+/// person. Every press of every site is here.
+#[tokio::test]
+async fn a_press_that_names_nobody_is_done_by_the_workshop_alone() {
+    use Handler::{AuthOther, AuthSignout, PostMessage};
+    let all = good();
+    let routes = PageSite::ALL.into_iter().zip(SITES).flat_map(|(site, at)| {
+        let presses = core_routes(site).into_iter();
+        let presses =
+            presses.filter(|r| !matches!(r.handler, AuthSignout | AuthOther | PostMessage));
+        let presses = presses.filter(|r| r.registration.methods.admits("POST"));
+        presses.map(move |r| {
+            let path = r.registration.prefix.as_str();
+            (at, path.replace("{factory}", FACTORY).replace("{n}", "9"))
+        })
+    });
+    let routes: BTreeSet<_> = routes.collect();
+    let here: BTreeSet<_> = all.iter().map(|p| p.web.clone()).collect();
+    assert_eq!(here, routes);
+    for p in all {
+        let (ours, theirs) = (Page::by(By::Workshop).await, Page::by(By::Program).await);
+        let before = ours.left();
+        assert_eq!(theirs.left(), before);
+        let origin = format!("https://{}", p.web.0);
+        let mut headers = vec![("origin", &*origin), JSON];
+        headers.extend(p.window.map(|w| ("x-viewer", w)));
+        let got = ours.send(&p, &headers).await;
+        assert_eq!(got.0, 200, "{p:?}: {got:?}");
+        assert_ne!(ours.left(), before, "{p:?} did nothing");
+        let got = theirs.send(&p, &headers).await;
+        assert_eq!((got.0, &got.2["title"]), (400, &json!(NOBODYS)), "{p:?}");
+        assert_eq!(theirs.left(), before, "{p:?}");
+        ours.stop().await;
+        theirs.stop().await;
+    }
+}
+
 /// The `Origin` headers of what is no page of `p`'s site: none, one that is no
 /// address, and those of another website, of another site of ours, and of the
 /// site by another way.
@@ -192,10 +232,19 @@ fn from<'h>(origins: &'h [String], more: &[(&'h str, &'h str)]) -> Vec<(&'h str,
 }
 
 const JSON: (&str, &str) = ("content-type", "application/json");
+/// Whose page it is, as each page says with its press.
+const OWN: (&str, &str) = (NAMED, PERSON);
+/// What the program says to a press that names nobody.
+const NOBODYS: &str = "This press does not say whose page it is from, so nothing was posted. \
+                       Load the page again.";
 
 /// A press that does not come from a page of its own site does nothing, and is
 /// answered the same from both. Those of the chat, which name a window, are the
-/// next test's.
+/// next test's. Each has the name of its page's person, or the program would not ask
+/// where it comes from.
+///
+/// Another website cannot give the name. Without it nothing is done either, and the
+/// program says that alone, whatever the origin is.
 #[tokio::test]
 async fn a_press_from_elsewhere_does_nothing_at_both() {
     let pages = [Page::by(By::Workshop).await, Page::by(By::Program).await];
@@ -203,13 +252,18 @@ async fn a_press_from_elsewhere_does_nothing_at_both() {
     let mut wrong = String::new();
     for p in good().into_iter().filter(|p| p.window.is_none()) {
         for origins in elsewhere(&p) {
-            let headers = from(&origins, &[JSON]);
+            let headers = from(&origins, &[JSON, OWN]);
             let ours = pages[0].send(&p, &headers).await;
             let theirs = pages[1].send(&p, &headers).await;
             assert_eq!((ours.0, theirs.0), (403, 403), "{origins:?} {p:?}");
             if ours != theirs {
                 wrong += &format!("{origins:?} {p:?}:\n  {ours:?}\n  {theirs:?}\n");
             }
+            let headers = from(&origins, &[JSON]);
+            let ours = pages[0].send(&p, &headers).await;
+            let theirs = pages[1].send(&p, &headers).await;
+            assert_eq!((ours.0, theirs.0), (403, 400), "{origins:?} {p:?}");
+            assert_eq!(theirs.2["title"], NOBODYS, "{origins:?} {p:?}");
         }
     }
     assert_eq!(pages.each_ref().map(Page::left), before);
@@ -234,15 +288,19 @@ async fn a_press_of_the_chat_is_kept_to_its_site_by_both() {
         [21, 22, 23, 24].into()
     );
     for p in &chat {
-        let window = [JSON, ("x-viewer", p.window.unwrap())];
+        let window = [JSON, OWN, ("x-viewer", p.window.unwrap())];
         for origins in elsewhere(p) {
             let what = format!("{origins:?} {p:?}");
-            for (page, refused) in pages.iter().zip([400, 403]) {
-                // What a page may send anywhere without being let.
+            for (n, page) in pages.iter().enumerate() {
                 for kind in ["text/plain", "application/x-www-form-urlencoded"] {
+                    // What a page may send anywhere without being let has no name.
                     let simple = [("content-type", kind)];
                     let got = page.send(p, &from(&origins, &simple)).await;
-                    assert_eq!(got.0, refused, "{what}: {got:?}");
+                    assert_eq!(got.0, 400, "{what}: {got:?}");
+                    assert_eq!(got.2["title"] == NOBODYS, n == 1, "{what}: {got:?}");
+                    let named = [simple[0], OWN];
+                    let got = page.send(p, &from(&origins, &named)).await;
+                    assert_eq!(got.0, [400, 403][n], "{what}: {got:?}");
                 }
                 let asks = [
                     ("access-control-request-method", "POST"),
@@ -280,7 +338,7 @@ async fn nobody_is_millwright_at_the_people_s_address_of_both() {
         let page = Page::by(by).await;
         let before = page.left();
         let addr = page.program.as_ref().map_or(page.r.w.addr, |p| p.addr);
-        let own = [JSON, ("origin", &*origin)];
+        let own = [JSON, OWN, ("origin", &*origin)];
         for method in ["GET", "POST"] {
             for headers in [&[][..], &own, &[("cookie", "industry_session=made-up")]] {
                 let stream = TcpStream::connect(addr).await.unwrap();
@@ -295,6 +353,7 @@ async fn nobody_is_millwright_at_the_people_s_address_of_both() {
         assert_eq!(page.ask("GET", &queue, &[]).await.0, 200, "{by:?}");
         let got = page.send(&queue, &own).await;
         assert_eq!(got.0, 400, "{by:?}: {got:?}");
+        assert_eq!(got.2["title"], "X-Viewer is missing", "{by:?}: {got:?}");
         assert_eq!(page.left(), before, "{by:?}");
         page.stop().await;
     }

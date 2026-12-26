@@ -30,6 +30,7 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::{json, Map, Value};
+use tehas_core::kept;
 
 use super::tell;
 
@@ -38,7 +39,7 @@ pub fn verb(given: &[String]) -> u8 {
         tell("console update pi: usage: <instance> <generic settings> <provider> <model> <out>");
         return 64;
     };
-    let own = Path::new(instance).join("settings.json");
+    let own = kept::PI_SETTINGS.within(Path::new(instance));
     let (from, text) = match fs::read_to_string(&own) {
         Ok(text) => (own, Ok(text)),
         Err(_) => (
@@ -50,7 +51,7 @@ pub fn verb(given: &[String]) -> u8 {
     let settings = text
         .map_err(|_| "cannot be read".to_string())
         .and_then(|t| settings(&t, provider, model, installed.as_deref()));
-    let models_from = Path::new(instance).join("models.json");
+    let models_from = kept::MODELS.within(Path::new(instance));
     let models = fs::read_to_string(&models_from)
         .map_err(|_| "cannot be read".to_string())
         .and_then(|t| models(&t));

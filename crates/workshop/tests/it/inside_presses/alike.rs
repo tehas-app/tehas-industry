@@ -5,6 +5,8 @@
 use std::fmt::Write as _;
 use std::time::Instant;
 
+use hyper::client::conn::http1::SendRequest;
+
 use super::*;
 
 /// A name that no factory has. As long as [`FACTORY`], so that no length differs.
@@ -149,8 +151,30 @@ impl std::fmt::Display for Told {
 }
 
 impl Rig {
+    /// A connection by the door of `way`, once it stands.
+    async fn line(&self, way: &Way) -> SendRequest<Full<Bytes>> {
+        let mut line = if way.site.is_some() {
+            line_on(TcpStream::connect(self.w.addr).await.unwrap()).await
+        } else {
+            line_on(UnixStream::connect(&self.w.socket).await.unwrap()).await
+        };
+        line.ready().await.unwrap();
+        line
+    }
+
     /// `way` as `login` presses it on `name`.
     async fn press_on(&self, login: &str, way: &Way, name: &str) -> Told {
+        self.press_by(self.line(way).await, login, way, name).await
+    }
+
+    /// The same over `line`, which stands. The time is that of the press alone.
+    async fn press_by(
+        &self,
+        line: SendRequest<Full<Bytes>>,
+        login: &str,
+        way: &Way,
+        name: &str,
+    ) -> Told {
         let path = way.shape.replace("{f}", name).replace("{n}", way.n);
         let body = Full::new(Bytes::from(way.body.clone()));
         let (handle, cookie) = &self.people[login];
@@ -163,15 +187,13 @@ impl Rig {
                 ("origin", &origin),
                 ("x-viewer", WINDOW),
             ];
-            let stream = TcpStream::connect(self.w.addr).await.unwrap();
-            send(stream, ("POST", &host, &path), &headers, body).await
+            send_on(line, ("POST", &host, &path), &headers, body).await
         } else {
             let headers = [
                 ("x-industry-person", &**handle),
                 ("x-industry-viewer", WINDOW),
             ];
-            let stream = UnixStream::connect(&self.w.socket).await.unwrap();
-            send(stream, ("POST", "ui.sock", &path), &headers, body).await
+            send_on(line, ("POST", "ui.sock", &path), &headers, body).await
         };
         let status = got.status().as_u16();
         let headers = got.headers().iter();
@@ -199,10 +221,10 @@ impl Rig {
     }
 }
 
-/// What `way` is answered on a factory, or on [`MADE_UP`] where `made_up`, by a
-/// workshop where the right is `right` for this reason.
-async fn asked(way: Way, made_up: bool, right: Right, why: Why) -> Told {
-    let (r, persons) = rig_of_readers().await;
+/// What `way` is answered on a factory, or on [`MADE_UP`] where `made_up`, by the
+/// workshop `rig`, where the right is `right` for this reason.
+async fn asked(rig: (Rig, PersonSite), way: Way, made_up: bool, right: Right, why: Why) -> Told {
+    let (r, persons) = rig;
     let real = why.begins(&r, &persons);
     let name = if made_up { MADE_UP } else { real };
     if matches!(right, Right::Awaited | Right::SlowDoubt) {
@@ -210,6 +232,9 @@ async fn asked(way: Way, made_up: bool, right: Right, why: Why) -> Told {
     }
     let r = Arc::new(r);
     let web = way.site.is_some();
+    // It stands before the question begins that the press waits for, so that the way
+    // there takes nothing of that time.
+    let line = r.line(&way).await;
     match right {
         Right::Unasked => {}
         Right::Doubt | Right::SlowDoubt => r.page(PERSON, web).await,
@@ -224,7 +249,7 @@ async fn asked(way: Way, made_up: bool, right: Right, why: Why) -> Told {
         }
     }
     let before = r.all();
-    let told = r.press_on(PERSON, &way, name).await;
+    let told = r.press_by(line, PERSON, &way, name).await;
     assert_eq!(r.all(), before, "{way:?} {name} {right:?}");
     told
 }
@@ -264,9 +289,17 @@ async fn a_press_in_a_doubt_that_lasts_does_not_tell_it_either() {
 async fn alike(cases: &[(Why, Right)]) {
     let mut wrong = String::new();
     for &(why, right) in cases {
-        let pairs = ways().into_iter().map(|way| {
-            let real = tokio::spawn(asked(way.clone(), false, right, why));
-            let made_up = tokio::spawn(asked(way.clone(), true, right, why));
+        // Every workshop is up before the first press: the start of one takes its
+        // time from the presses on the others, and that would be measured.
+        let rig = || tokio::spawn(rig_of_readers());
+        let starting = ways().into_iter().map(|way| (way, rig(), rig()));
+        let mut up = Vec::new();
+        for (way, real, made_up) in starting.collect::<Vec<_>>() {
+            up.push((way, real.await.unwrap(), made_up.await.unwrap()));
+        }
+        let pairs = up.into_iter().map(|(way, real, made_up)| {
+            let real = tokio::spawn(asked(real, way.clone(), false, right, why));
+            let made_up = tokio::spawn(asked(made_up, way.clone(), true, right, why));
             (way, real, made_up)
         });
         for (way, real, made_up) in pairs.collect::<Vec<_>>() {
@@ -324,6 +357,7 @@ async fn a_right_that_is_known_is_answered_as_such() {
         persons.hide(!may);
         persons.takes(SLOW);
         let r = Arc::new(r);
+        let lines = (r.line(&way).await, r.line(&way).await);
         let page = {
             let (r, web) = (Arc::clone(&r), way.site.is_some());
             tokio::spawn(async move { r.page(PERSON, web).await })
@@ -335,8 +369,8 @@ async fn a_right_that_is_known_is_answered_as_such() {
         persons.takes(Duration::ZERO);
         let what = format!("{way:?}, may: {may}");
         let presses = tokio::join!(
-            r.press_on(PERSON, &way, FACTORY),
-            r.press_on(PERSON, &way, MADE_UP),
+            r.press_by(lines.0, PERSON, &way, FACTORY),
+            r.press_by(lines.1, PERSON, &way, MADE_UP),
         );
         page.await.unwrap();
         let asked = persons.facts_asked();

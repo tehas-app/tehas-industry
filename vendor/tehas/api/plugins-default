@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "d812edb7256e6e2817c12ba0ce79add9a6db1d0c",
-        "version": "2.1.0-alpha.2",
-        "dist_sha256": "83c0b2e8ab58e8824b914c02ed88eb2694da8a3b6bb07e7096e5f08a6dd2943f",
+        "commit": "8057a02c5b038c6a6f9f7f32d9ce418195b969a5",
+        "version": "2.1.0-beta.1",
+        "dist_sha256": "de1092d29035c3b2c3190ae4b81624d8238dc8ed63f6c785a8573e176a8f5e03",
         "manifest_sha256": "999dd846df8a32b505cdcd89b6c9e603729a9c15d3d74145e23c1839fb73102f",
-        "routes_sha256": "f99e36024750d911685704eaaaffcb54cef407eb13e71c29acac5b49e16c6dd8",
+        "routes_sha256": "0926f02c6b22609fd6f27b0f40ce8f6f438b27f544fadc528c087f363e8fca5d",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "23cfc592ad0e7effdc59b73882160bb61d4ce3be2b8a97a701dc2f7df1497e49",
+            "sha256": "168a6694275130ca01af252384f7a064c9386255f0be7a313738d0db30dfdf2c",
             "rebuilt": true
           }
         },
@@ -80,7 +80,9 @@
           "ClosedSince": "f50d8dc485b7c68eb475179b97f58d7df9e27988af7a398e61aa127bb62113ca",
           "ClosedSinceMarked": "428b31bb32d3982c100f95d92f671550728d79cd731ba6f3d1f2ece7989c9464",
           "DeltaIssues": "afa16225d8a91b232468e86b83e1ce0d1928679c14ef9d8d3cb8c642815be565",
+          "DeltaIssuesPage": "9fc77a8e81f99e49d204779215e3b56461306c7ff58efce9fdc3a6545d846dc9",
           "DeltaPullsOldest": "bce2c97b7466aca7cb9a10600131c25b241bb4977f590817a0168e9e332f433a",
+          "DeltaPullsOldestPage": "3033c3b1d64d20cc8d9f3c02d64eb65a6e51dd991e624b1e0b7da88c4dbf5cc5",
           "ForgeIssueTypes": "cc3504c80a39cf5a6fff0707de089ed0dc509e7cb82ced82e3bffe1d1eafcdf3",
           "ForgeTypeEvents": "0ad9d17913e5b40341cfde78d3707391b52b5e254a8edf56d8bb4faaa3330cfd",
           "IssueBlockers": "a1b51ee96a871f2fd8628c55ed1e76c1addfe37540471cbc1c5b4011b99205de",
@@ -108,6 +110,7 @@
           "OneTag": "72d5a1bc8deeb4d45c7cab525a6917c9a905672495ba0b8a5ccf5bac58643afa",
           "OneTicketClosers": "997a9cf2b61d5cb15bf2a379d143e4a1fa2a17dbbb820823336301edcdfd2275",
           "OneTicketNotes": "d4fd3f239da0cc23d819907ae9971c9e42fd4c22dee0b5d27bdf000764d1f171",
+          "OpenPulls": "7e4e150e0f648d8757af3254b9654e5868c16fd26e1fa03e6527014c147530b4",
           "OpenWork": "3f62185957c85dfb305ffd2ff0d872ee3ec9a391b3259b33c749aa4408b953c8",
           "OpenWorkChanges": "fcab5b8ce0ab9849e8df45829401c1e183e5abdcb644dfa2512ac64d1a51757a",
           "OpenWorkChangesNotes": "b66033272dc30c075779c236e0733a3a33b8497b5dacd54a2f91ec2497ecc1c2",
@@ -142,6 +145,7 @@
           "SearchIssuesPage": "7f6d574c17446283bd8407560feacaad5f6499c4f7be8691f8e5834967ebf476",
           "Tags": "057072724670f2f05e1c1d1dbf40ee49a75f7840ce07f7d1140019704f04514d",
           "TagsByTime": "cb13dfd9d49894f82c97c51a06d6f2d04e742e21f72fb8f3c77cf00f1e1e4ce7",
+          "TicketClosers": "89c487ad694febbb3f6a90ea9dafe851c21da847243082da5395c928d79b93df",
           "Viewer": "0fb3950109bb135acb02589907cdb96c40440fef5b1eb70f83ff9ae659341cc8",
           "WorkItems": "250bd8f42a7d5ea4b282269fef429f94d444ca3d09463d710193e39db67331c3"
         },
@@ -1161,7 +1165,7 @@
         "tests": "passed",
         "blessed": true,
         "state": "vetted",
-        "at": "2026-12-24T19:41:46Z",
+        "at": "2026-12-26T02:25:36Z",
         "by": "tehas-app/tehas-factory release",
         "refusal": null
       }

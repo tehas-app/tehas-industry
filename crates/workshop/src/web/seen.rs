@@ -16,7 +16,7 @@ use super::nobody::{self, To};
 use super::readable::{Readable, Reader, SignedOut};
 use super::relay::decode_once;
 use super::{App, Arc, Known, auth, lock};
-use crate::ui::spent::{self, Flight, Flow, Group, LiveLine, SecondsRow};
+use crate::ui::spent::{self, Book, Flight, Flow, Group, LiveLine, SecondsRow};
 use crate::ui::{self, usage::Panel};
 
 /// What stands in place of a text that names a factory its reader may not
@@ -516,7 +516,7 @@ impl Seen {
             };
             let panel = Panel::Read {
                 usage: &usage,
-                book,
+                book: &book_of(book, &usage, live.as_ref()),
                 age: *age,
                 failed: *failed,
                 live: live.as_ref(),
@@ -763,6 +763,25 @@ fn without(text: &str, name: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// `book` with the models that stand in `usage` or in `live`, as somebody may see
+/// them. It keeps some that are used no more, and those are nobody's to know. Each
+/// that is left keeps its place, so a gap says that there was another.
+fn book_of(book: &Book, usage: &spent::Answer, live: Option<&LiveLine>) -> Book {
+    let groups = [&usage.minutes, &usage.hours, &usage.days];
+    let groups = groups.into_iter().flatten().map(|r| &r.model);
+    let flows = [&usage.last_5m, &usage.last_60m];
+    let flows = flows.into_iter().flatten().map(|r| &r.model);
+    let flights = [
+        usage.in_flight.as_ref(),
+        live.and_then(|l| l.in_flight.as_ref()),
+    ];
+    let flights = flights.into_iter().flatten().flatten().map(|r| &r.model);
+    let seconds = live.and_then(|l| l.seconds.as_ref());
+    let seconds = seconds.into_iter().flat_map(|s| &s.rows).map(|r| &r.model);
+    let named: BTreeSet<&String> = groups.chain(flows).chain(flights).chain(seconds).collect();
+    book.clone().map(|held| held.filter(|m| named.contains(m)))
 }
 
 /// The person of a summed row: a total names nobody, and says whether it is a

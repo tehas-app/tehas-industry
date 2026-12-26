@@ -23,6 +23,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use tehas_core::exit;
+use tehas_core::kept;
 
 /// What `run` gives install.sh. It runs it; this says so.
 pub(super) const INSTALL_LIMIT: u32 = 1800;
@@ -167,7 +168,7 @@ const PLUGIN_CALLERS: [&str; 4] = [
 ];
 
 /// The name the socket file is said by when it is the one missing.
-const SOCKET_FILE: &str = "adapter-sock.env";
+const SOCKET_FILE: &str = kept::ADAPTER_SOCK.name();
 
 /// What the later line of install.sh and the one here say alike: where
 /// install.sh said it, this run does not say the same step again.
@@ -215,7 +216,7 @@ pub(super) fn missing_files(home: &Path) -> Option<String> {
                 .to_string()
         })
         .collect();
-    if !home.join(".config/tehas").join(SOCKET_FILE).is_file() {
+    if !kept::ADAPTER_SOCK.of_home(home).is_file() {
         missing.push(SOCKET_FILE.to_string());
     }
     (!missing.is_empty()).then(|| format!("these are missing: {}", missing.join(", ")))

@@ -4,6 +4,25 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.3.0-beta.1 (2026-12-26)
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.3.0-beta.2, which has the GitHub plugin v2.1.0-beta.1. For a new factory, name that release with `--tag` (tehas-app/tehas-industry#3182).
+- A factory of that release starts work on a project that has some hundred tickets with comments. With tehas v2.3.0-alpha.4 it could read such a project again and again and start nothing (tehas-app/tehas-industry#3182).
+- Where a factory's `tehas` ends with an error, industry shows the reason and not the notice of an old name before it, also in the words that tehas v2.3.0-beta.2 has for these notices (tehas-app/tehas-industry#3182).
+- The package has the Interface's program of v2.3.0-beta.1 with it. Nothing starts it yet: the workshop answers people, at the same address and with the same pages as in v2.3.0-alpha.2 (tehas-app/tehas-interface#108).
+- The workshop tells that program which colour each model has in the panel of the tokens (tehas-app/tehas-interface#108).
+
+### Adopter action
+
+- The App needs read on Actions, Checks and Commit statuses, as before. `industry github check` names each permission that it lacks. Without the three a cycle's container keeps the plugin's `gh`, and `tehas status` says why (tehas-app/tehas-industry#3182).
+- To move a factory, run `sudo industry factory upgrade <project> --tag v2.3.0-beta.2`. Without the tag the command does not take a beta. Then make the same change of `tag` in the settings repository, as the command says (tehas-app/tehas-industry#3182).
+- An update of a factory to tehas v2.3.0-beta.2 builds its sandbox image again, so it takes longer than one that keeps the image. With the new image `gh` in the container of a cycle or a planning turn can be the factory's own program, which takes fewer lines than GitHub's `gh`; the factory's manual lists them, and `tehas status` says which `gh` is in use. A script or an `AGENTS.md` of a project that has a cycle type another line needs a look (tehas-app/tehas-industry#3182).
+- `industry factory upgrade`, and `industry factory create` on a machine that has the factory already, stop where the factory's adapter host does not start or does not serve. The lines name the service and the command that shows why; run that command inside the factory's machine. Put it right and run the same command of industry again (tehas-app/tehas-industry#3182).
+- The update moves the factory's state store to a newer form, which an older release does not read. To go back to one, put back the copy that the update made before it, as "Backups and restore" in the factory's manual says, and then run `industry factory upgrade` with the older tag again. What the factory recorded after the copy is lost (tehas-app/tehas-industry#3182).
+- To take industry itself back to v2.3.0-alpha.2, take the factories back first: its gateway refuses queries that tehas v2.3.0-beta.2 asks (tehas-app/tehas-industry#3182).
+
 ## v2.3.0-alpha.2 (2026-12-26)
 
 - A plant that answers the request for its view list with an error status

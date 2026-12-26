@@ -15,7 +15,9 @@
 //! tree at <root> would write is not what stands. Nothing is printed for a unit
 //! that is the same, that cannot be compared, or that a newer release left.
 //! The tree's bootstrap.sh makes the text, as it does for root. Only the unit
-//! is read, so a drop in beside it changes nothing. Exit 0, 64 usage.
+//! is read, so a drop in beside it changes nothing. The drop ins that step
+//! writes beside the instance's services are looked for as well, and one that
+//! does not stand is owed. Exit 0, 64 usage.
 //!
 //! Root runs nothing that another account can change, and only what comes from
 //! where this host takes its releases: a copy that is not root's alone, or was
@@ -31,7 +33,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Stdio;
 use tehas_core::home::{Home, State};
-use tehas_core::plugin::hosts;
+use tehas_core::plugin::{hosts, unit as units};
 use tehas_core::release;
 use tehas_core::settings::{load, rules};
 
@@ -69,8 +71,42 @@ pub fn unit_verb(given: &[String]) -> u8 {
     0
 }
 
-/// What install.sh's later line says of a unit that is not this version's.
+/// What install.sh's later line says of a unit that is not this version's,
+/// and of the drop ins that do not stand beside the instance's services.
 fn unit_owed(
+    root: &Path,
+    unit: &Path,
+    id: &str,
+    instance: &str,
+    get: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    let said = [
+        text_owed(root, unit, id, instance, get),
+        drop_ins_owed(unit, id),
+    ];
+    let said: Vec<String> = said.into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+/// The drop ins of the services beside `unit` that do not stand. None too
+/// where `unit` itself does not: that is owed by another line.
+fn drop_ins_owed(unit: &Path, id: &str) -> Option<String> {
+    let folder = unit.parent().filter(|_| unit.is_file())?;
+    let missing: Vec<String> = units::missing_drop_ins(folder, id)
+        .iter()
+        .map(|drop_in| drop_in.display().to_string())
+        .collect();
+    let word = if missing.len() == 1 { "is" } else { "are" };
+    (!missing.is_empty()).then(|| {
+        format!(
+            "{} {word} not there: that run writes what is missing beside a service",
+            missing.join(", ")
+        )
+    })
+}
+
+/// What is said of a unit whose text is not the one of the tree at `root`.
+fn text_owed(
     root: &Path,
     unit: &Path,
     id: &str,
@@ -158,10 +194,19 @@ fn upstream_off_at(
     get: &dyn Fn(&str) -> String,
 ) -> String {
     let part = plugins_part(account(user), get, " --upstream direct");
-    // One line: where the part of the version that runs is refused or fails,
-    // the part of `to` is not reached, and the drop in keeps nothing stale
-    // behind a unit that looks done.
-    let both = format!("{part} && {}", part_at(to, &part));
+    // One line. Where root's copy cannot be put at the version that runs, the
+    // part of `to` is not reached, and the drop in keeps nothing stale behind
+    // a unit that looks done. That version's part itself ends 1 on a host that
+    // does not give the plugins what they need, so whatever it ends with, the
+    // part of `to` follows, and the line ends with the fault of either. One
+    // refused before it wrote leaves the drop in with the upstream's
+    // credentials beside a unit without them, so the words around the line
+    // ask for it once more.
+    let both = format!(
+        "{{ {}; first=$?; {} && [ $first = 0 ]; }}",
+        run_of(&part),
+        part_at(to, &part)
+    );
     worded(stands, address, now, &both, None)
 }
 
@@ -202,20 +247,30 @@ fn step(root: &Path, get: &dyn Fn(&str) -> String, part: &str, after: Option<Str
     let project = release::repo_of(&setting);
     let address = hosts::shipped().address_of(project);
     let stands = copy_of(Path::new("/"), Path::new(PLACE), 0, project);
-    worded(&stands, address, tree::named(root), part, after)
+    worded(&stands, address, tree::named(root), &run_of(part), after)
 }
 
 /// `part` of root's copy at `version`. One line, so no part runs when the
 /// version was not reached.
 fn part_at(version: &str, part: &str) -> String {
-    format!("sudo git -C {PLACE} checkout --detach {version} && sudo {PLACE}/bootstrap.sh {part}")
+    at(version, &run_of(part))
+}
+
+/// `then`, once root's copy is at `version`.
+fn at(version: &str, then: &str) -> String {
+    format!("sudo git -C {PLACE} checkout --detach {version} && {then}")
+}
+
+/// `part` of root's copy as it stands.
+fn run_of(part: &str) -> String {
+    format!("sudo {PLACE}/bootstrap.sh {part}")
 }
 
 fn worded(
     stands: &Stands,
     address: Option<String>,
     version: Option<String>,
-    part: &str,
+    then: &str,
     after: Option<String>,
 ) -> String {
     let version = version.unwrap_or_else(|| "VERSION".to_string());
@@ -234,7 +289,7 @@ fn worded(
     };
     // Never left out: the part of an older version takes away files this one
     // needs.
-    [first, part_at(&version, part)]
+    [first, at(&version, then)]
         .into_iter()
         .chain(after)
         .map(|line| format!("  {line}"))
@@ -422,7 +477,7 @@ mod tests {
             stands,
             address,
             Some("v9.8.7".into()),
-            PART,
+            &run_of(PART),
             Some("after".into()),
         );
         said.lines().map(String::from).collect()
@@ -438,13 +493,16 @@ mod tests {
         // the plugins part of the version gone back to, with the upstream off.
         // The part of the version that runs comes first, so that its drop in
         // loses the upstream's credentials, then the part of the version gone
-        // back to, on the same line.
+        // back to, on the same line and whatever the first ended with.
         let part = "plugins boss --repo acme/widget --upstream direct";
         let now = || Some("v2.2.0".to_string());
         let address = || Some("https://git.example/acme/tehas".to_string());
         for stands in [Stands::Nothing, Stands::Copy] {
             let said = upstream_off_at(&stands, address(), now(), "v2.1.4", "boss", &get);
-            let both = format!("{part} && {}", part_at("v2.1.4", part));
+            let both = format!(
+                "{{ sudo /opt/tehas/bootstrap.sh {part}; first=$?; {} && [ $first = 0 ]; }}",
+                part_at("v2.1.4", part)
+            );
             assert_eq!(
                 said,
                 worded(&stands, address(), now(), &both, None),
@@ -454,23 +512,28 @@ mod tests {
         }
         let said = upstream_off_at(&Stands::Nothing, None, now(), "v2.1.4", "Not A Name", &get);
         let named = "plugins ACCOUNT_NAME --repo acme/widget --upstream direct";
-        let both = format!("{named} && {}", part_at("v2.1.4", named));
+        let second = part_at("v2.1.4", named);
+        let both = format!(
+            "{{ {}; first=$?; {second} && [ $first = 0 ]; }}",
+            run_of(named)
+        );
         assert_eq!(
             said.lines().nth(1),
-            Some(format!("  {}", part_at("v2.2.0", &both)).as_str()),
+            Some(format!("  {}", at("v2.2.0", &both)).as_str()),
             "{said}"
         );
     }
 
     /// The line as a shell runs it, with root's commands stood in for: a
-    /// first part that is refused leaves the part of the version gone back to
-    /// unreached, and one that passes reaches it.
+    /// version that cannot be reached leaves the part of the version gone back
+    /// to unreached. The first part, once it ran, is followed by the other
+    /// whatever it ended with, and the line ends with the fault of either.
     #[test]
-    fn a_refused_first_part_leaves_the_part_of_the_version_gone_back_to_unreached() {
+    fn a_first_part_that_ends_with_a_fault_does_not_keep_the_other_from_running() {
         let get = |_: &str| String::new();
         let d = dir("root-chain");
         let calls = d.0.join("calls");
-        let run = |now: Option<String>| {
+        let run = |now: Option<String>, faulty: &str| {
             let said = upstream_off_at(&Stands::Copy, None, now, "v2.1.4", "boss", &get);
             let line = said
                 .lines()
@@ -480,7 +543,7 @@ mod tests {
                 .replace("sudo ", "run ");
             let _ = fs::remove_file(&calls);
             let script = format!(
-                "run() {{ echo \"$*\" >>'{}'; case \"$*\" in *VERSION*|*v9.9.9*) return 1;; esac; }}\n{line}\n",
+                "run() {{ echo \"$*\" >>'{}'; case \"$*\" in *VERSION*|*v9.9.9*) return 1;; *bootstrap.sh*) case \" {faulty} \" in *\" $(grep -c bootstrap.sh '{0}') \"*) return 1;; esac;; esac; }}\n{line}\n",
                 calls.display()
             );
             let ok = std::process::Command::new("sh")
@@ -491,7 +554,7 @@ mod tests {
             (ok.success(), fs::read_to_string(&calls).unwrap_or_default())
         };
         for refused in [None, Some("v9.9.9".to_string())] {
-            let (ok, calls) = run(refused);
+            let (ok, calls) = run(refused, "");
             assert!(!ok, "{calls}");
             assert!(
                 !calls.contains("v2.1.4"),
@@ -499,13 +562,16 @@ mod tests {
             );
             assert!(!calls.contains("bootstrap.sh"), "{calls}");
         }
-        let (ok, calls) = run(Some("v2.2.0".to_string()));
-        assert!(ok, "{calls}");
-        let order: Vec<&str> = calls.lines().collect();
-        assert_eq!(order.len(), 4, "{calls}");
-        assert!(order[0].ends_with("checkout --detach v2.2.0"), "{calls}");
-        assert!(order[2].ends_with("checkout --detach v2.1.4"), "{calls}");
-        assert!(order[3].ends_with("--upstream direct"), "{calls}");
+        // The parts that end with a fault, by their place.
+        for faulty in ["", "1", "2", "1 2"] {
+            let (ok, calls) = run(Some("v2.2.0".to_string()), faulty);
+            assert_eq!(ok, faulty.is_empty(), "{faulty}: {calls}");
+            let order: Vec<&str> = calls.lines().collect();
+            assert_eq!(order.len(), 4, "{faulty}: {calls}");
+            assert!(order[0].ends_with("checkout --detach v2.2.0"), "{calls}");
+            assert!(order[2].ends_with("checkout --detach v2.1.4"), "{calls}");
+            assert!(order[3].ends_with("--upstream direct"), "{calls}");
+        }
     }
 
     #[test]
@@ -544,7 +610,7 @@ mod tests {
 
     #[test]
     fn what_is_not_known_is_left_for_the_person_and_never_made_up() {
-        let said = worded(&Stands::Nothing, None, None, "dev boss", None);
+        let said = worded(&Stands::Nothing, None, None, &run_of("dev boss"), None);
         assert_eq!(
             said,
             "  sudo git clone PLATFORM_REPOSITORY /opt/tehas\n  sudo git -C /opt/tehas checkout --detach VERSION && sudo /opt/tehas/bootstrap.sh dev boss"
@@ -813,6 +879,48 @@ mod tests {
                 "{said}"
             );
         }
+    }
+
+    /// A host whose units stand from before the drop ins is told the ones
+    /// that are not there, of the services that are, and of no other
+    /// instance's; once they stand nothing is said.
+    #[test]
+    fn a_service_without_its_drop_in_owes_the_step() {
+        let d = dir("root-unit-drop-ins");
+        let root = release_tree(&d, "v2.3.0-beta.1");
+        let get = settings(&d, "acme/widget", DIRECT);
+        let at = |role: &str| format!("etc/tehas-{role}-{ID}.service");
+        let unit = d.file(at("ad"), &unit_of(&root, &[]));
+        let owed = || unit_owed(&root, &unit, ID, INSTANCE, &get);
+        d.file("etc/tehas-op-99999999.service", "another instance's\n");
+        let drop_in = |role: &str| format!("{}.d/zzzz-tehas.conf", at(role));
+        d.file(drop_in("ad"), "[Service]\n");
+        assert_eq!(owed(), None, "the one service that stands has its own");
+        d.file(at("op"), "[Service]\n");
+        d.file(at("af"), "[Service]\n");
+        let said = owed().unwrap();
+        let path = |role: &str| d.0.join(drop_in(role)).display().to_string();
+        assert!(
+            said.starts_with(&format!("{}, {} are not there", path("op"), path("af")))
+                && !said.contains(&path("ad")),
+            "{said}"
+        );
+        d.file(drop_in("op"), "[Service]\n");
+        assert!(owed()
+            .unwrap()
+            .starts_with(&format!("{} is not", path("af"))));
+        d.file(drop_in("af"), "[Service]\n");
+        assert_eq!(owed(), None);
+        // Both owed are said together, in one line.
+        fs::write(&unit, "an older one\n").unwrap();
+        fs::remove_file(d.0.join(drop_in("op"))).unwrap();
+        let said = owed().unwrap();
+        assert!(
+            said.contains("is not the one of this version")
+                && said.contains(&format!("; {} is not there", path("op")))
+                && !said.contains('\n'),
+            "{said}"
+        );
     }
 
     #[test]

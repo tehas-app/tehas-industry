@@ -75,16 +75,22 @@ pub(super) fn status(seen: &Seen) -> Response {
 
 /// The gate's last answer of the token use. Beside it goes the last line of
 /// seconds, while it is new enough to draw, so that a page has its graph
-/// before its stream begins.
+/// before its stream begins, and the colours the board keeps for the models of
+/// both, which a program that starts anew does not know.
 pub(super) fn usage(seen: &Seen) -> Response {
     seen.usage_view(|panel, failed| {
         let last = match panel {
             Panel::Read {
-                usage, age, live, ..
+                usage,
+                book,
+                age,
+                live,
+                ..
             } => {
                 let sent = ui::UsageSent {
                     answer: usage.answer(),
                     live_line: *live,
+                    colours: book,
                 };
                 Some((answer(&sent), *age))
             }

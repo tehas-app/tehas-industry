@@ -21,8 +21,8 @@ use workshop_sync::{ChatKind, Floor, GatePlace, Whose};
 use crate::annex_door::settings_with;
 use crate::inside::{ACCOUNT, PERSON, Workshop};
 use crate::inside_routes::{
-    Both, COLOURS, FAILED_SIGN_IN, Got, Known, Met, PRESS_AWAITED, PRESS_NOT_REACHED,
-    VIEW_NOT_THEIRS, VIEW_OF_NOTHING_THEIRS, Who, request_of,
+    Both, FAILED_SIGN_IN, Got, Known, Met, PRESS_AWAITED, VIEW_NOT_THEIRS, VIEW_OF_NOTHING_THEIRS,
+    Who, request_of,
 };
 use crate::inside_state_boards::{NOBODYS, know_nobodys};
 use crate::pages_frozen::{BAD, ODD};
@@ -547,7 +547,6 @@ async fn odd_names_are_escaped_the_same_by_both() {
     let mut found = Found::default();
     for who in EVERYBODY {
         let mut both = with_tickets(who).await;
-        both.aside = &[&COLOURS];
         odd_board(&both).await;
         for site in Site::ALL {
             let cookies = both.cookies(site).await;
@@ -828,7 +827,7 @@ async fn a_framed_view_is_the_same_from_both() {
 }
 
 /// What a press of `handler` says that is taken of who may press.
-fn good(handler: Handler) -> &'static str {
+pub(crate) fn good(handler: Handler) -> &'static str {
     match handler {
         Handler::PressMilestone => r#"{"action": "pull", "epic": 40, "into": "next"}"#,
         Handler::TicketAct => r#"{"kind": "log", "text": "A note.", "key": "log-1"}"#,
@@ -932,7 +931,7 @@ async fn refused_by_the_code_host(who: Who) {
     let cookies = both.signed_in().await;
     know_nobodys(&both);
     both.r.persons.facts_fail(Some(Outcome::Forbidden));
-    both.aside = &[&PRESS_AWAITED, &PRESS_NOT_REACHED];
+    both.aside = &[&PRESS_AWAITED];
     let private = who != Who::Guest;
     let shut: BTreeSet<_> = FOR_ITS_READERS
         .into_iter()

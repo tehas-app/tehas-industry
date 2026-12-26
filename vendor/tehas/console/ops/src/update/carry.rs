@@ -43,12 +43,13 @@ use std::io::ErrorKind;
 use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use tehas_core::accounts::{self, Accounts};
 use tehas_core::events::pause_holds_marks;
 use tehas_core::file::Temp;
 use tehas_core::home::{Home, State};
 use tehas_core::pause::{read as read_flag, Pause};
 use tehas_core::time::{iso, now};
-use tehas_ports::{Act, HappenedKind, Mark, Outcome, TicketKey, Tickets, Window, ALL_MAX};
+use tehas_ports::{Account, Act, HappenedKind, Mark, Outcome, TicketKey, Tickets, Window, ALL_MAX};
 
 /// Who writes the carried flag.
 const BY: &str = "tehas update";
@@ -149,7 +150,7 @@ pub enum Why {
 pub fn decide(
     tickets: &mut dyn Tickets,
     control: u64,
-    allowed: &dyn Fn(&str) -> bool,
+    allowed: &dyn Fn(&Account) -> bool,
 ) -> Option<Why> {
     let Some(control) = NonZeroU64::new(control) else {
         return Some(Why::Missing);
@@ -177,6 +178,18 @@ pub fn decide(
     } else {
         Why::Applied
     })
+}
+
+/// Whose removal of the mark lifts the pause: the accounts of `list`, each by
+/// the user id on record under `home`. The install records the ids of everybody
+/// listed before this step, so a listed person is known by it.
+pub fn lifters(home: &Path, list: &str) -> impl Fn(&Account) -> bool {
+    let listed = accounts::listed(list, "");
+    let ids = match accounts::settled(home) {
+        Ok(p) => Accounts::new(listed, p.ids),
+        Err(u) => Accounts::unreadable(listed, &u),
+    };
+    move |who| ids.counts(who)
 }
 
 /// Whether a failed read says nothing can hold a mark there (`Missing`,
@@ -235,7 +248,7 @@ pub(crate) fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), 
         return fail_closed(&file, &name, &held);
     };
     let list = env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
-    let allowed = |who: &str| tehas_core::events::allowed_in(&list, who);
+    let allowed = lifters(home.root(), &list);
     let line = match decide(&mut *tickets, control, &allowed) {
         // The read was had and nothing pauses: the once is spent, and a
         // fail-closed hold of an earlier failed read comes off with it.
@@ -476,7 +489,7 @@ fn control_setting() -> Option<String> {
         return (!given.is_empty()).then(|| given.to_string());
     }
     let dir = crate::settings::instance_dir(&crate::settings::this_environment());
-    let text = fs::read_to_string(format!("{dir}/instance.env")).ok()?;
+    let text = fs::read_to_string(dir.file(tehas_core::kept::INSTANCE_ENV)).ok()?;
     setting_line(&text, "TEHAS_CONTROL_ISSUE")
 }
 
@@ -740,7 +753,7 @@ mod tests {
         );
         assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
         for row in carry::rows().iter().filter(|r| r.kind == "setting") {
-            let said = format!("{} is deprecated in tehas 2.2", row.old);
+            let said = format!("setting `{}` is deprecated since 2.2", row.old);
             assert!(host.warned.iter().any(|w| w.starts_with(&said)), "{said}");
             assert!(!vars.is_set(row.old), "{} stands on", row.old);
         }
