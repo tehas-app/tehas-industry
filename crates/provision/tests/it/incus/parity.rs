@@ -661,36 +661,6 @@ fn the_size_fails_in_create_s_words() {
     }
 }
 
-/// The factory's own command as its user, in the words fleet's `Ssh`
-/// backend wrote itself before IND-G1 slice 12. fleet stopped carrying the
-/// line in #1932.
-#[test]
-fn a_factory_s_line_is_fleet_s_of_before() {
-    let incus = provision::Incus {
-        user: "tehas".to_owned(),
-        project: None,
-    };
-    let args = ["'api'".to_owned(), "'--json'".to_owned()];
-    assert_eq!(
-        incus.line("beta", &args).argv(),
-        [
-            "incus",
-            "exec",
-            "beta",
-            "--cwd",
-            "/home/tehas",
-            "--",
-            "/usr/sbin/runuser",
-            "-u",
-            "tehas",
-            "--",
-            "/home/tehas/tehas/bin/tehas",
-            "'api'",
-            "'--json'",
-        ]
-    );
-}
-
 // --- create's machine part, as it asked and said at c40758f1 ---------------
 //
 // IND-G1 slice 5a moves these onto the port. Each line, the runner method it

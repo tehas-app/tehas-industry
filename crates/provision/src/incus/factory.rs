@@ -13,7 +13,7 @@ use factory_api::{PluginStand, RunningPlugin};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 
-use super::argv::{self, Line, PROGRAM, RUNUSER};
+use super::argv::{self, PROGRAM, RUNUSER};
 use crate::create::{self, Machine, Runner};
 use crate::machines::{
     ANSWER_MAX, Ended, GuestCommand, GuestPath, HISTORY_MAX, Invalid, Ran, Run, UserName, Who,
@@ -267,12 +267,6 @@ impl Incus {
         out.push(format!("{home}/tehas/bin/tehas"));
         out.extend(args.iter().cloned());
         out
-    }
-
-    /// The line of [`Incus::args`], for a transport that carries it to
-    /// another host. Only its test calls it since fleet's report went (#1932).
-    pub fn line(&self, factory: &str, args: &[String]) -> Line {
-        Line::incus(self.args(factory, args))
     }
 
     /// The arguments after `incus` for `cmd` as the factory's user, in its
