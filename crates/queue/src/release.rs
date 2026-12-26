@@ -200,18 +200,6 @@ impl Board {
             .find(|s| self.get(*s).iter().any(|u| u.pin == *pin))
     }
 
-    /// Every ticket, slot by slot in work order.
-    pub fn tickets(&self) -> Vec<(Slot, Ticket)> {
-        Slot::ALL
-            .into_iter()
-            .flat_map(|s| {
-                self.get(s)
-                    .iter()
-                    .flat_map(move |u| u.tickets.iter().map(move |t| (s, *t)))
-            })
-            .collect()
-    }
-
     fn find(&self, pin: &Pin) -> Option<(Slot, usize)> {
         Slot::ALL.into_iter().find_map(|s| {
             self.get(s)
