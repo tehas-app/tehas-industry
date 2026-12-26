@@ -302,24 +302,6 @@ impl Tracker {
         })
     }
 
-    /// When the release of `tag` was published. A draft, or no release of
-    /// it, fails.
-    pub fn published(&self, tag: &str) -> Result<At, Failed> {
-        let what = format!("the release of {tag}");
-        let tag = tag.to_owned();
-        self.pass(&what.clone(), move |h, by| {
-            let name = TagName::new(tag).map_err(|_| Failed {
-                what: what.clone(),
-                outcome: Outcome::NotFound,
-            })?;
-            let r = h
-                .code_host(by)
-                .and_then(|mut c| c.release(&name))
-                .map_err(Failed::of(what))?;
-            published_at(&r)
-        })
-    }
-
     /// The pull requests merged at or after `at`, at most `most`: more is
     /// `Unread(Cut)`.
     #[expect(
