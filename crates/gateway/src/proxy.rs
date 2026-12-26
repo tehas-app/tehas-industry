@@ -9,6 +9,10 @@
 //! answers 404. In such a pool `GET models` is answered by the gateway: the
 //! list of each server that answers, cut to the models it takes, so a
 //! factory that checks its models are offered sees every one of them.
+//!
+//! The path goes on as the caller wrote it. One that is no plain path under
+//! the pool's `/v1` is refused with 400, as a TRACE and a CONNECT are, and
+//! no server is asked.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -20,7 +24,7 @@ use axum::middleware::{self, Next};
 use axum::routing::any;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
@@ -34,6 +38,7 @@ use crate::live::InFlight;
 use crate::records::{Record, Tokens};
 use crate::usage;
 
+mod path;
 mod relay;
 
 /// The largest request body forwarded.
@@ -198,7 +203,8 @@ fn static_router(gw: Arc<Gateway>) -> Router {
     Router::new()
         .route("/{pool}/v1/{*rest}", any(h_forward))
         // The gate is added last, so it reads the request first: shape,
-        // pool and key are refused before the bound reads a body (#2091).
+        // pool, key and path are refused before the bound reads a body
+        // (#2091).
         .route_layer(middleware::from_fn(limit::layer))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&gw), h_gate))
         .fallback(|| async {
@@ -212,13 +218,13 @@ fn static_router(gw: Arc<Gateway>) -> Router {
 }
 
 /// The gate's layer on the route (#2091): a call is refused for its shape,
-/// its pool or its key before the body limit reads a byte, so an
+/// its pool, its key or its path before the body limit reads a byte, so an
 /// oversized call gets the refusal its request gets anyway. The handler
 /// reads the same facts through the same [`Gateway::route_of`]: a read of
 /// the request, not a state the layer holds.
 async fn h_gate(State(gw): State<Arc<Gateway>>, req: AxumRequest, next: Next) -> Response<Out> {
     let path = req.uri().path().to_owned();
-    if let Err(rsp) = gw.route_of(&path, req.headers()) {
+    if let Err(rsp) = gw.route_of(req.method(), &path, req.headers()) {
         return *rsp;
     }
     next.run(req).await
@@ -249,7 +255,7 @@ async fn h_forward(
     // own reading of these facts past the bound already: the answer of
     // this one only answers what the gate did not.
     let path = req.uri().path().to_owned();
-    let routed = match gw.route_of(&path, req.headers()) {
+    let routed = match gw.route_of(req.method(), &path, req.headers()) {
         Ok(r) => r,
         Err(rsp) => return *rsp,
     };
@@ -314,13 +320,14 @@ async fn h_forward(
 
 impl Gateway {
     /// What a request says about itself, or the refusal it gets before a
-    /// body is read: the shape of a pool path, the pool it names and a
-    /// caller of that pool, with the issue of a factory's call. The one
-    /// owner of these checks: the gate's layer asks it to refuse, the
-    /// handler asks it again for the values, so the two readings cannot
-    /// disagree (#2091).
+    /// body is read: the shape of a pool path, the pool it names, a caller
+    /// of that pool, a plain path after `/v1/` and no TRACE or CONNECT, with
+    /// the issue of a factory's call. The one owner of these checks: the
+    /// gate's layer asks it to refuse, the handler asks it again for the
+    /// values, so the two readings cannot disagree (#2091).
     fn route_of<'a>(
         &'a self,
+        method: &Method,
         path: &'a str,
         headers: &HeaderMap,
     ) -> Result<Routed<'a>, Box<Response<Out>>> {
@@ -344,6 +351,21 @@ impl Gateway {
                 )));
             }
         };
+        // A key is for a pool's `/v1`, so the path is held to it.
+        if !path::is_plain(rest) {
+            return Err(Box::new(refuse(
+                StatusCode::BAD_REQUEST,
+                "the path after /v1/ is read with its escapes decoded and may hold no double slash, no empty, . or .. part, no backslash, no percent sign, no control character and nothing but UTF-8; for a double slash, take the last slash off the base URL",
+            )));
+        }
+        // Neither is a call to a model: one asks for the request back, the
+        // other for a tunnel, which leaves the path out.
+        if matches!(*method, Method::TRACE | Method::CONNECT) {
+            return Err(Box::new(refuse(
+                StatusCode::BAD_REQUEST,
+                "the gateway takes no TRACE and no CONNECT",
+            )));
+        }
         // The issue of a factory's request, never of a person's: their
         // tokens are counted toward their project, so a header on their
         // key names no ticket of theirs.
@@ -503,15 +525,81 @@ fn copy_headers(from: &HeaderMap, to: &mut HeaderMap) {
     }
 }
 
+/// Whether a request header is one of those listed here, which name another
+/// path, host or method than the request line, or the way the request came.
+/// `name` has `-` for each `_`. A cookie is no part of a model's API.
+fn speaks_of_the_way(name: &str) -> bool {
+    ["x-forwarded-", "x-original-", "x-envoy-original-"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || matches!(
+            name,
+            "x-forwarded"
+                | "x-rewrite-url"
+                | "x-override-url"
+                | "x-http-method-override"
+                | "x-http-method"
+                | "x-method-override"
+                | "x-http-host-override"
+                | "x-host"
+                | "x-real-ip"
+                // What a server behind another may take its path from.
+                | "script-name"
+                | "path-info"
+                | "forwarded"
+                | "via"
+                | "max-forwards"
+                | "cookie"
+        )
+}
+
+/// Whether `value` is `key`, bare or as a bearer.
+fn is_key(value: &HeaderValue, key: Option<&str>) -> bool {
+    let held = site::bearer_value(value).map_or(value.as_bytes(), str::as_bytes);
+    key.is_some_and(|key| settings::secrets::same(held, key.as_bytes()))
+}
+
 /// The headers a model server is sent: the caller's copy, minus what the
-/// gateway answers for itself, plus the server's own bearer when it has
+/// gateway answers for itself, what the caller's `Connection` names and
+/// what [`speaks_of_the_way`], and an API key header that holds the call's
+/// own key, plus the server's own bearer when it has
 /// one. Every call to a model server goes through here.
 pub(crate) fn upstream_headers(from: &HeaderMap, to: &mut HeaderMap, bearer: Option<HeaderValue>) {
     copy_headers(from, to);
-    // The usage is read from the answer, so it must not be packed.
-    to.remove(header::ACCEPT_ENCODING);
-    // The caller's key never reaches a model server.
+    // What the caller's `Connection` names is for this hop alone. It is
+    // taken out of the caller's copy, before the gateway's own are set.
+    for name in from.get_all(header::CONNECTION) {
+        for name in name.as_bytes().split(|b| *b == b',') {
+            if let Ok(name) = HeaderName::from_bytes(name.trim_ascii()) {
+                to.remove(name);
+            }
+        }
+    }
+    // The key is for the gateway, not for a model server.
+    let key = site::bearer(from);
     to.remove(header::AUTHORIZATION);
+    for name in from.keys() {
+        // `_` counts as `-` here.
+        match name.as_str().replace('_', "-").as_str() {
+            // A value that is the call's own key stays here, any other goes on.
+            "x-api-key" | "api-key" => {
+                let held = to.get_all(name).iter();
+                let others: Vec<_> = held.filter(|v| !is_key(v, key)).cloned().collect();
+                to.remove(name);
+                for v in others {
+                    to.append(name.clone(), v);
+                }
+            }
+            // The usage is read from the answer, so it must not be packed.
+            "accept-encoding" => {
+                to.remove(name);
+            }
+            n if speaks_of_the_way(n) => {
+                to.remove(name);
+            }
+            _ => {}
+        }
+    }
     // The record's, not the model's.
     to.remove(ISSUE_HEADER);
     // The body may have been rewritten; hyper sets the length.

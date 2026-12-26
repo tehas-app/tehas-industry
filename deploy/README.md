@@ -1481,6 +1481,11 @@ runs on when no server of its pool takes it. A change reaches a
 factory with `sudo industry factory create <project>` and the gateway with
 `sudo systemctl restart industry-gateway`.
 
+A model server that takes pictures can be told which hosts it may fetch them
+from. For vLLM, name them with `--allowed-media-domains` and set
+`VLLM_MEDIA_URL_ALLOW_REDIRECTS=0` in its environment. Only a call that links
+to a picture needs its host there; a cycle sends the picture itself.
+
 The gateway keeps up to 1536 connections open at once, 384 of them from one
 address: a factory's machine, the workshop's container, or the host itself,
 which is where the calls of every person with a key come from. That is room
@@ -3784,7 +3789,8 @@ sudo industry developer key alice
 
 makes the person's key, stores it as `INDUSTRY_GATEWAY_KEY_DEV_ALICE`, restarts
 the gateway and prints the key once. Give it to the person. Their tool takes
-the base URL `http://gateway.<suffix>/<pool>/v1` and that key, nothing else.
+the base URL `http://gateway.<suffix>/<pool>/v1`, with no slash at its end,
+and that key, nothing else.
 Running the command again replaces the key. Every call needs a key: being on
 the tailnet is not enough.
 

@@ -313,7 +313,6 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
     );
     let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();
-    std::mem::forget(dir);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
     assert!(
         refused.iter().any(|line| line
@@ -346,7 +345,6 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     );
     let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();
-    std::mem::forget(dir);
     let f = Fake::default();
     f.concierge(true);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
@@ -538,7 +536,7 @@ fn obeya_host(name: &str) -> Layout {
         refused.contains("[obeya] is not read since 2.1"),
         "{refused}"
     );
-    std::mem::forget(d);
+    testing::keep(d);
     l
 }
 

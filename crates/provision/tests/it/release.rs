@@ -4359,7 +4359,8 @@ fn install_text() -> String {
 
 /// The hidden rows-file argument is a test host's to give and no host's
 /// to hold: no file under `deploy/` names it, so no shipped unit carries
-/// it and no installer can give it.
+/// it and no installer can give it. No unit names the hidden `--tmp` of
+/// `serve` either, with which a test measures a folder of its own.
 #[test]
 fn no_shipped_unit_names_the_rows_argument() {
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -4379,6 +4380,9 @@ fn no_shipped_unit_names_the_rows_argument() {
     for f in files {
         let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_string();
         assert!(!text.contains("--adapter-rows"), "{} names it", f.display());
+        if f.extension().is_some_and(|e| e == "service") {
+            assert!(!text.contains("--tmp"), "{} names --tmp", f.display());
+        }
     }
 }
 

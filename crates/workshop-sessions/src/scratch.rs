@@ -12,6 +12,7 @@
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The tmpfs the workshop's container mounts, which counts as memory.
 pub const MEMORY_TMP: &str = "/tmp";
@@ -96,9 +97,18 @@ fn remove(path: &Path) -> io::Result<()> {
 /// The bytes the files under `path` take on their file system, `path` too.
 /// Links are not followed. What cannot be read counts as nothing.
 pub fn size(path: &Path) -> u64 {
+    size_until(path, &|| false).unwrap_or_default()
+}
+
+/// [`size`], asking `stop` as it lists an entry and as it measures one. None
+/// once it says yes: a half figure is no size.
+fn size_until(path: &Path, stop: &dyn Fn() -> bool) -> Option<u64> {
     let mut total = 0;
     let mut todo = vec![path.to_path_buf()];
     while let Some(p) = todo.pop() {
+        if stop() {
+            return None;
+        }
         let Ok(meta) = std::fs::symlink_metadata(&p) else {
             continue;
         };
@@ -106,10 +116,15 @@ pub fn size(path: &Path) -> u64 {
         if meta.is_dir()
             && let Ok(entries) = std::fs::read_dir(&p)
         {
-            todo.extend(entries.flatten().map(|e| e.path()));
+            for entry in entries.flatten() {
+                if stop() {
+                    return None;
+                }
+                todo.push(entry.path());
+            }
         }
     }
-    total
+    Some(total)
 }
 
 /// One reading of `/tmp` and of the sessions' scratch, in bytes.
@@ -120,12 +135,15 @@ pub struct Reading {
 }
 
 impl Reading {
-    /// Reads `tmp` and the scratch under `root`.
-    pub fn take(tmp: &Path, root: &Path) -> Reading {
-        Reading {
-            tmp: size(tmp),
-            scratch: size(root),
-        }
+    /// Reads `tmp` and the scratch under `root`. None once `stop` is set,
+    /// which a reading of many files looks at as it goes, so whoever waits
+    /// for it at the program's end does not wait for the rest (#3176).
+    pub fn take(tmp: &Path, root: &Path, stop: &AtomicBool) -> Option<Reading> {
+        let stop = || stop.load(Ordering::Relaxed);
+        Some(Reading {
+            tmp: size_until(tmp, &stop)?,
+            scratch: size_until(root, &stop)?,
+        })
     }
 }
 
@@ -170,5 +188,29 @@ pub fn human(n: u64) -> String {
         format!("{}.{} GB", n / GB, n % GB / (GB / 10))
     } else {
         format!("{} MB", n.div_ceil(MB))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    /// The walk asks as it goes, not once at its start: told to stop at any
+    /// entry on the way it ends there, the listing of one large folder too.
+    #[test]
+    fn a_walk_told_to_stop_on_the_way_ends_there() {
+        let d = testing::TestDir::new("workshop-scratch-walk");
+        for n in 0..50 {
+            std::fs::write(d.path().join(n.to_string()), "x").unwrap();
+        }
+        for at in [2, 30, 70] {
+            let asked = Cell::new(0);
+            let stop = || {
+                asked.set(asked.get() + 1);
+                asked.get() >= at
+            };
+            assert_eq!(super::size_until(d.path(), &stop), None);
+            assert_eq!(asked.get(), at);
+        }
     }
 }

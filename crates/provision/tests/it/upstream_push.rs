@@ -18,19 +18,16 @@ use factory_api::{ADAPTER_UPSTREAM, kit_words};
 
 use crate::common::ClientFiles;
 
-/// The client files every test here gives the example's factories, made
-/// once for the whole run.
-fn client() -> &'static ClientFiles {
-    static FILES: std::sync::OnceLock<ClientFiles> = std::sync::OnceLock::new();
-    FILES.get_or_init(ClientFiles::new)
-}
-
 /// The example tree's settings with `gateway`, each factory given the
 /// client files and their pin.
 fn with_gateway(gateway: Option<settings::Gateway>) -> settings::Settings {
     let mut s = crate::common::loaded();
     s.gateway = gateway;
-    s.factories.values_mut().for_each(|f| client().give(f));
+    // The settings name the files, and a test reads them after this returns.
+    let dir = testing::TestDir::new("upstream-client-files");
+    let files = ClientFiles::at(&dir);
+    s.factories.values_mut().for_each(|f| files.give(f));
+    testing::keep(dir);
     s
 }
 
@@ -294,7 +291,6 @@ fn the_example_as_shipped_gives_no_upstream_for_a_create_and_for_an_upgrade_at_t
     let dir = testing::TestDir::new("upstream-example-as-shipped");
     copy_shipped(&root, &dir);
     let s = settings::load(&dir).expect("the example as shipped loads");
-    std::mem::forget(dir);
     let f = s
         .factories
         .get("acme-web")

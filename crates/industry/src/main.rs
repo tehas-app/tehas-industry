@@ -3421,6 +3421,7 @@ mod tests {
         for names in [&[name][..], &[]] {
             let root = testing::TestDir::new("industry-clear-first");
             let l = provision::layout::Layout::under(&root);
+            keep(&l, &["room"]);
             HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
             SAID.with(|s| s.borrow_mut().clear());
             let host = NoMachines::default();
@@ -3437,6 +3438,16 @@ mod tests {
             let why = "obeya: stopped: cannot tell whether the workshop's container is there, \
                        so Obeya's view copy may still be in it: ";
             assert!(said[0].starts_with(why), "{said:#?}");
+            assert!(
+                !l_kept_set(&root).exists(),
+                "{names:?}: the kept set stands"
+            );
+            let workshop = provision::Target::Service(provision::Service::Workshop);
+            assert_eq!(
+                host.0.calls(),
+                [provision::Call::State(workshop)],
+                "{names:?}"
+            );
         }
     }
 

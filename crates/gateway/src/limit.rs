@@ -18,9 +18,9 @@ pub(crate) struct Bounded(pub(crate) Bytes);
 
 /// The route's layer on the table (#2091): read the body as far as the
 /// bound, answer the 413 here, and hand the whole bytes on. It sits past
-/// the gate's refusals, so a call the gateway refuses for its shape, pool
-/// or key never has its body read, and no oversized call is recorded or
-/// relayed.
+/// the gate's refusals, so a call the gateway refuses for its shape, pool,
+/// key or path never has its body read, and no oversized call is recorded
+/// or relayed.
 pub(crate) async fn layer(req: AxumRequest, next: Next) -> Response<axum::body::Body> {
     let (mut parts, body) = req.into_parts();
     let whole = match bounded(body).await {

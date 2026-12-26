@@ -157,7 +157,6 @@ fn no_annex_registered_lists_none() {
         settings::adapter_cert_set,
     );
     let example = settings::load(&dir).expect("the example loads");
-    std::mem::forget(dir);
     assert!(annexes(Some(&example), &[entry(Some(1), None)], &[]).is_empty());
     assert!(annexes(None, &[entry(Some(1), None)], &[]).is_empty());
 }

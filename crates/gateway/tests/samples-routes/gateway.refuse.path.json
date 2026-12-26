@@ -1,0 +1,14 @@
+{
+  "status": 400,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": null,
+    "retry-after": null
+  },
+  "body": {
+    "error": {
+      "message": "the path after /v1/ is read with its escapes decoded and may hold no double slash, no empty, . or .. part, no backslash, no percent sign, no control character and nothing but UTF-8; for a double slash, take the last slash off the base URL",
+      "type": "gateway"
+    }
+  }
+}

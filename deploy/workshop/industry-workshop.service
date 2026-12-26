@@ -32,6 +32,9 @@ RestartSec=30
 # reads what it writes meanwhile. Sent to pi too, pi writes into a pipe
 # whose reader is gone and dies on EPIPE. What is left at the end is killed.
 KillMode=mixed
+# Longer than industry-workshop takes to end: 5 seconds for pi, twice at most,
+# then 75 for work already begun. Named here, since a host can set another default.
+TimeoutStopSec=90
 
 [Install]
 WantedBy=multi-user.target

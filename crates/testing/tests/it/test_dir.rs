@@ -35,3 +35,28 @@ fn a_test_dir_goes_when_its_test_panics() {
     let path = rx.recv().unwrap();
     assert!(!path.exists(), "{} is left", path.display());
 }
+
+/// A kept directory is there until its thread ends, past the helper that
+/// made it, and goes then, on a panic too.
+#[test]
+fn a_kept_dir_goes_with_its_thread() {
+    for fails in [false, true] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r = std::thread::spawn(move || {
+            let made = || {
+                let dir = TestDir::new("industry-testing-kept-dir");
+                let path = dir.to_path_buf();
+                testing::keep(dir);
+                path
+            };
+            let (a, b) = (made(), made());
+            tx.send((a.is_dir() && b.is_dir(), a, b)).unwrap();
+            assert!(!fails, "the test fails");
+        })
+        .join();
+        assert_eq!(r.is_err(), fails);
+        let (were, a, b) = rx.recv().unwrap();
+        assert!(were, "a kept directory was gone before its thread");
+        assert!(!a.exists() && !b.exists(), "{} is left", a.display());
+    }
+}

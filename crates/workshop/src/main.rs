@@ -140,6 +140,10 @@ struct Serve {
     /// the default under the workshop's own home.
     memory: Option<PathBuf>,
     gate: String,
+    /// The `/tmp` that is measured, where the hidden `--tmp` gave another
+    /// than the container's: a test's own, so its run does not depend on
+    /// what the machine's holds. It stands in no help.
+    tmp: Option<PathBuf>,
     /// The rows file the hidden `--adapter-rows` gave, when a test's host
     /// named one: the sites then open over that file and its folder. It is
     /// cut in `main` before the verb parses, and stands in no help.
@@ -176,7 +180,7 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
                 let name = match flag.as_str() {
                     f @ ("--repo" | "--state" | "--secrets" | "--keys" | "--user" | "--pi"
                     | "--agent" | "--memory" | "--gate" | "--relay" | "--github-api"
-                    | "--github-web") => f,
+                    | "--github-web" | "--tmp") => f,
                     _ => return Err(USAGE.into()),
                 };
                 let value = it
@@ -229,6 +233,7 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
                 agent: flags.get("--agent").map(PathBuf::from),
                 memory: flags.get("--memory").map(PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
+                tmp: flags.get("--tmp").map(PathBuf::from),
                 rows,
             }))
         }
@@ -332,7 +337,7 @@ fn main() -> ExitCode {
                 Ok(h) => h,
                 Err(code) => return code,
             };
-            run(|| serve(s, handed, served_by, sockets))
+            serve_to_the_end(serve(s, handed, served_by, sockets))
         }
         Command::Agent(a) => ExitCode::from(agent::command(a)),
         Command::Fence(refused) => ExitCode::from(fence::command(refused)),
@@ -357,6 +362,49 @@ fn run<F: std::future::Future<Output = ExitCode>>(f: impl FnOnce() -> F) -> Exit
             ExitCode::from(1)
         }
     }
+}
+
+/// How long the end of `serve` waits for work already begun, such as a pass to
+/// the code host, once every pi is down. A pi may take its grace twice, where the
+/// stop comes as its shift ends. With that it stays under the `TimeoutStopSec`
+/// of the unit, so the program says what it left before systemd kills it.
+const END_LIMIT: std::time::Duration = std::time::Duration::from_secs(75);
+
+/// `serving` on a runtime of its own, whose end waits [`END_LIMIT`] at most.
+fn serve_to_the_end(serving: impl std::future::Future<Output = ExitCode>) -> ExitCode {
+    match tokio::runtime::Runtime::new() {
+        Ok(rt) => {
+            let code = rt.block_on(serving);
+            if let Some(left) = end_within(rt, END_LIMIT) {
+                eprintln!("industry-workshop: {left}");
+            }
+            code
+        }
+        Err(e) => {
+            eprintln!("industry-workshop: the runtime: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Ends `rt`, waiting `limit` at most for the blocking work already begun.
+/// Some: it was not done by then, and what is known of it.
+fn end_within(rt: tokio::runtime::Runtime, limit: std::time::Duration) -> Option<String> {
+    let from = std::time::Instant::now();
+    rt.shutdown_timeout(limit);
+    if from.elapsed() < limit {
+        return None;
+    }
+    let passes = port_site::pass::under_way();
+    let what = if passes.is_empty() {
+        "no pass on record among it".to_owned()
+    } else {
+        format!("these passes among it: {}", passes.join(", "))
+    };
+    Some(format!(
+        "ended after {} seconds with work unfinished, {what}",
+        limit.as_secs()
+    ))
 }
 
 // --- relay -------------------------------------------------------------------
@@ -1275,7 +1323,9 @@ async fn serve(
     tokio::spawn(workshop_sync::keep_live(Arc::clone(&app), gate.clone()));
     tokio::spawn(workshop_sync::keep_scratch(
         Arc::clone(&app),
-        PathBuf::from(workshop_sessions::MEMORY_TMP),
+        s.tmp
+            .clone()
+            .unwrap_or_else(|| workshop_sessions::MEMORY_TMP.into()),
         workshop_sessions::root(&s.state),
     ));
     // The gate answers for one factory's settings, so the landing page's
@@ -1560,10 +1610,55 @@ async fn stop_signal() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        ServedBy, USAGE, a_socket_ended, answer_people, answer_sockets, gone_flag_notices,
-        people_of, people_s_listener, root_alone, serve_refusal, until_the_end,
+        END_LIMIT, ServedBy, USAGE, a_socket_ended, answer_people, answer_sockets, end_within,
+        gone_flag_notices, people_of, people_s_listener, root_alone, serve_refusal, until_the_end,
     };
     use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    /// The end waits for work already begun: work that is done in time is
+    /// waited for and nothing is said, and work that is not is left at the
+    /// limit, and said.
+    #[test]
+    fn the_end_waits_for_begun_work_up_to_its_limit_and_says_what_it_left() {
+        let ended = |works: Duration, limit| {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let (began, begun) = std::sync::mpsc::channel();
+            let (done, was_done) = std::sync::mpsc::channel();
+            rt.spawn_blocking(move || {
+                began.send(()).unwrap();
+                std::thread::sleep(works);
+                let _ = done.send(());
+            });
+            begun.recv().unwrap();
+            let from = Instant::now();
+            let said = end_within(rt, limit);
+            (said, was_done.try_recv().is_ok(), from.elapsed())
+        };
+        let (said, done, _) = ended(Duration::from_millis(200), Duration::from_secs(60));
+        assert_eq!((said, done), (None, true));
+        let (said, done, took) = ended(Duration::from_secs(20), Duration::from_secs(1));
+        assert_eq!(
+            said.as_deref(),
+            Some("ended after 1 seconds with work unfinished, no pass on record among it")
+        );
+        assert!(!done && took < Duration::from_secs(15), "{took:?}");
+    }
+
+    /// systemd gives the program longer than it takes to end by itself: twice
+    /// the grace of a pi, which all have at once, and then the limit.
+    #[test]
+    fn the_unit_gives_the_end_more_time_than_it_takes() {
+        let unit = include_str!("../../../deploy/workshop/industry-workshop.service");
+        let given: u64 = unit
+            .lines()
+            .find_map(|l| l.strip_prefix("TimeoutStopSec="))
+            .expect("the unit names its time to stop")
+            .parse()
+            .unwrap();
+        let takes = 2 * workshop_sessions::STOP_GRACE_SECONDS + END_LIMIT.as_secs();
+        assert!(given > takes, "{given} s given, {takes} s taken");
+    }
 
     /// The home row takes a sign-in while its host holds the console socket. A
     /// workshop with no factory has no home row.

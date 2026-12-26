@@ -359,6 +359,8 @@ impl Setup {
             .arg(bin.join("pi"))
             .arg("--github-web")
             .arg(GITHUB_WEB)
+            .arg("--tmp")
+            .arg(self.d.path().join("tmp"))
             .args(rows)
             .env(
                 "PATH",
@@ -2460,6 +2462,8 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
         .status()
         .unwrap();
     assert!(killed.success());
+    // Four times the grace of a pi. No call here is slow, so the 75 seconds
+    // that work already begun may have are not waited for.
     let status = tokio::time::timeout(Duration::from_secs(20), served.child.wait())
         .await
         .expect("industry-workshop did not end")

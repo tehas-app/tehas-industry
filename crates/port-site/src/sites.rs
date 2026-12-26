@@ -1752,7 +1752,25 @@ mod tests {
     /// person's credential. It counts the connections it holds at once and
     /// the most it held.
     struct AgentHost {
+        held: Arc<AtomicUsize>,
         most: Arc<AtomicUsize>,
+    }
+
+    impl AgentHost {
+        /// Waits until the host holds `n` connections. It counts one as gone
+        /// when the thread that answered it ends, a while after the caller
+        /// closed it.
+        fn holds(&self, n: usize) {
+            let began = Instant::now();
+            while self.held.load(Counted::SeqCst) != n {
+                assert!(
+                    began.elapsed() < Duration::from_secs(10),
+                    "{:?} held, not {n}",
+                    self.held
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     fn agent_host(folder: &Folder) -> AgentHost {
@@ -1776,7 +1794,7 @@ mod tests {
                 });
             }
         });
-        AgentHost { most }
+        AgentHost { held: live, most }
     }
 
     fn agent_sites(folder: &Folder) -> Sites {
@@ -1896,8 +1914,8 @@ mod tests {
 
     /// The agent's sites hold three of the host's places on a row at most:
     /// the row's kept site, and one pass with its reading and its writing
-    /// connection. A second pass waits for the first, and one whose
-    /// deadline is due answers the timeout with nothing sent.
+    /// connection. A second pass waits for the first, and answers the
+    /// timeout with nothing sent when its deadline comes before a place.
     #[test]
     fn the_agent_holds_three_places_at_most() {
         let folder = Folder::of(&[("acme/web", "1234abcd")]);
@@ -1910,7 +1928,8 @@ mod tests {
         let first = site.until(At::new(net::now() + 60));
         assert!(first.tickets(&Actor::Ours(Scope::Read), C).is_ok());
         assert!(first.ticket_writes(&Actor::Ours(Scope::Agent), C).is_ok());
-        let second = site.until(At::new(net::now()));
+        // Time enough to be answered, had it got a place.
+        let second = site.until(At::new(net::now() + 2));
         assert_eq!(
             second.tickets(&Actor::Ours(Scope::Read), C).err(),
             Some(TIMEOUT),
@@ -1918,6 +1937,9 @@ mod tests {
         );
         assert!(host.most.load(Counted::SeqCst) <= 3, "{:?}", host.most);
         drop(first);
+        // The site's own connection alone, so the third is counted without
+        // the first.
+        host.holds(1);
         let third = site.until(At::new(net::now() + 60));
         assert!(third.tickets(&Actor::Ours(Scope::Read), C).is_ok());
         assert!(host.most.load(Counted::SeqCst) <= 3, "{:?}", host.most);
