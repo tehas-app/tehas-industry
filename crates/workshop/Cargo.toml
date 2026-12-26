@@ -75,8 +75,6 @@ site = { path = "../site" }
 ticket-text = { path = "../ticket-text" }
 
 [dev-dependencies]
-# The tests read the clock (chrono::Utc::now), which the library does not.
-chrono.workspace = true
 # The route snapshots decode a gzip answer to its plain bytes.
 flate2.workspace = true
 gate-client = { path = "../gate-client" }
@@ -93,12 +91,9 @@ millwright = { path = "../millwright" }
 # file and sockets the hidden `--adapter-rows` names.
 port-site = { path = "../port-site", features = ["testing"] }
 rusqlite.workspace = true
-serde.workspace = true
 # The agent's law runs the skill's scripts with the settings file that
 # industry workshop create writes for the agent, its one writer.
 service-containers = { path = "../service-containers" }
-# The prototype's oracle kit is checked against its hash list.
-sha2.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # A paused clock for the listener's times.
 tokio = { workspace = true, features = ["test-util"] }
