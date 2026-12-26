@@ -6127,25 +6127,7 @@ async fn with_the_upstream_word_closed_an_upgrade_keeps_the_app_key_path() {
 /// it, so the laws below open and close it by its spelled out name.
 const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 
-/// The vendored kit's words with the adapter upstream's word opened and
-/// the login's word held closed: at the kit's pin the kit lists the
-/// login's word too, and these laws hold the four-line path with it shut.
-fn upstream_open() -> Vec<&'static str> {
-    let mut words = factory_api::kit_words();
-    words.push(factory_api::ADAPTER_UPSTREAM);
-    words.retain(|w| *w != ADAPTER_UPSTREAM_LOGIN);
-    words
-}
-
-/// The vendored kit's words with the adapter upstream's word taken out:
-/// the fixture of a kit that keeps the upstream closed, as the vendored
-/// kit's own words stood before the tag its PIN names.
-fn closed_words() -> Vec<&'static str> {
-    factory_api::kit_words()
-        .into_iter()
-        .filter(|w| *w != factory_api::ADAPTER_UPSTREAM)
-        .collect()
-}
+use crate::create::{closed_words, upstream_open};
 
 /// The block the push writes beside [`beside_a_listener`], and the size's
 /// line after it.
