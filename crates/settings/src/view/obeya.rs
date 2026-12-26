@@ -124,10 +124,4 @@ impl Obeya {
     pub fn bridge(&self) -> Result<Ipv4Addr, String> {
         crate::bridge::bridge_at(self.gateway.as_ref().map(|g| g.listen)).map(|(ip, _)| ip)
     }
-
-    /// The ID of the app industry acts as, found as
-    /// [`app_id`](crate::app_id) finds it.
-    pub fn app_id(&self) -> Result<u64, String> {
-        crate::adapter_app_id(self.github)
-    }
 }
