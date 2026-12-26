@@ -1507,7 +1507,7 @@ mod cap_laws {
 
     /// One 512-byte tar header written by hand, checksum holding: the tar
     /// crate's own builder refuses the sizes these laws declare.
-    fn header(path: &str, kind: u8, size: u64) -> [u8; 512] {
+    pub(super) fn header(path: &str, kind: u8, size: u64) -> [u8; 512] {
         let mut block = [0u8; 512];
         block[..path.len()].copy_from_slice(path.as_bytes());
         block[100..107].copy_from_slice(b"000644\0");
@@ -1734,23 +1734,7 @@ mod industry_walk_laws {
     use super::{Caps, EntryRefusal, ReleaseEntry, walk_entries};
     use std::io::Write;
 
-    /// One 512-byte tar header written by hand, checksum holding.
-    fn header(path: &str, kind: u8, size: u64) -> [u8; 512] {
-        let mut block = [0u8; 512];
-        block[..path.len()].copy_from_slice(path.as_bytes());
-        block[100..107].copy_from_slice(b"000644\0");
-        block[108..116].copy_from_slice(b"0000000\0");
-        block[116..124].copy_from_slice(b"0000000\0");
-        block[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
-        block[136..147].copy_from_slice(b"00000000000");
-        block[156] = kind;
-        block[257..262].copy_from_slice(b"ustar");
-        block[263..265].copy_from_slice(b"00");
-        block[148..156].fill(b' ');
-        let sum: u32 = block.iter().map(|b| *b as u32).sum();
-        block[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-        block
-    }
+    use super::cap_laws::header;
 
     #[test]
     fn the_byte_cap_cuts_the_stream_over_the_total_over_both_tops() {
