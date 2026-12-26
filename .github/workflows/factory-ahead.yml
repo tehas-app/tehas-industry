@@ -77,6 +77,7 @@ jobs:
           # main: the head of tehas-factory's main, unsigned. prerelease: its
           # newest prerelease tag, signed and checked as a pull is. Each leg
           # starts from the checkout as committed.
+          git checkout -q -- . && git clean -fdq -- vendor crates
           pinned=$(cat vendor/tehas/PIN)
           # Main is source, not a packed release: the pack resolves
           # PI_RUKAS_FOLLOW in host/versions.env to a commit, so these two
@@ -94,7 +95,8 @@ jobs:
               [ "$leg" != main ] || filter="$filter & not ($source_not_release)"
               # A test of time that fails once under the load of the whole
               # run is tried again, so a slow moment is not a break.
-              cargo nextest run --workspace --all-targets --no-fail-fast --retries 2 \
+              # The tests' own lines on what they skipped stay in the log.
+              GITHUB_STEP_SUMMARY='' cargo nextest run --workspace --all-targets --no-fail-fast --retries 2 \
                 --cargo-quiet --show-progress none --status-level fail \
                 --final-status-level flaky --failure-output final -E "$filter" >> "$log" 2>&1 || rc=$?
             else
@@ -113,8 +115,10 @@ jobs:
                 echo "It failed. The first failures:"
                 echo
                 echo '```'
-                grep -E '^ +(FAIL|TIMEOUT|SIGSEGV|SIGABRT|ABORT)[A-Z0-9 -]* \[ *[0-9.]+s\] |^error(\[|:)' "$log" | sort -u | head -n 40 || true
-                tail -n 3 "$log"
+                # nextest's final lines, then what stopped a build.
+                sed -n '/^ *Summary \[/,$p' "$log" |
+                  grep -E '^ +(TRY [0-9]+ )?[A-Z]+[A-Z0-9 -]* \[ *[0-9.]+s\] ' | head -n 40 || true
+                grep -E '^error(\[|:)' "$log" | grep -vx 'error: test run failed' | head -n 20 || true
                 echo '```'
               fi
               echo
