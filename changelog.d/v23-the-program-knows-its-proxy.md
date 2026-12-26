@@ -5,4 +5,4 @@
 
 ### Adopter action
 
-- Have a proxy of your own send people to Caddy, at the bridge's address, and not to the workshop's container: all who come straight to the container from one address share one part of the places, and a name of another suffix than that of `[workshop] url` reads 404 there (`deploy/README.md`, "How Caddy names a visitor").
+- Have a proxy of your own send people to Caddy, at the bridge's address, and not to the workshop's container: all who come straight to the container from one address share one part of the places, and a name reads 404 there unless it is the host of `[workshop] url`, or `chat.` or a host site under the same domain. While the workshop answers people, a factory's own site and an annex's view site are answered there too (`deploy/README.md`, "How Caddy names a visitor").
