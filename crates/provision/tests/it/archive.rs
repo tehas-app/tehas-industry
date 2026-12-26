@@ -40,14 +40,7 @@ fn exported(next: &str) -> Output {
     out(0, &export_answer(next), "")
 }
 
-fn out(status: i32, stdout: &str, stderr: &str) -> Output {
-    Output {
-        status: Some(status),
-        stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.to_owned(),
-        stderr_bytes: 0,
-    }
-}
+use crate::common::ended as out;
 
 /// The answers, by text anywhere in a command, the last registered first,
 /// the way `tests/common`'s `Host` does it, so a test can answer one command

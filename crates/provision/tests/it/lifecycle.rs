@@ -46,14 +46,7 @@ const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.js
 const OWN_APP_ID: u64 = 77;
 const OWN_APP_LOGIN: &str = "acme-a-app[bot]";
 
-fn out(status: i32, stdout: &str, stderr: &str) -> Output {
-    Output {
-        status: Some(status),
-        stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.to_owned(),
-        stderr_bytes: 0,
-    }
-}
+use crate::common::ended as out;
 
 /// Answers by the start of the command line. Several answers for one start
 /// are given in turn, the last one again once the rest are used. A

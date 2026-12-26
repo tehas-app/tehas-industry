@@ -6224,14 +6224,7 @@ impl Runner for Booting {
     }
 }
 
-fn state(status: i32, stdout: &str, stderr: &str) -> Output {
-    Output {
-        status: Some(status),
-        stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.to_owned(),
-        stderr_bytes: 0,
-    }
-}
+use crate::common::ended as state;
 
 const NO_BUS: &str =
     "Failed to connect to system scope bus via local transport: No such file or directory";

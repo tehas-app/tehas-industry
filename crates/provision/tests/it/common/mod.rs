@@ -1096,3 +1096,13 @@ pub fn labels_runs(port: &provision::FakeMachines) -> Vec<provision::Who> {
         })
         .collect()
 }
+
+/// What a run ended with, as a test writes it.
+pub fn ended(status: i32, stdout: &str, stderr: &str) -> provision::Output {
+    provision::Output {
+        status: Some(status),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.to_owned(),
+        stderr_bytes: 0,
+    }
+}
