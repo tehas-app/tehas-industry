@@ -13,7 +13,8 @@
 //! `cargo xtask tehas trial main` takes them, unsigned, from the head of
 //! tehas's main, its PIN naming the newest release tag that head reaches,
 //! and `cargo xtask tehas trial prerelease` from tehas's
-//! newest prerelease tag, signed and checked as a pull is. Both are for the
+//! newest prerelease tag, signed and checked as a pull is, with the
+//! adapter and front pins of that tag. Both are for the
 //! scheduled job `factory-ahead`, which runs industry's tests against the
 //! factory ahead of the pin and never commits the folder: a trial of main
 //! names a branch every check refuses (tehas-app/tehas-industry#3459).
@@ -138,9 +139,7 @@ fn main() -> ExitCode {
         ["tehas", "check", "--branch", "--again"] => check_branch(true),
         ["tehas", "check", "--base", base] => check_for(base),
         ["tehas", "trial", "main"] => trial_main(),
-        ["tehas", "trial", "prerelease"] => {
-            xtask::tehas_newest_prerelease().and_then(|tag| pull_to_vendor(&tag, None))
-        }
+        ["tehas", "trial", "prerelease"] => trial_prerelease(),
         ["tehas", "front", tag] => front_to_vendor(tag),
         ["tehas", "adapter", tag] => adapter_to_pin(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
@@ -263,6 +262,16 @@ fn trial_main() -> Result<(), String> {
         trial.reached
     );
     Ok(())
+}
+
+/// A trial of the newest prerelease moves what a pin to it moves: the
+/// folder, then the adapter pin and the front pin, each from that signed
+/// release.
+fn trial_prerelease() -> Result<(), String> {
+    let tag = xtask::tehas_newest_prerelease()?;
+    pull_to_vendor(&tag, None)?;
+    adapter_to_pin(&tag)?;
+    front_to_vendor(&tag)
 }
 
 fn front_to_vendor(tag: &str) -> Result<(), String> {

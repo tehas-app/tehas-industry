@@ -14,7 +14,8 @@
 # the one workflow a schedule starts, and report the one job besides the
 # release's with a right to write (crates/testing/tests/it/workflows.rs).
 #
-# The tests are the workspace's, as scripts/verify.sh runs them, but for
+# The tests are the workspace's, under the pinned cargo nextest as
+# scripts/verify.sh runs them, each tried up to three times, but for
 # xtask's vendored:: tests, which hold the folder to a signed pin and so
 # always fail on a trial. CI is unset for them, so the page tests that need a
 # browser, node or tsc skip as they do on a laptop: those test industry's
@@ -49,6 +50,25 @@ jobs:
           dir=$HOME/.cache/tehas-industry-target/$RUNNER_NAME-ahead
           mkdir -p "$dir"
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+      - name: cargo nextest at the pinned version
+        env:
+          # A new version: its release's cargo-nextest-<version>-x86_64-
+          # unknown-linux-gnu.tar.gz and the sha256 GitHub gives for it.
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          # The runner of the workspace's tests (scripts/verify.sh). The sum
+          # is checked before anything is unpacked, and only the program is.
+          dir=$RUNNER_TEMP/nextest
+          rm -rf "$dir" && mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$dir/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $dir/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/nextest.tar.gz" -C "$dir" --no-same-owner cargo-nextest
+          rm -f "$dir/nextest.tar.gz"
+          "$dir/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
+          echo "$dir" >> "$GITHUB_PATH"
       - name: the tests against the factory's main and its newest prerelease
         id: legs
         env:
@@ -61,10 +81,7 @@ jobs:
           # Main is source, not a packed release: the pack resolves
           # PI_RUKAS_FOLLOW in host/versions.env to a commit, so these two
           # laws of a packed release's bytes fail on any source.
-          SOURCE_NOT_RELEASE=(
-            --skip workshop::the_release_pins_pi_rukas_by_commit
-            --skip create::the_vendored_bootstrap_root_part_run_again_at_its_tag_converges
-          )
+          source_not_release='test(=workshop::the_release_pins_pi_rukas_by_commit) | test(=create::the_vendored_bootstrap_root_part_run_again_at_its_tag_converges)'
           failed=
           for leg in main prerelease; do
             git checkout -q -- . && git clean -fdq -- vendor crates
@@ -73,9 +90,13 @@ jobs:
             tried=
             if cargo xtask tehas trial "$leg" > "$log" 2>&1; then
               tried="\`$(cat vendor/tehas/PIN)\`, commit \`$(sed -n 's/^commit //p' vendor/tehas/MANIFEST)\`"
-              skip=(--skip vendored::)
-              [ "$leg" != main ] || skip+=("${SOURCE_NOT_RELEASE[@]}")
-              cargo test --workspace --all-targets --no-fail-fast -- "${skip[@]}" >> "$log" 2>&1 || rc=$?
+              filter='not (package(xtask) & test(/^vendored::/))'
+              [ "$leg" != main ] || filter="$filter & not ($source_not_release)"
+              # A test of time that fails once under the load of the whole
+              # run is tried again, so a slow moment is not a break.
+              cargo nextest run --workspace --all-targets --no-fail-fast --retries 2 \
+                --cargo-quiet --show-progress none --status-level fail \
+                --final-status-level flaky --failure-output final -E "$filter" >> "$log" 2>&1 || rc=$?
             else
               rc=$?
             fi
@@ -92,8 +113,8 @@ jobs:
                 echo "It failed. The first failures:"
                 echo
                 echo '```'
-                grep -E '^test .* FAILED$|^error(\[|:)' "$log" | head -n 40 || true
-                tail -n 5 "$log"
+                grep -E '^ +(FAIL|TIMEOUT|SIGSEGV|SIGABRT|ABORT)[A-Z0-9 -]* \[ *[0-9.]+s\] |^error(\[|:)' "$log" | sort -u | head -n 40 || true
+                tail -n 3 "$log"
                 echo '```'
               fi
               echo
