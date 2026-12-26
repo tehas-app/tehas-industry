@@ -1362,18 +1362,7 @@ mod tests {
     /// A settings clone in `dir`, the example settings with the workshop
     /// on Obeya for `acme-web` and Obeya's release pinned at `tag`.
     fn clone_pinning(dir: &Path, tag: &str) -> PathBuf {
-        fn copy_tree(from: &Path, to: &Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for entry in std::fs::read_dir(from).unwrap() {
-                let entry = entry.unwrap();
-                let target = to.join(entry.file_name());
-                if entry.file_type().unwrap().is_dir() {
-                    copy_tree(&entry.path(), &target);
-                } else {
-                    std::fs::copy(entry.path(), target).unwrap();
-                }
-            }
-        }
+        use testing::copy_tree;
         let repo = dir.join("settings");
         if !repo.exists() {
             copy_tree(
