@@ -11,7 +11,7 @@ use industry_host::creds::{self, elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
 use industry_host::{check_run, doctor};
 use provision::layout::Layout;
-use provision::layout::{Answers, save};
+use provision::layout::save;
 use provision::{
     Call, HostName, MachineName, Op, Presence, Reach, Refusal, Target, Times, refuses, times_out,
 };
@@ -20,14 +20,6 @@ use testing::copy_tree as copy;
 
 fn root() -> testing::TestDir {
     testing::TestDir::new("industry-init-all")
-}
-
-fn answers() -> Answers {
-    Answers {
-        settings_url: "git@github.com:acme/settings.git".to_owned(),
-        settings_dir: None,
-        names: None,
-    }
 }
 
 const SECRETS: &str = "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
@@ -39,19 +31,7 @@ fn with_own_key() -> String {
     format!("{SECRETS}INDUSTRY_GATEWAY_KEY_MILLWRIGHT=value-of-millwright-0123456789abcd\n")
 }
 
-/// The example's main and backup endpoints, each with a token to ask for.
-fn with_servers(settings: &Path) {
-    let toml = settings.join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    assert!(text.contains("\nservers = []\n"));
-    let text = text.replace(
-        "\nservers = []\n",
-        "\nservers = [\n  \
-         { url = \"https://models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" },\n  \
-         { url = \"https://backup.models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_BACKUP\" },\n]\n",
-    );
-    std::fs::write(toml, text).unwrap();
-}
+use crate::host_settings::{answers, with_servers};
 
 /// A host that is already right: Incus, the user, the bridge, the secrets,
 /// the settings checkout, units running.

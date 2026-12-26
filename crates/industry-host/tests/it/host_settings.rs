@@ -47,7 +47,7 @@ pub fn host() -> (testing::TestDir, Layout) {
 }
 
 /// The example's main and backup endpoints, each with a token to ask for.
-fn with_servers(settings: &Path) {
+pub fn with_servers(settings: &Path) {
     let toml = settings.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     assert!(text.contains("\nservers = []\n"));
