@@ -4,9 +4,7 @@
 
 use std::future::Future;
 use std::io;
-use std::pin::pin;
 use std::sync::Mutex;
-use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
     Backend, Choice, Factory, Offered, Output, QuestionKind, QuestionOutcome, question_args,
@@ -40,12 +38,7 @@ impl Backend for Fake {
     }
 }
 
-fn now<F: Future>(f: F) -> F::Output {
-    match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(v) => v,
-        Poll::Pending => panic!("the fake answers at once"),
-    }
-}
+use super::factory::now;
 
 fn out(status: Option<i32>, stdout: &str) -> Output {
     Output {

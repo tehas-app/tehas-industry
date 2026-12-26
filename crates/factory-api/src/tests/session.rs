@@ -6,10 +6,6 @@
 //! sessions yet, so they are copied here until the vendor pin moves past
 //! the release that ships them.
 
-use std::future::Future;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
-
 use chrono::{DateTime, TimeZone, Utc};
 
 use crate::factory::{Factory, Output};
@@ -34,13 +30,7 @@ fn t0() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 4, 9, 0, 0).unwrap()
 }
 
-/// Every future here is ready at once, so one poll settles it.
-fn now<F: Future>(f: F) -> F::Output {
-    match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(v) => v,
-        Poll::Pending => panic!("the fake answers at once"),
-    }
-}
+use super::factory::now;
 
 fn out(status: i32, stdout: &str) -> Output {
     Output {
