@@ -7524,7 +7524,7 @@ fn app_key_reads_the_apps_name_alone() {
 /// The settings file's table row of the carry table, `(kind, old, new)`.
 /// The laws of the carry read their names from the table they prove, never
 /// from a copy of them.
-fn carried_table_row() -> (&'static str, &'static str, &'static str) {
+pub fn carried_table_row() -> (&'static str, &'static str, &'static str) {
     *settings::carry::CARRY
         .iter()
         .find(|(kind, _, _)| *kind == "setting")
