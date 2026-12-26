@@ -1,3 +1,0 @@
-### Changes
-
-- The workshop answers the Interface's program more over its local socket: the gate's live lines, the chat's factories, lines, queue, waits and events, a factory's milestones and releases, and a ticket with its events. The answers are the ones the pages get today, but for the live lines, which go over as the gate's own and are drawn by the program. Each of the other calls of a factory follows its repository: a private factory's calls are refused to anybody not signed in. Those that want a signed-in person are refused to anybody who has not signed in through the program. A workshop that is handed no socket behaves as before (tehas-app/tehas-interface#115).
