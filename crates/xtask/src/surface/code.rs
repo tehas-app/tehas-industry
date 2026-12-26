@@ -76,10 +76,6 @@ impl Code {
             .ok_or_else(|| format!("{rel} was not loaded"))
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// The expression of the `const` (or `static`) `name` in `rel`. A name
     /// written `module::NAME` is looked for in that inline module only.
     fn const_expr(&self, rel: &str, name: &str) -> Result<&Expr, String> {
