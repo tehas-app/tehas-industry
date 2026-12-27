@@ -462,12 +462,12 @@ async fn send(
     key: Option<&str>,
     body: &str,
 ) -> Response<Incoming> {
-    send_with(gw, method, path, key, &[], body).await
+    send_with(gw.addr, method, path, key, &[], body).await
 }
 
-/// [`send`] with extra request headers.
-async fn send_with(
-    gw: &Gw,
+/// [`send`] to the gateway at `addr`, with extra request headers.
+pub async fn send_with(
+    addr: SocketAddr,
     method: &str,
     path: &str,
     key: Option<&str>,
@@ -478,7 +478,7 @@ async fn send_with(
         Client::builder(TokioExecutor::new()).build_http();
     let mut req = Request::builder()
         .method(method)
-        .uri(format!("http://{}{path}", gw.addr))
+        .uri(format!("http://{addr}{path}"))
         .header("content-type", "application/json")
         .header("accept-encoding", "gzip");
     for (k, v) in headers {
@@ -496,7 +496,7 @@ async fn send_with(
 /// A chat request with `X-Tehas-Issue: <issue>` on the caller's key.
 async fn chat_with_issue(gw: &Gw, key: &str, issue: &str) -> Response<Incoming> {
     send_with(
-        gw,
+        gw.addr,
         "POST",
         "/main/v1/chat/completions",
         Some(key),
@@ -750,7 +750,7 @@ async fn a_busy_answer_and_a_failure_still_record_the_issue() {
     let mut gw = gateway(&[up.addr]).await;
     for (model, status) in [("busy429", 429), ("busy503", 503)] {
         let resp = send_with(
-            &gw,
+            gw.addr,
             "POST",
             "/main/v1/chat/completions",
             Some(KEY),
@@ -766,7 +766,7 @@ async fn a_busy_answer_and_a_failure_still_record_the_issue() {
     // A server nothing listens on: the gateway's own 502.
     let mut gw = gateway(&[closed().await]).await;
     let resp = send_with(
-        &gw,
+        gw.addr,
         "POST",
         "/main/v1/chat/completions",
         Some(KEY),
@@ -785,7 +785,7 @@ async fn a_stream_the_caller_hangs_up_records_the_issue_too() {
     let up = upstream().await;
     let mut gw = gateway(&[up.addr]).await;
     let resp = send_with(
-        &gw,
+        gw.addr,
         "POST",
         "/main/v1/chat/completions",
         Some(KEY),
@@ -1627,7 +1627,7 @@ async fn cluster_is_a_request_like_any_other() {
     let up = upstream().await;
     let mut gw = gateway(&[up.addr]).await;
     let resp = send_with(
-        &gw,
+        gw.addr,
         "POST",
         "/main/v1/cluster",
         Some(KEY),
