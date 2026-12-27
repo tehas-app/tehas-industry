@@ -5,8 +5,9 @@
 //! is never an edge here.
 //!
 //! Hard edges must form a graph with no cycles: a cycle holds every issue on
-//! it for good. This module starts with the one check the field writer needs
-//! (#1409), [`would_cycle`]; the rest of the graph core is #1408.
+//! it for good. [`would_cycle`] is the check the field writer needs before
+//! it writes a link (#1409). [`Core`] is the graph core (#1408): who waits on
+//! whom through others, and which issues are on a cycle.
 //!
 //! Pure (AGENTS.md rule 4).
 
@@ -76,4 +77,75 @@ pub fn would_cycle(g: &Graph, from: u64, on: u64) -> Option<Vec<u64>> {
         }
     }
     None
+}
+
+/// Who wrote a hard edge. It decides who may take it away: industry takes
+/// back only what is surely its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum By {
+    /// A blocked marker in a comment.
+    Marker,
+    /// A "blocked by" link by a person.
+    PersonLink,
+    /// A "blocked by" link by industry's app. Only said of an issue whose
+    /// markers were all read: else the link is an [`By::UnknownLink`].
+    AppLink,
+    /// A link whose writer was not read. It counts as a person's (AGENTS.md
+    /// rule 2).
+    UnknownLink,
+}
+
+/// A hard edge: `from` waits on `on`, an open issue. The same pair may stand
+/// once for each writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hard {
+    pub from: u64,
+    pub on: u64,
+    pub by: By,
+}
+
+/// Who waits on whom among `N` places, through others too. It knows no issue
+/// numbers: the caller gives each issue its place, from 0 to `N` - 1, and a
+/// place past that panics.
+///
+/// Tables of booleans and not of bits, so that `N` is the one size, and a
+/// proof over a small `N` is about the code that runs with a large one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Core<const N: usize> {
+    /// `reach[a][b]`: a way of one edge or more leads from `a` to `b`.
+    reach: [[bool; N]; N],
+}
+
+impl<const N: usize> Core<N> {
+    /// The core over `edges`, where `edges[a][b]` says that `a` waits on `b`.
+    pub fn new(edges: [[bool; N]; N]) -> Self {
+        // Warshall's closure: after the turn of `via`, `reach` holds each way
+        // whose places between its ends are all `via` or before it.
+        let mut reach = edges;
+        for via in 0..N {
+            let onward = reach[via];
+            for row in reach.iter_mut().filter(|row| row[via]) {
+                for (there, further) in row.iter_mut().zip(onward) {
+                    *there |= further;
+                }
+            }
+        }
+        Self { reach }
+    }
+
+    /// Whether `from` waits on `on`, directly or through others.
+    pub fn reaches(&self, from: usize, on: usize) -> bool {
+        self.reach[from][on]
+    }
+
+    /// Whether `at` waits on itself: directly, or through others.
+    pub fn on_cycle(&self, at: usize) -> bool {
+        self.reaches(at, at)
+    }
+
+    /// Whether `a` and `b` wait on each other. A place on no cycle is not on
+    /// one with itself.
+    pub fn same_cycle(&self, a: usize, b: usize) -> bool {
+        self.reaches(a, b) && self.reaches(b, a)
+    }
 }

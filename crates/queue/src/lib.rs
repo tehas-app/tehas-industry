@@ -25,8 +25,8 @@
 //! `fields` puts GitHub's own fields in step on a managed factory's tickets
 //! (spec `docs/specs/2026-11-05-ticket-state.md`).
 //!
-//! `graph` holds the hard edges between issues and says when one more would
-//! close a cycle.
+//! `graph` holds the hard edges between issues, says when one more would
+//! close a cycle, and who waits on whom through others.
 //!
 //! `release` keeps the three releases of a factory whose milestones
 //! industry keeps: current, next and the backlog, Auto release, the refill
@@ -113,7 +113,7 @@ pub use fields::{
     Changes, Fields, Link as FieldsLink, Options, Place, REFUSED_HOLD_SECS, Refused, fields,
     retract, type_of,
 };
-pub use graph::{Graph, would_cycle};
+pub use graph::{By, Core, Graph, Hard, would_cycle};
 pub use order::{Move, apply, describe, held_back, keep, put_back, reconcile, settle};
 pub use paths::{meets, path, paths, shared};
 pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};

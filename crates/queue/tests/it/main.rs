@@ -7,6 +7,7 @@ mod blocked;
 mod budget;
 mod epic;
 mod fields;
+mod graph;
 mod labels;
 mod line;
 mod login;
