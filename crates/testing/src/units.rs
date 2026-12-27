@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
 
 /// The uid of the Interface's program in the sandbox, which is the run's own
 /// there. The queue's users have those after it.
@@ -67,6 +68,8 @@ pub struct Sockets<'a> {
 pub struct Units {
     /// It is dropped before the sockets are, and has ended by then.
     program: Option<Child>,
+    /// All the program says, read to its end, once it has the people's address.
+    program_says: Option<JoinHandle<String>>,
     _sockets: Child,
     run: PathBuf,
     /// The words that start a program in its sandbox.
@@ -105,6 +108,7 @@ impl Units {
             .map_err(|said| format!("the sockets of a host cannot be made here:\n{said}"))?;
         Ok(Units {
             program: None,
+            program_says: None,
             _sockets: sockets,
             sandbox: in_sandbox(&bwrap()?, &run),
             run,
@@ -173,20 +177,26 @@ impl Units {
         if program.stderr.is_none() {
             return Ok(()); // It was up before.
         }
-        until_said(program, HAS_PEOPLE)
-            .await
-            .map_err(|said| format!("the Interface's program did not start:\n{said}"))
+        let says = says_on(program, HAS_PEOPLE).await;
+        let says = says.map_err(|said| format!("the Interface's program did not start:\n{said}"));
+        self.program_says = Some(says?);
+        Ok(())
     }
 
-    /// Stops the program as systemd does, before the workshop it is a part of.
-    pub async fn stop_program(&mut self) -> Result<(), String> {
+    /// Stops the program as systemd does, before the workshop it is a part of. All it
+    /// said, where it had the people's address.
+    pub async fn stop_program(&mut self) -> Result<String, String> {
         let mut program = self.program.take().ok_or("no program runs")?;
         signal("TERM", self.pid("interface")?)?;
         match tokio::time::timeout(WITHIN, program.wait()).await {
-            Ok(Ok(s)) if s.success() => Ok(()),
-            Ok(Ok(s)) => Err(format!("the Interface's program ended with {s}")),
-            Ok(Err(e)) => Err(format!("the Interface's program: {e}")),
-            Err(_) => Err("the Interface's program does not stop".to_owned()),
+            Ok(Ok(s)) if s.success() => {}
+            Ok(Ok(s)) => return Err(format!("the Interface's program ended with {s}")),
+            Ok(Err(e)) => return Err(format!("the Interface's program: {e}")),
+            Err(_) => return Err("the Interface's program does not stop".to_owned()),
+        }
+        match self.program_says.take() {
+            Some(says) => says.await.map_err(|e| e.to_string()),
+            None => Ok(String::new()),
         }
     }
 
@@ -372,6 +382,11 @@ pub fn signal(name: &str, pid: u32) -> Result<(), String> {
 /// Waits until `child` says a line that begins with `sign` on its stderr, which is
 /// then read on, so that it never waits on a full pipe. Err: all it said instead.
 pub async fn until_said(child: &mut Child, sign: &str) -> Result<(), String> {
+    says_on(child, sign).await.map(|_| ())
+}
+
+/// [`until_said`], with all that it says until it ends.
+async fn says_on(child: &mut Child, sign: &str) -> Result<JoinHandle<String>, String> {
     let stderr = child.stderr.take().ok_or("its stderr is not read")?;
     let mut lines = BufReader::new(stderr).lines();
     let mut said = String::new();
@@ -388,8 +403,13 @@ pub async fn until_said(child: &mut Child, sign: &str) -> Result<(), String> {
     if !tokio::time::timeout(WITHIN, says).await.unwrap_or(false) {
         return Err(said);
     }
-    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    Ok(())
+    Ok(tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            said.push_str(&line);
+            said.push('\n');
+        }
+        said
+    }))
 }
 
 /// Two parts of a host, by the first argument; the second is the folder where

@@ -92,7 +92,7 @@ impl Units {
 
     /// Stops the program as systemd does, before the workshop it is a part of.
     pub(super) async fn stop_program(&mut self) -> Result<(), String> {
-        self.units.stop_program().await
+        self.units.stop_program().await.map(|_| ())
     }
 
     /// The workshop's own process.

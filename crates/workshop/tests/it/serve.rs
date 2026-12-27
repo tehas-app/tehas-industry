@@ -781,11 +781,13 @@ impl Served {
     }
 
     /// Stops serve, the Interface's program before it as on a host, and returns all
-    /// it printed to stderr.
+    /// that both printed to stderr.
     async fn stop(mut self) -> String {
+        let mut by_program = String::new();
         if let Some(host) = &self.host {
             let mut host = host.lock().await;
-            host.as_mut().unwrap().stop_program().await.unwrap();
+            by_program = host.as_mut().unwrap().stop_program().await.unwrap();
+            assert!(by_program.contains("industry-interface: "), "{by_program}");
         }
         self.kill().await;
         let mut said = std::mem::take(&mut self.said);
@@ -793,7 +795,7 @@ impl Served {
             said.push_str(&line);
             said.push('\n');
         }
-        said
+        said + &by_program
     }
 }
 
@@ -1689,11 +1691,13 @@ async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
 /// The program itself takes the bridge's address from the settings and the
 /// proxy's word from its secrets, and so tells people apart by the address
 /// the proxy names. It says the word nowhere.
+///
+/// This is the workshop's own sign-in, which keeps each sign-in that was begun in a
+/// table, so it starts without its sockets. The Interface's program keeps none: a
+/// thousand begun by one visitor push nobody's out, whatever address they come from,
+/// and this would hold nothing there.
 #[tokio::test]
 async fn serve_tells_people_apart_by_the_address_the_proxy_names() {
-    if no_sandbox() {
-        return;
-    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     bridge_at(&s, "127.0.0.1");
@@ -1701,7 +1705,7 @@ async fn serve_tells_people_apart_by_the_address_the_proxy_names() {
     let secrets = s.secrets();
     let word = secrets.join(settings::bridge::CALLER_WORD);
     write_mode(&word, "5ecre7\n", 0o600);
-    let served = s.serve(&secrets).await;
+    let served = s.serve_without_sockets(s.command(&secrets)).await;
     let host = "industry.tehas";
     let (state, nonce) = s.start_sign_in_from(host, Some("203.0.113.7")).await;
     // The table counts whole seconds: the first is the older.
@@ -2788,7 +2792,7 @@ async fn serve_with_keys_refuses_a_start_that_is_not_root() {
         .unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("root"), "{err}");
+    assert!(err.contains("must be started as root"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
