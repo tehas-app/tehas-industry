@@ -1,9 +1,11 @@
 //! Which state may follow which, what may be above what, and whose type
 //! stays.
 
+use std::num::NonZeroU8;
+
 use work_orders::{Error, OnSet, Relation, State, Typed, WorkOrder};
 
-use crate::support::{at, dir, made, mint_at, new, now, side, ticket, whats};
+use crate::support::{at, dir, made, mint_at, new, now, ticket, whats};
 
 const ALL: [State; 5] = [
     State::Open,
@@ -100,15 +102,13 @@ fn a_parent_loop_is_refused() {
     assert_eq!(parent("a/x#3"), Some((e.clone(), Relation::PartOf)));
     assert_eq!(parent("a/x#1"), Some((c.clone(), Relation::PartOf)));
 
-    // Made by hand, since this store has no split yet.
-    side(&d)
-        .execute(
-            "UPDATE work_orders SET parent_rel = 'split-from' WHERE id = ?1",
-            [c.as_str()],
-        )
-        .unwrap();
-    let answer = store.set_parent(&c, &b, now());
-    assert_eq!(answer, Err(Error::Related(c, e)));
+    let part = store
+        .split(&e, NonZeroU8::MIN, "ann", now())
+        .unwrap()
+        .remove(0);
+    assert_eq!(part.parent, Some((e.clone(), Relation::SplitFrom)));
+    let answer = store.set_parent(&part.id, &b, now());
+    assert_eq!(answer, Err(Error::Related(part.id, e)));
 }
 
 #[test]

@@ -4,6 +4,7 @@
 mod crash;
 mod ids;
 mod log;
+mod merge_split;
 mod mint;
 mod refs;
 mod states;

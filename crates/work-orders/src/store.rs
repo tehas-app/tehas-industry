@@ -2,7 +2,7 @@
 //! lock before it reads, so two programs never decide on the same past.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU8, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -176,7 +176,7 @@ impl Store {
                 Name::Id(id) => by_id(db, id)?,
                 Name::Short(short) => by_short(db, short)?,
             };
-            Ok(found.map(as_asked))
+            found.map(|found| end(db, found)).transpose()
         })
     }
 
@@ -184,7 +184,7 @@ impl Store {
     pub fn holder(&self, remote: &RemoteRef) -> Result<Option<Resolved>, Error> {
         check(remote)?;
         self.read(|db| match find(db, remote)? {
-            Some(held) => Ok(Some(as_asked(known(db, &held.work_order)?))),
+            Some(held) => Ok(Some(end(db, known(db, &held.work_order)?)?)),
             None => Ok(None),
         })
     }
@@ -236,12 +236,13 @@ impl Store {
     }
 
     /// Adds an object to a work order. It never makes the object an origin,
-    /// and never takes it from another work order.
+    /// and never takes it from another work order. After a merge it goes to the
+    /// work order that stands for this one.
     pub fn link(&mut self, id: &WorkOrderId, remote: &RemoteRef, at: At) -> Result<Linked, Error> {
         check(remote)?;
         let at = secs(at)?;
         self.write(|tx| {
-            known(tx, id)?;
+            let id = &standing(tx, id)?.id;
             if let Some(held) = find(tx, remote)? {
                 only_of(&held, id)?;
                 refresh(tx, &held, remote, at)?;
@@ -266,7 +267,7 @@ impl Store {
         full(by, "person")?;
         let at = secs(at)?;
         self.write(|tx| {
-            known(tx, to)?;
+            let to = &standing(tx, to)?.id;
             let held = find(tx, remote)?.ok_or_else(|| not_held(remote))?;
             let from = held.work_order;
             if from == *to {
@@ -356,7 +357,7 @@ impl Store {
         full(by, "person")?;
         let at = secs(at)?;
         self.write(|tx| {
-            let was = known(tx, id)?;
+            let was = unmerged(tx, id)?;
             if was.type_name == type_name && was.type_set_by.is_some() {
                 return Ok(());
             }
@@ -384,7 +385,7 @@ impl Store {
             let is = known(tx, id)?.state;
             match is.on_set(to) {
                 OnSet::Stays => return Ok(()),
-                OnSet::Refused => return Err(Error::State { id: id.clone(), is }.into()),
+                OnSet::Refused => return Err(refused(id, is).into()),
                 OnSet::Changes => {}
             }
             tx.execute(
@@ -406,12 +407,12 @@ impl Store {
         at: At,
     ) -> Result<(), Error> {
         let at = secs(at)?;
-        if id == parent {
-            return Err(Error::Itself(id.clone()));
-        }
         self.write(|tx| {
-            let was = known(tx, id)?.parent;
-            known(tx, parent)?;
+            let was = unmerged(tx, id)?.parent;
+            let parent = &standing(tx, parent)?.id;
+            if id == parent {
+                return Err(Error::Itself(id.clone()).into());
+            }
             match &was {
                 Some((of, Relation::SplitFrom)) => {
                     return Err(Error::Related(id.clone(), of.clone()).into());
@@ -432,9 +433,95 @@ impl Store {
         })
     }
 
+    /// Joins `others` to `survivor`, as the person `by` said: all of them or
+    /// none. Their objects and parts go to the survivor, and their ids and
+    /// numbers name it from here. One that was joined to it before is passed
+    /// over, so a caller that died after the commit asks again.
+    pub fn merge(
+        &mut self,
+        survivor: &WorkOrderId,
+        others: &[WorkOrderId],
+        by: &str,
+        at: At,
+    ) -> Result<WorkOrder, Error> {
+        full(by, "person")?;
+        if others.is_empty() {
+            return Err(Error::BadValue("list of work orders to merge"));
+        }
+        let at = secs(at)?;
+        self.write(|tx| {
+            let is = known(tx, survivor)?.state;
+            let mut left = BTreeSet::new();
+            for id in others {
+                if id == survivor {
+                    return Err(Error::Itself(id.clone()).into());
+                }
+                let other = known(tx, id)?;
+                if other.state.may_be_merged() {
+                    left.insert(id);
+                } else if standing(tx, id)?.id != *survivor {
+                    return Err(refused(id, other.state).into());
+                }
+            }
+            if !left.is_empty() && !is.may_survive() {
+                return Err(refused(survivor, is).into());
+            }
+            // Before the first change, so the order of the list says nothing.
+            for id in &left {
+                if is_above(tx, survivor, id)? || is_above(tx, id, survivor)? {
+                    return Err(Error::Related(survivor.clone(), (*id).clone()).into());
+                }
+            }
+            for id in left {
+                join(tx, survivor, id, by, at)?;
+            }
+            known(tx, survivor)
+        })
+    }
+
+    /// Splits an open work order in new ones, each open, with a number of its
+    /// own and the type of this one. This one keeps its objects. Asked again
+    /// it is refused, so no second set is made.
+    pub fn split(
+        &mut self,
+        id: &WorkOrderId,
+        parts: NonZeroU8,
+        by: &str,
+        at: At,
+    ) -> Result<Vec<WorkOrder>, Error> {
+        full(by, "person")?;
+        let secs = secs(at)?;
+        self.write(|tx| {
+            let whole = known(tx, id)?;
+            if !whole.state.may_be_split() {
+                return Err(refused(id, whole.state).into());
+            }
+            let typed = Typed {
+                name: whole.type_name,
+                word: None,
+            };
+            let mut made = Vec::new();
+            for _ in 0..parts.get() {
+                let part = number_one(tx, &typed, Some((id, Relation::SplitFrom)), at)?;
+                let detail = json!({ "type": typed.name, "from": id.as_str(), "by": by });
+                write_line(tx, &part, secs, "split-from", &detail)?;
+                made.push(known(tx, &part)?);
+            }
+            tx.execute(
+                "UPDATE work_orders SET state = 'split' WHERE id = ?1",
+                [id.as_str()],
+            )?;
+            let ids: Vec<&str> = made.iter().map(|part| part.id.as_str()).collect();
+            let detail = json!({ "parts": ids, "by": by });
+            write_line(tx, id, secs, "split", &detail)?;
+            Ok(made)
+        })
+    }
+
     /// Adds a line to a work order's log. `source_key` is the writer's own
     /// name for what happened, the same each time it tells of it: a writer
     /// that died after the commit asks again, and nothing is written twice.
+    /// After a merge the line goes to the work order that stands for this one.
     pub fn append<D: Serialize>(
         &mut self,
         id: &WorkOrderId,
@@ -451,15 +538,19 @@ impl Store {
             .filter(|text| text.len() <= MAX_DETAIL)
             .ok_or(Error::BadValue("detail"))?;
         self.write(|tx| {
-            known(tx, id)?;
-            let same = tx
+            let id = &standing(tx, id)?.id;
+            let there = tx
                 .prepare_cached(
-                    "SELECT work_order = ?2 AND what = ?3 AND detail = ?4
+                    "SELECT work_order, what = ?2 AND detail = ?3 AS same
                      FROM work_order_log WHERE source_key = ?1",
                 )?
-                .query_row([source_key, id.as_str(), what, &detail], |r| r.get(0))
+                .query_row([source_key, what, &detail], |r| {
+                    Ok((self::id(r, "work_order")?, r.get::<_, bool>("same")?))
+                })
                 .optional()?;
-            if let Some(same) = same {
+            if let Some((of, same)) = there {
+                // A line stays where it was written, also after a merge.
+                let same = same && standing(tx, &of)?.id == *id;
                 return Ok(Appended::Repeat { same });
             }
             add_line(tx, id, at, what, Some(source_key), &detail)?;
@@ -504,11 +595,49 @@ fn check(remote: &RemoteRef) -> Result<(), Error> {
     full(&remote.display_key, "display key")
 }
 
-fn as_asked(work_order: WorkOrder) -> Resolved {
-    Resolved {
-        work_order,
-        redirected_from: None,
+/// The work order that stands for this one after every merge. `UNION` keeps
+/// each once, so a loop in a damaged file ends, and is an error.
+fn end(db: &Connection, asked: WorkOrder) -> Result<Resolved, Stop> {
+    if asked.state != State::Merged {
+        return Ok(Resolved {
+            work_order: asked,
+            redirected_from: None,
+        });
     }
+    let last = db
+        .prepare_cached(
+            "WITH RECURSIVE went (id) AS (
+               SELECT ?1
+               UNION SELECT o.merged_into FROM went JOIN work_orders o ON o.id = went.id
+               WHERE o.merged_into IS NOT NULL)
+             SELECT o.id FROM went JOIN work_orders o ON o.id = went.id
+             WHERE o.merged_into IS NULL",
+        )?
+        .query_row([asked.id.as_str()], |r| id(r, "id"))
+        .optional()?
+        .ok_or_else(|| Error::Damaged(asked.id.clone()))?;
+    Ok(Resolved {
+        work_order: known(db, &last)?,
+        redirected_from: Some(asked.id),
+    })
+}
+
+/// The work order that stands for the one with this id.
+fn standing(db: &Connection, id: &WorkOrderId) -> Result<WorkOrder, Stop> {
+    Ok(end(db, known(db, id)?)?.work_order)
+}
+
+/// The work order with this id, which a merge has not ended.
+fn unmerged(db: &Connection, id: &WorkOrderId) -> Result<WorkOrder, Stop> {
+    let found = known(db, id)?;
+    match found.state {
+        is @ State::Merged => Err(refused(id, is).into()),
+        _ => Ok(found),
+    }
+}
+
+fn refused(id: &WorkOrderId, is: State) -> Error {
+    Error::State { id: id.clone(), is }
 }
 
 fn not_held(remote: &RemoteRef) -> Error {
@@ -608,7 +737,9 @@ fn find(db: &Connection, remote: &RemoteRef) -> Result<Option<Held>, Stop> {
     if rows.is_empty() {
         let left = left_behind(db, remote)?;
         if !left.is_empty() {
-            return Err(ambiguous(key, left));
+            let standing = |id| Ok(standing(db, id)?.id);
+            let left: Result<_, Stop> = left.iter().map(standing).collect();
+            return Err(ambiguous(key, left?));
         }
     }
     rows.truncate(1);
@@ -712,19 +843,33 @@ fn twin(
     Ok(found)
 }
 
-/// A new work order for `origin`, with the next number.
+/// A new work order for `origin`.
 fn make(
     tx: &Transaction<'_>,
     origin: &RemoteRef,
     typed: &Typed,
     at: At,
 ) -> Result<WorkOrder, Stop> {
+    let id = number_one(tx, typed, None, at)?;
+    let at = at.secs();
+    add_ref(tx, &id, Role::Origin, origin, at)?;
+    let detail = json!({ "type": typed.name, "word": typed.word, "origin": object(origin) });
+    write_line(tx, &id, at, "minted", &detail)?;
+    known(tx, &id)
+}
+
+/// A new open work order with the next number, and nothing else yet.
+fn number_one(
+    tx: &Transaction<'_>,
+    typed: &Typed,
+    parent: Option<(&WorkOrderId, Relation)>,
+    at: At,
+) -> Result<WorkOrderId, Stop> {
     let mut random = [0; 10];
     SystemRandom::new()
         .fill(&mut random)
         .map_err(|_| Error::NoRandom)?;
     let id = new_id(at, random)?;
-    let at = at.secs();
     let short: i64 = tx.query_row("SELECT next_short FROM work_order_store", [], |r| r.get(0))?;
     // One number is left out at the end, since SQLite would go on in floats.
     let next = short
@@ -732,21 +877,55 @@ fn make(
         .ok_or(Error::BadValue("next number: none is left"))?;
     tx.execute("UPDATE work_order_store SET next_short = ?1", [next])?;
     tx.execute(
-        "INSERT INTO work_orders (id, short, type, type_word, state, made_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO work_orders (id, short, type, type_word, state, parent, parent_rel, made_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             id.as_str(),
             short,
             typed.name,
             typed.word,
             State::Open.as_str(),
-            at
+            parent.map(|(of, _)| of.as_str()),
+            parent.map(|(_, relation)| relation.as_str()),
+            at.secs()
         ],
     )?;
-    add_ref(tx, &id, Role::Origin, origin, at)?;
-    let detail = json!({ "type": typed.name, "word": typed.word, "origin": object(origin) });
-    write_line(tx, &id, at, "minted", &detail)?;
-    known(tx, &id)
+    Ok(id)
+}
+
+/// Joins `other` to `survivor`. Every check is done.
+fn join(
+    tx: &Transaction<'_>,
+    survivor: &WorkOrderId,
+    other: &WorkOrderId,
+    by: &str,
+    at: i64,
+) -> Result<(), Stop> {
+    let origin = all(
+        tx,
+        "SELECT role AS held_as, system, site, kind, stable_id, stable, display_key, url, verified_at
+         FROM work_order_refs WHERE work_order = ?1 AND role = 'origin'",
+        [other.as_str()],
+        held_ref,
+    )?;
+    let both = [survivor.as_str(), other.as_str()];
+    // The survivor has an origin of its own, so none comes with them.
+    tx.execute(
+        "UPDATE work_order_refs SET work_order = ?1, role = 'linked', origin_at = NULL
+         WHERE work_order = ?2",
+        both,
+    )?;
+    tx.execute("UPDATE work_orders SET parent = ?1 WHERE parent = ?2", both)?;
+    tx.execute(
+        "UPDATE work_orders SET state = 'merged', merged_into = ?1 WHERE id = ?2",
+        both,
+    )?;
+    let detail = json!({
+        "from": other.as_str(), "into": survivor.as_str(),
+        "origin": origin.first().map(|held| object(&held.remote)), "by": by,
+    });
+    write_line(tx, other, at, "merged", &detail)?;
+    write_line(tx, survivor, at, "merged", &detail)
 }
 
 /// Gives a work order an object that none holds, and says its row.

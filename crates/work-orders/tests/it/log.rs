@@ -1,6 +1,7 @@
 //! The log of a work order.
 
 use std::collections::BTreeMap;
+use std::slice;
 
 use work_orders::{Appended, Error};
 
@@ -75,4 +76,23 @@ fn a_line_that_cannot_be_kept_is_refused() {
     assert_eq!(answer, Err(Error::BadValue("word for what happened")));
     let answer = store.append(&id, "k", "said", &longest, now());
     assert_eq!(answer, Ok(Appended::New));
+}
+
+#[test]
+fn an_entry_for_a_merged_one_goes_to_its_survivor() {
+    let d = dir();
+    let mut store = made(&d);
+    let a = new(&mut store, &ticket("a/x#1", None)).id;
+    let b = new(&mut store, &ticket("a/x#2", None)).id;
+    store.append(&b, "k-1", "ran", &"", now()).unwrap();
+    store.merge(&a, slice::from_ref(&b), "ann", now()).unwrap();
+    let answer = store.append(&b, "k-2", "ran", &"", now());
+    assert_eq!(answer, Ok(Appended::New));
+    // An old line stays where it was written, and is known by either id.
+    for id in [&a, &b] {
+        let answer = store.append(id, "k-1", "ran", &"", now());
+        assert_eq!(answer, Ok(Appended::Repeat { same: true }));
+    }
+    assert_eq!(whats(&store.log(&a).unwrap()), ["minted", "merged", "ran"]);
+    assert_eq!(whats(&store.log(&b).unwrap()), ["minted", "ran", "merged"]);
 }

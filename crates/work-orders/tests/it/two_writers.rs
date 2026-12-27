@@ -1,11 +1,12 @@
 //! Several programs at the store at once.
 
 use std::num::NonZeroU64;
+use std::slice;
 use std::sync::Barrier;
 
 use work_orders::{Error, Minted, Store};
 
-use crate::support::{dir, made, mint_at, now, side, ta, ticket};
+use crate::support::{dir, made, mint_at, new, now, side, ta, ticket};
 
 #[test]
 fn four_writers_mint_the_same_tickets_once() {
@@ -67,5 +68,38 @@ fn first_creates_race_and_one_wins() {
             "{answers:?}"
         );
         assert!(Store::open(&path, &ta()).is_ok());
+    }
+}
+
+#[test]
+fn a_merge_and_a_link_at_once_leave_no_reference_on_a_merged_one() {
+    const ROUNDS: usize = 200;
+    let d = dir();
+    let mut store = made(&d);
+    let pairs: Vec<_> = (0..ROUNDS)
+        .map(|n| ["a", "b"].map(|of| new(&mut store, &ticket(&format!("{of}/x#{n}"), None)).id))
+        .collect();
+    let start = Barrier::new(2);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut store = Store::open(&d.join("w.db"), &ta()).unwrap();
+            for [a, b] in &pairs {
+                start.wait();
+                store.merge(a, slice::from_ref(b), "ann", now()).unwrap();
+            }
+        });
+        s.spawn(|| {
+            let mut store = Store::open(&d.join("w.db"), &ta()).unwrap();
+            for (n, [_, b]) in pairs.iter().enumerate() {
+                start.wait();
+                store
+                    .link(b, &ticket(&format!("c/x#{n}"), None), now())
+                    .unwrap();
+            }
+        });
+    });
+    for [a, b] in &pairs {
+        assert_eq!(store.refs(a).unwrap().len(), 3);
+        assert_eq!(store.refs(b).unwrap(), []);
     }
 }

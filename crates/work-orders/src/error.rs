@@ -84,8 +84,10 @@ pub enum Error {
     },
     /// The first work order has the second one above or below it already.
     Related(WorkOrderId, WorkOrderId),
-    /// The work order cannot be its own parent.
+    /// The work order cannot be its own parent, nor be merged into itself.
     Itself(WorkOrderId),
+    /// The merges of this work order lead nowhere: the file is damaged.
+    Damaged(WorkOrderId),
     /// A value that cannot be kept, by its name.
     BadValue(&'static str),
     /// The system gave no random bytes for an id.
@@ -156,8 +158,13 @@ impl fmt::Display for Error {
                 other.as_str()
             ),
             Error::Itself(id) => {
-                write!(f, "the work order {} cannot be its own parent", id.as_str())
+                write!(f, "the work order {} was named twice", id.as_str())
             }
+            Error::Damaged(id) => write!(
+                f,
+                "the work order {} was merged, and into none that is there",
+                id.as_str()
+            ),
             Error::BadValue(what) => write!(f, "not a valid {what}"),
             Error::NoRandom => f.write_str("the system gave no random bytes"),
             Error::Busy { path } => {

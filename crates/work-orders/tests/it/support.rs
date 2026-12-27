@@ -39,6 +39,28 @@ pub fn side(d: &Path) -> Connection {
     db
 }
 
+/// Every table of the file as text, row by row.
+pub fn dump(d: &Path) -> Vec<String> {
+    let side = side(d);
+    let mut rows = Vec::new();
+    for table in ["_store", "s", "_refs", "_log"] {
+        let mut all = side
+            .prepare(&format!("SELECT * FROM work_order{table}"))
+            .unwrap();
+        let columns = all.column_count();
+        let read = all.query_map([], |r| {
+            (0..columns)
+                .map(|n| r.get::<_, rusqlite::types::Value>(n))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        rows.extend(
+            read.unwrap()
+                .map(|row| format!("{table} {:?}", row.unwrap())),
+        );
+    }
+    rows
+}
+
 /// A ticket as a read gave it, with the site's id of it when it was asked.
 pub fn ticket(key: &str, stable: Option<&str>) -> RemoteRef {
     RemoteRef {

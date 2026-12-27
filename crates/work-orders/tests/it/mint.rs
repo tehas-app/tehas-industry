@@ -1,11 +1,12 @@
 //! What a mint answers, and which number a work order gets.
 
-use std::num::NonZeroU64;
+use std::num::{NonZeroU8, NonZeroU64};
+use std::slice;
 
 use tehas_ports::{At, StableId, WorkOrderId};
 use work_orders::{Error, HeldRef, Kind, Minted, Name, Role, Site, State, Store, Typed, WorkOrder};
 
-use crate::support::{dir, made, mint_at, new, now, side, ta, task, ticket, whats};
+use crate::support::{dir, made, mint_at, new, now, ta, task, ticket, whats};
 
 fn known(minted: Minted) -> (WorkOrder, Option<WorkOrderId>) {
     match minted {
@@ -272,24 +273,25 @@ fn a_value_that_cannot_be_kept_makes_nothing() {
     );
 }
 
-/// The merged one is made by hand, since this store has no merge yet.
 #[test]
-fn numbers_run_on_after_a_merge_and_a_reopen() {
+fn numbers_run_on_after_a_merge_a_split_and_a_reopen() {
     let d = dir();
     let mut store = made(&d);
-    let numbers: Vec<u64> = ["a/x#1", "a/x#2", "a/x#3"]
-        .map(|key| new(&mut store, &ticket(key, None)).short.number)
-        .into();
-    assert_eq!(numbers, [1, 2, 3]);
-    side(&d)
-        .execute_batch(
-            "UPDATE work_orders SET state = 'merged',
-               merged_into = (SELECT id FROM work_orders WHERE short = 1) WHERE short = 3",
-        )
+    let [a, b, c] = ["a/x#1", "a/x#2", "a/x#3"].map(|key| new(&mut store, &ticket(key, None)));
+    store
+        .merge(&a.id, slice::from_ref(&b.id), "ann", now())
+        .unwrap();
+    let parts = store.split(&c.id, NonZeroU8::new(2).unwrap(), "ann", now());
+    let [d1, d2] = parts.unwrap().try_into().unwrap();
+    // The last one is merged, so the highest number is on none that is open.
+    store
+        .merge(&a.id, slice::from_ref(&d2.id), "ann", now())
         .unwrap();
     drop(store);
     let mut store = Store::open(&d.join("w.db"), &ta()).unwrap();
-    assert_eq!(new(&mut store, &ticket("a/x#4", None)).short.number, 4);
+    let last = new(&mut store, &ticket("a/x#4", None));
+    let numbers = [a, b, c, d1, d2, last].map(|w| w.short.number);
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6]);
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use rusqlite::Connection;
 use work_orders::{Error, Prefix, Store};
 
-use crate::support::{dir, made, new, now, side, ta, ticket};
+use crate::support::{dir, dump, made, new, now, side, ta, ticket};
 
 #[test]
 fn open_makes_nothing() {
@@ -147,28 +147,6 @@ fn the_schema_refuses_a_delete_a_new_number_and_a_counter_going_back() {
         assert!(e.contains(says), "{by_hand}: {e}");
     }
     assert_eq!(new(&mut store, &ticket("a/x#4", None)).short.number, 4);
-}
-
-/// Every table of the file as text, row by row.
-fn dump(d: &std::path::Path) -> Vec<String> {
-    let side = side(d);
-    let mut rows = Vec::new();
-    for table in ["_store", "s", "_refs", "_log"] {
-        let mut all = side
-            .prepare(&format!("SELECT * FROM work_order{table}"))
-            .unwrap();
-        let columns = all.column_count();
-        let read = all.query_map([], |r| {
-            (0..columns)
-                .map(|n| r.get::<_, rusqlite::types::Value>(n))
-                .collect::<Result<Vec<_>, _>>()
-        });
-        rows.extend(
-            read.unwrap()
-                .map(|row| format!("{table} {:?}", row.unwrap())),
-        );
-    }
-    rows
 }
 
 /// `OR REPLACE` takes out each row that the new one meets, by any of its keys
