@@ -351,14 +351,11 @@ fn stamp(at: DateTime<Utc>) -> String {
 }
 
 /// What a drain says before it replaces `limit`, as `tehas limit` showed it at
-/// `now`: which limit that is, where the loop would leave it alone. None for a
-/// limit of the loop's own, an expired one or none.
+/// `now`: which limit that is, where the loop would leave it alone, and what
+/// sets it again. None for a limit of the loop's own, an expired one or none.
 fn replaces(limit: &Limit, now: DateTime<Utc>) -> Option<String> {
     match industry_loop::control::stands(limit, ReadFrom::Factory, now.timestamp())? {
-        Stands::Until(until) => Some(format!(
-            "it holds a limit industry did not set: {}; the drain replaces it",
-            named(limit, until)
-        )),
+        Stands::Until(until) => Some(with_end(limit, until)),
         Stands::Unreadable => Some(
             "the factory cannot read its limit, so which one it is cannot be told; the drain replaces it".to_owned(),
         ),
@@ -368,44 +365,51 @@ fn replaces(limit: &Limit, now: DateTime<Utc>) -> Option<String> {
     }
 }
 
-/// The reason of `limit` as one quoted word of a shell line. A person wrote
-/// it, so it is shown only in characters that a terminal does not act on.
-fn reason_word(limit: &Limit) -> Option<String> {
-    let reason = limit.reason.as_deref().filter(|r| !r.is_empty())?;
-    Some(quote(&crate::releases::plain(reason)))
-}
-
-/// A limit with an end time: its cycles, its end and its reason.
-fn named(limit: &Limit, until: DateTime<Utc>) -> String {
+/// [`replaces`] of a limit that ends at `until`. A person wrote its reason:
+/// one that hides something is shown in plain characters, and is not in the
+/// line that sets the limit again, which would write it back changed.
+fn with_end(limit: &Limit, until: DateTime<Utc>) -> String {
+    let until = stamp(until);
     let cycles = match limit.cycles {
         Some(1) => "1 cycle".to_owned(),
         Some(n) => format!("{n} cycles"),
         None => "cycles not said".to_owned(),
     };
-    let reason =
-        reason_word(limit).map_or_else(|| "no reason".to_owned(), |r| format!("reason {r}"));
-    format!("{cycles} until {}, {reason}", stamp(until))
-}
-
-/// What the undrain says at `now` of the limit its drain replaced, with the
-/// line that sets it again: None once that limit would have ended.
-fn not_put_back(limit: &Limit, now: DateTime<Utc>) -> Option<String> {
-    let until = limit.until.filter(|until| *until > now)?;
+    let (reason, aside, option) = match limit.reason.as_deref().filter(|r| !r.is_empty()) {
+        None => ("no reason".to_owned(), "", String::new()),
+        Some(r) if wire::view_list::hides(r) => (
+            format!("reason {}", quote(&crate::releases::plain(r))),
+            " (its reason stands above and is not in the line)",
+            String::new(),
+        ),
+        Some(r) => (
+            format!("reason {}", quote(r)),
+            "",
+            format!(" --reason {}", quote(r)),
+        ),
+    };
     let again = limit.cycles.map_or_else(String::new, |cycles| {
         let plan = match limit.plan {
             Some(true) => " --plan on",
             Some(false) => " --plan off",
             None => "",
         };
-        let reason = reason_word(limit).map_or_else(String::new, |r| format!(" --reason {r}"));
         format!(
-            "; to set it again, run as the factory's user: tehas limit set --cycles {cycles}{plan} --until {}{reason}",
-            stamp(until)
+            ". To set it again after the undrain, run as the factory's user{aside}: tehas limit set --cycles {cycles}{plan} --until {until}{option}"
         )
     });
+    format!(
+        "it holds a limit industry did not set: {cycles} until {until}, {reason}; the drain replaces it, and an undrain does not put it back{again}"
+    )
+}
+
+/// What the undrain of an upgrade says at `now` of the limit its drain
+/// replaced and [`replaces`] named: None once that limit would have ended.
+fn not_put_back(limit: &Limit, now: DateTime<Utc>) -> Option<String> {
+    let until = limit.until.filter(|until| *until > now)?;
     Some(format!(
-        "the limit that the drain replaced is not put back: {}{again}",
-        named(limit, until)
+        "the limit until {} that the drain replaced is not put back, as said above",
+        stamp(until)
     ))
 }
 

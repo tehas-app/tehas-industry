@@ -1018,37 +1018,92 @@ const HOSTILE: &str = "it's \"held\"\n$(touch x) `id`; \u{1b}[2J\u{202e}!";
 /// [`HOSTILE`] as it is shown.
 const HOSTILE_SHOWN: &str = r#"it's "held"\u{a}$(touch x) `id`; \u{1b}[2J\u{202e}!"#;
 
+/// What a drain says of a limit of no cycles that ends at `END`: `reason`
+/// as it is shown, and what follows the words for the factory's user.
+fn replaced_line(reason: &str, tail: &str) -> String {
+    format!(
+        "it holds a limit industry did not set: 0 cycles until {END}, reason {reason}; the drain replaces it, and an undrain does not put it back. To set it again after the undrain, run as the factory's user{tail}"
+    )
+}
+
+/// An end that is ahead.
+const END: &str = "2126-10-17T14:05:00Z";
+
+/// What `command` hands to `tehas` in a shell, a word on a line. It writes
+/// nothing else and makes no file.
+fn words_in_a_shell(command: &str) -> String {
+    let dir = testing::TestDir::new("limit-line");
+    let shell = format!("tehas() {{ printf '%s\\n' \"$@\"; }}\n{command}");
+    let ran = std::process::Command::new("bash")
+        .args(["-c", &shell])
+        .current_dir(&*dir)
+        .output()
+        .unwrap();
+    assert!(ran.stderr.is_empty(), "{command}");
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0, "{command}");
+    String::from_utf8(ran.stdout).unwrap()
+}
+
 /// A drain names a limit with an end time that industry did not set, its
-/// cycles, its end and its reason, before it replaces it.
+/// cycles, its end and its reason, before it replaces it, with the line that
+/// sets it again. In a shell that line is one `tehas limit set` with the very
+/// reason, letters beyond ASCII too.
 #[tokio::test]
 async fn a_drain_names_a_persons_limit_with_an_end_before_it_replaces_it() {
-    let drained = ["drained: no cycle runs, and none starts until undrain"];
-    let (before, after) =
-        said_by_a_drain(a_limit_until("2126-10-17T14:05:00Z", "held for alpha")).await;
+    let set = format!("tehas limit set --cycles 0 --plan off --until {END}");
+    for reason in [
+        "held for alpha",
+        "tyhjennys: älä käynnistä, Åsa päättää yöllä",
+        "it's \"held\"; $(touch x) `touch y` \\ !x",
+    ] {
+        let (before, after) = said_by_a_drain(a_limit_until(END, reason)).await;
+        let word = format!("'{}'", reason.replace('\'', r"'\''"));
+        assert_eq!(
+            before,
+            [replaced_line(&word, &format!(": {set} --reason {word}"))]
+        );
+        assert_eq!(
+            after,
+            ["drained: no cycle runs, and none starts until undrain"]
+        );
+        let (_, command) = before[0].split_once("factory's user: ").unwrap();
+        assert_eq!(
+            words_in_a_shell(command),
+            format!("limit\nset\n--cycles\n0\n--plan\noff\n--until\n{END}\n--reason\n{reason}\n")
+        );
+    }
+
+    let bare = format!(r#"{{"api":1,"state":"ok","cycles":1,"until":"{END}"}}"#);
+    let (before, _) = said_by_a_drain(limit_shown(&bare)).await;
     assert_eq!(
         before,
-        [
-            "it holds a limit industry did not set: 0 cycles until 2126-10-17T14:05:00Z, reason 'held for alpha'; the drain replaces it"
-        ]
+        [format!(
+            "it holds a limit industry did not set: 1 cycle until {END}, no reason; the drain replaces it, and an undrain does not put it back. To set it again after the undrain, run as the factory's user: tehas limit set --cycles 1 --until {END}"
+        )]
     );
-    assert_eq!(after, drained);
+}
 
-    let bare = r#"{"api":1,"state":"ok","cycles":1,"until":"2126-10-17T14:05:00Z"}"#;
-    let (before, _) = said_by_a_drain(limit_shown(bare)).await;
-    assert_eq!(
-        before,
-        [
-            "it holds a limit industry did not set: 1 cycle until 2126-10-17T14:05:00Z, no reason; the drain replaces it"
-        ]
-    );
-
-    let (before, _) = said_by_a_drain(a_limit_until("2126-10-17T14:05:00Z", HOSTILE)).await;
-    let shown = HOSTILE_SHOWN.replace('\'', r"'\''");
-    assert!(
-        before[0].contains(&format!("reason '{shown}';")),
-        "{before:?}"
-    );
-    assert!(!before[0].contains(char::is_control), "{before:?}");
+/// A reason that hides something is shown in plain characters, and the line
+/// that sets the limit again leaves it out and says so.
+#[tokio::test]
+async fn a_reason_that_hides_something_is_not_in_the_line_that_sets_the_limit_again() {
+    for (reason, shown) in [
+        (HOSTILE, HOSTILE_SHOWN),
+        ("älä\u{7}", r"\u{e4}l\u{e4}\u{7}"),
+    ] {
+        let (before, _) = said_by_a_drain(a_limit_until(END, reason)).await;
+        let word = format!("'{}'", shown.replace('\'', r"'\''"));
+        let tail = format!(
+            " (its reason stands above and is not in the line): tehas limit set --cycles 0 --plan off --until {END}"
+        );
+        assert_eq!(before, [replaced_line(&word, &tail)]);
+        assert!(!wire::view_list::hides(&before[0]), "{before:?}");
+        let (_, command) = before[0].split_once("not in the line): ").unwrap();
+        assert_eq!(
+            words_in_a_shell(command),
+            format!("limit\nset\n--cycles\n0\n--plan\noff\n--until\n{END}\n")
+        );
+    }
 }
 
 /// A limit that the factory cannot read is not taken for none.
@@ -1097,52 +1152,27 @@ async fn said_by_an_upgrade(limit: &Output) -> Vec<String> {
     said
 }
 
-/// An upgrade names the limit of a person that its drain replaces, and at its
-/// undrain that it is gone, with a line that sets it again. In a shell that
-/// line is one `tehas limit set`, whatever its reason holds.
+/// An upgrade names the limit of a person that its drain replaces, with the
+/// line that sets it again, and at its undrain says that it is not put back,
+/// without that line a second time.
 #[tokio::test]
-async fn an_upgrade_names_the_persons_limit_it_replaced_with_the_line_that_sets_it_again() {
-    for (reason, shown) in [
-        ("held for alpha", "held for alpha"),
-        (HOSTILE, HOSTILE_SHOWN),
-    ] {
-        let said = said_by_an_upgrade(&a_limit_until("2126-10-17T14:05:00Z", reason)).await;
-        let word = shown.replace('\'', r"'\''");
-        let limit = format!("0 cycles until 2126-10-17T14:05:00Z, reason '{word}'");
-        let gone = format!("the limit that the drain replaced is not put back: {limit}");
-        in_order(
-            &said,
-            &[
-                &format!("it holds a limit industry did not set: {limit}; the drain replaces it"),
-                "drained: no cycle runs",
-                &gone,
-                "undrained: the drain is cleared",
-            ],
-        );
-        let line = said.iter().find(|l| l.starts_with(&gone)).unwrap();
-        assert!(!line.contains(char::is_control), "{line:?}");
-        let (_, command) = line
-            .split_once("; to set it again, run as the factory's user: ")
-            .unwrap();
-        let dir = testing::TestDir::new("limit-line");
-        let ran = std::process::Command::new("bash")
-            .args([
-                "-c",
-                &format!("tehas() {{ printf '%s\\n' \"$@\"; }}\n{command}"),
-            ])
-            .current_dir(&*dir)
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8(ran.stdout).unwrap(),
-            format!(
-                "limit\nset\n--cycles\n0\n--plan\noff\n--until\n2126-10-17T14:05:00Z\n--reason\n{shown}\n"
-            ),
-            "{command}"
-        );
-        assert!(ran.stderr.is_empty(), "{command}");
-        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0, "{command}");
-    }
+async fn an_upgrade_names_the_persons_limit_it_replaced_and_gives_its_line_once() {
+    let said = said_by_an_upgrade(&a_limit_until(END, "älä käynnistä")).await;
+    let set =
+        format!(": tehas limit set --cycles 0 --plan off --until {END} --reason 'älä käynnistä'");
+    let gone =
+        format!("the limit until {END} that the drain replaced is not put back, as said above");
+    in_order(
+        &said,
+        &[
+            &replaced_line("'älä käynnistä'", &set),
+            "drained: no cycle runs",
+            &gone,
+            "undrained: the drain is cleared",
+        ],
+    );
+    let lines = said.iter().filter(|l| l.contains("tehas limit set"));
+    assert_eq!(lines.count(), 1, "{said:?}");
 }
 
 /// A limit whose end has passed by the undrain is not named there, and over
@@ -1155,23 +1185,23 @@ async fn an_upgrade_names_no_limit_that_has_ended_or_is_no_persons() {
         "{ended:?}"
     );
     assert!(
-        !ended.iter().any(|l| l.contains("not put back")),
+        !ended.iter().any(|l| l.contains("is not put back")),
         "{ended:?}"
     );
 
     // Set again by the end of the upgrade: no drain stands to be cleared.
     let d = Dirs::new("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    let stands = a_limit_until("2126-10-17T14:05:00Z", "held for alpha");
+    let stands = a_limit_until(END, "held for alpha");
     f.answer("tehas@a limit --json", &[stands]);
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
-    assert!(!said.iter().any(|l| l.contains("not put back")), "{said:?}");
+    assert!(
+        !said.iter().any(|l| l.contains("is not put back")),
+        "{said:?}"
+    );
 
-    for limit in [
-        a_limit_until("2126-10-17T14:05:00Z", "industry: room given"),
-        no_limit(),
-    ] {
+    for limit in [a_limit_until(END, "industry: room given"), no_limit()] {
         let said = said_by_an_upgrade(&limit).await;
         assert!(
             !said.iter().any(|l| l.contains("the drain replace")),
