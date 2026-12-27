@@ -111,9 +111,9 @@ pub use incus::argv::{
 };
 #[cfg(feature = "fakes")]
 pub use incus::guest::{roots_in, users_folders};
-pub use incus::transport::{How, Local, Transport};
 #[cfg(feature = "fakes")]
-pub use incus::transport::{Replay, Sample};
+pub use incus::transport::{AllStopped, Replay, Sample};
+pub use incus::transport::{How, Local, Transport};
 pub use incus::{IncusMachines, over_runner};
 #[cfg(feature = "fakes")]
 pub use machines::fake::{

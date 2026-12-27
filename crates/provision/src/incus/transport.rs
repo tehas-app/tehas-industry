@@ -154,7 +154,7 @@ impl<F: Fn() -> Option<Duration>> Transport for Ending<F> {
 }
 
 #[cfg(feature = "fakes")]
-pub use replay::{Replay, Sample};
+pub use replay::{AllStopped, Replay, Sample};
 
 #[cfg(feature = "fakes")]
 mod replay {
@@ -194,6 +194,33 @@ mod replay {
         /// It could not be run at all, and this is why.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub spawn: Option<String>,
+    }
+
+    /// An Incus whose every machine is there and stopped: it says the state,
+    /// and refuses each command in a machine with this exit, 1 or, as 7.8
+    /// does, 255. For a test of what a person is told then.
+    #[derive(Clone, Copy, Debug)]
+    pub struct AllStopped(pub i32);
+
+    impl Transport for AllStopped {
+        fn call(&self, line: &Line, _: Option<&[u8]>, _: How) -> io::Result<Output> {
+            let (status, stdout, stderr) = match line.args.first().map(String::as_str) {
+                Some("query") => (0, r#"{"status":"Stopped"}"#, ""),
+                Some("exec") => (self.0, "", "Error: Instance is not running"),
+                _ => {
+                    return Err(io::Error::other(format!(
+                        "not asked: {}",
+                        line.args.join(" ")
+                    )));
+                }
+            };
+            Ok(Output {
+                status: Some(status),
+                stdout: stdout.into(),
+                stderr: stderr.to_owned(),
+                stderr_bytes: stderr.len(),
+            })
+        }
     }
 
     /// Answers each line from its samples, in turn, the last one again. A

@@ -3943,71 +3943,46 @@ fn with_workshop(l: &Layout, env: &str, public_text: bool) -> settings::Settings
     s
 }
 
-/// A host whose workshop's container is asked of a stand-in for the `incus`
-/// program: how its state is answered, and how an exec in it.
-struct OnIncus<'a> {
-    h: &'a Host,
-    state: (i32, &'a str, &'a str),
-    exec: (i32, &'a str),
-}
+/// A host whose machines are asked over the real adapter, and are all stopped.
+struct Stopped<'a>(&'a Host, provision::AllStopped);
 
-impl provision::create::Runner for OnIncus<'_> {
+impl provision::create::Runner for Stopped<'_> {
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
-        self.h.machine_host()
+        self.0.machine_host()
     }
 
     fn machines(&self) -> impl provision::Machines + '_ {
-        provision::over_runner(self)
+        provision::IncusMachines::new(self.1)
     }
 
     fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
-        let words: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (status, stdout, stderr) = match (program, &words[..]) {
-            ("incus", ["query", "/1.0/instances/workshop/state"]) => self.state,
-            ("incus", ["query", ..]) => (1, "", "Error: Instance not found"),
-            ("incus", ["exec", "workshop", ..]) => (self.exec.0, "", self.exec.1),
-            ("incus", other) => panic!("incus is not asked this here: {other:?}"),
-            _ => return self.h.ask(program, args),
-        };
-        Ok(provision::Output {
-            status: Some(status),
-            stdout: stdout.as_bytes().to_vec(),
-            stderr: stderr.to_owned(),
-            stderr_bytes: stderr.len() + 1,
-        })
+        self.0.ask(program, args)
     }
 
     fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
-        self.ask(program, args)
+        self.0.run(program, args)
     }
 }
 
-impl industry_host::HostRunner for OnIncus<'_> {
+impl industry_host::HostRunner for Stopped<'_> {
     fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
-        self.h.host()
+        self.0.host()
     }
 }
 
-/// What the doctor says where Incus answers so of the workshop's container and
-/// all else is well. It fails for nothing.
-fn doctor_on_incus(state: (i32, &str, &str), exec: (i32, &str)) -> Vec<String> {
+/// A workshop's container that is stopped answers nobody: the doctor says so
+/// with the command that starts it, and does not end as where all is well.
+/// `exit` is what Incus ends a command in the container with.
+fn doctor_names_the_stopped_container(exit: i32) {
     let (_r, l, h) = ready();
     let app = "INDUSTRY_ADAPTER_CLIENT_ID=d\nINDUSTRY_ADAPTER_CLIENT_SECRET=e\n";
     h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
     let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
     let s = with_workshop(&l, env, false);
-    let on = OnIncus { h: &h, state, exec };
+    let on = Stopped(&h, provision::AllStopped(exit));
     let mut said = Vec::new();
     let done = doctor(&on, &l, &s, &mut |x: &str| said.push(x.to_owned()));
     assert_eq!(done, Ok(()), "{said:#?}");
-    said
-}
-
-/// A workshop's container that is stopped answers nobody: the doctor says so
-/// with the command that starts it, and does not end as where all is well.
-fn doctor_names_the_stopped_container(exit: i32) {
-    let state = (0, r#"{"status":"Stopped"}"#, "");
-    let said = doctor_on_incus(state, (exit, "Error: Instance is not running"));
     let line = said
         .iter()
         .find(|t| t.starts_with("nobody answers people: "));
