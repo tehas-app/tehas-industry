@@ -2317,7 +2317,7 @@ fn a_run_whose_container_stops_says_that_the_workshop_is_stopped() {
         }
         None
     });
-    let Err(Stop::Failed(e)) = run_off(&*f, &w) else {
+    let Err(Stop::Failed(e)) = run_off(&f, &w) else {
         panic!("it went on")
     };
     let stopped = "\nthe workshop is stopped until a run of industry workshop create goes through";
