@@ -98,7 +98,7 @@ impl Way {
             };
             release_package_bytes(&h, r.tag, &package);
         }
-        let mut way = Way {
+        let way = Way {
             _root: root,
             l,
             h,
