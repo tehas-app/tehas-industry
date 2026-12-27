@@ -215,13 +215,17 @@ pub(crate) fn already(out: &Output) -> bool {
 /// matched whole. A guest's `Error: ... permission denied` is the guest's
 /// answer. Incus 7.8 exits 255 for a machine that is not running or not
 /// there, as a guest's `ssh` does too: there its line has to be all that
-/// was said, and the bytes counted beside it tell.
+/// was said, and the bytes counted beside it tell. A run that keeps its last
+/// line counts none, so there 255 is the guest's.
 pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
     let e = super::factory::first_said(&out.stderr);
     let no_machine = instance_not_found(e) || e == "Error: Instance is not running";
     let incus = match out.status {
         Some(1) => no_machine || daemon_down(e),
-        Some(255) => no_machine && e == out.stderr && out.stderr_bytes <= e.len() + "\r\n".len(),
+        Some(255) => {
+            let line = e.len()..=e.len() + "\r\n".len();
+            no_machine && e == out.stderr && line.contains(&out.stderr_bytes)
+        }
         _ => false,
     };
     incus.then(|| {
@@ -582,11 +586,15 @@ mod tests {
         }
     }
 
-    /// Of a factory's `tehas` the runner keeps two lines, which tell also where
-    /// the bytes were not counted.
+    /// Of a factory's `tehas` the runner keeps two lines, which tell by
+    /// themselves, whatever was counted.
     #[test]
     fn a_guest_that_ends_with_255_after_two_kept_lines_is_the_guest_s() {
-        let f = exec_refused(&out(255, &format!("{NOT_FOUND} / more")), None);
+        let kept = Output {
+            stderr_bytes: NOT_FOUND.len() + 1,
+            ..out(255, &format!("{NOT_FOUND} / more"))
+        };
+        let f = exec_refused(&kept, None);
         assert!(f.is_none(), "{f:?}");
     }
 
@@ -599,6 +607,26 @@ mod tests {
         };
         let f = exec_refused(&kept, None);
         assert!(f.is_none(), "{f:?}");
+    }
+
+    /// A run that keeps its last line alone does not know what came before it.
+    #[test]
+    fn a_guest_whose_last_line_is_incus_s_is_the_guest_s_with_255() {
+        let ran = |exit| {
+            let mut sh = std::process::Command::new("sh");
+            let said =
+                format!("echo 'the guest says more' >&2; echo '{NOT_FOUND}' >&2; exit {exit}");
+            sh.args(["-c", &said]);
+            crate::create::last_error("sh", sh, Duration::from_secs(20), &|| None).unwrap()
+        };
+        let out = ran(255);
+        assert_eq!((out.status, &*out.stderr), (Some(255), NOT_FOUND));
+        let f = exec_refused(&out, None);
+        assert!(f.is_none(), "{f:?}");
+        assert!(matches!(
+            exec_refused(&ran(1), None),
+            Some(Fault::NotFound(_))
+        ));
     }
 
     /// The line of a daemon that does not answer is known by its start alone,

@@ -197,11 +197,12 @@ mod replay {
     }
 
     /// An Incus on which no machine runs: each is `there` and stopped, or none
-    /// is there. It says the state, and refuses each command in a machine with
-    /// `exit`, 1 or, as 7.8 does, 255. For a test of what a person is told then.
+    /// is there. It says the state, where that `reads`, and refuses each command
+    /// in a machine with `exit`, 1 or, as 7.8 does, 255. For a test of what a person is told then.
     #[derive(Clone, Copy, Debug)]
     pub struct NoneRuns {
         pub there: bool,
+        pub reads: bool,
         pub exit: i32,
     }
 
@@ -210,6 +211,7 @@ mod replay {
             let gone = "Error: Instance not found";
             let (status, stdout, stderr) = match (line.args.first().map(String::as_str), self.there)
             {
+                (Some("query"), _) if !self.reads => (0, r#"{"status":"Error"}"#, ""),
                 (Some("query"), true) => (0, r#"{"status":"Stopped"}"#, ""),
                 (Some("query"), false) => (1, "", gone),
                 (Some("exec"), true) => (self.exit, "", "Error: Instance is not running"),
@@ -314,16 +316,16 @@ mod replay {
                 ));
             }
             // What each way of running keeps, as the runner of today keeps it.
-            let (stdout, stderr) = match how {
-                How::RunWithin(_) => (Vec::new(), String::new()),
-                How::RunLastErrorWithin(_) => (Vec::new(), s.stderr),
-                _ => (s.stdout.into_bytes(), s.stderr),
+            let (stdout, stderr, counted) = match how {
+                How::RunWithin(_) => (Vec::new(), String::new(), false),
+                How::RunLastErrorWithin(_) => (Vec::new(), s.stderr, false),
+                _ => (s.stdout.into_bytes(), s.stderr, true),
             };
             Ok(Output {
                 status: s.status,
                 stdout,
+                stderr_bytes: if counted { stderr.len() } else { 0 },
                 stderr,
-                stderr_bytes: 0,
             })
         }
 
