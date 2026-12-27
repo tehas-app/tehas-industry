@@ -1741,11 +1741,11 @@ async fn serve_tells_people_apart_by_the_address_the_proxy_names() {
 /// proxy sends another, a person stays signed in and a sign-in under way
 /// ends well. A workshop that starts again with another word has signed
 /// everyone out, as each start does, and a sign-in begins again at once.
+///
+/// It starts without its sockets, as the test above: the Interface's program is told
+/// of no proxy at loopback, and there every way of asking would be the same one.
 #[tokio::test]
 async fn another_word_ends_no_session_and_no_sign_in() {
-    if no_sandbox() {
-        return;
-    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     bridge_at(&s, "127.0.0.1");
@@ -1757,7 +1757,7 @@ async fn another_word_ends_no_session_and_no_sign_in() {
     // `request_from` with an address sends the word 5ecre7.
     for (ours, next) in [("5ecre7", "5ecre8"), ("5ecre8", "5ecre7")] {
         write_mode(&word, &format!("{ours}\n"), 0o600);
-        let served = s.serve(&secrets).await;
+        let served = s.serve_without_sockets(s.command(&secrets)).await;
         s.up().await;
         let cookie = s.cookie.lock().unwrap().clone().unwrap();
         // Begun without the word and ended with it, and the other way round.
@@ -1775,7 +1775,7 @@ async fn another_word_ends_no_session_and_no_sign_in() {
         served.stop().await;
 
         write_mode(&word, &format!("{next}\n"), 0o600);
-        let served = s.serve(&secrets).await;
+        let served = s.serve_without_sockets(s.command(&secrets)).await;
         let back = format!("/auth/callback?code=good&state={state}");
         let got = s.request_from(one, "GET", host, &back, Some(&nonce), None);
         assert_eq!(got.await.0, 400);
