@@ -12,8 +12,9 @@
 //! from the code: the two usage texts, the settings crate's file structs,
 //! the routes of the servers' handlers, the consts that name labels,
 //! markers, secrets and feature words, the milestone name lists and the
-//! public items of `factory-api`. `docs/contract.md` says what each kind
-//! means and why the names in [`NOT_PUBLIC`] are left out.
+//! public items of `factory-api`. The names that the Interface's program
+//! answers people by come from its own list ([`interface`]). `docs/contract.md`
+//! says what each kind means and why the names in [`NOT_PUBLIC`] are left out.
 //!
 //! Which handler or const holds a kind of name is chosen here, in
 //! [`ROUTES`] and the functions below; the names themselves come from the
@@ -28,6 +29,7 @@ use syn::{Expr, Lit};
 
 mod code;
 mod factory_api;
+mod interface;
 mod routes;
 mod settings;
 mod usage;
@@ -298,94 +300,33 @@ pub const NOT_PUBLIC: [(&str, Why); 82] = [
     ("* factory.toml [[adapter_origins]]*", Why::Building),
 ];
 
-/// A handler whose routes are read, the prefix its paths go under, and the
-/// routes of it that are public: all of them, or those its list matches.
+/// A handler whose routes are read, all of them public, and the prefix its
+/// paths go under. The senders' two are read by [`senders`].
 pub struct RouteSource {
     pub kind: &'static str,
     pub file: &'static str,
     pub func: &'static str,
     pub prefix: &'static str,
-    pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 8] = [
+pub const ROUTES: [RouteSource; 3] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "obeya_route",
         prefix: "/annex/obeya/",
-        public: None,
     },
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web/obeya.rs",
         func: "obeya_factory",
         prefix: "/annex/obeya/f/<factory>/",
-        public: None,
     },
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "factory_site",
         prefix: "/host/",
-        public: None,
-    },
-    // The sign-in's table: the landing site's `/auth/frame`, the one-use
-    // code its page posts to one named origin alone, is public. The rest
-    // of the `/auth/` routes are the workshop's own.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "auth_router",
-        prefix: "/",
-        public: Some(&["GET /auth/frame"]),
-    },
-    // The site's health check rides the route table now, and the surface
-    // lists it as one route of that table (#2090). The files the pages
-    // load answer in the fallback and stay internal.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "site_router",
-        prefix: "/",
-        public: Some(&["GET /health"]),
-    },
-    // The landing shapes have one owner in `web.rs`: the consts the
-    // consult, this table and the arms share. The source reads them all
-    // so the old arms cannot come back unread (#2163). Only the page of a
-    // view an annex's embedded plugin opens as a page is public (#2587):
-    // an annex's plugin links to it.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "landing_router",
-        prefix: "/",
-        public: Some(&["GET /v/<part>/<view>"]),
-    },
-    // The workshop's own dispatcher is internal: what remains of it after
-    // the contraction is the press and the two roads that never rode the
-    // table (#2163). The door asks it as its fallback; the gate's layer
-    // and the sign-in's table ride the door (#2090). The senders'
-    // messages answer in `chat_data`, so only the source below lists them.
-    // The relay of an annex's framed views is public (#2586): the view's
-    // calls reach the annex through it.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "dispatch",
-        prefix: "/",
-        public: Some(&["* /relay/<annex>/<path>"]),
-    },
-    // The chat family's answers moved to the one method that owns them
-    // (#2090); the reader follows the answers to where they are, as it
-    // follows the gateway's `h_forward`. Only the senders' message routes
-    // are public, as they were when the match sat in `handle`.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "chat_data",
-        prefix: "/",
-        public: Some(&["* /api/<factory>/messages*"]),
     },
 ];
 
@@ -409,8 +350,11 @@ const PROXY_LIMIT: &str = "crates/gateway/src/limit.rs";
 /// Public for the surface tests.
 pub const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
 const WEB: &str = "crates/workshop/src/web.rs";
-/// The relay of an annex's framed views, read for the request header its
-/// route reads (#2586).
+/// What industry answers beside the people's address, read for the senders'
+/// two routes.
+const PASSED_ON: &str = "crates/workshop/src/web/passed_on.rs";
+/// The relay of an annex's framed views, read for the header that tells an
+/// annex the factory.
 const RELAY: &str = "crates/workshop/src/web/relay.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
@@ -496,8 +440,14 @@ fn files_with(root: &Path, dir: &str, needle: &str) -> Result<Vec<String>, Strin
     Ok(out)
 }
 
-/// Every public name, from the code under `root`.
+/// Every public name, from the code under `root` and the list of the Interface
+/// it is built with.
 pub fn generate(root: &Path) -> Result<Surface, String> {
+    generate_with(root, &interface::checkout(root)?)
+}
+
+/// [`generate`], with the Interface's folder.
+fn generate_with(root: &Path, interface: &Path) -> Result<Surface, String> {
     let exits = files_with(root, "crates/industry/src", "ExitCode::")?;
     let mut files: Vec<&str> = vec![
         MAIN,
@@ -510,6 +460,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         PROXY_RELAY,
         PROXY_LIMIT,
         WEB,
+        PASSED_ON,
         RELAY,
         FRAGMENT,
         OBEYA,
@@ -539,14 +490,11 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
     secrets(&code, &mut all)?;
     for r in &ROUTES {
         for route in routes::routes(&code, r.file, r.func, r.prefix)? {
-            let public = r
-                .public
-                .is_none_or(|list| list.iter().any(|p| glob(p, &route)));
-            if public {
-                all.insert(format!("{} {route}", r.kind));
-            }
+            all.insert(format!("{} {route}", r.kind));
         }
     }
+    all.extend(senders(&code)?);
+    all.extend(interface::names(interface)?);
     bridge(&code, &mut all)?;
     gateway(&code, root, &mut all)?;
     site_words(&code, root, &mut all)?;
@@ -586,6 +534,23 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         .map(|((p, _), _)| *p)
         .collect();
     Ok(Surface { names, unused })
+}
+
+/// The senders' message routes: the calls that [`PASSED_ON`] lists as asked
+/// with a key, which name the method, held to the paths it hands on.
+fn senders(code: &Code) -> Result<BTreeSet<String>, String> {
+    let listed = routes::routes(code, PASSED_ON, "asked_with_a_key", "/")?;
+    let answered = routes::handed_on(code, PASSED_ON, "answered", "Chat", "/")?;
+    let paths: BTreeSet<String> = listed
+        .iter()
+        .filter_map(|r| Some(r.split_once(' ')?.1.to_owned()))
+        .collect();
+    if let Some(path) = paths.symmetric_difference(&answered).next() {
+        return Err(format!(
+            "{PASSED_ON}: asked_with_a_key and answered do not both have {path}"
+        ));
+    }
+    Ok(listed.iter().map(|r| format!("route {r}")).collect())
 }
 
 /// The const `name` of `rel` as a usage text, from its string literal.
@@ -917,6 +882,83 @@ mod tests {
         Code::load(&dir, &["lib.rs"]).unwrap()
     }
 
+    /// A name taken out of the Interface's list is gone from the surface, and
+    /// so is all of the list but the headers that the annex module has too.
+    #[test]
+    fn a_name_the_interface_does_not_list_is_missed() {
+        use ::settings::view::annex::{FRAMED_HEADER, RELAY_HEADER};
+        let root = crate::root();
+        let checkout = interface::checkout(&root).unwrap();
+        let whole = generate_with(&root, &checkout).unwrap().names;
+        let theirs = interface::names(&checkout).unwrap();
+        assert!(theirs.is_subset(&whole), "{theirs:?}");
+
+        let dir = testing::TestDir::new("xtask-surface-interface");
+        std::fs::create_dir_all(dir.join("api")).unwrap();
+        let gone = |listed: &[&str]| -> BTreeSet<String> {
+            std::fs::write(dir.join(interface::FILE), listed.join("\n")).unwrap();
+            let names = generate_with(&root, &dir).unwrap().names;
+            whole.difference(&names).cloned().collect()
+        };
+        let health = "route GET /health";
+        let rest = theirs.iter().map(String::as_str);
+        let rest: Vec<&str> = rest.filter(|n| *n != health).collect();
+        assert_eq!(gone(&rest), [health.to_owned()].into());
+        let ours = [FRAMED_HEADER, RELAY_HEADER].map(|h| format!("header {h}"));
+        let want = rest.iter().map(|n| (*n).to_owned());
+        assert_eq!(
+            gone(&[health]),
+            want.filter(|n| !ours.contains(n)).collect()
+        );
+
+        std::fs::remove_file(dir.join(interface::FILE)).unwrap();
+        let err = generate_with(&root, &dir)
+            .err()
+            .expect("no list is refused");
+        assert!(err.contains(interface::FILE), "{err}");
+    }
+
+    /// The senders' routes are those the workshop lists and answers: one that
+    /// is in one place alone stops the generator, and one in neither is gone.
+    #[test]
+    fn a_senders_route_that_is_not_answered_is_missed() {
+        let text = std::fs::read_to_string(crate::root().join(PASSED_ON)).unwrap();
+        let dir = testing::TestDir::new("xtask-surface-senders");
+        let path = dir.join(PASSED_ON);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let read = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            senders(&Code::load(&dir, &[PASSED_ON]).unwrap())
+        };
+        let (post, get) = (
+            "route POST /api/<factory>/messages",
+            "route GET /api/<factory>/messages/<id>",
+        );
+        assert_eq!(read(&text).unwrap(), [post, get].map(str::to_owned).into());
+
+        let without = |text: &str, part: &str| {
+            let lines = text.lines().filter(|l| !l.contains(part));
+            let less = lines.collect::<Vec<_>>().join("\n");
+            assert!(less.len() < text.len(), "{part}");
+            less
+        };
+        let answers = "=> self.message_answer(";
+        let listed = "(&Method::GET, [\"api\", f, \"messages\", id])";
+        let refused = text.replace("self.message_answer(f, id, &req)", "not_found()");
+        assert_ne!(refused, text);
+        for less in [without(&text, answers), without(&text, listed), refused] {
+            let err = read(&less).unwrap_err();
+            assert!(err.starts_with(PASSED_ON), "{err}");
+            assert!(err.ends_with("/api/<factory>/messages/<id>"), "{err}");
+        }
+        let neither = without(&without(&text, answers), listed);
+        assert_eq!(read(&neither).unwrap(), [post.to_owned()].into());
+
+        let moved = text.replace("fn answered(", "fn elsewhere(");
+        let err = read(&moved).unwrap_err();
+        assert_eq!(err, format!("{PASSED_ON}: no fn answered"));
+    }
+
     #[test]
     fn the_variants_of_a_lowercase_enum_are_its_words() {
         let code = code_with(
@@ -1089,14 +1131,15 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     }
     // The relay of an annex's framed views (#2586): the framed version and
     // the relay's word are the annex module's, as the door's other words
-    // are, and the method a write names and the factory an annex is told are
-    // the relay route's own.
+    // are, and the factory an annex is told is the relay's own. The method a
+    // write names is on the Interface's list.
     for name in ["FRAMED_HEADER", "RELAY_HEADER"] {
         all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
     }
-    for name in ["METHOD_HEADER", "FACTORY_HEADER"] {
-        all.insert(format!("header {}", code.str_const(RELAY, name)?));
-    }
+    all.insert(format!(
+        "header {}",
+        code.str_const(RELAY, "FACTORY_HEADER")?
+    ));
     Ok(())
 }
 
