@@ -1241,9 +1241,22 @@ fn a_rerun_after_make_without_github_waits_for_the_pull_request() {
     let waits = industry_host::waiting_for_app_id(None);
     assert!(waits.contains("[adapter] app_id"), "{waits}");
     assert!(waits.contains("--existing --app-id"), "{waits}");
+    let then = "once it has reached this host run sudo industry init, which restarts the gateway \
+                and the loop with the app's key.";
+    assert!(waits.contains(then), "{waits}");
     assert_eq!(done, Err(Stop::Failed(waits)));
     assert!(p.asked.is_empty(), "{:?}", p.asked);
     r.untouched();
+}
+
+/// The key of a factory's own app goes to its machine, which init does not do.
+#[test]
+fn a_factory_s_app_that_waits_for_its_pull_request_names_the_create() {
+    let waits = industry_host::waiting_for_app_id(Some("acme-web"));
+    let then = "once it has reached this host run sudo industry factory create acme-web, which \
+                gives its machine the app's key.";
+    assert!(waits.contains(then), "{waits}");
+    assert!(!waits.contains("industry init"), "{waits}");
 }
 
 #[test]
