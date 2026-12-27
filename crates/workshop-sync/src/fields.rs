@@ -309,6 +309,15 @@ pub struct Report {
     pub refused: Vec<String>,
 }
 
+/// What ended a pass before its last write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub why: String,
+    /// [`Report::refused`] of the pass until then: what is held now is said
+    /// now, since the next pass says it no more.
+    pub refused: Vec<String>,
+}
+
 /// The line that says a link of `cycle[0]` to `cycle[1]` was not written:
 /// the cycle it would close, so a person sees which edge to cut.
 pub fn cycle_line(cycle: &[u64]) -> String {
@@ -348,12 +357,15 @@ pub async fn keep(
     view: &View,
     refused: &mut Refused,
     now: i64,
-) -> Result<Report, String> {
+) -> Result<Report, Stopped> {
     let kinds = blocking(&q.site, WORKSHOP_SYNC, |h| {
         Ok(h.tickets(&QUEUE_ACTOR)?.kinds()?.into_items())
     })
     .await
-    .map_err(|o| open_work::outcome_says("the ticket kinds' read", &o))?;
+    .map_err(|o| Stopped {
+        why: open_work::outcome_says("the ticket kinds' read", &o),
+        refused: Vec::new(),
+    })?;
     let org = org(&kinds);
     let (items, _) = open_work::split_work(work);
     let mut report = Report::default();
@@ -395,14 +407,22 @@ pub async fn keep(
         }
         Ok(out)
     })
-    .await
-    .map_err(|o| open_work::outcome_says("the ticket fields' writes", &o))?;
+    .await;
+    let done = match done {
+        Ok(done) => done,
+        Err(o) => {
+            return Err(Stopped {
+                why: open_work::outcome_says("the ticket fields' writes", &o),
+                refused: report.refused,
+            });
+        }
+    };
     let by_number = numbered(&items);
     for (w, wrote) in done {
         let n = w.issue;
-        for part in wrote.refused {
+        for (part, hold) in wrote.refused {
             let s = seen_of(&by_number, n, part, repo).unwrap_or_default();
-            if refused.refused(n, part, s, now) {
+            if refused.refused(n, part, s, now, hold) {
                 report.refused.push(refused_line(n, part));
             }
         }
@@ -410,7 +430,10 @@ pub async fn keep(
             report.written.push(n);
         }
         if let Some(o) = wrote.failed {
-            return Err(open_work::outcome_says(&format!("the fields of #{n}"), &o));
+            return Err(Stopped {
+                why: open_work::outcome_says(&format!("the fields of #{n}"), &o),
+                refused: report.refused,
+            });
         }
     }
     Ok(report)
@@ -435,21 +458,25 @@ fn refused_line(n: u64, part: Part) -> String {
 #[derive(Default)]
 struct Wrote {
     any: bool,
-    /// The writes GitHub refused for good.
-    refused: Vec<Part>,
+    /// The writes GitHub refused for good, each with how long it is held.
+    refused: Vec<(Part, i64)>,
     /// What stopped the write, which stops the pass.
     failed: Option<Outcome>,
 }
 
-/// Whether `o` refuses this one write for good, so trying again changes
-/// nothing and the writes after it may still go: a refusal, a write this
-/// account may not make, or a conflict with what is there. A spent budget, a
-/// lost sign-in, an outage and an answer that does not read are not.
-fn for_good(o: &Outcome) -> bool {
-    matches!(
-        o,
-        Outcome::Refused(_) | Outcome::Forbidden | Outcome::Conflict(_) | Outcome::NotFound
-    )
+/// How long this one write is held when `o` refuses it for good, so trying
+/// it again changes nothing and the writes after it may still go: a refusal,
+/// a write this account may not make, or a conflict with what is there. None
+/// for all else: a spent budget, a lost sign-in, an outage and an answer that
+/// does not read.
+fn for_good(o: &Outcome) -> Option<i64> {
+    match o {
+        Outcome::Forbidden => Some(queue::FORBIDDEN_HOLD_SECS),
+        Outcome::Refused(_) | Outcome::Conflict(_) | Outcome::NotFound => {
+            Some(queue::REFUSED_HOLD_SECS)
+        }
+        _ => None,
+    }
 }
 
 fn ticket(n: u64) -> Option<TicketKey> {
@@ -490,11 +517,13 @@ fn apply(
         };
         match did {
             Ok(()) => out.any = true,
-            Err(o) if for_good(&o) => out.refused.push(part),
-            Err(o) => {
-                out.failed = Some(o);
-                return out;
-            }
+            Err(o) => match for_good(&o) {
+                Some(hold) => out.refused.push((part, hold)),
+                None => {
+                    out.failed = Some(o);
+                    return out;
+                }
+            },
         }
     }
     out

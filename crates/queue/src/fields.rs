@@ -203,18 +203,23 @@ impl Changes {
 /// day, so a refusal GitHub has since lifted is tried again.
 pub const REFUSED_HOLD_SECS: i64 = 24 * 3600;
 
-/// One refused write: what its issues were when it was refused, and when.
+/// The same of a write this account may not make: an hour, since a right the
+/// app is given shows on no ticket.
+pub const FORBIDDEN_HOLD_SECS: i64 = 3600;
+
+/// One refused write: what its issues were when it was refused, and until
+/// when it is held.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Refusal {
     seen: String,
-    at: i64,
+    until: i64,
 }
 
 /// The writes GitHub refused for good, one factory's, by issue and part: a
 /// type, a link and the retraction of one (GitHub answers a link that would
 /// make a cycle with a validation refusal). A refused write is not tried
-/// again while its issues are as they were when it was refused, for
-/// [`REFUSED_HOLD_SECS`] at most, so it is logged once and spends one write,
+/// again while its issues are as they were when it was refused, for the hold
+/// the caller gives at most, so it is logged once and spends one write,
 /// not one each pass. `seen` is what the caller read of them: their text and
 /// their links.
 ///
@@ -235,15 +240,16 @@ impl Refused {
     pub fn holds(&self, issue: u64, part: Part, seen: &str, now: i64) -> bool {
         self.by
             .get(&(issue, part))
-            .is_some_and(|r| r.seen == seen && now < r.at.saturating_add(REFUSED_HOLD_SECS))
+            .is_some_and(|r| r.seen == seen && now < r.until)
     }
 
     /// Remembers that GitHub refused the write `part` of `issue` at `now`,
-    /// the issues seen as `seen`. True when this is news: no refusal of that
+    /// the issues seen as `seen`, to be held for `hold` seconds. True when this is news: no refusal of that
     /// write was held, so the caller logs it.
-    pub fn refused(&mut self, issue: u64, part: Part, seen: String, now: i64) -> bool {
+    pub fn refused(&mut self, issue: u64, part: Part, seen: String, now: i64, hold: i64) -> bool {
         let news = !self.holds(issue, part, &seen, now);
-        self.by.insert((issue, part), Refusal { seen, at: now });
+        let until = now.saturating_add(hold);
+        self.by.insert((issue, part), Refusal { seen, until });
         news
     }
 
@@ -251,9 +257,8 @@ impl Refused {
     /// caller no longer wants, so what is kept stays as small as what is
     /// refused.
     pub fn forget(&mut self, wanted: impl Fn(u64, Part) -> bool, now: i64) {
-        self.by.retain(|(issue, part), r| {
-            wanted(*issue, *part) && now < r.at.saturating_add(REFUSED_HOLD_SECS)
-        });
+        self.by
+            .retain(|(issue, part), r| wanted(*issue, *part) && now < r.until);
     }
 
     /// Remembers the cycles this pass found, each the cycle a link of
