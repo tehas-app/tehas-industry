@@ -431,7 +431,7 @@ impl Credentials for CredRefused {
 type CredFail = (Outcome, Option<&'static str>);
 
 /// A row's port whose host names `cause` beside its one outcome.
-struct CredCaused(CredRefused, &'static str);
+pub(crate) struct CredCaused(pub(crate) CredRefused, pub(crate) &'static str);
 
 impl Reports for CredCaused {
     fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {

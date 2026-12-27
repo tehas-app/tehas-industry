@@ -33,10 +33,10 @@ use provision::{
     Who, odd,
 };
 use serde_json::{Value, json};
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{self, FakeSite, World};
 use tehas_ports::{Credentials, Outcome, Site};
 
-use crate::create::{CredLogged, CredRefused};
+use crate::create::{CredCaused, CredLogged, CredRefused};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
@@ -83,6 +83,13 @@ struct Fake {
     /// The outcome every credential call answers when a law says the
     /// site is down or its budget spent; `None` takes the world.
     cred_refusal: Mutex<Option<Outcome>>,
+    /// The cause the row's host names beside that outcome, if any.
+    cred_cause: Mutex<Option<&'static str>>,
+    /// So many reads of a release cannot reach its repository.
+    code_down: Mutex<u32>,
+    /// After so many waits the credential calls that failed answer. Each wait is kept
+    /// among the calls, as `pause <seconds>`.
+    mended_after: Mutex<Option<usize>>,
     /// The credential calls made, in their order: `app`, `mint`, one
     /// entry per call.
     cred_calls: Arc<Mutex<Vec<String>>>,
@@ -140,6 +147,9 @@ impl Default for Fake {
             // the road needs, installed on the factory's project.
             cred: Mutex::new(Some(whole_road())),
             cred_refusal: Mutex::new(None),
+            cred_cause: Mutex::new(None),
+            code_down: Mutex::new(0),
+            mended_after: Mutex::new(None),
             cred_calls: Arc::new(Mutex::new(Vec::new())),
             labels: common::Labels::default(),
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
@@ -293,6 +303,15 @@ impl Fake {
         all
     }
 
+    /// The waits, in their order.
+    fn pauses(&self) -> Vec<String> {
+        let calls = self.calls();
+        calls
+            .into_iter()
+            .filter(|c| c.starts_with("pause "))
+            .collect()
+    }
+
     fn ran(&self, start: &str) -> bool {
         self.calls().iter().any(|c| c.starts_with(start))
     }
@@ -360,7 +379,17 @@ impl Runner for Fake {
         &self,
         _repo: &str,
     ) -> Result<(Arc<dyn tehas_ports::Site>, bool), provision::releases::Unanswered> {
-        Ok((Arc::new(FakeSite::new(&self.code.0)), true))
+        let site = FakeSite::new(&self.code.0);
+        let times = *self.code_down.lock().unwrap();
+        if times > 0 {
+            let release = fake::Op::CodeHost(fake::CodeHostOp::Release);
+            let down = fake::Fault::Unreachable;
+            return Ok((
+                Arc::new(fake::Faulty::new(site).on(release, down).times(times)),
+                true,
+            ));
+        }
+        Ok((Arc::new(site), true))
     }
 
     /// The credential port of the road: the fake world's rows, or the
@@ -380,6 +409,28 @@ impl Runner for Fake {
             inner: FakeSite::new(&world),
             log: Arc::clone(&self.cred_calls),
         }))
+    }
+
+    fn road_port(&self, repo: &str) -> Result<Box<dyn provision::releases::RoadPort>, String> {
+        let refused = self.cred_refusal.lock().unwrap().clone();
+        if let (Some(o), Some(cause)) = (refused, *self.cred_cause.lock().unwrap()) {
+            return Ok(Box::new(CredCaused(CredRefused { o }, cause)));
+        }
+        let port = self.credentials(repo)?;
+        Ok(Box::new(provision::releases::Causeless(port)))
+    }
+
+    /// The wait is kept and not waited.
+    fn pause(&self, time: Duration) {
+        let line = format!("pause {}", time.as_secs());
+        if self.cut.lock().unwrap().is_some_and(|t| line.contains(t)) {
+            self.interrupted.store(true, Ordering::Relaxed);
+        }
+        self.keep(line);
+        if *self.mended_after.lock().unwrap() == Some(self.pauses().len()) {
+            *self.cred_refusal.lock().unwrap() = None;
+            *self.own_app.says.lock().unwrap() = Ok(OWN_APP_LOGIN.to_owned());
+        }
     }
 
     /// The site, asked as the factory's own app.
@@ -7563,18 +7614,21 @@ async fn a_key_of_another_app_stops_the_upgrade_before_the_bump_and_the_drain() 
         (
             Ok("other-app[bot]".to_owned()),
             "is of the app other-app[bot], and its factory.toml names acme-a-app[bot] (ID 77)",
+            1,
         ),
-        (Err(Outcome::SignedOut), "the key is of another app"),
-        (Err(site_failed), "could not be asked"),
+        (Err(Outcome::SignedOut), "the key is of another app", 1),
+        // One that may pass is asked again.
+        (Err(site_failed), "could not be asked", 4),
     ];
-    for (says, why) in answers {
+    for (says, why, asks) in answers {
         for mut d in [Dirs::release("v2.30.0"), Dirs::new("v2.30.0")] {
             own_app(&mut d, &other_key_b64());
             let f = upgradable("v2.30.0", "v2.31.0");
             *f.own_app.says.lock().unwrap() = says.clone();
             let e = own_app_stops(&f, &d, Some("v2.31.0")).await;
             assert!(e.contains(why), "{e}");
-            assert_eq!(*f.own_app.asks.lock().unwrap(), ["acme/a as the app 77"]);
+            let asked = f.own_app.asks.lock().unwrap().clone();
+            assert_eq!(asked, vec!["acme/a as the app 77"; asks]);
         }
     }
 }
@@ -13050,6 +13104,110 @@ async fn a_site_that_is_down_stops_the_upgrade_with_the_failure_not_the_settings
         None,
     )
     .await;
+}
+
+/// What a host answers for a call its upstream did not serve.
+fn unreachable_site() -> Outcome {
+    Outcome::Unavailable {
+        why: tehas_ports::Passing::Unreachable,
+        sent: tehas_ports::Sent::Maybe,
+    }
+}
+
+/// A factory on the gateway road, to be upgraded to v2.2.0.
+fn on_the_road() -> (Fake, Dirs) {
+    let f = upgradable("v2.1.0-rc.2", "v2.2.0");
+    publish(&f, "v2.2.0");
+    *f.words.lock().unwrap() = Some(login_open());
+    runs_on(&f, &upstream_block());
+    let mut d = Dirs::release("v2.2.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    (f, d)
+}
+
+/// Each read of the code host that an upgrade makes before its drain is asked
+/// again while its failure is one that passes, as a create asks again: every
+/// wait is over before the tag is written and before the factory is drained,
+/// and the upgrade goes on to its end.
+#[tokio::test]
+async fn an_upgrade_asks_a_passing_failure_again_before_its_bump_and_its_drain() {
+    let own = |mut d: Dirs| {
+        own_app(&mut d, &other_key_b64());
+        let f = upgradable("v2.30.0", "v2.31.0");
+        *f.own_app.says.lock().unwrap() = Err(unreachable_site());
+        (f, d, Some("v2.31.0"))
+    };
+    let road = |set: &dyn Fn(&Fake)| {
+        let (f, d) = on_the_road();
+        set(&f);
+        (f, d, None)
+    };
+    let back = || {
+        let (f, d) = before_the_way_back(&upstream_block(), BACK_TO_TWO_ONE);
+        *f.own_app.says.lock().unwrap() = Err(unreachable_site());
+        (f, d, Some(BACK_TO_TWO_ONE))
+    };
+    let busy = |f: &Fake| {
+        *f.cred_refusal.lock().unwrap() = Some(unreachable_site());
+        *f.cred_cause.lock().unwrap() = Some("upstream busy");
+    };
+    let site = "the site could not be reached";
+    for (case, (f, d, tag), cause) in [
+        ("the gate of the road", road(&busy), "upstream busy"),
+        (
+            "the release",
+            road(&|f| *f.code_down.lock().unwrap() = 2),
+            site,
+        ),
+        ("whose key it is", own(Dirs::release("v2.30.0")), site),
+        ("the same from a checkout", own(Dirs::new("v2.30.0")), site),
+        ("the token of a way back", back(), site),
+    ] {
+        *f.mended_after.lock().unwrap() = Some(2);
+        let (r, said) = run_at(&f, &d, false, tag).await;
+        assert_eq!(outcome(r), (0, String::new()), "{case}");
+        assert_eq!(f.pauses(), ["pause 30", "pause 60"], "{case}");
+        let calls = f.calls();
+        let waited = calls.iter().rposition(|c| c.starts_with("pause "));
+        let drained = calls.iter().position(|c| c.starts_with("tehas@a drain"));
+        assert!(drained.is_some() && waited < drained, "{case}: {calls:#?}");
+        let again: Vec<usize> = (0..said.len())
+            .filter(|i| said[*i].contains("trying again in"))
+            .collect();
+        assert_eq!(again.len(), 2, "{case}: {said:#?}");
+        let first = &said[again[0]];
+        let words = format!("{cause}; trying again in 30s (2 of 4)");
+        assert!(first.ends_with(&words), "{case}: {first}");
+        let bump = said.iter().position(|l| l.contains("now says"));
+        assert_eq!(bump.is_some(), tag.is_some(), "{case}: {said:#?}");
+        assert!(bump.is_none_or(|b| again[1] < b), "{case}: {said:#?}");
+    }
+}
+
+/// A gateway that stays busy ends the upgrade after its last try, by that
+/// word: the site is not called down. An interrupt ends the waits at once.
+/// Nothing is changed by either.
+#[tokio::test]
+async fn an_upgrade_beside_a_busy_gateway_says_busy_and_changes_nothing() {
+    let last = format!(
+        "the adapter's app of the gateway road on {ROAD_REPO}: the gateway is busy; nothing was \
+         touched (the last of 4 tries ended in: upstream busy); the command can be run again"
+    );
+    let cut = format!(
+        "interrupted before: another try of the adapter's app of the gateway road on \
+         {ROAD_REPO}: upstream busy"
+    );
+    for (stop, waits, says) in [
+        (None, vec!["pause 30", "pause 60", "pause 90"], last),
+        (Some("pause 30"), vec!["pause 30"], cut),
+    ] {
+        let (f, d) = on_the_road();
+        *f.cred_refusal.lock().unwrap() = Some(unreachable_site());
+        *f.cred_cause.lock().unwrap() = Some("upstream busy");
+        *f.cut.lock().unwrap() = stop;
+        assert_eq!(own_app_stops(&f, &d, Some("v2.2.0")).await, says);
+        assert_eq!(f.pauses(), waits);
+    }
 }
 
 /// The two calls are asked before the bump, in their order: the App's

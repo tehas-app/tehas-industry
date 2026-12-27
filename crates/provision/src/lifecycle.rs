@@ -1998,6 +1998,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
     // nothing to read or fetch.
+    // A failure that passes is asked again, as a create does: all the waits
+    // are over before the bump and the drain.
+    let mut reads = crate::releases::FirstReads::before_a_change(runner);
     let pre = if !target.no_drain
         && matches!(
             &settings.backend,
@@ -2008,8 +2011,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ) {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
         let to_now = tag.unwrap_or(&f.tag);
-        let apps = create::FactoryApp::of(runner, settings, f, to_now, &all)
-            .map_err(|e| Stop::Failed(e.into()))?;
+        let apps = reads
+            .ask(say, || {
+                create::FactoryApp::of(runner, settings, f, to_now, &all)
+            })
+            .map_err(Stop::Failed)?;
         // The three credential calls of the gateway road, with the other
         // pre-bump checks and before every write. A refusal at any of the
         // three stops the upgrade here, before the bump, the drain and
@@ -2070,8 +2076,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         let mut bot_login = None;
         if on_road {
-            let login =
-                crate::releases::road_gate(runner, &f.repo).map_err(|e| Stop::Failed(e.into()))?;
+            let login = reads
+                .ask(say, || crate::releases::road_gate(runner, &f.repo))
+                .map_err(Stop::Failed)?;
             // The login is the fifth line of a push to a release that reads
             // it, the one the machine runs or the one it will follow: one of
             // a shape the line refuses stops the upgrade here, not in the
@@ -2107,13 +2114,12 @@ pub async fn upgrade<R: Runner, B: Backend>(
             // The release is read as a stranger through the child host
             // the runner opens: no token travels, and the fetch reads, it
             // does not mint.
-            let mut once = crate::releases::FirstReads::once(runner);
             create::fetch_release(
                 runner,
                 release_repo,
                 tag.unwrap_or(&f.tag),
                 &made,
-                &mut once,
+                &mut reads,
                 say,
             )
             .map_err(Stop::Failed)?;
@@ -2136,7 +2142,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             // come this far: `tehas api` ends 78 on it too.
             let drained = held(backend, name).await.map_err(Stop::Failed)? == Held::Drain;
             let pushed = may_have_pushed(runner, name, drained);
-            let mut read = way_back_token(runner, f, (apps.app.id, &all), say);
+            let mut read = way_back_token(&mut reads, runner, f, (apps.app.id, &all), say);
             if pushed && drained {
                 say(&format!(
                     "{name} is drained, and an earlier upgrade may have left its settings on it: its own check of the releases is left out, so the update can still fail to read them; leave {name} drained then, and run the same command again"
@@ -2177,8 +2183,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let own = if pre.is_none() && !target.no_drain && f.app.is_some() {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
         Some(
-            create::FactoryApp::of(runner, settings, f, tag.unwrap_or(&f.tag), &all)
-                .map_err(|e| Stop::Failed(e.into()))?,
+            reads
+                .ask(say, || {
+                    create::FactoryApp::of(runner, settings, f, tag.unwrap_or(&f.tag), &all)
+                })
+                .map_err(Stop::Failed)?,
         )
     } else {
         None
@@ -2438,6 +2447,7 @@ const UPDATE_CHECK_BOUND: Duration = Duration::from_secs(10 * 60);
 /// accounts, the plugin's package and the release's files. So a code host
 /// that stops answering after this still leaves the factory drained.
 fn way_back_token<R: Runner>(
+    reads: &mut crate::releases::FirstReads<'_, R>,
     runner: &R,
     f: &settings::Factory,
     (id, tokens): (u64, &str),
@@ -2448,7 +2458,9 @@ fn way_back_token<R: Runner>(
         Some(_) => settings::factory_app_key(tokens, &f.name)?,
         None => settings::app_key(tokens)?,
     };
-    crate::releases::key_gets_a_token(runner, f, id, &key)
+    reads.ask(say, || {
+        crate::releases::key_gets_a_token(runner, f, id, &key)
+    })
 }
 
 /// The second read ([`way_back_token`]): the list of the releases, by the
