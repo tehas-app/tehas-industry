@@ -774,10 +774,14 @@ jobs:
                 --aws-sigv4 "aws:amz:$RELEASES_REGION:s3" -T "$1" "$RELEASES_ROOT/$2" >/dev/null
           }
           same "this run copied and published nothing; what an earlier run left still stands"
-          for f in "$DIST"/*; do
-            put "$f" "$TAG/$(basename "$f")"
-            echo "copied $(basename "$f")"
-          done
+          # The installer goes last: who can download it can download the
+          # packages it asks for.
+          copy() {
+            put "$1" "$TAG/$(basename "$1")"
+            echo "copied $(basename "$1")"
+          }
+          for f in "$DIST"/*; do [[ ${f##*/} == install* ]] || copy "$f"; done
+          for f in "$DIST"/*; do [[ ${f##*/} != install* ]] || copy "$f"; done
           # Each file reads back with no credential, byte for byte. It reads
           # into a file, so a connection dropped part way is read again
           # whole (tehas-industry#2600); a retry into a pipe would add the
