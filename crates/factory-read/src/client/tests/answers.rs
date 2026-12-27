@@ -234,7 +234,7 @@ async fn an_endless_answer_is_too_large() {
 
 #[tokio::test]
 async fn a_refusal_is_told_with_its_status_and_body() {
-    let body = br#"{"type":"urn:tehas:factory:no-run"}"#;
+    let body = br#"{"title":"No."}"#;
     let said = |status| Said {
         status,
         body: Bytes::from_static(body),
