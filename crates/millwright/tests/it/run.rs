@@ -1493,3 +1493,319 @@ async fn a_spent_delta_fails_the_sync_with_one_line() {
     assert_eq!(said.lines().len(), 1);
     assert!(!index.holds("acme-web", 7, None).unwrap());
 }
+
+/// The sig of a stop unlike [`SIG`]'s.
+const OTHER_SIG: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+/// The two stops of [`stopped_twice`].
+const STOPS: [&str; 2] = ["comment-2", "comment-3"];
+/// A factory's own App, as a world and a factory name it.
+const BOT: &str = "acme-bot";
+
+/// Ticket 7 approved once and stopped twice, each stop told by `bot`: the
+/// second of the sig `sig`, a provider's outage or not.
+fn stopped_twice(bot: &str, sig: &str, provider: bool) -> World {
+    let w = world();
+    let w = if bot == APP {
+        w
+    } else {
+        w.with_account(bot, AccountKind::Bot, Standing::Write)
+    };
+    w.set_now(At::new(T0));
+    let w = w.ticket(7, |t| {
+        t.title("Export the table as CSV")
+            .text("Add an export.")
+            .mark(facts::NEEDS_PERSON)
+            .event(
+                Happened::Marked(facts::APPROVE),
+                Some("alice"),
+                Some(At::new(T0)),
+            )
+    });
+    w.set_now(At::new(T0 + 600));
+    let w = w.ticket(7, |t| t.comment_marked(bot, "Parked.", vec![park(7)]));
+    w.set_now(At::new(T0 + 1200));
+    let mut second = ParkMarker::new(BlueprintNo::new(7).unwrap(), Sha256::new(sig).unwrap());
+    second.provider = provider;
+    let w = w.ticket(7, |t| {
+        t.comment_marked(bot, "Parked again.", vec![Marker::Park(second)])
+    });
+    w.set_now(At::new(T0 + 1800));
+    w
+}
+
+/// A factory whose bot is `bot`.
+fn factory_of(bot: &str) -> Factory {
+    Factory {
+        bot: if bot == APP {
+            APP.into()
+        } else {
+            format!("{bot}[bot]")
+        },
+        ..factory()
+    }
+}
+
+/// The account `by`, the site's word for one that is gone, or none named.
+fn editor(w: &World, by: Option<&str>) -> Option<Account> {
+    by.map(|l| if l == "ghost" { ghost() } else { who(w, l) })
+}
+
+/// A run for the factory of `bot` whose model answers `answer`: the input it
+/// was given, what was started, and the report.
+async fn run_of(w: &World, bot: &str, answer: &str) -> (String, usize, Report) {
+    let s = site(w);
+    let index = index_of(&s).await;
+    let (model, host) = (canned(answer), Host::default());
+    let said = Said::default();
+    let report = millwright::run(&s, &said, &model, &index, &factory_of(bot), &host)
+        .await
+        .unwrap();
+    let input = model
+        .asked
+        .borrow()
+        .first()
+        .and_then(|a| a.split_once("## The input"))
+        .map(|(_, input)| input.to_owned())
+        .unwrap_or_default();
+    let started = host.asked.borrow().len();
+    (input, started, report)
+}
+
+/// What a stop says counts only as the factory's bot wrote it. Where another
+/// account edited either of the last two, on the list or not, or nobody is
+/// named for the edit, nothing starts and the issue goes to a person.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_that_another_account_edited_starts_nothing() {
+    for bot in [APP, BOT] {
+        // Millwright's own account is another's than a bot of the factory's.
+        let another = if bot == APP { "dave" } else { APP };
+        for (stop, sig) in STOPS.into_iter().zip([SIG, OTHER_SIG]) {
+            for by in [
+                Some("dave"),
+                Some("alice"),
+                Some(another),
+                Some("ghost"),
+                None,
+            ] {
+                let what = format!("{bot} {stop} {by:?}");
+                let w = stopped_twice(bot, OTHER_SIG, false);
+                edited(&w, &CommentId::new(stop), "Parked.", editor(&w, by));
+                let (input, started, report) = run_of(&w, bot, RETRY).await;
+                assert_eq!(started, 0, "{what}: {report:?}");
+                assert_eq!(report.done, [(7, Action::Person)], "{what}");
+                assert!(!input.contains(sig), "{what}: {input}");
+            }
+        }
+    }
+}
+
+/// One that nobody edited counts, and so does one the bot edited itself.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_only_the_bot_wrote_counts() {
+    for bot in [APP, BOT] {
+        for by_itself in [false, true] {
+            let w = stopped_twice(bot, OTHER_SIG, false);
+            if by_itself {
+                for stop in STOPS {
+                    edited(&w, &CommentId::new(stop), "Parked.", who(&w, bot));
+                }
+            }
+            let (input, started, report) = run_of(&w, bot, RETRY).await;
+            assert_eq!(started, 1, "{bot} {by_itself}: {report:?}");
+            assert!(input.contains(SIG) && input.contains(OTHER_SIG), "{input}");
+        }
+    }
+}
+
+/// An outage, which needs no past ticket for a start, is read from the last
+/// stop as the bot wrote it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_outage_that_another_account_wrote_starts_nothing() {
+    let bare = r#"{"decisions": [{"issue": 7, "action": "retry", "why": "It is over."}]}"#;
+    for (by, starts) in [(Some(APP), 1), (Some("dave"), 0), (None, 0)] {
+        let w = stopped_twice(APP, OTHER_SIG, true);
+        edited(&w, &CommentId::new(STOPS[1]), "Parked.", editor(&w, by));
+        let (input, started, report) = run_of(&w, APP, bare).await;
+        assert_eq!(started, starts, "{by:?}: {report:?}");
+        assert!(
+            input.contains(&format!("\"outage\": {}", starts == 1)),
+            "{by:?}: {input}"
+        );
+    }
+}
+
+/// The only stop, edited by another account, is asked about as one whose
+/// words are not there, and a listed person's answer then starts the issue.
+#[tokio::test(flavor = "current_thread")]
+async fn the_only_stop_edited_by_another_is_a_persons_to_answer() {
+    let w = parked(world(), 7, true);
+    w.set_now(At::new(T0 + 700));
+    let dave = who(&w, "dave");
+    edited(&w, &CommentId::new(STOPS[0]), "Parked.", dave);
+    let (input, started, report) = run_of(&w, APP, RETRY).await;
+    assert_eq!((input.as_str(), started), ("", 0), "the model is not asked");
+    assert_eq!(report.done, [(7, Action::Ask)]);
+    let (_, started, report) = run_of(&w, APP, RETRY).await;
+    assert_eq!(started, 0, "{report:?}");
+    carol_adds(&w, "Start it again as it is.");
+    let (_, started, report) = run_of(&w, APP, RETRY).await;
+    assert_eq!(started, 1, "{report:?}");
+}
+
+/// The numbers of the past tickets the index of `dir` finds by [`SIG`], and
+/// what the records' reader says of the one decision: its sig and its end.
+fn told_by_the_index(dir: &std::path::Path, bot: &str) -> (Vec<u64>, Option<String>, String) {
+    use millwright::Records as _;
+    let path = dir.join("tickets.db");
+    let index = Index::open(&path).unwrap();
+    let mut machine = factory_of(bot).machine();
+    machine.bot_id = index.cursor("acme-web", "bot-id").unwrap();
+    let found = index
+        .precedent("acme-web", 3, Some(SIG), "", &machine, 8)
+        .unwrap()
+        .iter()
+        .map(|f| f.issue)
+        .collect();
+    let past = index.past("acme-web", &machine, 8).unwrap();
+    let mut decisions = millwright::Store::open(&path)
+        .unwrap()
+        .decisions(&["acme-web".into()], APP, &machine.bot, 8)
+        .unwrap();
+    assert_eq!((past.len(), decisions.len()), (1, 1));
+    let one = decisions.remove(0);
+    assert_eq!(past[0].then, one.then, "both readers say the same end");
+    (found, one.sig, one.then)
+}
+
+/// The index holds the sig of a stop as long as nobody but the bot edited
+/// its comment: an edit after the row was kept reaches the row, and every
+/// reader of it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_index_keeps_the_sig_only_of_a_stop_the_bot_wrote() {
+    for bot in [APP, BOT] {
+        for (by, counts) in [
+            (Some(bot), true),
+            (Some("dave"), false),
+            (Some("alice"), false),
+            (Some("ghost"), false),
+            (None, false),
+        ] {
+            let what = format!("{bot} {by:?}");
+            // Millwright's start, then a stop of the factory's.
+            let w = stopped_twice(bot, OTHER_SIG, false);
+            FakeSite::new(&w)
+                .ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
+                .unwrap()
+                .note(
+                    &key(7),
+                    "Retry.",
+                    &[marker::decision_marker(7, Action::Retry).unwrap()],
+                )
+                .unwrap();
+            w.set_now(At::new(T0 + 2400));
+            let w = w.ticket(7, |t| t.comment_marked(bot, "Parked.", vec![park(7)]));
+            w.set_now(At::new(T0 + 3000));
+            // The first stop's sig is the last's too: it is edited out of it.
+            let dave = who(&w, "dave");
+            edited(&w, &CommentId::new(STOPS[0]), "Parked.", dave);
+
+            let dir = testing::TestDir::new("millwright-run-edited-stop");
+            let s = site(&w);
+            let mut index = Index::open(&dir.join("tickets.db")).unwrap();
+            let id = who(&w, bot).id.unwrap();
+            index
+                .set_bot_id("acme-web", (bot != APP).then(|| id.as_str()))
+                .unwrap();
+            let said = Said::default();
+            sync(&s, &said, &mut index, "acme-web", DELTA_MAX)
+                .await
+                .unwrap();
+            let kept = (vec![7], Some(SIG.to_owned()), "parked again".to_owned());
+            assert_eq!(told_by_the_index(&dir, bot), kept, "{what}");
+
+            let last = CommentId::new("comment-5");
+            edited(&w, &last, "Parked.", editor(&w, by));
+            sync(&s, &said, &mut index, "acme-web", DELTA_MAX)
+                .await
+                .unwrap();
+            let left = (Vec::new(), None, "open".to_owned());
+            let want = if counts { kept } else { left };
+            assert_eq!(told_by_the_index(&dir, bot), want, "{what}");
+            // The index opened once more says the same.
+            drop(index);
+            assert_eq!(told_by_the_index(&dir, bot), want, "{what}");
+        }
+    }
+}
+
+/// Ticket 7 asked about and answered by carol, then a later comment of
+/// millwright's account with `markers`, which dave edited, and carol's yes.
+fn asked_then_edited(bot: &str, markers: &[Marker]) -> World {
+    let w = if bot == APP {
+        answered_by_carol()
+    } else {
+        let w = world().with_account(bot, AccountKind::Bot, Standing::Write);
+        asked_and_answered_on(w, "carol")
+    };
+    w.set_now(At::new(T0 + 1000));
+    let later = FakeSite::new(&w)
+        .ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
+        .unwrap()
+        .note(&key(7), "Which columns?", markers)
+        .unwrap();
+    w.set_now(At::new(T0 + 1060));
+    edited(&w, &later.id, "Start it as it is?", who(&w, "dave"));
+    carol_adds(&w, "Yes.");
+    w
+}
+
+/// The accounts whose reply to millwright's question may count.
+fn who_may_answer(w: &World, bot: &str) -> Vec<String> {
+    let mut f = factory_of(bot);
+    if bot != APP {
+        f.bot_id = who(w, bot).id;
+    }
+    let mut board = FakeSite::new(w)
+        .board(&millwright::BATCH, tehas_ports::Caller::new("test"))
+        .unwrap();
+    let item = board
+        .work_item(
+            &key(7),
+            &tehas_ports::BoardAsk::new(tehas_ports::Depth::All),
+        )
+        .unwrap();
+    facts::answer_candidates(&item, &f).into_iter().collect()
+}
+
+/// Where the factory has a bot of its own, a park in a later comment of
+/// millwright's account that another edited is no word of the factory's: no
+/// older question stands in for it, and nothing starts.
+#[tokio::test(flavor = "current_thread")]
+async fn a_park_in_millwrights_own_comment_excuses_no_edit() {
+    for markers in [vec![park(7)], Vec::new()] {
+        let w = asked_then_edited(BOT, &markers);
+        let (input, started, report) = run_of(&w, BOT, RETRY).await;
+        assert_eq!((started, input.as_str()), (0, ""), "{report:?}");
+        assert_eq!(report.skipped.get("waiting"), Some(&1), "{report:?}");
+        assert!(new_writes(&w)[1..].is_empty(), "{:?}", new_writes(&w));
+        assert!(who_may_answer(&w, BOT).is_empty(), "{markers:?}");
+    }
+}
+
+/// Where the factory's bot is millwright's account, such a comment is the
+/// factory's stop, no question. It stands after the question, so the ticket
+/// waits for a person. One that carries millwright's mark too is no stop.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_of_a_factory_that_posts_as_millwright_is_no_question() {
+    let w = asked_then_edited(APP, &[park(7)]);
+    assert_eq!(who_may_answer(&w, APP), ["carol"]);
+    let (_, started, report) = run_of(&w, APP, RETRY).await;
+    assert_eq!(started, 0);
+    assert_eq!(report.skipped.get("waiting"), Some(&1), "{report:?}");
+
+    let asked = marker::asked_marker(facts::NO_PARK_KEY).unwrap();
+    let w = asked_then_edited(APP, &[park(7), asked]);
+    assert!(who_may_answer(&w, APP).is_empty());
+    let (_, started, report) = run_of(&w, APP, RETRY).await;
+    assert_eq!(started, 0, "{report:?}");
+}

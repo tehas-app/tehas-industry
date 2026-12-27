@@ -300,6 +300,13 @@ fn park_of(c: &Comment, issue: u64) -> Option<Park> {
     })
 }
 
+/// The park of `issue` in `c`, where `c` is the factory's word of a stop: a
+/// comment of its bot that is none of millwright's own.
+fn stop_of(c: &Comment, f: &Factory, issue: u64) -> Option<Park> {
+    let the_factorys = f.is_bot(c.author.as_ref()) && !is_millwrights(c);
+    the_factorys.then(|| park_of(c, issue)).flatten()
+}
+
 /// The decision `c` carries on `issue`, as millwright's actions read it.
 pub fn decision(c: &Comment, issue: u64) -> Option<Action> {
     marker::decision(&c.markers, issue)
@@ -320,31 +327,29 @@ fn edited_by_nobody_named(c: &Comment) -> bool {
     }
 }
 
-/// Whether the words of `c` may be another's than its writer's: nobody is
-/// named for its edit, or its last editor is neither its writer, by the
-/// account's id, nor an allowed labeller.
-pub(crate) fn words_of_another(c: &Comment, f: &Factory) -> bool {
+/// Whether anyone but the writer of `c`, by the account's id, edited it, or
+/// may have: nobody is named for the edit.
+pub(crate) fn edited_past_its_writer(c: &Comment) -> bool {
     let its_writer = |e: &Account| {
         let same = |a: &Account| a.realm == e.realm && a.id == e.id;
         e.id.is_some() && c.author.as_ref().is_some_and(same)
     };
-    edited_by_nobody_named(c)
-        || c.editor
-            .as_ref()
-            .is_some_and(|e| !its_writer(e) && !f.allows(Some(e)))
+    edited_by_nobody_named(c) || c.editor.as_ref().is_some_and(|e| !its_writer(e))
 }
 
-/// Whether anyone but millwright's own account edited `c`, a comment of its
-/// own, or may have: nobody is named for the edit.
-fn edited_past_millwright(c: &Comment, f: &Factory) -> bool {
-    edited_by_nobody_named(c) || c.editor.as_ref().is_some_and(|e| !f.is_me(Some(e)))
+/// Whether the words of `c` may be another's than its writer's: nobody is
+/// named for its edit, or its last editor is neither its writer nor an
+/// allowed labeller.
+pub(crate) fn words_of_another(c: &Comment, f: &Factory) -> bool {
+    edited_past_its_writer(c) && (edited_by_nobody_named(c) || !f.allows(c.editor.as_ref()))
 }
 
 /// Millwright's last question on `issue`, where a reply may answer it. One
 /// that another account edited is no question, and no older one stands in its
 /// place. An edit may take the marker out of a question too, so a later
-/// comment of millwright's account that another edited, with neither a
-/// decision nor a park in it, may have been one and leaves none to answer.
+/// comment of millwright's account that another edited, with no decision in
+/// it, may have been one and leaves none to answer. A park in it says it was
+/// none only where it is the factory's word of a stop ([`stop_of`]).
 fn open_question<'a>(item: &'a WorkItem, f: &Factory, issue: u64) -> Option<&'a Comment> {
     let all = comments(item);
     let mine = |c: &Comment| f.is_me(c.author.as_ref());
@@ -353,11 +358,11 @@ fn open_question<'a>(item: &'a WorkItem, f: &Factory, issue: u64) -> Option<&'a 
         .rposition(|c| mine(c) && decision(c, issue) == Some(Action::Ask))?;
     let lost = all[last + 1..].iter().any(|c| {
         mine(c)
-            && edited_past_millwright(c, f)
+            && edited_past_its_writer(c)
             && decision(c, issue).is_none()
-            && park_of(c, issue).is_none()
+            && stop_of(c, f, issue).is_none()
     });
-    (!lost && !edited_past_millwright(&all[last], f)).then_some(&all[last])
+    (!lost && !edited_past_its_writer(&all[last])).then_some(&all[last])
 }
 
 /// Whether `c` is a press in the workshop: a hold by its marker, or a
@@ -481,24 +486,22 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
         })
         .count();
 
-    let parks: Vec<ParkAt> = all
+    // The factory's stops, oldest first. That one came, and when, is read
+    // from any of them; what it says, only from one no other account edited.
+    let stops: Vec<(&Comment, Park)> = all
         .iter()
-        .filter(|c| f.is_bot(c.author.as_ref()) && !is_millwrights(c))
-        .filter_map(|c| {
-            park_of(c, number).map(|park| ParkAt {
-                at: iso(c.created),
-                comment: c.id.as_str().to_owned(),
-                park,
-            })
+        .filter_map(|c| stop_of(c, f, number).map(|park| (c, park)))
+        .collect();
+    let parks: Vec<ParkAt> = stops
+        .iter()
+        .filter(|(c, _)| !edited_past_its_writer(c))
+        .map(|(c, park)| ParkAt {
+            at: iso(c.created),
+            comment: c.id.as_str().to_owned(),
+            park: park.clone(),
         })
         .collect();
-    let since_at = all
-        .iter()
-        .filter(|c| f.is_bot(c.author.as_ref()) && !is_millwrights(c))
-        .filter(|c| park_of(c, number).is_some())
-        .map(|c| c.created)
-        .next_back()
-        .unwrap_or(approved_at);
+    let since_at = stops.last().map_or(approved_at, |(c, _)| c.created);
 
     let mine: Vec<Mine> = all
         .iter()
@@ -553,11 +556,12 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
         // Escalated by a person or by an earlier park: a person decides.
         return Read::Skip(Skip::Waiting);
     }
-    let last_park = parks.last();
-    let outage = last_park.is_some_and(|p| p.park.provider);
-    let same = parks.len() >= 2 && {
-        let (a, b) = (&parks[parks.len() - 2].park, &parks[parks.len() - 1].park);
-        !a.provider && !b.provider && a.sig == b.sig
+    let last_two = &stops[stops.len().saturating_sub(2)..];
+    let doubt = last_two.iter().any(|(c, _)| edited_past_its_writer(c));
+    let outage = !doubt && last_two.last().is_some_and(|(_, p)| p.provider);
+    let same = match last_two {
+        [(_, a), (_, b)] => !doubt && !a.provider && !b.provider && a.sig == b.sig,
+        _ => false,
     };
     let only_person = if starts >= MAX_STARTS {
         Some(format!(
@@ -565,6 +569,10 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
         ))
     } else if same {
         Some("its last two cycles parked the same way".to_owned())
+    } else if doubt && answer.is_none() {
+        // Whether it stopped the same way twice is not known, so nothing
+        // starts by itself; a person's answer may still start it.
+        Some("another account may have edited what the factory wrote of its last stops".to_owned())
     } else {
         None
     };
@@ -582,7 +590,7 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
 
     let asked: Vec<String> = mine
         .iter()
-        .filter(|m| m.action == Action::Ask && !edited_past_millwright(m.comment, f))
+        .filter(|m| m.action == Action::Ask && !edited_past_its_writer(m.comment))
         .filter_map(|m| comment::question_of(&m.comment.body))
         .collect();
     let no_park = if refine {
