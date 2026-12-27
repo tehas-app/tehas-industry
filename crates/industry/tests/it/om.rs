@@ -70,9 +70,23 @@ async fn pass(entries: &[Entry], state: &mut State, site: Arc<dyn Site>) -> Repo
 
 /// One intake pass over `hosts`.
 async fn pass_on(entries: &[Entry], state: &mut State, hosts: &Hosts) -> Report {
+    pass_when(entries, state, hosts, &net::now).await
+}
+
+/// [`pass`] with the clock standing at `at`.
+async fn pass_at(entries: &[Entry], state: &mut State, site: Arc<dyn Site>, at: i64) -> Report {
+    pass_when(entries, state, &Hosts::of(&[(REPO, site)]), &|| at).await
+}
+
+async fn pass_when(
+    entries: &[Entry],
+    state: &mut State,
+    hosts: &Hosts,
+    clock: &dyn Fn() -> i64,
+) -> Report {
     let tracker = OnPorts::new(&hosts.sites(), REPO).expect("the row is there");
     let mut save = |_: &State| Ok(());
-    om::intake(entries, REPO, state, &tracker, "now", &mut save).await
+    om::intake(entries, REPO, state, &tracker, clock, &mut save).await
 }
 
 fn writes(w: &World) -> Vec<Write> {
@@ -293,6 +307,136 @@ async fn a_lost_filing_is_found_on_the_next_pass() {
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(filed(&w).len(), 1, "never filed twice");
     assert!(st.issues.contains_key(FP) && st.pending.is_empty());
+}
+
+/// How long after a write began its "not there" says nothing: the longest
+/// call, and then the settle time the shipped adapter names.
+fn landing() -> i64 {
+    let settle = port_site::entry::settle_seconds();
+    i64::try_from(port_site::sites::PASS.as_secs() + settle).unwrap()
+}
+
+/// `site` over `w` whose answers to `op` are lost, the write made or not.
+fn losing(w: &World, op: TicketsOp, applied: bool) -> Arc<dyn Site> {
+    Arc::new(Faulty::new(FakeSite::new(w)).on(Op::Tickets(op), Fault::TimeoutMaybe { applied }))
+}
+
+/// What a pass says of the draft in `file` whose write may land until
+/// `until`.
+fn waits(file: &str, until: &str) -> String {
+    format!(
+        "{file}: a write begun earlier was not seen to end and may still land; waiting until {until}, nothing filed again before that"
+    )
+}
+
+/// The notes written to `w`.
+fn noted(w: &World) -> usize {
+    let note = |x: &&Write| matches!(x, Write::TicketNote { .. });
+    writes(w).iter().filter(note).count()
+}
+
+/// The settle time is the shipped entry's own, and the message names the
+/// second the wait ends at.
+#[test]
+fn the_wait_is_the_longest_call_and_the_adapters_settle_time() {
+    assert_eq!(landing(), 120 + 60);
+}
+
+/// A filing whose answer was lost and that is not found is not filed again
+/// while it may still land, on the same pass or a later one, and the pass
+/// says until when. Once it can no longer land it is filed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lost_filing_not_found_is_filed_again_only_once_it_cannot_land() {
+    let w = shop();
+    let at = w.now().secs();
+    assert_eq!(at, 1_000_000);
+    let e = [
+        entry("a.json", draft("file", "p3")),
+        entry("b.json", draft("elevate", "p2")),
+    ];
+    let mut st = State::default();
+    let r = pass_at(&e, &mut st, losing(&w, TicketsOp::File, false), at).await;
+    let until = "1970-01-12T13:49:40+00:00";
+    assert_eq!(r.problems.len(), 2, "{:?}", r.problems);
+    assert!(r.problems[0].contains("timed out"), "{:?}", r.problems);
+    assert_eq!(r.problems[1], waits("b.json", until));
+    let before = st.clone();
+    let r = pass_at(&e, &mut st, site(&w), at + landing()).await;
+    assert_eq!(r.problems, [waits("a.json", until), waits("b.json", until)]);
+    assert!(filed(&w).is_empty(), "{:?}", writes(&w));
+    assert_eq!(st, before, "the wait does not begin anew");
+    let r = pass_at(&e[..1], &mut st, site(&w), at + landing() + 1).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(filed(&w).len(), 1);
+    assert!(st.pending.is_empty());
+}
+
+/// An elevation whose answer was lost after its note was made is found by
+/// that note, at once, and not noted a second time.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lost_elevation_is_found_by_its_note() {
+    let w = shop().ticket(7, |t| t.title("filed").mark(label("om")));
+    let at = w.now().secs();
+    let e = [entry("b.json", draft("elevate", "p2"))];
+    let mut st = State::default();
+    st.issues.insert(FP.to_owned(), 7);
+    let r = pass_at(&e, &mut st, losing(&w, TicketsOp::Note, true), at).await;
+    assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+    assert_eq!(noted(&w), 1);
+    let r = pass_at(&e, &mut st, site(&w), at + 1).await;
+    assert_eq!(r, Report::default());
+    assert_eq!(noted(&w), 1, "never noted twice");
+    assert!(st.pending.is_empty() && st.files.contains_key("b.json"));
+}
+
+/// One whose note is not there waits as a filing does, and is noted once it
+/// can no longer land.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lost_elevation_not_found_is_noted_again_only_once_it_cannot_land() {
+    let w = shop().ticket(7, |t| t.title("filed").mark(label("om")));
+    let at = w.now().secs();
+    let e = [entry("b.json", draft("elevate", "p2"))];
+    let mut st = State::default();
+    st.issues.insert(FP.to_owned(), 7);
+    pass_at(&e, &mut st, losing(&w, TicketsOp::Note, false), at).await;
+    let r = pass_at(&e, &mut st, site(&w), at + landing()).await;
+    assert_eq!(r.problems, [waits("b.json", "1970-01-12T13:49:40+00:00")]);
+    assert_eq!(noted(&w), 0);
+    let r = pass_at(&e, &mut st, site(&w), at + landing() + 1).await;
+    assert_eq!(r.raised, [(FP.to_owned(), 7)], "{:?}", r.problems);
+    assert_eq!(noted(&w), 1);
+}
+
+/// A note of the same words is not the lost one when somebody else wrote
+/// it, when the issue lacks the label the raise puts on first, or when it
+/// is from long before the write.
+#[tokio::test(flavor = "current_thread")]
+async fn a_note_that_is_not_the_lost_elevation_s_is_not_taken_for_it() {
+    let words = om::text(&om::parse(&draft("elevate", "p2")).unwrap(), &HOME)
+        .unwrap()
+        .1;
+    for (why, login, mark, age) in [
+        ("another's", "stranger", "om:p2", 0),
+        ("no label", FACTORY, "om:p3", 0),
+        ("long before", FACTORY, "om:p2", 2 * 3600),
+        ("the lost one", FACTORY, "om:p2", 0),
+    ] {
+        let marker = vec![om::marker(FP).unwrap()];
+        let w = shop().ticket(7, |t| {
+            t.title("filed")
+                .mark(label(mark))
+                .comment_marked(login, &words, marker)
+        });
+        let at = w.now().secs() + age;
+        let mut st = State::default();
+        st.issues.insert(FP.to_owned(), 7);
+        let begun = chrono::DateTime::from_timestamp(at, 0).unwrap();
+        st.pending.insert(FP.to_owned(), begun.to_rfc3339());
+        let e = [entry("b.json", draft("elevate", "p2"))];
+        let r = pass_at(&e, &mut st, site(&w), at + landing() + 1).await;
+        assert!(r.problems.is_empty(), "{why}: {:?}", r.problems);
+        assert_eq!(noted(&w), usize::from(why != "the lost one"), "{why}");
+    }
 }
 
 /// An elevation of a filed fingerprint: its label made and put on, then
@@ -763,7 +907,7 @@ async fn a_state_write_that_fails_on_a_done_draft_is_said() {
         REPO,
         &mut st,
         &tracker,
-        "now",
+        &net::now,
         &mut save,
     )
     .await;
@@ -810,7 +954,7 @@ async fn a_done_file_whose_digest_changed_is_filed_again_and_a_failed_write_said
         REPO,
         &mut st,
         &tracker,
-        "now",
+        &net::now,
         &mut save,
     )
     .await;

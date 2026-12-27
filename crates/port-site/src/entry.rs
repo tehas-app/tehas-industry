@@ -31,6 +31,9 @@ const LABEL_MAX: usize = 24;
 const LABEL_BARRED: [char; 5] = ['<', '>', '&', '"', '`'];
 /// Longest docs address, as the entry schema holds it.
 const DOCS_MAX: usize = 256;
+/// The longest settle time an entry may say, in seconds, and the one a
+/// reader takes for an entry that says none, as the entry schema holds it.
+const SETTLE_MOST: u64 = 600;
 /// Longest operation name, as the entry schema holds it.
 const OPERATION_NAME_MAX: usize = 64;
 
@@ -56,6 +59,11 @@ pub struct Adapter {
     /// one's text, 64 lower case hex digits. The persisted document of
     /// the reach is served from these names alone.
     pub operations: BTreeMap<String, String>,
+    /// The adapter's settle time in seconds: how long after the end of a
+    /// call whose answer was lost its write may still land, or stay out of
+    /// the site's reads. [`SETTLE_MOST`] where the entry says none in its
+    /// bounds.
+    pub settle_seconds: u64,
 }
 
 impl Adapter {
@@ -275,6 +283,10 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
         git_root: entry.git_root.clone(),
         reach,
         operations: entry.operations.clone(),
+        settle_seconds: entry
+            .settle_seconds
+            .filter(|s| (1..=SETTLE_MOST).contains(s))
+            .unwrap_or(SETTLE_MOST),
     })
 }
 
@@ -466,6 +478,7 @@ struct VettedEntry {
     docs: String,
     reach: Option<Reach>,
     operations: BTreeMap<String, String>,
+    settle_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -509,13 +522,22 @@ pub fn label() -> &'static str {
     &LABEL
 }
 
+/// The settle time of the shipped entry's adapter, in seconds. Compiled in:
+/// no host is asked.
+pub fn settle_seconds() -> u64 {
+    static SETTLE: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).map_or(SETTLE_MOST, |a| a.settle_seconds)
+    });
+    *SETTLE
+}
+
 #[cfg(test)]
 mod tests {
     use tehas_ports::{Item, TicketKey};
 
     use super::{
         DefaultList, GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files,
-        item_of_page, label, released, web_host,
+        item_of_page, label, released, settle_seconds, web_host,
     };
 
     /// The world a fixture list speaks, as its vendored WIT would.
@@ -1067,6 +1089,24 @@ mod tests {
     fn the_shipped_label_is_the_entrys() {
         let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).expect("the shipped entry");
         assert_eq!(label(), read.label);
+    }
+
+    /// The settle time is the entry's own number, and the longest one where
+    /// it says none in the bounds of its schema.
+    #[test]
+    fn the_settle_time_is_the_entrys_or_the_longest() {
+        for (says, read) in [
+            ("", 600),
+            (r#","settle_seconds":null"#, 600),
+            (r#","settle_seconds":0"#, 600),
+            (r#","settle_seconds":601"#, 600),
+            (r#","settle_seconds":45"#, 45),
+        ] {
+            let list = list(&[entry("fixture", ADAPTER_3, HASH, &(full() + says))]);
+            let got = adapter(&list, &pin(HASH), WORLD).expect("the entry");
+            assert_eq!(got.settle_seconds, read, "{says}");
+        }
+        assert_eq!(settle_seconds(), 60, "the shipped entry's");
     }
 
     /// The release and the list's checksum are the pin's own two lines.
