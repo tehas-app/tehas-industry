@@ -1,7 +1,7 @@
 //! What each kind of message says, and the check of it before anything else
 //! looks at the message.
 
-use crate::{Id, Kind};
+use crate::{Id, Kind, Limit, Seconds};
 
 /// The longest note, in characters.
 pub const NOTE_MAX: usize = 2_000;
@@ -67,6 +67,21 @@ pub enum Refusal {
     TooLong(usize),
     /// The text holds what looks like a token, a key or a password.
     HoldsSecret,
+    /// The sender put another message under this key.
+    KeyTaken,
+    /// A request that names no ticket that asks.
+    NoTicket,
+    /// The ticket's request to this receiver, this one, is still open.
+    StillOpen(Id),
+    /// The receiver said no to this request, and only a person asks again.
+    SaidNo(Id),
+    /// One message too many.
+    TooMany {
+        limit: Limit,
+        /// When it may be put again. None when it waits on others and not on
+        /// the clock.
+        again: Option<Seconds>,
+    },
 }
 
 /// Whether `body` can be the body of a message of `kind`.

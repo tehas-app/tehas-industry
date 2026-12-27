@@ -8,9 +8,30 @@
 //! `names` is who and what a message can name.
 //!
 //! `body` is what each kind of message says, and [`check_body`].
+//!
+//! `put` is a message as it is put, and `request` a request that was filed.
+//!
+//! `again` says whether a message was put before.
+//!
+//! `circle` finds requests that come back, and tickets that wait on each
+//! other.
+//!
+//! `within` holds the limits.
 
+mod again;
 mod body;
+mod circle;
 mod names;
+mod put;
+mod request;
+mod verdict;
+mod within;
 
+pub use again::{Again, Seen, again};
 pub use body::{ANSWER_MAX, Body, DoneWhen, NOTE_MAX, REQUEST_MAX, Refusal, check_body};
+pub use circle::{CHAIN_MAX, chain, circle, may_go_on};
 pub use names::{FactoryName, Id, Kind, Login, TicketRef};
+pub use put::{Key, Put, Receiver, Sender};
+pub use request::{Landed, Request, State};
+pub use verdict::{Verdict, Why};
+pub use within::{Counts, Limit, NOTES_AN_HOUR, NOTES_WAITING, RequestLimits, Seconds, within};
