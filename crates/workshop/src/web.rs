@@ -6353,7 +6353,13 @@ impl App {
                 )));
             }
         };
-        if let Err(e) = self.store.clear_cut(f, n, whose(person)) {
+        // A press that leaves the ticket's state as it is ends no other one that
+        // is half done; the cut that it finished itself is taken already.
+        let cleared = match base.is_none() && ticket_chat::leaves_state(action) {
+            true => self.store.clear_login_cut(f, n, whose(person)),
+            false => self.store.clear_cut(f, n, whose(person)),
+        };
+        if let Err(e) = cleared {
             eprintln!("industry-workshop: {f}: #{n}: {e}");
         }
         self.keep_press(

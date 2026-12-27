@@ -179,6 +179,34 @@ fn tickets_said(n: usize) -> String {
     }
 }
 
+/// The place of a press among those on a ticket, for as long as this is kept.
+struct Place {
+    _turn: Option<OwnedMutexGuard<Last>>,
+    _there: There,
+}
+
+/// The place of a press from Obeya among those on ticket `n` of `f`, or the refusal of one that is on its way already:
+/// both would find the ticket without the comment. It has the ticket's turn
+/// where that is free, so a press of the pages waits for it, and waits for
+/// none itself.
+fn place_of(
+    t: &Tickets,
+    f: &str,
+    n: u64,
+    person: &auth::Person,
+    asked: Value,
+) -> Result<Place, Box<Response<Out>>> {
+    let by = Presser::of(person);
+    let there = t.turn(f, n).arrives(Arc::new(What { by, asked }));
+    if there.behind_an_equal {
+        return Err(refuse(StatusCode::CONFLICT, CUT_TAKEN));
+    }
+    Ok(Place {
+        _turn: there.turn_now(),
+        _there: there,
+    })
+}
+
 impl App {
     /// Refused unless Obeya is on for `f` and the person may read its
     /// repository.
@@ -1632,7 +1660,7 @@ impl App {
         }
         // An answer is the press with `by`, above: `{"kind": "answer"}`
         // alone names no word and is no press.
-        let action = match serde_json::from_value::<queue::ticket::Action>(asked) {
+        let action = match serde_json::from_value::<queue::ticket::Action>(asked.clone()) {
             Ok(queue::ticket::Action::Log { .. } | queue::ticket::Action::Answer { .. })
             | Err(_) => {
                 return error(StatusCode::BAD_REQUEST, "the body is not a press");
@@ -1653,6 +1681,10 @@ impl App {
         if action == queue::ticket::Action::Top && unread {
             return error(StatusCode::CONFLICT, UNREAD_QUEUE);
         }
+        let _place = match place_of(t, f, number, person, asked) {
+            Ok(p) => p,
+            Err(r) => return *r,
+        };
         if let queue::ticket::Action::Close { .. } = action {
             let said = match self.close_on(t, setup, number, person, &action).await {
                 Ok((_, said)) => said,
@@ -1938,6 +1970,14 @@ impl App {
             json!({ "reason": asked["reason"] })
         } else {
             json!({ "title": asked["title"], "body": asked["body"] })
+        };
+        // A change is held to the text it was made from, so two are no harm.
+        let _place = match which {
+            ticket_acts::Walk::Withdraw => match place_of(t, f, number, person, asked.clone()) {
+                Ok(p) => Some(p),
+                Err(r) => return *r,
+            },
+            ticket_acts::Walk::Change => None,
         };
         let walk = super::Walk {
             access: o,

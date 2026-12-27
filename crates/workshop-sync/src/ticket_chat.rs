@@ -352,6 +352,11 @@ pub fn needs_allowed(a: &Action) -> bool {
     )
 }
 
+/// Whether a press leaves the ticket's own state as it is.
+pub fn leaves_state(a: &Action) -> bool {
+    matches!(a, Action::Log { .. } | Action::Top)
+}
+
 /// What a press did, in plain words, as every chat about the ticket shows
 /// it. The same words as the history's, where the history says it too.
 pub fn pressed(a: &Action, by: &str) -> String {

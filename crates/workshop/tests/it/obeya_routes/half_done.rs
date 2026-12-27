@@ -135,6 +135,40 @@ async fn a_repeat_that_finds_the_comment_answers_its_address() {
     }
 }
 
+/// Two at once of a press that is half done, and two at once of a new one: the
+/// ticket has one comment, and the second is told so or that it is done.
+#[tokio::test]
+async fn two_presses_at_once_leave_one_comment() {
+    for half in [true, false] {
+        for (n, press, done) in presses() {
+            let what = format!("{press} half done: {half}");
+            let r = rig_with_a_hold().await;
+            let session = r.session().await;
+            if half {
+                r.lose(Loss::Posted);
+                assert_eq!(act(&r, &session, n, &press).await.0, 502, "{what}");
+                r.tracker.shaped.state.arrived.store(0, Ordering::SeqCst);
+            }
+            r.hold(true);
+            let second = async {
+                r.arrived().await;
+                let go = async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    r.hold(false);
+                };
+                tokio::join!(act(&r, &session, n, &press), go).0
+            };
+            let (first, second) = tokio::join!(act(&r, &session, n, &press), second);
+            assert_eq!(first.0, 200, "{what}: {first:?}");
+            let wrote = r.tracker.writes();
+            assert_eq!(wrote.len(), 1, "{what}: {second:?} {wrote:?}");
+            assert_eq!(second.0, 409, "{what}: {second:?}");
+            assert_eq!(second.1["title"], workshop::web::CUT_TAKEN, "{what}");
+            assert!(done(&r), "{what}");
+        }
+    }
+}
+
 /// A hold that is done is done: the same person's next one and another
 /// person's are told that it is held, and write nothing.
 #[tokio::test]
@@ -199,4 +233,104 @@ async fn a_half_done_press_gives_nobody_a_right() {
     let marks = read(&r, 432).ticket.digest.marks;
     assert!(!marks.contains(&mark_of(ticket::READY)), "{marks:?}");
     assert_eq!(r.tracker.writes().len(), 1);
+}
+
+/// A word to the logbook in between is no end of the press that is half done.
+#[tokio::test]
+async fn a_half_done_press_is_finished_after_a_comment_in_between() {
+    for (n, press, done) in presses() {
+        let r = rig_with_a_hold().await;
+        let session = r.session().await;
+        r.lose(Loss::Posted);
+        assert_eq!(act(&r, &session, n, &press).await.0, 502, "{press}");
+        let word = json!({"text": "One word.", "answers_ask": true});
+        let path = format!("ticket/{n}/comment");
+        let (status, said) = r.obeya(&session, "POST", &path, Some(word)).await;
+        assert_eq!(status, 200, "{press}: {said}");
+        let (status, said) = act(&r, &session, n, &press).await;
+        assert_eq!(status, 200, "{press}: {said}");
+        assert!(done(&r), "{press}: the rest is done");
+        let wrote = r.tracker.writes();
+        assert_eq!(wrote.len(), 2, "{press}: {wrote:?}");
+    }
+}
+
+/// So with "To the top", which leaves the ticket's state as it is too.
+#[tokio::test]
+async fn a_half_done_press_is_finished_after_a_move_in_between() {
+    let r = rig_filing_now().await;
+    let session = r.session().await;
+    let start = json!({"kind": "start"});
+    r.lose(Loss::Posted);
+    assert_eq!(act(&r, &session, 432, &start).await.0, 502);
+    let top = act(&r, &session, 432, &json!({"kind": "top"})).await;
+    assert_eq!(top.0, 200, "{top:?}");
+    let (status, said) = act(&r, &session, 432, &start).await;
+    assert_eq!(status, 200, "{said}");
+    let marks = read(&r, 432).ticket.digest.marks;
+    assert!(marks.contains(&mark_of(ticket::READY)), "{marks:?}");
+    let wrote = r.tracker.writes();
+    assert_eq!(wrote.len(), 2, "{wrote:?}");
+}
+
+/// A press of the pages waits for an equal one from Obeya, and finds what that
+/// one did.
+#[tokio::test]
+async fn a_press_of_the_page_waits_for_the_one_from_obeya() {
+    let r = rig_filing_now().await;
+    let session = r.session().await;
+    let hold = json!({"kind": "hold", "reason": "Wait."});
+    r.hold(true);
+    let page = async {
+        r.arrived().await;
+        let go = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            r.hold(false);
+        };
+        tokio::join!(r.act(&r.cookie, 407, hold.clone()), go).0
+    };
+    let (first, second) = tokio::join!(act(&r, &session, 407, &hold), page);
+    assert_eq!(first.0, 200, "{first:?}");
+    let sent = json!(workshop_sync::ticket_chat::SENT);
+    assert_eq!((second.0, &second.1["title"]), (409, &sent));
+    assert_eq!(r.tracker.writes().len(), 1);
+}
+
+/// So with a withdrawal: refused in between, or twice at once, it closes the
+/// ticket with one comment.
+#[tokio::test]
+async fn a_withdrawal_is_finished_with_one_comment() {
+    let body = json!({"reason": "Filed twice."});
+    let path = "ticket/432/withdraw";
+    let r = rig_filing_now().await;
+    let session = r.session().await;
+    let press = || r.obeya(&session, "POST", path, Some(body.clone()));
+    r.lose(Loss::Posted);
+    assert_eq!(press().await.0, 502);
+    r.refuse(Some(Outcome::Forbidden));
+    assert_eq!(press().await.0, 403);
+    r.refuse(None);
+    let (status, said) = press().await;
+    assert_eq!(status, 200, "{said}");
+    assert!(!workshop_sync::ticket_chat::is_open(&read(&r, 432)));
+    assert_eq!(r.tracker.writes().len(), 1);
+
+    let r = rig_filing_now().await;
+    let session = r.session().await;
+    let press = || r.obeya(&session, "POST", path, Some(body.clone()));
+    r.hold(true);
+    let second = async {
+        r.arrived().await;
+        let go = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            r.hold(false);
+        };
+        tokio::join!(press(), go).0
+    };
+    let (first, second) = tokio::join!(press(), second);
+    assert_eq!(first.0, 200, "{first:?}");
+    let wrote = r.tracker.writes();
+    assert_eq!(wrote.len(), 1, "{second:?} {wrote:?}");
+    let taken = json!(workshop::web::CUT_TAKEN);
+    assert_eq!((second.0, &second.1["title"]), (409, &taken));
 }

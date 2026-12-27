@@ -41,6 +41,7 @@ const PRESSES: &[&str] = &[
     "web/obeya.rs obeya_place",
     "web/obeya.rs obeya_prepare",
     "web/obeya.rs obeya_release",
+    "web/obeya.rs place_of",
     "web/obeya.rs settle_filed",
     "web/obeya.rs synced_view",
     "web/obeya.rs unfrozen",
