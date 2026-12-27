@@ -1544,7 +1544,13 @@ fn finish<R: HostRunner>(
         return Err(format!("{e}; v{before} is back in place"));
     }
     let mut enabled = Vec::new();
-    match settle(r, l, s, Some(&mut enabled), say) {
+    // The release this program is of.
+    let own = match back {
+        Rollback::Here => current,
+        Rollback::CannotRead => tag,
+    };
+    let is_own = |v: &str| version(v).ok() == version(own).ok();
+    match settle(r, l, s, is_own(tag), Some(&mut enabled), say) {
         Ok(()) => {
             // The check passed on the program folder the new release's
             // adapter files made: the release's copy beside the programs
@@ -1718,7 +1724,7 @@ fn finish<R: HostRunner>(
             let _ = run_steps(r, &off, say);
             // Whether the host came back on the old release decides what a
             // person does next, so a second failure is said with the first.
-            match settle(r, l, s, None, say) {
+            match settle(r, l, s, is_own(&before), None, say) {
                 Ok(()) => Err(failed),
                 Err(again) if back == Rollback::CannotRead => Err(format!(
                     "{failed}\nv{before} is back in place, but its units did not come back:\n\
@@ -2273,7 +2279,8 @@ const BRING_UP_BOUND: Duration = Duration::from_secs(
     CONTAINER_BUILD_BOUND.as_secs() + service_containers::workshop::TURN.as_secs(),
 );
 
-/// The units from the program in place, restarted, then the check. With
+/// The units from the program in place, restarted, then the check. `own` says
+/// that the release in place is this program's own. With
 /// `enabled`, a unit the host runs that is not enabled yet, such as one the
 /// release adds, is enabled and started as `init` does, and named there so
 /// a rollback can turn it off again. Without it, as in a rollback, nothing
@@ -2283,6 +2290,7 @@ fn settle<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,
+    own: bool,
     mut enabled: Option<&mut Vec<&'static str>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -2316,7 +2324,12 @@ fn settle<R: HostRunner>(
         run_steps(r, &[step], say)?;
     }
     mark.restarted(stood.as_deref()).unwrap_or_else(|e| say(&e));
-    check::run(r, l, s, say).map_err(|lines| lines.join("\n"))
+    let checked = if own {
+        check::run(r, l, s, say)
+    } else {
+        check::run_of_another(r, l, s, say)
+    };
+    checked.map_err(|lines| lines.join("\n"))
 }
 
 /// Why the workshop cannot have what its network fence needs

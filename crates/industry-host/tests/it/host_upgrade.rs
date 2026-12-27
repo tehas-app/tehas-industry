@@ -716,6 +716,66 @@ fn failed_check_rolls_back() {
     drop(calls);
 }
 
+/// The check at the end of an upgrade says nothing of the `tehas` command of a
+/// release that is not the checking program's, on the way to a release and on
+/// the way back. Where its own release is in place it does: put in again, put
+/// back by a rollback, or upgraded to by the program that finishes it.
+#[test]
+fn an_upgrade_holds_the_tehas_command_to_no_pin_but_that_of_the_release_in_place() {
+    let own = format!("v{CURRENT}");
+    let another = |l: &Layout| {
+        std::fs::create_dir_all(l.bin()).unwrap();
+        let front = provision::layout::tehas_front("v9.9.8");
+        let to = Path::new("../lib/industry").join(front);
+        std::os::unix::fs::symlink(to, l.bin().join("tehas")).unwrap();
+    };
+    let of_it = |said: &[String]| {
+        let line = |s: &&String| s.contains("is not the front of tehas");
+        said.iter().filter(line).count()
+    };
+    for (tag, passes, lines) in [
+        ("v9.0.0", true, 0),
+        ("v1.0.0", true, 0),
+        (own.as_str(), true, 1),
+        ("v9.0.0", false, 1),
+    ] {
+        let (_r, l, h) = host();
+        another(&l);
+        if !passes {
+            let back = format!("install -m 0755 {}/industry.prev", l.bin().display());
+            h.until(
+                &back,
+                "systemctl is-active --quiet industry-loop.service",
+                3,
+                "",
+            );
+        }
+        let mut said = Vec::new();
+        let mut say = |s: &str| said.push(s.to_owned());
+        let done = run(&h, &l, CURRENT, Some(tag), true, signed, &mut say);
+        assert_eq!(done.is_ok(), passes, "{tag}: {done:?}");
+        assert_eq!(of_it(&said), lines, "{tag}, {passes}: {said:#?}");
+        assert!(said.iter().any(|s| s == "the check passed"), "{said:#?}");
+    }
+    // A command that is not industry's is told whichever release is in place.
+    let (_r, l, h) = host();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("tehas"), "a person's").unwrap();
+    let mut said = Vec::new();
+    let mut say = |s: &str| said.push(s.to_owned());
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut say).unwrap();
+    let theirs = |s: &String| s.ends_with("is a tehas of its own, not industry's");
+    assert!(said.iter().any(theirs), "{said:#?}");
+
+    let (_r, l, h) = host();
+    another(&l);
+    stand_unpack(&l, "v9.0.0");
+    let mut said = Vec::new();
+    let mut say = |s: &str| said.push(s.to_owned());
+    carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut say).unwrap();
+    assert_eq!(of_it(&said), 1, "{said:#?}");
+}
+
 #[test]
 fn a_rollback_whose_units_do_not_come_back_says_so() {
     let (_r, l, h) = host();

@@ -189,6 +189,9 @@ const MENDS: &str = "sudo industry init --units-only";
 /// (tehas-app/tehas-industry#3106); a link that is there and is someone
 /// else's is refused on every arch.
 pub fn refused(l: &Layout, pin: &Pin, arch: &str) -> Option<String> {
+    if let Some(why) = not_ours(l) {
+        return Some(why);
+    }
     let link = l.bin().join(PROGRAM);
     let shown = link.display();
     match std::fs::symlink_metadata(&link) {
@@ -197,18 +200,8 @@ pub fn refused(l: &Layout, pin: &Pin, arch: &str) -> Option<String> {
             "{shown} is missing: the front of tehas {} is not in place ({MENDS})",
             pin.tag
         )),
-        Ok(m) if m.file_type().is_symlink() => {
-            let text = match std::fs::read_link(&link) {
-                Ok(text) => text,
-                Err(e) => return Some(format!("{shown}: {e}")),
-            };
-            if !is_ours(&text) {
-                return Some(format!(
-                    "{shown} is a link to {}, not industry's",
-                    text.display()
-                ));
-            }
-            if text != link_text(&pin.tag) {
+        Ok(_) => {
+            if std::fs::read_link(&link).ok() != Some(link_text(&pin.tag)) {
                 return Some(format!(
                     "{shown} is not the front of tehas {} ({MENDS})",
                     pin.tag
@@ -225,7 +218,25 @@ pub fn refused(l: &Layout, pin: &Pin, arch: &str) -> Option<String> {
                 )
             })
         }
-        Ok(_) => Some(format!("{shown} is a tehas of its own, not industry's")),
+    }
+}
+
+/// What [`refused`] says of a `<bin>/tehas` that is there and not industry's,
+/// whichever release is in place.
+pub(crate) fn not_ours(l: &Layout) -> Option<String> {
+    let link = l.bin().join(PROGRAM);
+    let shown = link.display();
+    let m = std::fs::symlink_metadata(&link).ok()?;
+    if !m.file_type().is_symlink() {
+        return Some(format!("{shown} is a tehas of its own, not industry's"));
+    }
+    match std::fs::read_link(&link) {
+        Ok(text) if is_ours(&text) => None,
+        Ok(text) => Some(format!(
+            "{shown} is a link to {}, not industry's",
+            text.display()
+        )),
+        Err(e) => Some(format!("{shown}: {e}")),
     }
 }
 
