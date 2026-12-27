@@ -9,10 +9,9 @@
 //! and the code host. 2.1's workshop asks a made-up GitHub, and this tree's a
 //! made-up adapter host with the same issue and the same person. Every
 //! program runs with that folder as its HOME and its stand-ins first on the
-//! PATH, and listens on 127.0.0.1 alone, or in a network of the run's own
-//! ([`super::units`]), so a run reaches no machine, no unit and no industry of
-//! the computer it is on. `industry doctor` is not run: it is root's, and reads
-//! the computer's own host.
+//! PATH, and listens on 127.0.0.1 alone, so a run reaches no machine, no unit
+//! and no industry of the computer it is on. `industry doctor` is not run: it
+//! is root's, and reads the computer's own host.
 //!
 //! Not covered, and so not a word against a run that passes:
 //! - An answer to somebody who is not signed in: a word said to a person who
@@ -26,8 +25,8 @@
 //! - The state: `pools`, `asked` and `alerts` of `loop.json`, the store's table
 //!   `tickets`, and the messages and replies of a ticket's kept chat.
 //! - The end: a workshop that hangs, or fails later than [`ENDS_WITHIN`] after
-//!   its session's end; and one whose `xtask` was killed, which runs on, as the
-//!   Interface's program does.
+//!   its session's end; and one whose `xtask` was killed, where that
+//!   is a release's, which runs on.
 //! - What Caddy sends to the annexes' port: that port is there, and nothing here
 //!   asks it. The hop from 2.2 does, as a sender.
 //! - The owner of the settings and the secrets is compared, but no run has seen

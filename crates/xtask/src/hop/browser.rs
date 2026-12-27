@@ -3,6 +3,7 @@
 //! one before, and what the answers hold that the state keeps.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -169,11 +170,11 @@ pub(super) struct Answer {
 /// A person's browser, one window: its cookies, for every site of the host.
 pub(super) struct Browser {
     port: u16,
-    /// Where the Interface's program has the people's address: the port at which
-    /// Caddy's stand-in takes what is for the annexes' port. A press then says
+    /// Where the Interface's program has the people's address: the annexes' port,
+    /// which is asked from its own address, the bridge's, as Caddy does. A press then says
     /// what the program wants of every page: whom the page was drawn for, and
     /// that it sends JSON.
-    door: Option<u16>,
+    door: Option<SocketAddr>,
     pub(super) jar: BTreeMap<String, String>,
     /// Words that are said to people who are signed in alone: an answer to
     /// somebody who is not, with one of them in its body or in a header, as it
@@ -193,7 +194,7 @@ impl Browser {
 
     /// What is for the annexes' port is asked at `door` from now on, and all
     /// else of the Interface's program.
-    pub(super) fn asks_the_program(&mut self, door: u16) {
+    pub(super) fn asks_the_program(&mut self, door: SocketAddr) {
         self.door = Some(door);
     }
 
@@ -238,14 +239,17 @@ impl Browser {
         body: String,
     ) -> Result<Answer, String> {
         let said = |e: String| format!("{method} {host}{path}: {e}");
-        let port = match self.door {
+        let at = match self.door {
             Some(door) if is_for_the_annexes(path) => door,
-            _ => self.port,
+            _ => SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
         };
         let asked = async {
-            let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .map_err(|e| e.to_string())?;
+            let connects = async {
+                let socket = tokio::net::TcpSocket::new_v4()?;
+                socket.bind(SocketAddr::new(at.ip(), 0))?;
+                socket.connect(at).await
+            };
+            let stream = connects.await.map_err(|e| e.to_string())?;
             let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
                 .await
                 .map_err(|e| e.to_string())?;

@@ -1,6 +1,6 @@
-//! A port of 127.0.0.1 that a test keeps for the program it starts.
+//! A port of this machine that a test keeps for the program it starts.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 
 use tokio::net::TcpSocket;
 
@@ -21,13 +21,18 @@ pub struct Port {
 
 impl Port {
     pub fn hold() -> Port {
+        Port::hold_at(Ipv4Addr::LOCALHOST)
+    }
+
+    /// The same of another address, `ip`, which is this machine's.
+    pub fn hold_at(ip: Ipv4Addr) -> Port {
         let hold = || {
             let held = TcpSocket::new_v4()?;
             held.set_reuseaddr(true)?;
-            held.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+            held.bind(SocketAddr::from((ip, 0)))?;
             Ok::<_, std::io::Error>((held.local_addr()?, held))
         };
-        let (at, held) = hold().expect("a port of 127.0.0.1");
+        let (at, held) = hold().expect("a port of this machine");
         Port { at, _held: held }
     }
 

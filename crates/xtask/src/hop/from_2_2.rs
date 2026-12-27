@@ -721,11 +721,11 @@ impl Walk<'_> {
                 db.execute_batch("ROLLBACK").map_err(said)?;
                 std::thread::yield_now();
             };
-            let killed = child.kill().await;
-            killed.map_err(|e| format!("the workshop of this tree: {e}"))?;
+            units.kill_workshop(&mut child).await?;
             db.execute_batch("ROLLBACK").map_err(said)?;
             drop(db);
             if made < NEW_TABLES.len() {
+                units.settings_are_as_given()?;
                 self.down()?;
                 self.host.said.ok(
                     "this tree's workshop is killed in its first start with only some of its new \

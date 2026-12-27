@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -31,7 +32,8 @@ pub(super) const LOOP: &str = "loop.json";
 /// examples (RFC 6676), so no machine has it. This tree's client takes plain
 /// http to a loopback or a private address alone (`net::connect`), and so
 /// refuses this one before it makes a socket. For a program that did not,
-/// the kernel refuses the TCP connection before anything is sent.
+/// the kernel refuses the TCP connection before anything is sent. In the hop from
+/// 2.2 this tree's workshop has another in its place ([`Host::address`]).
 pub(super) const NOWHERE: &str = "233.252.0.1";
 
 /// How long one thing may take to come about.
@@ -200,8 +202,10 @@ pub(super) struct Host {
     pub(super) pi: PathBuf,
     /// The people's address.
     pub(super) port: Port,
-    /// Where Caddy's stand-in takes what is for the annexes' port of this
-    /// tree's workshop.
+    /// The address of this computer that is the bridge's for this tree's
+    /// workshop. None where [`NOWHERE`] stays it.
+    pub(super) address: Option<Ipv4Addr>,
+    /// The annexes' port of this tree's workshop, there.
     pub(super) door: Port,
     /// The gateway's and the annex's, where nobody answers.
     pub(super) silent: [Port; 2],
@@ -225,6 +229,13 @@ impl Host {
             let d = dir.join(d);
             std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
+        let toml = read(&root.join(fixture).join(settings::INDUSTRY_FILE))?;
+        // The workshop asks an annex at port 80 of the bridge's address, where a
+        // server of this computer may be.
+        let address = match toml.contains("[annex.obeya]") {
+            true => None,
+            false => Some(units::address().ok_or("this machine has no address but loopback")?),
+        };
         let host = Host {
             dir: dir.to_owned(),
             factories: factories.iter().map(|f| (*f).to_owned()).collect(),
@@ -232,7 +243,8 @@ impl Host {
             served: AtomicU32::new(0),
             pi: root.join("crates/workshop-sessions/tests/fixtures/fake-pi"),
             port: Port::hold(),
-            door: Port::hold(),
+            address,
+            door: Port::hold_at(address.unwrap_or(Ipv4Addr::LOCALHOST)),
             silent: [Port::hold(), Port::hold()],
         };
         copy(&root.join(fixture), &host.settings())?;
@@ -553,7 +565,7 @@ impl Host {
     pub(super) fn browser(&self, p: &Programs) -> Browser {
         let mut browser = Browser::new(self.port.number());
         if p.interface.is_some() {
-            browser.asks_the_program(self.door.number());
+            browser.asks_the_program(self.door.at());
         }
         browser
     }
@@ -705,8 +717,7 @@ impl Served {
             records.is_ok_and(|r| r.contains(text))
         };
         self.until(p, "give the message to", has).await?;
-        let killed = self.child.kill().await;
-        killed.map_err(|e| format!("the workshop of {}: {e}", p.name))?;
+        self.kill(p).await?;
         self.goes_on()?;
         // Nobody reads what it says any more, so it may end by that and not in
         // order.
@@ -716,22 +727,39 @@ impl Served {
             pid.is_ok_and(|pid| !Path::new("/proc").join(pid.trim()).exists())
         };
         self.until(p, "end", ended).await?;
+        if let Some(units) = &self.units {
+            units.settings_are_as_given()?;
+        }
         Ok(self.units)
+    }
+
+    /// Kills the workshop's own process with SIGKILL.
+    async fn kill(&mut self, p: &Programs) -> Result<(), String> {
+        if let Some(units) = &self.units {
+            return units.kill_workshop(&mut self.child).await;
+        }
+        let killed = self.child.kill().await;
+        killed.map_err(|e| format!("the workshop of {}: {e}", p.name))
     }
 
     /// Stops it as systemd does, the Interface's program first, so it ends its
     /// session and its writes: with SIGTERM, and with SIGKILL once its session is
-    /// down and it goes on. It may then measure `/tmp`, which is the computer's own, so how long that
-    /// takes says nothing of a hop (tehas-app/tehas-industry#3176).
+    /// down and it goes on. It may then measure `/tmp`, which is the computer's
+    /// own, so how long that takes says nothing of a hop
+    /// (tehas-app/tehas-industry#3176).
     pub(super) async fn stop(mut self, p: &Programs) -> Result<(), String> {
         // Its session starts after it listens.
         self.until(p, "start", session_started).await?;
         if let Some(units) = &mut self.units {
             units.stop_program().await?;
         }
-        terminate(self.child.id().ok_or("the workshop ended by itself")?)?;
+        let pid = match &self.units {
+            Some(units) => units.workshop_pid()?,
+            None => self.child.id().ok_or("the workshop ended by itself")?,
+        };
+        signal("TERM", pid)?;
         self.until(p, "end", session_is_down).await?;
-        match tokio::time::timeout(ENDS_WITHIN, self.child.wait()).await {
+        let ended = match tokio::time::timeout(ENDS_WITHIN, self.child.wait()).await {
             Ok(Ok(s)) if s.success() => Ok(()),
             Ok(Ok(s)) => Err(format!("the workshop of {} ended with {s}", p.name)),
             Ok(Err(e)) => Err(format!("the workshop of {}: {e}", p.name)),
@@ -740,17 +768,20 @@ impl Served {
                     "     the workshop of {} is killed: its session is down and it goes on",
                     p.name
                 ));
-                let killed = self.child.kill().await;
-                killed.map_err(|e| format!("the workshop of {}: {e}", p.name))
+                self.kill(p).await
             }
-        }
+        };
+        ended?;
+        self.units
+            .as_ref()
+            .map_or(Ok(()), Units::settings_are_as_given)
     }
 }
 
-/// Asks the process `pid` to end.
-pub(super) fn terminate(pid: u32) -> Result<(), String> {
+/// Sends the process `pid` the signal `name`.
+pub(super) fn signal(name: &str, pid: u32) -> Result<(), String> {
     Command::new("sh")
-        .args(["-c", "kill -TERM \"$0\"", &pid.to_string()])
+        .args(["-c", "kill -\"$0\" \"$1\"", name, &pid.to_string()])
         .status()
         .map(|_| ())
         .map_err(|e| format!("sh: {e}"))

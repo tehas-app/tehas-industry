@@ -1,36 +1,43 @@
 //! What stands round this tree's workshop on a host, for the hops from 2.1 and
 //! 2.2: systemd, which makes the sockets of `deploy/workshop/*.socket` and hands
-//! them over, the Interface's program, which has the people's address, and
-//! Caddy, which asks for the annexes and the senders on a port of their own.
+//! them over, and the Interface's program, which has the people's address.
 //!
 //! All of it runs as the one user that runs the hop, without root, and what the
 //! two programs ask of a host is answered so:
+//! - Each runs in a sandbox of `bwrap`, which gives it a user namespace, the
+//!   hop's `/etc/passwd`, and a `/run` with the hop's `industry` in it and nothing
+//!   beside. So neither meets what runs on the computer, and the program finds its
+//!   socket, which it knows by the path `/run/industry/ui.sock` alone.
 //! - The workshop answers on each socket one user alone, by the uid the kernel
 //!   gives, and starts only where these are users apart from each other and from
-//!   its own. A run has one uid. In a user namespace of the workshop's own, with
-//!   an `/etc/passwd` of the hop's, that uid is `interface`'s, so the program's
-//!   calls are looked at as on a host and let in. When the workshop asks who it is
-//!   itself, it is told root ([`testing::calls_answered`]), so that it is another
-//!   user than the program; it has no right of root's by that. The queue's users
-//!   are in that file alone, and nobody here asks as one of them.
-//! - The program knows its socket by the path `/run/industry/ui.sock` alone. In
-//!   a mount namespace of its own the hop's folder is there. Both programs have
-//!   an empty `/run` beside, so neither meets what runs on the computer.
-//! - The annexes' port answers the bridge's address, which no made-up host has,
-//!   and over loopback a port below 1024, which is root's. So it listens in a
-//!   network of its own, where the stand-in for Caddy asks it from such a port.
-//!   That stand-in passes bytes on and is no Caddy: what a real one takes off,
-//!   adds or refuses is not in a hop.
+//!   its own. A run has one uid, and in the sandbox that is `interface`'s, so the
+//!   program's calls are looked at as on a host and let in. When the workshop asks
+//!   who it is itself, it is told root ([`testing::calls_answered`]), so that it
+//!   is another user than the program; it has no right of root's by that. The
+//!   queue's users are in that file alone, and nobody here asks as one of them.
+//! - The annexes' port answers the bridge's address, `[gateway] listen`. In the hop
+//!   from 2.2 that is an address of this computer ([`address`]) for this tree's
+//!   workshop, whose sandbox has the settings' file with it, and for nobody else.
+//!   The browser asks there from the same address in the place of Caddy: what a
+//!   real one takes off, adds or refuses is not in a hop. In the hop from 2.1 it
+//!   stays the one that no machine has ([`super::host::NOWHERE`]), as that host has
+//!   an annex, which the workshop asks at port 80 of this address; nobody asks at
+//!   its annexes' port.
 //!
 //! Not in it either: the units' fences, their limits, and `workshop create`.
+//!
+//! Where there is no such sandbox or no such address the hop is not run, and says
+//! so ([`sandbox`], [`sandbox_and_address`]).
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
+use std::net::{Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use tokio::process::{Child, Command};
 
-use super::host::{Host, Programs, WITHIN, terminate, until_said};
+use super::host::{Host, NOWHERE, Programs, WITHIN, signal, until_said};
 
 /// The uid of [`workshop::PROGRAM_USER`] in the hop's `/etc/passwd`, which is
 /// the run's own there. The queue's users have those after it.
@@ -45,9 +52,13 @@ const HAS_PEOPLE: &str = "industry-interface: industry ";
 /// there, whether the workshop runs or not, and one that starts again gets the
 /// same ones.
 pub(super) struct Units {
-    /// Holds the sockets, and stands in for Caddy at the annexes' port.
     _sockets: Child,
     run: PathBuf,
+    /// The words that start a program in its sandbox.
+    sandbox: Vec<OsString>,
+    /// The settings' file as the workshop's sandbox has it, where it is another
+    /// there: the file, its copy, and what was written into that.
+    settings: Option<(PathBuf, PathBuf, String)>,
     program: Option<Child>,
 }
 
@@ -79,25 +90,33 @@ impl Units {
             );
         }
         std::fs::write(run.join("passwd"), users).map_err(said)?;
+        let settings = match host.address {
+            Some(ip) => {
+                let file = host.settings().join(settings::INDUSTRY_FILE);
+                let text = super::read(&file)?.replace(NOWHERE, &ip.to_string());
+                let copy = run.join(settings::INDUSTRY_FILE);
+                std::fs::write(&copy, &text).map_err(said)?;
+                Some((file, copy, text))
+            }
+            None => None,
+        };
 
         let mut c = script(host, "sockets", &run);
         c.arg(host.port.at().to_string())
             .arg(host.door.at().to_string())
-            .arg(settings::bridge::ANNEXES_PORT.to_string())
             .args(&mills)
             // It ends when this process does, whose end of the pipe is then closed.
             .stdin(Stdio::piped())
             .stdout(Stdio::null());
         let mut sockets = spawn(c, "the sockets")?;
-        until_said(&mut sockets, "ready").await.map_err(|said| {
-            format!(
-                "the sockets of a host cannot be made here, which takes python3 and user, mount \
-                 and network namespaces without root:\n{said}"
-            )
-        })?;
+        until_said(&mut sockets, "ready")
+            .await
+            .map_err(|said| format!("the sockets of a host cannot be made here:\n{said}"))?;
         Ok(Units {
             _sockets: sockets,
+            sandbox: in_sandbox(&bwrap()?, &run),
             run,
+            settings,
             program: None,
         })
     }
@@ -105,8 +124,12 @@ impl Units {
     /// The workshop of `p` as systemd starts it with its sockets, its arguments
     /// still to come.
     pub(super) fn workshop(&self, host: &Host, p: &Programs) -> std::process::Command {
-        let mut c = script(host, "start", &self.run);
-        c.args(["workshop", &PROGRAM_UID.to_string()])
+        let mut c = host.command(Path::new(&self.sandbox[0]));
+        c.args(&self.sandbox[1..]);
+        if let Some((file, copy, _)) = &self.settings {
+            c.arg("--bind").args([copy, file]);
+        }
+        started(&mut c, "workshop", &self.run)
             .args(testing::calls_answered(&[("getuid", 0), ("geteuid", 0)]))
             .arg(&p.workshop)
             .env(port_site::sites::MILLS_ENV, host.factories.join(" "));
@@ -123,8 +146,9 @@ impl Units {
             .interface
             .as_ref()
             .ok_or("a release has no such program")?;
-        let mut c = script(host, "start", &self.run);
-        c.args(["interface", &PROGRAM_UID.to_string()])
+        let mut c = host.command(Path::new(&self.sandbox[0]));
+        c.args(&self.sandbox[1..]);
+        started(&mut c, "interface", &self.run)
             .arg(program)
             .stdin(Stdio::null())
             .stdout(Stdio::null());
@@ -149,16 +173,130 @@ impl Units {
     /// Stops the program as systemd does, before the workshop it is a part of.
     pub(super) async fn stop_program(&mut self) -> Result<(), String> {
         let mut program = self.program.take().ok_or("no program runs")?;
-        let pid = program
-            .id()
-            .ok_or("the Interface's program ended by itself")?;
-        terminate(pid)?;
+        signal("TERM", self.pid("interface")?)?;
         match tokio::time::timeout(WITHIN, program.wait()).await {
             Ok(Ok(s)) if s.success() => Ok(()),
             Ok(Ok(s)) => Err(format!("the Interface's program ended with {s}")),
             Ok(Err(e)) => Err(format!("the Interface's program: {e}")),
             Err(_) => Err("the Interface's program does not stop".to_owned()),
         }
+    }
+
+    /// The process that `unit` is itself, in its sandbox: `bwrap` stays beside
+    /// it, passes no signal on, and ends with it and as it did.
+    fn pid(&self, unit: &str) -> Result<u32, String> {
+        let pid = super::read(&self.run.join(format!("{unit}.pid")))?;
+        pid.parse()
+            .map_err(|_| format!("{unit}: no process {pid:?}"))
+    }
+
+    /// The workshop's own process.
+    pub(super) fn workshop_pid(&self) -> Result<u32, String> {
+        self.pid("workshop")
+    }
+
+    /// Kills the workshop, whose sandbox is `child`, with SIGKILL, and sees that it
+    /// is gone.
+    pub(super) async fn kill_workshop(&self, child: &mut Child) -> Result<(), String> {
+        let pid = self.workshop_pid()?;
+        signal("KILL", pid)?;
+        match tokio::time::timeout(WITHIN, child.wait()).await {
+            Ok(Ok(_)) if !Path::new("/proc").join(pid.to_string()).exists() => Ok(()),
+            Ok(Err(e)) => Err(format!("the workshop of this tree: {e}")),
+            _ => Err("the workshop of this tree goes on after SIGKILL".to_owned()),
+        }
+    }
+
+    /// Err when the workshop wrote into the settings' file that its sandbox has.
+    pub(super) fn settings_are_as_given(&self) -> Result<(), String> {
+        match &self.settings {
+            Some((file, copy, text)) if super::read(copy)? != *text => {
+                Err(format!("the workshop wrote into {}", file.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `bwrap` on the PATH of this run, whatever the made-up host's is.
+fn bwrap() -> Result<PathBuf, String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("bwrap"))
+        .find(|at| at.is_file())
+        .ok_or_else(|| "bwrap is not on the PATH".to_owned())
+}
+
+/// The words that start a program in a sandbox with what is in `run`. It ends when
+/// whoever started it does.
+fn in_sandbox(bwrap: &Path, run: &Path) -> Vec<OsString> {
+    let uid = PROGRAM_UID.to_string();
+    let mut words: Vec<OsString> = vec![bwrap.into()];
+    let first = [
+        "--die-with-parent",
+        "--unshare-user",
+        "--uid",
+        &uid,
+        "--gid",
+        &uid,
+    ];
+    words.extend(first.map(OsString::from));
+    words.extend(["--dev-bind", "/", "/", "--tmpfs", "/run", "--bind"].map(OsString::from));
+    words.extend([run.join("industry").into(), "/run/industry".into()]);
+    words.extend([
+        "--ro-bind".into(),
+        run.join("passwd").into(),
+        "/etc/passwd".into(),
+    ]);
+    words
+}
+
+/// Why the sandbox of the two programs cannot be had here, if it cannot, tried in
+/// the new folder `run`.
+pub(super) fn sandbox(run: &Path) -> Result<Option<String>, String> {
+    let bwrap = match bwrap() {
+        Ok(bwrap) => bwrap,
+        Err(why) => return Ok(Some(why)),
+    };
+    let said = |e: std::io::Error| format!("{}: {e}", run.display());
+    std::fs::create_dir(run.join("industry")).map_err(said)?;
+    let user = workshop::PROGRAM_USER;
+    let users = format!("{user}:x:{PROGRAM_UID}:{PROGRAM_UID}::/nonexistent:/bin/sh\n");
+    std::fs::write(run.join("passwd"), users).map_err(said)?;
+    let tries = format!("test \"$(id -un)\" = {user} && test -d /run/industry");
+    let out = std::process::Command::new("timeout")
+        .args(["-k", "5", "30"])
+        .args(in_sandbox(&bwrap, run))
+        .args(["setpriv", "--no-new-privs", "sh", "-c", &tries])
+        .output()
+        .map_err(|e| format!("timeout: {e}"))?;
+    if out.status.success() {
+        return Ok(None);
+    }
+    let why = String::from_utf8_lossy(&out.stderr);
+    let why: Vec<&str> = why.split_whitespace().collect();
+    Ok(Some(format!(
+        "bwrap gives no sandbox here ({}): {}",
+        out.status,
+        why.join(" ")
+    )))
+}
+
+/// [`sandbox`], and [`address`] too.
+pub(super) fn sandbox_and_address(run: &Path) -> Result<Option<String>, String> {
+    let lacks = sandbox(run)?;
+    let none = "this machine has no address but loopback for the annexes' port";
+    Ok(lacks.or_else(|| address().is_none().then(|| none.to_owned())))
+}
+
+/// An address of this machine that is not loopback: the one from which it would
+/// ask 192.0.2.1, which is set aside for examples. Nothing is sent.
+pub(super) fn address() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        _ => None,
     }
 }
 
@@ -192,6 +330,17 @@ fn script(host: &Host, part: &str, run: &Path) -> std::process::Command {
     c
 }
 
+/// `c`, a sandbox, with the start of `unit` in it, whose own words come next.
+fn started<'a>(
+    c: &'a mut std::process::Command,
+    unit: &str,
+    run: &Path,
+) -> &'a mut std::process::Command {
+    c.args(["python3", "-I", "-c", UNITS, "start"])
+        .arg(run)
+        .arg(unit)
+}
+
 fn spawn(mut c: std::process::Command, what: &str) -> Result<Child, String> {
     c.stderr(Stdio::piped());
     Command::from(c)
@@ -204,38 +353,13 @@ fn spawn(mut c: std::process::Command, what: &str) -> Result<Child, String> {
 /// their files are.
 ///
 /// `sockets` makes the sockets and holds them, and hands them over to whoever
-/// `start` starts, by `units.sock` in that folder. The annexes' port it makes in
-/// a network of its own, and it passes on to it what comes at Caddy's address.
-/// It ends when its input does.
+/// `start` starts, by `units.sock` in that folder. It ends when its input does.
 ///
 /// `start` becomes its last arguments, with the sockets of a unit handed over as
 /// systemd does it: from descriptor 3 on, named in `LISTEN_FDNAMES`, and said to
-/// be for this process, which stays the same one.
+/// be for this process, which stays the same one and has its number in a file.
 const UNITS: &str = r#"
-import ctypes, fcntl, os, socket, struct, sys, threading
-NEWNS, NEWUSER, NEWNET = 0x00020000, 0x10000000, 0x40000000
-BIND, REC, PRIVATE = 0x1000, 0x4000, 0x40000
-libc = ctypes.CDLL(None, use_errno=True)
-
-def done(answer, what):
-    if answer:
-        sys.exit(f"{what}: {os.strerror(ctypes.get_errno())}")
-
-def write(path, text):
-    with open(path, "w") as f:
-        f.write(text)
-
-def apart(kinds, uid):
-    "Into namespaces of its own, where this user is `uid`."
-    was = os.getuid(), os.getgid()
-    done(libc.unshare(NEWUSER | kinds), "no namespaces")
-    write("/proc/self/setgroups", "deny")
-    write("/proc/self/uid_map", f"{uid} {was[0]} 1")
-    write("/proc/self/gid_map", f"{uid} {was[1]} 1")
-
-def mount(what, at, kind, flags):
-    kind = kind and kind.encode()
-    done(libc.mount(what.encode(), at.encode(), kind, ctypes.c_ulong(flags), None), f"no mount at {at}")
+import fcntl, os, socket, sys, threading
 
 def tcp(at):
     host, port = at.rsplit(":", 1)
@@ -251,30 +375,6 @@ def unix(at):
     s.listen(4096)
     return s
 
-def passes(come, go):
-    try:
-        while data := come.recv(65536):
-            go.sendall(data)
-        go.shutdown(socket.SHUT_WR)
-    except OSError:
-        for s in (come, go):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
-def asked(caller, port):
-    with caller, socket.create_connection(("127.0.0.1", port)) as annexes:
-        back = threading.Thread(target=passes, args=(annexes, caller))
-        back.start()
-        passes(caller, annexes)
-        back.join()
-
-def proxy(door, port):
-    while True:
-        caller, _ = door.accept()
-        threading.Thread(target=asked, args=(caller, port), daemon=True).start()
-
 def hand_over(units, of):
     while True:
         unit, _ = units.accept()
@@ -282,27 +382,17 @@ def hand_over(units, of):
             names = of[unit.recv(64).decode()]
             socket.send_fds(unit, [":".join(names).encode()], [s.fileno() for s in names.values()])
 
-def sockets(run, people, door, port, *mills):
+def sockets(run, people, annex, *mills):
     # By a short name: a socket's path has room for some hundred bytes.
     os.chdir(run)
-    people, door, port = tcp(people), tcp(door), int(port)
     own = {"ui": unix("industry/ui.sock")} | {m: unix(f"industry/{m}.sock") for m in mills}
-    units = unix("units.sock")
-    apart(NEWNET, 0)
-    with socket.socket() as s:
-        up = struct.pack("16sH22x", b"lo", 0x41)
-        fcntl.ioctl(s, 0x8914, up)
-    # Of this network alone. A call goes out from a port of root's, as this is here.
-    write("/proc/sys/net/ipv4/ip_unprivileged_port_start", "512")
-    write("/proc/sys/net/ipv4/ip_local_port_range", "512 1023")
-    own["annex"] = tcp(f"0.0.0.0:{port}")
-    of = {"workshop": own, "interface": {"people": people}}
-    threading.Thread(target=hand_over, args=(units, of), daemon=True).start()
-    threading.Thread(target=proxy, args=(door, port), daemon=True).start()
+    own["annex"] = tcp(annex)
+    of = {"workshop": own, "interface": {"people": tcp(people)}}
+    threading.Thread(target=hand_over, args=(unix("units.sock"), of), daemon=True).start()
     print("ready", file=sys.stderr, flush=True)
     sys.stdin.read()
 
-def start(run, unit, uid, *program):
+def start(run, unit, *program):
     # Its folder is the program's own, so it is come back to.
     here = os.getcwd()
     os.chdir(run)
@@ -310,13 +400,9 @@ def start(run, unit, uid, *program):
         units.connect("units.sock")
         units.send(unit.encode())
         names, fds, _, _ = socket.recv_fds(units, 4096, 64)
+    with open(f"{unit}.pid", "w") as f:
+        f.write(str(os.getpid()))
     os.chdir(here)
-    apart(NEWNS, int(uid))
-    mount("none", "/", None, REC | PRIVATE)
-    mount(f"{run}/passwd", "/etc/passwd", None, BIND)
-    mount("none", "/run", "tmpfs", 0)
-    os.mkdir("/run/industry")
-    mount(f"{run}/industry", "/run/industry", None, BIND)
     # Out of the way first: one may stand where another goes.
     high = [fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 100) for fd in fds]
     for n, fd in enumerate(high):
