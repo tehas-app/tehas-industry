@@ -3,3 +3,13 @@
 //!
 //! Pure functions (AGENTS.md rule 4). The caller keeps the records, reads
 //! the clock and the code host, and carries out what these decide.
+//!
+//! `names` is who a manager is, and the numbers of what the caller keeps.
+//!
+//! `action` is what a manager can do, and what always goes to a person.
+
+mod action;
+mod names;
+
+pub use action::{Action, Mode, NoAction, PersonOnly, action, belongs};
+pub use names::{About, Manager, MatterNo, QuestionNo, RecordNo};
