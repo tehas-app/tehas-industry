@@ -334,3 +334,103 @@ async fn a_withdrawal_is_finished_with_one_comment() {
     let taken = json!(workshop::web::CUT_TAKEN);
     assert_eq!((second.0, &second.1["title"]), (409, &taken));
 }
+
+/// Lets every press at the site go when a test ends, however it ends: the
+/// runtime waits for them.
+struct Goes(Arc<crate::site_shaped::State>);
+
+impl Drop for Goes {
+    fn drop(&mut self) {
+        self.0.holding.store(false, Ordering::SeqCst);
+        *self.0.slow.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Waits until `n` presses have come to the site, for five seconds at most.
+async fn have_arrived(r: &Rig, n: usize) {
+    let arrived = &r.tracker.shaped.state.arrived;
+    let began = std::time::Instant::now();
+    while arrived.load(Ordering::SeqCst) < n && began.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// How a hold ends before the same hold is pressed again on the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    /// Released from Obeya.
+    FromObeya,
+    /// Released from Obeya, and the page's press waits for that one.
+    WhileItWaits,
+    /// Released on the code host itself.
+    AtTheSite,
+}
+
+/// The answer of a press is kept for the equal ones that waited behind it. The
+/// same press later is made, also while a slow press of somebody else from
+/// Obeya is there all the time.
+#[tokio::test]
+async fn a_press_that_waited_behind_no_equal_one_is_made() {
+    for ends in [Ends::FromObeya, Ends::WhileItWaits, Ends::AtTheSite] {
+        let r = rig_filing_now().await;
+        let session = r.session().await;
+        r.tracker.writer("teammate");
+        let mate = r.signed_in("teammate", TOKEN).await;
+        let hold = json!({"kind": "hold", "reason": "Wait."});
+        let release = json!({"kind": "release"});
+        let state = Arc::clone(&r.tracker.shaped.state);
+        let _goes = Goes(Arc::clone(&state));
+        *state.slow.lock().unwrap() = Some("teammate".into());
+        r.hold(true);
+        let slow = async {
+            // The page's press has the turn first.
+            have_arrived(&r, 1).await;
+            let theirs = json!({"kind": "hold", "reason": "Mine."});
+            act(&r, &mate, 407, &theirs).await
+        };
+        let rest = async {
+            let go = async {
+                have_arrived(&r, 2).await;
+                r.hold(false);
+            };
+            let (first, ()) = tokio::join!(r.act(&r.cookie, 407, hold.clone()), go);
+            assert_eq!(first.0, 200, "{ends:?}: {first:?}");
+            let again = match ends {
+                Ends::FromObeya => {
+                    let released = act(&r, &session, 407, &release).await;
+                    assert_eq!(released.0, 200, "{ends:?}: {released:?}");
+                    r.act(&r.cookie, 407, hold.clone()).await
+                }
+                Ends::WhileItWaits => {
+                    r.hold(true);
+                    let again = async {
+                        have_arrived(&r, 3).await;
+                        let go = async {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            r.hold(false);
+                        };
+                        tokio::join!(r.act(&r.cookie, 407, hold.clone()), go).0
+                    };
+                    let (released, again) = tokio::join!(act(&r, &session, 407, &release), again);
+                    assert_eq!(released.0, 200, "{ends:?}: {released:?}");
+                    again
+                }
+                Ends::AtTheSite => {
+                    let world = r.tracker.world.clone();
+                    world.ticket(407, |t| t.mark(mark_of(ticket::READY)));
+                    // As the sync does once the ticket has moved.
+                    r.store.clear_pending(FACTORY, 407).unwrap();
+                    r.act(&r.cookie, 407, hold.clone()).await
+                }
+            };
+            assert_eq!(again.0, 200, "{ends:?}: {again:?}");
+            let marks = read(&r, 407).ticket.digest.marks;
+            assert_eq!(marks, [], "{ends:?}: it is held again");
+            let held = r.tracker.writes();
+            let held = held.iter().filter(|w| w.1.comment.contains("Wait."));
+            assert_eq!(held.count(), 2, "{ends:?}: said done and not made");
+            *state.slow.lock().unwrap() = None;
+        };
+        tokio::join!(slow, rest);
+    }
+}

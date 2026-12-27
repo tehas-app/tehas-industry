@@ -5646,7 +5646,9 @@ impl App {
             asked: asked.clone(),
         }));
         let wait = Duration::from_millis(self.turn_wait.load(Ordering::Relaxed));
-        let mut turn = if let Some(turn) = press.turn_now() {
+        let mut turn = if let Some(mut turn) = press.turn_now() {
+            // It waited behind none, so no answer that is kept is its own.
+            *turn = None;
             turn
         } else {
             let turn = press.turn_within(wait);
@@ -5674,8 +5676,8 @@ impl App {
         if let Err(r) = self.may_still_press(f, &press.what, &a, &turn).await {
             return *r;
         }
-        // A press is found here by those that waited for it alone: the lock
-        // goes away once no press has it.
+        // A press is found here by those that waited for it alone: whoever has
+        // the turn at once, and a press from Obeya that has it, empties this.
         if let Some(last) = turn.take()
             && last.0 == press.what
         {

@@ -188,14 +188,19 @@ struct Place {
 /// The place of `what`, a press from Obeya, among those on ticket `n` of `f`,
 /// or the refusal of one that is on its way already: both would find the ticket
 /// without the comment. It has the ticket's turn where that is free, so a press
-/// of the pages waits for it, and waits for none itself.
+/// of the pages waits for it, and waits for none itself. The answer of the press
+/// before it is kept no longer then, since this one may change the ticket.
 fn place_of(t: &Tickets, f: &str, n: u64, what: What) -> Result<Place, Box<Response<Out>>> {
     let there = t.turn(f, n).arrives(Arc::new(what));
     if there.behind_an_equal {
         return Err(refuse(StatusCode::CONFLICT, CUT_TAKEN));
     }
+    let mut turn = there.turn_now();
+    if let Some(last) = &mut turn {
+        **last = None;
+    }
     Ok(Place {
-        _turn: there.turn_now(),
+        _turn: turn,
         _there: there,
     })
 }
