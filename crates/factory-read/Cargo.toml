@@ -1,0 +1,20 @@
+[package]
+name = "factory-read"
+version = "0.1.0"
+description = "What a tehas factory answers over its read interface: the answers in factory-api's types, the refusals and the commands that set a reader up"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+factory-api = { path = "../factory-api" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+testing = { path = "../testing" }
+
+[lints]
+workspace = true

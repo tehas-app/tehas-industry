@@ -470,6 +470,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "factory-read"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "factory-api",
+ "serde",
+ "serde_json",
+ "testing",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
