@@ -497,19 +497,7 @@ fn the_root_settings_check_asks_what_two_factories_share() {
 const ROOT: &str = "Uid:\t0\t0\t0\t0\n";
 const OTHER: &str = "Uid:\t1000\t1000\t1000\t1000\n";
 
-/// The tree at `from` copied into `to`, which must not exist yet.
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy_tree(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), &t).unwrap();
-        }
-    }
-}
+use testing::copy_tree;
 
 /// A host whose answers are kept and whose settings folder holds the
 /// gate's 2.0 Obeya tree: the checkout refuses to load under 2.1, as the

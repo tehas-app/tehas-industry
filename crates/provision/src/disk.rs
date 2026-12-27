@@ -411,12 +411,6 @@ pub struct Action {
     pub outcome: Outcome,
 }
 
-impl Action {
-    pub fn ok(&self) -> bool {
-        matches!(self.outcome, Outcome::Done(_))
-    }
-}
-
 impl Finding {
     /// Whether the finding is recent enough to stand for the host now.
     pub fn fresh(&self, now: i64) -> bool {

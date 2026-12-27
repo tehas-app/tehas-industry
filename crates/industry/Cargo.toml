@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "2.3.0-beta.3"
+version = "2.3.0-rc.1"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -58,9 +58,6 @@ base64.workspace = true
 # The test host: each fake site served on the sockets of its row, with a
 # rows file naming it (the om tests drive intake over real sockets).
 port-site = { path = "../port-site", features = ["testing"] }
-# tehas's fake site over a World, which mints the batch millwright's token
-# (I4 slice 22c).
-tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # The machine port's fake world, which the host gates' tests ask.
 provision = { path = "../provision", features = ["fakes"] }

@@ -290,18 +290,7 @@ fn out(status: i32, stdout: &str) -> io::Result<Output> {
     })
 }
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let target = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &target);
-        } else {
-            std::fs::copy(e.path(), target).unwrap();
-        }
-    }
-}
+use testing::copy_tree as copy;
 
 /// The example settings, with `[workshop]` for acme-web when `workshop`.
 fn settings(d: &TestDir, workshop: bool, millwright_env: &str) -> settings::Settings {

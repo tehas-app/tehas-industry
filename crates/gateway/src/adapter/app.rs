@@ -170,29 +170,6 @@ pub(crate) fn access_tokens_path(installation: u64) -> String {
     format!("/app/installations/{installation}/access_tokens")
 }
 
-/// Seconds since the epoch of a GitHub time, `YYYY-MM-DDTHH:MM:SSZ`.
-pub(crate) fn epoch_of(t: &str) -> Option<u64> {
-    let b = t.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[19] != b'Z' {
-        return None;
-    }
-    let num = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
-    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
-        return None;
-    }
-    // Days from the civil date, by Howard Hinnant's algorithm.
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
-}
-
 /// A token of an installation, as GitHub's answer gave it.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct InstallationToken {
@@ -215,7 +192,7 @@ impl InstallationToken {
     pub(crate) fn expires(&self) -> Result<u64, String> {
         self.expires_at
             .as_deref()
-            .and_then(epoch_of)
+            .and_then(queue::epoch_of)
             .ok_or_else(|| "the code host's answer does not say when the token expires".to_owned())
     }
 }

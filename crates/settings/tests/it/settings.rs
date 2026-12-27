@@ -5759,8 +5759,6 @@ fn obeyas_view_holds_what_its_container_reads() {
     let Backend::Incus { image, .. } = &s.backend;
     assert_eq!(&o.image, image);
     assert_eq!(o.bridge(), Ok(settings::bridge::bridge(&s).unwrap().0));
-    assert_eq!(o.app_id(), Ok(1));
-    assert_eq!(o.app_id(), settings::app_id(&s));
 }
 
 /// The workshop and Obeya each run in a port-isolated container, and
@@ -7526,7 +7524,7 @@ fn app_key_reads_the_apps_name_alone() {
 /// The settings file's table row of the carry table, `(kind, old, new)`.
 /// The laws of the carry read their names from the table they prove, never
 /// from a copy of them.
-fn carried_table_row() -> (&'static str, &'static str, &'static str) {
+pub fn carried_table_row() -> (&'static str, &'static str, &'static str) {
     *settings::carry::CARRY
         .iter()
         .find(|(kind, _, _)| *kind == "setting")

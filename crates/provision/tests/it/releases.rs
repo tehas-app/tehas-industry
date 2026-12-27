@@ -14,7 +14,7 @@ use provision::layout::Layout;
 use provision::releases::{
     Proof, ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, child_credentials,
     child_credentials_of, code_hosts, commit_of, download_release, download_release_as,
-    files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any,
+    files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any_as,
     release_rows, resolve_ref, shown_to_stranger, stranger_site,
 };
 use sha2::Digest;
@@ -154,7 +154,10 @@ fn a_draft_release_is_no_release() {
         &[("tehas.tar.gz", b"the tarball")],
     );
     let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
-    assert_eq!(release_files_if_any(&site, "acme/w", "v1.0.0"), Ok(None));
+    assert_eq!(
+        release_files_if_any_as(&site, Actor::Anonymous, "acme/w", "v1.0.0"),
+        Ok(None)
+    );
     let dir = TestDir::new("provision-draft");
     let e = download_release(&site, "acme/w", "v1.0.0", &[], &dir)
         .unwrap_err()

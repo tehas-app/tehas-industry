@@ -1,7 +1,7 @@
 //! `industry factory adopt` from the command line: a bad source and the
 //! host's form of the command exit 78 before anything runs.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process;
 
 #[test]
@@ -32,18 +32,7 @@ fn bad_source_exits_78() {
     assert_eq!(out.status.code(), Some(78), "a factory not in the settings");
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let target: PathBuf = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy_tree(&e.path(), &target);
-        } else {
-            std::fs::copy(e.path(), target).unwrap();
-        }
-    }
-}
+use testing::copy_tree;
 
 #[test]
 fn the_host_form_parses_and_reaches_adopt() {

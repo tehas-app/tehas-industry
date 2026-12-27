@@ -873,19 +873,7 @@ mod adapter_hosts {
     use provision::{GuestPath, MachineName, Service, Target};
     use settings::view::Place;
 
-    /// `from`'s tree under `to`.
-    fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for e in std::fs::read_dir(from).unwrap() {
-            let e = e.unwrap();
-            let t = to.join(e.file_name());
-            if e.file_type().unwrap().is_dir() {
-                copy(&e.path(), &t);
-            } else {
-                std::fs::copy(e.path(), &t).unwrap();
-            }
-        }
-    }
+    use testing::copy_tree as copy;
 
     /// The example's settings under a folder of their own, every factory at
     /// `tag`.

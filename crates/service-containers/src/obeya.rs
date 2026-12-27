@@ -3,8 +3,8 @@
 //! `2026-11-18-obeya.md`, "How industry runs it"). The recipe is the
 //! registry's: one generic apply ([`crate::annex`]) reads Obeya's entry of
 //! it (#2527 A2), so this file holds only what Obeya's own program asks for:
-//! its `config.json`, the page its menu item opens, the plant setting no
-//! release of it builds yet, and its units. The container's names, its
+//! its `config.json`, the plant setting no release of it builds yet, and its
+//! units. The container's names, its
 //! paths and its words are the entry's, in `settings::view::annex`.
 //!
 //! The Obeya item in each factory's menu comes from the host bridge, which
@@ -17,11 +17,6 @@ use settings::view::Obeya;
 
 use crate::annex;
 use crate::workshop::Stop;
-
-/// Obeya's page of `factory`, which its menu item opens.
-pub fn page(o: &Obeya, factory: &str) -> String {
-    format!("{}/f/{factory}", o.section.url)
-}
 
 /// `config.json`: what `tehas-obeya serve` reads, for the factories Obeya is
 /// on for (the spec's section 2). No secret is in it, and nothing of

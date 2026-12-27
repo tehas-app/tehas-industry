@@ -46,14 +46,7 @@ const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.js
 const OWN_APP_ID: u64 = 77;
 const OWN_APP_LOGIN: &str = "acme-a-app[bot]";
 
-fn out(status: i32, stdout: &str, stderr: &str) -> Output {
-    Output {
-        status: Some(status),
-        stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.to_owned(),
-        stderr_bytes: 0,
-    }
-}
+use crate::common::ended as out;
 
 /// Answers by the start of the command line. Several answers for one start
 /// are given in turn, the last one again once the rest are used. A
@@ -6127,25 +6120,7 @@ async fn with_the_upstream_word_closed_an_upgrade_keeps_the_app_key_path() {
 /// it, so the laws below open and close it by its spelled out name.
 const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 
-/// The vendored kit's words with the adapter upstream's word opened and
-/// the login's word held closed: at the kit's pin the kit lists the
-/// login's word too, and these laws hold the four-line path with it shut.
-fn upstream_open() -> Vec<&'static str> {
-    let mut words = factory_api::kit_words();
-    words.push(factory_api::ADAPTER_UPSTREAM);
-    words.retain(|w| *w != ADAPTER_UPSTREAM_LOGIN);
-    words
-}
-
-/// The vendored kit's words with the adapter upstream's word taken out:
-/// the fixture of a kit that keeps the upstream closed, as the vendored
-/// kit's own words stood before the tag its PIN names.
-fn closed_words() -> Vec<&'static str> {
-    factory_api::kit_words()
-        .into_iter()
-        .filter(|w| *w != factory_api::ADAPTER_UPSTREAM)
-        .collect()
-}
+use crate::create::{closed_words, upstream_open};
 
 /// The block the push writes beside [`beside_a_listener`], and the size's
 /// line after it.
@@ -8616,26 +8591,7 @@ async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options(
     );
 }
 
-/// The release of the vendored world, read from its PIN and never as a
-/// literal. A release pull pins the kit by tag, bare or behind a `tag `
-/// word; a commit pull of this line pins the factory commit and the
-/// folder is no release, so the machine of these laws stands at the
-/// newest published release of the line ([`LINE_RELEASE`]), the plain
-/// final the pinned files are moving past. It is also the release the
-/// update module under `vendor/tehas/console/ops/src/update/` is read
-/// beside, whose bytes the same-tag laws keep in `UPDATE_PINS` at the
-/// pinned world's own bytes.
-fn kit_tag() -> &'static str {
-    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
-    match pin.strip_prefix("commit ") {
-        Some(_) => LINE_RELEASE,
-        None => pin.strip_prefix("tag ").unwrap_or(pin),
-    }
-}
-
-/// The newest published tehas release of this line: what a machine runs
-/// while the pinned commit of the line works toward its next final.
-const LINE_RELEASE: &str = "v2.1.0";
+use crate::upstream_push::kit_tag;
 
 /// At the kit's tag the plugins call is given the four options.
 #[tokio::test]

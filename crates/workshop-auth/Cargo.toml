@@ -15,8 +15,5 @@ settings = { path = "../settings" }
 site = { path = "../site" }
 sha2.workspace = true
 
-[dev-dependencies]
-tokio.workspace = true
-
 [lints]
 workspace = true

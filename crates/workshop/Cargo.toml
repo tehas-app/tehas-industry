@@ -8,10 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 # tests/it runs again as one binary through its own entry below; autotests
-# stays off so only the named targets build. Four of its files stand out of
-# the module list in tests/it/main.rs, each named there with its laws:
-# serve, obeya_api and obeya_routes come with tehas-app/tehas-industry#2921,
-# ticket_page with tehas-app/tehas-industry#2934.
+# stays off so only the named targets build.
 autotests = false
 [[bin]]
 name = "industry-workshop"
@@ -75,8 +72,6 @@ site = { path = "../site" }
 ticket-text = { path = "../ticket-text" }
 
 [dev-dependencies]
-# The tests read the clock (chrono::Utc::now), which the library does not.
-chrono.workspace = true
 # The route snapshots decode a gzip answer to its plain bytes.
 flate2.workspace = true
 gate-client = { path = "../gate-client" }
@@ -93,12 +88,9 @@ millwright = { path = "../millwright" }
 # file and sockets the hidden `--adapter-rows` names.
 port-site = { path = "../port-site", features = ["testing"] }
 rusqlite.workspace = true
-serde.workspace = true
 # The agent's law runs the skill's scripts with the settings file that
 # industry workshop create writes for the agent, its one writer.
 service-containers = { path = "../service-containers" }
-# The prototype's oracle kit is checked against its hash list.
-sha2.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # A paused clock for the listener's times.
 tokio = { workspace = true, features = ["test-util"] }

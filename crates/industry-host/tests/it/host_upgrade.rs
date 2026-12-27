@@ -23,18 +23,7 @@ use tehas_ports::fake::{CodeHostOp, Fault, Op};
 /// fail these tests. industry's host::cli gives it `industry::version()`.
 const CURRENT: &str = "1.2.3";
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), t).unwrap();
-        }
-    }
-}
+use testing::copy_tree as copy;
 
 pub(crate) fn host() -> (testing::TestDir, Layout, Host) {
     let r = testing::TestDir::new("industry-upgrade");

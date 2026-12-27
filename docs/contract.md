@@ -1369,7 +1369,7 @@ generator's `NOT_PUBLIC` as building.
   lines, and never a fall back while the factory asked. A factory that
   names neither is given no upstream whatever the words and the release,
   and takes the App key path as on 2.0: the path is still being built,
-  the GitHub plugin cannot yet serve the reads a factory makes to poll,
+  GitHub Plugin cannot yet serve the reads a factory makes to poll,
   and a factory that has to work names neither. The v2.1.0 kit's do
   list the word, so it writes them for a factory that asked: with no
   upstream to give, create and upgrade of it stop with 78 before

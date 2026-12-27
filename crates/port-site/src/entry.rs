@@ -493,13 +493,6 @@ pub fn web_host() -> &'static str {
     &HOST
 }
 
-/// The project a git remote names on [`web_host`], its ssh forms over the
-/// https port included; None for any other remote.
-pub fn project_of_remote(remote: &str) -> Option<RepoName> {
-    let host = web_host();
-    tehas_ports::remote_repo(remote, host, Some(&format!("ssh.{host}")))
-}
-
 /// The project and the item whose page on [`web_host`] `url` is, or a place
 /// on that page; None for any other address.
 pub fn item_of_page(url: &str) -> Option<(RepoName, Item)> {
@@ -522,7 +515,7 @@ mod tests {
 
     use super::{
         DefaultList, GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files,
-        item_of_page, label, project_of_remote, released, web_host,
+        item_of_page, label, released, web_host,
     };
 
     /// The world a fixture list speaks, as its vendored WIT would.
@@ -1046,10 +1039,9 @@ mod tests {
     }
 
     /// The shipped entry names the host of the pages, and that host reads
-    /// an item's page, a place on it, and a remote in each form git writes
-    /// it, the ssh host over the https port included.
+    /// an item's page and a place on it.
     #[test]
-    fn the_shipped_web_host_reads_a_page_and_a_remote() {
+    fn the_shipped_web_host_reads_a_page() {
         let host = web_host();
         let shipped = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).expect("the shipped entry");
         let git = shipped.git_origin().map(|(git, _)| git);
@@ -1062,21 +1054,10 @@ mod tests {
             let seven = std::num::NonZeroU64::new(7).expect("seven");
             assert_eq!(item, Item::Ticket(TicketKey::Number(seven)), "{url}");
         }
-        for remote in [
-            format!("https://{host}/acme/web.git"),
-            format!("git@{host}:acme/web.git"),
-            format!("ssh://git@{host}/acme/web"),
-            format!("ssh://git@ssh.{host}:443/acme/web.git"),
-            format!("ssh://git@ssh.{host}/acme/web.git"),
-        ] {
-            let repo = project_of_remote(&remote).expect("a remote of the host");
-            assert_eq!(repo.as_str(), "acme/web", "{remote}");
-        }
         for other in [
             "https://code.test/acme/web",
             "https://code.test/acme/web/issues/7",
         ] {
-            assert_eq!(project_of_remote(other), None, "{other}");
             assert_eq!(item_of_page(other), None, "{other}");
         }
     }

@@ -267,7 +267,7 @@ fn blackhole() -> SocketAddr {
 }
 
 /// An address nothing listens on.
-async fn closed() -> SocketAddr {
+pub async fn closed() -> SocketAddr {
     // Bound but never listening, so a connect is refused. The socket is kept
     // open for the rest of the test run: a port let go of could be taken by a
     // test running beside this one, and then it answers.

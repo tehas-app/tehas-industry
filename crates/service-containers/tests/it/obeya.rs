@@ -1812,14 +1812,6 @@ fn a_failed_apply_fails_the_run_and_touches_no_factory() {
 }
 
 #[test]
-fn the_page_of_a_factory_is_under_f() {
-    let w = world();
-    let o = w.obeya();
-    assert_eq!(obeya::page(&o, "acme-web"), "http://obeya.tehas/f/acme-web");
-    assert_eq!(o.factories, ["acme-web"]);
-}
-
-#[test]
 fn the_settings_name_obeyas_site() {
     let s = world().settings();
     let (bridge, _) = settings::bridge::bridge(&s).unwrap();

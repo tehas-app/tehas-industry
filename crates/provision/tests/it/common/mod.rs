@@ -3,8 +3,6 @@
 //! one. A test that reads GitHub gives its runner tehas's fake site over a
 //! `World` (`Runner::code_host_site`).
 
-#![allow(dead_code)]
-
 use std::cell::RefCell;
 use std::io;
 use std::ops::Deref;
@@ -257,19 +255,6 @@ pub fn look_for_key(
 /// The host command a step runs.
 pub fn step_line(s: &provision::create::Step) -> &provision::create::HostLine {
     s.line().expect("a step on the host")
-}
-
-/// The command line a step runs, as its runner is asked it: a step on the
-/// host as it is, a step on a machine as the machine port writes it. Its
-/// `unless` is not asked.
-pub fn line_of(s: &provision::create::Step) -> String {
-    let host = Host::default();
-    let step = provision::create::Step {
-        unless: None,
-        ..s.clone()
-    };
-    provision::create::run_steps(&host, &[step], &mut |_: &str| {}).expect("the step runs");
-    host.calls.borrow().last().cloned().expect("a call")
 }
 
 /// The fake host for the host's commands, and the machine port's fake for
@@ -581,12 +566,6 @@ impl Default for LabelsSeen {
 }
 
 impl Labels {
-    /// A fresh log that answers `prepare` Ok and the marks read with every
-    /// mark of the factory: what a site holds once it is prepared.
-    pub fn new() -> Labels {
-        Labels::default()
-    }
-
     /// The marks the read answers, each with an id of its own.
     pub fn hold(&self, marks: Vec<Mark>) {
         let mut seen = self.0.lock().unwrap();
@@ -1116,4 +1095,14 @@ pub fn labels_runs(port: &provision::FakeMachines) -> Vec<provision::Who> {
             _ => None,
         })
         .collect()
+}
+
+/// What a run ended with, as a test writes it.
+pub fn ended(status: i32, stdout: &str, stderr: &str) -> provision::Output {
+    provision::Output {
+        status: Some(status),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.to_owned(),
+        stderr_bytes: 0,
+    }
 }

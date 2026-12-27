@@ -6224,14 +6224,7 @@ impl Runner for Booting {
     }
 }
 
-fn state(status: i32, stdout: &str, stderr: &str) -> Output {
-    Output {
-        status: Some(status),
-        stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.to_owned(),
-        stderr_bytes: 0,
-    }
-}
+use crate::common::ended as state;
 
 const NO_BUS: &str =
     "Failed to connect to system scope bus via local transport: No such file or directory";
@@ -8018,7 +8011,7 @@ const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 /// The vendored kit's words with the adapter upstream's word opened and
 /// the login's word held closed: at the kit's pin the kit lists the
 /// login's word too, and these laws hold the four-line path with it shut.
-fn upstream_open() -> Vec<&'static str> {
+pub fn upstream_open() -> Vec<&'static str> {
     let mut words = factory_api::kit_words();
     words.push(factory_api::ADAPTER_UPSTREAM);
     words.retain(|w| *w != ADAPTER_UPSTREAM_LOGIN);
@@ -8028,7 +8021,7 @@ fn upstream_open() -> Vec<&'static str> {
 /// The vendored kit's words with the adapter upstream's word taken out:
 /// the fixture of a kit that keeps the upstream closed, as the vendored
 /// kit's own words stood before the tag its PIN names.
-fn closed_words() -> Vec<&'static str> {
+pub fn closed_words() -> Vec<&'static str> {
     factory_api::kit_words()
         .into_iter()
         .filter(|w| *w != factory_api::ADAPTER_UPSTREAM)
@@ -11171,24 +11164,7 @@ fn at_its_tag_a_create_with_the_word_closed_runs_no_root_step() {
 
 // --- The create's rerun at its tag, on the factory's own installer (#2701) --
 
-/// tehas's release as the pull step pinned it. At a release pull the PIN
-/// names the release tag, bare or behind a `tag ` word. At a commit pull
-/// of this line the PIN names the factory commit and the folder is no
-/// release: the machine of these laws then stands at the newest published
-/// release of the line, the plain final the pinned files are moving past
-/// ([`LINE_RELEASE`]). Every law of this section reads the world through
-/// this and never a literal.
-fn pinned_tag() -> &'static str {
-    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
-    match pin.strip_prefix("commit ") {
-        Some(_) => LINE_RELEASE,
-        None => pin.strip_prefix("tag ").unwrap_or(pin),
-    }
-}
-
-/// The newest published tehas release of this line: what a machine runs
-/// while the pinned commit of the line works toward its next final.
-const LINE_RELEASE: &str = "v2.1.0";
+use crate::upstream_push::kit_tag as pinned_tag;
 
 /// The installer the create runs on every run, as the pull step vendored
 /// it from the pinned release's tarball. The laws of this section read the

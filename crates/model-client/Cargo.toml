@@ -19,7 +19,6 @@ tokio.workspace = true
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }
-tokio.workspace = true
 
 [lints]
 workspace = true

@@ -4,6 +4,22 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.3.0-rc.1 (2026-12-27)
+
+### Changes
+
+- Code that nothing called is out, and nothing that a person or a program meets changes by it. No command, setting or page goes with it.
+- Industry carries the kit, the adapter host and the front of tehas v2.3.0-rc.1, which has the GitHub plugin v2.1.0-rc.1. For a new factory, name that release with `--tag` (tehas-app/tehas-industry#3182).
+- The Interface's program and its pages are of v2.3.0-rc.1; what they show and answer is as before (tehas-app/tehas-interface#61).
+- The guide says which way a host of 2.0 or 2.1 takes: to v2.2.3 first, and from there to this release.
+
+### Adopter action
+
+- Name the version: `sudo industry upgrade --version v2.3.0-rc.1`. Without it the command takes the newest stable release and no candidate.
+- Upgrade industry first, then the factories behind it. To move a factory, run `sudo industry factory upgrade <project> --tag v2.3.0-rc.1`. Then make the same change of `tag` in the settings repository, as the command says (tehas-app/tehas-industry#3182).
+- From v2.2.3, where the chat has two factories or more, one round is enough: for each factory `sudo industry secrets renew <factory>` and then its upgrade with the tag, and after the last one `sudo industry workshop create`. From a factory's upgrade to that last command its chat does not read its records.
+- To go back to v2.3.0-beta.3, take the factories back to tehas v2.3.0-beta.4 first, then see that `sudo industry doctor` ends with code 0, then run `sudo industry upgrade --version v2.3.0-beta.3 --force` (tehas-app/tehas-industry#3182).
+
 ## v2.3.0-beta.3 (2026-12-27)
 
 ### Changes

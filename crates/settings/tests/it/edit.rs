@@ -893,14 +893,7 @@ fn a_set_keeps_the_file_s_mode() {
 
 // --- The carried table goes out with the edit (2.2) --------------------------
 
-/// The settings file's table row of the carry table, `(kind, old, new)`,
-/// read from the table the law proves.
-fn carried_table_row() -> (&'static str, &'static str, &'static str) {
-    *settings::carry::CARRY
-        .iter()
-        .find(|(kind, _, _)| *kind == "setting")
-        .expect("the carry table carries the settings file's table row")
-}
+use crate::settings::carried_table_row;
 
 /// A `factory set` that means to set the app must not leave a carried table
 /// standing beside the new name's: the edit the carry table drives takes the

@@ -38,24 +38,7 @@ const ID_G: &str = "incus exec a -- id -g tehas";
 /// 30 s and the 60 s margin for the answer.
 const PULL: &str = "run_env_within 14490s";
 
-/// A command as the factory's user in `cwd`, as create's `user_run` writes it.
-fn user(cwd: &str, cmd: &str) -> String {
-    // A limit in the machine comes first, the user's environment after it.
-    let (limit, cmd) = match cmd.strip_prefix("timeout ") {
-        Some(rest) => {
-            let mut w = rest.splitn(3, ' ');
-            let (kill, secs) = (w.next().unwrap(), w.next().unwrap());
-            (format!("timeout {kill} {secs} "), w.next().unwrap())
-        }
-        None => (String::new(), cmd),
-    };
-    format!(
-        "incus exec a --cwd {cwd} -- /usr/sbin/runuser -u tehas -- {limit}/usr/bin/env \
-         XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
-         PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
-         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin {cmd}"
-    )
-}
+use super::parity_install::user;
 
 /// [`user`], ended in the machine 90 s before the host's `bound` in
 /// seconds, as #1850's `guest_limit` does for a run with a bound.

@@ -240,15 +240,7 @@ async fn upstream_as(list: &str, front_502: bool) -> Arc<Upstream> {
     up
 }
 
-/// An address nothing listens on. As in `proxy.rs`: the socket is kept, so
-/// no test running beside this one can take the port and answer.
-async fn closed() -> SocketAddr {
-    let s = tokio::net::TcpSocket::new_v4().unwrap();
-    s.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let addr = s.local_addr().unwrap();
-    std::mem::forget(s);
-    addr
-}
+use crate::proxy::closed;
 
 /// A server that hangs up on each call before any head: the connection
 /// was made, so the gateway says the answer broke off.

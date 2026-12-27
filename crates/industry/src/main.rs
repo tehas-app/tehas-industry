@@ -4033,18 +4033,7 @@ mod tests {
     /// acme-web with `PINNED` as its pin's table, and one `[[plugin]]`
     /// entry per name of `plugins` (#2527 A3).
     fn annex_settings(repo: &Path, plugins: &[&str]) {
-        fn copy(from: &Path, to: &Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for e in std::fs::read_dir(from).unwrap() {
-                let e = e.unwrap();
-                let t = to.join(e.file_name());
-                if e.file_type().unwrap().is_dir() {
-                    copy(&e.path(), &t);
-                } else {
-                    std::fs::copy(e.path(), t).unwrap();
-                }
-            }
-        }
+        use testing::copy_tree as copy;
         copy(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
             repo,

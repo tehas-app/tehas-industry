@@ -256,6 +256,20 @@ pub fn give_example_listener_cert(
     set(repo, &cert).expect("listener certificate: cannot set the line");
 }
 
+/// The folder `from` with all in it, copied to `to`.
+pub fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("copy_tree: cannot make a folder");
+    for e in std::fs::read_dir(from).expect("copy_tree: cannot read a folder") {
+        let e = e.expect("copy_tree: one entry");
+        let t = to.join(e.file_name());
+        if e.file_type().expect("copy_tree: one file type").is_dir() {
+            copy_tree(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), &t).expect("copy_tree: cannot copy a file");
+        }
+    }
+}
+
 /// The whole example tree copied into `repo`, which must not exist, with a
 /// readable listener certificate ([`give_example_listener_cert`], whose
 /// `set` argument this passes on). A loaded `Settings` names the files of
@@ -265,19 +279,7 @@ pub fn copy_example(
     repo: &Path,
     set: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
 ) {
-    fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).expect("copy_example: cannot make a folder");
-        for e in std::fs::read_dir(from).expect("copy_example: cannot read a folder") {
-            let e = e.expect("copy_example: one entry");
-            let t = to.join(e.file_name());
-            if e.file_type().expect("copy_example: one file type").is_dir() {
-                copy(&e.path(), &t);
-            } else {
-                std::fs::copy(e.path(), &t).expect("copy_example: cannot copy a file");
-            }
-        }
-    }
-    copy(example, repo);
+    copy_tree(example, repo);
     give_example_listener_cert(repo, set);
 }
 

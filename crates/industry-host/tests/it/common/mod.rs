@@ -3,8 +3,6 @@
 //! code host (I4 slice 22b) and the machine port's fake world as its
 //! machines, and a prompt that answers from a script.
 
-#![allow(dead_code)]
-
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -44,13 +42,6 @@ impl Code {
             .entry(repo.to_owned())
             .or_insert_with(|| World::new().named(repo))
             .clone()
-    }
-
-    /// The release `tag` of `repo`, carrying `files`, each a name and its
-    /// body.
-    pub fn release(&self, repo: &str, tag: &str, files: &[(&str, &str)]) {
-        let files: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_bytes())).collect();
-        let _ = self.world(repo).release(tag, &files);
     }
 
     /// Every later call of `op` on `repo` answers `fault`.

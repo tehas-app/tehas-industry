@@ -71,7 +71,7 @@
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tehas_ports::{
     Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
@@ -102,6 +102,7 @@ use crate::bindings::tehas::adapter::outcome as w;
 use crate::blobs::Given;
 use crate::cross::{from, to};
 use crate::http::grant;
+use crate::serve::now_secs;
 
 mod reads;
 mod runs;
@@ -153,9 +154,7 @@ enum PartFails {
 /// `TIMEOUT` where `until` is at or past now, by the host's clock: the
 /// component has none (10.2, "time is call input").
 fn past(until: Option<At>) -> Got<()> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let now = now_secs();
     match until {
         Some(until) if until.secs() <= now => Err(TIMEOUT),
         _ => Ok(()),
@@ -233,18 +232,10 @@ pub const TICK: Duration = Duration::from_millis(500);
 /// it is left time enough to end before it.
 const SERVED_CALL_CAP: i64 = crate::caller::SERVED_CALL_CAP.as_secs() as i64;
 
-/// The wall clock, seconds since the epoch: the component keeps none
-/// (10.2, "time is call input"), so the deadline is read by the host.
-fn secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
 /// The latest time the call now entering may run to: the earlier of the
 /// deadline it carries and the cap of a served call, the poll's bound.
 fn cap(until: Option<At>) -> At {
-    let host = At::new(secs().saturating_add(SERVED_CALL_CAP));
+    let host = At::new(now_secs().saturating_add(SERVED_CALL_CAP));
     until.map_or(host, |a| a.min(host))
 }
 
@@ -255,7 +246,7 @@ const SINK_CALL_CAP: i64 = crate::caller::SINK_CALL_CAP.as_secs() as i64;
 /// The latest time the sink call now entering may run to: the earlier of
 /// the deadline it carries and the sink's own bound.
 fn sink_cap(until: Option<At>) -> At {
-    let host = At::new(secs().saturating_add(SINK_CALL_CAP));
+    let host = At::new(now_secs().saturating_add(SINK_CALL_CAP));
     until.map_or(host, |a| a.min(host))
 }
 
@@ -290,7 +281,7 @@ pub trait Sinks: Http {
 /// past it, and two are given over the count so a deadline that falls
 /// inside one is not read as passed before it is.
 fn ticks_of(end: At) -> u64 {
-    let left = end.secs().saturating_sub(secs()).max(0) as u64;
+    let left = end.secs().saturating_sub(now_secs()).max(0) as u64;
     let strides = Duration::from_secs(1).as_millis() as u64 / TICK.as_millis() as u64;
     left * strides + 2
 }
@@ -1916,13 +1907,6 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             ("name".to_string(), Val::String(name.to_string())),
         ])];
         func.call(&mut *store, &words, &mut []).is_ok()
-    }
-
-    /// The pass's data, read from outside the store: the adapter host
-    /// reads its own data's gate state through this.
-    pub fn with_data<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        let pass = lock(&self.pass);
-        f(pass.store.data())
     }
 
     /// The pass's data, written from outside the store: the adapter host
@@ -5916,9 +5900,9 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        bound_data, cap, en_merge_as, en_propose, own_comment, project_holds, proposal_files_bytes,
-        refuse_remote, remote_authority, remote_holds, secs, Entry, Outcome, Refusal, DIFF,
-        MERGE_AS, MERGE_WAYS, REMOTE_PORT, SERVED_CALL_CAP, SET_DRAFT,
+        bound_data, cap, en_merge_as, en_propose, now_secs, own_comment, project_holds,
+        proposal_files_bytes, refuse_remote, remote_authority, remote_holds, Entry, Outcome,
+        Refusal, DIFF, MERGE_AS, MERGE_WAYS, REMOTE_PORT, SERVED_CALL_CAP, SET_DRAFT,
     };
     use crate::caller::{MARGIN, POLL_BOUND};
     use std::num::NonZeroU64;
@@ -6034,9 +6018,9 @@ mod laws {
         assert_eq!(MARGIN, 1, "one margin at each hop (10.9)");
         assert_eq!(SERVED_CALL_CAP, 29, "the cap keeps one margin of the poll");
         assert_eq!(SERVED_CALL_CAP, POLL_BOUND - MARGIN);
-        let before = secs();
+        let before = now_secs();
         let end = cap(None).secs();
-        let after = secs();
+        let after = now_secs();
         assert!(
             end >= before + 29 && end <= after + 29,
             "a call with no deadline of its own ends 29 seconds on: {} past now",

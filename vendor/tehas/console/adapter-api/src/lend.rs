@@ -46,7 +46,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use tehas_ports::{
     At, BlueprintNo, Got, Links, Outcome, SameItem, Secret, TicketKey, Token, Unread,
@@ -55,6 +55,7 @@ use tehas_ports::{
 use crate::caller::{ANSWER_WAIT, SEND_WAIT};
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::room;
+use crate::serve::now_secs;
 use crate::typed::{decode, encode};
 use crate::words::{Cause, Keys, Stamp};
 
@@ -269,12 +270,6 @@ enum Missed {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// A handle as a frame carries it: its id, the token's secret and its

@@ -19,6 +19,11 @@ import architecture  # noqa: E402
 
 URL = architecture.STANDARD_URL
 
+# git sets these for a hook, and they win over `-C` and the working
+# directory: what is made here would land in the repository they name.
+for name in [n for n in os.environ if n.startswith("GIT_")]:
+    del os.environ[name]
+
 # No test reaches the network: a follower reads the standard from a local
 # repository a test names, and the cache is a throwaway directory.
 os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp(prefix="tehas-cache-")
@@ -2459,6 +2464,140 @@ class Following(unittest.TestCase):
         _, out = self.run_from(r, s)  # the fake script also makes py-escape required; the note is what counts
         self.assertIn("is not the script of v3's latest stamp (2026-12-05)", out)
 
+    def vendoring(self, synced="2026-12-05", **files):
+        """A standard with the files a repository vendors, and a follower that pins `files` as synced."""
+        s = line_standard()
+        for name in ("api_changes.py", "api_changes_test.py", "oracle.sha256", "oracle/kit/run.js"):
+            s.write(f"tools/{name}", f"// {name}\n")
+        s.commit()
+        stamp(s, "2026-12-05.2", "v3.3")
+        r, sums = follower_repo(), {}
+        r.write(".tehas/architecture.toml", SPLIT.format(extra=RS_ESCAPE + RS_ESCAPE.replace("rs-escape", "py-escape").replace("src/**/*.rs", "scripts/*.py")))
+        for path, text in {"scripts/api_changes.py": "// api_changes.py\n", "scripts/api_changes_test.py": "// api_changes_test.py\n",
+                           "prototype/oracle/kit.sha256": "// oracle.sha256\n", **files}.items():
+            r.write(path, text)
+            sums[path] = sha(text)
+        line = f'synced = "{synced}"\n' if synced else ""
+        r.write(".tehas/tehas.toml", FOLLOWER + line + "\n[sha256]\n" + "".join(f'"{p}" = "{h}"\n' for p, h in sums.items()))
+        return s, r
+
+    def test_the_pinned_files_are_the_stamps_that_they_were_synced_from(self):
+        s, r = self.vendoring("2026-12-05.2")
+        s.write("tools/api_changes.py", "// a later one\n")
+        s.commit()
+        stamp(s, "2026-12-06", "v3.4")
+        code, out = self.run_from(r, s)
+        self.assertEqual(code, 0, out)
+        self.assertIn("3 pinned files are those of 2026-12-05.2", out)
+        self.assertNotIn("Warning", out)
+
+    def test_a_file_that_was_changed_together_with_its_hash_is_named(self):
+        for path in ("scripts/api_changes.py", "prototype/oracle/kit/run.js", "prototype/oracle/kit.sha256"):
+            with self.subTest(path=path):
+                s, r = self.vendoring("2026-12-05.2", **{path: "// changed here\n"})
+                code, out = self.run_from(r, s)
+                if not path.endswith(".js"):  # a page asks for more checks than this repository has
+                    self.assertEqual(code, 0, out)  # a warning in std5; an error from the stamp after every part has synced
+                self.assertIn(f"Warning: {path} is not the file of 2026-12-05.2", out)
+                self.assertNotIn("pinned files are those", out)
+
+    def test_a_pinned_file_that_the_standard_has_not_is_named(self):
+        s, r = self.vendoring("2026-12-05.2", **{"tools/other.py": "# another release's\n", "scripts/architecture_test.py": "#\n"})
+        _, out = self.run_from(r, s)
+        self.assertIn("Warning: tools/other.py is pinned, and not a file that the standard gives", out)
+        self.assertIn("Warning: scripts/architecture_test.py is not in 2026-12-05.2", out)
+
+    def test_a_pointer_that_names_no_stamp_of_its_files_is_told_to_sync(self):
+        s, r = self.vendoring(None)
+        code, out = self.run_from(r, s)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Warning: the pinned files were not compared", out)
+        self.assertIn("dot_tehas.py sync --version v3", out)
+
+    def test_a_run_that_compares_nothing_says_so_where_the_good_word_would_stand(self):
+        s, r = line_standard(), follower_repo()
+        self.assertIn("Note: no file is pinned, so none was compared", self.run_from(r, s)[1])
+        lib = LIBRARY.format(pattern="/api/")
+        r.write(".tehas/checks/rust.toml", lib)
+        r.write(".tehas/tehas.toml", FOLLOWER.replace('version = "v3"\n', 'version = "v3"\nstamp = "2026-12-05"\n')
+                + f'\n[sha256]\n".tehas/checks/rust.toml" = "{sha(lib)}"\n')
+        code, out = self.run_from(r, None)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Note: the pinned files were not compared: frozen at 2026-12-05, and a frozen run fetches nothing", out)
+        r.write(".tehas/tehas.toml", FOLLOWER.replace('"v3"', '"v3.2"') + f'\n[sha256]\n".tehas/checks/rust.toml" = "{sha(lib)}"\n')
+        self.assertIn("Note: the pinned files were not compared: frozen at v3.2, and a frozen run fetches nothing", self.run_from(r, None)[1])
+        r.write(".tehas/tehas.toml", '[standard]\nurl = "https://github.com/tehas-app/tehas-standard"\nversion = "v3.2"\n')
+        r.write(".tehas/architecture.toml", "version = 1\n" + RS_ESCAPE)
+        self.assertIn("Note: no file is pinned, so none was compared", self.run_from(r, None)[1])
+
+    def test_a_file_of_the_standards_that_is_here_and_not_pinned_is_named(self):
+        for path in ("scripts/api_changes.py", "prototype/oracle/kit/run.js", "prototype/oracle/kit.sha256"):
+            with self.subTest(path=path):
+                s, r = self.vendoring("2026-12-05.2", **{path: "// changed here\n"})
+                text = open(os.path.join(r.root, ".tehas/tehas.toml")).read()
+                r.write(".tehas/tehas.toml", "".join(x for x in text.splitlines(True) if not x.startswith(f'"{path}"')))
+                _, out = self.run_from(r, s)
+                self.assertIn(f"Note: {path} has the name of a file of the standard's and is not pinned, so it was not compared", out)
+
+    def test_a_cached_stamp_does_not_stand_in_for_one_that_can_be_read(self):
+        s, r = self.vendoring("2026-12-05.2", **{"scripts/api_changes.py": "// changed here\n"})
+        s.write("tools/architecture.py", "# the next\n")
+        s.commit()
+        stamp(s, "2026-12-06", "v3.4")
+        self.assertIn("Warning: scripts/api_changes.py is not the file", self.run_from(r, s)[1])
+        cache = architecture.cache_dir(s.root)
+        s.write("tools/api_changes.py", "// changed here\n")
+        s.commit()
+        s.git("tag", "-a", "-m", "tehas-standard v3.9", "2026-12-07")
+        subprocess.run(["git", "fetch", "-q", s.root, "+refs/tags/2026-12-07:refs/tehas/stamps/2026-12-05.2"], cwd=cache, check=True)
+        self.assertIn("Warning: scripts/api_changes.py is not the file", self.run_from(r, s)[1])
+
+    def test_a_cached_stamp_that_the_standard_never_had_is_not_compared_with(self):
+        s, r = self.vendoring("2026-12-03", **{"scripts/api_changes.py": "// changed here\n"})
+        self.run_from(r, s)
+        good = subprocess.run(["git", "rev-parse", "HEAD"], cwd=s.root, capture_output=True, text=True, check=True).stdout.strip()
+        s.write("tools/api_changes.py", "// changed here\n")
+        s.commit()
+        s.git("tag", "-a", "-m", "tehas-standard v3.9", "poison")
+        subprocess.run(["git", "fetch", "-q", s.root, "+refs/tags/poison:refs/tehas/stamps/2026-12-03"],
+                       cwd=architecture.cache_dir(s.root), check=True)
+        s.git("reset", "-q", "--hard", good)
+        self.assertIn("Warning: the pinned files were not compared: 2026-12-03", self.run_from(r, s)[1])
+
+    def test_a_tag_that_is_not_a_stamps_is_not_compared_with(self):
+        s, r = self.vendoring("2026-12-03")
+        s.git("tag", "-a", "-m", "tehas-standard v3-draft, never released", "2026-12-03")
+        self.assertIn("Warning: the pinned files were not compared: 2026-12-03", self.run_from(r, s)[1])
+
+    def test_what_can_not_be_read_is_said_and_never_ok(self):
+        s, r = self.vendoring("2026-12-04")  # no such stamp
+        code, out = self.run_from(r, s)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Warning: the pinned files were not compared: 2026-12-04", out)
+        s.git("tag", "-a", "-m", "another thing", "2026-12-03")
+        s, r = self.vendoring("2026-12-05.2")
+        s.git("tag", "-a", "-m", "another thing", "2026-12-03")
+        r.write(".tehas/tehas.toml", open(os.path.join(r.root, ".tehas/tehas.toml")).read().replace("2026-12-05.2", "2026-12-03"))
+        self.assertIn("Warning: the pinned files were not compared: 2026-12-03", self.run_from(r, s)[1])
+
+    def test_offline_a_stamp_that_was_read_before_is_compared(self):
+        s, r = self.vendoring("2026-12-05.2")
+        self.assertEqual(self.run_from(r, s)[0], 0)
+        os.rename(s.root, s.root + ".away")
+        try:
+            out = self.run_from(r, s)[1]
+        finally:
+            os.rename(s.root + ".away", s.root)
+        self.assertIn("3 pinned files are those of 2026-12-05.2", out)
+
+    def test_a_synced_that_is_no_stamp_is_refused(self):
+        for bad in ("main", "std5.6", "../x", "--upload-pack=x"):
+            with self.subTest(bad=bad):
+                s, r = self.vendoring(bad)
+                code, out = self.run_from(r, s)
+                self.assertEqual(code, 2, out)
+                self.assertIn("[checks] synced", out)
+
 
 class FollowingUpward(unittest.TestCase):
     """Adopted versions only go up, within a line too: following the line
@@ -2492,6 +2631,7 @@ class FollowingUpward(unittest.TestCase):
         base, found, doc = self.base_and_head('version = "v3"\nstamp = "2026-12-05.2"\n',
                                               'version = "v3"\nstamp = "2026-12-05.10"\n')
         self.assertEqual(architecture.no_downgrade(base, found, None, doc), [])
+
 
 if __name__ == "__main__":
     unittest.main()

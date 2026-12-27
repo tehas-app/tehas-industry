@@ -36,7 +36,7 @@ mod whose_text;
 
 pub use activity::{Act, Kept as ActivityKept, LATEST, is_action, memory_path, read};
 pub use board::{
-    Board, Book, Change as BoardChange, Known, Lines as BoardLines, OTHERS, Tab, Usage, read_live,
+    Board, Book, Change as BoardChange, Known, Lines as BoardLines, Tab, Usage, read_live,
 };
 pub use factory_reads::{FactoryReads, Said, Unread};
 pub use failure::{Failure, FailureKind, ReadError};

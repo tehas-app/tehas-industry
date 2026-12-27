@@ -24,18 +24,7 @@ fn host() -> (testing::TestDir, Layout, PathBuf) {
     (root, l, repo)
 }
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let at = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &at);
-        } else {
-            std::fs::copy(e.path(), &at).unwrap();
-        }
-    }
-}
+use testing::copy_tree as copy;
 
 /// What root's folder holds: none of the copies is left once each load
 /// is done with.

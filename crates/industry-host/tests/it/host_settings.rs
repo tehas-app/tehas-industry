@@ -29,18 +29,7 @@ pub fn facts() -> Facts {
     }
 }
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), t).unwrap();
-        }
-    }
-}
+use testing::copy_tree as copy;
 
 /// A host whose settings checkout is the example, already cloned.
 pub fn host() -> (testing::TestDir, Layout) {
@@ -58,7 +47,7 @@ pub fn host() -> (testing::TestDir, Layout) {
 }
 
 /// The example's main and backup endpoints, each with a token to ask for.
-fn with_servers(settings: &Path) {
+pub fn with_servers(settings: &Path) {
     let toml = settings.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     assert!(text.contains("\nservers = []\n"));

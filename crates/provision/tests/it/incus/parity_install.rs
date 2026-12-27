@@ -36,7 +36,7 @@ const CURRENT: &str = "/home/tehas/tehas/current";
 const CONFIG: &str = "/home/tehas/.config/tehas";
 
 /// A command as the factory's user in `cwd`, as create's `as_user` wrote it.
-fn user(cwd: &str, cmd: &str) -> String {
+pub fn user(cwd: &str, cmd: &str) -> String {
     // A limit in the machine comes first, the user's environment after it.
     let (limit, cmd) = match cmd.strip_prefix("timeout ") {
         Some(rest) => {

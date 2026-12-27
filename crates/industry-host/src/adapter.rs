@@ -18,7 +18,7 @@ use provision::create::{Runner, Step};
 use provision::layout::Layout;
 use settings::Settings;
 use settings::view::Named;
-use settings::view::{Place, RowId, credential_row, listener_of, row_id, rows};
+use settings::view::{Place, listener_of, rows};
 
 /// The name the release carries the adapter's files under at the top of
 /// the package: one uncompressed tar, so a host of 2.1, which puts in
@@ -1171,22 +1171,7 @@ pub fn adapter_unit_name(id: &str) -> String {
     provision::layout::adapter_unit_name(id)
 }
 
-/// Write a file when its contents differ. True when it changed.
-fn put(path: &Path, text: &str) -> Result<bool, String> {
-    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
-        return Ok(false);
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(true)
-}
-
-/// The credential host's socket, beside the rows'.
-pub fn credential_socket(l: &Layout) -> PathBuf {
-    sock_dir(l, credential_row().as_str()).join("console.sock")
-}
+use crate::machine::put;
 
 /// Whether a socket answers: someone has bound it. The check opens every
 /// row this way and says which do not answer.
@@ -1242,10 +1227,4 @@ fn systemctl(verb: &str, flags: &[&str], unit: &str) -> Vec<String> {
         .into_iter()
         .map(str::to_owned)
         .collect()
-}
-
-/// The id of one repository's row at one place, for the tests and the
-/// renderer alike.
-pub fn id_for(place: Place, repository: &str) -> RowId {
-    row_id(place, repository)
 }

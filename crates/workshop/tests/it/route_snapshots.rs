@@ -30,7 +30,6 @@ use hyper::body::Incoming;
 use hyper::header::HeaderMap;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
-use queue::{Epic, State, View};
 use redact::Secret;
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -44,7 +43,7 @@ use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::obeya::ObeyaAccess;
 
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path, item};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path};
 
 const CHAT: &str = "chat.example.org";
 const INDUSTRY: &str = LANDING;
@@ -71,26 +70,7 @@ const KEY: &str = "key-of-work-session";
 const SESSION: &str = "industry_session";
 const NONCE: &str = "industry_signin";
 
-/// Epic #1 with parts #2 and #3; loose #9 and #10.
-fn view() -> View {
-    let mut epics = BTreeMap::new();
-    epics.insert(
-        1,
-        Epic {
-            epic: 1,
-            title: "Maps".into(),
-            parts: vec![item(2, State::CanStart), item(3, State::NeedsApproval)],
-        },
-    );
-    let mut loose = BTreeMap::new();
-    loose.insert(9, item(9, State::CanStart));
-    loose.insert(10, item(10, State::CanStart));
-    View {
-        epics,
-        loose,
-        ..View::default()
-    }
-}
+use crate::web::view;
 
 fn fixture(name: &str) -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

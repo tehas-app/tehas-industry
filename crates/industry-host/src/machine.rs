@@ -203,7 +203,7 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
 }
 
 /// Write `path` when its contents differ. True when it changed.
-fn put(path: &Path, text: &str) -> Result<bool, String> {
+pub(crate) fn put(path: &Path, text: &str) -> Result<bool, String> {
     if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
         return Ok(false);
     }

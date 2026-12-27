@@ -100,9 +100,6 @@ pub const CHATS: [&str; 2] = ["assistant", "plugin"];
 /// chat is gone. Deprecated for removal in v3.0: from then the name is
 /// refused as any word off the grammar is.
 pub const GONE_CHAT: &str = "wizard";
-/// A call's seconds, of a 1.x tool.
-pub const TOOL_TIMEOUT: (u64, u64) = (1, 10);
-
 /// The fields of version 2, in the order of the table they come from
 /// (spec 2.2). A field outside this is refused.
 pub const FIELDS: [&str; 22] = [
