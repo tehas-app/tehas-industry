@@ -67,6 +67,9 @@ pub enum Refusal {
     TooLong(usize),
     /// The text holds what looks like a token, a key or a password.
     HoldsSecret,
+    /// It would name a repository that is private or not known where others
+    /// can read it.
+    NamesPrivate,
     /// The sender put another message under this key.
     KeyTaken,
     /// The receiver does not take it from this sender. The one word for every

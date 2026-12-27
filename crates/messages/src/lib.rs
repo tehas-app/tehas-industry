@@ -24,6 +24,8 @@
 //! `filing` writes to the code host once: what to do with a write whose
 //! answer was lost.
 //!
+//! `text` writes the issue and the comments, and `says` what a refusal says.
+//!
 //! `seen` makes one reading of what the ports answered, and `step` says how a
 //! reading of the asked factory moves a request on.
 
@@ -34,8 +36,10 @@ mod filing;
 mod names;
 mod put;
 mod request;
+mod says;
 mod seen;
 mod step;
+mod text;
 mod verdict;
 mod way;
 mod within;
@@ -49,8 +53,10 @@ pub use filing::{
 pub use names::{FactoryName, Id, Kind, Login, TicketRef};
 pub use put::{Key, Put, Receiver, Sender};
 pub use request::{Landed, Request, State};
+pub use says::says;
 pub use seen::{AskedReads, Reads};
 pub use step::{Asked, Issue, QUIET, Read, Reading, Step, UNCLEAR, Unclear, step};
+pub use text::{FILED_MAX, Filing, News, Token, Way, answer_text, names_private, request_text};
 pub use verdict::{Verdict, Why};
 pub use way::{
     Agents, Inbox, OnDone, Policy, Press, PrivateLine, Rights, Sending, TextSum, Visibility,
