@@ -53,7 +53,8 @@ use crate::toolchain::{self, Toolchain};
 pub use alone::{Alone, Keys, Renew, TURN, WAITS, alone, in_turn, lock_file};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
-pub(crate) use program::served_now;
+pub use program::{Handed, handed};
+pub(crate) use program::{served_now, stop_unhandled};
 pub use program::{
     AILS_SH, ANSWERS_SH, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers, PAST_PROXY_SH,
     PROGRAM, PROGRAM_USER, PastProxy, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH,
@@ -2527,6 +2528,9 @@ fn create_all<R: Runner>(
         bridge: bridge.into(),
     };
 
+    if on {
+        program::stop_unhandled(r, true, &mut cleared.stopped, say)?;
+    }
     forget_rows(r, l, s, say).map_err(Stop::Failed)?;
     let units = workshop_units(&settings_dir, &g.url, &origin, bridge.into(), &mills);
     c.puts.extend(units.into_iter().map(|(name, text)| Put {

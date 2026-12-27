@@ -239,6 +239,9 @@ pub fn apply<R: Runner>(
     }
     let answers = provision::layout::load(l).map_err(Stop::Settings)?;
     if answers.is_some_and(|a| a.names.is_some()) {
+        if s.workshop.is_some() {
+            crate::workshop::stop_unhandled(r, false, &mut false, say)?;
+        }
         return crate::workshop::names_again(r, l, held, loaded, say);
     }
     let _alone = names::settled(l, None, loaded, say)?;

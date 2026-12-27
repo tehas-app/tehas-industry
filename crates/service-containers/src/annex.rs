@@ -1342,6 +1342,7 @@ pub fn create<R: Runner>(
             if let Some(why) = taken {
                 return Err(Stop::Failed(why));
             }
+            crate::workshop::stop_unhandled(r, false, &mut false, say)?;
             let (bin, view) = program(r, l, spec, (rel, &release_key), pair, say)?;
             let files = service::puts(
                 &rec,

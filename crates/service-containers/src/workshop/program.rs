@@ -19,7 +19,7 @@ use super::{
 };
 use crate::machine::{self, Built, root, step, unless};
 use provision::create::{Runner, Step, run_steps};
-use provision::{Ended, Machines, STEP_BOUND, Target};
+use provision::{Ended, MachineState as _, Machines, Presence, STEP_BOUND, Target};
 use settings::bridge::ANNEXES_PORT;
 
 /// Who answers people at `[workshop] listen`.
@@ -1051,4 +1051,81 @@ pub fn people_wait<R: Runner>(r: &R) -> bool {
             .exec(&Target::Service(ON), &ask)
             .is_ok_and(|out| out.ended.ok())
     })
+}
+
+/// Whether the workshop in its container is handed its sockets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Handed {
+    Yes,
+    /// The container runs and the workshop is not: one of a release before
+    /// 2.3, or a `workshop create` ended on the way.
+    No,
+    /// There is no container.
+    NotThere,
+    /// The container is stopped, so nothing in it can be asked.
+    Stopped,
+    /// Nobody can tell, for this reason.
+    NoAnswer(String),
+}
+
+/// The one question that the settings check of an upgrade, `init`, `workshop
+/// create` and an annex's apply ask before they go by the sockets.
+pub fn handed<R: Runner>(r: &R) -> Handed {
+    match r.machines().state(&Target::Service(ON)) {
+        Err(why) => Handed::NoAnswer(why.to_string()),
+        Ok(Presence::Missing) => Handed::NotThere,
+        Ok(Presence::Stopped) => Handed::Stopped,
+        Ok(Presence::Running) => match is_handed(r) {
+            Ok(true) => Handed::Yes,
+            Ok(false) => Handed::No,
+            Err(why) => Handed::NoAnswer(why),
+        },
+    }
+}
+
+/// Stops a workshop that is not handed its sockets, before a run puts its first
+/// file: the unit of before would start this release's program without them. A
+/// container that is not there has none, and one that is stopped is asked once
+/// it runs, where the run `starts` it. `stopped` is set before the stop.
+pub(crate) fn stop_unhandled<R: Runner>(
+    r: &R,
+    starts: bool,
+    stopped: &mut bool,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let mut is = handed(r);
+    if starts && is == Handed::Stopped {
+        machine::started_steps(ON, "start it")
+            .and_then(|steps| run_steps(r, &steps, say))
+            .map_err(Stop::Failed)?;
+        is = match handed(r) {
+            Handed::Stopped => Handed::NoAnswer("it was started and is stopped again".to_owned()),
+            now => now,
+        };
+    }
+    match is {
+        Handed::Yes | Handed::NotThere | Handed::Stopped => Ok(()),
+        Handed::No => {
+            *stopped = true;
+            stop_steps()
+                .and_then(|steps| run_steps(r, &steps, say))
+                .map_err(Stop::Failed)
+        }
+        Handed::NoAnswer(why) => Err(Stop::Failed(format!(
+            "the workshop's container does not say whether the workshop has its sockets: {why}. \
+             The workshop was not changed; see that its container runs, then run this again"
+        ))),
+    }
+}
+
+/// The stop of [`stop_unhandled`]. A container that a run left half made has no
+/// unit of the workshop, and nothing to stop.
+fn stop_steps() -> Built<Vec<Step>> {
+    let unit = format!("{UNITS}/{WORKSHOP_UNIT}");
+    let stop = exec(
+        "stop the workshop, which is not handed its sockets: nobody is answered until sudo \
+         industry workshop create has gone through",
+        &argv_owners::systemd_argv("stop", &[], WORKSHOP_UNIT),
+    )?;
+    Ok(vec![unless(stop, ON, root(&["test", "!", "-e", &unit])?)])
 }
