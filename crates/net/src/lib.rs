@@ -10,7 +10,7 @@ mod listen;
 pub mod safe_hosts;
 mod unread;
 
-pub use connect::{Addrs, Https, Resolver, Tuning, https, https_only, https_tuned};
+pub use connect::{Addrs, Https, Resolver, Tuning, host_of, https, https_only, https_tuned};
 pub use listen::{
     CONNECTIONS_LEAST, HEAD_TIME, IDLE_TIME, Limits, MODEL_EACH, MODEL_MOST, REFUSAL_TIME,
     REFUSALS_MOST, RELAY_KEPT, RELAY_MOST, TOO_MANY, WORKSHOP_KEPT, WORKSHOP_MOST, refusal, serve,

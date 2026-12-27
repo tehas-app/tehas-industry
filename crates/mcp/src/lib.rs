@@ -30,7 +30,7 @@ use hyper_rustls::MaybeHttpsStream;
 use hyper_util::client::legacy::Client as HttpClient;
 use hyper_util::client::legacy::connect::dns::{GaiResolver, Name};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use net::Addrs;
+use net::{Addrs, host_of};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
@@ -575,17 +575,6 @@ impl tower_service::Service<Uri> for Bounded {
             }
         })
     }
-}
-
-/// The host of `dst` as an error names it: the brackets of a literal IPv6
-/// host are part of the URL, not of the name. As hyper-util's own
-/// `strip_ipv6_brackets` does it, on one read: a host with only one bracket
-/// keeps it.
-fn host_of(dst: &Uri) -> &str {
-    let raw = dst.host().unwrap_or("");
-    raw.strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(raw)
 }
 
 /// The port of `dst`, defaulting by scheme as `HttpConnector`'s own
