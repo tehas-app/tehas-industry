@@ -10,13 +10,13 @@ publish.workspace = true
 [dependencies]
 messages = { path = "../messages" }
 messages-store = { path = "../messages-store" }
-port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 tehas-ports.workspace = true
+ticket-text = { path = "../ticket-text" }
 
 [dev-dependencies]
+rusqlite.workspace = true
 testing = { path = "../testing" }
-tokio.workspace = true
 
 [lints]
 workspace = true

@@ -427,7 +427,7 @@ crate, `shared-inward`):
   (at step 9, as drawn, and site, for the logbook's Markdown; held by
   `workshop-sync-inward`, 0)
 - messages-pass (new; one pass over the messages): messages, messages-store,
-  port-site, queue (held by `messages-pass-inward`, 0). Nothing runs it yet
+  queue, ticket-text (held by `messages-pass-inward`, 0). Nothing runs it yet
 - industry-loop (crates/control renamed): decision, factory-api, queue,
   wire, settings, gateway, github-client (reviews, until I4), net
   (at step 14: as drawn less net, which nothing moved reads; held by

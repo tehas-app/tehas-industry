@@ -1131,11 +1131,11 @@ version = "0.1.0"
 dependencies = [
  "messages",
  "messages-store",
- "port-site",
  "queue",
+ "rusqlite",
  "tehas-ports",
  "testing",
- "tokio",
+ "ticket-text",
 ]
 
 [[package]]
