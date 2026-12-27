@@ -23,6 +23,7 @@ tokio.workspace = true
 tokio-rustls.workspace = true
 
 [dev-dependencies]
+mcp = { path = "../mcp" }
 testing = { path = "../testing", features = ["schema"] }
 # A paused clock for the client's times.
 tokio = { workspace = true, features = ["test-util"] }

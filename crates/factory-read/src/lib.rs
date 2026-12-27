@@ -25,7 +25,7 @@ pub use commands::{
     Cert, CertMade, CertPin, CertShow, CertSwitched, Key, KeyGone, KeyId, KeyList, KeyMade,
     KeyName, KeyRow, KeyState, KeysRemoved, Place, PortState, PortWord,
 };
-pub use pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
+pub use pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};
 pub use refusal::{Kind, Refusal};
 pub use time::running_id;
 

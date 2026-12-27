@@ -26,20 +26,37 @@ pub struct FactoryStatus {
     /// See [`FactoryStatus::is_fresh`].
     pub stale: bool,
     pub paused: Option<bool>,
+    /// Why the dispatcher starts nothing. None when nothing holds it, and
+    /// also when its last report is missing or old.
+    pub hold: Option<Hold>,
     pub limit: Option<StatusLimit>,
     pub repo: Option<String>,
-    /// How many issues are being planned.
+    /// How many issues are being planned. None is not known, and
+    /// [`FactoryStatus::answer`] says it as planning that was not read.
     pub planning: Option<u64>,
     /// The cycles, an empty list when none runs.
     pub cycles: Option<Vec<StatusCycle>>,
     /// The queue's counts.
     pub queue: Option<Queue>,
-    pub(crate) answer: StatusAnswer,
+    pub(crate) answer: Option<StatusAnswer>,
+}
+
+/// What holds every start of a factory.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Hold {
+    /// The reason as a word.
+    #[serde(default, deserialize_with = "shape::given")]
+    pub why: Option<String>,
+    /// The same in a line of the factory's own.
+    #[serde(default, deserialize_with = "shape::given")]
+    pub text: Option<String>,
 }
 
 impl FactoryStatus {
-    /// Whether a cycle builds. None when the answer names none and leaves
-    /// out a fact: it is never idle then.
+    /// Whether a cycle builds, by counts that can be more than ten minutes
+    /// old: ask [`FactoryStatus::is_fresh`] too before false is taken for idle
+    /// now. None when the answer names none and leaves out a fact: it is never
+    /// idle then.
     pub fn building(&self) -> Option<bool> {
         let runs = |c: &StatusCycle| c.running == Some(true);
         let counted = self.queue.as_ref().map(|q| q.building != Some(0));
@@ -57,23 +74,28 @@ impl FactoryStatus {
     }
 
     /// Whether nothing here speaks against a start: the answer is fresh and
-    /// whole, the factory is not paused and its limit lets a cycle start.
-    pub fn may_start(&self) -> bool {
+    /// whole, the health is `pass` or `warn`, the factory is not paused,
+    /// nothing holds its starts and its limit lets a cycle start. The factory
+    /// decides all the same: a hold is left out when its last report is
+    /// missing or old, and an issue can be held on its own.
+    pub fn nothing_stops_a_start(&self) -> bool {
         let limit_lets = self.limit.as_ref().is_some_and(|l| !l.stops());
-        self.is_fresh() && self.answer().is_some() && self.paused == Some(false) && limit_lets
+        let healthy = matches!(self.health.as_deref(), Some("pass" | "warn"));
+        self.is_fresh()
+            && self.answer().is_some()
+            && healthy
+            && self.paused == Some(false)
+            && self.hold.is_none()
+            && limit_lets
     }
 
     /// The answer as the readers of `factory_status` take it. None when it
     /// leaves out a fact those readers take for something: no cycles and no
     /// queue for nothing to do, no pause and no limit for a free start.
+    ///
+    /// Of the tool itself it is there always, as its readers have it today.
     pub fn answer(&self) -> Option<&StatusAnswer> {
-        let known = self.health.is_some()
-            && self.time.is_some()
-            && self.paused.is_some()
-            && self.limit.is_some()
-            && self.cycles.is_some()
-            && self.queue.is_some();
-        known.then_some(&self.answer)
+        self.answer.as_ref()
     }
 }
 
@@ -89,7 +111,9 @@ pub struct EventsPage {
     pub gaps: Vec<String>,
 }
 
-/// `/v1/runs`, its runs read as `T`.
+/// `/v1/runs`, its runs read as `T`. A run without an `ended` has no end on
+/// record. That never says that it still runs: a running cycle is in the
+/// status and is no run yet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunsPage<T> {
     pub runs: T,
@@ -131,6 +155,8 @@ pub(crate) struct StatusShape {
     pub(crate) stale: bool,
     #[serde(default, deserialize_with = "shape::given")]
     pub(crate) paused: Option<bool>,
+    #[serde(default, deserialize_with = "shape::given")]
+    pub(crate) hold: Option<Object<Hold>>,
     #[serde(default, deserialize_with = "shape::given")]
     pub(crate) limit: Option<Object<LimitShape>>,
     #[serde(default, deserialize_with = "shape::given")]

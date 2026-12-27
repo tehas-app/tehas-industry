@@ -215,7 +215,7 @@ fn the_full_samples_say_something() {
         (Some("pass"), Some(1))
     );
     assert_eq!(status.repo.as_deref(), Some("example/demo"));
-    assert!(status.stale && !status.is_fresh() && !status.may_start());
+    assert!(status.stale && !status.is_fresh() && !status.nothing_stops_a_start());
     assert_eq!(status.paused, Some(false));
     assert!(status.time.is_some() && !status.limit.as_ref().unwrap().stops());
     assert_eq!(status.building(), Some(true));
@@ -288,7 +288,7 @@ fn a_fact_left_out_is_not_known_and_frees_no_start() {
         Body::new(&bytes, MOST).unwrap().status().unwrap()
     };
     let status = read(&good);
-    assert!(status.is_fresh() && status.may_start());
+    assert!(status.is_fresh() && status.nothing_stops_a_start());
     assert_eq!(status.building(), Some(false));
 
     for (parent, lacks) in [
@@ -304,7 +304,10 @@ fn a_fact_left_out_is_not_known_and_frees_no_start() {
         let fields = answer.pointer_mut(parent).unwrap().as_object_mut().unwrap();
         assert!(fields.remove(lacks).is_some(), "no {lacks}");
         let status = read(&answer);
-        assert!(!status.may_start(), "a start is free without {lacks}");
+        assert!(
+            !status.nothing_stops_a_start(),
+            "a start is free without {lacks}"
+        );
         assert_eq!(status.building(), None, "idle without {lacks}");
         assert!(status.answer().is_none(), "whole without {lacks}");
         assert_eq!(status.is_fresh(), lacks != "time", "{lacks}");
@@ -319,11 +322,50 @@ fn a_fact_left_out_is_not_known_and_frees_no_start() {
         ("paused", json!(true)),
         ("limit", json!({"state": "expired"})),
         ("limit", json!({"state": "later"})),
+        ("status", json!("fail")),
+        ("status", json!("later")),
+        ("hold", json!({"why": "disk"})),
+        ("hold", json!({"text": "holding: the disk is full"})),
+        ("hold", json!({})),
     ] {
         let mut answer = good.clone();
         answer[field] = value;
-        assert!(!read(&answer).may_start(), "{field}");
+        assert!(!read(&answer).nothing_stops_a_start(), "{field}");
     }
+}
+
+/// A warning alone holds no start, and why a factory holds is read.
+#[test]
+fn a_hold_is_read_and_a_warning_is_none() {
+    let mut answer: Value = serde_json::from_slice(&answer("status.empty")).unwrap();
+    answer["status"] = json!("warn");
+    let read = |answer: &Value| {
+        let bytes = answer.to_string().into_bytes();
+        Body::new(&bytes, MOST).unwrap().status()
+    };
+    assert!(read(&answer).unwrap().nothing_stops_a_start());
+    answer["hold"] = json!({"why": "disk", "text": "holding: the disk is full"});
+    let hold = read(&answer).unwrap().hold.unwrap();
+    assert_eq!(hold.why.as_deref(), Some("disk"));
+    assert_eq!(hold.text.as_deref(), Some("holding: the disk is full"));
+    for damaged in [json!(null), json!("disk"), json!([]), json!({"why": 1})] {
+        answer["hold"] = damaged;
+        assert!(read(&answer).is_err(), "{}", answer["hold"]);
+    }
+}
+
+/// The view that prints says the planning as not read, and not as none.
+#[test]
+fn planning_left_out_is_said_as_not_read() {
+    let mut answer: Value = serde_json::from_slice(&answer("status.empty")).unwrap();
+    assert!(answer.as_object_mut().unwrap().remove("planning").is_some());
+    let bytes = answer.to_string().into_bytes();
+    let status = Body::new(&bytes, MOST).unwrap().status().unwrap();
+    assert_eq!(status.planning, None);
+    let lines = status.answer().unwrap().lines().unwrap();
+    assert_eq!(lines.planning, None, "an empty list says that none is");
+    let said = mcp::verbs::status_lines(&lines).unwrap();
+    assert!(said.iter().any(|l| l == "planning not read"), "{said:?}");
 }
 
 /// Two answers of the log route have no equal at the tool: a part before the

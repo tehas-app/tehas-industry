@@ -98,21 +98,38 @@ impl<'a> Body<'a> {
     pub fn status(&self) -> Result<FactoryStatus, Unread> {
         const ANSWER: &str = "status";
         let shape: StatusShape = self.read(ANSWER)?;
-        let answer: StatusAnswer = self.read(ANSWER)?;
+        let answer: StatusAnswer = match shape.planning {
+            Some(_) => self.read(ANSWER)?,
+            // The view that prints takes a count left out for no planning,
+            // and a null for one that was not read.
+            None => {
+                let mut fields: Map<String, Value> = self.read(ANSWER)?;
+                fields.insert("planning".to_owned(), Value::Null);
+                serde_json::from_value(Value::Object(fields))
+                    .map_err(|e| damaged(ANSWER, &e.to_string()))?
+            }
+        };
         // Both views are read here, so no reader meets an error of theirs.
         let status = answer.status().map_err(|e| damaged(ANSWER, &e))?;
         answer.lines().map_err(|e| damaged(ANSWER, &e))?;
+        let known = shape.status.is_some()
+            && shape.time.is_some()
+            && shape.paused.is_some()
+            && shape.limit.as_ref().is_some_and(|l| l.0.state.is_some())
+            && shape.cycles.is_some()
+            && shape.queue.is_some();
         Ok(FactoryStatus {
             health: shape.status.map(|s| s.0),
             time: shape.time,
             stale: shape.stale,
             paused: shape.paused,
+            hold: shape.hold.map(|h| h.0),
             limit: shape.limit.and_then(|l| l.0.state).map(|_| status.limit),
             repo: shape.repo,
             planning: shape.planning,
             cycles: shape.cycles.map(|_| status.cycles),
             queue: shape.queue.map(|_| status.queue),
-            answer,
+            answer: known.then_some(answer),
         })
     }
 
@@ -173,8 +190,8 @@ impl<'a> Body<'a> {
 
     /// `/v1/runs/{id}/logs/{file}`. A part whose `next` does not lie ahead
     /// of it does not read: its reader would go round in a circle. Nor does
-    /// one with text that stops before the log's end and names no `next`:
-    /// it would pass for the last.
+    /// one whose text does not end where the next part starts, or at the log's
+    /// end when there is none: what lies between would be lost without a word.
     pub fn log(&self) -> Result<LogPart, Unread> {
         let part: LogShape = self.read("log")?;
         let wrong = |detail| Err(damaged("log", detail));
@@ -185,8 +202,11 @@ impl<'a> Body<'a> {
             return wrong("its next part does not lie ahead");
         }
         let end = part.offset.saturating_add(part.text.len() as u64);
-        if part.next.is_none() && !part.text.is_empty() && end < part.size {
-            return wrong("it stops before its end and names no next part");
+        if part.next.is_some_and(|n| n != end) {
+            return wrong("its text does not end where the next part starts");
+        }
+        if part.next.is_none() && !part.text.is_empty() && end != part.size {
+            return wrong("it does not end with the log and names no next part");
         }
         Ok(LogPart {
             id: part.id.0,
@@ -229,9 +249,14 @@ impl fmt::Debug for Body<'_> {
 /// The error may quote the factory's own text, so only plain signs are kept
 /// of it.
 pub(crate) fn damaged(answer: &'static str, detail: &str) -> Unread {
-    let plain = |c: char| if matches!(c, ' '..='~') { c } else { '?' };
     Unread::Damaged {
         answer,
-        detail: detail.chars().take(DETAIL_MAX).map(plain).collect(),
+        detail: plain(detail),
     }
+}
+
+/// The start of a text of another program's, in plain signs.
+pub(crate) fn plain(text: &str) -> String {
+    let sign = |c: char| if matches!(c, ' '..='~') { c } else { '?' };
+    text.chars().take(DETAIL_MAX).map(sign).collect()
 }

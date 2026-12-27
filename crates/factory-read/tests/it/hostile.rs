@@ -16,7 +16,7 @@ fn read_all(bytes: &[u8]) -> Vec<String> {
     // What a caller asks of a good answer has errors of its own.
     let mut inner = Vec::new();
     let status = body.status().map(|s| {
-        let _ = (s.building(), s.may_start());
+        let _ = (s.building(), s.nothing_stops_a_start());
         if let Some(a) = s.answer() {
             inner.extend([a.status().err(), a.lines().err()]);
             let _ = (a.repo(), a.cycle_issues(), a.overview(), a.to_string());
@@ -190,8 +190,8 @@ fn a_damaged_answer_is_a_value_or_an_error() {
 #[test]
 fn a_texts_control_signs_come_as_given() {
     let text = "a\u{1b}[2J\u{202e}b\u{0}";
-    let part = json!({"api": 1, "id": "work-1-2", "file": "console", "size": 9, "offset": 0,
-                      "text": text});
+    let part = json!({"api": 1, "id": "work-1-2", "file": "console", "size": text.len(),
+                      "offset": 0, "text": text});
     let bytes = part.to_string().into_bytes();
     let log = Body::new(&bytes, MOST).unwrap().log().unwrap();
     assert_eq!(log.part.text.as_deref(), Some(text));
@@ -415,8 +415,10 @@ fn a_part_of_a_log_says_where_the_log_goes_on() {
         (0, 0, None, ""),
         // The size alone, as `bytes=0` gives it.
         (9, 0, None, ""),
-        // A sign that did not read as text is longer in the answer.
-        (9, 6, None, "\u{fffd}89"),
+        // The size, the offset and the next part count the bytes of the text
+        // as it is sent, a sign that did not read among them.
+        (11, 6, None, "\u{fffd}89"),
+        (11, 6, Some(10), "\u{fffd}8"),
     ] {
         assert!(part(size, offset, next, text), "{size} {offset} {next:?}");
     }
@@ -427,6 +429,11 @@ fn a_part_of_a_log_says_where_the_log_goes_on() {
         (9, 6, Some(3), "789"),
         (9, 0, Some(10), "123"),
         (9, 10, None, ""),
+        // 37 bytes would be lost, or the end read twice.
+        (100, 0, Some(40), "abc"),
+        (100, 0, Some(2), "abc"),
+        (11, 6, Some(8), "\u{fffd}8"),
+        (9, 6, None, "7890"),
         (u64::MAX, 1, None, "1"),
     ] {
         assert!(!part(size, offset, next, text), "{size} {offset} {next:?}");
