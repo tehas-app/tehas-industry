@@ -2656,6 +2656,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "work-orders-sync"
+version = "0.1.0"
+dependencies = [
+ "tehas-ports",
+ "testing",
+ "work-orders",
+]
+
+[[package]]
 name = "workshop"
 version = "0.1.0"
 dependencies = [
