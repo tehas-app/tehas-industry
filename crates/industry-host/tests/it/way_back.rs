@@ -355,16 +355,18 @@ fn a_way_back_that_cannot_start_the_workshop_at_its_end_fails() {
     way.all_are(OLD);
 }
 
-/// A container that does not start had no workshop to stop: the words do not
-/// say that this run stopped one.
+/// A container that does not start had no workshop to stop: where 2.3's create
+/// does not go through either, the words do not say that this run stopped one.
 #[test]
 fn a_container_that_does_not_start_stops_the_way_back() {
     let mut way = Way::new();
     way.h.port().machine(&workshop(), Presence::Stopped);
     let gone = Fault::Unreachable(Said::new("it does not start"));
     way.h.port().fail(Op::Start, Times::Always, gone);
+    way.h.answer("systemd-run", 5, "");
     let e = way.upgrade(OLD, true, None).unwrap_err();
     assert!(e.contains("it does not start"), "{e}");
+    assert!(e.contains("did not report starting again"), "{e}");
     assert_eq!(program_taken_down(&way.h), 0);
     assert!(!e.contains("was stopped"), "{e}");
     way.all_are(NEW);
