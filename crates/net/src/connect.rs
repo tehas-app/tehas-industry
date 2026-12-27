@@ -207,8 +207,9 @@ pub fn https_tuned(tuning: &Tuning) -> Https {
     Https::new(Resolver::system(), tuning)
 }
 
-/// The host of `dst` without an IPv6 literal's brackets.
-fn host_of(dst: &Uri) -> &str {
+/// The host of `dst` without an IPv6 literal's brackets, which are part of the
+/// URL and not of the name. A host with only one bracket keeps it.
+pub fn host_of(dst: &Uri) -> &str {
     let raw = dst.host().unwrap_or("");
     raw.strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))

@@ -1014,7 +1014,8 @@ pub fn caddyfile_split(
 const DROPIN: &str = "# Written by industry init.\n[Unit]\nStartLimitIntervalSec=0\n\n\
 [Service]\nRestart=on-failure\nRestartSec=5s\nTimeoutStopSec=5s\n";
 
-fn put(path: &Path, text: &str) -> Result<bool, String> {
+/// Write `path` when its contents differ. True when it changed.
+pub fn put(path: &Path, text: &str) -> Result<bool, String> {
     if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
         return Ok(false);
     }

@@ -91,20 +91,7 @@ fn pem_of_base64(b64: &str) -> Result<String, String> {
 /// `repo` as its owner and name, each only letters, digits and `-_.`, so
 /// either can go into a URL path as it is.
 pub(crate) fn split_repo(repo: &str) -> Result<(&str, &str), String> {
-    match repo.split_once('/') {
-        Some((owner, name)) if repo_part(owner) && repo_part(name) => Ok((owner, name)),
-        _ => Err("a repository is owner/name".to_owned()),
-    }
-}
-
-/// Whether `s` is one half of `owner/name`: letters, digits and `-_.`, not
-/// empty and not a dot or dot-dot.
-fn repo_part(s: &str) -> bool {
-    !s.is_empty()
-        && s != "."
-        && s != ".."
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    queue::split_repo(repo).map_err(|_| "a repository is owner/name".to_owned())
 }
 
 /// What a minted token may reach: the repositories of the installation it

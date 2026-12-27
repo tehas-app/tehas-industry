@@ -5,17 +5,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::common::host_under;
 use fleet::rollout::{self, HELD, Holder, LOCK, Locked};
 use provision::layout::Layout;
 use testing::TestDir;
-
-/// A host under `dir` with the fleet state directory made, as
-/// `industry init` makes it.
-fn host(dir: &Path) -> Layout {
-    let l = Layout::under(dir);
-    std::fs::create_dir_all(l.fleet()).unwrap();
-    l
-}
 
 fn holder(pid: u32, since: i64) -> Holder {
     Holder {
@@ -28,7 +21,7 @@ fn holder(pid: u32, since: i64) -> Holder {
 #[test]
 fn the_lock_lives_in_the_fleet_state_directory_under_the_root() {
     let dir = TestDir::new("fleet-lock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let _held = rollout::take(&l, &holder(7, 100)).unwrap();
     assert!(
         dir.join("var/lib/industry/state/fleet/fleet.lock")
@@ -55,7 +48,7 @@ fn its_name_is_apart_from_the_other_locks() {
 #[test]
 fn a_second_take_is_refused_naming_the_holder_and_the_unit() {
     let dir = TestDir::new("fleet-lock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let _held = rollout::take(&l, &holder(4242, 1_800_000_000)).unwrap();
     let e = rollout::take(&l, &holder(1, 2)).unwrap_err();
     let Locked::Held {
@@ -82,7 +75,7 @@ fn a_second_take_is_refused_naming_the_holder_and_the_unit() {
 #[test]
 fn a_record_that_cannot_be_read_still_refuses() {
     let dir = TestDir::new("fleet-lock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let _held = rollout::take(&l, &holder(9, 9)).unwrap();
     // As a holder that died halfway through its record would leave it.
     std::fs::write(l.fleet().join(LOCK), "industry=teh").unwrap();
@@ -100,7 +93,7 @@ fn a_record_that_cannot_be_read_still_refuses() {
 #[test]
 fn a_dropped_lock_is_free_and_the_next_take_rewrites_the_record() {
     let dir = TestDir::new("fleet-lock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     drop(rollout::take(&l, &holder(1, 1)).unwrap());
     let _held = rollout::take(&l, &holder(2, 2)).unwrap();
     assert_eq!(
@@ -125,7 +118,7 @@ fn a_missing_state_directory_fails_and_is_not_made() {
 #[test]
 fn a_bad_industry_name_takes_nothing() {
     let dir = TestDir::new("fleet-lock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let bad = Holder {
         industry: "../x".to_owned(),
         pid: 1,
@@ -189,7 +182,7 @@ fn helper_holds_the_lock_until_it_ends() {
 #[test]
 fn a_process_that_dies_holding_the_lock_strands_nothing() {
     let dir = TestDir::new("fleet-lock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",

@@ -1109,18 +1109,11 @@ pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
 /// The project a clone's `origin` names, as the first of `sites` that
 /// reads the remote back names it (`Site::project_of`): a site answers for
 /// the remotes of its own host alone. `remote` is what `git remote get-url`
-/// prints. Err, in plain words that leave the remote out, since it may
-/// carry a credential: it is no git remote, or no site names a project of
-/// it, so nothing is read from it (fail closed).
-pub async fn project_of_origin(sites: Vec<Arc<dyn Site>>, remote: &str) -> Result<String, String> {
-    ask_origin(sites, origin_remote(remote)?).await
-}
-
-/// The project a clone's `origin` names, asked of `sites` as
-/// [`project_of_origin`] asks, and asked again every `every` while no site
-/// names it. A site names nothing while its adapter is not up, as on a
-/// host's start, so that answer is not the last word. `say` is told the
-/// reason it waits, once while it stands. Err only for a line that is no
+/// prints. Asked again every `every` while no site names it: a site names
+/// nothing while its adapter is not up, as on a host's start, so that
+/// answer is not the last word. `say` is told the reason it waits, once
+/// while it stands, in plain words that leave the remote out, since it may
+/// carry a credential. Err, in such words too, only for a line that is no
 /// git remote, which no second ask makes one.
 pub async fn project_of_origin_kept(
     sites: Vec<Arc<dyn Site>>,

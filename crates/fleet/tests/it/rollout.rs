@@ -3,8 +3,8 @@
 
 use std::cell::RefCell;
 use std::io;
-use std::path::Path;
 
+use crate::common::host_under;
 use fleet::rollout::{self, Holder, Locked, Step, Stopped};
 use fleet::{Output, Runner};
 use provision::layout::Layout;
@@ -81,12 +81,6 @@ impl Runner for Fake {
     }
 }
 
-fn host(dir: &Path) -> Layout {
-    let l = Layout::under(dir);
-    std::fs::create_dir_all(l.fleet()).unwrap();
-    l
-}
-
 fn me() -> Holder {
     Holder {
         industry: "tehas".to_owned(),
@@ -118,7 +112,7 @@ fn free(l: &Layout) -> bool {
 #[test]
 fn every_step_runs_under_the_lock_and_it_is_free_after() {
     let dir = TestDir::new("fleet-rollout");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let fake = Fake::new(&l);
     let mut said = Vec::new();
     rollout::run(&fake, &l, &me(), &steps(), &mut |s| said.push(s.to_owned())).unwrap();
@@ -134,7 +128,7 @@ fn every_step_runs_under_the_lock_and_it_is_free_after() {
 #[test]
 fn a_refused_step_stops_the_run_and_lets_the_lock_go() {
     let dir = TestDir::new("fleet-rollout");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let mut fake = Fake::new(&l);
     fake.fails.push(("move", 3));
     let e = rollout::run(&fake, &l, &me(), &steps(), &mut |_| {}).unwrap_err();
@@ -153,7 +147,7 @@ fn a_refused_step_stops_the_run_and_lets_the_lock_go() {
 #[test]
 fn a_step_that_cannot_start_is_refused_and_lets_the_lock_go() {
     let dir = TestDir::new("fleet-rollout");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let mut fake = Fake::new(&l);
     fake.missing.push("factory");
     let e = rollout::run(&fake, &l, &me(), &steps(), &mut |_| {}).unwrap_err();
@@ -167,7 +161,7 @@ fn a_step_that_cannot_start_is_refused_and_lets_the_lock_go() {
 #[test]
 fn a_failed_check_stops_the_run_and_lets_the_lock_go() {
     let dir = TestDir::new("fleet-rollout");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let mut fake = Fake::new(&l);
     fake.fails.push(("look", 1));
     let e = rollout::run(&fake, &l, &me(), &steps(), &mut |_| {}).unwrap_err();
@@ -186,7 +180,7 @@ fn a_failed_check_stops_the_run_and_lets_the_lock_go() {
 #[test]
 fn a_held_lock_runs_nothing_and_exits_75() {
     let dir = TestDir::new("fleet-rollout");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let _held = rollout::take(&l, &other()).unwrap();
     let fake = Fake::new(&l);
     let e = rollout::run(&fake, &l, &me(), &steps(), &mut |_| {}).unwrap_err();
@@ -261,7 +255,7 @@ fn without_why(e: Stopped) -> (Stopped, String) {
 #[test]
 fn an_unlock_mid_step_stops_the_run_at_the_next_boundary_with_no_factory_drained() {
     let dir = TestDir::new("fleet-rollout");
-    let l = host(&dir);
+    let l = host_under(&dir);
     std::fs::write(l.plan_file(), PLAN).unwrap();
     let t = fleet::approval::sign(&key(), PLAN, SHOWN);
     let clock = RefCell::new(SHOWN + 1);
@@ -309,7 +303,7 @@ fn an_unlock_mid_step_stops_the_run_at_the_next_boundary_with_no_factory_drained
 #[test]
 fn an_expired_ticket_stops_the_run_the_same_way() {
     let dir = TestDir::new("fleet-rollout");
-    let l = host(&dir);
+    let l = host_under(&dir);
     std::fs::write(l.plan_file(), PLAN).unwrap();
     let t = fleet::approval::sign(&key(), PLAN, SHOWN);
     let clock = std::rc::Rc::new(RefCell::new(SHOWN + 1));
@@ -345,7 +339,7 @@ fn t_expires() -> fleet::Seconds {
 #[test]
 fn an_unlock_before_the_start_runs_nothing() {
     let dir = TestDir::new("fleet-rollout");
-    let l = host(&dir);
+    let l = host_under(&dir);
     std::fs::write(l.plan_file(), PLAN).unwrap();
     let t = fleet::approval::sign(&key(), PLAN, SHOWN);
     let clock = RefCell::new(SHOWN + 1);
@@ -372,7 +366,7 @@ fn an_unlock_before_the_start_runs_nothing() {
 #[test]
 fn a_holding_approval_runs_every_step() {
     let dir = TestDir::new("fleet-rollout");
-    let l = host(&dir);
+    let l = host_under(&dir);
     std::fs::write(l.plan_file(), PLAN).unwrap();
     let t = fleet::approval::sign(&key(), PLAN, SHOWN);
     let clock = RefCell::new(SHOWN + 1);

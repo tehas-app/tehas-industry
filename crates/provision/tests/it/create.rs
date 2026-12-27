@@ -469,9 +469,9 @@ impl provision::releases::RoadPort for CredCaused {
 
 /// The fake world's credential port, logging the road calls it answers,
 /// in their order, into the law's shared log.
-struct CredLogged {
-    inner: FakeSite,
-    log: Arc<Mutex<Vec<String>>>,
+pub struct CredLogged {
+    pub inner: FakeSite,
+    pub log: Arc<Mutex<Vec<String>>>,
 }
 
 impl Reports for CredLogged {
