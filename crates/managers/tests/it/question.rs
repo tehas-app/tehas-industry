@@ -260,6 +260,8 @@ fn a_choice_belongs_to_its_question() {
     other.no = MatterNo::new(2).unwrap();
     let not = Err(Refusal::NotItsMatter);
     assert_eq!(pressed(&question(1), Some(&other), 1), not);
+    // Another question about the same matter.
+    assert_eq!(pressed(&question(2), Some(&m), 1), not);
     assert_eq!(pressed(&question(1), None, 1), not);
     for about in others() {
         let q = plain(about);

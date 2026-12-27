@@ -1,11 +1,13 @@
 //! What people keep reversing goes back to propose.
 
 use managers::{
-    Action, By, Did, Manager, REVERSALS_WITHIN, Record, Subject, step_back_due, stepped_back,
+    Action, By, Did, Manager, REVERSALS_WITHIN, Record, Refusal, Rights, Subject, may_restore,
+    step_back_due, stepped_back,
 };
+use messages::Login;
 use tehas_ports::At;
 
-use crate::support::{no, on_ticket, person, project, record};
+use crate::support::{all_rights, factory, no, on_ticket, person, project, record};
 
 const DAY: i64 = 24 * 60 * 60;
 
@@ -152,6 +154,30 @@ fn only_a_person_restores() {
         s.0.reverse();
         assert_eq!(stepped_back(&s.0), want, "{by:?}");
     }
+}
+
+#[test]
+fn who_answers_for_the_manager_restores() {
+    let (web, accept) = accepting();
+    let port = Rights {
+        approves: [(factory("port"), true)].into(),
+        industry: Some(true),
+    };
+    let mut s = Story::default();
+    let may = |s: &Story, who: &str, rights: &Rights| {
+        let who = Login::new(who).unwrap();
+        may_restore(&who, rights, &web, accept, &s.0)
+    };
+    let nothing = Err(Refusal::NothingToRestore);
+    assert_eq!(may(&s, "alice", &all_rights()), nothing);
+    s.mode(By::Industry, Did::StepBack);
+    assert_eq!(may(&s, "alice", &all_rights()), Ok(()));
+    let not = Err(Refusal::MayNotUndo);
+    assert_eq!(may(&s, "helper[bot]", &all_rights()), not);
+    assert_eq!(may(&s, "alice", &port), not);
+    assert_eq!(may(&s, "alice", &Rights::default()), not);
+    s.mode(alice(), Did::Restore);
+    assert_eq!(may(&s, "alice", &all_rights()), nothing);
 }
 
 #[test]

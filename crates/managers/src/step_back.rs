@@ -4,9 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use messages::Login;
 use tehas_ports::At;
 
-use crate::{Action, By, Did, Manager, Record, RecordNo, Subject};
+use crate::{Action, By, Did, Manager, Record, RecordNo, Refusal, Rights, Subject, answers_for};
 
 /// The reversals that step an action back.
 pub const REVERSALS: usize = 2;
@@ -59,6 +60,24 @@ pub fn step_back_due(records: &[Record]) -> Vec<(Manager, Action)> {
         .filter(|(of, at)| !back.contains(of) && close(at.clone()))
         .map(|(of, _)| of)
         .collect()
+}
+
+/// Whether `who` may give `action` back to `manager`, with all records: a
+/// person who could have answered for that manager, once it stepped back.
+pub fn may_restore(
+    who: &Login,
+    rights: &Rights,
+    manager: &Manager,
+    action: Action,
+    records: &[Record],
+) -> Result<(), Refusal> {
+    if !answers_for(who, rights, manager) {
+        return Err(Refusal::MayNotUndo);
+    }
+    if !stepped_back(records).contains(&(manager.clone(), action)) {
+        return Err(Refusal::NothingToRestore);
+    }
+    Ok(())
 }
 
 /// Whether [`REVERSALS`] of these times fall within [`REVERSALS_WITHIN`].

@@ -4,7 +4,7 @@ use messages::TicketRef;
 use queue::Order;
 
 use crate::record::{founded, in_step};
-use crate::{Action, By, Did, Now, Record, Refusal, Subject, same_order};
+use crate::{Action, By, Did, Now, Record, Refusal, Rights, Subject, answers_for, same_order};
 
 /// What undoing a decision comes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,16 +19,26 @@ pub enum UndoWay {
     AskPerson(&'static str),
 }
 
-/// Whether `who` may undo `r`: a person any decision, a manager only its own.
+/// Whether `who` may undo `r`: a manager only its own, and a person
+/// what they could have answered.
 /// A decision a person agreed to is that person's. Each is undone once: what
 /// somebody did since is not the decision's any more.
-pub fn may_undo(who: &By, r: &Record, later: &[Record]) -> Result<(), Refusal> {
+pub fn may_undo(who: &By, rights: &Rights, r: &Record, later: &[Record]) -> Result<(), Refusal> {
     if !matches!(r.did, Did::Action(_)) || !founded(r) {
         return Err(Refusal::NothingToUndo);
     }
-    let own = matches!(who, By::Manager(_)) && *who == r.by;
-    if !own && !who.is_person() {
-        return Err(Refusal::NotItsOwn);
+    match who {
+        By::Manager(_) if *who == r.by => {}
+        By::Person(login) => {
+            let of = match &r.by {
+                By::Manager(manager) => Some(manager),
+                _ => r.proposed_by.as_ref(),
+            };
+            if !of.is_some_and(|m| answers_for(login, rights, m)) {
+                return Err(Refusal::MayNotUndo);
+            }
+        }
+        By::Manager(_) | By::Industry => return Err(Refusal::NotItsOwn),
     }
     if later.iter().any(|l| l.did == Did::Undo(r.no)) {
         return Err(Refusal::UndoneBefore);
@@ -39,8 +49,14 @@ pub fn may_undo(who: &By, r: &Record, later: &[Record]) -> Result<(), Refusal> {
 /// How `who` undoes `r`, with the records after it and what is there now. The
 /// caller asks before it writes the undoing, and keeps the way with it: once
 /// the undoing is among `later`, there is nothing more to undo.
-pub fn undo(who: &By, r: &Record, later: &[Record], now: &Now) -> Result<UndoWay, Refusal> {
-    may_undo(who, r, later)?;
+pub fn undo(
+    who: &By,
+    rights: &Rights,
+    r: &Record,
+    later: &[Record],
+    now: &Now,
+) -> Result<UndoWay, Refusal> {
+    may_undo(who, rights, r, later)?;
     Ok(match &r.on {
         Subject::Order { before, after, .. } => match now {
             Now::Order(order, view) if same_order(after, order, view) => {

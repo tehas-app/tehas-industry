@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 
 use managers::{
     About, Action, By, Charter, Did, Grounds, Manager, Matter, MatterNo, MatterState, QuestionNo,
-    RawManagers, RawSeat, Reason, Record, RecordNo, Subject, ticket_sums,
+    RawManagers, RawSeat, Reason, Record, RecordNo, Rights, Subject, ticket_sums,
 };
 use messages::{FactoryName, Login, TicketRef};
 use queue::{Epic, Item, Move, Order, Pin, State, View};
@@ -109,15 +109,19 @@ pub fn on_order() -> Subject {
     }
 }
 
+pub fn on_plan() -> Subject {
+    Subject::Between {
+        text: Sha256::new("a".repeat(64)).unwrap(),
+    }
+}
+
 /// One subject of each sort.
 pub fn subjects() -> Vec<Subject> {
     vec![
         on_ticket("A title", "Words."),
         on_change("abcdef1"),
         on_order(),
-        Subject::Between {
-            text: Sha256::new("a".repeat(64)).unwrap(),
-        },
+        on_plan(),
         Subject::Mode {
             manager: project("web"),
             action: Action::OrderFactory,
@@ -170,6 +174,14 @@ fn proposer(by: &By, did: Did) -> Option<Manager> {
     }
 }
 
+/// The rights of one who answers for every manager of these tests.
+pub fn all_rights() -> Rights {
+    Rights {
+        approves: ["web", "port"].map(|f| (factory(f), true)).into(),
+        industry: Some(true),
+    }
+}
+
 /// A record made `n` seconds after the epoch, `n` being its number too.
 pub fn record(n: u64, by: By, did: Did, on: Subject) -> Record {
     Record {
@@ -192,6 +204,7 @@ pub fn matter(action: Action, on: Subject) -> Matter {
         action,
         on,
         why: Reason::new("the port waits for it").unwrap(),
+        question: QuestionNo::new(1),
         state: MatterState::Proposed,
     }
 }

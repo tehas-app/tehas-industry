@@ -36,12 +36,13 @@ pub use charter::{Charter, Problem, RawManagers, RawSeat, Seat, Wrong, charter, 
 pub use matter::{Event, Matter, MatterState, Opening, open, step};
 pub use names::{About, Manager, MatterNo, QuestionNo, RecordNo, is_person};
 pub use question::{
-    Audience, CHOICES, Press, Question, Rights, check_question, chosen, disputed, may_answer, next,
+    Audience, CHOICES, Press, Question, Rights, answers_for, check_question, chosen, disputed,
+    may_answer, next,
 };
 pub use record::{
     By, Did, Grounds, Holds, Now, REASON_MAX, Reason, Record, Subject, holds, same_order,
     ticket_sums,
 };
 pub use refusal::Refusal;
-pub use step_back::{REVERSALS, REVERSALS_WITHIN, step_back_due, stepped_back};
+pub use step_back::{REVERSALS, REVERSALS_WITHIN, may_restore, step_back_due, stepped_back};
 pub use undo::{UndoWay, may_undo, undo};

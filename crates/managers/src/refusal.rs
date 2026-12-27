@@ -8,6 +8,10 @@ pub enum Refusal {
     NotItsOwn,
     /// The record did nothing that can be undone.
     NothingToUndo,
+    /// This person could not have answered for the manager.
+    MayNotUndo,
+    /// The action did not step back.
+    NothingToRestore,
     /// The decision was undone before.
     UndoneBefore,
     /// The question does not have 2 to 4 choices, or two read the same.
@@ -46,6 +50,8 @@ impl fmt::Display for Refusal {
             }
             Refusal::NoSuchChoice => "the question has no such choice",
             Refusal::NotItsMatter => "the question is about another matter",
+            Refusal::MayNotUndo => "this person does not answer for the manager",
+            Refusal::NothingToRestore => "the action did not step back",
             Refusal::UndoneBefore => "the decision was undone before",
             Refusal::WrongAudience => "the question goes to those who answer its manager",
             Refusal::Ended => "the question waits for no answer any more",

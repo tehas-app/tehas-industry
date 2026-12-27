@@ -122,14 +122,25 @@ pub fn next<'a>(open: &'a [Question], to: &Audience) -> Option<&'a Question> {
         .or_else(|| mine().min_by_key(|q| (Reverse(q.blocks.len()), q.asked, q.no)))
 }
 
-/// Whether the person `who`, with these rights, may answer `q`: one that can
-/// be put and has not ended. An app is no person.
-pub fn may_answer(q: &Question, who: &Login, rights: &Rights) -> bool {
-    let right = match &q.to {
+/// Whether `who` is a person who answers for `manager`, by these rights. Who
+/// may answer its questions may also undo its decisions, and give back what
+/// stepped back: this is the one place that says who.
+pub fn answers_for(who: &Login, rights: &Rights, manager: &Manager) -> bool {
+    has_right(who, rights, &Audience::of(manager))
+}
+
+fn has_right(who: &Login, rights: &Rights, to: &Audience) -> bool {
+    let right = match to {
         Audience::Factory(factory) => rights.approves.get(factory).copied(),
         Audience::Industry => rights.industry,
     };
-    q.ended.is_none() && check_question(q).is_ok() && is_person(who) && right == Some(true)
+    is_person(who) && right == Some(true)
+}
+
+/// Whether the person `who`, with these rights, may answer `q`: one that can
+/// be put and has not ended. An app is no person.
+pub fn may_answer(q: &Question, who: &Login, rights: &Rights) -> bool {
+    q.ended.is_none() && check_question(q).is_ok() && has_right(who, rights, &q.to)
 }
 
 /// What a press on `q` did, or why it does nothing. `matter` is the one the
@@ -166,7 +177,9 @@ pub fn chosen(q: &Question, matter: Option<&Matter>, press: &Press) -> Result<Di
 
 /// Whether the manager that asks `q` is the one of `m`, and may want it.
 fn asks(q: &Question, m: &Matter) -> bool {
-    q.from.as_ref() == Some(&m.manager) && fits(&m.manager, m.action, &m.on)
+    m.question == Some(q.no)
+        && q.from.as_ref() == Some(&m.manager)
+        && fits(&m.manager, m.action, &m.on)
 }
 
 /// What a person is asked after the cycle on `by` refused what `record` told
