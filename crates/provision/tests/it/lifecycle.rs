@@ -12949,14 +12949,9 @@ fn nothing_was_touched(u: &Crossing) {
     assert_eq!(u.state, Ok(Machine::Running), "the factory keeps running");
 }
 
-/// The crossing this release does not take: a factory that ran plain, its
-/// settings naming the pair, is refused before the bump as a settings
-/// refusal, exit 78, the factory's name opening the sentence that says
-/// the release does not move a running factory to the gateway, what to do
-/// instead, and that nothing was changed. The factory keeps running.
-#[tokio::test]
-async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keeps_running() {
-    let u = crossing(Some("TEHAS_MAX_CYCLES=3\n")).await;
+/// The refusal of a plain factory whose settings name the pair: a settings
+/// refusal that says what to do, and nothing touched.
+fn the_crossing_was_refused(u: &Crossing) {
     assert_eq!(
         u.code, 78,
         "a settings refusal, having written nothing: {}",
@@ -12985,7 +12980,18 @@ async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keep
         "(iii) nothing was changed: {}",
         u.e
     );
-    nothing_was_touched(&u);
+    nothing_was_touched(u);
+}
+
+/// The crossing this release does not take: a factory that ran plain, its
+/// settings naming the pair, is refused before the bump as a settings
+/// refusal, exit 78, the factory's name opening the sentence that says
+/// the release does not move a running factory to the gateway, what to do
+/// instead, and that nothing was changed. The factory keeps running.
+#[tokio::test]
+async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keeps_running() {
+    let u = crossing(Some("TEHAS_MAX_CYCLES=3\n")).await;
+    the_crossing_was_refused(&u);
 }
 
 /// The factory already on the road is asked its lines with the other
@@ -13116,35 +13122,7 @@ async fn an_instance_env_that_cannot_be_read_stops_the_upgrade_and_says_the_read
 async fn a_plain_factory_that_runs_the_target_tag_and_names_the_pair_is_refused_before_the_bump_and_keeps_running()
  {
     let u = crossing_at(Some("TEHAS_MAX_CYCLES=3\n")).await;
-    assert_eq!(
-        u.code, 78,
-        "a settings refusal, having written nothing: {}",
-        u.e
-    );
-    assert!(
-        u.e.starts_with("a: "),
-        "the factory's name opens it: {}",
-        u.e
-    );
-    assert!(
-        u.e.contains("does not move a running factory to the gateway"),
-        "(i) the release does not carry it over: {}",
-        u.e
-    );
-    assert!(
-        u.e.contains(
-            "take adapter_client_cert, adapter_client_key and adapter_spki out of \
-             factories/a/factory.toml"
-        ) && u.e.contains("key of the adapter's app"),
-        "(ii) what to do, and what the upgrade then keeps: {}",
-        u.e
-    );
-    assert!(
-        u.e.contains("no bump, no drain, no archive, no push"),
-        "(iii) nothing was changed: {}",
-        u.e
-    );
-    nothing_was_touched(&u);
+    the_crossing_was_refused(&u);
 }
 
 /// The exception of the resumed upgrade is its machine's four lines, never
