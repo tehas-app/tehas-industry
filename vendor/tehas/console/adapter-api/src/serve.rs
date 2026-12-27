@@ -52,9 +52,9 @@ use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 use crate::words::{dns_name, unservable, Cause, Fault, Keys, Stamp};
 
-/// The host's wall clock, seconds since the epoch: the component keeps no
-/// clock of its own, so the call's deadline is read here and in the shim.
-fn now_secs() -> i64 {
+/// The host's wall clock, seconds since the epoch, for the whole crate: the
+/// component keeps none (10.2, "time is call input"), so the host reads it.
+pub(crate) fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))

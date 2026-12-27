@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.3.0-beta.3"
+version = "2.3.0-rc.1"
 dependencies = [
  "chrono",
  "serde",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.3.0-beta.3"
+version = "2.3.0-rc.1"
 dependencies = [
  "base64",
  "chrono",

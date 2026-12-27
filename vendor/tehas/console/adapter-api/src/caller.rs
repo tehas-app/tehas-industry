@@ -443,21 +443,6 @@ impl Connection {
             .map(|(end, _)| end)
     }
 
-    /// One call whose answer may come with a stream (10.2, typed
-    /// streams): the bytes of its `chunk` frames, in order, beside the
-    /// call's one `end`. Every chunk is acked for its credit as it comes.
-    pub fn streamed(
-        &mut self,
-        port: Port,
-        method: &str,
-        args: Vec<(String, Item)>,
-        until: Option<At>,
-        deadline: Option<At>,
-        renew: Renewer<'_>,
-    ) -> Result<(End, Vec<u8>), Outcome> {
-        self.stream(port, method, args, (until, deadline), renew, None)
-    }
-
     /// The call with the stream's own bound added: where the call named
     /// one, bytes past it end the read there; where the call gave a
     /// destination writer, each `chunk` frame's bytes are written through
@@ -496,8 +481,8 @@ impl Connection {
     /// `chunk` go through the bound's writer as the frame is read, or are
     /// gathered where it names none, and never past its `max_bytes`. A
     /// caller that passes a stream on as it comes (the forge supervisor)
-    /// calls this, never [`Connection::streamed`], which holds no bound,
-    /// and never [`Connection::call`], which drops the stream's bytes.
+    /// calls this, never [`Connection::call`], which drops the stream's
+    /// bytes.
     pub fn stream(
         &mut self,
         port: Port,
