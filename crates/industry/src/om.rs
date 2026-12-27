@@ -289,9 +289,13 @@ impl Failed {
         )
     }
 
-    /// Whether the look did not see all there is.
+    /// Whether the look did not see all there is: more than its bound, or a
+    /// text too large to read whole.
     fn cut(&self) -> bool {
-        self.outcome == Some(Outcome::Unread(Unread::Cut))
+        matches!(
+            self.outcome,
+            Some(Outcome::Unread(Unread::Cut | Unread::TooLarge))
+        )
     }
 }
 
@@ -495,10 +499,11 @@ pub async fn intake<T: Tracker>(
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
             .map(|at| at.timestamp());
         let asked = clock();
-        // A time ahead of the clock says nothing of when the write began:
-        // the look has no start to narrow by, and the wait begins now.
+        // For a time ahead of the clock the wait begins now. One further
+        // ahead than the clocks may differ says nothing of when the write
+        // began, so the look has no start to narrow by.
         let ahead = begun.is_some_and(|at| at > asked);
-        let since = begun.filter(|_| !ahead);
+        let since = begun.filter(|at| *at <= asked.saturating_add(SKEW));
         let waits = may_still_land(begun.map(|at| at.min(asked)), asked);
         if state.pending.contains_key(&d.fingerprint) && !state.issues.contains_key(&d.fingerprint)
         {

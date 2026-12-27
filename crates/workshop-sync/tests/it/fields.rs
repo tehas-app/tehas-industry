@@ -425,7 +425,7 @@ async fn a_type_refused_for_one_ticket_leaves_the_rest_of_the_pass() {
         assert_eq!(r.written, [3, 5]);
         assert_eq!(
             r.refused,
-            ["The code host refused the type of #3; not tried again until #3 changes"]
+            ["The code host refused the type of #3; tried again when #3 changes, or within a day"]
         );
         // The link changed #3, so its type is tried once more, and then not.
         p.keep(&mut refused, NOW + 120).await.unwrap();
@@ -480,7 +480,7 @@ async fn a_refusal_before_an_outage_is_said() {
     assert!(ended.why.contains("the fields of #6"), "{ended:?}");
     assert_eq!(
         ended.refused,
-        ["The code host refused the type of #5; not tried again until #5 changes"]
+        ["The code host refused the type of #5; tried again when #5 changes, or within a day"]
     );
 }
 
@@ -512,7 +512,7 @@ async fn refused_retractions_leave_the_budget_to_the_tickets_after_them() {
     assert_eq!(r.refused.len(), queue::WRITES_PER_PASS, "{r:?}");
     assert_eq!(
         r.refused[0],
-        "The code host refused retracting the link of #3 to #2; the link stays, and this is not tried again until #3 or #2 changes"
+        "The code host refused retracting the link of #3 to #2; the link stays, and this is tried again when #3 or #2 changes, or within a day"
     );
     let r = p.keep_of(&v, &mut refused, NOW + 120).await.unwrap();
     assert!(r.refused.is_empty(), "said again: {r:?}");
@@ -578,9 +578,9 @@ async fn a_refused_link_is_said_once_and_not_tried_again() {
     assert_eq!(r.refused.len(), 1, "{r:?}");
     assert!(r.refused[0].contains("#3"), "{r:?}");
     // The ports' refusal, in our words: GitHub's own are never read.
-    assert!(
-        r.refused[0].contains("refused the link of #3 to #2"),
-        "{r:?}"
+    assert_eq!(
+        r.refused[0],
+        "The code host refused the link of #3 to #2; tried again when #3 or #2 changes, or within a day"
     );
     for later in [120, 3600, 12 * 3600] {
         let before = p.faulty.requests();

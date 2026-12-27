@@ -443,13 +443,15 @@ pub async fn keep(
 fn refused_line(n: u64, part: Part) -> String {
     match part {
         Part::Type => {
-            format!("The code host refused the type of #{n}; not tried again until #{n} changes")
+            format!(
+                "The code host refused the type of #{n}; tried again when #{n} changes, or within a day"
+            )
         }
         Part::Add(b) => format!(
-            "The code host refused the link of #{n} to #{b}; not tried again until #{n} or #{b} changes"
+            "The code host refused the link of #{n} to #{b}; tried again when #{n} or #{b} changes, or within a day"
         ),
         Part::Remove(b) => format!(
-            "The code host refused retracting the link of #{n} to #{b}; the link stays, and this is not tried again until #{n} or #{b} changes"
+            "The code host refused retracting the link of #{n} to #{b}; the link stays, and this is tried again when #{n} or #{b} changes, or within a day"
         ),
     }
 }

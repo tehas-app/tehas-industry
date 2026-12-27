@@ -532,6 +532,63 @@ async fn an_elevation_whose_look_is_cut_is_noted_again_once_it_cannot_land() {
     }
 }
 
+/// A comment too large to read hides the lost one as well: the draft waits
+/// and is then noted again, once.
+#[tokio::test(flavor = "current_thread")]
+async fn an_elevation_beside_a_comment_too_large_to_read_is_noted_again() {
+    let w = shop().ticket(7, |t| {
+        t.title("filed").mark(label("om")).mark(label("om:p2"))
+    });
+    let at = w.now().secs();
+    let e = [entry("b.json", draft("elevate", "p2"))];
+    let large = || -> Arc<dyn Site> {
+        let op = Op::Blueprints(tehas_ports::fake::BlueprintsOp::Blueprint);
+        Arc::new(Faulty::new(FakeSite::new(&w)).on(op, Fault::TooLarge))
+    };
+    let mut st = begun(at);
+    st.issues.insert(FP.to_owned(), 7);
+    let r = pass_at(&e, &mut st, large(), at + landing()).await;
+    assert_eq!(
+        r.problems,
+        ["b.json: the look for its comment: an item is too large to read whole"]
+    );
+    assert_eq!(noted(&w), 0);
+    let r = pass_at(&e, &mut st, large(), at + landing() + 1).await;
+    assert_eq!(
+        r.problems,
+        [
+            "b.json: the look for its comment could not see all comments of #7; it is sent again and may stand there twice"
+        ]
+    );
+    let r = pass_at(&e, &mut st, large(), at + landing() + 2).await;
+    assert_eq!((r, noted(&w)), (Report::default(), 1), "once");
+}
+
+/// A time a few seconds ahead of the clock still narrows the look: a comment
+/// of ours of the same words from a month before is not the lost one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_time_just_ahead_of_the_clock_still_bounds_the_look() {
+    let words = om::text(&om::parse(&draft("elevate", "p2")).unwrap(), &HOME)
+        .unwrap()
+        .1;
+    let w = shop().ticket(7, |t| {
+        t.title("filed").mark(label("om:p2")).comment_marked(
+            FACTORY,
+            &words,
+            vec![om::marker(FP).unwrap()],
+        )
+    });
+    let at = w.now().secs() + 30 * 24 * 3600;
+    let e = [entry("b.json", draft("elevate", "p2"))];
+    let mut st = begun(at + 5);
+    st.issues.insert(FP.to_owned(), 7);
+    let r = pass_at(&e, &mut st, site(&w), at).await;
+    assert_eq!(r.problems, [waits("b.json", "1970-02-11T13:49:40+00:00")]);
+    let r = pass_at(&e, &mut st, site(&w), at + landing() + 1).await;
+    assert_eq!(r.raised, [(FP.to_owned(), 7)], "{:?}", r.problems);
+    assert_eq!(noted(&w), 1);
+}
+
 /// A write the site refused cannot land: no later pass or draft waits for it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_refused_write_begins_no_wait() {
