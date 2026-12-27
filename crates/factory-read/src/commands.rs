@@ -92,6 +92,8 @@ impl<'de> Deserialize<'de> for Pin {
 pub struct KeyMade {
     pub key: Key,
     #[serde(deserialize_with = "time::needed")]
+    pub made: DateTime<Utc>,
+    #[serde(deserialize_with = "time::needed")]
     pub ends: DateTime<Utc>,
 }
 
@@ -109,6 +111,8 @@ pub struct KeyRow {
     pub state: KeyState,
     pub id: Option<String>,
     pub name: Option<String>,
+    #[serde(default, deserialize_with = "time::perhaps")]
+    pub made: Option<DateTime<Utc>>,
     #[serde(default, deserialize_with = "time::perhaps")]
     pub ends: Option<DateTime<Utc>>,
 }

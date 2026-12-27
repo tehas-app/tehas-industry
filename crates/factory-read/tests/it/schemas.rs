@@ -28,6 +28,21 @@ pub fn schemas() -> BTreeMap<String, Value> {
         .collect()
 }
 
+/// The fields of `value` that `schema` does not name. A check alone passes
+/// them where the schema leaves the object open.
+fn unnamed(schema: &Value, value: &Value, at: &str, found: &mut Vec<String>) {
+    for (key, inner) in value.as_object().into_iter().flatten() {
+        let at = format!("{at}/{key}");
+        match schema["properties"].get(key) {
+            Some(s) => unnamed(s, inner, &at, found),
+            None => found.push(at),
+        }
+    }
+    for inner in value.as_array().into_iter().flatten() {
+        unnamed(&schema["items"], inner, at, found);
+    }
+}
+
 #[test]
 fn every_sample_passes_its_schema_and_every_schema_has_one() {
     let mut schemas_left = schemas();
@@ -40,6 +55,9 @@ fn every_sample_passes_its_schema_and_every_schema_has_one() {
         };
         let errors = check(&all[&schema], &sample["answer"]);
         assert!(errors.is_empty(), "{name}: {errors:#?}");
+        let mut none = Vec::new();
+        unnamed(&all[&schema], &sample["answer"], "", &mut none);
+        assert!(none.is_empty(), "{name}: the schema names no {none:?}");
         schemas_left.remove(&schema);
     }
     assert!(

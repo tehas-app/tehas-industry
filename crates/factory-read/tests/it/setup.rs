@@ -36,6 +36,7 @@ fn the_keys_are_listed_and_removed_by_their_ids() {
     assert_eq!(states, [KeyState::Ended, KeyState::Good, KeyState::Unknown]);
     assert_eq!(list.keys[1].id.as_deref(), Some("0a1b2c3d"));
     assert!(list.keys[0].ends < list.keys[1].ends && list.keys[2].ends.is_none());
+    assert!(list.keys[1].made < list.keys[1].ends && list.keys[2].made.is_none());
 
     let bytes = answer("read-key-remove.full");
     let gone = Body::new(&bytes, MOST).unwrap().keys_removed().unwrap();
@@ -73,6 +74,7 @@ fn a_key_is_in_no_text_but_its_own() {
     let secret = "SAMPLE-";
     assert!(made.key.secret().contains(secret));
     assert_eq!(made.key.id(), "0a1b2c3d");
+    assert_eq!((made.ends - made.made).num_days(), 90);
     assert!(!format!("{made:?} {body:?}").contains(secret));
 
     // The same answer with the key where another field is, or cut.

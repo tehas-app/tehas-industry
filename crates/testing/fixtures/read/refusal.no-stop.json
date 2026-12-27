@@ -1,6 +1,6 @@
 {
-  "candidate": "A candidate, made by industry from the specification. The factory has no sample of its own yet; its own takes this one's place.",
-  "factoryCommit": "055ad5d87437e1b304da583866c88fe8b1bdd418",
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "4e9b5afe2407980b5ebb50fb28124e5698b10e27",
   "specification": "docs/specs/2026-12-24-read-interface.md",
   "sentence": "The row 404 `no-stop` of the table under \"Refusals\".",
   "answer": {
