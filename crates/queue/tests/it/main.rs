@@ -16,6 +16,7 @@ mod order;
 mod paths;
 mod pick;
 mod pull;
+mod rank_props;
 mod release;
 mod stall;
 mod support;
