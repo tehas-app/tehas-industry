@@ -1,6 +1,6 @@
 //! What a tehas factory answers over its read interface (HTTPS and JSON,
-//! tehas `docs/specs/2026-12-24-read-interface.md`): the types alone, read
-//! from bytes. No network is here and no TLS.
+//! tehas `docs/specs/2026-12-24-read-interface.md`), read from bytes into
+//! types, and the [`Client`] that asks for it.
 //!
 //! The facts are those of the factory's MCP server, so the answers are
 //! read into the types of [`factory_api::mcp`]. What differs is written
@@ -12,6 +12,7 @@
 //! to print.
 
 mod answers;
+mod client;
 mod commands;
 mod pages;
 mod refusal;
@@ -19,9 +20,10 @@ mod shape;
 mod time;
 
 pub use answers::{Body, Unread};
+pub use client::{Ask, Client, Failure, Pin, Said};
 pub use commands::{
-    Cert, CertMade, CertShow, CertSwitched, Key, KeyGone, KeyId, KeyList, KeyMade, KeyName, KeyRow,
-    KeyState, KeysRemoved, Pin, Place, PortState, PortWord,
+    Cert, CertMade, CertPin, CertShow, CertSwitched, Key, KeyGone, KeyId, KeyList, KeyMade,
+    KeyName, KeyRow, KeyState, KeysRemoved, Place, PortState, PortWord,
 };
 pub use pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
 pub use refusal::{Kind, Refusal};

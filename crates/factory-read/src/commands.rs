@@ -97,16 +97,16 @@ pub struct CertSwitched {
     /// already.
     pub switched: bool,
     /// The certificate that is served now.
-    pub pin: Pin,
+    pub pin: CertPin,
 }
 
 /// One certificate of the factory's.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Cert {
-    pub pin: Pin,
+    pub pin: CertPin,
     #[serde(deserialize_with = "time::needed")]
     pub made: DateTime<Utc>,
-    /// A reader refuses the certificate from here on.
+    /// The last second it is good: a reader refuses it after.
     #[serde(deserialize_with = "time::needed")]
     pub ends: DateTime<Utc>,
     /// The public certificate, as PEM.
@@ -116,11 +116,11 @@ pub struct Cert {
 /// The SHA-256 of a certificate's public key, as 64 lower-case hexadecimal
 /// digits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Pin(String);
+pub struct CertPin(String);
 
-impl Pin {
+impl CertPin {
     pub fn new(text: &str) -> Option<Self> {
-        (text.len() == 64 && hex(text)).then(|| Pin(text.to_owned()))
+        (text.len() == 64 && hex(text)).then(|| CertPin(text.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -128,9 +128,9 @@ impl Pin {
     }
 }
 
-impl<'de> Deserialize<'de> for Pin {
+impl<'de> Deserialize<'de> for CertPin {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Pin::new(&String::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("not a pin"))
+        CertPin::new(&String::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("not a pin"))
     }
 }
 

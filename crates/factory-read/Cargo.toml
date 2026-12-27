@@ -1,20 +1,31 @@
 [package]
 name = "factory-read"
 version = "0.1.0"
-description = "What a tehas factory answers over its read interface: the answers in factory-api's types, the refusals and the commands that set a reader up"
+description = "What a tehas factory answers over its read interface, and the client that reads it: JSON over HTTPS, from a factory whose key is pinned, in factory-api's types"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytes.workspace = true
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+redact = { path = "../redact" }
+ring.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["schema"] }
+# A paused clock for the client's times.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -473,11 +473,20 @@ dependencies = [
 name = "factory-read"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "chrono",
  "factory-api",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "redact",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
  "testing",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

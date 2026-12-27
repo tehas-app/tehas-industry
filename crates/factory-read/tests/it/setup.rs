@@ -1,6 +1,8 @@
 //! What the commands print that set a reader up, and the running cycle's id.
 
-use factory_read::{Body, Key, KeyId, KeyName, KeyRow, KeyState, Pin, Place, PortWord, running_id};
+use factory_read::{
+    Body, CertPin, Key, KeyId, KeyName, KeyRow, KeyState, Place, PortWord, running_id,
+};
 use serde_json::{Value, json};
 
 use crate::samples::{MOST, answer};
@@ -193,7 +195,7 @@ fn a_key_is_in_no_text_but_its_own() {
 
 #[test]
 fn a_pin_and_a_key_have_one_form() {
-    assert!(Pin::new(&"0f".repeat(32)).is_some());
+    assert!(CertPin::new(&"0f".repeat(32)).is_some());
     let secret = "a-_Z".repeat(10) + "abc";
     assert!(Key::new(&format!("tehasr_0a1b2c3d_{secret}")).is_some());
     for bad in [
