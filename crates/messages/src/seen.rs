@@ -21,6 +21,7 @@ pub struct Reads<'a> {
 /// What was read of the asked factory.
 #[derive(Clone, Copy, Debug)]
 pub struct AskedReads<'a> {
+    /// Read before `reopened`: what happens in between then shows.
     pub issue: &'a Got<WithCloser>,
     /// The openings again in the issue's history, the oldest first, and the
     /// newest one among them.
@@ -60,7 +61,7 @@ impl AskedReads<'_> {
         match self.issue {
             // Nothing is built any more. What was closed before that counts.
             Ok(issue) if archived && issue.digest.state == TicketState::Open => Some(Asked::Gone),
-            Ok(issue) => Some(Asked::Issue(self.issue(issue))),
+            Ok(issue) => self.issue(issue).map(Asked::Issue),
             Err(Outcome::NotFound) => {
                 let gone = archived || facts.is_some_and(|f| !f.tracker_on);
                 gone.then_some(Asked::Gone)
@@ -69,9 +70,15 @@ impl AskedReads<'_> {
         }
     }
 
-    fn issue(&self, issue: &WithCloser) -> Issue {
+    fn issue(&self, issue: &WithCloser) -> Read<Issue> {
         let opened = self.opened(issue);
-        Issue {
+        let again = opened.is_some_and(|at| at >= issue.digest.updated.secs());
+        if again && issue.digest.state != TicketState::Open {
+            // It was opened again after it was read as closed. In the same
+            // second nobody can tell.
+            return None;
+        }
+        Some(Issue {
             key: issue.digest.key.clone(),
             state: issue.digest.state.clone(),
             opened,
@@ -80,7 +87,7 @@ impl AskedReads<'_> {
             in_review: self.in_review,
             landed: landed(issue, opened)
                 .map(|commit| commit.map(|commit| Landed { commit, tag: None })),
-        }
+        })
     }
 
     /// When the issue was last opened.

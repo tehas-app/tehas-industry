@@ -12,6 +12,8 @@ use tehas_ports::{
 use crate::support::{filed, number, ticket};
 
 const FILED: i64 = 100;
+/// When a closed one was last touched.
+const CLOSED: i64 = 900;
 const NOW: i64 = 1_000;
 
 /// Every answer of the ports for one request. As it is, both tickets are
@@ -113,6 +115,7 @@ fn answers() -> Answers {
 /// The answers for an issue that is closed as done.
 fn closed(closer: Option<Closer>, merged: Vec<ChangeDigest>) -> Answers {
     let mut issue = found(5, TicketState::Closed(CloseReason::Done));
+    issue.digest.updated = At::new(CLOSED);
     issue.closer = closer;
     issue.merged = merged;
     Answers {
@@ -258,6 +261,35 @@ fn a_change_from_before_the_last_opening_does_not_count() {
         // When the opening was not read, nobody can tell.
         again.reopened = Err(Outcome::SignedOut);
         assert_eq!(again.issue().landed, None);
+    }
+}
+
+/// The issue is read, and then its history. Between the two it is opened
+/// again: what was read of the issue is from before that.
+#[test]
+fn a_closed_issue_older_than_its_opening_is_not_read() {
+    let closers = [by_change(7), Some(Closer::Commit(commit('d'))), by_hand()];
+    for closer in closers {
+        for (again, read) in [
+            (CLOSED - 1, true),
+            // In the same second nobody can tell which came first.
+            (CLOSED, false),
+            (CLOSED + 1, false),
+        ] {
+            let mut mixed = closed(closer.clone(), vec![change(7, 600, Some(commit('a')))]);
+            mixed.reopened = Ok(took(vec![reopened(Some(again))], false));
+            assert_eq!(mixed.reading().asked.is_some(), read, "{closer:?} {again}");
+            if read {
+                continue;
+            }
+            assert_eq!(mixed.step(), None);
+            // The next pass reads it open, and the request goes on.
+            let mut open = answers();
+            open.issue.as_mut().unwrap().digest.updated = At::new(again);
+            open.reopened = mixed.reopened;
+            assert_eq!(open.issue().opened, Some(again));
+            assert_eq!(open.step(), Some(Step::To(State::WaitingApproval)));
+        }
     }
 }
 

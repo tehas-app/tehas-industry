@@ -25,6 +25,7 @@ pub enum Why {
     AgentsAsk,
     /// A side is private, or was not read.
     PrivateSide,
-    /// It is a person's own message, and no press is for this text.
-    OtherText,
+    /// It is a person's own message, and they did not press for this text, or
+    /// not for repositories that are read by these.
+    PressedOther,
 }

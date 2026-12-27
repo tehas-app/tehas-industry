@@ -62,6 +62,9 @@ fn press() -> Press {
             approves_asked: Some(true),
             reads_asked: Some(true),
         },
+        // Of private words, to be read by everybody: it covers every pair.
+        from: PRIVATE,
+        to: PUBLIC,
     }
 }
 
@@ -414,7 +417,15 @@ fn an_unknown_side_never_loosens() {
         read => vec![read],
     };
     for put in puts() {
-        for press in [None, Some(press())] {
+        let mut presses = vec![None];
+        for (from, to) in SIDES.into_iter().flat_map(|f| SIDES.map(|t| (f, t))) {
+            presses.push(Some(Press {
+                from,
+                to,
+                ..press()
+            }));
+        }
+        for press in presses {
             for policy in policies() {
                 for from in SIDES {
                     for to in SIDES {
@@ -486,6 +497,66 @@ fn a_changed_text_needs_a_new_press() {
             assert!(matches!(got, Verdict::AskPerson(_)), "{by:?}: {got:?}");
         }
     }
+}
+
+/// Every pair of sides at the press and now, for a person's note and for
+/// every sender's request. A side not known now could be the worse one, and
+/// a receiver that was shown as not known was pressed for as a public one.
+#[test]
+fn a_press_counts_only_for_the_visibility_it_was_given_for() {
+    let mut puts = vec![note(person(), "port", "the disk is at 99%")];
+    puts.extend(agents().map(|by| asks(by).put));
+    puts.push(asks(person()).put);
+    for put in puts {
+        for from in SIDES {
+            for to in SIDES {
+                for shown_from in SIDES {
+                    for shown_to in SIDES {
+                        let one = Case {
+                            from,
+                            to,
+                            press: Some(Press {
+                                from: shown_from,
+                                to: shown_to,
+                                ..press()
+                            }),
+                            ..case(put.clone())
+                        };
+                        let got = one.way(&Policy::UNDECIDED);
+                        if matches!(may_cross(put.kind(), &put.by, from, to), Verdict::Refuse(_)) {
+                            assert!(matches!(got, Verdict::Refuse(_)));
+                            continue;
+                        }
+                        let words = from == PUBLIC || shown_from == PRIVATE;
+                        let readers = to == PRIVATE || shown_to != PRIVATE;
+                        assert_eq!(
+                            got == Verdict::Take,
+                            words && readers,
+                            "{put:?} {shown_from:?} {shown_to:?}, now {from:?} {to:?}: {got:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // The one that was found: private to private, and then it is public.
+    let mut opened = case(note(person(), "port", "the disk is at 99%"));
+    (opened.from, opened.to) = (PRIVATE, PRIVATE);
+    opened.press.as_mut().unwrap().to = PRIVATE;
+    assert_eq!(opened.way(&LOOSEST), Verdict::Take);
+    opened.to = PUBLIC;
+    let asked = Verdict::AskPerson(Why::PrivateToPublic);
+    assert_eq!(opened.way(&LOOSEST), asked);
+}
+
+/// What stays in one factory is shown to nobody else.
+#[test]
+fn a_note_in_ones_own_factory_asks_nothing_of_its_sides() {
+    let mut own = case(note(person(), "web", "the disk is at 99%"));
+    (own.from, own.to) = (None, None);
+    let press = own.press.as_mut().unwrap();
+    (press.from, press.to) = (None, PRIVATE);
+    assert_eq!(own.way(&Policy::UNDECIDED), Verdict::Take);
 }
 
 #[test]

@@ -96,6 +96,10 @@ pub struct Press {
     pub at: Seconds,
     pub sum: TextSum,
     pub rights: Rights,
+    /// The visibility of the two repositories, as the person was shown it.
+    /// None: that it is not known.
+    pub from: Option<Visibility>,
+    pub to: Option<Visibility>,
 }
 
 /// A message, with all that was read to decide on it.
@@ -287,7 +291,7 @@ fn goes_on(a: &Sending) -> Verdict {
 /// pressed for.
 fn asks(a: &Sending, policy: &Policy) -> Option<Why> {
     match a.put.by {
-        Sender::Person { .. } => return Some(Why::OtherText),
+        Sender::Person { .. } => return Some(Why::PressedOther),
         Sender::Industry | Sender::Operator => return None,
         _ => {}
     }
@@ -299,9 +303,23 @@ fn asks(a: &Sending, policy: &Policy) -> Option<Why> {
     (private_side && policy.private == PrivateLine::EveryCrossingAsks).then_some(Why::PrivateSide)
 }
 
-/// Whether a person who may said yes to this very text.
+/// Whether a person who may said yes to this very text, for repositories
+/// that keep it at least as close as they do now.
 fn pressed(a: &Sending) -> bool {
-    has_rights(a) && a.press.is_some_and(|p| p.sum == *a.sum)
+    has_rights(a)
+        && a.press
+            .is_some_and(|p| p.sum == *a.sum && (!crosses(a.put) || covers(p, a.from, a.to)))
+}
+
+/// Whether what the person was shown of the two sides was no better than what
+/// they are now. A side that is not known is taken as the worse one now. At
+/// the press it was shown as such: a receiver counts as public then, and of a
+/// sender the person did not know that the words are private.
+fn covers(press: &Press, from: Option<Visibility>, to: Option<Visibility>) -> bool {
+    let private = Some(Visibility::Private);
+    let words = press.from == private || from == Some(Visibility::Public);
+    let readers = press.to != private || to == private;
+    words && readers
 }
 
 /// Whether the person who pressed may let this message go. For a person's own
