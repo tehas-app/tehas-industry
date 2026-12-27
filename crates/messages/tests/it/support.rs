@@ -93,5 +93,8 @@ pub fn filed(id: u64, asking: &TicketRef, filed: &TicketRef, through: &[&str]) -
         done: DoneWhen::Released,
         through: through.iter().map(|f| factory(f)).collect(),
         state: State::Sent,
+        since: 0,
+        followed: false,
+        told: false,
     }
 }
