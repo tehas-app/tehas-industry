@@ -12,6 +12,7 @@ use provision::MachineHost;
 use provision::create::{Step, already_done, run_steps};
 use provision::layout::units;
 use provision::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
+use service_containers::names::put;
 
 const TOOLS: &str = "apt-get update -q && apt-get install -y -q git minisign";
 
@@ -200,18 +201,6 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
         before_storage: before,
         after_storage: out,
     }
-}
-
-/// Write `path` when its contents differ. True when it changed.
-pub(crate) fn put(path: &Path, text: &str) -> Result<bool, String> {
-    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
-        return Ok(false);
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(true)
 }
 
 /// Write the units, each only when it changed. True when any did.
