@@ -2194,16 +2194,17 @@ fn who_does_not_answer_people_is_named_for_doctor() {
         Some(NobodyAnswers::Program(format!("{words}; {last}")))
     };
     // Who has the address; exit codes: the workshop runs, its applied mark,
-    // the drop-in that hands it its sockets, the program answers.
+    // the drop-in that hands it its sockets, the program answers. Last,
+    // how many questions, the container's state the first.
     for (by, runs, applied, handed, answers, says, asked) in [
-        (Program, 0, 0, 0, 0, None, 3),
-        (Program, 0, 0, 0, 1, named(), 4),
-        (Program, 0, 0, 1, 1, None, 2),
-        (Program, 3, 0, 0, 1, Some(CreateStarts), 2),
-        (Program, 3, 1, 1, 1, Some(CreateStarts), 2),
-        (Workshop, 0, 0, 1, 1, None, 2),
-        (Workshop, 3, 0, 1, 1, Some(SystemdStarts), 2),
-        (Workshop, 3, 1, 1, 1, Some(CreateStarts), 2),
+        (Program, 0, 0, 0, 0, None, 4),
+        (Program, 0, 0, 0, 1, named(), 5),
+        (Program, 0, 0, 1, 1, None, 3),
+        (Program, 3, 0, 0, 1, Some(CreateStarts), 3),
+        (Program, 3, 1, 1, 1, Some(CreateStarts), 3),
+        (Workshop, 0, 0, 1, 1, None, 3),
+        (Workshop, 3, 0, 1, 1, Some(SystemdStarts), 3),
+        (Workshop, 3, 1, 1, 1, Some(CreateStarts), 3),
     ] {
         let f = fake();
         f.running(Service::Workshop);
@@ -2275,6 +2276,52 @@ fn what_doctor_names_starts_the_workshop() {
             assert_eq!(named.is_some(), runs != 0, "{what}");
         }
     }
+}
+
+/// A container that is stopped is named the same, and `create` starts it, whoever
+/// has the people's address.
+#[test]
+fn a_stopped_container_is_named_and_create_starts_it() {
+    for on in [true, false] {
+        let by = if on {
+            ServedBy::Program
+        } else {
+            ServedBy::Workshop
+        };
+        let w = full_world();
+        let f = first(&w);
+        f.there(Service::Workshop, Presence::Stopped);
+        assert_eq!(
+            nobody_answers(&f, by, 8490),
+            Some(NobodyAnswers::CreateStarts),
+            "on {on}"
+        );
+        if on { run_on(&f, &w) } else { run_off(&f, &w) }.unwrap();
+        position(&f.ran(), "start workshop");
+        let now = f.port().presence(&Target::Service(Service::Workshop));
+        assert_eq!(now, Presence::Running, "on {on}");
+    }
+}
+
+/// A container that stops on the way of a run, after the workshop was stopped,
+/// cannot say that the workshop does not run: the run says it all the same.
+#[test]
+fn a_run_whose_container_stops_says_that_the_workshop_is_stopped() {
+    let w = full_world();
+    let inside = Inside::new(&w, &[PROGRAM]);
+    let f = std::rc::Rc::new(inside.host(&w, "exit 0"));
+    let of = std::rc::Rc::downgrade(&f);
+    f.host_runs(move |line| {
+        if line.contains(CADDY) {
+            of.upgrade()?.there(Service::Workshop, Presence::Stopped);
+        }
+        None
+    });
+    let Err(Stop::Failed(e)) = run_off(&*f, &w) else {
+        panic!("it went on")
+    };
+    let stopped = "\nthe workshop is stopped until a run of industry workshop create goes through";
+    assert!(e.ends_with(stopped), "{e}");
 }
 
 /// A program that does not run is not asked, as a request would start it.

@@ -6175,6 +6175,19 @@ fn a_create_that_fails_after_the_program_is_out_says_the_workshop_is_stopped() {
     }
 }
 
+/// The same words where the container itself is stopped and cannot say it.
+#[test]
+fn a_failed_create_with_the_container_stopped_says_the_workshop_is_stopped() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    h.port().machine(&workshop(), Presence::Stopped);
+    h.answer_containing(" workshop create --repo", 5, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), true, signed, &mut quiet()).unwrap_err();
+    let says = "then sudo industry workshop create brings it up to date again; the workshop is \
+                stopped until then";
+    assert!(e.contains(says), "{e}");
+}
+
 /// To a release that has the program and takes it away by itself, forward and
 /// back: where its create fails, the words say that the workshop is stopped.
 #[test]

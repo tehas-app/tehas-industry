@@ -19,7 +19,7 @@ use super::{
 };
 use crate::machine::{self, Built, root, step, unless};
 use provision::create::{Runner, Step, run_steps};
-use provision::{Ended, Machines, STEP_BOUND, Target};
+use provision::{Ended, MachineState as _, Machines, Presence, STEP_BOUND, Target};
 use settings::bridge::ANNEXES_PORT;
 
 /// Who answers people at `[workshop] listen`.
@@ -609,13 +609,17 @@ pub enum NobodyAnswers {
 }
 
 /// Why nobody answers people now, where `by` has their address, on `port`. None
-/// where somebody does, where there is no container that runs, or where nobody
-/// can tell. The program is asked only where the workshop is handed its sockets.
+/// where somebody does, where there is no container, or where nobody can tell. A
+/// container that is stopped is not asked: `workshop create` starts it. The
+/// program is asked only where the workshop is handed its sockets.
 pub fn nobody_answers<R: Runner>(r: &R, by: ServedBy, port: u16) -> Option<NobodyAnswers> {
     let ask = |args: &[&str]| {
         let ask = root(args).ok()?;
         r.machines().exec(&Target::Service(ON), &ask).ok()
     };
+    if container_is_stopped(r) {
+        return Some(NobodyAnswers::CreateStarts);
+    }
     if workshop_is_down(r) {
         let applied = ask(&["test", "-e", APPLIED])?.ended.ok();
         return Some(match by {
@@ -971,6 +975,12 @@ pub fn annexes_unheard<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool 
 /// and where the container cannot be asked.
 pub fn annexes_led_past<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool {
     super::names_of_init(l).is_some() && !leads_to_the_port(l) && is_handed(r) == Ok(true)
+}
+
+/// Whether the workshop's container is there and stopped, so that nothing in it
+/// can say that the workshop does not run ([`workshop_is_down`]).
+pub fn container_is_stopped<R: Runner>(r: &R) -> bool {
+    r.machines().state(&Target::Service(ON)) == Ok(Presence::Stopped)
 }
 
 /// Whether the workshop's container says that the workshop does not run.
