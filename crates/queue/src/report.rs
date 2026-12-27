@@ -17,7 +17,8 @@ use crate::plan::{Ask, Pair, Plan, Root, Until, Why};
 /// why: what [`crate::plan`] has to be told. `questions` are the issues that
 /// carry the question label; one that is not in `view` is left out.
 ///
-/// An issue that waits on named issues is not here, as its edges say it. A
+/// An issue that waits on named issues is not here, as its edges say it,
+/// unless it has started ([`started`]): then its edges hold nothing. A
 /// part of two epics is read in both: it is held when either says so.
 pub fn held_without_edge(view: &View, questions: &BTreeSet<u64>) -> BTreeMap<u64, Why> {
     let mut held = BTreeMap::new();
@@ -45,7 +46,9 @@ pub fn held_without_edge(view: &View, questions: &BTreeSet<u64>) -> BTreeMap<u64
         };
         held.entry(item.issue).or_insert(why);
     }
-    held.retain(|issue, _| !waits.contains(issue));
+    // The plan drops the edges of what has started, so there the hold stays.
+    let started = started(view);
+    held.retain(|issue, _| !waits.contains(issue) || started.contains(issue));
     held
 }
 

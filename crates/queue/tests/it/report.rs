@@ -349,6 +349,21 @@ fn an_issue_at_work_waits_on_no_approval() {
     }
 }
 
+/// What the other copy waits on is no edge once the issue has started, so
+/// the hold is the one thing that says why it stands.
+#[test]
+fn a_stuck_issue_is_held_whatever_its_other_copy_waits_on() {
+    let edges = by(By::Marker, &[(5, 7), (6, 5)]);
+    let waits = State::Waits(vec![7]);
+    for two in [[State::Stuck(70), waits.clone()], [waits, State::Stuck(70)]] {
+        let [a, b] = two.map(|s| vec![(5, s)]);
+        let loose = vec![(6, State::Waits(vec![5])), (7, State::CanStart)];
+        let r = of_view(&view(vec![(1, a), (2, b)], loose), &edges);
+        let roots: Vec<(u64, Why)> = r.roots.iter().map(|r| (r.issue, r.why)).collect();
+        assert_eq!(roots, [(5, Why::Stopped)]);
+    }
+}
+
 #[test]
 fn a_circle_through_an_issue_at_work_is_no_question() {
     let mut edges = by(By::PersonLink, &[(5, 6)]);
