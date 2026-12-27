@@ -1,6 +1,6 @@
 //! Which work order holds an object, and how one moves.
 
-use work_orders::{Error, Linked, Minted, Role, Store, WorkOrder};
+use work_orders::{Error, Followed, Linked, Minted, RemoteRef, Role, Store, Typed, WorkOrder};
 
 use crate::support::{at, dir, made, mint_at, new, now, ticket, whats};
 
@@ -84,7 +84,7 @@ fn a_ticket_with_a_new_id_is_followed() {
     });
     assert_eq!(store.follow(&old, &moved, "ann", now()), nobodys);
     let first = new(&mut store, &old);
-    for answer in [Linked::New, Linked::Already] {
+    for answer in [Followed::New, Followed::Already] {
         assert_eq!(store.follow(&old, &moved, "ann", now()), Ok(answer));
         assert_eq!(
             holds(&store, &first),
@@ -104,7 +104,7 @@ fn a_ticket_with_a_new_id_is_followed() {
     }
     // It moves on, and a linked object stays one.
     let again = ticket("c/z#1", Some("I_newer"));
-    store.follow(&moved, &again, "ann", now()).unwrap();
+    store.follow(&moved, &again, "ann", at(6)).unwrap();
     assert_eq!(holds(&store, &first)[0], ("c/z#1".into(), Role::Origin));
     let change = ticket("a/x#13", None);
     store.link(&first.id, &change, now()).unwrap();
@@ -127,12 +127,105 @@ fn a_followed_ticket_that_has_a_work_order_is_not_joined() {
     let answer = store.follow(&old, &moved, "ann", now());
     assert_eq!(
         answer,
-        Err(Error::HeldBy {
-            holder: second.id.clone()
+        Err(Error::Apart {
+            old: first.id.clone(),
+            new: second.id.clone()
         })
     );
     assert_eq!(holds(&store, &first), [("a/x#12".into(), Role::Origin)]);
     assert_eq!(holds(&store, &second), [("b/y#3".into(), Role::Origin)]);
     assert_eq!(log(&store, &first), ["minted"]);
     assert_eq!(log(&store, &second), ["minted"]);
+}
+
+/// The live ticket is the origin, whichever of its old addresses was asked,
+/// and however the store came to know the new one.
+#[test]
+fn the_live_ticket_is_the_origin() {
+    let [a, b, c] = [("a/x#1", "I_a"), ("b/y#2", "I_b"), ("c/z#3", "I_c")]
+        .map(|(key, id)| ticket(key, Some(id)));
+    let moves = |linked: Option<&RemoteRef>, follows: &[(&RemoteRef, &RemoteRef)]| {
+        let d = dir();
+        let mut store = made(&d);
+        let first = new(&mut store, &a);
+        if let Some(linked) = linked {
+            store.link(&first.id, linked, now()).unwrap();
+        }
+        for (n, (old, new)) in (1..).zip(follows) {
+            store.follow(old, new, "ann", at(n)).unwrap();
+        }
+        let live = follows[follows.len() - 1].1;
+        assert_eq!(
+            holds(&store, &first)[0],
+            (live.display_key.clone(), Role::Origin)
+        );
+        let origins = holds(&store, &first).into_iter();
+        assert_eq!(origins.filter(|(_, role)| *role == Role::Origin).count(), 1);
+        // It gives the type, and asking once more changes nothing.
+        let lines = store.log(&first.id).unwrap().len();
+        let (old, new) = follows[follows.len() - 1];
+        store.follow(old, new, "ann", at(10)).unwrap();
+        assert_eq!(store.log(&first.id).unwrap().len(), lines);
+        let epic = Typed {
+            name: "epic".into(),
+            word: Some("Epic".into()),
+        };
+        store.mint(live, &epic, at(11)).unwrap();
+        let found = store.holder(live).unwrap().unwrap();
+        assert_eq!(found.work_order.type_name, "epic");
+    };
+    // One hop was never seen, and then it is told after all.
+    moves(None, &[(&a, &b), (&a, &c)]);
+    moves(None, &[(&a, &b), (&a, &c), (&b, &c)]);
+    // Back at the address it came from.
+    moves(None, &[(&a, &b), (&b, &a)]);
+    // The new one was linked before the move was known.
+    moves(Some(&b), &[(&a, &b)]);
+    moves(Some(&c), &[(&a, &b), (&b, &c)]);
+}
+
+/// Two programs can tell of two moves in the wrong order.
+#[test]
+fn an_older_claim_moves_no_origin() {
+    let d = dir();
+    let mut store = made(&d);
+    let [a, b, c] = ["a/x#1", "b/y#2", "c/z#3"].map(|key| ticket(key, None));
+    let first = new(&mut store, &a);
+    assert_eq!(store.follow(&a, &c, "ann", at(5)), Ok(Followed::New));
+    assert_eq!(store.follow(&a, &b, "ann", at(3)), Ok(Followed::New));
+    let held = [
+        ("c/z#3".into(), Role::Origin),
+        ("a/x#1".into(), Role::Linked),
+        ("b/y#2".into(), Role::Linked),
+    ];
+    assert_eq!(holds(&store, &first), held);
+    // The same move told again later counts from then.
+    assert_eq!(store.follow(&a, &c, "ann", at(9)), Ok(Followed::Already));
+    assert_eq!(store.follow(&a, &b, "ann", at(7)), Ok(Followed::Already));
+    assert_eq!(holds(&store, &first), held);
+    assert_eq!(store.follow(&c, &a, "ann", at(9)), Ok(Followed::Origin));
+    assert_eq!(holds(&store, &first)[0], ("a/x#1".into(), Role::Origin));
+}
+
+/// A change is no ticket, wherever it goes, and a former origin that a person
+/// moved to another work order is only linked there.
+#[test]
+fn a_linked_object_never_becomes_the_origin() {
+    let d = dir();
+    let mut store = made(&d);
+    let [a, b, change, moved] = ["a/x#1", "b/y#2", "a/x#3", "b/y#4"].map(|key| ticket(key, None));
+    let first = new(&mut store, &a);
+    store.link(&first.id, &change, now()).unwrap();
+    store.follow(&change, &moved, "ann", at(1)).unwrap();
+    let again = store.follow(&change, &moved, "ann", at(2));
+    assert_eq!(again, Ok(Followed::Already));
+    assert_eq!(holds(&store, &first)[0], ("a/x#1".into(), Role::Origin));
+
+    store.follow(&a, &b, "ann", at(3)).unwrap();
+    let second = new(&mut store, &ticket("a/x#5", None));
+    store.move_ref(&a, &second.id, "ann", at(4)).unwrap();
+    store
+        .follow(&a, &ticket("c/z#6", None), "ann", at(5))
+        .unwrap();
+    assert_eq!(holds(&store, &second)[0], ("a/x#5".into(), Role::Origin));
 }

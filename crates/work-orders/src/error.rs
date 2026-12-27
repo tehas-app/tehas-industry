@@ -60,6 +60,14 @@ pub enum Error {
         /// That work order.
         holder: WorkOrderId,
     },
+    /// The object moved to one that has a work order of its own. Whether the
+    /// two are one is a person's to say, with a merge.
+    Apart {
+        /// The work order of the object that moved.
+        old: WorkOrderId,
+        /// The one that holds what it became.
+        new: WorkOrderId,
+    },
     /// No work order holds the object.
     NotHeld {
         /// The object's key.
@@ -130,6 +138,12 @@ impl fmt::Display for Error {
             Error::HeldBy { holder } => {
                 write!(f, "the work order {} holds the object", holder.as_str())
             }
+            Error::Apart { old, new } => write!(
+                f,
+                "the object moved from the work order {} to {}, and only a person can join them",
+                old.as_str(),
+                new.as_str()
+            ),
             Error::NotHeld { display_key } => write!(f, "no work order holds {display_key}"),
             Error::OriginStays(id) => {
                 write!(f, "the object defined the work order {}", id.as_str())

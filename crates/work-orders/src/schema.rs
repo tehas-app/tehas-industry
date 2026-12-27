@@ -25,6 +25,9 @@ const VERSION: i64 = 1;
 /// it: such a line is written with the change it tells of, so it is never
 /// written twice.
 ///
+/// `origin_at` is null for an object that was only ever linked. It stays when
+/// the ticket moves on, so an old address of the ticket is told from the rest.
+///
 /// `INSERT OR REPLACE` takes a row out without its delete trigger, unless the
 /// connection asks for it, and so does `UPDATE OR REPLACE`. So a write over a
 /// row has a trigger of its own in each table, and a table whose key is no
@@ -67,6 +70,7 @@ const TABLES: &str = "
       display_key TEXT NOT NULL CHECK (display_key <> ''),
       url         TEXT,
       verified_at INTEGER NOT NULL,
+      origin_at   INTEGER CHECK (role <> 'origin' OR origin_at IS NOT NULL),
       UNIQUE (system, site, stable, stable_id)
     );
     CREATE UNIQUE INDEX work_order_refs_one_origin ON work_order_refs (work_order) WHERE role = 'origin';

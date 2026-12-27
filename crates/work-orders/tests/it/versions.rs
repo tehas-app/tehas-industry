@@ -185,7 +185,7 @@ fn no_row_is_written_over() {
     let before = dump(&d);
     let order = "INTO work_orders (id, short, type, state, made_at) SELECT";
     let refs = "INTO work_order_refs (id, work_order, role, system, site, kind, stable_id, stable,
-        display_key, verified_at) SELECT";
+        display_key, verified_at, origin_at) SELECT";
     let log = "INTO work_order_log (work_order, seq, at, what, source_key, detail) SELECT";
     let id = "'0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b'";
     let of_a = "FROM work_orders WHERE short = 1";
@@ -203,14 +203,18 @@ fn no_row_is_written_over() {
             "INTO work_orders (rowid, id, short, type, state, made_at) SELECT 1, {id}, 9, 'task', 'open', 0"
         ),
         // A reference: by its number, its object and the one origin.
-        format!("{refs} id, work_order, 'linked', system, site, kind, 'new', 0, 'new', 0 {first}"),
         format!(
-            "{refs} 9, work_order, 'linked', system, site, kind, stable_id, 0, 'new', 0 {second}"
+            "{refs} id, work_order, 'linked', system, site, kind, 'new', 0, 'new', 0, 0 {first}"
         ),
         format!(
-            "{refs} NULL, work_order, 'linked', system, site, kind, stable_id, 0, 'new', 0 {second}"
+            "{refs} 9, work_order, 'linked', system, site, kind, stable_id, 0, 'new', 0, 0 {second}"
         ),
-        format!("{refs} 9, work_order, 'origin', system, site, kind, 'new', 0, 'new', 0 {first}"),
+        format!(
+            "{refs} NULL, work_order, 'linked', system, site, kind, stable_id, 0, 'new', 0, 0 {second}"
+        ),
+        format!(
+            "{refs} 9, work_order, 'origin', system, site, kind, 'new', 0, 'new', 0, 0 {first}"
+        ),
         // A line: by its place, its key and its row's number.
         format!("{log} work_order, seq, 0, 'new', NULL, '1' {line}"),
         format!("{log} work_order, 9, 0, 'new', source_key, '1' {line}"),
@@ -250,8 +254,9 @@ fn a_work_order_has_one_origin_and_more_objects() {
     let insert = |role: &str| {
         side(&d).execute(
             "INSERT INTO work_order_refs
-               (work_order, role, system, site, kind, stable_id, stable, display_key, verified_at)
-             SELECT work_order, ?1, system, site, kind, 'a/x#13', 0, 'a/x#13', 0
+               (work_order, role, system, site, kind, stable_id, stable, display_key, verified_at,
+                origin_at)
+             SELECT work_order, ?1, system, site, kind, 'a/x#13', 0, 'a/x#13', 0, 0
              FROM work_order_refs",
             [role],
         )

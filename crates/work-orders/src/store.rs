@@ -85,6 +85,17 @@ pub enum Linked {
     Already,
 }
 
+/// What [`Store::follow`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Followed {
+    /// The work order holds the new object.
+    New,
+    /// It held the new object already, which is its origin now.
+    Origin,
+    /// It knew of the move.
+    Already,
+}
+
 /// What [`Store::append`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Appended {
@@ -265,7 +276,7 @@ impl Store {
                 return Err(Error::OriginStays(from).into());
             }
             tx.execute(
-                "UPDATE work_order_refs SET work_order = ?1 WHERE id = ?2",
+                "UPDATE work_order_refs SET work_order = ?1, origin_at = NULL WHERE id = ?2",
                 params![to.as_str(), held.row],
             )?;
             let detail = json!({
@@ -277,36 +288,59 @@ impl Store {
     }
 
     /// Says that the object `old` is `new` now, for a site that gives a moved
-    /// item another id and another key. The work order of `old` keeps it, and
-    /// holds `new` in its place: `new` is the origin if `old` was. Asked
-    /// again, it changes nothing. An object that has a work order already is
-    /// left there, since only a person can say that two are one.
+    /// item another id and another key. The work order of `old` keeps it and
+    /// holds `new` too. If `old` is the origin, or was before an earlier
+    /// move, `new` is the origin from here, so the live object is the one that
+    /// gives the type. An object that was only ever linked stays linked. A
+    /// claim older than the one that made the present origin moves nothing.
+    ///
+    /// Where `new` has a work order of its own nothing is joined, since only
+    /// a person can say that two are one: the answer names both.
     pub fn follow(
         &mut self,
         old: &RemoteRef,
         new: &RemoteRef,
         by: &str,
         at: At,
-    ) -> Result<Linked, Error> {
+    ) -> Result<Followed, Error> {
         check(old)?;
         check(new)?;
         full(by, "person")?;
         let at = secs(at)?;
         self.write(|tx| {
-            let held = find(tx, old)?.ok_or_else(|| not_held(old))?;
-            let id = &held.work_order;
-            if let Some(there) = find(tx, new)? {
-                only_of(&there, id)?;
-                return Ok(Linked::Already);
+            let from = find(tx, old)?.ok_or_else(|| not_held(old))?;
+            let id = &from.work_order;
+            let there = find(tx, new)?;
+            if let Some(there) = there.as_ref().filter(|there| there.work_order != *id) {
+                return Err(Error::Apart {
+                    old: id.clone(),
+                    new: there.work_order.clone(),
+                }
+                .into());
             }
-            tx.execute(
-                "UPDATE work_order_refs SET role = ?1 WHERE id = ?2",
-                params![Role::Linked.as_str(), held.row],
-            )?;
-            add_ref(tx, id, held.role, new, at)?;
-            let detail = json!({ "from": object(old), "to": object(new), "by": by });
+            let leads = from.origin_at.is_some() && at >= origin_since(tx, id)?;
+            let done = match &there {
+                None => Followed::New,
+                Some(there) if leads && there.role != Role::Origin => Followed::Origin,
+                Some(there) => {
+                    if leads {
+                        make_origin(tx, id, there.row, at)?;
+                    }
+                    return Ok(Followed::Already);
+                }
+            };
+            let row = match there {
+                Some(there) => there.row,
+                None => add_ref(tx, id, Role::Linked, new, at)?,
+            };
+            if leads {
+                make_origin(tx, id, row, at)?;
+            }
+            let detail = json!({
+                "from": object(old), "to": object(new), "origin": leads, "by": by,
+            });
             write_line(tx, id, at, "moved", &detail)?;
-            Ok(Linked::New)
+            Ok(done)
         })
     }
 
@@ -518,13 +552,16 @@ struct Held {
     row: i64,
     work_order: WorkOrderId,
     role: Role,
+    /// When it became the origin, also if it is that no more.
+    origin_at: Option<i64>,
     stable: bool,
     display_key: String,
     url: Option<String>,
     verified_at: i64,
 }
 
-const HELD: &str = "SELECT id, work_order, role AS held_as, stable, display_key, url, verified_at
+const HELD: &str =
+    "SELECT id, work_order, role AS held_as, origin_at, stable, display_key, url, verified_at
     FROM work_order_refs WHERE system = ?1 AND site = ?2";
 
 fn held(r: &Row<'_>) -> rusqlite::Result<Held> {
@@ -532,6 +569,7 @@ fn held(r: &Row<'_>) -> rusqlite::Result<Held> {
         row: r.get("id")?,
         work_order: id(r, "work_order")?,
         role: word(r, "held_as")?,
+        origin_at: r.get("origin_at")?,
         stable: r.get("stable")?,
         display_key: r.get("display_key")?,
         url: r.get("url")?,
@@ -711,19 +749,20 @@ fn make(
     known(tx, &id)
 }
 
-/// Gives a work order an object that none holds.
+/// Gives a work order an object that none holds, and says its row.
 fn add_ref(
     tx: &Transaction<'_>,
     id: &WorkOrderId,
     role: Role,
     remote: &RemoteRef,
     at: i64,
-) -> Result<(), Stop> {
+) -> Result<i64, Stop> {
     let stable = remote.stable_id.as_ref().map(StableId::as_str);
     tx.execute(
         "INSERT INTO work_order_refs
-           (work_order, role, system, site, kind, stable_id, stable, display_key, url, verified_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+           (work_order, role, system, site, kind, stable_id, stable, display_key, url, verified_at,
+            origin_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             id.as_str(),
             role.as_str(),
@@ -735,7 +774,32 @@ fn add_ref(
             remote.display_key,
             remote.url,
             at,
+            (role == Role::Origin).then_some(at),
         ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// When the present origin became that; 0 for a work order that has none.
+fn origin_since(tx: &Transaction<'_>, id: &WorkOrderId) -> Result<i64, Stop> {
+    let since = tx
+        .prepare_cached(
+            "SELECT origin_at FROM work_order_refs WHERE work_order = ?1 AND role = 'origin'",
+        )?
+        .query_row([id.as_str()], |r| r.get(0))
+        .optional()?;
+    Ok(since.unwrap_or(0))
+}
+
+/// Makes the reference in `row` the one origin of its work order.
+fn make_origin(tx: &Transaction<'_>, id: &WorkOrderId, row: i64, at: i64) -> Result<(), Stop> {
+    tx.execute(
+        "UPDATE work_order_refs SET role = 'linked' WHERE work_order = ?1 AND role = 'origin'",
+        [id.as_str()],
+    )?;
+    tx.execute(
+        "UPDATE work_order_refs SET role = 'origin', origin_at = ?1 WHERE id = ?2",
+        [at, row],
     )?;
     Ok(())
 }
