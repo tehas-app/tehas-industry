@@ -10,6 +10,8 @@
 //!
 //! `charter` is what the settings let each manager do.
 //!
+//! `caller` is the name each manager calls a model under.
+//!
 //! `record` is a decision, and whether it still counts.
 //!
 //! `undo` says who may undo a decision, and how.
@@ -23,6 +25,7 @@
 //! `question` is what a person is asked about it, and who may answer.
 
 mod action;
+mod caller;
 mod charter;
 mod matter;
 mod names;
@@ -35,6 +38,7 @@ mod sum;
 mod undo;
 
 pub use action::{Action, Mode, NoAction, PersonOnly, action, belongs, fits};
+pub use caller::{caller, of_caller};
 pub use charter::{
     Charter, Pool, Problem, RawManagers, RawSeat, Seat, Wrong, charter, check_pools, in_force,
 };
