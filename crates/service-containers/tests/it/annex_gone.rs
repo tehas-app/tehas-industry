@@ -210,15 +210,14 @@ fn an_apply_that_writes_the_names_stops_a_workshop_without_its_sockets_first() {
         provision::layout::save(&h.l, &answers).unwrap();
         let (from, was) = (h.f.ran().len(), caddyfile(&h.l));
         let loaded = loaded(&h.l, &h.d);
-        let done =
-            service_containers::annex_gone(&h.f, &h.l, &held(&h.l), &loaded, &mut |_| ());
+        let done = service_containers::annex_gone(&h.f, &h.l, &held(&h.l), &loaded, &mut |_| ());
         let ran = h.f.ran().split_off(from);
         let what = format!("{names} {words:?}: {ran:#?}");
         assert_eq!(done.is_ok(), words.is_empty(), "{what}");
         if done.is_err() {
             assert!(ran.is_empty() && caddyfile(&h.l) == was, "{what}");
         } else {
-            assert_eq!(ran[0].ends_with(stops), names, "{what}");
+            assert_eq!(ran[1].ends_with(stops), names, "{what}");
             assert_eq!(ran.iter().any(|l| l.ends_with(stops)), names, "{what}");
         }
     }

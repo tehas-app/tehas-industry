@@ -23,16 +23,11 @@ const HANDS_OVER_SINCE: &str = "v2.3.0";
 /// the settings check where `exe`, the program running, is the one the upgrade
 /// unpacked. The sockets come first: the question on nftables has the container
 /// fetch a package.
-pub fn workshop_refused<R: Runner>(
-    r: &R,
-    l: &Layout,
-    s: &Settings,
-    exe: &Path,
-) -> Option<String> {
+pub fn workshop_refused<R: Runner>(r: &R, l: &Layout, s: &Settings, exe: &Path) -> Option<String> {
     if s.workshop.is_none() || !upgrade::is_unpacked(l, exe) {
         return None;
     }
-    unhandled(r, l, "Nothing was changed", "run the upgrade again")
+    unhandled(r, r, l, "Nothing was changed", "run the upgrade again")
         .or_else(|| upgrade::fence_refused(r, l, s, exe))
 }
 
@@ -41,20 +36,30 @@ pub fn workshop_refused<R: Runner>(
 /// that of `r`.
 pub(crate) fn names_refused<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Option<String> {
     s.workshop.as_ref()?;
-    let (kept, again) = ("Caddy's names were not written", "run sudo industry init again");
+    let (kept, again) = (
+        "Caddy's names were not written",
+        "run sudo industry init again",
+    );
     match r.on_project_of(s) {
-        Some(there) => unhandled(&there, l, kept, again),
-        None => unhandled(r, l, kept, again),
+        Some(there) => unhandled(r, &there, l, kept, again),
+        None => unhandled(r, r, l, kept, again),
     }
 }
 
-/// Why this release cannot go by the workshop's sockets on this host, what was
+/// Why this release cannot go by the workshop's sockets on the host of `r`, whose
+/// containers `there` reaches in the project they are in, what was
 /// `kept` from change, and what a person does before they do it `again`, on one
 /// line. None where the workshop has them, and where it has no container yet.
-fn unhandled<R: Runner>(r: &R, l: &Layout, kept: &str, again: &str) -> Option<String> {
-    let project = r.project().map(|p| format!(" --project {p}"));
+fn unhandled<H: Runner, R: Runner>(
+    r: &H,
+    there: &R,
+    l: &Layout,
+    kept: &str,
+    again: &str,
+) -> Option<String> {
+    let project = there.project().map(|p| format!(" --project {p}"));
     let project = project.unwrap_or_default();
-    let (why, way) = match handed(r) {
+    let (why, way) = match handed(there) {
         Handed::Yes | Handed::NotThere => return None,
         Handed::Stopped => (
             "its container is stopped, so it cannot be asked whether it is handed its sockets"

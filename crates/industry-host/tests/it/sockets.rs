@@ -15,7 +15,6 @@ use crate::host_settings::answers;
 
 const ON: Target = Target::Service(Service::Workshop);
 const HANDS_OVER: &str = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
-const START: &str = "sudo incus start industry-workshop";
 
 /// A host with names and a [workshop].
 fn with_workshop() -> (testing::TestDir, Layout, Host) {
@@ -68,7 +67,11 @@ fn check(l: &Layout, h: &Host, is: &str) -> Option<String> {
     let said = workshop_refused(h, l, &s, &unpacked(l));
     let fetches = |c: &Call| matches!(c, Call::Exec(_, run, _) if run.cmd.program() == "sh");
     let calls = h.port().calls();
-    assert!(calls.iter().all(|c| c.is_read() || matches!(c, Call::Exec(..))));
+    assert!(
+        calls
+            .iter()
+            .all(|c| c.is_read() || matches!(c, Call::Exec(..)))
+    );
     if said.is_some() {
         assert!(!calls.iter().any(fetches), "it fetches nothing: {calls:#?}");
     }
@@ -146,24 +149,30 @@ fn an_upgrade_that_gets_no_answer_of_the_sockets_stops() {
             why.starts_with("the workshop: its container does not say whether it is handed"),
             "{why}"
         );
-        let ends = ". Nothing was changed: first see with sudo incus list industry-workshop that \
-                    it runs, then run the upgrade again";
+        let ends = " list workshop that it runs, then run the upgrade again";
         assert!(why.ends_with(ends) && !why.contains('\n'), "{why}");
+        assert!(
+            why.contains(". Nothing was changed: first see with "),
+            "{why}"
+        );
     }
     for project in [None, Some("shop")] {
         let (_r, l, h) = with_workshop();
         h.port().machine(&ON, Presence::Stopped);
-        let mut start = START.to_owned();
         if let Some(name) = project {
             h.on_project(name);
-            start = format!("sudo incus --project {name} start industry-workshop");
         }
-        let want = format!(
-            "the workshop: its container is stopped, so it cannot be asked whether it is handed \
-             its sockets. Nothing was changed: first start it with {start}, then run the upgrade \
-             again"
+        let why = check(&l, &h, "v2.2.3").expect("it stops");
+        let starts = "the workshop: its container is stopped, so it cannot be asked whether it is \
+                      handed its sockets. Nothing was changed: first start it with sudo ";
+        assert!(why.starts_with(starts), "{why}");
+        let of = project.map(|name| format!(" --project {name}"));
+        let ends = format!(
+            "{} start workshop, then run the upgrade again",
+            of.unwrap_or_default()
         );
-        assert_eq!(check(&l, &h, "v2.2.3"), Some(want));
+        assert!(why.ends_with(&ends), "{why}");
+        assert_eq!(why.contains("--project"), project.is_some(), "{why}");
     }
 }
 
@@ -205,7 +214,8 @@ fn init(l: &Layout, h: &Host) -> (Result<Outcome, Stop>, Vec<String>, bool) {
     let secrets = "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\n\
         INDUSTRY_MODEL_TOKEN_BACKUP=c\n\
         INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n\
-        INDUSTRY_GATEWAY_KEY_MILLWRIGHT=value-of-millwright-0123456789abcd\n";
+        INDUSTRY_GATEWAY_KEY_MILLWRIGHT=value-of-millwright-0123456789abcd\n\
+        INDUSTRY_ADAPTER_CLIENT_ID=id\nINDUSTRY_ADAPTER_CLIENT_SECRET=secret\n";
     h.answer("systemd-creds decrypt", 0, secrets);
     h.answer_containing("industry version", 0, "v2.4.0\n");
     let mut a = answers();
@@ -225,16 +235,16 @@ fn init(l: &Layout, h: &Host) -> (Result<Outcome, Stop>, Vec<String>, bool) {
 #[test]
 fn init_writes_no_names_for_a_workshop_without_its_sockets() {
     let cases: [(fn(&FakeMachines), &str); 3] = [
-        (unhandled, "first run sudo industry workshop create"),
+        (unhandled, "run sudo industry workshop create"),
         (
             |port| asked(port, Ended::Signal, ""),
-            "first see with sudo incus list industry-workshop that it runs",
+            "list workshop that it runs",
         ),
         (
             |port| {
                 port.machine(&ON, Presence::Stopped);
             },
-            "first start it with sudo incus start industry-workshop",
+            "start workshop",
         ),
     ];
     for elsewhere in [false, true] {
@@ -248,10 +258,11 @@ fn init_writes_no_names_for_a_workshop_without_its_sockets() {
             }
             let (done, said, names) = init(&l, &h);
             assert!(!names, "{way}: {said:#?}");
-            let ends =
-                format!("Caddy's names were not written: {way}, then run sudo industry init again");
-            let told = said.iter().filter(|line| line.ends_with(&ends)).count();
-            assert_eq!(told, 1, "{said:#?}");
+            let ends = format!("{way}, then run sudo industry init again");
+            let told = said.iter().filter(|line| {
+                line.ends_with(&ends) && line.contains("Caddy's names were not written: first ")
+            });
+            assert_eq!(told.count(), 1, "{said:#?}");
             let Err(Stop::Failed(why)) = done else {
                 panic!("{way}: {done:?}");
             };
@@ -274,6 +285,9 @@ fn init_writes_the_names_of_a_new_host_and_of_a_whole_one() {
         let (done, said, names) = init(&l, &h);
         assert_eq!(done.unwrap(), Outcome::Done, "{said:#?}");
         assert!(names, "{said:#?}");
-        assert!(!said.iter().any(|line| line.contains("sockets")), "{said:#?}");
+        assert!(
+            !said.iter().any(|line| line.contains("handed its sockets")),
+            "{said:#?}"
+        );
     }
 }

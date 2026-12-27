@@ -53,8 +53,7 @@ use crate::toolchain::{self, Toolchain};
 pub use alone::{Alone, Keys, Renew, TURN, WAITS, alone, in_turn, lock_file};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
-pub use program::{Handed, handed};
-pub(crate) use program::{served_now, stop_unhandled};
+pub(crate) use program::served_now;
 pub use program::{
     AILS_SH, ANSWERS_SH, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers, PAST_PROXY_SH,
     PROGRAM, PROGRAM_USER, PastProxy, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH,
@@ -83,6 +82,8 @@ pub use copies::{
 };
 use copies::{Given, RELAY_UNIT, WORKSHOP_UNIT, cut, take_earlier};
 pub use mills::{Mill, PART_SH, chats_refused, chats_shut};
+pub(crate) use program::stop_unhandled;
+pub use program::{Handed, handed};
 
 /// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.

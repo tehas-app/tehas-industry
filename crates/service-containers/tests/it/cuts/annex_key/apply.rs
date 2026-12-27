@@ -345,10 +345,11 @@ fn an_apply_stops_a_workshop_without_its_sockets_first() {
     let mut at = state.clone();
     let did = apply(&mut at, &w, &Ends::No);
     let stop = format!("systemctl stop {WORKSHOP}");
-    let first = &did.cuts[0];
+    let first = &did.cuts[..2];
     assert!(
-        matches!(first, Cut::Command(0, line) if line.ends_with(&stop)),
-        "{first:?} comes first"
+        matches!(first, [Cut::Command(0, forgets), Cut::Command(1, line)]
+            if forgets.ends_with(".applied") && line.ends_with(&stop)),
+        "{first:?} come first"
     );
     let told = did.said.iter().filter(|l| *l == super::super::doors::TOLD);
     assert_eq!(told.count(), 1, "{:#?}", did.said);

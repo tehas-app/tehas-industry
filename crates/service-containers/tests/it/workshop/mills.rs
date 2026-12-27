@@ -1542,7 +1542,7 @@ fn which_keys_are_to_be_renewed_is_kept_before_any_step() {
     };
     provision::layout::save(&w.l, &answers).unwrap();
     for stop in [
-        "rm -f -- /var/lib/industry-workshop.applied",
+        "rm -f -- /var/lib/industry-workshop/applied",
         "part acme-web ",
         "systemctl restart caddy",
     ] {

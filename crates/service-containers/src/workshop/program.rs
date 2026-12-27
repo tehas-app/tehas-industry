@@ -1119,7 +1119,8 @@ pub(crate) fn stop_unhandled<R: Runner>(
 }
 
 /// The stop of [`stop_unhandled`]. A container that a run left half made has no
-/// unit of the workshop, and nothing to stop.
+/// unit of the workshop, and nothing to stop. What was applied is forgotten
+/// first, so that the next `create`, of an earlier release too, starts it again.
 fn stop_steps() -> Built<Vec<Step>> {
     let unit = format!("{UNITS}/{WORKSHOP_UNIT}");
     let stop = exec(
@@ -1127,5 +1128,6 @@ fn stop_steps() -> Built<Vec<Step>> {
          industry workshop create has gone through",
         &argv_owners::systemd_argv("stop", &[], WORKSHOP_UNIT),
     )?;
-    Ok(vec![unless(stop, ON, root(&["test", "!", "-e", &unit])?)])
+    let stop = unless(stop, ON, root(&["test", "!", "-e", &unit])?);
+    Ok(vec![super::forget_applied()?, stop])
 }

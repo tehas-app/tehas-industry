@@ -10,14 +10,14 @@ pub(super) const TOLD: &str = "stop the workshop, which is not handed its socket
                     sudo industry workshop create has gone through";
 
 /// Whether `call` leaves something else in the container than it found: a file,
-/// or what a command did there.
+/// or what a command did there. The start of the container does not count.
 fn changes(call: &Call) -> bool {
     !shown(call).0 && !matches!(call, Call::Start(_) | Call::WaitBooted(..))
 }
 
-/// The workshop's stop comes before any other change, also where the container
-/// was stopped or a run had ended on the way. It is said in one line, and the
-/// workshop has its sockets at the end.
+/// The workshop's stop comes before any other change but the one that forgets
+/// what was applied, also where the container was stopped or a run had ended on
+/// the way. It is said in one line, and the workshop has its sockets at the end.
 #[test]
 fn a_workshop_without_its_sockets_stops_before_the_first_file() {
     for (what, before, stopped) in [
@@ -36,11 +36,15 @@ fn a_workshop_without_its_sockets_stops_before_the_first_file() {
         let from = f.port().calls().len();
         let said = run_served_by(ON, &f, &w).unwrap();
         let calls = f.port().calls().split_off(from);
-        let first = calls.iter().find(|call| changes(call)).map(|c| shown(c).1);
-        let first = first.expect("the run changes something");
-        assert!(
-            first.ends_with(&format!("systemctl stop {WORKSHOP}")),
-            "{what}: {first} comes first"
+        let first = calls.iter().filter(|call| changes(call)).take(2);
+        let first: Vec<String> = first.map(|c| shown(c).1).collect();
+        assert_eq!(
+            first,
+            [
+                "exec workshop: rm -f -- /var/lib/industry-workshop.applied".to_owned(),
+                format!("exec workshop: systemctl stop {WORKSHOP}"),
+            ],
+            "{what}"
         );
         let told = said.iter().filter(|line| *line == TOLD).count();
         assert_eq!(told, 1, "{what}: {said:#?}");
@@ -53,7 +57,7 @@ fn a_workshop_without_its_sockets_stops_before_the_first_file() {
 /// stop nothing for the want of them. A container that a run left without the
 /// workshop's unit has nothing to stop either, and is made whole.
 #[test]
-fn a_new_container_a_whole_one_and_a_half_made_one_are_not_stopped() {
+fn a_new_workshop_a_whole_one_and_a_half_made_one_are_not_stopped() {
     for what in ["new", "whole", "half made"] {
         let w = named_world();
         let state = match what {
@@ -66,8 +70,7 @@ fn a_new_container_a_whole_one_and_a_half_made_one_are_not_stopped() {
         let shared = Arc::new(Mutex::new(state));
         let f = host(&shared, &w, None);
         let said = run_served_by(ON, &f, &w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        let told = said.iter().filter(|line| *line == TOLD).count();
-        assert_eq!(told, 0, "{what}: {said:#?}");
+        assert!(!said.iter().any(|line| line == TOLD), "{what}: {said:#?}");
         assert_eq!(shared.lock().unwrap().shop, Shop::Handed, "{what}");
     }
 }
