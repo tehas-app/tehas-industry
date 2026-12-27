@@ -30,6 +30,7 @@ members = [
     "crates/testing",
     "crates/ticket-text",
     "crates/wire",
+    "crates/work-orders",
     "crates/workshop",
     "crates/workshop-auth",
     "crates/workshop-sessions",

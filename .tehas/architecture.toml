@@ -451,6 +451,27 @@ max = 2
 why = "2 at the industry-mcp command's move into millwright (2.1, #1952 part one): mcp/src/main.rs 10 to 0. The two millwright verbs read millwright's tickets index, so their reads went to the crate that creates it, as typed reads in millwright/src/records/store.rs, which this check does not read, for good; the command went with them, its [[bin]] and its tests now millwright's, and the mcp crate is the client alone. Left, open for 2.1 (#1952): workshop-sync/src/activity.rs 1 reads millwright memory's `actions`, and millwright/src/mem/stats.rs 1 reads the workshop's `shifts`. Before: 12, a written departure for 2.0 to 2.1 by the owner's decision of 2026-11-29 (D2), #1952. Before: 12 at the inbox statement's unread count going (2.0 beta, IND-B83e, tehas-5b 2026-11-26): mcp/src/main.rs 12 to 11. The fourteenth column of the inbox counted the comments whose text held the stop label; the row reader reads thirteen columns and the label filter is Rust-side (records::has_label), so the count was never asked an answer, and the correlated subquery and its LIKE argument went. Before: 13 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): mcp/src/scores.rs 4 to 0, the file went with `industry-mcp failing-scores`, which read the engineer's store, for good; the check's what drops the engineer store, and its pattern the engineer's `scores` table, which no store has any more, since the engineer is gone (#1778). Before: 17 at I4 slice 23b, unchanged: open, for 2.1: each store answers typed reads to the crates that need them. Before: At e0c2fdae: mcp/src/main.rs 11, mcp/src/scores.rs 4, millwright/src/mem/stats.rs 1, workshop/src/activity.rs 1. The aim then: 0. I7: each store answers typed reads to the crates that need them. I7 step 9 moved the workshop's activity.rs into crates/workshop-sync/src, so the workshop paths above for that file read workshop-sync now; the count is the same."
 
 [[check]]
+id = "work-orders-sql"
+rule = "R1"
+what = "the work orders' store is queried only by the crate that creates it"
+pattern = '\b(FROM|JOIN|INTO|UPDATE)\s+work_order(s|_refs|_log|_store)\b'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/work-orders/**"]
+comment = "//"
+max = 0
+why = "0 at tehas-app/tehas-industry#2398, which makes the crate and its tables' names. foreign-sql reads three places for the stores that were there before; these names are nobody else's, so this reads every crate."
+
+[[check]]
+id = "work-orders-inward"
+rule = "R8"
+what = "the work orders' crate depends on no crate of this workspace, beyond the tests' helpers"
+pattern = 'path\s*=\s*"\.\./(?!testing")'
+files = ["crates/work-orders/Cargo.toml"]
+comment = "#"
+max = 0
+why = "0 at tehas-app/tehas-industry#2398, which makes the crate. A member is named by its path, so the pattern reads the path and needs no list of the members; the tests' helpers, crates/testing, are the one it leaves out."
+
+[[check]]
 id = "pi-wire"
 rule = "R1"
 what = "pi's RPC records are read only in workshop_sessions::rpc"
