@@ -3,7 +3,7 @@
 
 use tehas_ports::{CommitId, TagName, TicketKey, WebLink};
 
-use crate::{DoneWhen, FactoryName, Id, TicketRef};
+use crate::{DoneWhen, FactoryName, Id, Seconds, TicketRef};
 
 /// How far a request has come.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +74,16 @@ pub struct Request {
     /// last, as [`crate::chain`] gave them when it was put.
     pub through: Vec<FactoryName>,
     pub state: State,
+    /// When it came to that state.
+    pub since: Seconds,
+    /// When its issue was last opened, by the site's clock, as the last step
+    /// read it, or when it was filed. A later time is an opening again.
+    pub opened: Seconds,
+    /// Whether it follows another issue already, the one its first was
+    /// closed as a duplicate of.
+    pub followed: bool,
+    /// Whether the operator was told that nothing changes.
+    pub told: bool,
 }
 
 impl Request {

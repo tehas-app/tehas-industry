@@ -17,6 +17,8 @@
 //! other.
 //!
 //! `within` holds the limits.
+//!
+//! `step` says how a reading of the asked factory moves a request on.
 
 mod again;
 mod body;
@@ -24,6 +26,7 @@ mod circle;
 mod names;
 mod put;
 mod request;
+mod step;
 mod verdict;
 mod within;
 
@@ -33,5 +36,6 @@ pub use circle::{CHAIN_MAX, chain, circle, may_go_on};
 pub use names::{FactoryName, Id, Kind, Login, TicketRef};
 pub use put::{Key, Put, Receiver, Sender};
 pub use request::{Landed, Request, State};
+pub use step::{Asked, Issue, QUIET, Read, Reading, Step, step};
 pub use verdict::{Verdict, Why};
 pub use within::{Counts, Limit, NOTES_AN_HOUR, NOTES_WAITING, RequestLimits, Seconds, within};
