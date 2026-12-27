@@ -593,6 +593,15 @@ fn a_kept_row_of_an_edited_comment_holds_no_sig_once_opened() {
         .precedent("acme-web", 7, Some(SIG), "", &machine(), 8)
         .unwrap();
     assert_eq!(found.iter().map(|f| f.issue).collect::<Vec<_>>(), [4]);
+    let none = i.precedent("acme-web", 7, Some(""), "", &machine(), 8);
+    assert_eq!(none.unwrap(), [], "a stop with no sig is like no other");
+    let sig: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT park_sig FROM comments WHERE id = '30'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sig, "", "the row still says that it stopped");
     assert!(i.holds("acme-web", 3, Some("30")).unwrap());
     let cursor = i.cursor("acme-web", "blueprints").unwrap();
     assert_eq!(cursor.as_deref(), Some("here"));

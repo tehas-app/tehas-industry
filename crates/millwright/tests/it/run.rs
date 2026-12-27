@@ -1679,7 +1679,7 @@ fn told_by_the_index(dir: &std::path::Path, bot: &str) -> (Vec<u64>, Option<Stri
 
 /// The index holds the sig of a stop as long as nobody but the bot edited
 /// its comment: an edit after the row was kept reaches the row, and every
-/// reader of it.
+/// reader of it. The stop itself stays.
 #[tokio::test(flavor = "current_thread")]
 async fn the_index_keeps_the_sig_only_of_a_stop_the_bot_wrote() {
     for bot in [APP, BOT] {
@@ -1728,7 +1728,8 @@ async fn the_index_keeps_the_sig_only_of_a_stop_the_bot_wrote() {
             sync(&s, &said, &mut index, "acme-web", DELTA_MAX)
                 .await
                 .unwrap();
-            let left = (Vec::new(), None, "open".to_owned());
+            // That it stopped again stands, whoever edited the words.
+            let left = (Vec::new(), None, "parked again".to_owned());
             let want = if counts { kept } else { left };
             assert_eq!(told_by_the_index(&dir, bot), want, "{what}");
             // The index opened once more says the same.
@@ -1808,4 +1809,218 @@ async fn a_stop_of_a_factory_that_posts_as_millwright_is_no_question() {
     assert!(who_may_answer(&w, APP).is_empty());
     let (_, started, report) = run_of(&w, APP, RETRY).await;
     assert_eq!(started, 0, "{report:?}");
+}
+
+/// One comment of [`told`]: its writer, the markers it carries now, and who
+/// edited it, where it was edited at all.
+type Told<'a> = (&'a str, Vec<Marker>, Option<Option<&'a str>>);
+
+/// Ticket 7, which alice approved at T0 by `approval`, with `before` written
+/// ahead of that and `after` behind it, ten minutes apart. A site hands an
+/// edited comment over with the markers its words have now, or with none, so
+/// each is seeded as it reads then.
+fn told(approval: Mark, before: &[Told<'_>], after: &[Told<'_>]) -> World {
+    let w = world().with_account(BOT, AccountKind::Bot, Standing::Write);
+    let start = T0 - 600 * before.len() as i64;
+    w.set_now(At::new(start));
+    let mut w = w.ticket(7, |t| {
+        t.title("Export the table as CSV")
+            .text("Add an export.")
+            .mark(facts::NEEDS_PERSON)
+            .event(Happened::Marked(approval), Some("alice"), Some(At::new(T0)))
+    });
+    let all: Vec<&Told<'_>> = before.iter().chain(after).collect();
+    for (i, (by, markers, _)) in all.iter().enumerate() {
+        let gap = if i < before.len() { 0 } else { 600 };
+        w.set_now(At::new(start + gap + 600 * i as i64));
+        w = w.ticket(7, |t| t.comment_marked(by, "Told.", markers.clone()));
+    }
+    w.set_now(At::new(T0 + 600 * (after.len() as i64 + 1)));
+    for (i, (_, _, edit)) in all.iter().enumerate() {
+        if let Some(by) = edit {
+            let id = CommentId::new(format!("comment-{}", i + 2));
+            edited(&w, &id, "Told otherwise.", editor(&w, *by));
+        }
+    }
+    w
+}
+
+fn stop_with(sig: &str, provider: bool) -> Vec<Marker> {
+    let mut p = ParkMarker::new(BlueprintNo::new(7).unwrap(), Sha256::new(sig).unwrap());
+    p.provider = provider;
+    vec![Marker::Park(p)]
+}
+
+fn decided(action: Action) -> Vec<Marker> {
+    vec![marker::decision_marker(7, action).unwrap()]
+}
+
+/// A comment of the factory's bot that an account off the list edited, or
+/// nobody named, and that reads as no stop may have been one: beside a stop
+/// that reads, nothing starts and the issue goes to a person.
+#[tokio::test(flavor = "current_thread")]
+async fn an_edited_comment_of_the_bot_that_reads_as_no_stop_starts_nothing() {
+    let with = |more: Marker| [stop_with(SIG, false), vec![more]].concat();
+    let asked = marker::asked_marker(facts::NO_PARK_KEY).unwrap();
+    let mut cases: Vec<(Vec<Marker>, Option<&str>)> = [Some("dave"), Some("ghost"), None]
+        .map(|by| (Vec::new(), by))
+        .to_vec();
+    cases.push((vec![park(8)], Some("dave")));
+    cases.push((with(asked), Some("dave")));
+    cases.push((with(decided(Action::Person).remove(0)), Some("dave")));
+    let mut started_on = Vec::new();
+    for bot in [APP, BOT] {
+        for (markers, by) in &cases {
+            let hidden = || (bot, markers.clone(), Some(*by));
+            // An outage before it is not the last stop's either.
+            let clean = |provider| (bot, stop_with(SIG, provider), None);
+            for after in [
+                [clean(false), hidden()],
+                [hidden(), clean(false)],
+                [clean(true), hidden()],
+            ] {
+                let w = told(facts::APPROVE, &[], &after);
+                let (_, started, _) = run_of(&w, bot, RETRY).await;
+                if started != 0 {
+                    started_on.push(format!("{after:?}"));
+                }
+            }
+        }
+    }
+    assert!(started_on.is_empty(), "{started_on:#?}");
+}
+
+/// The same comment edited by a listed person, who may start the work
+/// anyway, or by the bot itself, and one older than the approval and the last
+/// two stops, whoever edited it, leave the ticket as it is.
+#[tokio::test(flavor = "current_thread")]
+async fn an_edit_that_hides_no_stop_changes_nothing() {
+    for bot in [APP, BOT] {
+        let stop = |sig| (bot, stop_with(sig, false), None);
+        let note = |by| (bot, Vec::new(), Some(by));
+        for (before, after) in [
+            (vec![], vec![stop(SIG), stop(OTHER_SIG)]),
+            (vec![], vec![stop(SIG), note(Some("alice"))]),
+            (vec![], vec![stop(SIG), note(Some(bot))]),
+            (vec![note(Some("dave"))], vec![stop(SIG), stop(OTHER_SIG)]),
+            (vec![note(None)], vec![stop(SIG), stop(OTHER_SIG)]),
+        ] {
+            let w = told(facts::APPROVE, &before, &after);
+            let (_, started, report) = run_of(&w, bot, RETRY).await;
+            assert_eq!(started, 1, "{bot} {before:?} {after:?}: {report:?}");
+        }
+    }
+}
+
+/// A comment of millwright's that another account edited may have been its
+/// start: the count of them is not known, and a person's answer does not make
+/// it known.
+#[tokio::test(flavor = "current_thread")]
+async fn an_edited_decision_may_have_been_a_start() {
+    let mut started_on = Vec::new();
+    for bot in [APP, BOT] {
+        for markers in [Vec::new(), decided(Action::Ask), decided(Action::Person)] {
+            for by in [Some("dave"), Some("ghost"), None] {
+                let mut after = vec![
+                    (bot, stop_with(SIG, false), None),
+                    (APP, markers.clone(), Some(by)),
+                    (bot, stop_with(OTHER_SIG, false), None),
+                ];
+                let w = told(facts::APPROVE, &[], &after);
+                let (_, started, _) = run_of(&w, bot, RETRY).await;
+                if started != 0 {
+                    started_on.push(format!("{after:?}"));
+                }
+                after.push((APP, decided(Action::Ask), None));
+                after.push(("carol", Vec::new(), None));
+                let w = told(facts::APPROVE, &[], &after);
+                let (input, started, _) = run_of(&w, bot, RETRY).await;
+                assert!(input.contains("\"by\": \"carol\""), "{input}");
+                if started != 0 {
+                    started_on.push(format!("answered: {after:?}"));
+                }
+            }
+        }
+    }
+    assert!(started_on.is_empty(), "{started_on:#?}");
+}
+
+/// A person's answer settles the doubt about a stop that was there when the
+/// question was asked, and not about one that came after it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_settles_only_an_older_doubt() {
+    let stop = || (BOT, stop_with(SIG, false), None);
+    let hidden = || (BOT, Vec::new(), Some(Some("dave")));
+    let question = || (APP, decided(Action::Ask), None);
+    let answer = || ("carol", Vec::new(), None);
+    for (after, starts) in [
+        ([stop(), hidden(), question(), answer()], 1),
+        ([stop(), question(), answer(), hidden()], 0),
+    ] {
+        let w = told(facts::APPROVE, &[], &after);
+        let (_, started, report) = run_of(&w, BOT, RETRY).await;
+        assert_eq!(started, starts, "{after:?}: {report:?}");
+    }
+}
+
+/// Two stops of one sig are the same also where they were edited: the script
+/// asks nothing about them, and an answer does not start the issue.
+#[tokio::test(flavor = "current_thread")]
+async fn two_edited_stops_of_one_sig_are_a_persons() {
+    for bot in [APP, BOT] {
+        let stop = || (bot, stop_with(SIG, false), Some(Some("dave")));
+        let mut after = vec![stop(), stop()];
+        for _ in 0..2 {
+            let w = told(facts::APPROVE, &[], &after);
+            let (_, started, report) = run_of(&w, bot, RETRY).await;
+            assert_eq!(started, 0, "{bot}: {report:?}");
+            assert_eq!(report.done, [(7, Action::Person)], "{bot}");
+            after.push((APP, decided(Action::Ask), None));
+            after.push(("carol", Vec::new(), None));
+        }
+    }
+}
+
+/// The script's question says what is so: a stop whose marker does not count
+/// is not one without a marker.
+#[tokio::test(flavor = "current_thread")]
+async fn the_question_about_an_edited_stop_says_it_was_edited() {
+    for (approval, markers, says) in [
+        (facts::APPROVE, vec![park(7)], facts::EDITED_PARK_QUESTION),
+        (
+            facts::ASK_REFINE,
+            vec![park(7)],
+            facts::EDITED_PARK_REFINE_QUESTION,
+        ),
+        (facts::APPROVE, Vec::new(), facts::NO_PARK_QUESTION),
+    ] {
+        let w = told(approval, &[], &[(APP, markers, Some(Some("dave")))]);
+        let (_, _, report) = run_of(&w, APP, RETRY).await;
+        assert_eq!(report.done, [(7, Action::Ask)]);
+        let writes = writes(&w);
+        let (_, text, _) = note_of(&writes[0]).expect("a note");
+        assert!(text.contains(says), "{text}");
+    }
+}
+
+/// The issue is read again before the act: a start that a stop edited while
+/// the model read does not allow any more is not made.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_edited_while_the_model_reads_is_not_started_on() {
+    for by in [Some("dave"), None] {
+        let w = stopped_twice(APP, OTHER_SIG, false);
+        let s = site(&w);
+        let index = index_of(&s).await;
+        let mut model = canned(RETRY);
+        let meanwhile = w.clone();
+        model.meanwhile = Box::new(move || {
+            let by = editor(&meanwhile, by);
+            edited(&meanwhile, &CommentId::new(STOPS[1]), "Parked.", by);
+        });
+        let host = Host::default();
+        let report = run(&s, &model, &index, &host).await.0.unwrap();
+        assert!(host.asked.borrow().is_empty(), "{by:?}: {report:?}");
+        assert!(writes(&w).is_empty(), "{by:?}");
+        assert_eq!(report.changed, [7], "{by:?}");
+    }
 }
