@@ -177,6 +177,16 @@ pub struct TooMany {
     pub most: usize,
 }
 
+impl std::fmt::Display for TooMany {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { found, most } = self;
+        write!(
+            f,
+            "{found} issues have an edge, more than the {most} that are taken"
+        )
+    }
+}
+
 /// The hard edges of a factory by issue number, over a [`Core`]. An issue
 /// has one place however often the caller met it, and waits when any edge
 /// says so. It is told edges alone: an issue that no view lists, because its

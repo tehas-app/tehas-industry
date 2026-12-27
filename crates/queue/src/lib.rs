@@ -39,7 +39,8 @@
 //! three.
 //!
 //! `report` says why a queue stands still: the issues that something else
-//! than an edge holds, each with why.
+//! than an edge holds, each with why, and the report on a plan, with its
+//! text.
 //!
 //! `paths` reads the paths an issue says it changes. `rank` holds an
 //! issue whose paths meet running work or an issue ranked ahead of it: the
@@ -128,7 +129,7 @@ pub use paths::{meets, path, paths, shared};
 pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};
 pub use plan::{Ask, Pair, Plan, Root, Until, Why, plan};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
-pub use report::held_without_edge;
+pub use report::{Report, Verdict, held_without_edge, report, text};
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};
 
 /// `repo` as its owner and name, each only letters, digits and `-_.`, so
@@ -205,13 +206,13 @@ pub const WORKS_AGAIN: &str = "it works again";
 /// with the code host named by `host_s`, its possessive ("GitHub's", or
 /// "the code host's" for a reader whose words never name the product).
 pub fn spent_named(host_s: &str, until: i64) -> String {
-    let day = until.rem_euclid(86_400);
-    format!(
-        "{host_s} {} until {:02}:{:02} UTC",
-        spent_words!(),
-        day / 3600,
-        (day % 3600) / 60
-    )
+    format!("{host_s} {} until {}", spent_words!(), clock(until))
+}
+
+/// The time of day of `at`, seconds since the epoch: "12:04 UTC".
+fn clock(at: i64) -> String {
+    let day = at.rem_euclid(86_400);
+    format!("{:02}:{:02} UTC", day / 3600, (day % 3600) / 60)
 }
 
 /// `UNREACHABLE`'s words with the code host named by `host` ("GitHub", or

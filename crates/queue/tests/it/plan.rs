@@ -25,7 +25,7 @@ const WHYS: [Why; 6] = [
     Why::Stopped,
 ];
 
-fn by(by: By, pairs: &[(u64, u64)]) -> Vec<Hard> {
+pub fn by(by: By, pairs: &[(u64, u64)]) -> Vec<Hard> {
     let edge = |&(from, on)| Hard { from, on, by };
     pairs.iter().map(edge).collect()
 }
@@ -115,7 +115,7 @@ fn above_the_limit_there_is_no_plan() {
 }
 
 /// Issues held for another reason: with an edge, and one without.
-fn any_held() -> impl Strategy<Value = BTreeMap<u64, Why>> {
+pub fn any_held() -> impl Strategy<Value = BTreeMap<u64, Why>> {
     let issue = (0..=N).prop_map(|at| if at == N { 1 } else { number(at) });
     btree_map(issue, select(WHYS.to_vec()), 0..3)
 }
