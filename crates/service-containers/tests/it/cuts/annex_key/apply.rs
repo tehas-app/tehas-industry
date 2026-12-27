@@ -347,7 +347,13 @@ fn an_apply_on_a_workshop_without_its_sockets_changes_nothing() {
     ] {
         let (w, mut state) = upgraded();
         state.files.remove(&GuestPath::new(HANDS_OVER).unwrap());
-        let (was, shop) = (tree(&w.l.root), state.shop);
+        // All but the lock, which names the run that took it last.
+        let host = || {
+            let mut all = tree(&w.l.root);
+            all.retain(|path, _| !path.ends_with("industry-workshop.lock"));
+            all
+        };
+        let (was, shop) = (host(), state.shop);
         assert_ne!(shop, Shop::Down);
         let mut calls = Vec::new();
         let (done, _) = acts(&mut state, &w, None, |f| {
@@ -373,6 +379,11 @@ fn an_apply_on_a_workshop_without_its_sockets_changes_nothing() {
         let changed: Vec<_> = calls.iter().map(shown).filter(|c| !c.0).collect();
         assert!(changed.is_empty(), "{changed:#?}");
         assert_eq!(state.shop, shop);
-        assert!(tree(&w.l.root) == was, "a file of the host changed");
+        let now = host();
+        let changed: Vec<_> = now
+            .iter()
+            .filter(|(at, text)| was.get(*at) != Some(text))
+            .collect();
+        assert!(changed.is_empty() && now.len() == was.len(), "{changed:?}");
     }
 }

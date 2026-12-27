@@ -701,10 +701,18 @@ fn a_kept_sha256_changed_since_is_downloaded_again() {
     );
 }
 
-/// Whether `call` asks no more than whether the workshop's container is there and
-/// runs, which an apply does before it asks for the release.
+/// Whether `call` asks no more than whether the workshop is handed its sockets,
+/// which an apply does before it asks for the release.
 fn looks_for_the_workshop(call: &provision::Call) -> bool {
-    *call == provision::Call::State(provision::Target::Service(Service::Workshop))
+    let on = provision::Target::Service(Service::Workshop);
+    let file = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
+    match call {
+        provision::Call::State(at) => *at == on,
+        provision::Call::Exec(at, run, None) => {
+            *at == on && run.cmd.program() == "test" && run.cmd.args() == ["-e", file]
+        }
+        _ => false,
+    }
 }
 
 fn refused_before_any_container(f: &Fake, w: &World) -> String {
