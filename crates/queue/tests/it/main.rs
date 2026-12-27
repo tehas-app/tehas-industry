@@ -20,6 +20,7 @@ mod plan;
 mod pull;
 mod rank_props;
 mod release;
+mod report;
 mod stall;
 mod support;
 mod ticket;

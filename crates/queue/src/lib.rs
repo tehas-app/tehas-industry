@@ -38,6 +38,9 @@
 //! `docs/specs/2026-11-12-release-target.md`). Obeya plans with the same
 //! three.
 //!
+//! `report` says why a queue stands still: the issues that something else
+//! than an edge holds, each with why.
+//!
 //! `paths` reads the paths an issue says it changes. `rank` holds an
 //! issue whose paths meet running work or an issue ranked ahead of it: the
 //! overlap hold lives here, in industry, and not in the factory.
@@ -102,6 +105,7 @@ mod pick;
 mod plan;
 mod pull;
 pub mod release;
+mod report;
 mod stall;
 pub mod ticket;
 
@@ -124,6 +128,7 @@ pub use paths::{meets, path, paths, shared};
 pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};
 pub use plan::{Ask, Pair, Plan, Root, Until, Why, plan};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
+pub use report::held_without_edge;
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};
 
 /// `repo` as its owner and name, each only letters, digits and `-_.`, so
