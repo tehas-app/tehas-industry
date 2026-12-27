@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use sha2::{Digest as _, Sha256};
 use tehas_adapter_api::credential::AdapterCredentials;
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::{Serve, Socket};
@@ -199,22 +200,46 @@ pub fn adapter_rows(
     Ok((rest, rows))
 }
 
-/// The user whose programs reach a row by the agent's socket alone: the
-/// agent sessions of the workshop's container (DS2 3.6).
+/// The user of every agent session of the workshop's container before each
+/// factory's had their own ([`is_mill_user`]).
 pub const AGENT_USER: &str = "workshop-agent";
 
-/// Whether `uid` is the agent's user, as `passwd` (`/etc/passwd` text)
-/// names it: the row of that name, with that uid. A file with no such row
-/// names no agent.
+/// The identifier a factory's own sessions go by in the workshop's container:
+/// the first eight hex digits of the sum of `mill/<factory>`, as a row's is of
+/// its place and its repository.
+pub fn mill_id(factory: &str) -> String {
+    let sum = format!("{:x}", Sha256::digest(format!("mill/{factory}")));
+    sum.chars().take(8).collect()
+}
+
+/// Whether `name` is that of the user of one factory's agent sessions in the
+/// workshop's container: `mill-` and the factory's eight hex digits.
+pub fn is_mill_user(name: &str) -> bool {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    name.strip_prefix("mill-")
+        .is_some_and(|id| id.len() == 8 && id.bytes().all(hex))
+}
+
+/// The variable by which the workshop's unit names the factories whose queue has
+/// a socket. It stands in the drop-in that hands the sockets over, so the two
+/// change together.
+pub const MILLS_ENV: &str = "INDUSTRY_WORKSHOP_MILLS";
+
+/// Whether `uid` is an agent's user, whose programs reach a row by the
+/// agent's socket alone (DS2 3.6), as `passwd` (`/etc/passwd` text) names it:
+/// a row of such a name, with that uid. A file with no such row names no
+/// agent.
 pub fn is_agent(passwd: &str, uid: u32) -> bool {
     passwd.lines().any(|line| {
         let mut fields = line.split(':');
-        fields.next() == Some(AGENT_USER)
+        fields
+            .next()
+            .is_some_and(|name| name == AGENT_USER || is_mill_user(name))
             && fields.nth(1).and_then(|u| u.parse::<u32>().ok()) == Some(uid)
     })
 }
 
-/// Whether this process runs as the agent's user: its own uid, as the
+/// Whether this process runs as an agent's user: its own uid, as the
 /// kernel gives it in the owner of `/proc/self`, against the passwd file.
 /// Nothing it was told decides it. A process that cannot say is not the
 /// agent's, and the folder of the five then keeps it out on its own.
@@ -239,7 +264,7 @@ impl Sites {
     /// tehas state folder. Err, in plain words the caller exits 78 on:
     /// the file does not read, or the state folder is no folder.
     ///
-    /// A program of the agent's user ([`AGENT_USER`]) gets the agent's
+    /// A program of an agent's user ([`is_agent`]) gets the agent's
     /// sites ([`Self::agent_at`]): it reaches a row by the agent's socket
     /// alone.
     pub fn open() -> Result<Sites, String> {
@@ -407,6 +432,20 @@ impl Sites {
         self.credentials_within(repo, adapter, bound, &mut || {
             std::thread::sleep(RETRY_FIRST);
             start.elapsed()
+        })
+    }
+
+    /// Whether the console socket of `repo`'s row takes a connection now.
+    /// One look, with nothing sent and no waiting for a host that starts.
+    pub fn takes_calls(&self, repo: &str) -> bool {
+        let want = repo.trim().to_lowercase();
+        self.inner.rows().is_ok_and(|rows| {
+            let mut rows = rows.rows.iter();
+            let row = rows.find(|row| row.repository.to_lowercase() == want);
+            row.is_some_and(|row| {
+                let sock = self.inner.sock_dir(&row.id).join(Socket::Console.name());
+                std::os::unix::net::UnixStream::connect(sock).is_ok()
+            })
         })
     }
 
@@ -1645,6 +1684,23 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(10));
     }
 
+    /// A row takes calls while its host holds the console socket, under any
+    /// spelling of its repository.
+    #[test]
+    fn a_row_takes_calls_while_its_host_stands() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let sites = folder.sites();
+        assert!(!sites.takes_calls("acme/web"), "nothing stands");
+        let dir = sites.inner.sock_dir("1234abcd");
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = std::os::unix::net::UnixListener::bind(dir.join(Socket::Console.name()));
+        let host = host.unwrap();
+        assert!(sites.takes_calls("acme/web") && sites.takes_calls(" ACME/Web "));
+        assert!(!sites.takes_calls("acme/api"), "no row names it");
+        drop(host);
+        assert!(!sites.takes_calls("acme/web"), "its host is gone");
+    }
+
     /// Each fail-closed line of its own: no row names the repository, the
     /// row's sockets never stood, and an entry that marks no origin a
     /// credential may ride keeps the refusal. None reaches a socket.
@@ -1696,7 +1752,25 @@ mod tests {
     /// person's credential. It counts the connections it holds at once and
     /// the most it held.
     struct AgentHost {
+        held: Arc<AtomicUsize>,
         most: Arc<AtomicUsize>,
+    }
+
+    impl AgentHost {
+        /// Waits until the host holds `n` connections. It counts one as gone
+        /// when the thread that answered it ends, a while after the caller
+        /// closed it.
+        fn holds(&self, n: usize) {
+            let began = Instant::now();
+            while self.held.load(Counted::SeqCst) != n {
+                assert!(
+                    began.elapsed() < Duration::from_secs(10),
+                    "{:?} held, not {n}",
+                    self.held
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     fn agent_host(folder: &Folder) -> AgentHost {
@@ -1720,7 +1794,7 @@ mod tests {
                 });
             }
         });
-        AgentHost { most }
+        AgentHost { held: live, most }
     }
 
     fn agent_sites(folder: &Folder) -> Sites {
@@ -1746,6 +1820,27 @@ mod tests {
             "workshop-agent:x:991x:991::/:/bin/sh\n",
             991
         ));
+    }
+
+    /// The user of each factory's sessions is an agent's too: `mill-` and
+    /// eight hex digits, a name that only `workshop create` gives.
+    #[test]
+    fn the_user_of_a_factorys_sessions_is_an_agents() {
+        let row = |name: &str| format!("{name}:x:993:993::/:/usr/sbin/nologin\n");
+        assert!(super::is_agent(&row("mill-96de3724"), 993));
+        assert!(!super::is_agent(&row("mill-96de3724"), 994));
+        for other in [
+            "mill-",
+            "mill-96de372",
+            "mill-96de37245",
+            "mill-96DE3724",
+            "mill-96de372g",
+            "a-mill-96de3724",
+            "millwright",
+            "tehas-ad-96de3724",
+        ] {
+            assert!(!super::is_agent(&row(other), 993), "{other}");
+        }
     }
 
     /// The agent's sites send the agent's words alone, whatever actor a
@@ -1819,8 +1914,8 @@ mod tests {
 
     /// The agent's sites hold three of the host's places on a row at most:
     /// the row's kept site, and one pass with its reading and its writing
-    /// connection. A second pass waits for the first, and one whose
-    /// deadline is due answers the timeout with nothing sent.
+    /// connection. A second pass waits for the first, and answers the
+    /// timeout with nothing sent when its deadline comes before a place.
     #[test]
     fn the_agent_holds_three_places_at_most() {
         let folder = Folder::of(&[("acme/web", "1234abcd")]);
@@ -1833,7 +1928,8 @@ mod tests {
         let first = site.until(At::new(net::now() + 60));
         assert!(first.tickets(&Actor::Ours(Scope::Read), C).is_ok());
         assert!(first.ticket_writes(&Actor::Ours(Scope::Agent), C).is_ok());
-        let second = site.until(At::new(net::now()));
+        // Time enough to be answered, had it got a place.
+        let second = site.until(At::new(net::now() + 2));
         assert_eq!(
             second.tickets(&Actor::Ours(Scope::Read), C).err(),
             Some(TIMEOUT),
@@ -1841,6 +1937,9 @@ mod tests {
         );
         assert!(host.most.load(Counted::SeqCst) <= 3, "{:?}", host.most);
         drop(first);
+        // The site's own connection alone, so the third is counted without
+        // the first.
+        host.holds(1);
         let third = site.until(At::new(net::now() + 60));
         assert!(third.tickets(&Actor::Ours(Scope::Read), C).is_ok());
         assert!(host.most.load(Counted::SeqCst) <= 3, "{:?}", host.most);

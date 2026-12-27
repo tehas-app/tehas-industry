@@ -31,7 +31,35 @@ pub struct AppFacts {
     pub on: Vec<Login>,
     /// Whether the App is installed on this instance's project.
     pub here: bool,
+    /// Whether the upstream that answered knows the scope words of a
+    /// container's calls ([`read_app`]); false where no upstream did.
+    pub container_words: bool,
+    /// The factory release whose stored queries the upstream that answered
+    /// knows; None where no upstream did or it did not say so readably.
+    pub knows: Option<Knows>,
 }
+
+/// The factory release an industry holds the adapter of: it passes on the
+/// stored queries of that release and refuses any other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Knows {
+    /// The release, as its tag reads.
+    pub release: String,
+    /// The sha256 of the bytes of that release's list of stored queries, in
+    /// lower case hex.
+    pub operations: String,
+}
+
+new!(Knows {
+    release: String,
+    operations: String
+});
+
+/// What a person is told where the industry refused a stored query it does
+/// not know: the one text of it.
+pub const UNKNOWN_QUERY: &str =
+    "industry does not know a question of this release: update industry first";
 
 new!(
     AppFacts {
@@ -39,7 +67,9 @@ new!(
         grants: Vec<(String, String)>,
         on: Vec<Login>
     },
-    here
+    here,
+    container_words,
+    knows
 );
 
 /// The form of the host's `/v2/app` answer: the protocol between the
@@ -65,6 +95,14 @@ new!(
 /// it is the industry beside the host that must be upgraded. The
 /// levels under `grants` are those of this installation.
 /// [`APP_ANSWER`] is the one sample both sides test against.
+///
+/// From industry 2.3 the answer names the release of the adapter the gateway
+/// holds, under `adapter` as `release` and `operations`. The gateways that name it
+/// are the ones that take the scope words `cycle-lend` and `cycle-issues` of
+/// a factory: both came in 2.3, the words first, and no 2.2 gateway has
+/// either. So the member is how a host learns, with no call tried, that the
+/// words are known; without it they are taken as not known. Whether the
+/// installation grants them it does not say.
 pub const APP_ANSWER: &str = concat!(
     r#"{"repository":"acme/web","#,
     r#""account":{"id":"9001","login":"tehas-factory[bot]"},"#,
@@ -121,6 +159,13 @@ pub fn read_app(body: &[u8], own: &str) -> Got<AppFacts> {
         Some("not-installed") => false,
         _ => return Err(unread()),
     };
+    facts.knows = object(entries, "adapter").and_then(|a| {
+        Some(Knows::new(
+            text(a, "release")?.into(),
+            text(a, "operations")?.into(),
+        ))
+    });
+    facts.container_words = facts.knows.is_some();
     Ok(facts)
 }
 
@@ -465,6 +510,41 @@ mod tests {
         }
         unread(read("[]"), "an answer that is no object");
         unread(read("not json"), "bytes that do not read");
+    }
+
+    /// The member a 2.3 gateway adds is the sign that it knows a container's
+    /// words: both its names, each a text. Anything else of that name spoils
+    /// no answer and tells nothing.
+    #[test]
+    fn the_gateways_adapter_tells_that_it_knows_a_containers_words() {
+        let with = |member: &str| {
+            let text = sample_with("{", &format!("{{{member},"));
+            read(&text).expect("the answer reads").container_words
+        };
+        assert!(!read(APP_ANSWER).expect("the sample reads").container_words);
+        assert!(with(
+            r#""adapter":{"release":"v2.1.0","operations":"ab12"}"#
+        ));
+        let whole = sample_with(
+            "{",
+            r#"{"adapter":{"release":"v2.1.0","operations":"ab12"},"#,
+        );
+        assert_eq!(
+            read(&whole).expect("the answer reads").knows,
+            Some(Knows::new("v2.1.0".into(), "ab12".into()))
+        );
+        assert_eq!(read(APP_ANSWER).expect("the sample reads").knows, None);
+        for other in [
+            r#""adapter":{}"#,
+            r#""adapter":"v2.1.0""#,
+            r#""adapter":{"release":"v2.1.0"}"#,
+            r#""adapter":{"operations":"ab12"}"#,
+            r#""adapter":{"release":"","operations":"ab12"}"#,
+            r#""adapter":{"release":3,"operations":"ab12"}"#,
+            r#""adapters":{"release":"v2.1.0","operations":"ab12"}"#,
+        ] {
+            assert!(!with(other), "{other}");
+        }
     }
 
     #[test]

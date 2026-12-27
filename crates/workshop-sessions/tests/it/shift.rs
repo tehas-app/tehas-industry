@@ -252,7 +252,7 @@ fn the_rules_send_no_session_to_industrys_gate() {
 }
 
 /// A session has no internet, and says so to a person who asks it to look
-/// something up, and where an audit or a remanufacture runs instead.
+/// something up, and where an audit runs instead.
 #[test]
 fn the_rules_say_what_a_session_answers_about_the_web() {
     let rules = SYSTEM.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -263,16 +263,11 @@ fn the_rules_say_what_a_session_answers_about_the_web() {
     ] {
         assert!(rules.contains(said), "{said}");
     }
-    for skill in ["millwright-audit", "millwright-remanufacture"] {
-        let at = format!(
-            "{}/../../skills/{skill}/SKILL.md",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let text = std::fs::read_to_string(at).unwrap();
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            text.contains("no internet in the workshop's chat"),
-            "{skill}"
-        );
-    }
+    let audit = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../skills/millwright-audit/SKILL.md"
+    );
+    let text = std::fs::read_to_string(audit).unwrap();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("no internet in the workshop's chat"));
 }

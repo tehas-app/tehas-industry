@@ -133,8 +133,9 @@ pub const ANSWER: &str = "answer";
 pub const QUESTION: &str = "question";
 
 /// `tehas plugin` reads `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF` and
-/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, reports `off` and `runs`, and takes
-/// approvals (plugin spec v2, parts 1, 3 and 4). Industry's push of the
+/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, and reports `off` and `runs`
+/// (plugin spec v2, parts 1 and 4). It no longer promises to take a code
+/// approval: a person's yes is in the settings (#3232). Industry's push of the
 /// plugin lines needs it in the vendored kit's words ([`kit_words`]), and
 /// the gate's approval word needs it in the live factory's `tehas api`. A
 /// factory without it is managed all the same, and gets no plugin lines
@@ -328,9 +329,25 @@ pub struct Api {
     /// The millwright's login, or none.
     #[serde(default)]
     pub(crate) millwright: Option<String>,
+    /// The id of the factory's state store, made once when the store was laid
+    /// and kept when it is moved or loaded. None when the store cannot answer.
+    #[serde(default)]
+    pub store: Option<String>,
+}
+
+/// `text` when it is a store's id: hex digits, as tehas makes them.
+pub fn store_id(text: &str) -> Option<&str> {
+    let id = text.trim();
+    let is = (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit());
+    is.then_some(id)
 }
 
 impl Api {
+    /// The factory's store, None when it names none or what it names is no id.
+    pub fn store_id(&self) -> Option<&str> {
+        store_id(self.store.as_deref()?)
+    }
+
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }
@@ -364,7 +381,7 @@ pub struct Status {
     /// When the last poll ran.
     pub(crate) time: DateTime<Utc>,
     /// Seconds since the last poll.
-    pub(crate) age: u64,
+    pub age: u64,
     /// The last poll is older than ten minutes. Industry then counts the
     /// factory as down.
     pub stale: bool,
@@ -411,6 +428,11 @@ pub struct Status {
     /// another change's.
     #[serde(default, deserialize_with = "previews")]
     pub previews: Option<Vec<Preview>>,
+    /// What the factory holds for a person, in the factory's order. Every
+    /// tehas from [`LOWEST`] on gives the list, so none when the field is
+    /// left out, as when it does not read whole: the list was not read.
+    #[serde(default, deserialize_with = "whole_or_unread")]
+    pub held: Option<Vec<Held>>,
     /// The sandboxes running, from a tehas that names the word
     /// [`session::SESSIONS`] (#1848). Some empty list when the field is left out:
     /// none runs. None when it is there and does not read whole: the
@@ -659,6 +681,17 @@ pub struct Planning {
     pub turn: u32,
     #[serde(default, deserialize_with = "readable")]
     pub since: Option<DateTime<Utc>>,
+}
+
+/// One issue the factory holds for a person, as `status --json` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Held {
+    pub issue: std::num::NonZeroU64,
+    /// The factory's own word. The list of words is open.
+    pub why: String,
+    pub text: String,
+    /// What ends it, in the factory's words.
+    pub clear: String,
 }
 
 /// The word of a preview that is up, the only state whose `url` is given.
@@ -1182,8 +1215,7 @@ pub fn cursor_seq(cursor: &str) -> Option<u64> {
 }
 
 /// The arguments after `tehas` for `tehas history --json --after <cursor>`,
-/// the read of the factory's finished cycles (spec
-/// `2026-11-03-achievements.md`, "Gate: `factory history <p>`"). The cursor is
+/// the read of the factory's finished cycles. The cursor is
 /// checked by [`cursor_shaped`] here rather than handed down: tehas reads it as
 /// the start of the range it is asked for, so a word that is not one is not a
 /// question worth running the factory's tool for. None when `cursor` is not
@@ -1372,6 +1404,12 @@ const FROM_A_PLUGIN: &str = "These instructions come from a plugin the factory's
                              granted. Your rules above come first: where these differ, follow \
                              yours.";
 
+/// The arguments after `tehas` for `tehas plugin take <name> <commit>`,
+/// which reads a pack of that commit on its standard input.
+pub fn plugin_take_args(name: &str, commit: &str) -> Vec<String> {
+    ["plugin", "take", name, commit].map(str::to_owned).to_vec()
+}
+
 /// The arguments after `tehas` for `tehas plugin --json`: the factory's
 /// plugins with its adapter row (tehas `api/plugin.schema.json`,
 /// `commands.txt`). The command answers while the factory holds its
@@ -1404,9 +1442,9 @@ impl AdapterState {
 /// The factory's adapter row: the plugin of kind `adapter` in the answer
 /// of `tehas plugin --json`, the adapter this release pins, with its tag,
 /// its commit and the two digests of its package (tehas
-/// `api/plugin.schema.json`, shipped by the vendored kit). A field of
-/// the row that is not here is passed over; one that is here is read, or
-/// the row does not read.
+/// `api/plugin.schema.json`, shipped by the vendored kit). A field
+/// kept here that is missing or of another form is a row that does not
+/// read; a field tehas adds is passed over.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdapterRow {
     /// The marker tehas prints on the row. Kept to the crate: the row is
@@ -1439,9 +1477,9 @@ struct PluginAnswer {
     plugins: Vec<serde_json::Value>,
 }
 
-/// One answer's adapter row: the fields [`AdapterRow`] keeps. Any other is
-/// passed over, as a newer factory may print more of them than industry
-/// knows (#3360).
+/// One answer's adapter row, the fields of it that [`AdapterRow`] keeps. What
+/// else the row holds is passed over: a later tehas may add a field, and the
+/// row says the same without it.
 #[derive(Deserialize)]
 struct AdapterEntry {
     kind: String,
@@ -1473,10 +1511,9 @@ impl AdapterRow {
     /// None when the factory reports none (no plugin of kind `adapter`),
     /// and the words that say what does not read. The row of an unknown
     /// state, with an empty tag or one of whitespace alone, with a null or
-    /// absent tag (a pin the factory cannot read), or with a pin or a
-    /// digest that is no lower hex, is a row that does not read. A field
-    /// that is not used is passed over, whatever it holds. A plugin that is
-    /// not of the adapter kind is not the row.
+    /// absent tag (a pin the factory cannot read), with a pin or a digest
+    /// that is no lower hex, is a row that does not read. A plugin that is not of the
+    /// adapter kind is not the row.
     /// The exit is the handle's to say: see
     /// [`factory::Factory::plugin_read`].
     pub fn parse(json: &str) -> Result<Option<AdapterRow>, Error> {
@@ -1526,6 +1563,103 @@ impl AdapterRow {
     }
 }
 
+/// A plugin that is in force on a factory: one that `tehas plugin --json`
+/// says is ready, the adapter aside, or that is switched off for now.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RunningPlugin {
+    pub name: String,
+    #[serde(rename = "url")]
+    pub repo: String,
+    pub commit: String,
+    pub grants: Vec<String>,
+    /// Its code is there and nothing of it runs: `TEHAS_PLUGINS_OFF` names
+    /// it, which only a move of the factory writes.
+    #[serde(skip)]
+    pub off: bool,
+}
+
+/// One plugin of a `tehas plugin --json`.
+struct PluginRow {
+    state: String,
+    row: serde_json::Value,
+}
+
+/// The rows of such an answer, but the adapter's and those of plugins that
+/// came in an annex: neither is an entry of the settings.
+fn plugin_rows(json: &str) -> Result<Vec<PluginRow>, Error> {
+    let PluginAnswer { api: _v1, plugins } = serde_json::from_str(json)?;
+    let word = |p: &serde_json::Value, field: &str| {
+        p.get(field)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Ok(plugins
+        .into_iter()
+        .filter(|p| word(p, "kind") != "adapter" && word(p, "annex").is_empty())
+        .map(|row| PluginRow {
+            state: word(&row, "state"),
+            row,
+        })
+        .collect())
+}
+
+impl RunningPlugin {
+    /// Those of the answer `json`, in its order. One that is refused or not
+    /// built yet is in force nowhere. A row in force that lacks a field kept
+    /// here makes the whole answer one that does not read.
+    pub fn parse(json: &str) -> Result<Vec<RunningPlugin>, Error> {
+        plugin_rows(json)?
+            .into_iter()
+            .filter(|p| ["ready", "off"].contains(&p.state.as_str()))
+            .map(|PluginRow { state, row }| {
+                let p = RunningPlugin {
+                    off: state == "off",
+                    ..serde_json::from_value(row)?
+                };
+                // A person is shown these, and a commit is written back.
+                let shown = |w: &String| w.bytes().all(|b| b.is_ascii_graphic());
+                if !lower_hex(&p.commit, 40) || !p.grants.iter().all(shown) {
+                    return Err(does_not_read("a plugin's commit or a grant of it"));
+                }
+                Ok(p)
+            })
+            .collect()
+    }
+}
+
+/// How a plugin stands on a factory after an update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginStand {
+    pub name: String,
+    /// Why it is not ready, as the factory says it, in one line; None: it is.
+    pub why: Option<String>,
+}
+
+impl PluginStand {
+    /// Every plugin of the answer `json`, the adapter aside.
+    pub fn parse(json: &str) -> Result<Vec<PluginStand>, Error> {
+        #[derive(Deserialize)]
+        struct Row {
+            name: String,
+            #[serde(default)]
+            refusal: Option<String>,
+        }
+        plugin_rows(json)?
+            .into_iter()
+            .map(|PluginRow { state, row }| {
+                let Row { name, refusal } = serde_json::from_value(row)?;
+                let why = match (state.as_str(), refusal) {
+                    ("ready", _) => None,
+                    (_, Some(why)) => Some(why.replace(char::is_control, " ")),
+                    _ => Some(format!("it is {state:?}")),
+                };
+                Ok(PluginStand { name, why })
+            })
+            .collect()
+    }
+}
+
 /// The plugin skills one turn's system message holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shaping {
@@ -1562,6 +1696,20 @@ pub fn start_args(issue: u64) -> Option<Vec<String>> {
     (1..=ISSUE_MAX)
         .contains(&issue)
         .then(|| vec!["start".to_owned(), issue.to_string(), "--json".to_owned()])
+}
+
+/// The arguments after `tehas` for `tehas status --repo <settings> --state
+/// <state>`: ask the loop of a settings tree how its parts stand on the
+/// state folder it keeps. The upgrade check runs it on the signed release
+/// it brought along, and adds `--json` for the program's reading.
+pub fn status_args(repo: &str, state: &str) -> Vec<String> {
+    vec![
+        "status".to_owned(),
+        "--repo".to_owned(),
+        repo.to_owned(),
+        "--state".to_owned(),
+        state.to_owned(),
+    ]
 }
 
 /// What `tehas start <issue> --json` printed.
@@ -1601,8 +1749,9 @@ impl Start {
     }
 }
 
-/// What `tehas start <issue>` said, from its exit status and the first line
-/// of its standard error. An exit it does not know is [`StartAsk::Broken`].
+/// What `tehas start <issue>` said, from its exit status and what a backend
+/// keeps of its standard error ([`factory::Output::stderr`]). An exit it does
+/// not know is [`StartAsk::Broken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StartAsk {
@@ -1681,9 +1830,9 @@ impl Refresh {
 }
 
 /// What `tehas refresh --pr N --json` said, from its exit status, the object
-/// on its standard output and the first line of its standard error. An exit
-/// it does not know, or an object that says the other way, is
-/// [`RefreshAsk::Broken`].
+/// on its standard output and what a backend keeps of its standard error
+/// ([`factory::Output::stderr`]). An exit it does not know, or an object that
+/// says the other way, is [`RefreshAsk::Broken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RefreshAsk {
@@ -1817,6 +1966,13 @@ impl HistoryLines {
     /// holds only the bytes.
     pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
         read_answer(shown, stdout, HistoryLines::parse)
+    }
+
+    /// The cursor of each line that has one, in the order of the lines.
+    pub fn cursors(&self) -> impl Iterator<Item = &str> {
+        self.cycles
+            .iter()
+            .filter_map(|line| line.get("cursor")?.as_str())
     }
 }
 

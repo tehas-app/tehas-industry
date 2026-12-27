@@ -9,13 +9,12 @@ fn example_dir() -> std::path::PathBuf {
 }
 
 /// The example, loaded from a copy of its own whose gateway names a
-/// listener certificate that reads ([`testing::copy_example`]). Nothing
-/// here reads a file after the load, so the folder is left to the runner.
+/// listener certificate that reads ([`testing::copy_example`]).
 fn example() -> settings::Settings {
     let dir = testing::TestDir::new("supported-release-example");
     testing::copy_example(&example_dir(), &dir, settings::adapter_cert_set);
     let s = settings::load(&dir).unwrap();
-    std::mem::forget(dir);
+    testing::keep(dir);
     s
 }
 

@@ -25,8 +25,8 @@
 //!
 //! The site reads no session and sets no cookie: it never reaches the
 //! gate, the sign-in or a table. It answers `GET` alone, with
-//! `default-src 'self'`, `nosniff`, a type from [`KINDS`] and a
-//! `frame-ancestors` of the landing and factory sites. Anything else, an
+//! a policy of its own origin alone ([`policy`]), `nosniff`, a type from
+//! [`KINDS`] and a `frame-ancestors` of the landing site alone. Anything else, an
 //! annex this industry does not serve, one off or removed when the
 //! workshop started, a copy of a release the clone's pin moved away from,
 //! a clone that cannot be read, a path that is not plain, a path not in the index, a digest that does not match, a
@@ -123,7 +123,8 @@ const LARGEST: u64 = 16 * 1024 * 1024;
 
 /// The most answers of the view sites under way at once, far under the
 /// workshop's connections ([`net::WORKSHOP_MOST`]), so the pages and the
-/// sign-in always have the rest. A file that fits in the system's buffers is
+/// sign-in always have the rest; as much fewer where it takes fewer of those
+/// ([`App::fit`]). A file that fits in the system's buffers is
 /// under way for a moment only, however slowly it is read.
 pub(crate) const UNDER_WAY: usize = 64;
 
@@ -146,7 +147,7 @@ impl AsRef<[u8]> for Placed {
 /// among them. The tag each is pinned at is not taken from here but read
 /// at serve time ([`Pins`], #2528).
 pub(crate) fn served(s: &settings::Settings) -> BTreeSet<String> {
-    settings::view::annex::REGISTRY
+    s.registry
         .iter()
         .filter(|a| {
             s.factories.keys().any(|f| {
@@ -203,8 +204,23 @@ impl Pins {
         }
     }
 
+    /// These, with `between` done just after each read of the clone.
+    #[cfg(test)]
+    pub(crate) fn with_between(self, between: impl Fn() + Send + Sync + 'static) -> Pins {
+        Pins {
+            between: Some(Box::new(between)),
+            ..self
+        }
+    }
+
     /// The tag the settings clone pins `annex` at now, or None when it
-    /// pins none or cannot be read.
+    /// pins none or cannot be read ([`Pins::all`]).
+    pub(crate) fn now(&self, annex: &str) -> Option<String> {
+        self.all().remove(annex)
+    }
+
+    /// The tag the settings clone pins each annex at now, by its name: all
+    /// of one moment. Empty when the clone cannot be read.
     ///
     /// The clone's `industry.toml` is read once, and the tags kept are
     /// parsed from those very bytes ([`settings::view::annex::pins`]), so
@@ -215,9 +231,13 @@ impl Pins {
     /// handler and the lock is a blocking one, so it is held only to
     /// compare the bytes and to keep the new tags; the read and the parse
     /// of the one small file run outside it.
-    pub(crate) fn now(&self, annex: &str) -> Option<String> {
+    pub(crate) fn all(&self) -> Tags {
+        self.read().unwrap_or_default()
+    }
+
+    fn read(&self) -> Option<Tags> {
         let Some(repo) = &self.repo else {
-            return super::lock(&self.kept).as_ref()?.1.get(annex).cloned();
+            return super::lock(&self.kept).as_ref().map(|k| k.1.clone());
         };
         // The industry file alone, as settings names and reads it.
         let bytes = settings::workshop_files(repo, std::iter::empty::<(&str, &Path)>())
@@ -232,37 +252,52 @@ impl Pins {
         if let Some((was, tags)) = super::lock(&self.kept).as_ref()
             && *was == bytes
         {
-            return tags.get(annex).cloned();
+            return Some(tags.clone());
         }
         let tags = settings::view::annex::pins(std::str::from_utf8(&bytes).ok()?).ok()?;
-        let tag = tags.get(annex).cloned();
-        *super::lock(&self.kept) = Some((bytes, tags));
-        tag
+        *super::lock(&self.kept) = Some((bytes, tags.clone()));
+        Some(tags)
     }
 }
 
-/// The annex of the registry whose view site `first`, a host's first
-/// label, names: `<annex>-view` ([`settings::view::annex::VIEW_LABEL`]).
-pub(crate) fn annex_of(first: &str) -> Option<String> {
-    settings::view::annex::KNOWN
-        .iter()
-        .find(|a| first.strip_prefix(**a) == Some(settings::view::annex::VIEW_LABEL))
-        .map(|a| (*a).to_owned())
+/// The annex whose view site `first`, a host's first label, names:
+/// `<annex>-view` ([`settings::view::annex::VIEW_LABEL`]), of the built-in
+/// registry or one `registered` says the settings' registry holds.
+pub(crate) fn annex_of(first: &str, registered: impl Fn(&str) -> bool) -> Option<String> {
+    let name = first.strip_suffix(settings::view::annex::VIEW_LABEL)?;
+    let built_in = settings::view::annex::Registry::default();
+    (built_in.iter().any(|a| a.name == name) || registered(name)).then(|| name.to_owned())
+}
+
+/// The two sites that the header of a view's files names, both from the
+/// settings and never from a request. None where there is no sign-in set up.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Named<'a> {
+    /// The annex's own view site ([`App::view_site`]), which a page's frame is
+    /// written with too.
+    pub(crate) own: Option<&'a str>,
+    /// The landing site.
+    pub(crate) landing: Option<&'a str>,
 }
 
 /// The policy of every file the site serves: its own origin alone, no
 /// connection at all (a view reaches nothing but its host, over its port),
-/// and framed only by `ancestors`, the landing and factory sites, or by
-/// none. A plugin whose vouched manifest declares view modules
+/// framed only by the landing site, or by none where there is no landing
+/// site, and no form to post to and no base to resolve against, which neither
+/// falls back to `default-src` (a view opened on its own sends no form;
+/// #2865). A plugin whose vouched manifest declares view modules
 /// (`modules`) may also compile WebAssembly, and no other (#2582).
-pub(crate) fn policy(ancestors: &[String], modules: bool) -> String {
-    let framed = if ancestors.is_empty() {
-        "'none'".to_owned()
-    } else {
-        ancestors.join(" ")
-    };
+///
+/// The origin is said twice, as `'self'` and by its name: the shell's frame has
+/// no origin of its own, and a browser may not take `'self'` for the site there.
+pub(crate) fn policy(named: Named<'_>, modules: bool) -> String {
+    let own = named.own.map(|o| format!(" {o}")).unwrap_or_default();
+    let framed = named.landing.unwrap_or("'none'");
     let wasm = if modules { " 'wasm-unsafe-eval'" } else { "" };
-    format!("default-src 'self'{wasm}; connect-src 'none'; frame-ancestors {framed}")
+    format!(
+        "default-src 'self'{own}{wasm}; connect-src 'none'; frame-ancestors {framed}; \
+         form-action 'none'; base-uri 'none'"
+    )
 }
 
 /// The path on the view site under which plugin `plugin`'s files are
@@ -349,7 +384,7 @@ pub(crate) fn answer(
     views: Option<(&Path, &str)>,
     annex: &str,
     ask: &Ask,
-    ancestors: &[String],
+    named: Named<'_>,
     place: Option<OwnedSemaphorePermit>,
 ) -> Response<Out> {
     match serve(views, annex, ask) {
@@ -378,7 +413,7 @@ pub(crate) fn answer(
                 kind,
                 Bytes::from_owner(Placed(bytes, place)),
             );
-            if let Ok(p) = HeaderValue::from_str(&policy(ancestors, modules)) {
+            if let Ok(p) = HeaderValue::from_str(&policy(named, modules)) {
                 r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, p);
             }
             let cache = if kept { KEPT } else { NOT_KEPT };
@@ -609,6 +644,7 @@ use settings::view::annex::sha256sum_of as hex;
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use tehas_ports::fake::{FakeSite, World};
 
     const ANNEX: &str = settings::view::annex::NAME;
     /// The tag the settings pin the annex at in these tests.
@@ -684,12 +720,11 @@ mod tests {
         std::fs::write(copy.join(SET), set.to_string()).unwrap();
     }
 
-    fn ancestors() -> Vec<String> {
-        vec![
-            "http://industry.tehas".to_owned(),
-            "http://acme-web.tehas".to_owned(),
-        ]
-    }
+    const LANDING: &str = "http://industry.tehas";
+    const NAMED: Named<'_> = Named {
+        own: Some("http://obeya-view.tehas"),
+        landing: Some(LANDING),
+    };
 
     /// `path` asked of the view site whose copy is `copy`.
     fn get(copy: Option<&Path>, path: &str) -> Response<Out> {
@@ -702,7 +737,7 @@ mod tests {
             copy.and_then(Path::parent).map(|v| (v, PINNED)),
             ANNEX,
             ask,
-            &ancestors(),
+            NAMED,
             None,
         )
     }
@@ -766,11 +801,11 @@ mod tests {
         assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
         assert!(
-            csp.starts_with("default-src 'self'; connect-src 'none'"),
+            csp.starts_with("default-src 'self' http://obeya-view.tehas; connect-src 'none'; "),
             "{csp}"
         );
         assert!(
-            csp.contains("frame-ancestors http://industry.tehas http://acme-web.tehas"),
+            csp.contains("; frame-ancestors http://industry.tehas; "),
             "{csp}"
         );
         assert!(h.get(header::SET_COOKIE).is_none());
@@ -1053,17 +1088,25 @@ mod tests {
     #[test]
     fn the_view_site_is_the_registrys_annex_with_its_label() {
         let name = format!("{ANNEX}{}", settings::view::annex::VIEW_LABEL);
-        assert_eq!(annex_of(&name).as_deref(), Some(ANNEX));
-        assert_eq!(annex_of("acme-view"), None);
-        assert_eq!(annex_of(ANNEX), None);
-        assert_eq!(annex_of(&format!("x{name}")), None);
+        assert_eq!(annex_of(&name, |_| false).as_deref(), Some(ANNEX));
+        assert_eq!(annex_of("acme-view", |_| false), None);
+        assert_eq!(annex_of(ANNEX, |_| false), None);
+        // One that the settings alone register, by its whole name.
+        let registered = |name: &str| name == "acme";
+        assert_eq!(annex_of("acme-view", registered).as_deref(), Some("acme"));
+        for other in ["acme", "acme-view-view", "xacme-view", "-view"] {
+            assert_eq!(annex_of(other, registered), None, "{other}");
+        }
+        assert_eq!(annex_of(&format!("x{name}"), |_| false), None);
         assert_eq!(
-            policy(&[], false),
-            "default-src 'self'; connect-src 'none'; frame-ancestors 'none'"
+            policy(Named::default(), false),
+            "default-src 'self'; connect-src 'none'; frame-ancestors 'none'; \
+             form-action 'none'; base-uri 'none'"
         );
         assert_eq!(
-            policy(&[], true),
-            "default-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; frame-ancestors 'none'"
+            policy(Named::default(), true),
+            "default-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; \
+             frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
         );
     }
 
@@ -1132,21 +1175,194 @@ mod tests {
         refused(r, "pin moved").await;
     }
 
-    /// A settings clone in `dir`, the example settings with the workshop
-    /// on Obeya for `acme-web` and Obeya's release pinned at `tag`.
-    fn clone_pinning(dir: &Path, tag: &str) -> PathBuf {
-        fn copy_tree(from: &Path, to: &Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for entry in std::fs::read_dir(from).unwrap() {
-                let entry = entry.unwrap();
-                let target = to.join(entry.file_name());
-                if entry.file_type().unwrap().is_dir() {
-                    copy_tree(&entry.path(), &target);
-                } else {
-                    std::fs::copy(entry.path(), target).unwrap();
+    /// Who may frame the files is the same whatever factories the workshop is
+    /// on for: a public one, a private one and one whose repository is not known.
+    #[tokio::test]
+    async fn the_landing_site_alone_may_frame_whatever_the_factories() {
+        struct Still;
+        impl workshop_sessions::Sink for Still {
+            fn input(&self, _: workshop_sessions::Input) {}
+        }
+        let (public, private, unknown) = ("acme-web", "acme-api", "acme-ops");
+        let d = testing::TestDir::new("workshop-annex-view-frames");
+        let views = d.path().join("views");
+        copy_in(&views);
+        let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
+        let mut said = BTreeSet::new();
+        let of: [&[&str]; 5] = [
+            &[],
+            &[public],
+            &[private],
+            &[unknown],
+            &[public, private, unknown],
+        ];
+        for (n, factories) in of.into_iter().enumerate() {
+            let store = Arc::new(Store::open(&d.path().join(format!("{n}.db"))).unwrap());
+            let (notify, _) = broadcast::channel(16);
+            let sink = |f: &&str| ((*f).to_owned(), Arc::new(Still) as Arc<dyn Sink>);
+            let app = App::new(store, notify, factories.iter().map(sink).collect());
+            app.annex_views_in(views.clone());
+            app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+            app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+                origin: LANDING.to_owned(),
+            })));
+            app.set_known(Known {
+                factories: factories.iter().map(|f| (*f).to_owned()).collect(),
+                repos: [public, private]
+                    .map(|f| (f.to_owned(), format!("acme/{f}")))
+                    .into(),
+                endpoints: Vec::new(),
+            });
+            let world = |f: &str| match f == private {
+                true => World::new().private(),
+                false => World::new(),
+            };
+            let site = |f: &str| {
+                let site = FakeSite::new(&world(f));
+                (f.to_owned(), Arc::new(site) as Arc<dyn tehas_ports::Site>)
+            };
+            app.read_public_words(&[public, private].map(site).into())
+                .await;
+            for path in [
+                "/plugin/room/dist/main.js",
+                "/plugin/room/dist/view/index.html",
+            ] {
+                let req = Request::builder().uri(path).header(header::HOST, &host);
+                let req = req.body(axum::body::Body::empty()).unwrap();
+                let r = Arc::clone(&app).ask_door(req).await;
+                assert_eq!(r.status(), StatusCode::OK, "{path} {factories:?}");
+                let policy = &r.headers()[header::CONTENT_SECURITY_POLICY];
+                said.insert(policy.to_str().unwrap().to_owned());
+                for (name, value) in r.headers() {
+                    let value = value.to_str().unwrap();
+                    assert!(!value.contains("acme"), "{name}: {value}");
                 }
             }
         }
+        let want = format!(
+            "default-src 'self' http://obeya-view.tehas; connect-src 'none'; \
+             frame-ancestors {LANDING}; \
+             form-action 'none'; base-uri 'none'"
+        );
+        assert_eq!(said, BTreeSet::from([want]));
+    }
+
+    /// The whole header of each annex's files, by the landing site of the
+    /// settings: its own view site and no other annex's, with the scheme and the
+    /// port of the settings, whatever name the request came by.
+    #[tokio::test]
+    async fn each_view_s_header_names_its_own_site_from_the_settings() {
+        const OTHER: &str = "plant-a";
+        const TAIL: &str = "form-action 'none'; base-uri 'none'";
+        let d = testing::TestDir::new("workshop-annex-view-origin");
+        let views = d.path().join("views");
+        let room = copy_in(&views).join("plugin/room");
+        let set = std::fs::read_to_string(room.join("../..").join(SET)).unwrap();
+        let mut set: Value = serde_json::from_str(&set).unwrap();
+        set["annex"] = json!(OTHER);
+        let at = views.join(OTHER).join("plugin/room");
+        std::fs::create_dir_all(at.join("dist")).unwrap();
+        for file in ["dist/main.js", INDEX] {
+            std::fs::copy(room.join(file), at.join(file)).unwrap();
+        }
+        std::fs::write(views.join(format!("{OTHER}{SET_BESIDE}")), set.to_string()).unwrap();
+        for (n, (landing, near)) in [
+            (Some("http://industry.tehas"), "http://{}-view.tehas"),
+            (
+                Some("https://industry.example.org:8443"),
+                "https://{}-view.example.org:8443",
+            ),
+            (
+                Some("http://industry.example.org:8080"),
+                "http://{}-view.example.org:8080",
+            ),
+            // A landing site of another name has no view site beside it.
+            (Some("https://plant.example.org"), ""),
+            (None, ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let store = Arc::new(Store::open(&d.path().join(format!("{n}.db"))).unwrap());
+            let (notify, _) = broadcast::channel(16);
+            let app = App::new(store, notify, Vec::new());
+            app.annex_views_in(views.clone());
+            let _ = app.annex_names.set([OTHER.to_owned()].into());
+            app.view_list_annexes(ViewListAnnexes::serving(&[
+                (ANNEX, PINNED),
+                (OTHER, PINNED),
+            ]));
+            if let Some(origin) = landing {
+                app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+                    origin: origin.to_owned(),
+                })));
+            }
+            for annex in [ANNEX, OTHER] {
+                let own = near.replace("{}", annex);
+                assert_eq!(app.view_site(annex).unwrap_or_default(), own);
+                let own = if own.is_empty() {
+                    own
+                } else {
+                    format!(" {own}")
+                };
+                let want = format!(
+                    "default-src 'self'{own}; connect-src 'none'; \
+                     frame-ancestors {}; {TAIL}",
+                    landing.unwrap_or("'none'")
+                );
+                for host in ["tehas", "TEHAS", "evil.example", "evil.example:81"] {
+                    let req = Request::builder()
+                        .uri("/plugin/room/dist/main.js")
+                        .header(header::HOST, format!("{annex}-view.{host}"))
+                        .header(header::ORIGIN, "https://evil.example")
+                        .header("x-forwarded-host", "evil.example")
+                        .header("x-forwarded-proto", "https")
+                        .header("forwarded", "host=evil.example;proto=https");
+                    let req = req.body(axum::body::Body::empty()).unwrap();
+                    let r = Arc::clone(&app).ask_door(req).await;
+                    assert_eq!(r.status(), StatusCode::OK, "{landing:?} {annex} {host}");
+                    let said = header(&r, header::CONTENT_SECURITY_POLICY);
+                    assert_eq!(said, Some(want.as_str()), "{landing:?} {annex} {host}");
+                }
+            }
+        }
+        // A name that a header cannot carry as it is gives no view site.
+        for (n, bad) in [
+            "http://industry.*",
+            "http://industry.tehas/else",
+            "http://industry.tehas;script-src *",
+            "http://industry.tehas http://evil.example",
+            "http://industry.tehas,http://evil.example",
+            "http://industry.tehas\r\nset-cookie: a=b",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let store = Store::open(&d.path().join(format!("bad-{n}.db"))).unwrap();
+            let app = App::new(Arc::new(store), broadcast::channel(16).0, Vec::new());
+            app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+                origin: bad.to_owned(),
+            })));
+            assert_eq!(app.view_site(ANNEX), None, "{bad:?}");
+        }
+        // With view modules, the word for them comes last of the first part.
+        let named = Named {
+            own: Some("https://obeya-view.example.org:8443"),
+            landing: Some("https://industry.example.org:8443"),
+        };
+        assert_eq!(
+            policy(named, true),
+            format!(
+                "default-src 'self' https://obeya-view.example.org:8443 'wasm-unsafe-eval'; \
+                 connect-src 'none'; frame-ancestors https://industry.example.org:8443; {TAIL}"
+            )
+        );
+    }
+
+    /// A settings clone in `dir`, the example settings with the workshop
+    /// on Obeya for `acme-web` and Obeya's release pinned at `tag`.
+    fn clone_pinning(dir: &Path, tag: &str) -> PathBuf {
+        use testing::copy_tree;
         let repo = dir.join("settings");
         if !repo.exists() {
             copy_tree(
@@ -1310,19 +1526,16 @@ mod tests {
         let views = d.path().join("views");
         copy_in(&views);
         let at = d.path().to_path_buf();
-        let pins = Pins {
-            between: Some(Box::new(move || {
-                clone_pinning(&at, PINNED);
-            })),
-            ..Pins::of(repo.clone())
-        };
+        let pins = Pins::of(repo.clone()).with_between(move || {
+            clone_pinning(&at, PINNED);
+        });
         let serve = |pins: &Pins| {
             let tag = pins.now(ANNEX);
             answer(
                 tag.as_deref().map(|t| (views.as_path(), t)),
                 ANNEX,
                 &Ask::get("/plugin/room/dist/main.js"),
-                &ancestors(),
+                NAMED,
                 None,
             )
         };
@@ -1681,7 +1894,10 @@ mod tests {
             assert_eq!(p.contains("'wasm-unsafe-eval'"), allowed, "{why}: {p}");
             if allowed {
                 assert!(
-                    p.starts_with("default-src 'self' 'wasm-unsafe-eval'; connect-src 'none'"),
+                    p.starts_with(
+                        "default-src 'self' http://obeya-view.tehas 'wasm-unsafe-eval'; \
+                         connect-src 'none'; "
+                    ),
                     "{p}"
                 );
             }
@@ -1830,6 +2046,11 @@ mod tests {
     /// A workshop served on loopback, whose view site has [`BIN`] of `size`
     /// bytes.
     async fn workshop(d: &Path, size: usize) -> std::net::SocketAddr {
+        served_app(d, size).await.1
+    }
+
+    /// [`workshop`], and its app.
+    async fn served_app(d: &Path, size: usize) -> (Arc<App>, std::net::SocketAddr) {
         let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(16);
         let app = App::new(store, notify, Vec::new());
@@ -1845,8 +2066,8 @@ mod tests {
         app.sign_in_via("client".to_owned());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
-        tokio::spawn(app.serve(listener));
-        at
+        tokio::spawn(Arc::clone(&app).serve(listener));
+        (app, at)
     }
 
     const BIN: &str = "/plugin/room/dist/view/wasm/main.wasm";
@@ -1886,6 +2107,7 @@ mod tests {
     /// makes room.
     #[tokio::test]
     async fn view_files_under_way_leave_the_rest_of_the_workshop_its_places() {
+        testing::needs_files(2048);
         let d = testing::TestDir::new("workshop-annex-view-under-way");
         let at = workshop(d.path(), 8 << 20).await;
         let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
@@ -1914,6 +2136,58 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("the place of a caller that went is not free");
+    }
+
+    /// The web server that takes the fewest connections, 16. While all the streams
+    /// of the people and of nobody are open, and as many view files under way as
+    /// it gives, a page and the sign-in answer.
+    #[tokio::test]
+    async fn a_page_and_a_sign_in_answer_while_all_shares_are_taken() {
+        const ME: &str =
+            "web::annex_view::tests::a_page_and_a_sign_in_answer_while_all_shares_are_taken";
+        if !testing::again_with_files(256 + 3 * net::CONNECTIONS_LEAST, ME) {
+            return;
+        }
+        let d = testing::TestDir::new("workshop-annex-view-all-shares");
+        let (app, at) = served_app(d.path(), 8 << 20).await;
+        // It runs once it answers.
+        slowly(asked(at, "industry.tehas", "/health").await).await;
+        let mut held = Vec::new();
+        for n in 0..8 {
+            let one = auth::Person::signed_in(
+                format!("person-{n}"),
+                n.to_string(),
+                "made-up".into(),
+                i64::MAX,
+            );
+            held.push(app.stream_place(Some(&one)).unwrap());
+        }
+        held.extend((0..2).map(|_| app.stream_place(None).unwrap()));
+        assert!(app.stream_place(None).is_err());
+        // Each of those streams has a connection, which waits here for its request.
+        let mut open = Vec::new();
+        for _ in 0..held.len() {
+            open.push(tokio::net::TcpStream::connect(at).await.unwrap());
+        }
+        let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
+        let mut files = Vec::new();
+        for _ in 0..UNDER_WAY {
+            let (s, start) = asked(at, &host, BIN).await;
+            if start != b"HTTP/1.1 200" {
+                break;
+            }
+            files.push(s);
+        }
+        for (path, status) in [("/", "200"), ("/auth/signin", "303")] {
+            let got = slowly(asked(at, "industry.tehas", path).await).await;
+            let start = format!("HTTP/1.1 {status} ");
+            assert!(
+                got.starts_with(&start),
+                "{} files, {path}: {got}",
+                files.len()
+            );
+        }
+        assert_eq!(files.len(), 2);
     }
 
     /// Two people open a view of 46 files at the same time, the largest size

@@ -77,7 +77,8 @@ impl Sites {
             chat: s.workshop.as_ref().map(WorkshopNames::from),
             gateway: gateway_site(s),
             obeya: Obeya::of(s).map(|o| ObeyaNames::new(&o, bridge)),
-            annex_views: super::annex::REGISTRY
+            annex_views: s
+                .registry
                 .iter()
                 .filter(|a| {
                     super::annex::registered(s, a.name).is_some_and(|r| r.release.is_some())

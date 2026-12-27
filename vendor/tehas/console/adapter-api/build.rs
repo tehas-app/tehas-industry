@@ -10,6 +10,16 @@
 //! serves exactly as it did. Only `adapter.wit` declares the package, so
 //! the whole directory is copied; if a call of the naming ever needs a
 //! typed record here, the strip and the shim are the two places to read.
+//!
+//! The same holds for what the world's minor 3.1.0 added (`src/minor.rs`,
+//! its one owner): the host's view leaves those exports out too, so a
+//! component built for 3.0.0 still instantiates. A method the host serves
+//! of them is called off the instance by its name, as the runs are; the
+//! ports answer each of the rest `refused` of `unsupported` until the host
+//! serves it.
+
+#[path = "src/minor.rs"]
+mod minor;
 
 /// The record of the instance's words, as `api/adapter/adapter.wit`
 /// writes it, its doc comment and all, so its removal leaves the file
@@ -111,6 +121,7 @@ fn main() {
         writeln!(out, "cargo:rerun-if-changed=../../api/adapter/{name}").expect("cargo reads");
     }
     writeln!(out, "cargo:rerun-if-changed=build.rs").expect("cargo reads");
+    writeln!(out, "cargo:rerun-if-changed=src/minor.rs").expect("cargo reads");
     // The copy of the world this recipe makes is the bindings' only
     // source, and it is not in version control. A warm build cache can
     // therefore hold the recipe fresh while a fresh checkout has no
@@ -175,7 +186,12 @@ fn main() {
                     before = before.replace(piece, "");
                 }
             }
-            before
+            minor::older(&before).unwrap_or_else(|why| {
+                panic!(
+                    "the host's view of the world as {} gave it: {why}",
+                    minor::BASE
+                )
+            })
         } else {
             text
         };

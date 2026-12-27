@@ -9,6 +9,7 @@
 //! are `settings::bridge`'s, since the workshop reads them too.
 
 mod answers;
+mod open;
 mod release;
 mod root_settings;
 mod units;
@@ -17,6 +18,7 @@ mod units;
 /// system units: their modules are this one's own, and the items their
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
+pub use open::{mode_to_open, open_to};
 pub use release::{
     EntryRefusal, INDUSTRY_MEMBER_MAX, INDUSTRY_RELEASE_BYTES_MAX, INDUSTRY_RELEASE_ENTRIES_MAX,
     ROOT, ReleaseEntry, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, Unpacked, annex_files,
@@ -105,12 +107,27 @@ impl Layout {
         self.at("var/lib/industry-upgrade")
     }
 
+    /// Which plugin versions a repository confirmed to this host: written by
+    /// root alone, and so outside the `industry` user's home, and read by
+    /// anyone, since a push runs as that user. The settings check and a push
+    /// go by it when the repository gives no answer (#3232).
+    pub fn plugin_records(&self) -> PathBuf {
+        self.at("var/lib/industry-plugins")
+    }
+
     /// Where `industry annex apply` keeps the releases of the annex `annex`,
     /// a folder per tag: root's alone, for the reason [`Layout::upgrade`]
     /// is. Root reads the program it unpacks there and installs it in the
-    /// annex's container (#2527 A2).
+    /// annex's container (#2527 A2). Obeya's folder is `industry-obeya`; an
+    /// annex the settings register has `industry-annex-<name>`, which no name
+    /// a person writes there can make another folder of industry's (#3223):
+    /// one named `gate` would else have [`Layout::gate_home`].
     pub fn annex_releases(&self, annex: &str) -> PathBuf {
-        self.at(&format!("var/lib/industry-{annex}"))
+        if settings::view::annex::spec(annex).is_some() {
+            self.at(&format!("var/lib/industry-{annex}"))
+        } else {
+            self.at(&format!("var/lib/industry-annex-{annex}"))
+        }
     }
 
     /// The lock of `project`'s creates and upgrades. Its folder is root's
@@ -169,8 +186,17 @@ impl Layout {
         self.at("etc/industry/init.toml")
     }
 
+    /// One empty file for each annex the settings registered whose container
+    /// is launched on this host, by its name. It is there from before the
+    /// launch until the annex is taken out and its container is stopped.
+    /// Root's: outside the industry user's home, who could take one away.
+    pub fn annex_containers(&self) -> PathBuf {
+        self.at("var/lib/industry-annexes")
+    }
+
     /// There while the secrets hold what the running gateway has not read,
-    /// or `deploy/install` put a newer program in its place.
+    /// or `deploy/install` put a newer program in its place. An init that
+    /// restarts the units calls it, and the loop's, `.taken-<id>` until then.
     pub fn gateway_stale(&self) -> PathBuf {
         self.at("etc/industry/gateway-stale")
     }
@@ -189,6 +215,12 @@ impl Layout {
     /// them: it reads the App's key and ID there.
     pub fn loop_stale(&self) -> PathBuf {
         self.at("etc/industry/loop-stale")
+    }
+
+    /// The lock of the run that writes the proxy's names. The file stays;
+    /// only the lock on it counts.
+    pub fn names_lock(&self) -> PathBuf {
+        self.at("run/industry-names.lock")
     }
 }
 

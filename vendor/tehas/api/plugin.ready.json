@@ -19,6 +19,7 @@
       "manifest_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
       "package_sha256": null,
       "vetted_serial": null,
+      "external": true,
       "standing": "none",
       "standing_why": "installed on its own: only a plugin an annex package delivered stands embedded",
       "last_run": {

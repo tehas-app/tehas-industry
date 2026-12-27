@@ -211,7 +211,7 @@ impl App {
             Ok(facts) => (facts.tracker_on && !facts.archived).then_some(!facts.public),
             Err(Outcome::Forbidden | Outcome::NotFound) => None,
             Err(Outcome::SignedOut) => {
-                auth.end_sign_in(person, now());
+                self.refused_by_provider(auth, person);
                 return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
             }
             Err(o) => {
@@ -315,7 +315,7 @@ impl App {
                 None => error(StatusCode::BAD_GATEWAY, &report::maybe_filed()),
             },
             Err(Outcome::SignedOut) => {
-                auth.end_sign_in(person, now());
+                self.refused_by_provider(auth, person);
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
             Err(Outcome::Forbidden | Outcome::NotFound) => {

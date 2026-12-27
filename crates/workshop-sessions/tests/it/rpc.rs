@@ -1,6 +1,5 @@
 use workshop_sessions::{
-    FromPi, HEAD_MAX, Kind, Line, QUIET, REPORT_PROMPT, ToPi, Turn, fold, parse, tool_call,
-    tool_result,
+    FromPi, HEAD_MAX, Kind, Line, QUIET, REPORT_PROMPT, ToPi, Turn, parse, tool_call, tool_result,
 };
 
 const FIXTURE: &str = include_str!("../fixtures/pi-turn.jsonl");
@@ -259,20 +258,6 @@ fn wire_keeps_unicode_separators_inside_one_line() {
     let wire = ToPi::Prompt("a\u{2028}b".into()).wire();
     let back: serde_json::Value = serde_json::from_str(&wire).unwrap();
     assert_eq!(back["message"], "a\u{2028}b");
-}
-
-#[test]
-fn fold_counts() {
-    let three: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
-    let line = fold(&three, 9).unwrap();
-    assert_eq!(line.kind, Kind::Folded);
-    assert_eq!(line.text, "3 events, nothing to act on");
-    assert_eq!(line.at, 9);
-    assert_eq!(
-        fold(&["a".into()], 9).unwrap().text,
-        "1 event, nothing to act on"
-    );
-    assert!(fold(&[], 9).is_none());
 }
 
 #[test]

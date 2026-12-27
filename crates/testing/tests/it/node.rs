@@ -2,7 +2,11 @@
 //! it, checked against its sha256 and its version, and puts it on the PATH,
 //! since under CI a node that is missing fails the page scripts' Node tests.
 
-use testing::browser::workspace_root;
+use std::path::PathBuf;
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
 
 const NODE: &str = "- name: node at the pinned version";
 

@@ -87,8 +87,8 @@ pub enum Sent {
 
 /// What was said about a failure, as it is shown: the operation it was
 /// about (`what`, such as `the hold note: incus config set`), then one line
-/// of what ended it, at most 256 characters: the first line of standard
-/// error (200 at most) with the exit in front. Shown as `<what>: <text>`, or
+/// of what ended it, at most 256 characters: what is kept of standard error
+/// with the exit in front. Shown as `<what>: <text>`, or
 /// the text alone, the way each caller of today words it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Said {
@@ -153,6 +153,10 @@ pub enum Refusal {
     Running,
     /// Something else holds it.
     InUse,
+    /// Another step on a factory's files holds them ([`super::Run::alone`]).
+    Held,
+    /// A `tehas setup` is at work in the machine ([`super::OfSetup`]).
+    Setup,
     /// The request was not taken.
     Invalid,
 }

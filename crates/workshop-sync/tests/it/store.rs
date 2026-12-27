@@ -5,9 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 use testing::TestDir;
-use workshop_sessions::{Keep, Kind, Line, ShiftEnd, Waits, Why, waits_of};
-use workshop_sync::ticket_chat::PENDING_STALE;
-use workshop_sync::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store, Whose};
+use workshop_sessions::{Keep, Kind, Left, Line, ShiftEnd, Waits, Why, waits_of};
+use workshop_sync::ticket_chat::{PENDING_STALE, thread};
+use workshop_sync::{
+    ChangeRow, ChatKind, CommentKey, Filed, HistoryRow, SAID_KEPT, SAID_KEYS_MAX, SENT_KEPT, Sent,
+    Store, Whose,
+};
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
@@ -391,41 +394,56 @@ fn who(login: &str) -> Whose<'_> {
     Whose { login, account: "" }
 }
 
-/// A chat's rows as their text and whether plugin skills shaped them.
-fn said(rows: &[ChatRow]) -> Vec<(&str, bool)> {
-    rows.iter().map(|r| (r.text.as_str(), r.shaped)).collect()
+/// The rows of the chat a ticket had before 2.3, presses among them, as they
+/// lie in the store: their text and whether plugin skills shaped them.
+fn kept(d: &TestDir) -> Vec<(String, bool)> {
+    let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
+    let mut rows = db
+        .prepare("SELECT text, shaped FROM ticket_chat ORDER BY id")
+        .unwrap();
+    let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+fn said(rows: &[(&str, bool)]) -> Vec<(String, bool)> {
+    rows.iter().map(|(t, s)| ((*t).to_owned(), *s)).collect()
 }
 
 /// Industry 2.0 updates from 1.0.x: a store v1.0.0 made opens
 /// under 2.0 as it is and keeps its lines, chat and tickets.
 #[test]
 fn a_store_as_1_0_0_made_it_opens_and_keeps_what_it_held() {
-    let (_d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-new.sql"));
+    let (d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-new.sql"));
     assert_eq!(store.recent("alpha", 10).unwrap()[0].text, "kept");
     assert_eq!(
-        said(&store.chat("alpha", 7, who("ann")).unwrap()),
-        [("why is it stuck?", false), ("It waits on a review.", true)]
+        kept(&d),
+        said(&[("why is it stuck?", false), ("It waits on a review.", true)])
     );
     let (state, history) = store.ticket("alpha", 2).unwrap().unwrap();
     assert_eq!((state, history), (Ticket::Queued, vec![row(10, "set")]));
     store
-        .chat_answer("alpha", 7, who("ann"), 12, "Still waiting.", true)
+        .chat_add("alpha", 7, who("ann"), 12, ChatKind::Press, "ann held this")
         .unwrap();
-    assert_eq!(store.chat("alpha", 7, who("ann")).unwrap().len(), 3);
+    assert_eq!(kept(&d).len(), 3);
+    // The rows of the chat a ticket had before 2.3 are kept and drawn for
+    // nobody, the person they are of among them.
+    let drawn = thread(&store.presses("alpha", 7).unwrap(), &[], who("ann"));
+    let texts: Vec<&str> = drawn.iter().filter_map(|r| r["text"].as_str()).collect();
+    assert_eq!(texts, ["ann held this"], "{drawn:?}");
 }
 
 /// And one whose chat table is from before answers said what shaped them,
 /// which v1.0.0 added the column to when it opened it: the answer from
-/// before reads as one nothing shaped, and a new one says what it is.
+/// before reads as one nothing shaped, and is kept beside a new press.
 #[test]
 fn a_store_1_0_0_brought_up_to_date_opens_and_keeps_its_chat() {
-    let (_d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
+    let (d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
     store
-        .chat_answer("alpha", 7, who("ann"), 12, "New.", true)
+        .chat_add("alpha", 7, who("ann"), 12, ChatKind::Press, "New.")
         .unwrap();
     assert_eq!(
-        said(&store.chat("alpha", 7, who("ann")).unwrap()),
-        [("An answer from before.", false), ("New.", true)]
+        kept(&d),
+        said(&[("An answer from before.", false), ("New.", false)])
     );
     assert!(store.open_shift("alpha", 1, None, &BTreeMap::new()).is_ok());
 }
@@ -555,24 +573,28 @@ fn guard_holds_are_counted_by_factory_and_day_and_survive_a_reopen() {
     assert_eq!(s.guard_holds("lab", "2026-11-04").unwrap(), 1);
 }
 
-/// A filed draft's row, under the key 2.0 kept it by, as `Store` and as
-/// the store kept it before the rows were typed: the JSON text is the same, so a kept row still reads.
+/// A filed draft's row, as `Store` and as the store kept it before the rows
+/// were typed: the JSON text is the same, so a kept row still reads.
 #[test]
 fn a_filed_draft_keeps_its_row_as_before() {
     let d = dir();
     let p = d.path().join("chat.db");
     let s = open(&p);
-    assert_eq!(s.filed("acme-web", "Jules", "d1").unwrap(), None);
+    assert_eq!(s.filed("acme-web", who("Jules"), "d1").unwrap(), None);
     let pending = Filed::Pending { at: Some(1_700) };
-    s.set_filed("acme-web", "Jules", "d1", &pending).unwrap();
-    assert_eq!(s.filed("acme-web", "jules", "d1").unwrap(), Some(pending));
+    s.set_filed("acme-web", who("Jules"), "d1", &pending)
+        .unwrap();
+    assert_eq!(
+        s.filed("acme-web", who("jules"), "d1").unwrap(),
+        Some(pending)
+    );
     let made = |number| Filed::Issue {
         number,
         url: format!("https://github.com/acme/acme-web/issues/{number}"),
     };
     let issue = made(42);
-    s.set_filed("acme-web", "jules", "d2", &issue).unwrap();
-    s.set_filed("acme-web", "jules", "d3", &Filed::Pending { at: None })
+    s.set_filed("acme-web", who("jules"), "d2", &issue).unwrap();
+    s.set_filed("acme-web", who("jules"), "d3", &Filed::Pending { at: None })
         .unwrap();
     let kept = |key: &str| -> String {
         rusqlite::Connection::open(&p)
@@ -585,26 +607,32 @@ fn a_filed_draft_keeps_its_row_as_before() {
             .unwrap()
     };
     assert_eq!(
-        kept("wizard-draft:jules:d1"),
+        kept("wizard-draft:login jules:d1"),
         r#"{"pending":true,"at":1700}"#
     );
     assert_eq!(
-        kept("wizard-draft:jules:d2"),
+        kept("wizard-draft:login jules:d2"),
         r#"{"number":42,"url":"https://github.com/acme/acme-web/issues/42"}"#
     );
-    assert_eq!(kept("wizard-draft:jules:d3"), r#"{"pending":true}"#);
-    assert_eq!(s.filed("acme-web", "jules", "d2").unwrap(), Some(issue));
+    assert_eq!(kept("wizard-draft:login jules:d3"), r#"{"pending":true}"#);
+    assert_eq!(
+        s.filed("acme-web", who("jules"), "d2").unwrap(),
+        Some(issue)
+    );
     // The numbers of every person's drafts on the factory, and no pending
     // press, other factory's row or other key.
-    s.set_filed("acme-web", "Amy", "d2", &made(43)).unwrap();
-    s.set_filed("lab", "jules", "d2", &made(44)).unwrap();
+    s.set_filed("acme-web", who("Amy"), "d2", &made(43))
+        .unwrap();
+    s.set_filed("lab", who("jules"), "d2", &made(44)).unwrap();
     let other = r#"{"number":45,"url":"https://code.example/45"}"#;
     s.set_cursor("acme-web", other).unwrap();
     assert_eq!(s.filed_numbers("acme-web").unwrap(), [42, 43].into());
     assert_eq!(s.filed_numbers("none").unwrap(), [].into());
-    s.forget_filed("acme-web", "jules", "d2").unwrap();
-    assert_eq!(s.filed_numbers("acme-web").unwrap(), [43].into());
-    assert_eq!(s.filed("acme-web", "jules", "d2").unwrap(), None);
+    // A press that waits is dropped, and an issue that was filed stays.
+    s.forget_filed("acme-web", who("jules"), "d1").unwrap();
+    s.forget_filed("acme-web", who("jules"), "d2").unwrap();
+    assert_eq!(s.filed("acme-web", who("jules"), "d1").unwrap(), None);
+    assert_eq!(s.filed_numbers("acme-web").unwrap(), [42, 43].into());
 }
 
 /// A kept row of neither shape reads as a press that recorded no issue,
@@ -630,7 +658,7 @@ fn a_filed_row_of_neither_shape_is_a_lost_press() {
         )
         .unwrap();
         assert_eq!(
-            s.filed("acme-web", "jules", draft).unwrap(),
+            s.filed("acme-web", who("jules"), draft).unwrap(),
             Some(Filed::Pending { at }),
             "{row}"
         );
@@ -689,6 +717,28 @@ impl testing::Keeper for Rules {
     fn set_answer(&self, factory: &str, id: i64, answer: &str) {
         Keep::set_answer(&self.0, factory, id, answer).unwrap();
     }
+    fn ask(&self, factory: &str, text: &str, at: i64) -> i64 {
+        let l = Line {
+            from: Some("one".to_owned()),
+            at,
+            ..line(Kind::Sender, text, at)
+        };
+        Keep::append(&self.0, factory, &l).unwrap()
+    }
+    fn leave(&self, factory: &str, at: i64, say: Option<&str>) -> Vec<(i64, String, i64)> {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let note = |left: &[Left]| {
+            let words = left.iter().map(|l| (l.id, l.sender.clone(), l.at));
+            seen.borrow_mut().extend(words);
+            say.map(|text| line(Kind::Note, text, at))
+        };
+        Keep::leave_unanswered(&self.0, factory, at, &note).unwrap();
+        seen.into_inner()
+    }
+    fn left(&self, factory: &str, limit: u32) -> Vec<(String, i64)> {
+        let left = Keep::unanswered(&self.0, factory, limit).unwrap();
+        left.into_iter().map(|(l, at)| (l.text, at)).collect()
+    }
     fn answer(&self, factory: &str, id: i64) -> Option<String> {
         self.0.answer(factory, id).unwrap()
     }
@@ -712,90 +762,41 @@ fn the_store_keeps_by_the_keep_rules() {
     testing::keeps_as_the_store_does(&Rules(open(&d.join("chat.db"))), some);
 }
 
-/// A person's chat kept before 2.0 has GitHub's spelling of their login,
-/// and a person's login is now the identity port's, folded to lower case:
-/// their old rows are still theirs, found without case, and still no one
-/// else's.
+/// A press carries the number of the sign-in's account, and it is another's
+/// to a sign-in with another number, whatever login both had. A row without
+/// a number is its login's, spelled in any case. Presses are everyone's to
+/// read.
 #[test]
-fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
+fn a_press_is_the_account_s_that_made_it() {
     let d = dir();
     let store = open(&d.path().join("chat.db"));
-    let old = store
-        .chat_answer("alpha", 7, who("JuleS"), 10, "Kept before 2.0.", false)
-        .unwrap();
-    store
-        .chat_answer("alpha", 7, who("jules"), 11, "Said after.", false)
-        .unwrap();
-    store
-        .chat_answer("alpha", 7, who("jule"), 12, "Someone else.", false)
-        .unwrap();
-    assert_eq!(
-        said(&store.chat("alpha", 7, who("jules")).unwrap()),
-        [("Kept before 2.0.", false), ("Said after.", false)]
-    );
-    let row = store
-        .chat_row("alpha", 7, who("jules"), old)
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.text, "Kept before 2.0.");
-    assert!(
+    let of = |login, account| Whose { login, account };
+    for (who, text) in [
+        (of("JuleS", ""), "No number."),
+        (of("jules", "11"), "The first's."),
+        (of("jules", "22"), "The second's."),
+        (of("jule", ""), "Someone else's."),
+    ] {
         store
-            .chat_row("alpha", 7, who("jule"), old)
-            .unwrap()
-            .is_none()
-    );
-}
-
-/// A chat's row carries the number of the sign-in's account, and a sign-in
-/// with another number reads none of it, whole or by its id, however many
-/// rows the other has. A row without a number is its login's, as before.
-/// Presses are everyone's.
-#[test]
-fn a_chat_s_rows_are_read_by_the_account_that_wrote_them() {
-    let d = dir();
-    let store = open(&d.path().join("chat.db"));
-    let of = |account| Whose {
-        login: "jules",
-        account,
-    };
-    let say = |who, text: &str| {
-        let kind = ChatKind::Say;
-        store.chat_add("alpha", 7, who, 10, kind, text).unwrap()
-    };
-    say(of(""), "No number.");
-    let first = say(of("11"), "The first's.");
-    say(of("22"), "The second's.");
-    store
-        .chat_answer("alpha", 7, of("11"), 11, "To the first.", true)
-        .unwrap();
-    store
-        .chat_add("alpha", 7, of("11"), 12, ChatKind::Press, "jules held this")
-        .unwrap();
-    for i in 0..500 {
-        say(of("33"), &format!("More {i}"));
+            .chat_add("alpha", 7, who, 10, ChatKind::Press, text)
+            .unwrap();
     }
-    let read = |account| {
-        let rows = store.chat("alpha", 7, of(account)).unwrap();
-        rows.into_iter().map(|r| r.text).collect::<Vec<_>>()
+    let presses = store.presses("alpha", 7).unwrap();
+    assert_eq!(presses.len(), 4);
+    let theirs = |who| {
+        let drawn = thread(&presses, &[], who);
+        assert_eq!(drawn.len(), 4, "{drawn:?}");
+        let own = drawn.iter().filter(|r| r["kind"] == "press");
+        own.map(|r| r["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
     };
-    assert_eq!(
-        read("11"),
-        [
-            "No number.",
-            "The first's.",
-            "To the first.",
-            "jules held this"
-        ]
-    );
-    assert_eq!(read("22"), ["No number.", "The second's."]);
-    assert_eq!(read(""), ["No number."]);
-    let row = |account| store.chat_row("alpha", 7, of(account), first).unwrap();
-    assert_eq!(row("11").unwrap().text, "The first's.");
-    assert!(row("22").is_none() && row("").is_none());
-    assert_eq!(store.presses("alpha", 7).unwrap().len(), 1);
+    assert_eq!(theirs(of("jules", "11")), ["No number.", "The first's."]);
+    assert_eq!(theirs(of("jules", "22")), ["No number.", "The second's."]);
+    assert_eq!(theirs(of("jules", "")), ["No number."]);
+    assert_eq!(theirs(of("jule", "11")), ["Someone else's."]);
 }
 
-/// The table of a chat's rows as 2.2.3 and 2.3 make it, without a number.
+/// The table of a chat's rows as it was made without a number.
 const NO_NUMBER: &str = "CREATE TABLE IF NOT EXISTS ticket_chat (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     factory TEXT NOT NULL,
@@ -809,10 +810,9 @@ const NO_NUMBER: &str = "CREATE TABLE IF NOT EXISTS ticket_chat (
 );
 CREATE INDEX IF NOT EXISTS ticket_chat_of ON ticket_chat (factory, issue, login, id);";
 
-/// A store that 2.2.3 or 2.3 made has rows without a number: it opens, shows
-/// them to their login and gains the column. The statements of those two
-/// still work on it then, as they name their columns, and what they write
-/// has no number.
+/// A store whose rows have no number opens, shows its presses as their
+/// login's and gains the column. The statements that made it still work on
+/// it then, as they name their columns, and what they write has no number.
 #[test]
 fn a_store_made_without_the_number_gains_it_and_still_serves_its_maker() {
     let d = dir();
@@ -821,41 +821,35 @@ fn a_store_made_without_the_number_gains_it_and_still_serves_its_maker() {
         login: "ann",
         account,
     };
-    let theirs = |text: &str, shaped: bool| {
+    let theirs = |text: &str| {
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute_batch(NO_NUMBER).unwrap();
-        let sql = if shaped {
-            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text, shaped)
-             VALUES ('alpha', 7, 'ann', 10, 'assistant', ?1, 1)"
-        } else {
-            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text)
-             VALUES ('alpha', 7, 'ann', 10, 'say', ?1)"
-        };
+        let sql = "INSERT INTO ticket_chat (factory, issue, login, at, kind, text)
+             VALUES ('alpha', 7, 'ann', 10, 'press', ?1)";
         db.execute(sql, [text]).unwrap();
         let mut rows = db
             .prepare(
                 "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
-                 WHERE factory = ?1 AND issue = ?2 AND login = ?3 COLLATE NOCASE
-                 ORDER BY id DESC LIMIT ?4",
+                 WHERE factory = ?1 AND issue = ?2 AND kind = 'press'
+                 ORDER BY id DESC LIMIT ?3",
             )
             .unwrap();
-        let rows = rows.query_map(("alpha", 7, "ann", 500), |r| r.get::<_, String>(4));
+        let rows = rows.query_map(("alpha", 7, 500), |r| r.get::<_, String>(4));
         rows.unwrap().map(Result::unwrap).count()
     };
-    let read = |account| {
-        let rows = open(&path).chat("alpha", 7, ann(account)).unwrap();
-        rows.into_iter().map(|r| r.text).collect::<Vec<_>>()
+    let own = |account| {
+        let rows = open(&path).presses("alpha", 7).unwrap();
+        let own = rows.into_iter().filter(|r| ann(account).made(r));
+        own.map(|r| r.text).collect::<Vec<_>>()
     };
-    assert_eq!(theirs("Old.", false), 1);
-    assert_eq!(read("5"), ["Old."]);
+    assert_eq!(theirs("Old."), 1);
+    assert_eq!(own("5"), ["Old."]);
     open(&path)
-        .chat_add("alpha", 7, ann("5"), 12, ChatKind::Say, "With it.")
+        .chat_add("alpha", 7, ann("5"), 12, ChatKind::Press, "With it.")
         .unwrap();
-    assert_eq!(theirs("By the other.", false), 3);
-    assert_eq!(theirs("Answered by the other.", true), 4);
-    let others = ["Old.", "By the other.", "Answered by the other."];
-    assert_eq!(read("5"), [others[0], "With it.", others[1], others[2]]);
-    assert_eq!(read("6"), others);
+    assert_eq!(theirs("By the maker."), 3);
+    assert_eq!(own("5"), ["Old.", "With it.", "By the maker."]);
+    assert_eq!(own("6"), ["Old.", "By the maker."]);
 }
 
 /// A cut is the end of one press: the take has one winner, and a take of
@@ -872,26 +866,32 @@ fn a_cut_press_is_taken_by_one_finisher_only() {
         ..tehas_ports::Step::default()
     };
     let first = workshop_sync::ticket_chat::Cut::of(&action, &step, &[], None, 1_000_000);
-    store.set_cut("alpha", 7, "ann", &first).unwrap();
+    store
+        .set_cut("alpha", 7, who("ann"), &first, 1_000_100)
+        .unwrap();
     // The press that takes it finishes it; the next finds nothing to take.
-    assert!(store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
-    assert!(!store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
-    assert!(store.cut("alpha", 7, "ann").unwrap().is_none());
+    assert!(store.take_cut("alpha", 7, who("ann"), 1_000_000).unwrap());
+    assert!(!store.take_cut("alpha", 7, who("ann"), 1_000_000).unwrap());
+    assert!(store.cut("alpha", 7, who("ann")).unwrap().is_none());
     // A cut of a later press is that press's alone: a take of another
     // press's beginning leaves it, and its own take takes it.
     let second = workshop_sync::ticket_chat::Cut::of(&action, &step, &[], None, 1_000_100);
-    store.set_cut("alpha", 7, "ann", &second).unwrap();
-    assert!(!store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
+    store
+        .set_cut("alpha", 7, who("ann"), &second, 1_000_100)
+        .unwrap();
+    assert!(!store.take_cut("alpha", 7, who("ann"), 1_000_000).unwrap());
     assert_eq!(
-        store.cut("alpha", 7, "ann").unwrap().as_ref(),
+        store.cut("alpha", 7, who("ann")).unwrap().as_ref(),
         Some(&second)
     );
-    assert!(store.take_cut("alpha", 7, "ann", 1_000_100).unwrap());
-    assert!(store.cut("alpha", 7, "ann").unwrap().is_none());
+    assert!(store.take_cut("alpha", 7, who("ann"), 1_000_100).unwrap());
+    assert!(store.cut("alpha", 7, who("ann")).unwrap().is_none());
     // Another person's press is not this person's to take.
-    store.set_cut("alpha", 7, "bob", &second).unwrap();
-    assert!(!store.take_cut("alpha", 7, "ann", 1_000_100).unwrap());
-    assert!(store.cut("alpha", 7, "bob").unwrap().is_some());
+    store
+        .set_cut("alpha", 7, who("bob"), &second, 1_000_100)
+        .unwrap();
+    assert!(!store.take_cut("alpha", 7, who("ann"), 1_000_100).unwrap());
+    assert!(store.cut("alpha", 7, who("bob")).unwrap().is_some());
 }
 
 /// One Obeya comment key: claimed once, held while its press is on its
@@ -902,17 +902,23 @@ fn a_comment_key_is_claimed_once_and_recorded() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Pending
     );
     let url = "https://example.com/acme/acme-web/issues/7#issuecomment-1";
-    store.record("alpha", 7, "ann", "chat-9", url).unwrap();
+    store.record("alpha", 7, who("ann"), "chat-9", url).unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Posted(url.into())
     );
 }
@@ -925,28 +931,53 @@ fn a_comment_key_pending_ages_out_past_the_pending_window() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE - 1, false)
+            .claim(
+                "alpha",
+                7,
+                who("ann"),
+                "chat-9",
+                t + PENDING_STALE - 1,
+                false
+            )
             .unwrap(),
         CommentKey::Pending
     );
+    // Looking at the key says the same of its age, and takes nothing.
+    for (at, seen) in [
+        (t + PENDING_STALE - 1, CommentKey::Pending),
+        (t + PENDING_STALE, CommentKey::Claimed),
+        (t + PENDING_STALE, CommentKey::Claimed),
+    ] {
+        let peek = store.claim("alpha", 7, who("ann"), "chat-9", at, true);
+        assert_eq!(peek.unwrap(), seen, "{at}");
+    }
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE, false)
+            .claim("alpha", 7, who("ann"), "chat-9", t + PENDING_STALE, false)
             .unwrap(),
         CommentKey::Claimed
     );
     // The reclaimed key presses and records as its own fresh claim.
     store
-        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#2")
+        .record("alpha", 7, who("ann"), "chat-9", "https://example.com/a#2")
         .unwrap();
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE + 1, false)
+            .claim(
+                "alpha",
+                7,
+                who("ann"),
+                "chat-9",
+                t + PENDING_STALE + 1,
+                false
+            )
             .unwrap(),
         CommentKey::Posted("https://example.com/a#2".into())
     );
@@ -961,13 +992,15 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Claimed
     );
     for (factory, issue, login) in [("beta", 7, "ann"), ("alpha", 8, "ann"), ("alpha", 7, "bob")] {
         assert_eq!(
             store
-                .claim(factory, issue, login, "chat-9", t, false)
+                .claim(factory, issue, who(login), "chat-9", t, false)
                 .unwrap(),
             CommentKey::Claimed,
             "{factory} #{issue} {login}"
@@ -975,14 +1008,18 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
     }
     // Each stays its own entry: a record reaches only its own row.
     store
-        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
+        .record("alpha", 7, who("ann"), "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("beta", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("beta", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Pending
     );
     assert_eq!(
-        store.claim("alpha", 7, "bob", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("bob"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Pending
     );
 }
@@ -1260,7 +1297,7 @@ fn racing_reclaims(
                             match handle.claim(
                                 "alpha",
                                 7,
-                                "ann",
+                                who("ann"),
                                 &format!("chat-{step}"),
                                 t + PENDING_STALE,
                                 false,
@@ -1307,7 +1344,7 @@ fn racing_reclaims(
             }
             // Each step's key is new: its fresh claim must be Claimed.
             // Any other answer is a failure of the seam, named as one.
-            match store.claim("alpha", 7, "ann", &format!("chat-{step}"), t, false) {
+            match store.claim("alpha", 7, who("ann"), &format!("chat-{step}"), t, false) {
                 Ok(CommentKey::Claimed) => {
                     // The break may have landed mid-claim: the check's law reads it.
                     if meeting.state().broken {
@@ -1564,22 +1601,28 @@ fn a_comment_key_folds_the_login() {
     let t = 1_000_000;
     assert_eq!(
         store
-            .claim("alpha", 7, "JuleS", "chat-9", t, false)
+            .claim("alpha", 7, who("JuleS"), "chat-9", t, false)
             .unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
         store
-            .claim("alpha", 7, "jules", "chat-9", t, false)
+            .claim("alpha", 7, who("jules"), "chat-9", t, false)
             .unwrap(),
         CommentKey::Pending
     );
     store
-        .record("alpha", 7, "JULES", "chat-9", "https://example.com/a#1")
+        .record(
+            "alpha",
+            7,
+            who("JULES"),
+            "chat-9",
+            "https://example.com/a#1",
+        )
         .unwrap();
     assert_eq!(
         store
-            .claim("alpha", 7, "jules", "chat-9", t, false)
+            .claim("alpha", 7, who("jules"), "chat-9", t, false)
             .unwrap(),
         CommentKey::Posted("https://example.com/a#1".into())
     );
@@ -1603,14 +1646,18 @@ fn an_older_store_opens_and_gains_the_comment_keys_table() {
     let store = Store::open(&d.join("chat.db")).unwrap();
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Claimed
     );
     store
-        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
+        .record("alpha", 7, who("ann"), "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Posted("https://example.com/a#1".into())
     );
     let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
@@ -1637,7 +1684,7 @@ fn a_store_from_before_the_claim_time_gains_the_column() {
     let store = Store::open(&d.join("chat.db")).unwrap();
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", 1_000_000, false)
+            .claim("alpha", 7, who("ann"), "chat-9", 1_000_000, false)
             .unwrap(),
         CommentKey::Claimed,
         "the old row reads as aged and the press may go"
@@ -1703,7 +1750,7 @@ fn a_claim_waits_out_a_writer_that_holds_the_database_for_six_seconds() {
             std::process::abort();
         }
     });
-    let got = s.claim("alpha", 7, "ann", "chat-held", 1_000_000, false);
+    let got = s.claim("alpha", 7, who("ann"), "chat-held", 1_000_000, false);
     let waited = held_at.elapsed();
     let _ = done_tx.send(());
     watchdog.join().unwrap();
@@ -1769,13 +1816,13 @@ fn a_read_answers_while_a_claim_waits() {
     // workshop's threads press it there.
     let claiming = {
         let s = std::sync::Arc::clone(&s);
-        std::thread::spawn(move || s.claim("alpha", 7, "ann", "chat-paged", 1_000_000, false))
+        std::thread::spawn(move || s.claim("alpha", 7, who("ann"), "chat-paged", 1_000_000, false))
     };
     // A moment for the claim to reach the lock the writer holds, so the
     // reads below ask their question while it is really waiting.
     std::thread::sleep(std::time::Duration::from_millis(500));
     let started = std::time::Instant::now();
-    let peek = s.claim("alpha", 7, "ann", "chat-paged", 1_000_000, true);
+    let peek = s.claim("alpha", 7, who("ann"), "chat-paged", 1_000_000, true);
     let peeked = started.elapsed();
     let started = std::time::Instant::now();
     let seq = s.last_seq("alpha");
@@ -1804,4 +1851,206 @@ fn a_read_answers_while_a_claim_waits() {
         Ok(other) => panic!("the claim of a fresh key answered {other:?}, not Claimed"),
         Err(e) => panic!("the waiting claim failed: {e}"),
     }
+}
+
+/// A message's key is its person's in one factory's chat, holds over a
+/// restart, and goes with its age or when many newer ones came.
+#[test]
+fn a_said_key_is_kept_for_its_time() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let t = 1_000_000;
+    let line = Line {
+        kind: Kind::Admin,
+        text: "hello".into(),
+        links: Vec::new(),
+        at: t,
+        from: Some("ann".into()),
+    };
+    let store = open(&path);
+    let say = |s: &Store, f: &str, login: &str, key: &str, at: i64| {
+        s.append_once(f, &line, who(login), key, at)
+            .unwrap()
+            .is_some()
+    };
+    assert!(say(&store, "alpha", "ann", "k", t));
+    drop(store);
+    let store = open(&path);
+    assert!(!say(&store, "alpha", "Ann", "k", t + SAID_KEPT - 1));
+    assert!(store.was_said("alpha", who("ANN"), "k").unwrap());
+    assert!(!store.was_said("beta", who("ann"), "k").unwrap());
+    assert!(say(&store, "alpha", "ben", "k", t));
+    assert!(say(&store, "beta", "ann", "k", t));
+    assert_eq!(store.since("alpha", 0, 10).unwrap().len(), 2);
+    // One that came in time takes the old ones with it.
+    assert!(say(&store, "alpha", "ann", "new", t + SAID_KEPT));
+    assert!(say(&store, "alpha", "ann", "k", t + SAID_KEPT));
+
+    let at = t + SAID_KEPT;
+    for n in 0..SAID_KEYS_MAX - 1 {
+        assert!(say(&store, "alpha", "ann", &format!("n{n}"), at));
+    }
+    assert!(!store.was_said("alpha", who("ann"), "new").unwrap());
+    assert!(store.was_said("alpha", who("ann"), "k").unwrap());
+    assert!(say(&store, "alpha", "ann", "last", at));
+    assert!(!store.was_said("alpha", who("ann"), "k").unwrap());
+    assert!(store.was_said("alpha", who("ann"), "n0").unwrap());
+}
+
+/// A sender's key is its own in one factory's chat, for its time and over a
+/// restart, and holds for one text.
+#[test]
+fn a_sent_key_is_kept_for_its_time() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let t = 1_000_000;
+    // The line may differ from the text that was sent.
+    let line = line(Kind::Sender, "masked", t);
+    let send = |s: &Store, f: &str, who: &str, text: &str, at: i64| {
+        s.append_sent(f, &line, (who, "k", text), at, || true)
+            .unwrap()
+    };
+    let store = open(&path);
+    let Sent::Taken(first) = send(&store, "alpha", "one", "hello", t) else {
+        panic!("the first was not taken");
+    };
+    drop(store);
+    let store = open(&path);
+    let late = t + SENT_KEPT - 1;
+    let again = send(&store, "alpha", "one", "hello", late);
+    assert_eq!(again, Sent::Repeated(first));
+    let other = send(&store, "alpha", "one", "hello!", late);
+    assert_eq!(other, Sent::OtherText);
+    for (factory, sender) in [("alpha", "two"), ("beta", "one")] {
+        let sent = send(&store, factory, sender, "hello", late);
+        assert!(matches!(sent, Sent::Taken(n) if n > first), "{sent:?}");
+    }
+    assert_eq!(store.since("alpha", 0, 10).unwrap().len(), 2);
+    // A post again does not lengthen the time.
+    let new = send(&store, "alpha", "one", "hello!", t + SENT_KEPT);
+    assert!(matches!(new, Sent::Taken(n) if n > first), "{new:?}");
+}
+
+/// A caller is asked about a new message alone, and one it does not allow
+/// leaves nothing.
+#[test]
+fn a_sent_message_that_is_not_allowed_leaves_nothing() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let line = line(Kind::Sender, "hello", 1);
+    let send = |allowed: bool| {
+        let message = ("one", "k", "hello");
+        store.append_sent("alpha", &line, message, 1, || allowed)
+    };
+    assert_eq!(send(false), Ok(Sent::NotAllowed));
+    assert!(store.since("alpha", 0, 10).unwrap().is_empty());
+    let Ok(Sent::Taken(n)) = send(true) else {
+        panic!("the message was not taken");
+    };
+    assert_eq!(send(false), Ok(Sent::Repeated(n)));
+}
+
+/// A release that knows no senders' keys goes on with the same file, and the
+/// keys are there when this one is back.
+#[test]
+fn sent_keys_are_there_after_a_release_that_knows_none() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let a_line = line(Kind::Sender, "hello", 1);
+    let send = |s: &Store, key: &str| {
+        s.append_sent("alpha", &a_line, ("one", key, "hello"), 1, || true)
+            .unwrap()
+    };
+    // A file of that release has no such table.
+    drop(open(&path));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE sent_keys").unwrap();
+    let store = open(&path);
+    let first = send(&store, "k");
+    drop(store);
+    // It writes its own lines beside the table.
+    let json = serde_json::to_string(&line(Kind::Sender, "without", 2)).unwrap();
+    db.execute(
+        "INSERT INTO lines (factory, line) VALUES ('alpha', ?1)",
+        [json],
+    )
+    .unwrap();
+    let store = open(&path);
+    let Sent::Taken(n) = first else {
+        panic!("the first was not taken: {first:?}");
+    };
+    assert_eq!(send(&store, "k"), Sent::Repeated(n));
+    assert_eq!(send(&store, "new"), Sent::Taken(n + 2));
+}
+
+/// Of the same message sent by several at the same moment, each with the file
+/// open on its own, one is taken, and the others get its number.
+#[test]
+fn a_message_sent_by_several_at_once_is_one() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let stores: Vec<Store> = (0..8).map(|_| open(&path)).collect();
+    let line = line(Kind::Sender, "hello", 1);
+    for round in 0..20 {
+        let key = format!("k-{round}");
+        let start = std::sync::Barrier::new(stores.len());
+        let sent: Vec<Sent> = std::thread::scope(|s| {
+            let each = stores.iter().map(|store| {
+                s.spawn(|| {
+                    start.wait();
+                    let message = ("one", key.as_str(), "hello");
+                    store.append_sent("alpha", &line, message, 1, || true)
+                })
+            });
+            let each: Vec<_> = each.collect();
+            each.into_iter()
+                .map(|t| t.join().unwrap().unwrap())
+                .collect()
+        });
+        let n = stores[0].last_seq("alpha").unwrap();
+        let taken = sent.iter().filter(|s| **s == Sent::Taken(n)).count();
+        let again = sent.iter().filter(|s| **s == Sent::Repeated(n)).count();
+        assert_eq!((taken, again), (1, 7), "{sent:?}");
+        assert_eq!(n, round + 1);
+    }
+}
+
+/// A ticket shows its newest 500 presses, oldest first: of one more, the
+/// first is the one that is missing.
+#[test]
+fn of_501_presses_the_first_is_missing() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    for n in 1..=501 {
+        let text = format!("press {n}");
+        store
+            .chat_add("alpha", 7, who("ann"), n, ChatKind::Press, &text)
+            .unwrap();
+    }
+    let shown = store.presses("alpha", 7).unwrap();
+    let shown: Vec<i64> = shown.iter().map(|r| r.at).collect();
+    assert_eq!(shown, (2..=501).collect::<Vec<i64>>());
+}
+
+/// A stored line that does not read keeps no other message from its mark.
+#[test]
+fn a_line_that_is_no_json_stops_no_mark() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let ask = |text: &str| testing::Keeper::ask(&Rules(open(&d.join("chat.db"))), "alpha", text, 5);
+    let before = ask("before");
+    rusqlite::Connection::open(d.join("chat.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO lines (factory, line) VALUES ('alpha', '{\"kind\":\"sender\"')",
+            [],
+        )
+        .unwrap();
+    let after = ask("after");
+    store.leave_unanswered("alpha", 9, &|_| None).unwrap();
+    let marked = store.not_answered("alpha", before, after).unwrap();
+    assert_eq!(
+        marked.into_iter().collect::<Vec<_>>(),
+        [(before, 9), (after, 9)]
+    );
 }

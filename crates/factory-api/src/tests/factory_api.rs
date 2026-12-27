@@ -1163,6 +1163,56 @@ fn a_damaged_preview_list_is_none_and_the_status_still_reads() {
     }
 }
 
+// --- held: what waits for a person ------------------------------------------
+
+/// The list is the factory's, in its order: a word industry does not know is
+/// a row like the others, and so is a second one of an issue.
+#[test]
+fn held_is_the_factorys_list() {
+    let row = |issue: u64, why: &str| json!({"issue": issue, "why": why, "text": "a", "clear": ""});
+    let rows = json!([row(8, "parked"), row(3, "of-tomorrow"), row(8, "account")]);
+    let held = status_with(|v| v["held"] = rows).unwrap().held.unwrap();
+    let got: Vec<_> = held.iter().map(|h| (h.issue.get(), &*h.why)).collect();
+    assert_eq!(got, [(8, "parked"), (3, "of-tomorrow"), (8, "account")]);
+}
+
+/// A list that is left out or does not read whole was not read, and the rest
+/// of the status still reads.
+#[test]
+fn held_that_does_not_read_is_not_read() {
+    let good = json!({"issue": 8, "why": "parked", "text": "a", "clear": "b"});
+    let left_out = status_with(|v| {
+        v.as_object_mut().unwrap().remove("held");
+    })
+    .unwrap();
+    assert_eq!(left_out.held, None, "left out");
+    for bad in [
+        json!(null),
+        json!(good),
+        json!("x"),
+        json!([good, "junk"]),
+        json!([good, {"issue": 0, "why": "parked", "text": "a", "clear": "b"}]),
+        json!([good, {"issue": 7, "why": "parked", "text": "a"}]),
+        json!([good, {"issue": 7, "why": 1, "text": "a", "clear": "b"}]),
+    ] {
+        let s = status_with(|v| v["held"] = bad.clone()).unwrap();
+        assert_eq!(s, left_out, "{bad}");
+    }
+}
+
+/// The schema of the vendored release asks for the list in every status, and
+/// its busy sample has one that reads.
+#[test]
+fn the_vendored_held_reads() {
+    let schema = include_str!("../../../../vendor/tehas/api/status.schema.json");
+    let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
+    let required = schema["required"].as_array().unwrap();
+    assert!(required.contains(&json!("held")), "{required:?}");
+    let busy = include_str!("../../../../vendor/tehas/api/status.busy.json");
+    let s = crate::Status::parse(busy).unwrap();
+    assert!(!s.held.expect("the busy sample's list reads").is_empty());
+}
+
 /// The vendored busy sample carries previews from tehas 1.0. A list that
 /// does not read is none, not an error, so the sample's is asserted here:
 /// otherwise a change to the shape would pass every test unseen.

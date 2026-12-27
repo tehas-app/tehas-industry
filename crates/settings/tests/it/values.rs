@@ -276,7 +276,7 @@ fn ssh_public_keys_are_no_secret() {
     ];
     let keys: Vec<String> = types
         .iter()
-        .map(|t| toml_string(&format!("{t} {key} millwright@teddy")))
+        .map(|t| toml_string(&format!("{t} {key} millwright@host")))
         .collect();
     let repo = Repo::new();
     repo.write(

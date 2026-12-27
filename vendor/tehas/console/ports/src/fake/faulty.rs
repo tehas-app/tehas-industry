@@ -18,14 +18,14 @@ use crate::{
     ChangeEvent, ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangedFile, Checks, Cite,
     Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
     CommitId, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind,
-    HealthState, Holder, HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark, MarkHeld,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint,
-    NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, Proposal,
-    ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev,
-    ReviewComment, Revision, Sent, Site, SiteId, Standing, Step, StepPart, Tag, TagName, Target,
-    TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
-    Tickets, Took, Unprepared, Unread, WebLink, Whole, Whose, Window, WithCloser, Within, WorkItem,
-    Write,
+    HealthState, Holder, HolderId, HostId, Identity, Item, Kind, LabelNames, Ledger, Login, Mark,
+    MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MergeWays, MeterRow,
+    NewBlueprint, NewChange, NewTicket, OpenWork, Outcome, Part, PartSince, Passing, Pool,
+    PortName, Posted, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath,
+    Report, Reports, Rev, ReviewComment, Revision, Run, RunFilter, RunId, Runs, Sent, Site, SiteId,
+    Standing, Step, StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, Untold,
+    WebLink, Whole, Whose, Window, WithCloser, Within, WorkItem, Write,
 };
 
 /// How many seconds of failures a `Faulty` asks its ledger to keep: the
@@ -57,6 +57,8 @@ pub enum TicketsOp {
     Blockers,
     /// `Tickets::parts`.
     Parts,
+    /// `Tickets::parts_since`.
+    PartsSince,
     /// `Tickets::closed_since`.
     ClosedSince,
     /// `Tickets::recent`.
@@ -73,6 +75,8 @@ pub enum TicketsOp {
     Kinds,
     /// `Tickets::marks`.
     Marks,
+    /// `Tickets::label_names`.
+    LabelNames,
     /// `Tickets::targets`.
     Targets,
     /// `Tickets::delta`.
@@ -197,6 +201,10 @@ pub enum CodeHostOp {
     Delta,
     /// `CodeHost::remote`.
     Remote,
+    /// `CodeHost::diff`.
+    Diff,
+    /// `CodeHost::merge_ways`.
+    MergeWays,
     /// `CodeHostWrites::open_change`.
     OpenChange,
     /// `CodeHostWrites::edit_change`.
@@ -215,6 +223,10 @@ pub enum CodeHostOp {
     Propose,
     /// `CodeHostWrites::tag`.
     Tag,
+    /// `CodeHostWrites::set_draft`.
+    SetDraft,
+    /// `CodeHostWrites::merge_as`.
+    MergeAs,
 }
 
 /// A method of identity.
@@ -239,6 +251,8 @@ pub enum BoardOp {
     OpenWork,
     /// `Board::work_item`.
     WorkItem,
+    /// `Board::work_items`.
+    WorkItems,
     /// `Board::closed_work`.
     ClosedWork,
     /// `Board::target_work`.
@@ -249,8 +263,17 @@ pub enum BoardOp {
     AsBlockers,
 }
 
+/// A method of the runs port, which reads alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RunsOp {
+    /// `Runs::recent`.
+    Recent,
+    /// `Runs::run`.
+    Run,
+}
+
 /// Every method of every port that answers an outcome. A method that
-/// makes no request (`cite`, `link`, `new_ticket_link`) has no outcome to
+/// makes no request (`cite`, `link`, `untold`, `new_ticket_link`) has no outcome to
 /// inject and no `Op`; `attachments_in` and `take_reports` answer results
 /// now, and their faults stand apart, on `on_attachments_in` and
 /// `on_take_reports`.
@@ -266,6 +289,8 @@ pub enum Op {
     Identity(IdentityOp),
     /// A method of the joined reads.
     Board(BoardOp),
+    /// A method of the runs port.
+    Runs(RunsOp),
 }
 
 impl Op {
@@ -277,6 +302,7 @@ impl Op {
             Op::CodeHost(_) => PortName::CodeHost,
             Op::Identity(_) => PortName::Identity,
             Op::Board(_) => PortName::Board,
+            Op::Runs(_) => PortName::Runs,
         }
     }
 
@@ -313,7 +339,9 @@ impl Op {
                         | C::CloseChange
                         | C::Merge
                         | C::Propose
-                        | C::Tag,
+                        | C::Tag
+                        | C::SetDraft
+                        | C::MergeAs,
                 )
         )
     }
@@ -346,6 +374,8 @@ pub enum Fault {
     },
     /// The site could not be reached.
     Unreachable,
+    /// The same of a request that had left.
+    UnreachableMaybe,
     /// The site failed with an error of its own after the request went
     /// out; the write made first or not, as the test says.
     Server {
@@ -402,6 +432,10 @@ impl Fault {
             Fault::Unreachable => Outcome::Unavailable {
                 why: Passing::Unreachable,
                 sent: Sent::No,
+            },
+            Fault::UnreachableMaybe => Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::Maybe,
             },
             Fault::Server { .. } => Outcome::Unavailable {
                 why: Passing::Server,
@@ -1041,6 +1075,11 @@ impl<S: Site> Site for Faulty<S> {
         Ok(Box::new(self.wrap(h, by, caller, PortName::Board)))
     }
 
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        let h = self.site.runs(by, caller)?;
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Runs)))
+    }
+
     fn meter(&self) -> Vec<MeterRow> {
         self.site.meter()
     }
@@ -1443,6 +1482,10 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
             h.parts(key)
         })
     }
+    fn parts_since(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)> {
+        let fail = |o: Outcome| keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
+        self.call(Op::Tickets(T::PartsSince), fail, |h| h.parts_since(keys))
+    }
     fn closed_since(
         &mut self,
         filter: &Filter,
@@ -1488,6 +1531,9 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
     }
     fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
         self.call(Op::Tickets(T::Marks), Err, |h| h.marks(bound))
+    }
+    fn label_names(&mut self, bound: Bound) -> Got<LabelNames> {
+        self.call(Op::Tickets(T::LabelNames), Err, |h| h.label_names(bound))
     }
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
         self.call(Op::Tickets(T::Targets), Err, |h| h.targets(bound))
@@ -1685,6 +1731,9 @@ impl<H: TicketWrites + ?Sized> TicketWrites for Wrap<H> {
 }
 
 impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
+    fn untold(&self) -> Vec<Untold> {
+        self.inner.untold()
+    }
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         self.call(Op::Blueprints(B::Blueprint), Err, |h| {
             h.blueprint(no, depth)
@@ -1824,6 +1873,9 @@ impl<H: BlueprintWrites + ?Sized> BlueprintWrites for Wrap<H> {
 }
 
 impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
+    fn untold(&self) -> Vec<Untold> {
+        self.inner.untold()
+    }
     fn facts(&mut self) -> Got<Facts> {
         self.call(Op::CodeHost(C::Facts), Err, |h| h.facts())
     }
@@ -1919,6 +1971,14 @@ impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
     }
     fn remote(&mut self, access: Access) -> Got<Remote> {
         self.call(Op::CodeHost(C::Remote), Err, |h| h.remote(access))
+    }
+    fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        self.call_about(Op::CodeHost(C::Diff), About::change(no), Err, |h| {
+            h.diff(no, limit, into)
+        })
+    }
+    fn merge_ways(&mut self) -> Got<MergeWays> {
+        self.call(Op::CodeHost(C::MergeWays), Err, |h| h.merge_ways())
     }
 }
 
@@ -2027,6 +2087,36 @@ impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
         });
         self.call_about(Op::CodeHost(C::Tag), about, Err, |h| h.tag(name, at))
     }
+    fn set_draft(&mut self, no: ChangeNo, draft: bool) -> Did {
+        let about = About::change(no).with_write(Write::SetDraft { no, draft });
+        self.call_about(Op::CodeHost(C::SetDraft), about, Err, |h| {
+            h.set_draft(no, draft)
+        })
+    }
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        base: &Branch,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        let about = About::change(no).with_write(Write::MergeAs {
+            no,
+            head: head.clone(),
+            base: base.clone(),
+            how,
+            subject: subject.map(str::to_string),
+            drop_head,
+        });
+        self.call_about(Op::CodeHost(C::MergeAs), about, Err, |h| {
+            h.merge_as(no, head, base, how, subject, drop_head)
+        })
+    }
+    fn merges_as(&mut self) -> Did {
+        self.inner.merges_as()
+    }
 }
 
 impl<H: Identity + ?Sized> Identity for Wrap<H> {
@@ -2051,6 +2141,15 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
     }
 }
 
+impl<H: Runs + ?Sized> Runs for Wrap<H> {
+    fn recent(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>> {
+        self.call(Op::Runs(RunsOp::Recent), Err, |h| h.recent(filter, first))
+    }
+    fn run(&mut self, id: RunId) -> Got<Run> {
+        self.call(Op::Runs(RunsOp::Run), Err, |h| h.run(id))
+    }
+}
+
 impl<H: Board + ?Sized> Board for Wrap<H> {
     fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
         self.call(Op::Board(BoardOp::OpenWork), Err, |h| {
@@ -2060,6 +2159,16 @@ impl<H: Board + ?Sized> Board for Wrap<H> {
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
         self.call_about(Op::Board(BoardOp::WorkItem), About::ticket(key), Err, |h| {
             h.work_item(key, ask)
+        })
+    }
+    fn work_items(
+        &mut self,
+        keys: &[TicketKey],
+        ask: &BoardAsk,
+    ) -> Vec<(TicketKey, Got<WorkItem>)> {
+        let fail = |o: Outcome| keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
+        self.call(Op::Board(BoardOp::WorkItems), fail, |h| {
+            h.work_items(keys, ask)
         })
     }
     fn closed_work(

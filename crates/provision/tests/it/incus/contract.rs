@@ -46,7 +46,10 @@ fn a_state_reads_as_lifecycle_and_fleet_read_it() {
 fn the_root_disk_reads_as_the_disk_guard_reads_it() {
     let m = floor();
     let acme = MachineName::new("acme-web").unwrap();
-    assert_eq!(m.root_disk_used(&acme), Ok(RootUsage::Known(7_340_032)));
+    assert_eq!(
+        m.root_disk(&acme).map(|d| d.used),
+        Ok(RootUsage::Known(7_340_032))
+    );
     no_misses(&m);
 }
 
@@ -712,7 +715,7 @@ fn a_live_exec_in_a_missing_machine_is_not_found() {
 fn a_live_root_usage_of_minus_one_is_not_known() {
     let m = excerpt();
     let x = MachineName::new("industry-record-x").unwrap();
-    assert_eq!(m.root_disk_used(&x), Ok(RootUsage::NotKnown));
+    assert_eq!(m.root_disk(&x).map(|d| d.used), Ok(RootUsage::NotKnown));
     no_misses(&m);
     let empty = IncusMachines::new(Replay::new(&[provision::Sample {
         from: "written: an empty root disk".to_owned(),
@@ -728,7 +731,7 @@ fn a_live_root_usage_of_minus_one_is_not_known() {
         spawn: None,
     }]));
     let e = MachineName::new("e").unwrap();
-    assert_eq!(empty.root_disk_used(&e), Ok(RootUsage::Known(0)));
+    assert_eq!(empty.root_disk(&e).map(|d| d.used), Ok(RootUsage::Known(0)));
 }
 
 /// A device that is the machine's own already is set and said so.

@@ -3,7 +3,6 @@ resolver = "2"
 # Listed by name, not by glob: an untracked folder under crates/ must not
 # change what cargo builds.
 members = [
-    "crates/a2ui",
     "crates/argv-owners",
     "crates/bounded",
     "crates/decision",
@@ -15,6 +14,7 @@ members = [
     "crates/industry",
     "crates/industry-host",
     "crates/industry-loop",
+    "crates/interface",
     "crates/mcp",
     "crates/millwright",
     "crates/model-client",
@@ -23,7 +23,6 @@ members = [
     "crates/provision",
     "crates/queue",
     "crates/redact",
-    "crates/remanufacture",
     "crates/sandbox",
     "crates/service-containers",
     "crates/settings",
@@ -38,12 +37,29 @@ members = [
     "crates/xtask",
 ]
 # A path dependency under the root would join the members on its own.
-exclude = ["vendor/tehas/console/ports", "vendor/tehas/console/adapter-api"]
+exclude = [
+    "vendor/tehas/console/ports",
+    "vendor/tehas/console/adapter-api",
+    "vendor/tehas/console/plugin-manifest",
+]
 
 [workspace.dependencies]
 # One feature set per dependency, the union of what the crates ask for, so a
 # build of one crate reuses what a build of the workspace compiled.
-askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
+#
+# The Interface's crates (tehas-app/tehas-interface#21, #22): a git source
+# by tag, the one repository deny.toml allows, and one tag for all of them.
+# Cargo.lock holds the tag's commit. Only crates/workshop's src/ui.rs names
+# the pages and their models, and only crates/site the page layer it passes
+# on; the A2UI reader is for xtask's tests, and the program with its sign-in
+# is for the workshop's, which hold its first page to the workshop's own.
+a2ui = { package = "tehas-interface-a2ui", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-rc.1" }
+interface-auth = { package = "tehas-interface-auth", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-rc.1", features = ["unstable-routes"] }
+interface-inside = { package = "tehas-interface-inside", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-rc.1", features = ["unstable-routes"] }
+interface-model = { package = "tehas-interface-model", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-rc.1" }
+interface-pages = { package = "tehas-interface-pages", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-rc.1" }
+interface-program = { package = "tehas-interface-program", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-rc.1" }
+interface-site = { package = "tehas-interface-site", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-rc.1" }
 # The axum move (#2091): the union of the feature sets the workshop and the
 # gateway ask for. http1 only: these are HTTP/1 servers.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
@@ -52,7 +68,6 @@ base64 = "0.22"
 # over the blake2b-512 of the file (tests of the made releases).
 blake2 = "0.10"
 bytes = "1"
-calamine = { version = "0.39.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 comrak = { version = "=0.28.0", default-features = false }
 flate2 = "1"
@@ -66,17 +81,20 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "service",
 # O_NONBLOCK and O_NOCTTY) and the error it names (ELOOP), named for
 # each target; no call of its own is made.
 libc = "0.2"
+# The sockets systemd hands a service: it takes a descriptor by its number,
+# which safe Rust cannot, and this workspace forbids unsafe.
+listenfd = "1.0.2"
 minisign-verify = "0.2"
 # The workshop's drop from root: the user's identity and the calls that
 # shed it (setgroups, setgid, setuid) and the one that stops a core dump
 # (set_dumpable); the real group that bounded starts a program with
-# (getgid); and the agent's wait for its stream's hang-up (poll). Nothing
-# else of nix is used, and no unsafe.
-nix = { version = "0.31.3", default-features = false, features = ["user", "process", "poll"] }
-pdf-extract = "0.12.1"
+# (getgid); the agent's wait for its stream's hang-up (poll); and what was
+# typed before `industry plugin enable` asks (tcflush), with the terminal its
+# test asks on (openpty); and whether the agent could make a user namespace
+# (unshare). Nothing else of nix is used, and no unsafe.
+nix = { version = "0.31.3", default-features = false, features = ["user", "process", "poll", "sched", "term"] }
 # `span-locations`: the surface reader names the line of what it cannot read.
 proc-macro2 = { version = "1", features = ["span-locations"] }
-quick-xml = "0.42.0"
 regex = "1"
 ring = "0.17"
 rpassword = "7"
@@ -94,6 +112,8 @@ tehas-adapter-api = { path = "vendor/tehas/console/adapter-api", default-feature
 # tehas's shared ports, vendored whole by `cargo xtask tehas pull`: built as
 # a path crate and kept out of the members (docs/specs/2026-11-23-taking-tehas-ports.md).
 tehas-ports = { path = "vendor/tehas/console/ports" }
+# Its reader of a plugin's manifest, vendored the same way.
+tehas-plugin-manifest = { path = "vendor/tehas/console/plugin-manifest" }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 syn = { version = "2", features = ["extra-traits", "full", "visit"] }
@@ -104,7 +124,6 @@ toml = "0.8"
 toml_edit = "0.22"
 tower-service = "0.3"
 unicode-general-category = "1.1.0"
-zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
 
 [workspace.package]
 edition = "2024"

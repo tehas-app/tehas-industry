@@ -1,0 +1,8 @@
+{
+  "status": 403,
+  "body": {
+    "type": "urn:tehas:industry:grant-refused",
+    "title": "The annex holds no grant for this route.",
+    "status": 403
+  }
+}

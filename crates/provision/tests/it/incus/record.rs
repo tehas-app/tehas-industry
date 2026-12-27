@@ -627,7 +627,7 @@ fn record<W: Wire>(live: &Live<W>) {
     live.step("the state JSON of a running instance");
     say("state", &m.state(&n));
     live.step("the state JSON again, read for the root disk");
-    say("root disk", &m.root_disk_used(&mn));
+    say("root disk", &m.root_disk(&mn).map(|d| d.used));
     live.step("start of a running instance: already running");
     say("start", &m.start(&n));
     live.step("config get of a key not set: empty");
@@ -675,6 +675,7 @@ fn record<W: Wire>(live: &Live<W>) {
     say("exec limit", &m.exec(&n, &slow));
     live.step("put: a body over standard input");
     let file = PutFile {
+        alone: false,
         path: GuestPath::new("/root/recorded").unwrap(),
         owner: Owner::Root,
         mode: Mode::new(0o600).unwrap(),

@@ -1,0 +1,69 @@
+header x-industry-annex
+header x-industry-annex-key
+header x-industry-apis
+header x-industry-session
+route GET /annex/<name>/serves
+route GET /annex/<name>/who
+route POST /annex/<name>/signout
+route POST /annex/<name>/take
+shape error 401 . object
+shape error 401 .status integer
+shape error 401 .title string
+shape error 401 .type string
+shape error 403 . object
+shape error 403 .status integer
+shape error 403 .title string
+shape error 403 .type string
+shape serves 200 . object
+shape serves 200 .factories array
+shape serves 200 .factories[] string
+shape signout 200 . object
+shape signout 200 .signed_out boolean
+shape take 200 . object
+shape take 200 .session string
+shape take 400 . object
+shape take 400 .status integer
+shape take 400 .title string
+shape take 400 .type string
+shape take 401 . object
+shape take 401 .status integer
+shape take 401 .title string
+shape take 401 .type string
+shape who 200 . object
+shape who 200 .account string
+shape who 200 .allowed boolean optional
+shape who 200 .can_file boolean optional
+shape who 200 .can_read boolean optional
+shape who 200 .code_host string
+shape who 200 .login string
+shape who 200 .may_change boolean optional
+shape who 200 .may_withdraw boolean optional
+shape who 200 .number integer optional
+shape who 200 .visibility string optional
+shape who 400 . object
+shape who 400 .status integer
+shape who 400 .title string
+shape who 400 .type string
+shape who 404 . object
+shape who 404 .status integer
+shape who 404 .title string
+shape who 404 .type string
+shape who 503 . object
+shape who 503 .status integer
+shape who 503 .title string
+shape who 503 .type string
+word error 401 .type key-refused
+word error 401 .type sign-in
+word error 403 .type grant-refused
+word take 400 .type bad-request
+word take 401 .type sign-in
+word who 400 .type bad-request
+word who 404 .type not-on
+word who 503 .type unavailable
+words error 401 .type open
+words error 403 .type open
+words take 400 .type open
+words take 401 .type open
+words who 400 .type open
+words who 404 .type open
+words who 503 .type open

@@ -2,7 +2,7 @@
 # owner; [standard] and [platform] are scripts/architecture.py's for now.
 [standard]
 url = "https://github.com/tehas-app/tehas-standard"
-version = "std4"
+version = "std5"
 
 # The toolchains this repository builds or checks with, at the majors the
 # standard allows. List only the ones the repository uses.
@@ -15,6 +15,7 @@ typescript = "7.x"
 # each file's sha256 (coding standard v2.1 section 4.3). Written by
 # tehas-standard's tools/dot_tehas.py; never edited by hand.
 profiles = []
+synced = "2026-12-27"
 
 [sha256]
 "prototype/oracle/kit.sha256" = "c4a43a576f2c6699446eb9181adb26ec780a4887baea67619e7e1b1b00791463"
@@ -30,5 +31,5 @@ profiles = []
 "prototype/oracle/kit/scenario.js" = "8197de794f566eebdfcde15efd6c27842d17f483773935a5d96e890b9dc9cbe5"
 "prototype/oracle/kit/serve.js" = "dd6e1f4c09c485dd4fa79bff3afaf3927ddfd11427363e7209538d95733ac680"
 "prototype/oracle/kit/types.js" = "33d2072c48ee3859c13c04e2c156ef270a871aa30ca5d42f5e716310c33fb8c6"
-"scripts/architecture.py" = "1b9ccd939e121564b18ea315e4816a4b625265677ba23dcab0447ea4cafee9ee"
-"scripts/architecture_test.py" = "2ba94f661b81bb5c19671a0c33bbbe8e5f31d4ad684595a59b2cf48537a5f5a3"
+"scripts/architecture.py" = "6816c03fc9972e86697abf1122885b9ccdd03a4021c399f2ded8a6b793841526"
+"scripts/architecture_test.py" = "3d13988e82ec1aa22cf459a91ffed3d43a755f6db473dbf4bb5ac709cf3d1754"

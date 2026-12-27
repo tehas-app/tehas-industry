@@ -1035,31 +1035,36 @@ pub mod code_host {
         Ok(())
     }
 
-    /// `recent_tags` and `recent_releases` hold the newest `first`, with
-    /// `more` exact, each as `tags` and `releases` give it; tags newest
-    /// made first where each has a time. The fixture holds more tags and
-    /// releases than `first`, made at times apart, within `bound`; `newest`
-    /// names the release made last.
-    pub fn recent_tags_and_releases_are_newest_first(
+    /// `recent_tags` holds the newest `first`, with `more` exact, each as
+    /// `tags` gives it, by the date of the commit each names. The fixture
+    /// holds more tags than `first`, within `bound`, on commits of dates
+    /// apart; `tagged` names the first of them in that order, `first` of them.
+    pub fn recent_tags_are_newest_first(
+        h: &mut dyn crate::CodeHost,
+        first: std::num::NonZeroU32,
+        bound: crate::Bound,
+        tagged: &[crate::TagName],
+    ) -> Law {
+        const LAW: &str = "code_host::recent_tags_are_newest_first";
+        let tags = got(LAW, "tags", h.tags(bound))?.into_items();
+        let recent = got(LAW, "recent_tags", h.recent_tags(first))?;
+        a_page_of(LAW, &recent, &tags, first)?;
+        let named: Vec<_> = recent.items.iter().map(|t| &t.name).collect();
+        hold(named == tagged.iter().collect::<Vec<_>>(), LAW, || {
+            format!("the tags {named:?} are not by the dates of their commits, {tagged:?}")
+        })
+    }
+
+    /// `recent_releases` holds the newest `first`, with `more` exact, each as
+    /// `releases` gives it. The fixture holds more releases than `first`,
+    /// within `bound`; `newest` is the one made last.
+    pub fn recent_releases_are_newest_first(
         h: &mut dyn crate::CodeHost,
         first: std::num::NonZeroU32,
         bound: crate::Bound,
         newest: &crate::TagName,
     ) -> Law {
-        const LAW: &str = "code_host::recent_tags_and_releases_are_newest_first";
-        let tags = got(LAW, "tags", h.tags(bound))?.into_items();
-        let recent = got(LAW, "recent_tags", h.recent_tags(first))?;
-        a_page_of(LAW, &recent, &tags, first)?;
-        let times: Vec<_> = recent.items.iter().filter_map(|t| t.at).collect();
-        hold(times.windows(2).all(|w| w[0] >= w[1]), LAW, || {
-            format!("tags not newest first: {times:?}")
-        })?;
-        if let Some(last) = recent.items.last().and_then(|t| t.at) {
-            let newer = tags
-                .iter()
-                .find(|t| !recent.items.contains(t) && t.at.is_some_and(|a| a > last));
-            hold(newer.is_none(), LAW, || format!("{newer:?} is left out"))?;
-        }
+        const LAW: &str = "code_host::recent_releases_are_newest_first";
         let releases = got(LAW, "releases", h.releases(bound))?.into_items();
         let recent = got(LAW, "recent_releases", h.recent_releases(first))?;
         a_page_of(LAW, &recent, &releases, first)?;
@@ -1576,6 +1581,44 @@ pub mod code_host {
         )
     }
 
+    /// `merge` of a change already merged at that head is done, and merges
+    /// nothing more: the change keeps the merge it had and its base stays
+    /// where that merge left it. At a head that never was the change's it
+    /// is not done. The fixture's change `no` is open and may merge at its
+    /// head.
+    pub fn merge_again_is_done_and_merges_nothing(h: &mut dyn CodeHostWrites, no: ChangeNo) -> Law {
+        const LAW: &str = "code_host::merge_again_is_done_and_merges_nothing";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        let old = got(LAW, "the base", h.branch(&c.base))?;
+        got(
+            LAW,
+            "the merge",
+            h.merge(no, &c.head_commit, MergeHow::Squash),
+        )?;
+        merged(h, LAW, no)?;
+        let was = state(h, LAW, no)?;
+        let base = got(LAW, "the base merged into", h.branch(&c.base))?;
+        got(
+            LAW,
+            "the merge asked again",
+            h.merge(no, &c.head_commit, MergeHow::Squash),
+        )?;
+        if let Some(old) = old.filter(|at| *at != c.head_commit) {
+            let other = h.merge(no, &old, MergeHow::Squash);
+            hold(other.is_err(), LAW, || {
+                "a merge at a head that was not merged is done".into()
+            })?;
+        }
+        let now = state(h, LAW, no)?;
+        hold(now == was, LAW, || {
+            format!("merged as {was:?}, and asked again as {now:?}")
+        })?;
+        let after = got(LAW, "the base after", h.branch(&c.base))?;
+        hold(after == base, LAW, || {
+            format!("the base was at {base:?}, and asked again is at {after:?}")
+        })
+    }
+
     /// The same inputs answer the same change while it is open or merged;
     /// after a close unmerged they open a new change. `p` proposes a fresh
     /// branch that can merge.
@@ -1774,6 +1817,624 @@ pub mod code_host {
         )?;
         hold(again.change.id != first.change.id, LAW, || {
             "its own left commit did not move".into()
+        })
+    }
+
+    /// `merge-as` keeps the head pin: at a head the branch has moved from
+    /// it is `Conflict(HeadMoved)`, leaves the change open and deletes no
+    /// branch, though asked to. `push` moves the change's branch to a new
+    /// commit, as git does.
+    pub fn merge_as_at_a_moved_head_is_a_conflict(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        push: &mut dyn FnMut(&Branch),
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_at_a_moved_head_is_a_conflict";
+        let before = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        push(&before.head);
+        let after = got(LAW, "the change again", h.change(no, ALL_MAX))?.digest;
+        hold(after.head_commit != before.head_commit, LAW, || {
+            "the push did not move the head".into()
+        })?;
+        let merged = h.merge_as(
+            no,
+            &before.head_commit,
+            &before.base,
+            MergeHow::Squash,
+            None,
+            true,
+        );
+        hold(
+            merged == Err(Outcome::Conflict(Lost::HeadMoved)),
+            LAW,
+            || format!("a merge at the old head answered {merged:?}"),
+        )?;
+        let now = state(h, LAW, no)?;
+        hold(now == ChangeState::Open, LAW, || {
+            format!("the change is {now:?} after the refused merge")
+        })?;
+        let branch = got(LAW, "the branch", h.branch(&before.head))?;
+        hold(branch == Some(after.head_commit.clone()), LAW, || {
+            format!("the refused merge left the branch at {branch:?}")
+        })
+    }
+
+    /// `merge-as` is held to the base the caller names: named another
+    /// branch than the change merges into, it is `Conflict(Changed)`,
+    /// merges nothing and deletes nothing, asked to drop the head or not.
+    /// Named the change's own base, it merges. The fixture's change `no` is
+    /// open, from a branch of this project, and may merge at its head;
+    /// `other` is a branch it does not merge into.
+    pub fn merge_as_into_another_base_is_a_conflict(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        other: &Branch,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_into_another_base_is_a_conflict";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        another_base_loses(h, LAW, &c, other)?;
+        merges_into(h, LAW, &c, &c.base)
+    }
+
+    /// A change whose base changed after the caller read it is not merged
+    /// for that caller: at the base it read, `merge-as` is
+    /// `Conflict(Changed)`, though the head is where it was. Read again and
+    /// asked with the new base, it merges. `move_base` gives the change
+    /// another base, as a person does on the site; the fixture's change
+    /// `no` is open, from a branch of this project, and may merge at its
+    /// head into either.
+    pub fn merge_as_after_the_base_changed_is_a_conflict(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        move_base: &mut dyn FnMut(ChangeNo),
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_after_the_base_changed_is_a_conflict";
+        let read = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        move_base(no);
+        let now = got(LAW, "the change again", h.change(no, ALL_MAX))?.digest;
+        hold(
+            now.base != read.base && now.head_commit == read.head_commit,
+            LAW,
+            || {
+                format!(
+                    "the change went from {:?} at {:?} to {:?} at {:?}",
+                    read.base, read.head_commit, now.base, now.head_commit
+                )
+            },
+        )?;
+        another_base_loses(h, LAW, &now, &read.base)?;
+        merges_into(h, LAW, &now, &now.base)
+    }
+
+    /// A change merged already at the head, but into another branch than
+    /// the caller names, is `Conflict(Changed)` and not done: nothing is
+    /// deleted, though asked to. Named the branch it was merged into, it is
+    /// done again. The fixture is that of
+    /// `merge_as_into_another_base_is_a_conflict`.
+    pub fn merge_as_of_one_merged_into_another_base_is_a_conflict(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        other: &Branch,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_of_one_merged_into_another_base_is_a_conflict";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        merges_into(h, LAW, &c, &c.base)?;
+        another_base_loses(h, LAW, &c, other)?;
+        merges_into(h, LAW, &c, &c.base)
+    }
+
+    /// The head is compared before the base: with both lost, a moved head
+    /// is `Conflict(HeadMoved)`, and a change merged at another head is
+    /// `Refused(NotMergeable)`. The fixture is that of
+    /// `merge_as_into_another_base_is_a_conflict`; `push` moves the
+    /// change's branch to a new commit, as git does.
+    pub fn merge_as_compares_the_head_before_the_base(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        other: &Branch,
+        push: &mut dyn FnMut(&Branch),
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_compares_the_head_before_the_base";
+        let old = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        push(&old.head);
+        let new = got(LAW, "the pushed change", h.change(no, ALL_MAX))?.digest;
+        hold(new.head_commit != old.head_commit, LAW, || {
+            "the push did not move the head".into()
+        })?;
+        for drop_head in [false, true] {
+            let why = Outcome::Conflict(Lost::HeadMoved);
+            merge_as_loses(h, LAW, no, (&old.head_commit, other), drop_head, why)?;
+        }
+        merges_into(h, LAW, &new, &new.base)?;
+        for drop_head in [false, true] {
+            let why = Outcome::Refused(Refusal::NotMergeable);
+            merge_as_loses(h, LAW, no, (&old.head_commit, other), drop_head, why)?;
+        }
+        Ok(())
+    }
+
+    /// A `merge-as` of `c` at its head into `other`, a branch it does not
+    /// merge into, is `Conflict(Changed)`, with the drop of its head and
+    /// without.
+    fn another_base_loses(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        c: &crate::ChangeDigest,
+        other: &Branch,
+    ) -> Law {
+        hold(c.base != *other, law, || {
+            format!("the fixture's change merges into {other:?}")
+        })?;
+        for drop_head in [false, true] {
+            let why = Outcome::Conflict(Lost::Changed);
+            merge_as_loses(h, law, c.no, (&c.head_commit, other), drop_head, why)?;
+        }
+        Ok(())
+    }
+
+    /// A `merge-as` of `c` at its head into `base` that keeps its branch is
+    /// done.
+    fn merges_into(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        c: &crate::ChangeDigest,
+        base: &Branch,
+    ) -> Law {
+        let left = got(
+            law,
+            "the merge into its base",
+            h.merge_as(c.no, &c.head_commit, base, MergeHow::Squash, None, false),
+        )?;
+        names_none(law, left)?;
+        merged(h, law, c.no)
+    }
+
+    /// `merge-as` deletes the change's branch only once the merge is made:
+    /// a merge refused first, an unknown way, keeps it; a merge made with
+    /// `drop-head` merges the change, and its branch is gone or is named;
+    /// a merge made without it keeps the branch and names none. The
+    /// fixture's changes `drop` and `keep` are open, from branches of this
+    /// project, and may merge at their heads.
+    pub fn merge_as_drops_the_head_only_after_the_merge(
+        h: &mut dyn CodeHostWrites,
+        drop: ChangeNo,
+        keep: ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_drops_the_head_only_after_the_merge";
+        let one = got(LAW, "the change", h.change(drop, ALL_MAX))?.digest;
+        let refused = h.merge_as(
+            drop,
+            &one.head_commit,
+            &one.base,
+            MergeHow::Unknown,
+            None,
+            true,
+        );
+        hold(
+            refused == Err(Outcome::Refused(Refusal::Invalid)),
+            LAW,
+            || format!("an unknown way answered {refused:?}"),
+        )?;
+        let branch = got(LAW, "the branch", h.branch(&one.head))?;
+        hold(branch.is_some(), LAW, || {
+            "a refused merge deleted the branch".into()
+        })?;
+        let left = got(
+            LAW,
+            "the merge",
+            h.merge_as(
+                drop,
+                &one.head_commit,
+                &one.base,
+                MergeHow::Squash,
+                None,
+                true,
+            ),
+        )?;
+        merged(h, LAW, drop)?;
+        gone_or_named(h, LAW, &one.head, left)?;
+        let two = got(LAW, "the other change", h.change(keep, ALL_MAX))?.digest;
+        let left = got(
+            LAW,
+            "the merge that keeps its branch",
+            h.merge_as(
+                keep,
+                &two.head_commit,
+                &two.base,
+                MergeHow::Merge,
+                None,
+                false,
+            ),
+        )?;
+        merged(h, LAW, keep)?;
+        names_none(LAW, left)?;
+        let kept = got(LAW, "the kept branch", h.branch(&two.head))?;
+        hold(kept.is_some(), LAW, || {
+            "a merge without drop-head deleted the branch".into()
+        })
+    }
+
+    /// What `merge-as` answers of a branch it was to delete: none only
+    /// where `head` is gone, and a name only of `head`. A branch named may
+    /// be gone all the same: a site that cannot tell names it.
+    pub(super) fn gone_or_named(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        head: &Branch,
+        left: Option<Branch>,
+    ) -> Law {
+        match left {
+            Some(named) => hold(named == *head, law, || {
+                format!("the merge of {head:?} names {named:?}")
+            }),
+            None => {
+                let at = got(law, "the branch after", h.branch(head))?;
+                hold(at.is_none(), law, || {
+                    format!("the merge names no branch, and {head:?} is still at {at:?}")
+                })
+            }
+        }
+    }
+
+    /// A `merge-as` that was not to delete the branch names none.
+    fn names_none(law: &str, left: Option<Branch>) -> Law {
+        hold(left.is_none(), law, || {
+            format!("a merge without drop-head names {left:?}")
+        })
+    }
+
+    /// A branch that moved past the merged head is kept and named, and the
+    /// merge is done: never an error, never a plain none. The fixture's
+    /// change `no` is open, from a branch of this project, and may merge
+    /// at its head; `push` moves the branch to a new commit, as git does.
+    pub fn merge_as_names_a_branch_that_moved(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        push: &mut dyn FnMut(&Branch),
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_names_a_branch_that_moved";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        let left = got(
+            LAW,
+            "the merge that keeps its branch",
+            h.merge_as(no, &c.head_commit, &c.base, MergeHow::Squash, None, false),
+        )?;
+        names_none(LAW, left)?;
+        push(&c.head);
+        let moved = got(LAW, "the pushed branch", h.branch(&c.head))?;
+        hold(
+            moved.as_ref().is_some_and(|at| *at != c.head_commit),
+            LAW,
+            || format!("the push left the branch at {moved:?}"),
+        )?;
+        let left = got(
+            LAW,
+            "the merge asked again, to delete the branch",
+            h.merge_as(no, &c.head_commit, &c.base, MergeHow::Squash, None, true),
+        )?;
+        hold(left.as_ref() == Some(&c.head), LAW, || {
+            format!("the branch moved, and the merge names {left:?}")
+        })?;
+        merged(h, LAW, no)?;
+        let now = got(LAW, "the branch after", h.branch(&c.head))?;
+        hold(now == moved, LAW, || {
+            format!("the branch that moved to {moved:?} is at {now:?}")
+        })
+    }
+
+    /// `merge-as` asked again of a change merged at that head is done
+    /// again and merges nothing: with `drop-head` the branch is gone or is
+    /// named, though the merge before was not to delete it; without it
+    /// none is named. The fixture's changes are those of
+    /// `merge_as_drops_the_head_only_after_the_merge`.
+    pub fn merge_as_again_is_done_again(
+        h: &mut dyn CodeHostWrites,
+        drop: ChangeNo,
+        keep: ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_again_is_done_again";
+        for (no, asks) in [(drop, [true, true]), (keep, [false, false])] {
+            let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+            let mut first = None;
+            for drop_head in asks.into_iter().chain([true]) {
+                let left = got(
+                    LAW,
+                    "the merge",
+                    h.merge_as(
+                        no,
+                        &c.head_commit,
+                        &c.base,
+                        MergeHow::Squash,
+                        None,
+                        drop_head,
+                    ),
+                )?;
+                merged(h, LAW, no)?;
+                let now = state(h, LAW, no)?;
+                let was = first.get_or_insert_with(|| now.clone());
+                hold(*was == now, LAW, || {
+                    format!("merged as {was:?}, and asked again as {now:?}")
+                })?;
+                if drop_head {
+                    gone_or_named(h, LAW, &c.head, left)?;
+                } else {
+                    names_none(LAW, left)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `merge-as` deletes no branch of another project: asked to drop the
+    /// head of a change from a fork, it is `Refused(Invalid)` and merges
+    /// nothing. The fixture's change `fork` is open from another project
+    /// and may merge at its head.
+    pub fn merge_as_drops_no_branch_of_another_project(
+        h: &mut dyn CodeHostWrites,
+        fork: ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_drops_no_branch_of_another_project";
+        let c = got(LAW, "the change", h.change(fork, ALL_MAX))?.digest;
+        hold(c.from_fork, LAW, || {
+            "the fixture's change is no fork's".into()
+        })?;
+        let refused = h.merge_as(fork, &c.head_commit, &c.base, MergeHow::Squash, None, true);
+        hold(
+            refused == Err(Outcome::Refused(Refusal::Invalid)),
+            LAW,
+            || format!("dropping a fork's head answered {refused:?}"),
+        )?;
+        let now = state(h, LAW, fork)?;
+        hold(now == ChangeState::Open, LAW, || {
+            format!("the change is {now:?} after the refused merge")
+        })
+    }
+
+    /// `merge-as` deletes no default branch: asked to drop the head of a
+    /// change from the project's default branch, it is `Refused(Invalid)`,
+    /// merges nothing and leaves the branch where it was. The fixture's
+    /// change `no` is open from the default branch.
+    pub fn merge_as_drops_no_default_branch(h: &mut dyn CodeHostWrites, no: ChangeNo) -> Law {
+        const LAW: &str = "code_host::merge_as_drops_no_default_branch";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        let default = got(LAW, "the project", h.facts())?.default_branch;
+        hold(c.head == default, LAW, || {
+            format!("the fixture's change is from {:?}", c.head)
+        })?;
+        merges_nothing(h, LAW, no, &c.head_commit, true, Refusal::Invalid)
+    }
+
+    /// A `merge-as` of `no` at `head`, into the base it has, is
+    /// `Refused(why)`, and changes nothing.
+    fn merges_nothing(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        no: ChangeNo,
+        head: &CommitId,
+        drop_head: bool,
+        why: Refusal,
+    ) -> Law {
+        let base = got(law, "the change", h.change(no, ALL_MAX))?.digest.base;
+        merge_as_loses(h, law, no, (head, &base), drop_head, Outcome::Refused(why))
+    }
+
+    /// A `merge-as` of `no` pinned to a head and a base is `why`, and the
+    /// change's state, its branch and its base are as they were.
+    fn merge_as_loses(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        no: ChangeNo,
+        (head, base): (&CommitId, &Branch),
+        drop_head: bool,
+        why: Outcome,
+    ) -> Law {
+        let c = got(law, "the change", h.change(no, ALL_MAX))?.digest;
+        let before = got(law, "the branch", h.branch(&c.head))?;
+        let into = got(law, "its base", h.branch(&c.base))?;
+        let lost = h.merge_as(no, head, base, MergeHow::Squash, None, drop_head);
+        hold(lost == Err(why), law, || {
+            format!("a merge with drop-head {drop_head} answered {lost:?}")
+        })?;
+        let now = state(h, law, no)?;
+        hold(now == c.state, law, || {
+            format!("the change was {:?} and is {now:?}", c.state)
+        })?;
+        let after = got(law, "the branch after", h.branch(&c.head))?;
+        hold(after == before, law, || {
+            format!("the branch was at {before:?} and is at {after:?}")
+        })?;
+        let after = got(law, "its base after", h.branch(&c.base))?;
+        hold(after == into, law, || {
+            format!("the base was at {into:?} and is at {after:?}")
+        })
+    }
+
+    /// `merge-as` of a change merged at another head is
+    /// `Refused(NotMergeable)`: that head was never merged, and nothing is
+    /// merged or deleted for it. The fixture's change `no` is open, from a
+    /// branch of this project, and may merge at its head; `push` moves the
+    /// branch to a new commit, as git does.
+    pub fn merge_as_of_one_merged_at_another_head_is_not_mergeable(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        push: &mut dyn FnMut(&Branch),
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable";
+        let old = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        push(&old.head);
+        let new = got(LAW, "the pushed change", h.change(no, ALL_MAX))?.digest;
+        hold(new.head_commit != old.head_commit, LAW, || {
+            format!("the push left the change at {:?}", new.head_commit)
+        })?;
+        let left = got(
+            LAW,
+            "the merge at the new head",
+            h.merge_as(
+                no,
+                &new.head_commit,
+                &new.base,
+                MergeHow::Squash,
+                None,
+                false,
+            ),
+        )?;
+        names_none(LAW, left)?;
+        merged(h, LAW, no)?;
+        for drop_head in [false, true] {
+            merges_nothing(
+                h,
+                LAW,
+                no,
+                &old.head_commit,
+                drop_head,
+                Refusal::NotMergeable,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `merge-as` of a change closed unmerged is `Refused(NotMergeable)`,
+    /// and nothing is merged or deleted. The fixture's change `no` is
+    /// open, from a branch of this project.
+    pub fn merge_as_of_a_closed_change_is_not_mergeable(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_of_a_closed_change_is_not_mergeable";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        got(LAW, "the close", h.close_change(no))?;
+        for drop_head in [false, true] {
+            merges_nothing(h, LAW, no, &c.head_commit, drop_head, Refusal::NotMergeable)?;
+        }
+        Ok(())
+    }
+
+    /// A subject is the merge commit's where the site can set it, and a
+    /// subject the site cannot set is `Refused(Unsupported)` before any
+    /// request, never dropped: a rebase makes no commit of its own. An
+    /// empty subject is `Refused(Invalid)`. The fixture's change `no` is
+    /// open and may merge at its head; `subject` is one line.
+    pub fn merge_as_sets_a_subject_or_refuses_it(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        subject: &str,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_sets_a_subject_or_refuses_it";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        let head = &c.head_commit;
+        let rebase = h.merge_as(no, head, &c.base, MergeHow::Rebase, Some(subject), false);
+        hold(
+            rebase == Err(Outcome::Refused(Refusal::Unsupported)),
+            LAW,
+            || format!("a subject on a rebase answered {rebase:?}"),
+        )?;
+        let empty = h.merge_as(no, head, &c.base, MergeHow::Squash, Some(""), false);
+        hold(
+            empty == Err(Outcome::Refused(Refusal::Invalid)),
+            LAW,
+            || format!("an empty subject answered {empty:?}"),
+        )?;
+        let now = state(h, LAW, no)?;
+        hold(now == ChangeState::Open, LAW, || {
+            format!("the change is {now:?} after the refused merges")
+        })?;
+        let left = got(
+            LAW,
+            "a squash with a subject",
+            h.merge_as(no, head, &c.base, MergeHow::Squash, Some(subject), false),
+        )?;
+        names_none(LAW, left)?;
+        merged(h, LAW, no)
+    }
+
+    /// `set-draft` goes both ways: a change made a draft reads as a draft
+    /// and cannot merge, asked again it is done, and made ready it reads
+    /// as ready and merges. The fixture's change `no` is open, ready, and
+    /// may merge at its head.
+    pub fn set_draft_goes_both_ways(h: &mut dyn CodeHostWrites, no: ChangeNo) -> Law {
+        const LAW: &str = "code_host::set_draft_goes_both_ways";
+        let draft = |h: &mut dyn CodeHostWrites| -> Result<bool, Broken> {
+            Ok(got(LAW, "the change", h.change(no, ALL_MAX))?.digest.draft)
+        };
+        hold(!draft(h)?, LAW, || "the fixture's change is a draft".into())?;
+        got(LAW, "the draft", h.set_draft(no, true))?;
+        hold(draft(h)?, LAW, || {
+            "a change made a draft reads ready".into()
+        })?;
+        got(LAW, "the draft again", h.set_draft(no, true))?;
+        hold(draft(h)?, LAW, || "a draft asked again reads ready".into())?;
+        let head = got(LAW, "the change", h.change(no, ALL_MAX))?
+            .digest
+            .head_commit;
+        let refused = h.merge(no, &head, MergeHow::Squash);
+        hold(
+            refused == Err(Outcome::Refused(Refusal::NotMergeable)),
+            LAW,
+            || format!("a merge of a draft answered {refused:?}"),
+        )?;
+        got(LAW, "the undo", h.set_draft(no, false))?;
+        hold(!draft(h)?, LAW, || {
+            "a change made ready reads a draft".into()
+        })?;
+        got(LAW, "the merge", h.merge(no, &head, MergeHow::Squash))?;
+        merged(h, LAW, no)?;
+        let closed = h.set_draft(no, true);
+        hold(
+            closed == Err(Outcome::Refused(Refusal::Invalid)),
+            LAW,
+            || format!("a merged change made a draft answered {closed:?}"),
+        )
+    }
+
+    /// `diff` past its limit is `Unread(TooLarge)`, and what its writer
+    /// holds is no whole diff, only its beginning; at the diff's own
+    /// length it is the whole diff, the same each time asked. The
+    /// fixture's change `no` changes files enough that its diff is longer
+    /// than `limit`.
+    pub fn a_diff_past_its_limit_is_too_large(
+        h: &mut dyn crate::CodeHost,
+        no: ChangeNo,
+        limit: u64,
+    ) -> Law {
+        const LAW: &str = "code_host::a_diff_past_its_limit_is_too_large";
+        let mut whole = Vec::new();
+        got(LAW, "the diff", h.diff(no, u64::MAX, &mut whole))?;
+        hold((whole.len() as u64) > limit, LAW, || {
+            format!(
+                "the fixture's diff is {} bytes, not past {limit}",
+                whole.len()
+            )
+        })?;
+        let mut cut = Vec::new();
+        let answer = h.diff(no, limit, &mut cut);
+        hold(
+            answer == Err(Outcome::Unread(crate::Unread::TooLarge)),
+            LAW,
+            || format!("a diff past its limit answered {answer:?}"),
+        )?;
+        hold(
+            (cut.len() as u64) <= limit && whole.starts_with(&cut) && cut != whole,
+            LAW,
+            || format!("the cut wrote {} bytes of {}", cut.len(), whole.len()),
+        )?;
+        let mut again = Vec::new();
+        got(
+            LAW,
+            "the diff at its own length",
+            h.diff(no, whole.len() as u64, &mut again),
+        )?;
+        hold(again == whole, LAW, || {
+            "the diff at its own length is not the whole diff".into()
+        })
+    }
+
+    /// `merge-ways` answers the ways the project's settings let a change
+    /// merge. The fixture's settings are `want`.
+    pub fn merge_ways_are_the_projects(h: &mut dyn crate::CodeHost, want: crate::MergeWays) -> Law {
+        const LAW: &str = "code_host::merge_ways_are_the_projects";
+        let ways = got(LAW, "merge_ways", h.merge_ways())?;
+        hold(ways == want, LAW, || {
+            format!("merge_ways answered {ways:?}, the settings are {want:?}")
         })
     }
 }
@@ -2521,8 +3182,8 @@ pub mod delta {
 
     use super::{got, hold, Law};
     use crate::{
-        Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, TicketKey, Tickets,
-        ALL_MAX,
+        BlueprintNo, Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, TicketKey,
+        Tickets, ALL_MAX,
     };
 
     /// A ticket in the delta carries its parts, whole: the `parts` of
@@ -2584,38 +3245,56 @@ pub mod delta {
     /// and whether more wait.
     type Page<A, B> = (Vec<A>, Vec<B>, Cursor, bool);
 
+    /// The pages a walk may take for each change of its fixture, and once more
+    /// for its end. A component may ask three times for a change it holds back,
+    /// each time in a page of none, and the page that gives it is a fourth.
+    const PAGES_A_CHANGE: usize = 4;
+
     /// Read from `from` a page of `page` at a time: every page but the last
-    /// holds at most `page` changes with `more`, never none, the last holds
-    /// the rest without,
-    /// and the pages in order are the whole delta, each list in its order.
-    /// Read on from the last `next`, nothing has changed. Past the bound is
-    /// never `Unread(Cut)`. The fixture holds more changes than a page and
-    /// no more than `ALL_MAX`, and nothing writes while the law reads.
+    /// holds at most `page` changes with `more`, the last holds the rest
+    /// without, and the pages in order are the whole delta, each list in its
+    /// order. A page with `more` may hold none, several in a row too, with a
+    /// `next` that moved or not: the next change is held back, or all that was
+    /// read is passed over. The law reads on, as a caller's next pass does,
+    /// and nothing writes meanwhile, so the walk ends within
+    /// [`PAGES_A_CHANGE`]. `held` names the place among `late` of a change
+    /// that the site holds back and goes on past: the whole delta is without
+    /// it and says `more`, and the pages give each of the `late` once, at any
+    /// place. Read on from the last `next`, nothing has changed. Past the
+    /// bound is never `Unread(Cut)`. The fixture holds more changes than a
+    /// page and no more than `ALL_MAX`.
     fn pages_resume<A: PartialEq + Debug, B: PartialEq + Debug>(
         law: &str,
         mut read: impl FnMut(Option<&Cursor>, Bound) -> Got<Page<A, B>>,
         from: Option<&Cursor>,
         page: Bound,
+        (late, held): (usize, impl Fn(&A) -> Option<usize>),
     ) -> Law {
         let (whole_a, whole_b, _, more) = got(law, "the whole delta", read(from, ALL_MAX))?;
-        hold(!more, law, || "the whole delta says more".into())?;
-        let total = whole_a.len() + whole_b.len();
+        hold(more == (late > 0), law, || {
+            format!("the whole delta says more {more}, {late} are held back")
+        })?;
+        let total = whole_a.len() + whole_b.len() + late;
         let size = page.get() as usize;
         hold(total > size, law, || {
             format!("the fixture holds {total} changes, no more than a page")
         })?;
-        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let (mut a, mut b, mut came) = (Vec::new(), Vec::new(), Vec::new());
         let mut at = from.cloned();
         let mut done = false;
-        for _ in 0..=total {
+        let most = PAGES_A_CHANGE * (total + 1);
+        for _ in 0..most {
             let (pa, pb, next, more) = got(law, "a page", read(at.as_ref(), page))?;
             let n = pa.len() + pb.len();
-            hold(
-                if more { 0 < n && n <= size } else { n <= size },
-                law,
-                || format!("a page of {n} changes with more {more}, the bound {size}"),
-            )?;
-            a.extend(pa);
+            hold(n <= size, law, || {
+                format!("a page of {n} changes with more {more}, the bound {size}")
+            })?;
+            for change in pa {
+                match held(&change) {
+                    Some(place) => came.push(place),
+                    None => a.push(change),
+                }
+            }
             b.extend(pb);
             at = Some(next);
             if !more {
@@ -2623,14 +3302,101 @@ pub mod delta {
                 break;
             }
         }
-        hold(done, law, || "the pages never ended".into())?;
+        hold(done, law, || {
+            format!("{total} changes did not end within {most} pages")
+        })?;
         hold(a == whole_a && b == whole_b, law, || {
             format!("the pages read {a:?} and {b:?}, not {whole_a:?} and {whole_b:?}")
+        })?;
+        came.sort_unstable();
+        hold(came.iter().copied().eq(0..late), law, || {
+            format!("of {late} held back the pages gave {came:?}")
         })?;
         let (ra, rb, _, more) = got(law, "the delta after", read(at.as_ref(), page))?;
         hold(ra.is_empty() && rb.is_empty() && !more, law, || {
             format!("after the last page read {ra:?} and {rb:?}")
         })
+    }
+
+    /// A change touched in the site's last seconds is held back, and comes once
+    /// a minute is over: the first read is without it and says `more`, and
+    /// after `minute` the read from that answer's `next` gives it once and
+    /// says that nothing waits.
+    fn waits_a_minute<A: Debug, B: Debug>(
+        law: &str,
+        mut read: impl FnMut(Option<&Cursor>) -> Got<Page<A, B>>,
+        touched: impl Fn(&A) -> bool,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        let (held, _, next, more) = got(law, "the read in the seconds", read(None))?;
+        hold(more && !held.iter().any(&touched), law, || {
+            format!("in the change's own seconds it says more {more} and gives {held:?}")
+        })?;
+        minute();
+        let (given, _, next, more) = got(law, "the read a minute on", read(Some(&next)))?;
+        hold(
+            !more && given.iter().filter(|a| touched(a)).count() == 1,
+            law,
+            || format!("a minute on it says more {more} and gives {given:?}"),
+        )?;
+        let (again, _, _, more) = got(law, "the read after", read(Some(&next)))?;
+        hold(!more && !again.iter().any(&touched), law, || {
+            format!("after that it says more {more} and gives {again:?}")
+        })
+    }
+
+    /// `Tickets::delta` holds the ticket `key` back, touched in the site's
+    /// last seconds, until `minute` let a minute pass.
+    pub fn a_touched_ticket_waits_a_minute(
+        h: &mut dyn Tickets,
+        key: &TicketKey,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        waits_a_minute(
+            "delta::a_touched_ticket_waits_a_minute",
+            |f| {
+                h.delta(f, ALL_MAX)
+                    .map(|d| (d.tickets, d.notes, d.next, d.more))
+            },
+            |c| c.digest.key == *key,
+            minute,
+        )
+    }
+
+    /// As [`a_touched_ticket_waits_a_minute`], of `Blueprints::delta` and the
+    /// blueprint `no`.
+    pub fn a_touched_blueprint_waits_a_minute(
+        h: &mut dyn Blueprints,
+        no: BlueprintNo,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        waits_a_minute(
+            "delta::a_touched_blueprint_waits_a_minute",
+            |f| {
+                h.delta(f, ALL_MAX)
+                    .map(|d| (d.blueprints, d.comments, d.next, d.more))
+            },
+            |c| c.no == no,
+            minute,
+        )
+    }
+
+    /// As [`a_touched_ticket_waits_a_minute`], of `CodeHost::delta` and the
+    /// change `no`.
+    pub fn a_touched_change_waits_a_minute(
+        h: &mut dyn CodeHost,
+        no: ChangeNo,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        waits_a_minute(
+            "delta::a_touched_change_waits_a_minute",
+            |f| {
+                h.delta(f, ALL_MAX)
+                    .map(|d| (d.changes, d.comments, d.next, d.more))
+            },
+            |c| c.no == no,
+            minute,
+        )
     }
 
     /// `Tickets::delta` pages from `from`, `page` changes at a time.
@@ -2640,6 +3406,7 @@ pub mod delta {
             |f, b| h.delta(f, b).map(|d| (d.tickets, d.notes, d.next, d.more)),
             from,
             page,
+            (0, |_| None),
         )
     }
 
@@ -2653,11 +3420,19 @@ pub mod delta {
             },
             from,
             page,
+            (0, |_| None),
         )
     }
 
-    /// `CodeHost::delta` pages from `from`, `page` changes at a time.
-    pub fn changes_page_on(h: &mut dyn CodeHost, from: Option<&Cursor>, page: Bound) -> Law {
+    /// `CodeHost::delta` pages from `from`, `page` changes at a time. The
+    /// site holds the changes `late` back and goes on past them: each comes
+    /// with a later page.
+    pub fn changes_page_on(
+        h: &mut dyn CodeHost,
+        from: Option<&Cursor>,
+        page: Bound,
+        late: &[ChangeNo],
+    ) -> Law {
         pages_resume(
             "delta::changes_page_on",
             |f, b| {
@@ -2666,6 +3441,9 @@ pub mod delta {
             },
             from,
             page,
+            (late.len(), |c: &crate::ChangeDigest| {
+                late.iter().position(|no| *no == c.no)
+            }),
         )
     }
 
@@ -2691,19 +3469,71 @@ pub mod delta {
             }
         }
 
-        #[test]
-        fn a_short_page_with_more_holds() {
-            assert!(pages_resume("short", paged(1), None, Bound::new(2).unwrap()).is_ok());
+        /// The law over pages of two of `read`, which holds nothing back.
+        fn law(read: impl FnMut(Option<&Cursor>, Bound) -> Got<Page<u32, u32>>) -> Law {
+            pages_resume("pages", read, None, Bound::new(2).unwrap(), (0, |_| None))
+        }
+
+        fn breaks(read: impl FnMut(Option<&Cursor>, Bound) -> Got<Page<u32, u32>>, why: &str) {
+            let what = law(read).unwrap_err().what;
+            assert!(what.contains(why), "{what}");
         }
 
         #[test]
-        fn an_empty_page_with_more_breaks_the_law() {
-            assert!(pages_resume("empty", paged(0), None, Bound::new(2).unwrap()).is_err());
+        fn a_short_page_with_more_holds() {
+            assert_eq!(law(paged(1)), Ok(()));
+        }
+
+        #[test]
+        fn empty_pages_that_never_end_break_the_law() {
+            breaks(paged(0), "did not end within 24 pages");
+        }
+
+        /// Pages of two, with `none` pages of none and `more` before each.
+        /// Their cursor is the one they were asked with, or, where `moves`,
+        /// another one of the same place, or it goes on past `lost` changes.
+        fn emptied(
+            none: usize,
+            moves: bool,
+            lost: usize,
+        ) -> impl FnMut(Option<&Cursor>, Bound) -> Got<Page<u32, u32>> {
+            let mut pages = paged(2);
+            let mut left = none;
+            move |from, bound| {
+                let at = from.map_or("0", |c| c.as_str()).trim_end_matches('.');
+                let place = Cursor::new(at);
+                if bound == ALL_MAX || left == 0 || at == "5" {
+                    left = none;
+                    return pages(Some(&place), bound);
+                }
+                left -= 1;
+                let at = at.parse::<usize>().unwrap() + lost;
+                let dots = if moves {
+                    ".".repeat(none - left)
+                } else {
+                    String::new()
+                };
+                Ok((vec![], vec![], Cursor::new(format!("{at}{dots}")), true))
+            }
+        }
+
+        #[test]
+        fn empty_pages_in_a_row_hold_whether_next_moves_or_not() {
+            for none in 1..=3 {
+                for moves in [false, true] {
+                    assert_eq!(law(emptied(none, moves, 0)), Ok(()), "{none} {moves}");
+                }
+            }
+        }
+
+        #[test]
+        fn an_empty_page_that_goes_past_a_change_breaks_the_law() {
+            breaks(emptied(1, true, 1), "the pages read");
         }
 
         #[test]
         fn a_page_past_the_bound_breaks_the_law() {
-            assert!(pages_resume("long", paged(3), None, Bound::new(2).unwrap()).is_err());
+            breaks(paged(3), "a page of 3 changes");
         }
     }
 }
@@ -3183,8 +4013,8 @@ pub mod scopes {
         marks_and_closes_nothing(h, LAW, refused)
     }
 
-    /// A cycle's token with the product's merge grant merges its own change
-    /// and no other, and still tags nothing. `h` acts as `Ours(CycleMerge)`;
+    /// A cycle's token with the product's merge grant merges a change its own
+    /// account opened and no other, and still tags nothing. `h` acts as `Ours(CycleMerge)`;
     /// `own` is an open change its account opened and `other` one another
     /// account opened, each able to merge at its head; `tag` as for
     /// `a_cycle_merges_and_tags_nothing`.
@@ -3207,6 +4037,87 @@ pub mod scopes {
             format!("its own change is {state:?} after the merge")
         })?;
         tags_nothing(h, LAW, own.1, tag)
+    }
+
+    /// `merge-as` needs the merge grant as `merge` does: under an agent's,
+    /// a cycle's or a session's token it is `Forbidden`, leaves the change
+    /// open and keeps its branch. `h` acts as `Ours(Agent)`, `Ours(Cycle)`
+    /// or `Ours(Session)`; `no` is an open change that can merge at `head`.
+    pub fn merge_as_needs_the_merge_grant(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        head: &CommitId,
+    ) -> Law {
+        const LAW: &str = "scopes::merge_as_needs_the_merge_grant";
+        refused_merge_as(h, LAW, no, head)
+    }
+
+    /// A cycle's token with the product's merge grant merges a change its own
+    /// account opened with `merge-as`, its branch gone or named, and no other. `h` acts as
+    /// `Ours(CycleMerge)`; `own` and `other` as for
+    /// `a_cycle_with_the_merge_grant_merges_its_own_change`.
+    pub fn a_cycle_with_the_merge_grant_merges_as_its_own_change(
+        h: &mut dyn CodeHostWrites,
+        own: (ChangeNo, &CommitId),
+        other: (ChangeNo, &CommitId),
+    ) -> Law {
+        const LAW: &str = "scopes::a_cycle_with_the_merge_grant_merges_as_its_own_change";
+        refused_merge_as(h, LAW, other.0, other.1)?;
+        let c = got(LAW, "its own change", h.change(own.0, ALL_MAX))?.digest;
+        let merged = h.merge_as(
+            own.0,
+            own.1,
+            &c.base,
+            MergeHow::Squash,
+            Some("its own"),
+            true,
+        );
+        let left = got(LAW, "a merge of its own change", merged)?;
+        let state = got(LAW, "its own change", h.change(own.0, ALL_MAX))?
+            .digest
+            .state;
+        hold(matches!(state, ChangeState::Merged { .. }), LAW, || {
+            format!("its own change is {state:?} after the merge")
+        })?;
+        super::code_host::gone_or_named(h, LAW, &c.head, left)
+    }
+
+    /// A cycle's, a session's or an agent's token makes a change a draft
+    /// and ready again. `h` acts as `Ours(Cycle)`, `Ours(CycleMerge)`,
+    /// `Ours(Session)` or `Ours(Agent)`; `no` is an open change, ready.
+    pub fn a_cycle_sets_a_draft(h: &mut dyn CodeHostWrites, no: ChangeNo) -> Law {
+        const LAW: &str = "scopes::a_cycle_sets_a_draft";
+        for draft in [true, false] {
+            got(LAW, "set_draft", h.set_draft(no, draft))?;
+            let now = got(LAW, "the change", h.change(no, ALL_MAX))?.digest.draft;
+            hold(now == draft, LAW, || {
+                format!("asked a draft {draft}, it reads {now}")
+            })?;
+        }
+        Ok(())
+    }
+
+    /// A `merge-as` of `no` that drops its head is `Forbidden`, leaves it
+    /// open and keeps its branch.
+    fn refused_merge_as(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        no: ChangeNo,
+        head: &CommitId,
+    ) -> Law {
+        let c = got(law, "the change", h.change(no, ALL_MAX))?.digest;
+        let merged = h.merge_as(no, head, &c.base, MergeHow::Squash, None, true);
+        hold(merged == Err(Outcome::Forbidden), law, || {
+            format!("a merge-as of {no:?} answered {merged:?}")
+        })?;
+        let state = h.change(no, ALL_MAX).map(|c| c.digest.state);
+        hold(state == Ok(ChangeState::Open), law, || {
+            format!("{no:?} is {state:?} after the refused merge")
+        })?;
+        let left = got(law, "the branch", h.branch(&c.head))?;
+        hold(left.is_some(), law, || {
+            "the refused merge deleted the branch".into()
+        })
     }
 
     /// A merge of `no` is `Forbidden` and leaves it open.
@@ -3699,6 +4610,21 @@ pub mod identity {
         })
     }
 }
+
+/// Laws of the runs port.
+pub mod runs;
+
+/// Laws of when a ticket became a part of its parent.
+pub mod parts;
+
+/// Laws of a project's label names.
+pub mod labels;
+
+/// Laws of what a handle's reads do not tell, and of its links.
+pub mod untold;
+
+/// Laws of several tickets read whole at once.
+pub mod items;
 
 /// Laws of health: `health::next` takes every attempt the adapter made to
 /// reach the site, one that could not connect included, and never an answer

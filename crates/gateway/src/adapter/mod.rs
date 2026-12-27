@@ -71,7 +71,7 @@
 //! minted token is narrowed to the certificate's one repository. A
 //! `person` request stands on the exact rows of its class, and from a row
 //! of the workshop on that project's root too, as far as [`person`] opens
-//! it. Without an App nothing is minted, without
+//! it, and from a factory's own certificate as far as [`session`] does. Without an App nothing is minted, without
 //! a client no sign-in is made, and without the entry's reach nothing is
 //! forwarded in the `adapter` class: each such route is answered `503` and
 //! `not-served`. The one `POST` the class does take is to the persisted
@@ -83,6 +83,7 @@
 //! row's repository, signed by the App, and the App's bot account, asked
 //! without a credential, say what the App is and how far it reaches, and
 //! a suspension answers not-installed with its cause on the record line.
+//! The answer names the release whose stored queries the board knows too.
 //! The `open` class and the fetch route await the
 //! entry reader and the credential host, and are answered `503` and
 //! `not-served` too; their grammar is the gate's.
@@ -90,8 +91,10 @@
 //! Each request is one line of `adapter.jsonl` beside the records file:
 //! the time, the factory, the class, the host, the path without its query,
 //! `Tehas-Request-Id`, the supplier's request id when it answered with
-//! one, the status, and on a write of the chat where the visibility of the
-//! repository was said ([`public_text`]). Never another header's value, a
+//! one, and the status; of a person's request on a factory's certificate the
+//! port method and the verb too, as the listener's own list words them, and on
+//! a write of the chat where the visibility of the repository was said
+//! ([`public_text`]). Never another header's value, a
 //! credential, a token or a body. The records file and its lines are not
 //! touched. A forwarded request whose factory closes its connection before
 //! the answer is known still leaves its line, with the status
@@ -135,6 +138,7 @@ mod mint;
 mod open;
 mod person;
 mod public_text;
+mod session;
 mod shown;
 mod signin;
 mod tls;
@@ -154,7 +158,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use port_site::entry::Origin;
+use port_site::entry::{Origin, Released};
 use serde::Serialize;
 use tehas_ports::{Asked, Class as ReachClass, Exact, Fit as ReachFit, Reach as ReachTable};
 use tokio::io::AsyncWriteExt;
@@ -243,23 +247,31 @@ pub(crate) struct Setup {
     /// The reader brings them with the table; a listener without them
     /// serves the persisted document to no one.
     operations: Option<Arc<BTreeMap<String, String>>>,
+    /// The release those queries are of and the checksum of its list, which
+    /// the App answer names. None names neither.
+    released: Option<Arc<Released>>,
     /// The settings repository, `owner/name`: its rows may mint the files
     /// reads. None where its checkout names none.
     settings_repo: Option<String>,
-    /// The settings folder, which says while the gateway runs which pins the
-    /// factories have ([`tls::LivePins`]), which projects the workshop's rows
-    /// are served for, and of which repositories the host's rows may mint
-    /// the files reads too ([`shown`]). None keeps the pins of the start and
-    /// gives neither of the two.
-    settings_at: Option<PathBuf>,
+    /// What the settings folder says while the gateway runs: which projects
+    /// the workshop's rows are served for, and of which repositories the
+    /// host's rows may mint the files reads too ([`shown`]). Its folder also
+    /// says which pins the factories have ([`tls::LivePins`]); without one the
+    /// pins of the start are kept.
+    shown: Shown,
 }
 
 impl Setup {
-    /// The same setup, with the settings folder it runs with and the
-    /// settings repository its rows pull from.
-    pub(crate) fn with_settings(self, at: &Path, settings_repo: Option<String>) -> Setup {
+    /// The same setup, with the settings `loaded` from the folder `at`, which
+    /// it runs with, and the settings repository its rows pull from.
+    pub(crate) fn with_settings(
+        self,
+        loaded: &settings::Settings,
+        at: &Path,
+        settings_repo: Option<String>,
+    ) -> Setup {
         Setup {
-            settings_at: Some(at.to_owned()),
+            shown: Shown::begun(at, loaded),
             settings_repo,
             ..self
         }
@@ -308,6 +320,8 @@ impl Setup {
     ) -> Result<Setup, String> {
         let vetted = port_site::entry::adapter(list, pin, world)
             .map_err(|why| format!("the adapter listener cannot plan without its entry: {why}"))?;
+        let released = port_site::entry::released(pin)
+            .map_err(|why| format!("the adapter listener cannot plan without its pin: {why}"))?;
         let entry_origins = origin_hosts(&vetted.origins);
         let g = settings.gateway.as_ref();
         let (name, port, address) = listener_of(settings);
@@ -355,8 +369,9 @@ impl Setup {
             table: Some(Arc::new(vetted.reach)),
             entry_origins: Some(Arc::new(entry_origins)),
             operations: Some(Arc::new(vetted.operations)),
+            released: Some(Arc::new(released)),
             settings_repo: None,
-            settings_at: None,
+            shown: Shown::of(None),
         })
     }
 
@@ -368,7 +383,7 @@ impl Setup {
     pub(crate) fn ready(self, records: &Path) -> Result<Ready, String> {
         let (chain, key) = tls::read_identity(&self.cert, &self.key)?;
         let live = LivePins::new(self.pins, self.by_factory, self.rows)?;
-        let live = Arc::new(live.with_settings(self.settings_at.clone()));
+        let live = Arc::new(live.with_settings(self.shown.root()));
         let config = tls::server_config(chain, key, Arc::clone(&live))?;
         if records.file_name().is_some_and(|n| n == RECORDS) {
             return Err(format!(
@@ -393,14 +408,14 @@ impl Setup {
             records,
             supplier: Arc::new(supplier),
             minter: Arc::new(
-                Minter::new(Arc::clone(&holder), api)
-                    .with_settings(self.settings_repo, Shown::of(self.settings_at)),
+                Minter::new(Arc::clone(&holder), api).with_settings(self.settings_repo, self.shown),
             ),
             signin: Arc::new(Exchanger::new(Arc::clone(&holder), GITHUB_WEB, api)),
             key_missing: self.key_missing,
             table: self.table,
             entry_origins: self.entry_origins,
             operations: self.operations,
+            released: self.released,
         })
     }
 }
@@ -481,6 +496,7 @@ pub(crate) struct Ready {
     table: Option<Arc<ReachTable>>,
     entry_origins: Option<Arc<BTreeMap<String, Origin>>>,
     operations: Option<Arc<BTreeMap<String, String>>>,
+    released: Option<Arc<Released>>,
 }
 
 /// Serve the adapter listener on `listener` for ever. A failed accept is
@@ -536,6 +552,7 @@ async fn serve_with(
             key_missing: ready.key_missing,
             entry_origins: ready.entry_origins.clone(),
             operations: ready.operations.clone(),
+            released: ready.released.clone(),
         };
         tokio::spawn(async move {
             connection(acceptor, &live, &limits, place, queue, reach, tcp).await
@@ -554,6 +571,7 @@ struct Reach {
     key_missing: Option<Failure>,
     entry_origins: Option<Arc<BTreeMap<String, Origin>>>,
     operations: Option<Arc<BTreeMap<String, String>>>,
+    released: Option<Arc<Released>>,
 }
 
 /// The listener's caps on the connections that are known (#2487), beside
@@ -707,6 +725,8 @@ async fn connection(
                 supplier_request_id: None,
                 status: StatusCode::BAD_REQUEST.as_u16(),
                 cause: None,
+                port_method: None,
+                verb: None,
                 visibility: None,
             });
             return;
@@ -778,6 +798,13 @@ struct Line {
     /// [`public_text::CAUSE`] or [`public_text::COMMENT_CAUSE`].
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<&'static str>,
+    /// Of a person's request on a factory's own certificate: the port method,
+    /// where one of the listener's two lists has it, and the verb, where the
+    /// call stands. The words of the lists, never the request's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port_method: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verb: Option<&'static str>,
     /// Where the visibility of the repository was said, on a write of the
     /// chat: [`public_text::MINT`], [`public_text::ASKED`] or
     /// [`public_text::UNKNOWN`].
@@ -859,6 +886,20 @@ async fn handle(
     let supplier = reach.supplier.as_ref();
     let reply = match work {
         Work::Forward(out) => forwarded(&mut held, supplier, out, req.into_body(), now).await,
+        Work::Person(out, holds) => {
+            let body = forward::bounded(
+                out.deadline,
+                now,
+                forward::read_request_body(req.into_body(), &out.headers, supplier.request_max()),
+            )
+            .await;
+            match body.and_then(|bytes| session::body_fits(holds, &bytes).map(|()| bytes)) {
+                Err(refused) => refused.response().map(boxed_body),
+                Ok(bytes) => {
+                    forwarded(&mut held, supplier, out, Full::new(bytes), Utc::now()).await
+                }
+            }
+        }
         Work::Adapter(mut out, asks) => {
             let chat = bound.workshop
                 && matches!(&asks, Asks::Scope(word) if word == mint::AGENT_SCOPE)
@@ -1018,7 +1059,7 @@ async fn handle(
                     if facts.suspended {
                         held.cause(mint::SUSPENDED);
                     }
-                    app_answer(&facts, &bound.repo).map(boxed_body)
+                    app_answer(&facts, &bound.repo, reach.released.as_deref()).map(boxed_body)
                 }
                 Err(refused) => {
                     held.supplier_request_id(refused.supplier_request_id);
@@ -1123,16 +1164,21 @@ const INSTALLED: &str = "installed";
 /// of the App: a state, never a refusal.
 const NOT_INSTALLED: &str = "not-installed";
 
-/// The answer of `GET /v2/app`: exactly four keys, in this order, built
-/// field by field from the three look ups and never GitHub's answer passed
-/// through: `repository` the row's own and nothing else, `account` the
-/// App's own id and bot login, `grants` every permission the
-/// installation holds at the level GitHub wrote it (an unknown level
-/// dropped its permission alone in the reading), and `state` one of
-/// [`INSTALLED`] and [`NOT_INSTALLED`]. No key, no token and no other repository's name
-/// stands in it. As JSON, never to be kept by a cache, with GitHub's
-/// request id of the installation's look up.
-fn app_answer(facts: &mint::Facts, repo: &str) -> Response<Full<Bytes>> {
+/// The answer of `GET /v2/app`: exactly five keys, in this order, built field
+/// by field from the three look ups and never GitHub's answer passed through:
+/// `repository` the row's own and nothing else, `account` the App's own id and
+/// bot login, `grants` every permission the installation holds at the level
+/// GitHub wrote it (an unknown level dropped its permission alone in the
+/// reading), and `state` one of [`INSTALLED`] and [`NOT_INSTALLED`], and
+/// `adapter` the release whose stored queries the listener serves and the
+/// sha256 of its list, left out where the listener holds neither. No key, no
+/// token and no other repository's name stands in it. As JSON, never to be
+/// kept by a cache, with GitHub's request id of the installation's look up.
+fn app_answer(
+    facts: &mint::Facts,
+    repo: &str,
+    released: Option<&Released>,
+) -> Response<Full<Bytes>> {
     let mut account = serde_json::Map::new();
     account.insert("id".to_owned(), serde_json::json!(facts.account_id));
     account.insert("login".to_owned(), serde_json::json!(facts.account_login));
@@ -1149,6 +1195,15 @@ fn app_answer(facts: &mint::Facts, repo: &str) -> Response<Full<Bytes>> {
         NOT_INSTALLED
     };
     body.insert("state".to_owned(), serde_json::json!(state));
+    if let Some(released) = released {
+        let mut adapter = serde_json::Map::new();
+        adapter.insert("release".to_owned(), serde_json::json!(released.release));
+        adapter.insert(
+            "operations".to_owned(),
+            serde_json::json!(released.operations),
+        );
+        body.insert("adapter".to_owned(), serde_json::Value::Object(adapter));
+    }
     let body = serde_json::Value::Object(body);
     json_answer(body.to_string(), facts.supplier_request_id.as_deref())
 }
@@ -1246,6 +1301,9 @@ enum Asks {
 enum Work {
     /// `none` or `person`, or a public file: forward as it is.
     Forward(Outgoing),
+    /// `person` on a factory's own certificate, a call whose body is held to
+    /// its keys: read the body once, judge it, forward the bytes as read.
+    Person(Outgoing, session::Holds),
     /// `adapter` to GitHub's API: mint, or take a kept token, then forward.
     Adapter(Outgoing, Asks),
     /// `adapter` `POST` to the entry's persisted document: read the body
@@ -1501,6 +1559,8 @@ fn line_of(
         supplier_request_id: None,
         status,
         cause: None,
+        port_method: None,
+        verb: None,
         visibility: None,
     }
 }
@@ -1555,7 +1615,15 @@ fn answer<B>(
     // so a pull that lands meanwhile cannot leave it between two classes.
     let files = matches!(&p.route, Route::Core(_, Core::MintScope(s)) if s == mint::FILES_SCOPE);
     match reach.minter.held(bound) {
-        RowScope::Files if !files => return refuse(mint::FILES_ALONE),
+        // The host asks of its own App why it was given no token.
+        RowScope::Files if !bound.workshop && matches!(&p.route, Route::Core(_, Core::App)) => {}
+        RowScope::Files if !files => {
+            return refuse(if bound.workshop {
+                mint::FILES_ALONE
+            } else {
+                mint::PLUGIN_ALONE
+            });
+        }
         // A row of the chat's verbs alone: the adapter's class, asking one of
         // its words, and no other road, no person, no raw mint.
         RowScope::Agent => {
@@ -1624,6 +1692,36 @@ fn answer<B>(
             };
             if public {
                 return Answer::Work(Work::Forward(out), line(0));
+            }
+            // A person's token on a factory's own certificate: a list of its
+            // own. Version 1 is as ever, and a row is held below.
+            if (*version, *class) == (Version::Two, Class::Person) && !bound.row {
+                let (Some(table), Some(origin)) = (reach.table.as_ref(), origin(reach, host))
+                else {
+                    return refuse(NOT_SERVED);
+                };
+                let asked = Asked {
+                    origin: origin.id.as_str(),
+                    method: req.method().as_str(),
+                    path: path.as_str(),
+                    query: query.as_deref(),
+                };
+                let judged = session::judge(table, &bound.repo, port_method, &asked, req.headers());
+                let kept = |status: u16, verb: Option<&'static str>| Line {
+                    port_method: judged.method,
+                    verb,
+                    ..line(status)
+                };
+                return match judged.call {
+                    Err(why) => Answer::Done(why.response(), kept(why.status.as_u16(), None)),
+                    Ok(stands) => {
+                        let work = match stands.holds {
+                            session::Holds::Texts(_) => Work::Person(out, stands.holds),
+                            session::Holds::Nothing | session::Holds::Json => Work::Forward(out),
+                        };
+                        Answer::Work(work, kept(0, Some(stands.verb)))
+                    }
+                };
             }
             match (class, &p.permissions, &p.scope) {
                 // Version 1 asks no row of a factory held to its own list, as

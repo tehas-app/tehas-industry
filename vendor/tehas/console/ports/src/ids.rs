@@ -165,6 +165,12 @@ number!(
     ChangeNo
 );
 
+number!(
+    /// A run of the code host's automation: the site's own number for it,
+    /// in a number space of its own.
+    RunId
+);
+
 /// What a number names where tickets, blueprints and changes share one
 /// number space (a code host's own tracker). A caller asks; it never guesses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -187,6 +193,20 @@ pub enum Ref<T> {
         /// The item there.
         item: ItemName,
     },
+}
+
+/// The item name of a ticket the site counts and does not name: its handle
+/// may not see it. Its project's name says as little, and is never what tells
+/// one. Each such reference stands for a ticket of its own, so two that are
+/// equal are two tickets; none has a title, a link or a cite.
+pub const UNSEEN_ITEM: &str = "unknown";
+
+impl<T> Ref<T> {
+    /// Whether it stands for a ticket the handle may not see
+    /// ([`UNSEEN_ITEM`]).
+    pub fn is_unseen(&self) -> bool {
+        matches!(self, Ref::Elsewhere { item, .. } if item.as_str() == UNSEEN_ITEM)
+    }
 }
 
 opaque!(
@@ -520,6 +540,19 @@ impl At {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unseen_ticket_is_told_by_its_item_alone() {
+        let of = |project: &str, item: &str| Ref::<TicketKey>::Elsewhere {
+            project: ProjectName::new(project),
+            item: ItemName::new(item),
+        };
+        assert!(of("unknown/unknown", "unknown").is_unseen());
+        assert!(of("acme/other", "unknown").is_unseen());
+        assert!(!of("unknown/unknown", "9").is_unseen());
+        let here = TicketKey::Key(KeyText::new("unknown").unwrap());
+        assert!(!Ref::Here(here).is_unseen());
+    }
 
     #[test]
     fn a_numbered_ticket_is_the_blueprint_of_its_number() {

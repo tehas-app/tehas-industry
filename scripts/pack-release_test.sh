@@ -4,8 +4,10 @@
 # alone, a pack holds the programs, the workshop's skills and no other,
 # in both the flat package and the one of the repository's name with its
 # single top folder, the two packages hold what they must and their
-# hashes hold, and the pair check refuses a pair the pack would never
-# write.
+# hashes hold, the pair check refuses a pair the pack would never write,
+# and whatever the tree pins holds the newest published patch of the line
+# before it. The last one reads the pinned repositories' tags, so this
+# script needs the network.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 key=$(sed -n 2p "$root/deploy/minisign.pub")
@@ -19,8 +21,8 @@ fail() {
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for p in a b c d e f; do printf '%s\n' "$p" >"$tmp/$p"; done
-"$root/scripts/pack-release.sh" v0.0.1 "$tmp/dist" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - >/dev/null
+for p in a b c d e f i; do printf '%s\n' "$p" >"$tmp/$p"; done
+"$root/scripts/pack-release.sh" v0.0.1 "$tmp/dist" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" - >/dev/null
 tarball=$tmp/dist/industry-v0.0.1-linux-x86_64.tar.gz
 newtarball=$tmp/dist/tehas-industry-v0.0.1-linux-x86_64.tar.gz
 (cd "$tmp/dist" && sha256sum -c industry-v0.0.1-linux-x86_64.tar.gz.sha256 >/dev/null)
@@ -46,7 +48,8 @@ done <"$tmp/two"
 mkdir "$tmp/x"
 tar -xzf "$tarball" -C "$tmp/x"
 [ "$(cat "$tmp/x/industry-workshop")" = c ] && [ "$(cat "$tmp/x/industry-mcp")" = d ] &&
-  [ "$(cat "$tmp/x/industry-millwright")" = e ] && [ "$(cat "$tmp/x/industry-fleet")" = f ] ||
+  [ "$(cat "$tmp/x/industry-millwright")" = e ] && [ "$(cat "$tmp/x/industry-fleet")" = f ] &&
+  [ "$(cat "$tmp/x/industry-interface")" = i ] ||
   fail "the programs are not where they were given"
 st=0
 "$tmp/x/industry-wizard" >"$tmp/stub-out" 2>"$tmp/stub-err" || st=$?
@@ -86,7 +89,8 @@ tar -xzf "$newtarball" -C "$tmp/nx"
 [ "$(cat "$tmp/nx/$top/COMMIT")" = "$(git -C "$root" rev-parse HEAD)" ] ||
   fail "COMMIT does not name the commit the pack came from"
 cmp -s "$tmp/nx/$top/LICENSE" "$root/LICENSE" || fail "LICENSE is not the repository's"
-[ "$(cat "$tmp/nx/$top/bin/industry")" = a ] && [ "$(cat "$tmp/nx/$top/bin/industry-fleet")" = f ] ||
+[ "$(cat "$tmp/nx/$top/bin/industry")" = a ] && [ "$(cat "$tmp/nx/$top/bin/industry-fleet")" = f ] &&
+  [ "$(cat "$tmp/nx/$top/bin/industry-interface")" = i ] ||
   fail "the programs are not in bin/ of the new package where they were given"
 if [ -e "$tmp/nx/$top/bin/industry-wizard" ]; then
   fail "the new package carries the stub of a program that is gone"
@@ -202,75 +206,61 @@ grep -q 'the archive lister failed' "$tmp/check-err" ||
   fail "the corrupt new package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
 
 for tag in v0.0.1-alpha.1 v0.0.1-beta.1 v0.0.1-rc.12; do
-  "$root/scripts/pack-release.sh" "$tag" "$tmp/pre" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - >/dev/null ||
+  "$root/scripts/pack-release.sh" "$tag" "$tmp/pre" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" - >/dev/null ||
     fail "the pre-release $tag was not packed"
   [ -f "$tmp/pre/industry-$tag-linux-x86_64.tar.gz" ] || fail "the pre-release $tag is not named by its tag"
   [ -f "$tmp/pre/tehas-industry-$tag-linux-x86_64.tar.gz" ] ||
     fail "the pre-release $tag has no package of the repository's name"
 done
 for tag in v0.0.1-alpha v0.0.1-beta v0.0.1-beta1 v0.0.1-alpha.01 v0.0.1-rc.01 v0.0.1-dev.1 v0.0.1+build v0.0.1-rc.1.1; do
-  if "$root/scripts/pack-release.sh" "$tag" "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - 2>/dev/null; then
+  if "$root/scripts/pack-release.sh" "$tag" "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" - 2>/dev/null; then
     fail "the tag $tag was packed"
   fi
 done
-if "$root/scripts/pack-release.sh" 0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - 2>/dev/null; then
+if "$root/scripts/pack-release.sh" 0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" - 2>/dev/null; then
   fail "a tag without v was packed"
 fi
-if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" i686 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - 2>/dev/null; then
+if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" i686 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" - 2>/dev/null; then
   fail "an architecture other than x86_64 and aarch64 was packed"
 fi
 if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" 2>/dev/null; then
   fail "a pack without the workshop's programs was made"
 fi
-if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" 2>/dev/null; then
-  fail "a pack without industry-fleet was made"
+if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - 2>/dev/null; then
+  fail "a pack without industry-interface was made"
 fi
-# Six programs are given and no more, then the factory's tarball or "-":
+# Seven programs are given and no more, then the factory's tarball or "-":
 # 1.x's industry-concierge and industry-patrol are not packed, and 2.0's
 # industry-wizard is the stub.
 printf 'g\n' >"$tmp/g"
 st=0
-"$root/scripts/pack-release.sh" v0.0.1 "$tmp/seven" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/g" "$tmp/g" 2>/dev/null || st=$?
-[ "$st" = 64 ] || fail "a twelfth argument was not refused with 64: $st"
-[ ! -e "$tmp/seven" ] || fail "a twelfth argument left a pack"
+"$root/scripts/pack-release.sh" v0.0.1 "$tmp/seven" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" "$tmp/g" "$tmp/g" "$tmp/g" 2>/dev/null || st=$?
+[ "$st" = 64 ] || fail "a thirteenth argument was not refused with 64: $st"
+[ ! -e "$tmp/seven" ] || fail "a thirteenth argument left a pack"
 # A file that is not the pinned factory tarball stops the pack.
 st=0
-"$root/scripts/pack-release.sh" v0.0.1 "$tmp/seven" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" 2>/dev/null || st=$?
+"$root/scripts/pack-release.sh" v0.0.1 "$tmp/seven" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" "$tmp/g" 2>/dev/null || st=$?
 [ "$st" = 1 ] || fail "a file that is not the pinned tarball was not refused with 1: $st"
-# The gate's property step is a condition of an rc and of a final
-# (tehas-app/tehas-industry#2438): one fake tree whose gate holds no such
-# step, and the same tree once it does. An alpha and a beta are held to
-# nothing there.
+# No step of the gate is a condition of a pack any more: the page models'
+# property tests are the Interface's (tehas-app/tehas-interface#22). One
+# fake tree whose gate holds no property step packs every kind of tag, and
+# the adapter's laws below pack in it too.
 fake=$tmp/fake
 mkdir -p "$fake/scripts" "$fake/crates/industry/src" "$fake/skills/one" "$fake/deploy"
 cp -R "$root/deploy/gone" "$fake/deploy/gone"
 cp "$root/LICENSE" "$fake/LICENSE"
 cp "$root/scripts/pack-release.sh" "$fake/scripts/pack-release.sh"
-printf 'industry host\nindustry-gateway host\nindustry-workshop host\nindustry-mcp host\nindustry-millwright host\nindustry-fleet laptop\nindustry-wizard gone\n' \
+printf 'industry host\nindustry-gateway host\nindustry-workshop host\nindustry-mcp host\nindustry-millwright host\nindustry-interface host\nindustry-fleet laptop\nindustry-wizard gone\n' \
   >"$fake/crates/industry/src/release-programs"
 printf 'one\n' >"$fake/crates/industry/src/workshop-skills"
 printf 'one skill\n' >"$fake/skills/one/SKILL.md"
+printf 'a gate with no property step\n' >"$fake/scripts/verify.sh"
 git -C "$fake" init -q
 git -C "$fake" -c user.email=t@example.com -c user.name=Test commit -qm empty --allow-empty
-nogate="a gate with no property step"
-gate='step "the property tests at their larger numbers (node)"'
-pack() { # tag gate-line dist-suffix
-  printf '%s\n' "$2" >"$fake/scripts/verify.sh"
-  "$fake/scripts/pack-release.sh" "$1" "$tmp/fake-dist-$3" x86_64 \
-    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - >/dev/null
-}
-for tag in v9.9.9-rc.1 v9.9.9; do
-  if pack "$tag" "$nogate" "$tag" 2>/dev/null; then
-    fail "$tag was packed with no property step in the gate"
-  fi
-done
-for tag in v9.9.9-alpha.1 v9.9.9-beta.2; do
-  pack "$tag" "$nogate" "$tag" >/dev/null ||
-    fail "$tag was refused although an alpha and a beta ride the written departure"
-done
-for tag in v9.9.9-rc.1 v9.9.9; do
-  pack "$tag" "$gate" "$tag" >/dev/null ||
-    fail "$tag was refused with the gate's property step in place"
+for tag in v9.9.9-alpha.1 v9.9.9-beta.2 v9.9.9-rc.1 v9.9.9; do
+  "$fake/scripts/pack-release.sh" "$tag" "$tmp/fake-dist-$tag" x86_64 \
+    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" - >/dev/null ||
+    fail "$tag was refused with no property step in the gate"
 done
 # The adapter host's files: the pack takes them from the factory's tarball
 # the pin names, compares every member with the pin, and carries them as
@@ -305,7 +295,7 @@ make_tehas() { # rebuild the tarball and its pin from the build folder
 }
 pack_adapter() {
   "$fake/scripts/pack-release.sh" v9.9.9-alpha.1 "$1" x86_64 \
-    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/$tbfile.tar.gz" >/dev/null
+    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" "$tmp/$tbfile.tar.gz" >/dev/null
 }
 make_tehas
 pack_adapter "$tmp/adist"
@@ -390,7 +380,7 @@ pack_adapter "$tmp/bad" 2>/dev/null || st=$?
 printf '{"routes":[]}\n' >"$tb/$tbtop/libexec/adapter/dist/routes.json"
 make_tehas
 "$fake/scripts/pack-release.sh" v9.9.9-alpha.1 "$tmp/nodist" aarch64 \
-  "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - >/dev/null
+  "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" - >/dev/null
 tar -tzf "$tmp/nodist/industry-v9.9.9-alpha.1-linux-aarch64.tar.gz" >"$tmp/nolist"
 tar -tzf "$tmp/nodist/tehas-industry-v9.9.9-alpha.1-linux-aarch64.tar.gz" >"$tmp/nonlist"
 if grep -qE '^(adapter|industry-adapter-files)' "$tmp/nolist" ||
@@ -436,7 +426,7 @@ front_pin() { # <out> [tag]
 front_pin "$fake/vendor/tehas-front.pin"
 pack_front() { # <dist> [front-file]
   "$fake/scripts/pack-release.sh" v9.9.9-alpha.1 "$1" x86_64 \
-    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" \
+    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/i" \
     "$tmp/$tbfile.tar.gz" "${2:-$tmp/$tbfile.tar.gz}" >/dev/null
 }
 pack_front "$tmp/fdist"
@@ -778,5 +768,10 @@ if check "$atop" "$tmp/frontflat-old.tar.gz" \
 fi
 grep -q 'the flat package carries' "$tmp/check-err" ||
   fail "the front in the flat package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+
+# The pins, asked before the tag was made (AGENTS.md, "Releasing industry")
+# and again here, since a patch can come out in between.
+(cd "$root" && cargo run -q -p xtask --locked -- pins) ||
+  fail "the check of the pins did not pass, for the reason above"
 
 echo "pack-release: ok"

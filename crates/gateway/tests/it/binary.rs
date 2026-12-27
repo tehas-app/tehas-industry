@@ -9,7 +9,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use testing::{TestDir, free_port};
+use testing::{Port, TestDir};
 
 const KEY: &str = "sk-factory-a-0123456789-0123456789";
 /// Too short to be a key.
@@ -63,12 +63,8 @@ impl Drop for Running {
     }
 }
 
-/// Start a gateway and connect to it. Another process can take the free port
-/// first, which ends the gateway, so that tries again on another.
-///
-/// A connection alone does not show the gateway listens: the process that
-/// took the port answers it too. The gateway starts writing `live.json` only
-/// once it holds its port, so the file is waited for before connecting.
+/// Start a gateway on a port of its own and connect to it. The gateway starts writing
+/// `live.json` only once it listens, so the file is waited for.
 fn start(dir: &Path, records: &Path, server: SocketAddr) -> (Running, TcpStream) {
     start_with(dir, records, server, "")
 }
@@ -82,23 +78,19 @@ fn start_with(
     callers: &str,
 ) -> (Running, TcpStream) {
     let live = records.with_file_name("live.json");
-    for _ in 0..5 {
-        let _ = std::fs::remove_file(&live);
-        let listen = SocketAddr::from(([127, 0, 0, 1], free_port()));
-        let path = config(dir, records, listen, server);
-        let text = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(&path, text + callers).unwrap();
-        let said = std::fs::File::create(dir.join("said.txt")).unwrap();
-        let mut gw = Running(gateway(&path).stderr(said).spawn().unwrap());
-        let deadline = Instant::now() + PATIENCE;
-        while Instant::now() < deadline && gw.0.try_wait().unwrap().is_none() {
-            if live.exists() {
-                let socket = TcpStream::connect(listen).unwrap();
-                assert!(gw.0.try_wait().unwrap().is_none(), "the gateway stopped");
-                return (gw, socket);
-            }
-            sleep(Duration::from_millis(10));
+    let port = Port::hold();
+    let path = config(dir, records, port.at(), server);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text + callers).unwrap();
+    let said = std::fs::File::create(dir.join("said.txt")).unwrap();
+    let mut gw = Running(gateway(&path).stderr(said).spawn().unwrap());
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline {
+        assert!(gw.0.try_wait().unwrap().is_none(), "the gateway stopped");
+        if live.exists() {
+            return (gw, TcpStream::connect(port.at()).unwrap());
         }
+        sleep(Duration::from_millis(10));
     }
     panic!("the gateway never listened");
 }
@@ -126,8 +118,8 @@ fn until(path: &Path, check: impl Fn(&Value) -> bool) {
 fn a_records_file_of_the_in_flight_name_stops_the_gateway_and_leaves_nothing() {
     let d = dir("refused-live.json");
     let records = d.join("live.json");
-    let unused = SocketAddr::from(([127, 0, 0, 1], free_port()));
-    let path = config(&d, &records, unused, unused);
+    let unused = Port::hold();
+    let path = config(&d, &records, unused.at(), unused.at());
     let out = gateway(&path).output().unwrap();
     assert_eq!(out.status.code(), Some(78));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -237,8 +229,8 @@ fn a_start_with_no_gaps_file_makes_it_and_its_lock() {
     use std::os::unix::fs::PermissionsExt;
     let d = dir("gaps-made");
     let records = d.join("records.jsonl");
-    let server = SocketAddr::from(([127, 0, 0, 1], free_port()));
-    let (_gw, _socket) = start(d.path(), &records, server);
+    let server = Port::hold();
+    let (_gw, _socket) = start(d.path(), &records, server.at());
     let gaps = records.with_file_name("gaps.jsonl");
     assert!(gaps.is_file(), "no {}", gaps.display());
     let lock = records.with_file_name("gaps.jsonl.lock");
@@ -254,8 +246,8 @@ fn a_gaps_file_that_cannot_be_made_stops_the_gateway() {
     let records = d.join("records.jsonl");
     // A directory where the file should be: it cannot be opened to append.
     std::fs::create_dir(records.with_file_name("gaps.jsonl")).unwrap();
-    let unused = SocketAddr::from(([127, 0, 0, 1], free_port()));
-    let path = config(&d, &records, unused, unused);
+    let unused = Port::hold();
+    let path = config(&d, &records, unused.at(), unused.at());
     let mut gw = Running(gateway(&path).stderr(Stdio::piped()).spawn().unwrap());
     let deadline = Instant::now() + PATIENCE;
     let status = loop {

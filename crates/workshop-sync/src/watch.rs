@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
 use factory_api::mcp::Event;
@@ -17,9 +18,9 @@ use tehas_ports::{At, Site};
 use tokio::sync::Notify;
 use wire::View as Status;
 
-use crate::achievements;
 use crate::activity;
 use crate::board::{Board, read_live};
+use crate::failure::{Failure, FailureKind, ReadError};
 use crate::fields;
 use crate::news::News;
 use crate::open_work;
@@ -27,6 +28,7 @@ use crate::ports::{AnswerFault, Answering, Floor, Orders};
 use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
+use gate_client::Place;
 use redact::Known;
 use workshop_sessions::{AppLogin, Input, Reading, Sink};
 
@@ -56,7 +58,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Watched {
     pub name: String,
     pub repo: String,
-    /// The project as the gate's `factory history <p>` names it: the name of
+    /// The project as the gate's `factory` requests name it: the name of
     /// its directory under `factories/`, which is `name` today and is kept
     /// apart so a gate request never names the wrong factory.
     pub project: String,
@@ -78,11 +80,6 @@ pub struct Watched {
     pub queue: open_work::QueueSite,
     /// How the queue hands the factory its start order.
     pub ordering: Ordering,
-    /// Where this factory sits in the workshop's list, and how many are read: the
-    /// achievements passes of the factories are spread over their interval by
-    /// these, so none of them asks its gate at the instant its neighbour does.
-    pub index: usize,
-    pub of: usize,
 }
 
 /// The factory's start order as the queue reaches it, and the last read of
@@ -369,15 +366,39 @@ async fn next_sync(wanted: &tokio::sync::Notify, events: &tokio::sync::Notify, b
     }
 }
 
+/// The most characters that a page shows of why a read failed.
+const WHY_MAX: usize = 120;
+
+/// `why`, cut to [`WHY_MAX`].
+fn why_short(why: &str) -> String {
+    match why.char_indices().nth(WHY_MAX) {
+        Some((end, _)) => format!("{}…", &why[..end]),
+        None => why.to_owned(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_long_why_is_cut_between_two_letters() {
+    assert_eq!(why_short("it is locked"), "it is locked");
+    let long = why_short(&"ä".repeat(500));
+    assert_eq!(
+        (long.chars().count(), long.ends_with("ä…")),
+        (WHY_MAX + 1, true)
+    );
+}
+
 /// Keeps a managed factory's milestones, and its view on the page, once a
 /// [`MILESTONES_EVERY`] and after each press, through the factory's
-/// `sites` (tehas's ports, I4 slice 19).
+/// `sites` (tehas's ports, I4 slice 19). Why a pass failed goes to the page
+/// and the log without the secrets `scrub` knows, and short.
 pub async fn keep_milestones(
     app: Arc<impl Hub>,
     store: Arc<Store>,
     sites: crate::milestones::Sites,
     setup: crate::milestones::Setup,
     state: std::path::PathBuf,
+    scrub: Known,
 ) {
     let Some(wanted) = app.milestones_wanted(&setup.factory) else {
         return;
@@ -401,7 +422,8 @@ pub async fn keep_milestones(
                     eprintln!("industry-workshop: {}: milestones: {e}", setup.factory);
                 }
                 view
-            });
+            })
+            .map_err(|why| why_short(&scrub.clean_and_mask(&why)));
         let said = match &read {
             Ok(_) => notice.worked().map(str::to_owned),
             Err(why) => notice.failed(why),
@@ -715,11 +737,15 @@ impl GateFloor {
 }
 
 impl Floor for GateFloor {
-    fn status<'a>(&'a self, factory: &'a str) -> crate::ticket_chat::Fut<'a, factory_api::Status> {
+    fn status<'a>(
+        &'a self,
+        factory: &'a str,
+        place: Place,
+    ) -> crate::ticket_chat::Fut<'a, factory_api::Status> {
         Box::pin(async move {
             // A failing or stale factory still answers, which is when the
             // progress line matters most.
-            gate_client::factory_status(&self.gate, self.project(factory)?).await
+            gate_client::factory_status(&self.gate, self.project(factory)?, place).await
         })
     }
 
@@ -727,9 +753,10 @@ impl Floor for GateFloor {
         &'a self,
         factory: &'a str,
         n: u64,
+        place: Place,
     ) -> crate::ticket_chat::Fut<'a, factory_api::History> {
         Box::pin(async move {
-            gate_client::factory_history_issue(&self.gate, self.project(factory)?, n).await
+            gate_client::factory_history_issue(&self.gate, self.project(factory)?, n, place).await
         })
     }
 
@@ -737,9 +764,10 @@ impl Floor for GateFloor {
         &'a self,
         factory: &'a str,
         chat: factory_api::ChatHost,
+        place: Place,
     ) -> crate::ticket_chat::Fut<'a, factory_api::PluginSkills> {
         Box::pin(async move {
-            gate_client::plugin_skills(&self.gate, self.project(factory)?, chat).await
+            gate_client::plugin_skills(&self.gate, self.project(factory)?, chat, place).await
         })
     }
 
@@ -747,16 +775,17 @@ impl Floor for GateFloor {
         &'a self,
         factory: &'a str,
         n: u64,
+        place: Place,
     ) -> crate::ticket_chat::Fut<'a, factory_api::factory::QuestionOutcome> {
         Box::pin(async move {
-            gate_client::factory_question(&self.gate, self.project(factory)?, n).await
+            gate_client::factory_question(&self.gate, self.project(factory)?, n, place).await
         })
     }
 
-    fn answer<'a>(&'a self, factory: &'a str, ask: &'a AnswerAsk) -> Answering<'a> {
+    fn answer<'a>(&'a self, factory: &'a str, ask: &'a AnswerAsk, place: Place) -> Answering<'a> {
         Box::pin(async move {
             let project = self.project(factory).map_err(AnswerFault::Failed)?;
-            gate_client::factory_answer(&self.gate, project, ask).await
+            gate_client::factory_answer(&self.gate, project, ask, place).await
         })
     }
 }
@@ -768,23 +797,34 @@ impl Floor for GateFloor {
 pub struct GateOrders {
     pub gate: Gate,
     pub project: String,
+    /// The factory's own name, by which its places are counted.
+    pub factory: String,
+}
+
+impl GateOrders {
+    async fn turn(&self) -> Place {
+        self.gate.places().turn(Some(&self.factory)).await
+    }
 }
 
 impl Orders for GateOrders {
     fn api(&self) -> crate::ticket_chat::Fut<'_, factory_api::Api> {
-        Box::pin(gate_client::factory_api(&self.gate, &self.project))
+        Box::pin(async move {
+            gate_client::factory_api(&self.gate, &self.project, self.turn().await).await
+        })
     }
 
     fn set<'a>(&'a self, issues: &'a [u64]) -> crate::ticket_chat::Fut<'a, factory_api::OrderShow> {
-        Box::pin(gate_client::factory_order_set(
-            &self.gate,
-            &self.project,
-            issues,
-        ))
+        Box::pin(async move {
+            let place = self.turn().await;
+            gate_client::factory_order_set(&self.gate, &self.project, issues, place).await
+        })
     }
 
     fn clear(&self) -> crate::ticket_chat::Fut<'_, factory_api::OrderShow> {
-        Box::pin(gate_client::factory_order_clear(&self.gate, &self.project))
+        Box::pin(async move {
+            gate_client::factory_order_clear(&self.gate, &self.project, self.turn().await).await
+        })
     }
 }
 
@@ -808,7 +848,7 @@ pub fn read_mark(path: &Path, now: i64) -> i64 {
 
 /// Keeps `mark` in `path`, moved into place whole.
 pub fn write_mark(path: &Path, mark: i64) -> std::io::Result<()> {
-    settings::write_atomic(path, format!("{mark}\n").as_bytes(), 0o666)
+    settings::write_atomic(path, format!("{mark}\n").as_bytes(), 0o644)
 }
 
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A
@@ -849,9 +889,13 @@ pub async fn keep_usage(app: Arc<impl Hub>, gate: Gate, factory: String) {
     loop {
         let at = net::now();
         let read = gate_client::industry_usage(&gate, &factory).await;
-        if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
+        let kept = read.map_err(ReadError::from).and_then(|v| {
+            let unreadable = |why| ReadError::new(FailureKind::Unreadable, why);
+            app.set_usage(v, at).map_err(unreadable)
+        });
+        if let Err(e) = kept {
             eprintln!("industry-workshop: token use: {e}");
-            app.board().usage_failed();
+            app.board().usage_failed(Failure { kind: e.kind, at });
         }
         tokio::time::sleep(STATUS_EVERY).await;
     }
@@ -893,14 +937,9 @@ pub async fn keep_live(app: Arc<impl Hub>, gate: Gate) {
 /// else the gate's exit code.
 async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
     use tokio::io::AsyncBufReadExt;
-    let mut child = tokio::process::Command::from(bounded::program(&gate.program))
-        .args(&gate.args)
-        .args(gate_client::LIVE.split(' '))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("{}: {e}", gate.program.display()))?;
+    let mut child = gate_client::live(gate)
+        .await
+        .map_err(|e| format!("the gate's live stream: {e}"))?;
     let out = child.stdout.take().ok_or("the gate has no output")?;
     let mut lines = tokio::io::BufReader::new(out).lines();
     // A line a second is promised; none for this long is a stream that hangs.
@@ -916,125 +955,74 @@ async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
     Ok((!status.success()).then(|| status.code().unwrap_or(-1)))
 }
 
-/// Reads the closed issues of `f` from GitHub and its history from the gate
-/// every `ACHIEVEMENTS_EVERY`, for the achievements panel. The two are read
-/// apart: one failing keeps the cards the other gave. A failed read keeps the
-/// last good one and records the failure and its time, so the panel says the
-/// read failed and when rather than showing a factory that did nothing.
-///
-/// `history` is None when industry.toml has no `[archive]`: the gate refuses
-/// `factory history <p>` without one, so the history is not asked for at all.
-pub async fn keep_achievements(
+/// Reads millwright's actions on each factory from the memory that
+/// `memory_of` names for it, every `STATUS_EVERY` for the landing page, off
+/// the async threads: SQLite blocks. Of a memory only the rows of its own
+/// factory count. One that does not read keeps its factory's last ones and
+/// takes nothing from the others: the page says of which kind the failure is,
+/// and the log has its text.
+pub async fn keep_activity(
     app: Arc<impl Hub>,
-    history: Option<Gate>,
-    f: Arc<Watched>,
-    scrub: Known,
+    memory_of: impl Fn(&str) -> PathBuf + Send + 'static,
 ) {
-    let mut every = tokio::time::interval(achievements::ACHIEVEMENTS_EVERY);
-    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The factories the workshop reads are spread over the interval by where each
-    // sits in its list, so N factories do not ask their gate and GitHub at the
-    // same instant on boot and every pass after it.
-    let of = u32::try_from(f.of).unwrap_or(1).max(1);
-    let index = u32::try_from(f.index).unwrap_or(0).min(of - 1);
-    let spread = achievements::ACHIEVEMENTS_EVERY.mul_f64(f64::from(index) / f64::from(of));
-    tokio::time::sleep(spread).await;
-    let mut notice = Notice::default();
-    loop {
-        every.tick().await;
-        achievements_pass(&*app, history.as_ref(), &f, &scrub, &mut notice).await;
-    }
-}
-
-/// One pass of the achievements reads for one factory: the closed issues from
-/// GitHub and the history from the gate, each kept as it comes, both stamped
-/// with one moment so the two reads of a pass age together. Its own function
-/// so a test can take two passes in a row and see a read fail against what the
-/// pass before it kept.
-///
-/// A reason is run through `scrub` before it is logged or kept: the known
-/// secrets taken out, then what looks secret hidden. The readers name a verb
-/// or a status and never a request, and this is the second layer for that
-/// promise, the one the chat's lines are given.
-///
-/// `history` is the gate to read the history through, or None when the
-/// history reads are off (no `[archive]`): the pass then reads the closed
-/// issues alone and keeps no history, read or failed.
-///
-/// `notice` keeps a hold on GitHub's rate limit to one line when it starts
-/// and one when it ends, across passes.
-pub async fn achievements_pass(
-    app: &dyn Hub,
-    history: Option<&Gate>,
-    f: &Watched,
-    scrub: &Known,
-    notice: &mut Notice,
-) {
-    // The clock once, and the window read with it: the window arithmetic is
-    // the achievements module's, not this reader's.
-    let at = net::now();
-    let since = achievements::since(at);
-    let closed = achievements::closed_read(&f.queue, since);
-    let history = async {
-        match history {
-            Some(gate) => Some(
-                gate_client::factory_history(gate, &f.project)
-                    .await
-                    .map(achievements::Lines::of),
-            ),
-            None => None,
-        }
-    };
-    // The two reads share nothing and are kept apart, so a GitHub endpoint
-    // that stalls cannot hold up the history card of the same pass.
-    let (closed, history) = tokio::join!(closed, history);
-    match closed {
-        Ok(issues) => {
-            if let Some(said) = notice.worked() {
-                eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
-            }
-            app.board()
-                .closed_read(&f.name, achievements::Closed::read(issues, since), at);
-        }
-        Err(e) => {
-            let why = scrub.clean_and_mask(&e);
-            if let Some(said) = notice.failed(&why) {
-                eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
-            }
-            app.board().closed_failed(&f.name, why, at);
-        }
-    }
-    match history {
-        None => {}
-        Some(Ok(lines)) => app.board().history_read(&f.name, lines, at),
-        Some(Err(e)) => {
-            let why = scrub.clean_and_mask(&e);
-            eprintln!("industry-workshop: {}: history: {why}", f.name);
-            app.board().history_failed(&f.name, why, at);
-        }
-    }
-}
-
-/// Reads millwright's actions from its memory at `memory` every
-/// `STATUS_EVERY` for the landing page, off the async threads: SQLite
-/// blocks. A failed read keeps the last one, and the page says why.
-pub async fn keep_activity(app: Arc<impl Hub>, memory: PathBuf) {
-    let memory: Arc<Path> = memory.into();
+    let mut last: BTreeMap<String, Vec<activity::Act>> = BTreeMap::new();
     loop {
         let factories = app.board().known_factories();
-        let path = Arc::clone(&memory);
-        let read = tokio::task::spawn_blocking(move || activity::read(&path, &factories))
-            .await
-            .unwrap_or_else(|e| Err(format!("read: {e}")));
-        match read {
-            Ok(acts) => app.board().set_activity(acts),
-            Err(e) => {
-                eprintln!("industry-workshop: millwright activity: {e}");
-                app.board().activity_failed(e);
+        last.retain(|f, _| factories.contains(f));
+        let at = net::now();
+        let mut failed = None;
+        for factory in factories {
+            let (path, own) = (memory_of(&factory), BTreeSet::from([factory.clone()]));
+            let read = tokio::task::spawn_blocking(move || activity::read(&path, &own))
+                .await
+                .unwrap_or_else(|e| Err(ReadError::new(FailureKind::Other, format!("read: {e}"))));
+            match read {
+                Ok(acts) => {
+                    last.insert(factory, acts);
+                }
+                Err(e) => {
+                    eprintln!("industry-workshop: millwright activity: {e}");
+                    failed = Some(Failure { kind: e.kind, at });
+                }
             }
+        }
+        // With nothing read, the board keeps what it had and since when.
+        if failed.is_none() || !last.is_empty() {
+            let acts = last.values().flatten().cloned().collect();
+            app.board().set_activity(acts, at);
+        }
+        if let Some(failed) = failed {
+            app.board().activity_failed(failed);
         }
         tokio::time::sleep(STATUS_EVERY).await;
     }
+}
+
+/// Sets its flag when it is dropped: held by a task whose blocking work looks
+/// at the flag, it tells that work that the task is gone, as every task is
+/// when the program ends.
+#[derive(Default)]
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, atomic::Ordering::Relaxed);
+    }
+}
+
+/// `measure` off the async threads, given the flag it must look at as it
+/// goes. The runtime waits at its end for blocking work already begun, so
+/// without the flag a stop of the workshop waited for a whole reading (#3176).
+/// None: the reading was told to stop, or died.
+async fn measured<T, F>(measure: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+{
+    let gone = StopOnDrop::default();
+    let stop = Arc::clone(&gone.0);
+    let read = tokio::task::spawn_blocking(move || measure(&stop)).await;
+    read.ok().flatten()
 }
 
 /// Measures `tmp`, the container's memory-backed `/tmp`, and the scratch
@@ -1045,7 +1033,7 @@ pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
     let mut watch = workshop_sessions::Watch::default();
     loop {
         let (t, r) = (tmp.clone(), root.clone());
-        if let Ok(reading) = tokio::task::spawn_blocking(move || Reading::take(&t, &r)).await
+        if let Some(reading) = measured(move |stop| Reading::take(&t, &r, stop)).await
             && let Some(said) = watch.on(reading)
         {
             eprintln!("industry-workshop: {said}");
@@ -1054,5 +1042,45 @@ pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
             }
         }
         tokio::time::sleep(SCRATCH_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// The runtime's end waits for a reading already begun, so the reading
+    /// hears that its task is gone and ends: one that heard nothing goes on
+    /// here until it gives up, and says so.
+    #[test]
+    fn a_reading_under_way_ends_with_the_runtime() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (began, begun) = mpsc::channel();
+        let (says, said) = mpsc::channel();
+        rt.spawn(super::measured(move |stop| {
+            began.send(()).unwrap();
+            let from = Instant::now();
+            while !stop.load(Ordering::Relaxed) && from.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            says.send(stop.load(Ordering::Relaxed)).unwrap();
+            None::<()>
+        }));
+        begun.recv().unwrap();
+        drop(rt);
+        assert_eq!(said.recv(), Ok(true), "the reading was not told to stop");
+    }
+
+    /// A reading nobody stops gives what it read.
+    #[tokio::test]
+    async fn a_reading_nobody_stops_gives_its_figure() {
+        let got = super::measured(|stop| (!stop.load(Ordering::Relaxed)).then_some(7)).await;
+        assert_eq!(got, Some(7));
     }
 }

@@ -40,3 +40,4 @@ plugins
 adapter
 adapter-upstream
 adapter-upstream-login
+plugin-take

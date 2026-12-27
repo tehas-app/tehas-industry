@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
@@ -42,15 +41,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                 [--app-id N --app-slug SLUG | --no-app]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
                 [--tokens-per-day N | --tokens-per-month N | --no-budget]
+       industry plugin list --repo DIR
+       industry plugin disable <name> --repo DIR (--factory NAME... | --all)
        industry millwright --repo DIR --state DIR --secrets DIR
        industry om intake --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
        industry disk guard --once --repo DIR --state DIR
-       industry workshop create --repo DIR --secrets DIR [--skills DIR]
+       industry workshop create --repo DIR --secrets DIR [--skills DIR] [--new-gate-key]
        industry annex apply [NAME] --repo DIR --secrets DIR
-       industry remanufacture count <project> --repo DIR --clone DIR [--state DIR] [--json]
-       industry remanufacture sent <project> <module> <backlog#> --repo DIR --clone DIR
-                --state DIR
        industry usage reconcile --from TIME --tokens N --repo DIR --state DIR
 
   loop            every 30 seconds, read each factory's status, decide each
@@ -76,7 +74,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   any instance file is, and a value it refuses stops the
                   create with its reason; a release without the feature
                   settings-rules is refused, and so is a tag older than
-                  tehas v1.0.0, with 78. What
+                  tehas v1.0.0 or than the release the factory
+                  runs, with 78, and one newer than the tehas industry
+                  carries, unless the factory runs it already. What
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. When
                   install.sh --check does not pass, the release's
@@ -96,8 +96,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   factories/<project>/factory.toml first, and the machine
                   then follows the file: a --tag that is not a release tag,
                   and a factory.toml with changes that are not committed,
-                  exit 78 before anything is written, and the new tag is left
-                  for you to commit and open a pull request for. --no-drain,
+                  other than that tag, exit 78 before anything is
+                  written, and the new tag is left for you to commit and
+                  open a pull request for. A move to a tehas newer than
+                  the one industry carries exits 78 and changes nothing:
+                  industry upgrade comes first. At the release it runs
+                  already the factory is not moved, and an install that
+                  did not finish is finished. --no-drain,
                   for a release only, skips the drain, the undrain and the
                   install: just the archive, tehas update --to and the tag
                   check, any limit left as it is. Instance or token changes
@@ -145,12 +150,16 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
   factory archive copy a factory's cycle history into [archive] dir and keep
                   its cursor, so each cycle is copied once: tehas export
                   --json --after <cursor> into a directory mktemp makes under
-                  /tmp on the machine, then incus file pull of its cycles
+                  /var/tmp on the machine, then incus file pull of its cycles
                   into <dir>/history/<project>/, and the cursor written after
                   the copy lands. One run holds <dir>/history/<project>/
                   archive.lock; a second run of the same project exits 75.
-                  With no cursor file the first run starts at tehas's own
-                  start; an export that finds nothing leaves the cursor as it
+                  With no cursor file the first run starts at the factory's
+                  first cycle, and an archive that lacks that one gets it.
+                  An archive of another store, as after a factory was made
+                  again under its name, is moved beside it to
+                  <project>.until-<cursor>, and the new one starts anew;
+                  an export that finds nothing leaves the cursor as it
                   was. A failed export or copy exits 1 and leaves the cursor
                   too. Without [archive] it exits 78 before it touches the
                   machine. Then, when the factory's tehas api names
@@ -180,7 +189,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
                   live --json, usage --json <project>, or factory drain,
                   undrain, hold, api, status, disk [--full], clean
-                  [--dry-run], history, history --issue <n>, order, order
+                  [--dry-run], history --issue <n>, order, order
                   clear, order --issues <list> --only, plugin-skills
                   --chat <obeya|wizard|assistant>, plugin-approve <name>
                   <commit>, answer <n> <choice>
@@ -195,16 +204,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   A drain through the gate keeps a hold note by the chat, and
                   an undrain clears it. factory hold prints held and the
                   note, or not held; a note that does not read exits 1.
-                  factory history reads the factory's finished cycles into
-                  [archive] dir and keeps its cursor, then prints its answer
-                  with the lines of the last 8 days: an empty list for a
-                  factory with none, and lines null with exit 1 for one that
-                  has no history or did not answer, so the panel never reads a
-                  failure as no hours. Without [archive], or when the host's
-                  own files cannot be read or written (its archive directory,
-                  its lines cursor), it exits 78 before the panel sees an
-                  answer, as a host fault is not a factory with no work.
-                  One read per project: a second one exits 75.
                   A request that names a factory whose own files have a
                   problem exits 78 with them; the others are answered.
                   Anything else exits 77, and settings without [workshop] exit 78,
@@ -252,9 +251,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
+                  --new-gate-key makes the gate's key anew and ends the
+                  old one on the host first
   annex apply     make an annex's container, or bring it up to date: the
                   annex NAME names, or with none every annex industry
-                  knows. A name the registry does not hold exits 78. For
+                  knows, in its code or by an [annex.NAME] entry with its
+                  repo. A name it does not know, or an annex
+                  it cannot run yet, exits 78 before anything runs. For
                   obeya: tehas-obeya from the release
                   [annex.obeya.release] pins, downloaded once into
                   industry's home and checked against the public key it
@@ -274,37 +277,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   before any machine is touched, naming each API and both
                   versions; a release that is not signed with that key
                   exits 1. Safe to run again
-  remanufacture count
-                  the inventory of a factory's product, read only, from a
-                  local clone (--clone) of its TEHAS_REPO: at its newest
-                  release tag vX.Y.Z, or at the branch origin/HEAD names
-                  when it has none. Nothing is fetched or written; bring
-                  the clone up to date first. Per module, a directory
-                  [remanufacture] depth levels deep in factory.toml (2 by
-                  default), the files, the lines of its text files, the
-                  date of its last commit, its commits in the last 90 days
-                  and how many other modules name it. Ranked old and large
-                  first; a module idle a year that nothing names is listed
-                  last, for removal. A table, or JSON with --json. An
-                  unknown factory, malformed settings, or a clone that is
-                  not the factory's repository, is shallow or has neither
-                  a tag nor origin/HEAD exit 78 before it is read; git
-                  failing while reading exits 1. With --state, the
-                  millwright's state directory, a module sent as a work
-                  order and unchanged since is marked with its backlog
-                  issue (`sent`); a record there that does not read, or a
-                  missing directory, exits 78
-  remanufacture sent
-                  record in --state that <module>, as count names it, went
-                  to the backlog as issue <backlog#>, with the git tree of
-                  its directory at the commit count reads. count marks it
-                  until that tree changes. One file per factory,
-                  remanufacture-<project>.json, written whole. An unknown
-                  factory, a module that is not one at that commit, a
-                  missing state directory or a record that does not read
-                  exit 78 before anything is written; a module sent before
-                  and unchanged since exits 3; a <backlog#> that is not a
-                  positive integer exits 64
   usage reconcile a person's account of a gap in the gateway's records:
                   records it lost when it could not write them, or held
                   when it stopped, from the time its failure began (--from,
@@ -343,6 +315,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
                   put back. Review it and open a pull request
+  plugin list     the plugins industry.toml lists: the version, the start of
+                  the commit, and the factories each is on for
+  plugin disable  take a plugin off the factories named, or off all, in
+                  industry.toml in --repo, as the three above do. Its entry
+                  stays, with the commit and the grants a person said yes to.
+                  It says what takes the plugin off a factory that runs it,
+                  and which of those named had it off already
   --tokens-per-day N / --tokens-per-month N
                   the token budget of a factory (factory add or set) or a pool
                   (pool set): what it may spend of industry's models in a
@@ -375,8 +354,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
 // `ExitCode::`, and api/surface-2.1.txt lists what it finds.
 /// It failed: something could not be read, run or written.
 pub const EX_FAILED: u8 = 1;
-/// `remanufacture sent`: the module was sent before and is unchanged since.
-pub const EX_SENT: u8 = 3;
 /// The command line is not one the usage text names, as in tehas.
 pub const EX_USAGE: u8 = 64;
 /// Busy: another run holds the lock. Try again later.
@@ -399,6 +376,11 @@ enum Edit {
         max_wait: Option<i64>,
         budget: Option<Option<settings::Budget>>,
     },
+    /// Off for `factories`, or for every one with None.
+    PluginOff {
+        name: String,
+        factories: Option<Vec<String>>,
+    },
 }
 
 enum Args {
@@ -406,6 +388,13 @@ enum Args {
         edit: Edit,
         repo: PathBuf,
         change: settings::FactoryChange,
+    },
+    PluginList {
+        repo: PathBuf,
+    },
+    PluginChange {
+        repo: PathBuf,
+        order: provision::PluginOrder,
     },
     Loop {
         repo: PathBuf,
@@ -450,33 +439,18 @@ enum Args {
         repo: PathBuf,
         secrets: PathBuf,
         skills: PathBuf,
+        new_gate_key: bool,
     },
     AnnexApply {
-        names: Vec<&'static str>,
+        /// None for every annex of the registry.
+        name: Option<String>,
         repo: PathBuf,
         secrets: PathBuf,
-    },
-    /// A name on the command line the registry refuses: its sentence, 78.
-    AnnexRefused(String),
-    Remanufacture {
-        name: String,
-        repo: PathBuf,
-        clone: PathBuf,
-        state: Option<PathBuf>,
-        json: bool,
     },
     UsageReconcile {
         from: DateTime<Utc>,
         tokens: u64,
         repo: PathBuf,
-        state: PathBuf,
-    },
-    RemanufactureSent {
-        name: String,
-        module: String,
-        backlog: u64,
-        repo: PathBuf,
-        clone: PathBuf,
         state: PathBuf,
     },
     Factory {
@@ -588,8 +562,10 @@ fn args() -> Option<Args> {
         }
         "workshop" if it.next().as_deref() == Some("create") => {
             let (mut repo, mut secrets, mut skills) = (None, None, None);
+            let mut new_gate_key = false;
             while let Some(a) = it.next() {
                 match a.as_str() {
+                    "--new-gate-key" => new_gate_key = true,
                     "--repo" => repo = Some(PathBuf::from(it.next()?)),
                     "--secrets" => secrets = Some(PathBuf::from(it.next()?)),
                     "--skills" => skills = Some(PathBuf::from(it.next()?)),
@@ -600,6 +576,7 @@ fn args() -> Option<Args> {
                 repo: repo?,
                 secrets: credentials(secrets)?,
                 skills: skills.unwrap_or_else(|| provision::layout::Layout::system().skills()),
+                new_gate_key,
             });
         }
         "annex" if it.next().as_deref() == Some("apply") => {
@@ -613,62 +590,10 @@ fn args() -> Option<Args> {
                 }
             }
             let (repo, secrets) = (repo?, credentials(secrets)?);
-            // With a name, that annex; with none, every annex of the
-            // registry, all of them applied by its one recipe.
-            let names = match name {
-                None => settings::view::annex::KNOWN.to_vec(),
-                Some(n) => match settings::view::annex::name_refused(&n) {
-                    Some(why) => return Some(Args::AnnexRefused(why)),
-                    None => settings::view::annex::KNOWN
-                        .into_iter()
-                        .filter(|k| *k == n)
-                        .collect(),
-                },
-            };
             return Some(Args::AnnexApply {
-                names,
+                name,
                 repo,
                 secrets,
-            });
-        }
-        "remanufacture" => {
-            let sub = it.next()?;
-            let name = it.next()?;
-            let positional = if sub == "sent" {
-                let module = it.next()?;
-                let backlog = remanufacture::sent::backlog_number(&it.next()?)?;
-                Some((module, backlog))
-            } else if sub == "count" {
-                None
-            } else {
-                return None;
-            };
-            let (mut repo, mut clone, mut state, mut json) = (None, None, None, false);
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
-                    "--clone" => clone = Some(PathBuf::from(it.next()?)),
-                    "--state" => state = Some(PathBuf::from(it.next()?)),
-                    "--json" if positional.is_none() => json = true,
-                    _ => return None,
-                }
-            }
-            return Some(match positional {
-                Some((module, backlog)) => Args::RemanufactureSent {
-                    name,
-                    module,
-                    backlog,
-                    repo: repo?,
-                    clone: clone?,
-                    state: state?,
-                },
-                None => Args::Remanufacture {
-                    name,
-                    repo: repo?,
-                    clone: clone?,
-                    state,
-                    json,
-                },
             });
         }
         "usage" if it.next().as_deref() == Some("reconcile") => {
@@ -693,6 +618,7 @@ fn args() -> Option<Args> {
             });
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
+        "plugin" => return plugin_args(it),
         "factory" => {
             let sub = it.next()?;
             if sub == "add" || sub == "set" {
@@ -772,6 +698,101 @@ fn args() -> Option<Args> {
 /// The `--secrets` given, or the credentials a unit was started with.
 fn credentials(flag: Option<PathBuf>) -> Option<PathBuf> {
     industry::secrets_dir(flag, |v| std::env::var(v).ok())
+}
+
+/// The arguments of `plugin list`, `disable`, `enable` and `update`.
+fn plugin_args(mut it: impl Iterator<Item = String>) -> Option<Args> {
+    let list = match it.next()?.as_str() {
+        "list" => true,
+        "disable" => false,
+        "enable" => return plugin_change_args(true, it),
+        "update" => return plugin_change_args(false, it),
+        _ => return None,
+    };
+    let (mut repo, mut name, mut all, mut factories) = (None, None, false, Vec::new());
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--repo" => repo = Some(PathBuf::from(it.next()?)),
+            "--factory" if !list => factories.push(it.next()?),
+            "--all" if !list => all = true,
+            _ if !list && name.is_none() && !a.starts_with('-') => name = Some(a),
+            _ => return None,
+        }
+    }
+    let repo = repo?;
+    if list {
+        return Some(Args::PluginList { repo });
+    }
+    // One of the two, so that where it goes off is always said.
+    if all != factories.is_empty() {
+        return None;
+    }
+    Some(Args::Edit {
+        edit: Edit::PluginOff {
+            name: name?,
+            factories: (!all).then_some(factories),
+        },
+        repo,
+        change: settings::FactoryChange::default(),
+    })
+}
+
+/// The arguments of `plugin enable` and, without `enable`, `plugin update`.
+/// Each value is given once, but for `--factory`.
+fn plugin_change_args(enable: bool, mut it: impl Iterator<Item = String>) -> Option<Args> {
+    use provision::{PluginOrder as Order, PluginWhat as What};
+    let (mut repo, mut name, mut from, mut version, mut yes) = (None, None, None, None, None);
+    let (mut all, mut factories, mut clone) = (false, Vec::new(), None);
+    while let Some(a) = it.next() {
+        let once = match a.as_str() {
+            "--repo" => &mut repo,
+            "--version" => &mut version,
+            "--yes" => &mut yes,
+            "--clone" => &mut clone,
+            "--from" if enable => &mut from,
+            "--factory" if enable => {
+                factories.push(it.next()?);
+                continue;
+            }
+            "--all" if enable => {
+                all = true;
+                continue;
+            }
+            _ if name.is_none() && !a.starts_with('-') => {
+                name = Some(a);
+                continue;
+            }
+            _ => return None,
+        };
+        if once.replace(it.next()?).is_some() {
+            return None;
+        }
+    }
+    if yes.as_deref().is_some_and(|c| !settings::is_commit(c)) {
+        return None;
+    }
+    let what = if enable {
+        // One of the two, so that where it goes on is always said.
+        if all != factories.is_empty() {
+            return None;
+        }
+        What::Enable {
+            from,
+            version,
+            factories: (!all).then_some(factories),
+        }
+    } else {
+        What::Update { version: version? }
+    };
+    Some(Args::PluginChange {
+        repo: PathBuf::from(repo?),
+        order: Order {
+            name: name?,
+            what,
+            clone: clone.map(PathBuf::from),
+            yes,
+        },
+    })
 }
 
 /// The arguments of `factory add`, `factory set` (`sub`) and `pool set`.
@@ -945,31 +966,23 @@ async fn main() -> ExitCode {
             repo,
             secrets,
             skills,
-        } => workshop_create(&repo, &secrets, &skills),
+            new_gate_key,
+        } => {
+            let turn = match std::env::var_os(service_containers::workshop::WAITS) {
+                Some(_) => Turn::Waits,
+                None => Turn::Now,
+            };
+            let runner = provision::create::System;
+            workshop_create(&runner, &repo, &secrets, &skills, turn, new_gate_key)
+        }
         Args::AnnexApply {
-            names,
+            name,
             repo,
             secrets,
-        } => annex_apply(&provision::create::System, &names, &repo, &secrets),
-        Args::AnnexRefused(why) => {
-            log(&why);
-            ExitCode::from(EX_CONFIG)
+        } => {
+            let names: Vec<&str> = name.iter().map(String::as_str).collect();
+            annex_apply(&provision::create::System, &names, &repo, &secrets)
         }
-        Args::Remanufacture {
-            name,
-            repo,
-            clone,
-            state,
-            json,
-        } => remanufacture_count(&name, &repo, &clone, state.as_deref(), json),
-        Args::RemanufactureSent {
-            name,
-            module,
-            backlog,
-            repo,
-            clone,
-            state,
-        } => remanufacture_sent(&name, &module, backlog, &repo, &clone, &state),
         Args::UsageReconcile {
             from,
             tokens,
@@ -977,6 +990,8 @@ async fn main() -> ExitCode {
             state,
         } => usage_reconcile(from, tokens, &repo, &state),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
+        Args::PluginList { repo } => plugin_list(&repo),
+        Args::PluginChange { repo, order } => plugin_change(&repo, &order),
         Args::Factory {
             op,
             name,
@@ -1006,102 +1021,6 @@ async fn main() -> ExitCode {
                 },
             )
             .await
-        }
-    }
-}
-
-/// `industry remanufacture count`: 78 for what is refused before the
-/// product is read, 1 for git failing while it is.
-fn remanufacture_count(
-    name: &str,
-    repo: &Path,
-    clone: &Path,
-    state: Option<&Path>,
-    json: bool,
-) -> ExitCode {
-    let loaded = match first_settings(repo) {
-        Ok(loaded) => loaded,
-        Err(code) => return code,
-    };
-    let s = &loaded.settings;
-    match remanufacture::factory::count(s, name, clone, state, now()) {
-        Ok(report) if json => match serde_json::to_string_pretty(&report) {
-            Ok(text) => {
-                println!("{text}");
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                log(&format!("remanufacture: {e}"));
-                ExitCode::FAILURE
-            }
-        },
-        Ok(report) => {
-            print!("{}", remanufacture::table(&report));
-            ExitCode::SUCCESS
-        }
-        Err(remanufacture::read::Stop::Refused(why)) => {
-            log(&format!("remanufacture: {why}"));
-            ExitCode::from(EX_CONFIG)
-        }
-        Err(remanufacture::read::Stop::Failed(why)) => {
-            log(&format!("remanufacture: {why}"));
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// `industry remanufacture sent`: 78 for what is refused before anything is
-/// written, 3 for a module sent and unchanged since, 1 for git or the write
-/// failing.
-fn remanufacture_sent(
-    name: &str,
-    module: &str,
-    backlog: u64,
-    repo: &Path,
-    clone: &Path,
-    state: &Path,
-) -> ExitCode {
-    use remanufacture::factory::NotSent;
-    use remanufacture::read::Stop;
-    let loaded = match first_settings(repo) {
-        Ok(loaded) => loaded,
-        Err(code) => return code,
-    };
-    let s = &loaded.settings;
-    let lock = |dir: &Path, name: &str| {
-        settings::lock_as(dir, name).map_err(|e| match e {
-            settings::Locked::Held(p) => format!("{p}: another remanufacture sent holds it"),
-            settings::Locked::Failed(e) => e,
-        })
-    };
-    let order = remanufacture::factory::Order {
-        factory: name,
-        module,
-        backlog,
-    };
-    match remanufacture::factory::record_sent(s, order, clone, state, now(), lock) {
-        Ok(sent) => {
-            println!(
-                "{name} {module}: sent as #{backlog} at {} ({})",
-                sent.at,
-                &sent.commit[..sent.commit.len().min(12)]
-            );
-            ExitCode::SUCCESS
-        }
-        Err(NotSent::Already(was)) => {
-            log(&format!(
-                "remanufacture: {name} {module}: sent as #{} at {}, unchanged since",
-                was.backlog, was.at
-            ));
-            ExitCode::from(EX_SENT)
-        }
-        Err(NotSent::Stop(Stop::Refused(why))) => {
-            log(&format!("remanufacture: {why}"));
-            ExitCode::from(EX_CONFIG)
-        }
-        Err(NotSent::Stop(Stop::Failed(why))) => {
-            log(&format!("remanufacture: {why}"));
-            ExitCode::FAILURE
         }
     }
 }
@@ -1357,6 +1276,11 @@ async fn factory(
         log(&e);
         return ExitCode::from(EX_USAGE);
     }
+    // Before the settings, the tokens and the lock can refuse the command:
+    // what an earlier run left goes even where this one goes no further.
+    if matches!(op, Op::Create | Op::Upgrade) {
+        provision::create::clear_scratch(&mut |line| log(&format!("{name}: {line}")));
+    }
     // Asked before the lock, so that nothing refused here makes its file.
     if matches!(op, Op::Create | Op::Upgrade)
         && let Err(code) = settings_with(repo, name)
@@ -1431,7 +1355,7 @@ async fn factory(
                 let interrupted = runner.interrupted.clone();
                 tokio::spawn(async move {
                     asked.recv().await;
-                    interrupted.store(true, Ordering::Relaxed);
+                    let _ = interrupted.set(std::time::Instant::now());
                 });
             }
         }
@@ -1628,7 +1552,7 @@ async fn factory(
                 }
             };
             // The export of a factory's history takes longer than a command:
-            // Runner, with no bound, as move_at runs tehas update.
+            // the archive gives it, and the copy down, bounds of their own.
             let now = u64::try_from(now()).unwrap_or(0);
             provision::archive(&runner, &m, dir, now, job.post().as_ref(), &mut say)
                 .map_err(lifecycle::Stop::Failed)
@@ -1737,8 +1661,60 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
+/// What a run does that finds another at work on the workshop's container.
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    /// It ends.
+    Now,
+    /// It waits for its turn, as the one that an upgrade starts does.
+    Waits,
+}
+
+/// The lock of the workshop's container for the run `command`, or how that run
+/// ends without it.
+fn the_container(
+    l: &provision::layout::Layout,
+    command: &str,
+    turn: Turn,
+    say: &mut impl FnMut(&str),
+) -> Result<service_containers::workshop::Alone, ExitCode> {
+    use service_containers::workshop::{Stop, TURN, alone, in_turn};
+    let held = match turn {
+        Turn::Waits => in_turn(l, command, TURN, say),
+        Turn::Now => alone(l, command),
+    };
+    held.map_err(|stop| {
+        let (Stop::Settings(why) | Stop::Failed(why)) = stop;
+        say(&format!("stopped: {why}"));
+        ExitCode::from(EX_FAILED)
+    })
+}
+
+/// The folder of the credentials that a service manager gave this unit.
+fn credentials_folder() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(l) = tests::host() {
+        return Some(l.root.join("credentials"));
+    }
+    std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from)
+}
+
 /// `workshop create`: 78 for a setting or secret, before anything is touched.
-fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
+/// The settings and the secrets are read once the container is this run's.
+fn workshop_create<R: provision::create::Runner>(
+    runner: &R,
+    repo: &Path,
+    secrets: &Path,
+    skills: &Path,
+    turn: Turn,
+    new_gate_key: bool,
+) -> ExitCode {
+    let l = host();
+    let mut say = |line: &str| log(&format!("workshop: {line}"));
+    let alone = match the_container(&l, "workshop create", turn, &mut say) {
+        Ok(alone) => alone,
+        Err(code) => return code,
+    };
     let loaded = match first_settings(repo) {
         Ok(loaded) => loaded,
         Err(code) => return code,
@@ -1751,18 +1727,36 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
             return ExitCode::from(EX_CONFIG);
         }
     };
-    let l = host();
-    let runner = provision::create::System;
-    let mut say = |line: &str| log(&format!("workshop: {line}"));
     // The host's record of the skills repositories is the host's to read.
     let installed = industry_host::installed(skills);
     let skills = service_containers::workshop::Skills {
         dir: skills,
         installed: &installed,
     };
-    match service_containers::workshop::create(
-        &runner, &l, &loaded, &repo, secrets, skills, &mut say,
-    ) {
+    let credentials = credentials_folder();
+    let read =
+        || industry_host::creds::keys_now(runner, &l, &repo, secrets, credentials.as_deref());
+    let renews = industry_host::creds::renews(runner, &l, secrets, credentials.as_deref());
+    let renews = match renews {
+        Ok(renews) => renews,
+        Err(e) => {
+            say(&e);
+            return ExitCode::from(EX_CONFIG);
+        }
+    };
+    let keys = service_containers::workshop::Keys::under(&alone, &read);
+    let given = service_containers::workshop::FromHost {
+        l: &l,
+        loaded: &loaded,
+        repo: &repo,
+        keys: match &renews {
+            Some(renew) => keys.renewed_by(&**renew),
+            None => keys,
+        },
+        skills,
+        new_gate_key,
+    };
+    match service_containers::workshop::create(runner, &given, &mut say) {
         Ok(()) => {
             say("workshop's container is up to date");
             ExitCode::SUCCESS
@@ -1778,9 +1772,76 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     }
 }
 
-/// `annex apply`: each annex of `names` by the registry's one recipe, in
-/// the registry's order; the first that does not end well ends the command
-/// with its status. The recipe is generic and the registry holds every
+/// The entries of `names`, or of every annex of the registry when it is
+/// empty, for a run of `annex apply`; or what refuses the run, asked of every
+/// one of them before anything of the host is touched (#3223).
+///
+/// A name the code has an entry for is taken as it is, with no settings
+/// read: its kept sets go before the load, whatever that load then says. Any
+/// other name is the settings' to know, so there a load that refuses stops
+/// the run here. With no name a load that refuses leaves the built-in ones,
+/// for the same reason.
+fn annexes_of(
+    names: &[&str],
+    repo: &Path,
+) -> Result<Vec<settings::view::annex::Spec>, Vec<String>> {
+    use settings::view::annex::{Registry, spec};
+    let known: Vec<_> = names.iter().filter_map(|n| spec(n).copied()).collect();
+    if !names.is_empty() && known.len() == names.len() {
+        return Ok(known);
+    }
+    let (registry, mut refused): (_, Vec<String>) =
+        match provision::layout::load_settings(&host(), repo) {
+            Ok(loaded) => (loaded.settings.registry.clone(), Vec::new()),
+            Err(_) if names.is_empty() => (Registry::default(), Vec::new()),
+            Err(problems) => {
+                // What the settings register is not known here, so only a name
+                // that can be no annex's has a word of its own.
+                let mut refused = problems.0;
+                let bad = names.iter().filter(|n| !settings::is_name(n));
+                refused.extend(bad.filter_map(|n| Registry::default().refused(n)));
+                return Err(refused);
+            }
+        };
+    let specs = if names.is_empty() {
+        registry.to_vec()
+    } else {
+        refused.extend(names.iter().filter_map(|n| registry.refused(n)));
+        names
+            .iter()
+            .filter_map(|n| registry.spec(n).copied())
+            .collect()
+    };
+    let cannot: Vec<String> = specs
+        .iter()
+        .filter_map(service_containers::annex_not_run)
+        .collect();
+    // One annex that cannot run stops a run of them all, so the ones that
+    // can are named: each still goes by its own name.
+    if names.is_empty() && !cannot.is_empty() {
+        let runs = specs
+            .iter()
+            .filter(|s| service_containers::annex_not_run(s).is_none());
+        refused.extend(cannot);
+        refused.extend(runs.map(|s| {
+            format!(
+                "nothing was applied; industry annex apply {} still works by its name",
+                s.name
+            )
+        }));
+    } else {
+        refused.extend(cannot);
+    }
+    if refused.is_empty() {
+        Ok(specs)
+    } else {
+        Err(refused)
+    }
+}
+
+/// `annex apply`: each annex of `names`, or every one when it is empty, by
+/// the registry's one recipe, in the registry's order; the first that does
+/// not end well ends the command with its status. The recipe is generic and the registry holds every
 /// annex's own data, so no annex is named here (#2527 A2).
 ///
 /// Every kept vouched set of every annex of the run goes before the
@@ -1799,17 +1860,26 @@ fn annex_apply<R: provision::create::Runner>(
     repo: &Path,
     secrets: &Path,
 ) -> ExitCode {
-    let mut specs = Vec::new();
-    for name in names {
-        let Some(spec) = settings::view::annex::spec(name) else {
-            // The load refused such a name already; a name that came here
-            // another way is refused alike, and nothing is run.
-            log(&format!("{name}: the registry holds no annex {name}"));
-            return ExitCode::from(EX_CONFIG);
-        };
-        specs.push(spec);
+    let refused = |refused: Vec<String>| {
+        refused.iter().for_each(|p| log(p));
+        ExitCode::from(EX_CONFIG)
+    };
+    // A name that cannot be applied is told so whoever is at work, and what is
+    // done goes by the settings of when the container is this run's.
+    if let Err(why) = annexes_of(names, repo) {
+        return refused(why);
     }
     let l = host();
+    // It writes in the workshop's container and in the annexes' own, and keeps
+    // what it read for as long as a download takes.
+    let alone = match the_container(&l, "annex apply", Turn::Now, &mut |line| log(line)) {
+        Ok(alone) => alone,
+        Err(code) => return code,
+    };
+    let specs = match annexes_of(names, repo) {
+        Ok(specs) => specs,
+        Err(why) => return refused(why),
+    };
     // The plugin list is guarded against the kept sets before they go:
     // an entry naming a plugin an annex embeds has no entry of its own
     // (#2527 A3). This is the first look only: the walk below takes these
@@ -1841,8 +1911,23 @@ fn annex_apply<R: provision::create::Runner>(
         list_refused.iter().for_each(|p| log(p));
         return ExitCode::from(EX_CONFIG);
     }
+    // Those the settings no longer have, or have at another slot, come first,
+    // as one that is applied below may have the old slot of one. A load that
+    // refuses is said by the recipe's own load.
+    if let Ok(loaded) = provision::layout::load_settings(&l, repo)
+        && let Err(e) =
+            service_containers::annex_gone(runner, &l, &alone, &loaded, &mut |line| log(line))
+    {
+        use service_containers::workshop::Stop;
+        let (Stop::Settings(why) | Stop::Failed(why)) = &e;
+        log(&format!("stopped: {why}"));
+        return ExitCode::from(match e {
+            Stop::Settings(_) => EX_CONFIG,
+            Stop::Failed(_) => EX_FAILED,
+        });
+    }
     for spec in specs {
-        let code = annex_apply_one(runner, spec, repo, secrets);
+        let code = annex_apply_one(runner, &alone, &spec, repo, secrets);
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -1871,6 +1956,7 @@ fn plugin_list_refused(l: &provision::layout::Layout, repo: &Path) -> Vec<String
 /// vouches for, before that set is written (#2527 A3, the trust guard).
 fn annex_apply_one<R: provision::create::Runner>(
     runner: &R,
+    alone: &service_containers::workshop::Alone,
     spec: &settings::view::annex::Spec,
     repo: &Path,
     secrets: &Path,
@@ -1889,15 +1975,26 @@ fn annex_apply_one<R: provision::create::Runner>(
     let l = host();
     let name = spec.name;
     let mut say = |line: &str| log(&format!("{name}: {line}"));
+    let credentials = credentials_folder();
+    let read = || {
+        industry_host::creds::keys_now(
+            runner,
+            &l,
+            loaded.checkout(),
+            secrets,
+            credentials.as_deref(),
+        )
+    };
     match service_containers::annex_create(
         runner,
         &l,
         &loaded,
-        secrets,
+        service_containers::workshop::Keys::under(alone, &read),
         service_containers::AnnexPair {
             industry_version: industry::version(),
             served_apis: industry::SERVED_APIS,
             plugin_list: &plugin_list,
+            answer_retries: service_containers::ANNEX_ANSWER_RETRIES,
         },
         spec,
         &mut say,
@@ -2091,9 +2188,6 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::Clean { name, dry_run } => {
             return pass_through(backend.clean(name, *dry_run).await, &asked, record);
         }
-        Gated::History(name) => {
-            return gate_history(&backend, name, s, &asked, record).await;
-        }
         Gated::FactoryStatus(name) => {
             let factory = provision::Factory::new(&backend, name);
             return pass_through(factory.status().await, &asked, record);
@@ -2170,76 +2264,6 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Err(e) => {
             record(&format!("{asked}: failed: {e}"));
             ExitCode::from(EX_FAILED)
-        }
-    }
-}
-
-/// The gate's `factory history <p>`: one factory's finished cycles, read into
-/// the archive and printed as `{"api":1,"lines":[...]}`. The line is all
-/// the workshop reads; what went wrong is the one line on stderr, and a history
-/// that cannot be read prints `lines: null` and exits 1 rather than an empty
-/// list, which the panel would read as a factory that did nothing.
-async fn gate_history<B: provision::Backend>(
-    backend: &B,
-    name: &str,
-    s: &Settings,
-    asked: &str,
-    record: impl Fn(&str),
-) -> ExitCode {
-    // Fail closed, as `factory archive` does: without the archive the lines
-    // have nowhere to be kept, so the command does not read the factory.
-    let Some(archive) = s.archive.as_ref() else {
-        record(&format!("{asked}: stopped: no [archive] in industry.toml"));
-        return ExitCode::from(EX_CONFIG);
-    };
-    let dir = &archive.dir;
-    if let Err(e) = provision::check_dir(dir) {
-        record(&format!("{asked}: stopped: {e}"));
-        return ExitCode::from(EX_CONFIG);
-    }
-    // One read per project, the way `factory archive` holds its lock: the
-    // cursor is read, moved and written by this command alone. 75, as there:
-    // try again later, since the other run is doing the same work.
-    let _lock = match provision::history_lock(dir, name) {
-        Ok(l) => l,
-        Err(settings::Locked::Held(path)) => {
-            record(&format!(
-                "{asked}: another read holds {path}; only one may read {name}'s history"
-            ));
-            return ExitCode::from(EX_BUSY);
-        }
-        Err(settings::Locked::Failed(e)) => {
-            record(&format!("{asked}: stopped: {e}"));
-            return ExitCode::from(EX_CONFIG);
-        }
-    };
-    let now = match utc_of(now()) {
-        Ok(stamp) => stamp,
-        Err(_) => {
-            record(&format!("{asked}: stopped: the clock is out of range"));
-            return ExitCode::from(EX_CONFIG);
-        }
-    };
-    match provision::history_read(backend, name, dir, now).await {
-        // The lines kept and 0, or `lines: null` and 1: the panel says it has
-        // no history for this factory, never 0 hours. The line on stderr tells
-        // a person whether the factory has no history or did not answer.
-        Ok(kept) => {
-            show(&kept.print());
-            record(&format!("{asked}: {}", kept.said()));
-            ExitCode::from(kept.status())
-        }
-        // The read stopped before it could ask the factory, or before what it
-        // read could be kept: the archive is not there, its directory cannot be
-        // made, or its cursor is not a cursor. 78, the answer the gate gives any
-        // host fault it cannot work around — a broken cursor is an operator's
-        // edit, not a factory with no work, and the panel's answer is the same
-        // `lines: null` either way, so the status is what tells a person to fix
-        // the host rather than wait for the factory to finish something.
-        Err(e) => {
-            println!("{}", provision::no_answer());
-            record(&format!("{asked}: stopped: {e}"));
-            ExitCode::from(EX_CONFIG)
         }
     }
 }
@@ -2417,7 +2441,8 @@ fn status_json<R: provision::create::Runner>(
         let mut view = industry_loop::status::view(snapshot, installed);
         view.view_lists = industry_host::load_view_lists(runner, settings);
         let plugins = annex_plugins(settings);
-        view.annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+        let annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+        view.annexes = industry_host::with_doors(runner, settings, annexes);
         json_value(&view, None)
     })
 }
@@ -2436,7 +2461,7 @@ fn annex_plugins(s: Option<&Settings>) -> Vec<(String, Result<Vec<wire::AnnexPlu
         return Vec::new();
     };
     let l = host();
-    settings::view::annex::REGISTRY
+    s.registry
         .iter()
         .filter_map(|spec| {
             let annex = settings::view::annex::registered(s, spec.name)?;
@@ -2513,6 +2538,129 @@ async fn live_lines(live: &Path, run_for: std::time::Duration) -> &'static str {
     }
 }
 
+/// Said while the vendored kit's words lack the fleet word, as the push then
+/// gives no factory a plugin ([`provision::create::plugin_push`]).
+const NO_PLUGINS_YET: &str = "this release of industry gives no factory a plugin yet";
+
+/// What a disable of plugin `name` changed: the factories `off` it was on
+/// for, and those of `named` that had it off already.
+fn off_for(name: &str, off: &[String], named: &[String]) -> Vec<String> {
+    let mut lines = vec![format!("plugin {name}: off for {}", off.join(", "))];
+    let mut already: Vec<&str> = named
+        .iter()
+        .filter(|f| !off.contains(f))
+        .map(String::as_str)
+        .collect();
+    already.sort_unstable();
+    already.dedup();
+    if !already.is_empty() {
+        lines.push(format!("off already for {}", already.join(", ")));
+    }
+    lines
+}
+
+/// What takes a plugin off the factories `off` once the settings have it so,
+/// by the kit's `words`.
+fn after_a_disable(off: &[String], words: &[&str]) -> Vec<String> {
+    if !words.contains(&factory_api::PLUGIN_FLEET) {
+        return vec![format!(
+            "{NO_PLUGINS_YET}, so there is nothing to do on one"
+        )];
+    }
+    off.iter()
+        .map(|f| format!("it stays on until {f} is pushed again: {}", push_again(f)))
+        .collect()
+}
+
+/// What brings a change of a plugin to the factories it is on for, by the
+/// kit's `words`.
+fn after_a_change(on: &[String], words: &[&str]) -> Vec<String> {
+    if !words.contains(&factory_api::PLUGIN_FLEET) {
+        return vec![format!("{NO_PLUGINS_YET}, so this has no effect on one")];
+    }
+    on.iter()
+        .map(|f| {
+            format!(
+                "what runs on {f} stays as it is until {f} is pushed again: {}",
+                push_again(f)
+            )
+        })
+        .collect()
+}
+
+/// The commands that push factory `f` again.
+fn push_again(f: &str) -> String {
+    format!(
+        "once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`; a create that refuses the tag names the way"
+    )
+}
+
+/// `plugin enable` and `plugin update`. What a person says yes to is shown on
+/// standard error, so the question is put where that and standard input are
+/// both a terminal, and nowhere else.
+fn plugin_change(repo: &Path, order: &provision::PluginOrder) -> ExitCode {
+    use nix::sys::termios::{FlushArg, tcflush};
+    use provision::{PluginStop as Stop, change_plugin};
+    use std::io::IsTerminal;
+    let mut asked = || {
+        // What was typed before the question answers none.
+        let empty = tcflush(std::io::stdin(), FlushArg::TCIFLUSH);
+        eprint!("industry: write this into industry.toml? Type yes: ");
+        let mut answer = String::new();
+        let read = std::io::stdin().read_line(&mut answer);
+        empty.is_ok() && read.is_ok() && answer.trim_end_matches(['\r', '\n']) == "yes"
+    };
+    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let ask = terminal.then_some(&mut asked as &mut dyn FnMut() -> bool);
+    let system = provision::create::System;
+    let words = factory_api::kit_words();
+    let (why, code) = match change_plugin(&system, repo, order, &words, ask, &mut |l| log(l)) {
+        Ok(None) => return ExitCode::SUCCESS,
+        Ok(Some(on)) => {
+            log(&format!("plugin {}: changed in industry.toml", order.name));
+            after_a_change(&on, &words).iter().for_each(|l| log(l));
+            log("review it with git diff and open a pull request");
+            return ExitCode::SUCCESS;
+        }
+        Err(Stop::Settings(why)) => (why, EX_CONFIG),
+        Err(Stop::Refused(why)) => (why, EX_FAILED),
+    };
+    why.lines().for_each(log);
+    ExitCode::from(code)
+}
+
+/// The plugins the settings list, and the factories each is on for.
+fn plugin_list(repo: &Path) -> ExitCode {
+    let loaded = match provision::layout::load_settings(&host(), repo) {
+        Ok(loaded) => loaded,
+        Err(problems) => {
+            problems.to_string().lines().for_each(log);
+            return ExitCode::from(EX_CONFIG);
+        }
+    };
+    let dash = || "-".to_owned();
+    let mut rows = vec![["NAME", "VERSION", "COMMIT", "ON FOR"].map(str::to_owned)];
+    rows.extend(loaded.settings.plugins.iter().map(|p| {
+        [
+            p.name.clone(),
+            p.version.clone().unwrap_or_else(dash),
+            p.commit.chars().take(12).collect(),
+            Some(p.factories.join(", "))
+                .filter(|on| !on.is_empty())
+                .unwrap_or_else(dash),
+        ]
+    }));
+    let wide = |i: usize| rows.iter().map(|r| r[i].len()).max().unwrap_or(0);
+    let (a, b, c) = (wide(0), wide(1), wide(2));
+    for [name, version, commit, on] in &rows {
+        println!("{name:a$}  {version:b$}  {commit:c$}  {on}");
+    }
+    if !factory_api::kit_words().contains(&factory_api::PLUGIN_FLEET) {
+        log(NO_PLUGINS_YET);
+    }
+    ExitCode::SUCCESS
+}
+
 fn edit_settings(edit: &Edit, repo: &Path, change: &settings::FactoryChange) -> ExitCode {
     let done = match edit {
         Edit::Add { name, instance } => settings::add(repo, name, instance, change).map(|left| {
@@ -2535,6 +2683,22 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &settings::FactoryChange) -> 
             budget,
         } => settings::pool_set(repo, name, *ceiling, *max_wait, *budget)
             .map(|path| log(&format!("pool {name}: changed {}", path.display()))),
+        Edit::PluginOff { name, factories } => {
+            match settings::plugin_off(repo, name, factories.as_deref()) {
+                Ok(off) if off.is_empty() => {
+                    log(&format!("plugin {name}: off already; nothing changed"));
+                    return ExitCode::SUCCESS;
+                }
+                off => off.map(|off| {
+                    off_for(name, &off, factories.as_deref().unwrap_or_default())
+                        .iter()
+                        .for_each(|l| log(l));
+                    after_a_disable(&off, &factory_api::kit_words())
+                        .iter()
+                        .for_each(|l| log(l));
+                }),
+            }
+        }
     };
     match done {
         Ok(()) => {
@@ -2597,7 +2761,8 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     // it is on and its release, the kept set which plugins it embeds, the
     // list's entry whether it answered.
     let plugins = annex_plugins(settings);
-    view.annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+    let annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+    view.annexes = industry_host::with_doors(&runner, settings, annexes);
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
@@ -2976,7 +3141,85 @@ mod tests {
         static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
+    /// A disable tells the factories it changed from those named that had the
+    /// plugin off already, each once.
+    #[test]
+    fn a_disable_names_the_factories_that_had_the_plugin_off() {
+        let names = |of: &[&str]| -> Vec<String> { of.iter().map(|f| (*f).to_owned()).collect() };
+        let off = names(&["acme-web"]);
+        assert_eq!(
+            off_for("memo", &off, &[]),
+            ["plugin memo: off for acme-web"]
+        );
+        assert_eq!(
+            off_for("memo", &off, &off),
+            ["plugin memo: off for acme-web"]
+        );
+        assert_eq!(
+            off_for(
+                "memo",
+                &off,
+                &names(&["shop", "acme-web", "acme-api", "shop"])
+            ),
+            [
+                "plugin memo: off for acme-web",
+                "off already for acme-api, shop"
+            ]
+        );
+    }
+
+    /// With the fleet word a push writes the plugins, and only a push: an
+    /// upgrade at the factory's tag makes none, so a drain, a create and an
+    /// undrain are named, for each factory. Without it no step is.
+    #[test]
+    fn a_disable_names_the_push_that_takes_the_plugin_off() {
+        let off = ["acme-api", "acme-web"].map(str::to_owned);
+        assert_eq!(
+            after_a_disable(&off, &[factory_api::PLUGIN_FLEET]),
+            ["acme-api", "acme-web"].map(|f| format!(
+                "it stays on until {f} is pushed again: once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`; a create that refuses the tag names the way"
+            ))
+        );
+        assert_eq!(
+            after_a_disable(&off, &["adapter-upstream"]),
+            [
+                "this release of industry gives no factory a plugin yet, so there is nothing to do on one"
+            ]
+        );
+        assert_eq!(
+            after_a_change(&off, &[factory_api::PLUGIN_FLEET]),
+            ["acme-api", "acme-web"].map(|f| format!(
+                "what runs on {f} stays as it is until {f} is pushed again: {}",
+                push_again(f)
+            ))
+        );
+        assert_eq!(
+            after_a_change(&off, &["adapter-upstream"]),
+            [
+                "this release of industry gives no factory a plugin yet, so this has no effect on one"
+            ]
+        );
+    }
+
+    /// What happens once, at the so many-th time from then on that a command asks
+    /// for the host.
+    type Later = (usize, Box<dyn FnOnce()>);
+
+    thread_local! {
+        static LATER: RefCell<Option<Later>> = const { RefCell::new(None) };
+    }
+
     pub(super) fn host() -> Option<provision::layout::Layout> {
+        let now = LATER.with(|later| {
+            let mut later = later.borrow_mut();
+            if let Some((left, _)) = later.as_mut() {
+                *left -= 1;
+            }
+            later.take_if(|(left, _)| *left == 0)
+        });
+        if let Some((_, does)) = now {
+            does();
+        }
         HOST.with(|h| h.borrow().clone())
     }
 
@@ -3073,6 +3316,88 @@ mod tests {
         refused(|repo, other| annex_apply_here(&[settings::view::annex::NAME], repo, other));
     }
 
+    /// `annex apply` of `names` with an annex of its own in the settings:
+    /// the exit code, what it said, whether Obeya's kept set still stands,
+    /// and how often the host was asked for anything.
+    fn apply_with_a_sample(names: &[&str], entry: &str) -> (ExitCode, Vec<String>, bool, usize) {
+        let root = testing::TestDir::new("industry-apply-two");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &[]);
+        let toml = repo.join(settings::INDUSTRY_FILE);
+        let text = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(&toml, format!("{text}{entry}")).unwrap();
+        keep(&l, &["room"]);
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let host = NoMachines::default();
+        let code = annex_apply(&host, names, &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        (code, said, l_kept_set(&root).exists(), host.0.calls().len())
+    }
+
+    const SAMPLE: &str = "\n[annex.sample]\nrepo = \"acme/sample-annex\"\n\
+                          program = \"tehas-sample\"\nurl = \"https://sample.acme.test\"\n";
+
+    /// An annex the settings register and industry cannot run yet is refused
+    /// in plain words, by its name and with no name, before the first annex
+    /// of the run is touched: Obeya's kept set stands and the host was asked
+    /// for nothing (#3223).
+    #[test]
+    fn annex_apply_refuses_what_it_cannot_run_before_it_touches_the_first() {
+        for names in [&["sample"][..], &[][..]] {
+            let (code, said, kept, asked) = apply_with_a_sample(names, SAMPLE);
+            assert_eq!(
+                format!("{code:?}"),
+                format!("{:?}", ExitCode::from(EX_CONFIG)),
+                "{said:#?}"
+            );
+            let mut want = vec![
+                "industry.toml: [annex.sample] is registered, but this industry runs no annex \
+                 but obeya yet (tehas-app/tehas-industry#3182); take the entry out",
+            ];
+            if names.is_empty() {
+                want.push(
+                    "nothing was applied; industry annex apply obeya still works by its name",
+                );
+            }
+            assert_eq!(said, want, "{names:?}");
+            assert!(kept, "{names:?}: the run touched Obeya's kept set");
+            assert_eq!(asked, 0, "{names:?}: the run asked the host");
+        }
+    }
+
+    /// A name no entry registers is refused with the names the settings'
+    /// registry holds, and touches nothing.
+    #[test]
+    fn annex_apply_refuses_an_unknown_name_with_the_settings_registry() {
+        let (code, said, kept, asked) = apply_with_a_sample(&["other"], SAMPLE);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", ExitCode::from(EX_CONFIG))
+        );
+        assert_eq!(
+            said,
+            ["annex other is not an annex industry knows; the registry holds obeya, sample"]
+        );
+        assert!(kept, "the run touched Obeya's kept set");
+        assert_eq!(asked, 0, "the run asked the host");
+    }
+
+    /// Obeya by its name goes on as before, whatever else the settings
+    /// register: its kept set goes first, and the host is asked.
+    #[test]
+    fn annex_apply_of_obeya_does_not_wait_on_another_annex() {
+        let name = settings::view::annex::NAME;
+        let (_, said, kept, asked) = apply_with_a_sample(&[name], SAMPLE);
+        assert!(!kept, "{said:#?}");
+        assert!(asked > 0, "{said:#?}");
+        assert!(!said.iter().any(|l| l.contains("sample")), "{said:#?}");
+    }
+
     /// A run the settings load refuses keeps no kept set: the clear of
     /// the kept sets of every annex of the run comes before that load
     /// (#2527 A2).
@@ -3101,6 +3426,46 @@ mod tests {
             !old.join("vouched.json").exists(),
             "the run was refused (78) and the old tag's vouched.json still stands"
         );
+    }
+
+    /// The annex's view copy goes out of the workshop's container before the
+    /// settings load, so a run refused after that leaves no copy of a release it
+    /// did not vouch for served. Where the container does not say whether it is
+    /// there the run stops with 1 and its reason, and loads nothing (#2528).
+    #[test]
+    fn annex_apply_clears_the_view_copy_first() {
+        let name = settings::view::annex::NAME;
+        for names in [&[name][..], &[]] {
+            let root = testing::TestDir::new("industry-clear-first");
+            let l = provision::layout::Layout::under(&root);
+            keep(&l, &["room"]);
+            HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+            SAID.with(|s| s.borrow_mut().clear());
+            let host = NoMachines::default();
+            let said = provision::Said::new("no answer");
+            let fault = provision::Fault::Refused(provision::Refusal::Invalid, said);
+            host.0
+                .fail(provision::Op::State, provision::Times::Always, fault);
+            let code = annex_apply(&host, names, &l.settings(), &root);
+            HOST.with(|h| *h.borrow_mut() = None);
+            let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+            let failed = format!("{:?}", ExitCode::from(EX_FAILED));
+            assert_eq!(format!("{code:?}"), failed, "{said:#?}");
+            assert_eq!(said.len(), 1, "{said:#?}");
+            let why = "obeya: stopped: cannot tell whether the workshop's container is there, \
+                       so Obeya's view copy may still be in it: ";
+            assert!(said[0].starts_with(why), "{said:#?}");
+            assert!(
+                !l_kept_set(&root).exists(),
+                "{names:?}: the kept set stands"
+            );
+            let workshop = provision::Target::Service(provision::Service::Workshop);
+            assert_eq!(
+                host.0.calls(),
+                [provision::Call::State(workshop)],
+                "{names:?}"
+            );
+        }
     }
 
     /// The shape of the pre-clear loop: it goes over every annex of the
@@ -3144,7 +3509,405 @@ mod tests {
 
     #[test]
     fn workshop_create_loads_the_settings_as_root() {
-        refused(|repo, other| workshop_create(repo, other, other));
+        refused(|repo, other| {
+            workshop_create(&NoMachines::default(), repo, other, other, Turn::Now, false)
+        });
+    }
+
+    /// What is done beside a run, once, when that run reads its keys.
+    type Beside = Box<dyn FnOnce(&Keystore)>;
+
+    /// A host that keeps industry's secrets, layer by layer, and whose
+    /// `systemd-creds` reads and writes them there.
+    #[derive(Default)]
+    struct Keystore {
+        machines: provision::FakeMachines,
+        layers: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+        beside: RefCell<Option<Beside>>,
+        reads: std::cell::Cell<usize>,
+    }
+
+    impl Keystore {
+        fn named(at: &str) -> String {
+            at.rsplit('/').next().unwrap().to_owned()
+        }
+    }
+
+    impl provision::create::Runner for Keystore {
+        fn machines(&self) -> impl provision::Machines + '_ {
+            &self.machines
+        }
+
+        fn machine_host(&self) -> impl provision::MachineHost + '_ {
+            &self.machines
+        }
+
+        fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+            let said = |status: i32, text: &str| provision::Output {
+                status: Some(status),
+                stdout: text.as_bytes().to_vec(),
+                stderr: String::new(),
+                stderr_bytes: 0,
+            };
+            let layer = |at: &str| {
+                let layers = self.layers.lock().unwrap();
+                layers.get(&Keystore::named(at)).cloned()
+            };
+            match (program, args) {
+                ("test", [_, at]) => Ok(said(i32::from(layer(at).is_none()), "")),
+                ("systemd-creds", [verb, at, _]) if verb == "decrypt" => {
+                    if let Some(beside) = self.beside.take() {
+                        beside(self);
+                    }
+                    self.reads.set(self.reads.get() + 1);
+                    Ok(said(0, &layer(at).unwrap()))
+                }
+                ("mv", [.., from, to]) => {
+                    let mut layers = self.layers.lock().unwrap();
+                    let text = layers.remove(&Keystore::named(from)).unwrap();
+                    layers.insert(Keystore::named(to), text);
+                    Ok(said(0, ""))
+                }
+                ("getent", [_, user]) if user == provision::layout::GATE_USER => Ok(said(
+                    0,
+                    "industry-gate:x:997:997::/var/lib/industry-gate:/bin/sh\n",
+                )),
+                ("id", [_, user]) => Ok(said(0, user)),
+                (_, [.., get_url, _]) if get_url == "get-url" => {
+                    Ok(said(0, "git@github.com:acme/settings.git\n"))
+                }
+                _ => Ok(said(0, "")),
+            }
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+            self.ask(program, args)
+        }
+
+        fn input(
+            &self,
+            program: &str,
+            args: &[String],
+            stdin: &[u8],
+        ) -> std::io::Result<provision::Output> {
+            assert_eq!((program, args[0].as_str()), ("systemd-creds", "encrypt"));
+            let text = String::from_utf8(stdin.to_vec()).unwrap();
+            let layer = Keystore::named(&args[3]);
+            self.layers.lock().unwrap().insert(layer, text);
+            self.ask("", &[])
+        }
+    }
+
+    /// The two commands that give industry's keys to a container: the secret
+    /// taken back in these tests, and a run by its host's own secrets, or in its
+    /// turn, whose unit was given its credentials before. How it ends, and what
+    /// it says.
+    fn keyed_runs() -> [(&'static str, &'static str); 2] {
+        [
+            ("workshop create", "INDUSTRY_MCP_KEY_ACME_WEB"),
+            ("annex apply", settings::view::annex::ANNEX_OBEYA_KEY),
+        ]
+    }
+
+    /// Runs `command` as `main` does, with the keys of its unit and those of
+    /// the host as `layers` were at its start.
+    fn keyed_run(
+        command: &str,
+        host: &Keystore,
+        layers: &std::collections::BTreeMap<String, String>,
+        turn: Turn,
+        l: &provision::layout::Layout,
+    ) -> (ExitCode, Vec<String>) {
+        let create =
+            |repo: &Path, unit: &Path| workshop_create(host, repo, unit, &l.skills(), turn, false);
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        SAID.with(|s| s.borrow_mut().clear());
+        let unit = credentials_folder().unwrap();
+        std::fs::create_dir_all(&unit).unwrap();
+        for (layer, text) in layers {
+            let at = unit.join(layer);
+            let _ = std::fs::remove_file(&at);
+            std::fs::write(&at, text).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o400);
+            std::fs::set_permissions(&at, mode).unwrap();
+        }
+        let repo = l.settings();
+        let code = match command {
+            "workshop create" => create(&repo, &unit),
+            _ => annex_apply(host, &[settings::view::annex::NAME], &repo, &unit),
+        };
+        HOST.with(|h| *h.borrow_mut() = None);
+        (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
+    }
+
+    /// A host that `init` set up, with the settings of an annex and every key
+    /// they ask for, in the shared layer but for `own`, which is in millwright's.
+    fn keyed_host(root: &Path, own: &str) -> (provision::layout::Layout, Keystore) {
+        let l = provision::layout::Layout::under(root);
+        annex_settings(&l.settings(), &[]);
+        let key = l.settings().join("obeya-minisign.pub");
+        std::fs::write(key, industry_host::PUBLIC_KEY).unwrap();
+        let answers = provision::layout::Answers {
+            settings_url: "https://git.example.org/acme/settings".to_owned(),
+            settings_dir: None,
+            names: None,
+        };
+        provision::layout::save(&l, &answers).unwrap();
+        let key = "k".repeat(40);
+        let names = [
+            settings::ADAPTER_APP_KEY,
+            settings::ADAPTER_CLIENT_ID,
+            "INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
+            "INDUSTRY_MCP_KEY_ACME_WEB",
+            settings::view::annex::ANNEX_OBEYA_KEY,
+        ];
+        let text = |of: &dyn Fn(&str) -> bool| -> String {
+            let these = names.iter().filter(|n| of(n));
+            these.map(|n| format!("{n}={key}\n")).collect()
+        };
+        let host = Keystore::default();
+        host.layers.lock().unwrap().extend([
+            ("industry.env".to_owned(), text(&|n| n != own)),
+            ("millwright.env".to_owned(), text(&|n| n == own)),
+        ]);
+        (l, host)
+    }
+
+    fn is_missing(said: &[String], name: &str) -> bool {
+        let missing = format!("{name} is not in industry's secrets");
+        said.iter().any(|l| l.contains(&missing))
+    }
+
+    /// A key taken back after the unit of a run got its credentials, and before
+    /// that run has the container: the run goes by what the host's secrets hold
+    /// then, in whichever of the two layers the key was. So does one that waits
+    /// for its turn meanwhile.
+    #[test]
+    fn a_run_goes_by_the_keys_of_when_it_has_the_container() {
+        for (command, name) in keyed_runs() {
+            for own in ["", name] {
+                let root = testing::TestDir::new("industry-keys-now");
+                let (l, host) = keyed_host(&root, own);
+                let given = host.layers.lock().unwrap().clone();
+                let (_, said) = keyed_run(command, &host, &given, Turn::Now, &l);
+                assert!(!is_missing(&said, name), "{command}: {said:#?}");
+
+                let factory = (!own.is_empty()).then_some("millwright");
+                let quiet = &mut |_: &str| {};
+                industry_host::creds::unset(&host, &l, None, factory, &[name], quiet).unwrap();
+                let (code, said) = keyed_run(command, &host, &given, Turn::Now, &l);
+                let refused = format!("{:?}", ExitCode::from(EX_CONFIG));
+                assert_eq!(format!("{code:?}"), refused, "{command}: {said:#?}");
+                assert!(is_missing(&said, name), "{command} {own}: {said:#?}");
+            }
+        }
+
+        // The same while the run waits. So are the settings of then.
+        let name = "INDUSTRY_MCP_KEY_ACME_WEB";
+        let root = testing::TestDir::new("industry-keys-turn");
+        let (l, host) = keyed_host(&root, "");
+        let given = host.layers.lock().unwrap().clone();
+        let first = service_containers::workshop::alone(&l, "secrets unset").unwrap();
+        let layers = std::sync::Arc::clone(&host.layers);
+        let toml = l
+            .settings()
+            .join(Path::new("industry").with_extension("toml"));
+        let unset = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            let mut layers = layers.lock().unwrap();
+            let shared = layers.get_mut("industry.env").unwrap();
+            *shared = shared.replace(name, "INDUSTRY_OTHER");
+            drop(first);
+        });
+        let (_, said) = keyed_run("workshop create", &host, &given, Turn::Waits, &l);
+        unset.join().unwrap();
+        assert!(said[0].contains("waiting for the run at work"), "{said:#?}");
+        assert!(is_missing(&said, name), "{said:#?}");
+
+        let first = service_containers::workshop::alone(&l, "annex apply").unwrap();
+        let merge = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            let text = std::fs::read_to_string(&toml).unwrap();
+            std::fs::write(&toml, format!("{text}\n[merged_meanwhile]\n")).unwrap();
+            drop(first);
+        });
+        let (code, said) = keyed_run("workshop create", &host, &given, Turn::Waits, &l);
+        merge.join().unwrap();
+        let refused = format!("{:?}", ExitCode::from(EX_CONFIG));
+        assert_eq!(format!("{code:?}"), refused, "{said:#?}");
+        let named = said.iter().any(|l| l.contains("merged_meanwhile"));
+        assert!(named, "{said:#?}");
+    }
+
+    /// The gate's key is made anew where that was asked for, and in no other
+    /// run, whether it waits for its turn or not: such a run goes by the key that
+    /// stands on the host, and stops where that does not read.
+    #[test]
+    fn only_a_run_that_was_asked_to_makes_a_new_gate_key() {
+        let root = testing::TestDir::new("industry-gate-key");
+        let (l, host) = keyed_host(&root, "");
+        std::fs::create_dir_all(l.bin()).unwrap();
+        let interface = service_containers::workshop::PROGRAM;
+        for program in service_containers::workshop::PROGRAMS
+            .into_iter()
+            .chain([interface])
+        {
+            std::fs::write(l.bin().join(program), "a program").unwrap();
+        }
+        for skill in service_containers::workshop::skill_names() {
+            let skill = l.skills().join(skill);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "a skill").unwrap();
+        }
+        std::fs::create_dir_all(l.host_key().parent().unwrap()).unwrap();
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
+        std::fs::write(l.host_key(), key).unwrap();
+        // Neither file reads. A run that keeps the key stops at the first, and
+        // one that makes it anew at the second, which it reads next.
+        let [gate, own] = [l.gate_home(), l.home()].map(|h| h.join(".ssh/authorized_keys"));
+        for keys in [&gate, &own] {
+            std::fs::create_dir_all(keys).unwrap();
+        }
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        let secrets = root.join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        for (layer, text) in host.layers.lock().unwrap().iter() {
+            std::fs::write(secrets.join(layer), text).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o400);
+            std::fs::set_permissions(secrets.join(layer), mode).unwrap();
+        }
+        for turn in [Turn::Now, Turn::Waits] {
+            for (new_gate_key, stops_at) in [(false, &gate), (true, &own)] {
+                SAID.with(|s| s.borrow_mut().clear());
+                let code = workshop_create(
+                    &host,
+                    &l.settings(),
+                    &secrets,
+                    &l.skills(),
+                    turn,
+                    new_gate_key,
+                );
+                let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+                let failed = format!("{:?}", ExitCode::from(EX_FAILED));
+                assert_eq!(format!("{code:?}"), failed, "{said:#?}");
+                let stops = format!("workshop: stopped: {}: ", stops_at.display());
+                assert!(
+                    said.last().is_some_and(|l| l.starts_with(&stops)),
+                    "{turn:?}, {new_gate_key}: {said:#?}"
+                );
+            }
+        }
+        HOST.with(|h| *h.borrow_mut() = None);
+    }
+
+    /// `annex apply` goes by the annexes of when it has the container: one that
+    /// came into the settings right before is one of them, and refused here as
+    /// this release does not run it, with nothing asked of any container.
+    #[test]
+    fn annex_apply_goes_by_the_annexes_of_when_it_has_the_container() {
+        let root = testing::TestDir::new("industry-annexes-now");
+        let l = provision::layout::Layout::under(&root);
+        annex_settings(&l.settings(), &[]);
+        let toml = l
+            .settings()
+            .join(Path::new("industry").with_extension("toml"));
+        // The annexes are asked for with the host, and then the host is again.
+        let merge = move || {
+            let text = std::fs::read_to_string(&toml).unwrap();
+            std::fs::write(&toml, format!("{text}{SAMPLE}")).unwrap();
+        };
+        LATER.with(|at| *at.borrow_mut() = Some((2, Box::new(merge))));
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        SAID.with(|s| s.borrow_mut().clear());
+        let host = NoMachines::default();
+        let code = annex_apply(&host, &[], &l.settings(), &root);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert!(LATER.with(|at| at.borrow().is_none()), "{said:#?}");
+        let refused = format!("{:?}", ExitCode::from(EX_CONFIG));
+        assert_eq!(format!("{code:?}"), refused, "{said:#?}");
+        assert_eq!(host.0.calls().len(), 0, "{said:#?}");
+        let sample = "[annex.sample] is registered";
+        assert!(said.iter().any(|l| l.contains(sample)), "{said:#?}");
+    }
+
+    /// Nobody takes a key back from the time a run reads it to that run's end:
+    /// the unset is refused, names the run, leaves the secrets as they are, and
+    /// says that the key is good until it has gone through. A second run is
+    /// refused too.
+    #[test]
+    fn nothing_changes_the_container_while_a_run_has_it() {
+        for (command, name) in keyed_runs() {
+            for factory in [None, Some("millwright")] {
+                let root = testing::TestDir::new("industry-keys-held");
+                let (l, host) = keyed_host(&root, factory.map_or("", |_| name));
+                let given = host.layers.lock().unwrap().clone();
+                let here = l.clone();
+                host.beside.replace(Some(Box::new(move |host| {
+                    let before = host.layers.lock().unwrap().clone();
+                    let quiet = &mut |_: &str| {};
+                    let names = &[name];
+                    let done =
+                        industry_host::creds::unset(host, &here, None, factory, names, quiet);
+                    let why = done.unwrap_err();
+                    let holder = format!("industry {command}, process {}.", std::process::id());
+                    assert!(why.contains(&holder), "{why}");
+                    assert!(why.contains("is good at the gateway"), "{why}");
+                    assert!(!why.contains("no copy"), "{why}");
+                    let line =
+                        industry_host::creds::unset_line(host, &here, None, factory, 1, quiet);
+                    assert!(line.unwrap_err().contains(&holder));
+                    assert_eq!(*host.layers.lock().unwrap(), before);
+                    // Its own layer is no concern of the workshop's.
+                    let own = Some("acme-web");
+                    let done = industry_host::creds::unset(host, &here, None, own, names, quiet);
+                    assert_eq!(
+                        done.unwrap_err(),
+                        format!("{name} is not set in acme-web.env")
+                    );
+                })));
+                let (_, said) = keyed_run(command, &host, &given, Turn::Now, &l);
+                assert!(host.beside.borrow().is_none(), "it read no key: {said:#?}");
+                let after = service_containers::workshop::alone(&l, "secrets unset");
+                assert!(after.is_ok(), "{command} keeps it after its end");
+            }
+            // The run that comes second.
+            let root = testing::TestDir::new("industry-keys-second");
+            let (l, host) = keyed_host(&root, "");
+            let given = host.layers.lock().unwrap().clone();
+            let first = service_containers::workshop::alone(&l, "upgrade").unwrap();
+            let (code, said) = keyed_run(command, &host, &given, Turn::Now, &l);
+            drop(first);
+            let failed = format!("{:?}", ExitCode::from(EX_FAILED));
+            assert_eq!(format!("{code:?}"), failed, "{said:#?}");
+            assert!(said[0].contains("industry upgrade, process "), "{said:#?}");
+            assert_eq!(said.len(), 1, "{said:#?}");
+            assert_eq!((host.machines.calls().len(), host.reads.get()), (0, 0));
+        }
+    }
+
+    /// Where no `init` set the host up, or the secrets are in a folder of a
+    /// person's, that folder is read, and nothing of the host's.
+    #[test]
+    fn a_folder_of_secrets_is_read_as_it_is() {
+        let name = "INDUSTRY_MCP_KEY_ACME_WEB";
+        let root = testing::TestDir::new("industry-keys-folder");
+        let (l, host) = keyed_host(&root, "");
+        let folder = root.join("mine");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("industry.env"), format!("{name}=mine\n")).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        std::fs::set_permissions(folder.join("industry.env"), mode).unwrap();
+        let read = |credentials: Option<&Path>| {
+            let repo = l.settings();
+            industry_host::creds::keys_now(&host, &l, &repo, &folder, credentials).unwrap()
+        };
+        for credentials in [None, Some(root.join("credentials"))] {
+            assert!(read(credentials.as_deref()).contains("=mine"));
+        }
+        assert!(!read(Some(&folder)).contains("=mine"), "the unit's own");
+        std::fs::remove_file(l.answers()).unwrap();
+        assert!(read(Some(&folder)).contains("=mine"), "no init here");
     }
 
     #[test]
@@ -3257,16 +4020,6 @@ mod tests {
     }
 
     #[test]
-    fn remanufacture_count_loads_the_settings_as_root() {
-        refused(|repo, other| remanufacture_count("a", repo, other, Some(other), false));
-    }
-
-    #[test]
-    fn remanufacture_sent_loads_the_settings_as_root() {
-        refused(|repo, other| remanufacture_sent("a", "m", 1, repo, other, other));
-    }
-
-    #[test]
     fn status_with_a_repo_loads_the_settings_as_root() {
         refused(|repo, other| status(other, None, Some(repo), false));
     }
@@ -3280,18 +4033,7 @@ mod tests {
     /// acme-web with `PINNED` as its pin's table, and one `[[plugin]]`
     /// entry per name of `plugins` (#2527 A3).
     fn annex_settings(repo: &Path, plugins: &[&str]) {
-        fn copy(from: &Path, to: &Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for e in std::fs::read_dir(from).unwrap() {
-                let e = e.unwrap();
-                let t = to.join(e.file_name());
-                if e.file_type().unwrap().is_dir() {
-                    copy(&e.path(), &t);
-                } else {
-                    std::fs::copy(e.path(), t).unwrap();
-                }
-            }
-        }
+        use testing::copy_tree as copy;
         copy(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
             repo,
@@ -3538,5 +4280,33 @@ mod tests {
             "an entry naming nothing embedded was refused: {said:#?}"
         );
         eprintln!("the run went on past the guard with {code:?}");
+    }
+
+    /// The container of an annex the settings no longer have is stopped
+    /// before the annexes of the run are applied, so one that fails, here for
+    /// want of its tokens, doesn't keep it running (#3224).
+    #[test]
+    fn an_annex_taken_out_is_stopped_though_another_ones_apply_fails() {
+        use provision::{MachineName, MachineState, Machines, Note, Presence, Target};
+        let root = testing::TestDir::new("industry-apply-gone");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &["roomy"]);
+        std::fs::create_dir_all(l.annex_containers()).unwrap();
+        std::fs::write(l.annex_containers().join("sample"), "").unwrap();
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let host = NoMachines::default();
+        let sample = Target::of("sample").unwrap();
+        host.0.machine(&sample, Presence::Running);
+        let name = MachineName::new("sample").unwrap();
+        host.0.set_note(&name, Note::Annex, "sample").unwrap();
+        let code = annex_apply(&host, &[settings::view::annex::NAME], &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert_ne!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        assert_eq!(host.0.state(&sample), Ok(Presence::Stopped), "{said:#?}");
     }
 }

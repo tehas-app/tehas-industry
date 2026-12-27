@@ -11,6 +11,11 @@
 //! answers the world's imports alone); the loader joins with the adapter
 //! host (#3339). More imports join as minors when their host side lands:
 //! an older component imports less than the host links.
+//!
+//! A component of the older minor, 3.0.0, imports the world at its own
+//! version, and wasmtime links each of its imports to the host's of the
+//! same major: the check allows the world at either version, one version
+//! for the whole component.
 
 use wasmtime::component::Component;
 use wasmtime::Engine;
@@ -20,8 +25,12 @@ use wasmtime::Engine;
 const NAMESPACE: &str = "tehas";
 const PACKAGE: &str = "adapter";
 
-/// The world's version, which every import of its package carries.
-const VERSION: &str = "3.0.0";
+pub use crate::VERSION;
+
+/// The versions a component may import the world at: this one, and the
+/// older minor whose exports the host's typed view leaves out
+/// (`crate::minor`).
+pub const VERSIONS: [&str; 2] = [crate::minor::BASE, VERSION];
 
 /// The interfaces of the world a component may import.
 pub const WORLD: &[&str] = &["outcome", "http", "log", "blobs"];
@@ -33,7 +42,22 @@ pub const NEEDED: &str = "http";
 /// The component import of the world's interface `iface`, as wasmtime
 /// names it.
 pub fn import_of(iface: &str) -> String {
-    format!("{NAMESPACE}:{PACKAGE}/{iface}@{VERSION}")
+    import_at(iface, VERSION)
+}
+
+/// The component import of the world's interface `iface` at `version`.
+pub fn import_at(iface: &str, version: &str) -> String {
+    format!("{NAMESPACE}:{PACKAGE}/{iface}@{version}")
+}
+
+/// The version of the world `component` imports, by its one way to its
+/// site; None where it imports no `http` of an allowed version.
+pub fn version_of(component: &Component, engine: &Engine) -> Option<&'static str> {
+    let ty = component.component_type();
+    let asked: Vec<&str> = ty.imports(engine).map(|(name, _)| name).collect();
+    VERSIONS
+        .into_iter()
+        .find(|v| asked.contains(&import_at(NEEDED, v).as_str()))
 }
 
 /// The imports of `component`, held to the world. A component that asks
@@ -41,8 +65,11 @@ pub fn import_of(iface: &str) -> String {
 /// instantiated, and the error names every ask it refused, sorted, so the
 /// vetting says all of what it found.
 pub fn check(component: &Component, engine: &Engine) -> wasmtime::Result<()> {
-    let allowed: Vec<String> = WORLD.iter().map(|i| import_of(i)).collect();
-    let needed = import_of(NEEDED);
+    let allowed: Vec<String> = VERSIONS
+        .iter()
+        .flat_map(|v| WORLD.iter().map(move |i| import_at(i, v)))
+        .collect();
+    let needed: Vec<String> = VERSIONS.iter().map(|v| import_at(NEEDED, v)).collect();
     let ty = component.component_type();
     let asked: Vec<&str> = ty.imports(engine).map(|(name, _)| name).collect();
     let mut out: Vec<&str> = asked
@@ -60,8 +87,26 @@ pub fn check(component: &Component, engine: &Engine) -> wasmtime::Result<()> {
             allowed.join(", ")
         ));
     }
-    if !asked.contains(&needed.as_str()) {
-        why.push(format!("imports no {needed}, its one way to its site"));
+    if !needed.iter().any(|n| asked.contains(&n.as_str())) {
+        why.push(format!(
+            "imports no {}, its one way to its site",
+            import_of(NEEDED)
+        ));
+    }
+    let mut versions: Vec<&str> = VERSIONS
+        .into_iter()
+        .filter(|v| {
+            WORLD
+                .iter()
+                .any(|i| asked.contains(&import_at(i, v).as_str()))
+        })
+        .collect();
+    versions.dedup();
+    if versions.len() > 1 {
+        why.push(format!(
+            "imports the world at {}, more than one version",
+            versions.join(" and ")
+        ));
     }
     if why.is_empty() {
         return Ok(());

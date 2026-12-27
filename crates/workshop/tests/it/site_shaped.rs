@@ -19,11 +19,15 @@ use tehas_ports::{
     Took, Unprepared, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 
-/// What GitHub did with a press's note when its answer is lost, once: the
-/// note was posted; the answer of it never came back.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What GitHub did with a press's note whose answer says nothing, once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loss {
+    /// The note was posted, and the answer never came back.
     Posted,
+    /// The note was posted, and the answer does not read.
+    PostedUnread,
+    /// The note was not posted, and the answer does not read.
+    Unread,
 }
 
 /// What a shaped site and its handles share.
@@ -46,16 +50,24 @@ pub struct State {
     /// While it holds one, the next read of the board for a page is answered
     /// with it.
     pub fail_board: Mutex<Option<Outcome>>,
+    /// Runs once as that read fails, before its answer.
+    pub as_failed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// While it holds one, the debug output's read answers it.
     pub debug: Mutex<Option<WorkItem>>,
     /// While it is set, a ticket reads with no author, as one of a deleted
     /// account does.
     pub no_author: AtomicBool,
+    /// While it is set, no comment's author reads with a number.
+    pub no_numbers: AtomicBool,
     /// GitHub's address of the project, `https://github.example/<repo>`.
     web: String,
     /// While it holds one, the next press of a note is answered as GitHub
     /// taking it only part of, or not answering it at all.
     pub lose: Mutex<Option<Loss>>,
+    /// While it is set, a person's next write sets `unread`.
+    pub unread_once_written: AtomicBool,
+    /// While it is set, no ticket reads for the workshop's pages.
+    pub unread: AtomicBool,
     /// While it is set, every press's apply waits there: the test releases
     /// it once the presses it wants interleaved have all arrived.
     pub holding: AtomicBool,
@@ -93,10 +105,14 @@ impl Shaped {
             key_file: AtomicBool::new(false),
             fail_look: Mutex::default(),
             fail_board: Mutex::default(),
+            as_failed: Mutex::default(),
             debug: Mutex::default(),
             no_author: AtomicBool::new(false),
+            no_numbers: AtomicBool::new(false),
             web: format!("https://github.example/{repo}"),
             lose: Mutex::default(),
+            unread_once_written: AtomicBool::new(false),
+            unread: AtomicBool::new(false),
             holding: AtomicBool::new(false),
             arrived: AtomicUsize::new(0),
             people: Mutex::default(),
@@ -130,14 +146,26 @@ impl Shaped {
         {
             let state = Arc::clone(&state);
             hooks.board = Some(Arc::new(move |site: &dyn Site, by, c| {
-                if c == port_site::callers::WORKSHOP_PAGE
-                    && let Some(o) = state.fail_board.lock().unwrap().take()
-                {
-                    return Err(o);
+                if c == port_site::callers::WORKSHOP_PAGE {
+                    let fails = state.fail_board.lock().unwrap().take();
+                    if let Some(o) = fails {
+                        let once = state.as_failed.lock().unwrap().take();
+                        if let Some(f) = once {
+                            f();
+                        }
+                        return Err(o);
+                    }
                 }
                 let inner = site.board(by, c)?;
+                if state.unread.load(Ordering::SeqCst) {
+                    return Err(Outcome::Unavailable {
+                        why: Passing::Server,
+                        sent: Sent::Maybe,
+                    });
+                }
                 let report = c == port_site::callers::WORKSHOP_REPORT;
-                if !report && !state.no_author.load(Ordering::SeqCst) {
+                let bare = state.no_numbers.load(Ordering::SeqCst);
+                if !report && !bare && !state.no_author.load(Ordering::SeqCst) {
                     return Ok(inner);
                 }
                 let state = Arc::clone(&state);
@@ -145,6 +173,15 @@ impl Shaped {
                     inner,
                     move |inner, key, ask| {
                         let mut item = inner.work_item(key, ask)?;
+                        if !report && bare {
+                            let both = item.blueprints.iter_mut().map(|b| &mut b.comments);
+                            for c in both.chain([&mut item.notes]).flat_map(|t| &mut t.items) {
+                                if let Some(a) = &mut c.author {
+                                    a.id = None;
+                                }
+                            }
+                            return Ok(item);
+                        }
                         if !report {
                             item.ticket.digest.author = None;
                             return Ok(item);
@@ -195,17 +232,18 @@ impl Shaped {
     }
 }
 
-/// What GitHub answers when it took a note and its answer was lost: no
-/// part applied, the note's part stopped on an unreadable answer.
-fn lost_answer() -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+/// What a press hears of its note after `loss`: no part applied, the note's
+/// part stopped on an answer that is lost or does not read.
+fn no_answer(loss: Loss) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
     let mut applied = Applied::default();
-    applied.stopped = Some((
-        StepPart::Note,
-        Outcome::Unavailable {
+    let why = match loss {
+        Loss::Posted => Outcome::Unavailable {
             why: Passing::Server,
             sent: Sent::Maybe,
         },
-    ));
+        Loss::PostedUnread | Loss::Unread => Outcome::Unread(tehas_ports::Unread::Malformed),
+    };
+    applied.stopped = Some((StepPart::Note, why));
     (applied, None)
 }
 
@@ -343,12 +381,20 @@ impl TicketWrites for ShapedWrites {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let loss = self.state.lose.lock().unwrap().take();
+        let unread = &self.state.unread_once_written;
+        if unread.swap(false, Ordering::SeqCst) {
+            self.state.unread.store(true, Ordering::SeqCst);
+        }
         match loss {
-            // GitHub took the note and its answer was lost, or answered
-            // nothing: either way the press keeps its cut.
-            Some(Loss::Posted) if step.note.is_some() => {
-                self.inner.apply(key, step);
-                lost_answer()
+            // The note alone: no part after it is tried without its answer.
+            Some(loss) if step.note.is_some() => {
+                if loss != Loss::Unread {
+                    let mut note = Step::default();
+                    note.note.clone_from(&step.note);
+                    note.markers.clone_from(&step.markers);
+                    self.inner.apply(key, &note);
+                }
+                no_answer(loss)
             }
             _ => self.inner.apply(key, step),
         }

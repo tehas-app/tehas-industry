@@ -20,8 +20,10 @@ export default {
     fixture: {
       command: "cargo",
       args: ["run", "--quiet", "-p", "xtask", "--", "oracle-fixture", "{scratch}"],
-      // The first group is the address the fixture serves at.
-      ready: /oracle-fixture: listening on (http:\/\/[^\s]+)/,
+      // The first group is the address the fixture serves at. The kit reads
+      // the line as it arrives, in pieces, so the pattern waits for its end:
+      // a piece may stop before the port.
+      ready: /oracle-fixture: listening on (http:\/\/\S+)\r?\n/,
     },
     page: {
       module: "./built-page.js",
@@ -36,13 +38,10 @@ export default {
       path: "/__oracle/reset",
       body: (sample) => JSON.stringify(sample ? { sample } : {}),
     },
-    // The chat's and the ticket's event streams stay open for good, so the
-    // waits do not count them as calls still out; neither does the
-    // landing's live file, which no page here opens.
-    // The events address carries its query (`?viewer=…`), so the path is
-    // what names it, with the accept header as the other half of the sign.
+    // A page's streams stay open for good, so the waits do not count them as
+    // calls still out.
     live: (url, accept) =>
       String(accept || "").toLowerCase().includes("text/event-stream") ||
-      new URL(url).pathname.endsWith("/events"),
+      /\/(events|live)$/.test(new URL(url).pathname),
   },
 };

@@ -157,6 +157,9 @@ pub struct Facts<'a> {
     /// The status was read but its planning turns were not: `turn` is then
     /// none because nothing could be said, not because no turn runs.
     pub turns_unread: bool,
+    /// The line lacks what the factory was not asked for: there was no place
+    /// for the read.
+    pub not_asked: bool,
     /// Its lines of `tehas history --json --issue N`, oldest first.
     pub history: Option<&'a [Cycle]>,
     pub pr: Option<Change<'a>>,
@@ -459,8 +462,20 @@ fn pr_link(pr: &Change<'_>, pre: &str, post: &str) -> Part {
     }
 }
 
+/// What the box says last where the factory was not asked.
+const NOT_ASKED: &str =
+    "There is no place to read the factory just now, so what it did last may be missing here.";
+
 /// The line for `f`: its stages and its box.
 pub fn line(f: &Facts<'_>) -> Line {
+    let mut line = drawn(f);
+    if f.not_asked {
+        line.detail.rows.push(vec![text(NOT_ASKED)]);
+    }
+    line
+}
+
+fn drawn(f: &Facts<'_>) -> Line {
     let r = Read {
         f,
         past: f.history.map(|lines| Past { lines }),
@@ -616,7 +631,7 @@ fn question(r: &Read<'_>) -> Line {
     if r.in_planning() {
         let row = vec![
             what("Waiting on an answer."),
-            text("The plan has one open question, in the chat below."),
+            text("The plan has one open question. Answer it."),
         ];
         return Line {
             stages: r.stages(PLAN, Mark::Now, r.last_turn()),
@@ -625,7 +640,7 @@ fn question(r: &Read<'_>) -> Line {
     }
     let row = vec![
         what("Waiting on an answer."),
-        text("The factory asks a question, in the chat below."),
+        text("The factory asks a question. Answer it."),
     ];
     Line {
         stages: r.stages(PROD, Mark::Wait, fact("waits on a person")),
@@ -719,11 +734,7 @@ fn stopped(r: &Read<'_>) -> Line {
     };
     let rows = vec![
         first,
-        vec![value(
-            "",
-            "Waits on a person:",
-            " retry or change it from the chat",
-        )],
+        vec![value("", "Waits on a person:", " retry or change it")],
     ];
     Line {
         stages: r.stages(at, Mark::Stop, under),

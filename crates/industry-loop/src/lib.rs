@@ -108,5 +108,5 @@ pub fn load_status(dir: &Path) -> Result<status::Snapshot, String> {
 }
 
 fn write_whole<T: serde::Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
-    settings::write_atomic(&dir.join(name), &serde_json::to_vec_pretty(value)?, 0o666)
+    settings::write_atomic(&dir.join(name), &serde_json::to_vec_pretty(value)?, 0o644)
 }

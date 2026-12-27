@@ -52,7 +52,7 @@ KEY=RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1
 TAG=
 # The host's programs of crates/industry/src/release-programs, in its order;
 # crates/industry-host/tests/it/host_release.rs checks that they match.
-PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright"
+PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright industry-interface"
 # Where industry workshop create takes workshop's skills from.
 SKILLS=/usr/local/share/industry/skills
 # Where the adapter host's files stand, one folder per release tag.
@@ -301,8 +301,7 @@ else
   if [ -d "$src/adapter" ]; then
     hold=$ADAPTER/.new-$version.$$
     kept=$ADAPTER/.kept-$version.$$
-    mkdir -p "$ADAPTER"
-    chmod 0755 "$ADAPTER"
+    install -d -m 0755 "$(dirname "$ADAPTER")" "$ADAPTER"
     rm -rf "$hold"
     cp -R "$src/adapter" "$hold"
     find "$hold" -type d -exec chmod 0755 {} +

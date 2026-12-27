@@ -25,7 +25,8 @@
      own foot is the shell's here: they all say the same.
 
      A sample world is chosen with ?sample=<name>, read in one place
-     ("Samples"): default, signed-out, empty-chat, unread, part-350. -->
+     ("Samples"): default, signed-out, empty-chat, unread, part-350,
+     not-a-reader. -->
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style id="css-shell">
 /* Obeya's tokens and base. The tokens are beesknees26's, as the views'. */
@@ -75,6 +76,8 @@ body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .shell-nav-btn { display: inline-flex; align-items: center; gap: 9px; padding: 8px 14px; border: 0; border-radius: 99px; background: none; font-size: 14px; font-weight: 500; color: var(--bar-quiet); text-decoration: none; white-space: nowrap; cursor: pointer; }
 .shell-nav-btn:hover, .shell-nav-btn[aria-current="page"] { background: var(--surface-quiet); color: var(--bar-text); }
 .shell-nav-btn[aria-current="page"] { background: var(--accent); color: var(--text-cool); font-weight: 600; }
+.shell-nav-of { font-size: 11px; font-weight: 500; line-height: 1.4; color: inherit; white-space: nowrap; }
+.shell-nav-btn:has(.shell-nav-of) { flex-direction: column; align-items: flex-start; gap: 0; }
 .shell-user { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--bar-text); white-space: nowrap; }
 .shell-user i { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: var(--stage-proto-soft); color: var(--stage-proto); }
 @media (max-width: 900px) { .shell-bar { gap: 16px; padding: 0 16px; } .shell-mark .shell-logo { width: 32px; height: 32px; } .shell-mark .shell-wordmark { height: 20px; } }
@@ -690,62 +693,10 @@ p.usage-unknown { margin-top: 6px; }
 .act-verb { font-size: max(var(--type-small), 12px); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-cool); }
 .act-why { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 
-/* The achievements panel. The cards are a grid of four, two where the page
-   narrows and one on a phone. The three medals keep their word beside them
-   always, so neither rests on colour, and every colour is checked against the
-   ground it actually paints on: the card's own --surface-quiet, #f7f8f5 in the
-   light theme and #141915 in the dark one. Gold, silver and bronze are 7.2:1,
-   10.1:1 and 7.7:1 light and 11.1:1, 13.7:1 and 8.1:1 dark; the line naming a
-   read that broke is 7.0:1 light and --stage-review 9.6:1 dark. All past 4.5:1,
-   the least of them gold in the light theme. */
-.ach-body { padding: 14px 20px 16px; display: grid; gap: 14px; min-width: 0; }
-.ach-switch { flex-wrap: wrap; max-width: 100%; }
-.achievements:not(.is-switched) .ach-switch { display: none; }
-.achievements.is-switched .ach-tab h3 { display: none; }
-.ach-tab { display: grid; gap: 12px; min-width: 0; }
-.ach-tab[hidden] { display: none; }
-.ach-tab h3 { margin: 2px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
-.ach-head { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
-.ach-head b { color: var(--text); }
-.ach-group { margin: 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
-.ach-count { font-weight: 500; letter-spacing: 0; color: var(--text-quiet); }
-.ach-group-wrap { display: grid; gap: 8px; min-width: 0; }
-.ach-none, .ach-more { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
-.ach-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.ach-card { display: flex; flex-direction: column; gap: 6px; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 1.33); padding: 10px 12px; min-width: 0; }
-.ach-card.is-epic { border-color: color-mix(in srgb, var(--stage-ship) 40%, var(--rule)); }
-.ach-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
-.ach-issue { font: max(var(--type-small), 12px)/1.6 var(--font-code); color: var(--text-cool); text-decoration: none; }
-a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
-.ach-name { font-size: max(var(--type-small), 13px); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
-.ach-epic, .ach-factory { font-size: max(var(--type-small), 11px); font-weight: 500; color: var(--text-quiet); background: var(--surface); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 99); padding: 1px 8px; white-space: nowrap; }
-.ach-epic { color: var(--stage-ship); }
-.ach-desc { font-size: max(var(--type-small), 12px); color: var(--text-quiet); overflow-wrap: anywhere; }
-.ach-num { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 8px; align-content: start; font-size: max(var(--type-small), 12px); }
-.ach-num dt { color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: var(--type-small); padding-top: 2px; }
-.ach-num dd { margin: 0; color: var(--text-quiet); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
-.ach-num dd b { color: var(--text); }
-/* Its own colour, not --stage-review: that is 4.16:1 on --surface-quiet in the
-   light theme, under the 4.5:1 the card's text has to hold. */
-.ach-stale { display: block; color: #7a4a12; }
-/* The cards are from the last good poll: a fetch that answered the token panel
-   but not the achievements block leaves the grid on screen, and it must not
-   read as current. Set by landing.js, so no server render carries it and the
-   dead-rule test cannot see it drawn; the client's own seam. */
-.achievements.is-stale .ach-body { opacity: 0.55; }
-/* The medal: a shape of its own, with its word beside it always. */
-.ach-mark { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: max(var(--type-small), 11px); font-weight: 500; }
-.ach-mark i { flex: none; width: 10px; height: 12px; background: currentColor; clip-path: polygon(50% 100%, 0 34%, 18% 0, 82% 0, 100% 34%); }
-.ach-gold { color: #6b4e12; }
-.ach-silver { color: #3a3f38; }
-.ach-bronze { color: #7a3f22; }
-.ach-none-mark { color: var(--text-faint); }
-
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); height: auto; padding: 14px 16px 24px; gap: 14px; }
   .layout > .panel.chat, .layout > [data-tehas-island] > .panel.chat { height: min(78vh, 680px); height: min(78dvh, 680px); }
   .cols { grid-template-columns: minmax(0, 1fr); }
-  .ach-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .landing .pair { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
@@ -776,8 +727,6 @@ a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
   .usage-note { padding: 9px 16px; }
   .usage-graph, .usage-pace { padding: 12px 16px 14px; }
   .act-body { padding: 12px 16px 14px; }
-  .ach-body { padding: 12px 16px 14px; }
-  .ach-grid { grid-template-columns: minmax(0, 1fr); }
   .usage-axis { width: 38px; }
   .landing .usage-table tr, .landing .usage-models tr { padding: 8px 0; }
   .landing .usage-table td, .landing .usage-models td { padding: 2px 0; }
@@ -920,7 +869,7 @@ a.mark { color: inherit; text-decoration: none; }
   .tk-sn b { font-size: 10px; white-space: normal; overflow-wrap: anywhere; }
 }
 
-/* The lines above the chat: worked on, or waits. */
+/* The lines above the activity: worked on, or waits. */
 .tk-banner { padding: 10px 18px; border-bottom: var(--edge) solid var(--rule); color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
 .tk-banner b { font-weight: 600; }
 .tk-banner.lock { background: var(--stage-build-soft); }
@@ -929,22 +878,16 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-banner.waits b { color: var(--stage-line); }
 .tk-banner a { color: var(--text-cool); font-weight: 600; }
 
-/* The chat: the one place to act. */
+/* The activity (.tk-chat): the presses, the history and the place to act. */
 .tk-thread { flex: 1; overflow-y: auto; padding: 16px clamp(10px, 2vw, 20px); display: flex; flex-direction: column; gap: 8px; background: var(--surface-quiet); }
 .tk-thread > :first-child { margin-top: auto; }
 .tk-empty { align-self: center; font-size: 13px; color: var(--text-quiet); text-align: center; max-width: 420px; }
 .tk-ev { align-self: center; max-width: 100%; text-align: center; font-size: 12px; color: var(--text-quiet); background: var(--surface); border: var(--frame); border-radius: 999px; padding: 2px 12px; overflow-wrap: anywhere; }
 .tk-msg { max-width: min(80%, 560px); background: var(--surface); color: var(--text); border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 8px 12px 6px; box-shadow: var(--shadow-sign); overflow-wrap: anywhere; }
 .tk-msg.me { align-self: flex-end; background: var(--accent); border-color: color-mix(in srgb, var(--good) 30%, var(--line)); border-top-right-radius: 3px; }
-.tk-msg.them { align-self: flex-start; border-top-left-radius: 3px; }
-.tk-propose { align-self: flex-start; max-width: min(80%, 560px); display: grid; gap: 4px; }
-.tk-thinking { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-quiet); padding: 2px 4px; }
 .tk-who { font-size: 12px; font-weight: 600; color: var(--text-cool); margin-bottom: 2px; }
 .tk-msg p { font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
 .tk-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-quiet); margin-top: 4px; }
-.tk-log { font: inherit; font-size: 11px; font-weight: 600; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--good); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
-.tk-log:disabled { opacity: 0.45; cursor: default; }
-.tk-nolog { font-size: 11px; color: var(--text-cool); }
 .tk-filed { color: var(--text-cool); font-weight: 600; }
 .tk-filed a { color: inherit; }
 
@@ -965,17 +908,12 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-reason { display: flex; gap: 8px; flex-wrap: wrap; }
 .tk-reason input { flex: 1 1 200px; min-width: 0; font: inherit; font-size: 13px; border: var(--frame); border-radius: var(--radius); padding: 6px 10px; background: var(--surface-quiet); color: var(--text); }
 .tk-reason button, .tk-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; white-space: nowrap; }
+.tk-row button:disabled { opacity: 0.5; cursor: default; }
 .tk-reason button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }
-.tk-walk .tk-note { flex: 1 1 100%; text-align: left; margin: 0; }
-.tk-edit { display: grid; gap: 6px; }
-.tk-edit .tk-edit-body { font-size: 13px; color: var(--text); }
-.tk-changing { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); }
-.tk-changing span { flex: 1 1 200px; min-width: 0; }
-.tk-changing button { font: inherit; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 3px 10px; background: var(--surface); color: var(--text-quiet); cursor: pointer; }
-.tk-row { display: flex; gap: 8px; align-items: flex-end; }
-.tk-row textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
+.tk-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.tk-row textarea { flex: 1 1 100%; min-width: 0; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
 /* The box grows with its text up to ten lines, then scrolls. field-sizing
-   is the browser's own: where it is missing the box stays one line and
+   is the browser's own: where it is missing the box stays two lines and
    scrolls, which is how it was. */
 .tk-row textarea { field-sizing: content; line-height: 1.45; max-height: calc(10lh + 20px); overflow-y: auto; }
 .tk-row textarea:read-only { color: var(--text-quiet); cursor: progress; }
@@ -983,18 +921,7 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-hint { font-size: 11px; color: var(--text-quiet); }
 .tk-said { font-size: 12px; color: var(--text-warm); }
 
-/* "Add to logbook": the comment to read and edit before it posts. */
-.tk-dlg { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); box-sizing: border-box; padding: 0; border: var(--frame); border-radius: calc(var(--radius) * 2); background: var(--surface); color: var(--text); }
-.tk-dlg::backdrop { background: rgb(0 0 0 / 0.45); }
-.tk-dlg-form { display: grid; gap: 10px; padding: 16px; }
-.tk-dlg-form h2 { margin: 0; font-size: 16px; }
-.tk-dlg-text { font: inherit; font-size: 14px; line-height: 1.45; min-height: 220px; max-height: 60vh; resize: vertical; border: var(--frame); border-radius: var(--radius); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
-.tk-dlg-row { display: flex; justify-content: flex-end; gap: 8px; }
-.tk-dlg-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; }
-.tk-dlg-row button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }
-.tk-dlg-row button:disabled { opacity: 0.5; cursor: default; }
-
-/* The logbook: a plain read-only list, no bubbles, no buttons. */
+/* The logbook: a plain list, no bubbles, and the box that adds to it. */
 .tk-book { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 .tk-book li { padding: 12px 18px; border-bottom: var(--edge) solid var(--rule); }
 .tk-line1 { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); margin-bottom: 3px; }
@@ -1006,7 +933,6 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-kind { font-size: 11px; font-weight: 600; color: var(--text-cool); }
 .tk-more { margin-top: 4px; font-size: 12px; color: var(--text-quiet); }
 .tk-more a { color: inherit; }
-.tk-ro { padding: 10px 18px; border-top: var(--edge) solid var(--rule); font-size: 12px; color: var(--text-quiet); background: var(--surface-quiet); }
 
 @media (max-width: 900px) {
   .tk-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1015,24 +941,12 @@ a.mark { color: inherit; text-decoration: none; }
   .tk-switch button[aria-selected="true"] { background: var(--accent); color: var(--text-cool); }
   .tk-grid[data-show="chat"] .tk-logbook, .tk-grid[data-show="logbook"] .tk-chat { display: none; }
   .tk-pane { height: calc(100dvh - 230px); min-height: 360px; }
-  .tk-msg, .tk-question, .tk-propose { max-width: 88%; }
+  .tk-msg, .tk-question { max-width: 88%; }
   .topbar .mark small, .tk-links .who { display: none; }
 }
-/* The chat holds every form it may show and the page shows the one opened:
+/* The activity holds every form it may show and the page shows the one opened:
    a hidden one stays hidden whatever its own display. */
 .tk .tk-chat [hidden] { display: none; }
-
-/* Attaching files: the button before the box, the chosen files above it
-   as chips, and a sent file in the chat as one line. */
-.tk-row .tk-attach { background: var(--surface); border-color: var(--line); color: var(--text-quiet); font-weight: 500; padding: 8px 12px; }
-.tk-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.tk-files li { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 2px 4px 2px 10px; background: var(--surface-quiet); }
-.tk-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.tk-chip-size { color: var(--text-quiet); white-space: nowrap; }
-.tk-files button { font: inherit; line-height: 1; border: 0; border-radius: 999px; width: 22px; height: 22px; background: transparent; color: var(--text-quiet); cursor: pointer; }
-.tk-files button:hover { background: var(--surface); color: var(--text); }
-.tk-file .tk-chip { margin: 0; overflow-wrap: anywhere; }
-.tk-file .tk-chip span { color: var(--text-quiet); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -1089,7 +1003,7 @@ a.mark { color: inherit; text-decoration: none; }
 const NOW = 1793280000;
 const VERSION = "2.0.0-rc.1";
 const OBEYA_PROTOTYPE = "https://github.com/tehas-app/tehas-annex-obeya/blob/main/prototype/index.html";
-const SAMPLES = ["default", "signed-out", "empty-chat", "unread", "part-350"];
+const SAMPLES = ["default", "signed-out", "empty-chat", "unread", "part-350", "not-a-reader"];
 const SAMPLE = (() => {
   const m = /[?&]sample=([^&#]*)/.exec(location.search);
   let name = "default";
@@ -1114,8 +1028,8 @@ function world(sample) {
       { name: "acme-api", waiting: false, repo: "acme/acme-api", origin: "acme-api" },
       { name: "acme-web", waiting: true, repo: "acme/acme-web", origin: "acme-web" },
     ],
+    // The factories that Obeya's room opens for.
     obeya: ["acme-web"],
-    obeyaUrl: "http://obeya.example.org",
     status: {
       at: NOW - 12,
       pools: [
@@ -1146,14 +1060,6 @@ function world(sample) {
       { at: NOW - 3600, factory: "acme-web", issue: 3, verb: "asked", detail: "It needs approval before it is built: the plan touches the payment step." },
       { at: NOW - 7200, factory: "acme-api", issue: 0, verb: "held", detail: "The pool is full; acme-web goes first by priority." },
     ],
-    achievements: {
-      head: { epics: 1, tickets: 2, hours: 5.5, tokens: { output: 120000, input: 980000 }, success: 92 },
-      epics: [{ factory: "acme-web", issue: 20, title: "Checkout rework", epic: true, parts_done: 2, parts: 2, description: "The cart and the payment step are reworked together, so the totals are worked out once.", hours: 4.0, parts_per_day: 3.0, success: 100, mark: "Gold", tokens: { output: 90000, input: 700000 }, closed_at: NOW - 27 * 3600 }],
-      tickets: [
-        { factory: "acme-web", issue: 21, title: "Cart totals", epic: false, description: "Totals are worked out once, in one place.", hours: 2.5, throughput: 64, lines: 160, success: 90, mark: "Silver", tokens: { output: 20000, input: 180000 }, closed_at: NOW - 49 * 3600 + 1800 },
-        { factory: "acme-web", issue: 22, title: "Payment step", epic: false, description: "", hours: 1.5, throughput: 12, lines: 18, success: 80, mark: "Bronze", tokens: null, closed_at: NOW - 4 * 86400 },
-      ],
-    },
     endpoints: [{ pool: "main", url: "http://gateway.example.org/main/v1", models: ["m", "large"] }],
     // The chat: each factory's queue, its lines and what waits on the administrator.
     presence: { here: 1, holder: "snap-person", you: "snap-person" },
@@ -1189,12 +1095,9 @@ function world(sample) {
         factory: "acme-web", issue: 1, title: "Add the snapshot", url: "https://github.com/acme/acme-web/issues/1", you: "snap-person",
         state: { says: "In tehas:p-production", tone: "build" }, lock: null, waits: null,
         actions: [{ kind: "hold", text: "Hold", enabled: true }],
-        walk: { may_withdraw: false, may_change: true },
-        assistant: { on: true, thinking: false },
         chat: [
           { kind: "line", text: "Blueprint approved by snap-person.", at: NOW - 5400 },
-          { kind: "say", id: 11, who: "snap-person", text: "Does the snapshot cover the chat page too?", at: NOW - 4000 },
-          { kind: "assistant", id: 12, html: "<p>Yes. The blueprint names the chat page, the landing page and the ticket page.</p>", at: NOW - 3990, may_log: true },
+          { kind: "press", id: 11, who: "snap-person", text: "snap-person moved this to the top of the queue.", at: NOW - 4000 },
         ],
         logbook: [
           { who: "snap-person", kind: "opened", at: NOW - 86400, url: "https://github.com/acme/acme-web/issues/1", html: "<p>Every page the workshop serves gets a snapshot test.</p>", more: 0 },
@@ -1235,6 +1138,8 @@ function world(sample) {
     ],
   };
   if (sample === "signed-out") w.login = null;
+  // The factories whose repository the person may not read (#2943).
+  w.hidden = sample === "not-a-reader" ? ["acme-api"] : [];
   if (sample === "empty-chat") {
     for (const f of w.chat) f.waiting = false;
     w.queues["acme-web"] = { order: { priority: [], epics: [], loose: [] }, view: { epics: {}, loose: {} }, next: [], held: {}, paused: null };
@@ -1249,7 +1154,6 @@ function world(sample) {
   if (sample === "unread") {
     w.status = null;
     w.activity = null;
-    w.achievements = null;
   }
   return w;
 }
@@ -1303,7 +1207,7 @@ const img = (html) => html.replace(/src="\/favicon\.svg"/g, `src="${LOGO}"`).rep
 
 // ---- Landing ----
 // pages::landing and its panels (pages.rs, alerts.rs, record.rs,
-// liveness_panel.rs, activity_panel.rs, achievements_panel.rs, usage.rs),
+// liveness_panel.rs, activity_panel.rs, usage.rs),
 // as the server writes them.
 function issueLink(cls, factory, n) {
   return W.repos[factory]
@@ -1323,9 +1227,8 @@ function factoryRow(f) {
   const problem = f.problem ? `<span class="problem">${esc(f.problem)}</span>` : "";
   let links = `<a href="//${e}.${esc(W.domain)}/" target="_blank" rel="noopener">dashboard ↗</a>`;
   if (W.chat.some((c) => c.name === f.name)) links += `<a href="#/chat/${e}">chat</a>`;
-  // Into Obeya, on its own site: the build links there, and the room's
-  // stub is the shell's Room entry, not this link (#2098).
-  if (W.obeya.includes(f.name)) links += `<a href="${W.obeyaUrl}/f/${e}/" target="_blank" rel="noopener">Obeya ↗</a>`;
+  // Obeya's room for the factory, a page of this site, where it opens.
+  if (W.obeya.includes(f.name)) links += `<a href="#/v/obeya/room?factory=${e}">Obeya</a>`;
   if (W.known.includes(f.name)) links += `<a href="#/factory/${e}">tokens</a>`;
   return `<tr><td data-label="Factory"><b>${e}</b>${problem}</td><td data-label="Tag">${tag}</td><td data-label="Priority">${esc(f.priority)}</td><td data-label="Running">${f.running}</td><td data-label="Allowance">${allowance(f)}</td><td data-label="Links">${links}</td></tr>\n`;
 }
@@ -1396,50 +1299,6 @@ function activityPanel() {
   for (const f of names) out += tab(f, f);
   return out + "</div></section>\n";
 }
-function achievementsBody(only) {
-  const a = W.achievements;
-  if (!a) return "<p class=\"lede pad\">The achievements have not been read yet. Each factory's closed issues and history are read every 10 minutes.</p>\n";
-  const names = only ? [only] : factoryNames();
-  const tabs = only ? [{ key: only, name: only }] : [{ key: "", name: "All" }, ...names.map((n) => ({ key: n, name: n }))];
-  let out = "<div class=\"ach-body\">\n";
-  if (!only && names.length > 1) {
-    out += "<fieldset class=\"usage-switch ach-switch\"><legend>Factory</legend><label><input type=\"radio\" name=\"achievements\" value=\"\" checked>All</label>";
-    for (const f of names) out += `<label><input type="radio" name="achievements" value="${esc(f)}">${esc(f)}</label>`;
-    out += "</fieldset>\n";
-  }
-  const card = (c, tab) => {
-    let o = `<li class="ach-card${c.epic ? " is-epic" : ""}"><p class="ach-title">${issueLink("ach-issue", c.factory, c.issue)}<b class="ach-name">${esc(c.title)}</b>`;
-    if (c.epic) o += `<span class="ach-epic">epic, ${c.parts_done} of ${c.parts} parts</span>`;
-    if (!tab) o += `<span class="ach-factory">${esc(c.factory)}</span>`;
-    o += "</p>\n";
-    if (c.description) o += `<p class="ach-desc">${esc(c.description)}</p>\n`;
-    o += "<dl class=\"ach-num\">";
-    if (c.hours != null) o += `<dt>Active</dt><dd><b>${c.hours.toFixed(1)} h</b></dd>`;
-    const under = c.epic ? `${c.parts_done} of ${c.parts} parts in ${c.hours.toFixed(1)} h` : `${c.lines} lines in ${c.hours.toFixed(1)} h`;
-    if (c.parts_per_day != null) o += `<dt>Throughput</dt><dd><b>${c.parts_per_day.toFixed(1)}</b> parts/day <span class="quiet">${under}</span></dd>`;
-    else if (c.throughput != null) o += `<dt>Throughput</dt><dd><b>${c.throughput}</b> lines/h <span class="quiet">${under}</span></dd>`;
-    if (c.success != null) o += `<dt>Success</dt><dd><b>${c.success}%</b><span class="ach-mark ach-${c.mark.toLowerCase()}"><i aria-hidden="true"></i>${c.mark}</span></dd>`;
-    if (c.tokens) o += `<dt>Tokens</dt><dd>${fmt(c.tokens.output)} output, ${fmt(c.tokens.input)} input</dd>`;
-    o += `<dt>Closed</dt><dd>${whenTag(c.closed_at)}</dd></dl>\n</li>\n`;
-    return o;
-  };
-  const group = (one, name, cards, tab) => {
-    const many = one.toLowerCase() + "s";
-    if (!cards.length) return `<div class="ach-group-wrap"><h4 class="ach-group">${name}</h4><p class="ach-none">No ${many} finished in the last 7 days.</p></div>\n`;
-    return `<div class="ach-group-wrap"><h4 class="ach-group">${name} <span class="ach-count">${cards.length}</span></h4>\n<ul class="ach-grid">\n${cards.map((c) => card(c, tab)).join("")}</ul></div>\n`;
-  };
-  for (const t of tabs) {
-    const mine = (c) => !t.key || c.factory === t.key;
-    const epics = a.epics.filter(mine), tickets = a.tickets.filter(mine);
-    const h = a.head;
-    const head = epics.length + tickets.length
-      ? `<p class="ach-head"><b>${epics.length}</b> ${epics.length === 1 ? "epic" : "epics"} and <b>${tickets.length}</b> ${tickets.length === 1 ? "ticket" : "tickets"} finished, <b>${h.hours.toFixed(1)}</b> active hours, <b>${fmt(h.tokens.output + h.tokens.input)}</b> tokens for the 7 days (${fmt(h.tokens.output)} output, ${fmt(h.tokens.input)} input), <b>${h.success}%</b> of cycles went through.</p>\n`
-      : `<p class="ach-head">${esc(t.name)} has not been read yet: its closed issues and its history are read every 10 minutes.</p>\n`;
-    out += `<div class="ach-tab" data-tab="${esc(t.key)}">${only ? "" : `<h3>${esc(t.name)}</h3>\n`}${head}${group("Epic", "Epics", epics, t.key)}${group("Ticket", "Tickets", tickets, t.key)}</div>\n`;
-  }
-  return out + "</div>\n";
-}
-const achievementsPanel = (only) => `<section class="panel achievements" id="achievements"><div class="panel-head"><h2>Achievements</h2><span>What the factories finished in the last 7 days</span></div>\n${achievementsBody(only)}</section>\n`;
 const usageSection = (panel) => `<section class="panel usage" id="usage"><p class="usage-note" id="usage-offline" hidden>This page cannot reach the server. These numbers are not updating.</p><div id="usage-body">${panel}</div></section>\n`;
 function endpointsPanel() {
   if (!W.endpoints.length) return "";
@@ -1484,7 +1343,7 @@ function drawLanding(root) {
   body += usageSection(USAGE_PANEL);
   const line = linePanel(s), live = livenessPanel(s);
   body += line && live ? `<div class="pair">\n${line}${live}</div>\n` : line + live;
-  body += activityPanel() + achievementsPanel(null) + endpointsPanel() + featuresPanel(s) + diskPanel(s);
+  body += activityPanel() + endpointsPanel() + featuresPanel(s) + diskPanel(s);
   const title = W.domain;
   document.title = title;
   root.innerHTML = img(`<header class="topbar">
@@ -1497,20 +1356,18 @@ ${body}
 </main>`);
   switches(root);
 }
-// The activity and achievements panels show one factory at a time once the
-// page's script runs (landing.js); without it every view shows.
+// The activity panel shows one factory at a time once the page's script
+// runs (landing.js); without it every view shows.
 function switches(root) {
-  for (const [panel, tab] of [[".activity", ".act-tab"], [".achievements", ".ach-tab"]]) {
-    const p = root.querySelector(panel);
-    if (!p || !p.querySelector("fieldset")) continue;
-    p.classList.add("is-switched");
-    const show = () => {
-      const on = p.querySelector("fieldset input:checked");
-      for (const t of p.querySelectorAll(tab)) t.hidden = t.dataset.tab !== (on ? on.value : "");
-    };
-    p.addEventListener("change", show);
-    show();
-  }
+  const p = root.querySelector(".activity");
+  if (!p || !p.querySelector("fieldset")) return;
+  p.classList.add("is-switched");
+  const show = () => {
+    const on = p.querySelector("fieldset input:checked");
+    for (const t of p.querySelectorAll(".act-tab")) t.hidden = t.dataset.tab !== (on ? on.value : "");
+  };
+  p.addEventListener("change", show);
+  show();
 }
 
 // ---- Sign-in ----
@@ -1728,38 +1585,26 @@ function tkProgress(v) {
   }
   return out + "</div></section>";
 }
-function tkLogButton(row, v) {
-  return `<button class="tk-log" type="button" data-log="${row.id}"${row.kind === "say" ? " data-mine" : ""} data-text="${esc(row.text || "")}"${v.lock ? " disabled" : ""} title="${esc(v.lock || "Read and edit it, then post it to the ticket on GitHub as you")}">Add to logbook</button>`;
-}
 function tkChat(v) {
   const n = v.issue;
-  let out = `<section class="tk-pane tk-chat" data-part="chat" aria-label="Your chat"><div class="tk-ph"><h2>Your chat about #${n}</h2><span>only you see this</span></div>`;
-  if (v.lock) out += `<div class="tk-banner lock" role="status"><b>Being worked on. </b>${esc(v.lock)} You can still talk here.</div>`;
+  let out = `<section class="tk-pane tk-chat" data-part="chat" aria-label="Activity"><div class="tk-ph"><h2>Activity on #${n}</h2><span>presses and history</span></div>`;
+  if (v.lock) out += `<div class="tk-banner lock" role="status"><b>Being worked on. </b>${esc(v.lock)}</div>`;
   out += "<div class=\"tk-thread\" aria-live=\"polite\">";
-  out += `<div class="tk-msg them tk-opening" hidden><p>Filed as #${n}. Nothing is being worked on yet.</p>${v.walk.may_change ? "<div class=\"tk-choices\"><button class=\"tk-choice\" type=\"button\" data-open=\"change\">Change it</button></div>" : ""}</div>`;
-  if (!v.chat.length) out += `<p class="tk-empty">Only you see this chat.${v.assistant.on ? " Ask the assistant anything about it." : ""} Write a note, then press "Add to logbook" on it to post it to #${n} as you.</p>`;
+  if (!v.chat.length) out += "<p class=\"tk-empty\">No presses and no history yet.</p>";
   for (const row of v.chat) {
     const at = `<span data-when="${row.at}"></span>`;
     if (row.kind === "line") out += `<div class="tk-ev">${esc(row.text)} · ${at}</div>`;
-    else if (row.kind === "assistant") out += `<div class="tk-msg them"><div class="tk-who">Assistant</div><div class="md tk-md">${row.html}</div><div class="tk-meta">${at}${row.may_log ? tkLogButton(row, v) : ""}</div></div>`;
-    else out += `<div class="tk-msg me"><div class="tk-who">${esc(row.who)}</div><p>${esc(row.text)}</p><div class="tk-meta">${at}${tkLogButton(row, v)}</div></div>`;
+    else out += `<div class="tk-msg me"><div class="tk-who">${esc(row.who)}</div><p>${esc(row.text)}</p><div class="tk-meta">${at}</div></div>`;
   }
   out += "</div><div class=\"tk-compose\">";
   out += `<div class="tk-quick" role="toolbar" aria-label="Actions on #${n}">`;
-  if (v.walk.may_change) out += "<button type=\"button\" data-kind=\"change\" data-open=\"change\">Change it</button>";
   for (const a of v.actions) out += `<button type="button" data-kind="${esc(a.kind)}"${a.kind === "hold" ? " data-open=\"hold\"" : ""}>${esc(a.text)}</button>`;
   out += "</div>";
-  if (v.walk.may_change) out += "<div class=\"tk-changing\" data-form=\"change\" role=\"status\" hidden><span>Say what to change. The assistant shows you the new title and text, and nothing is saved until you press \"Save to GitHub\".</span><button type=\"button\" class=\"quiet\" data-close>Not now</button></div>";
   if (v.actions.some((a) => a.kind === "hold")) out += "<form class=\"tk-reason\" data-form=\"hold\" hidden><input type=\"text\" maxlength=\"300\" placeholder=\"Why is it held?\" aria-label=\"Why is it held?\"><button type=\"submit\">Hold</button><button type=\"button\" class=\"quiet\" data-close>Not now</button></form>";
-  const asks = `Message about #${n}`;
-  const attach = v.assistant.on ? "<input type=\"file\" class=\"tk-file-input\" multiple hidden><button type=\"button\" class=\"tk-attach\" data-attach title=\"Attach files: text, PDF, Office, OpenDocument or images\" aria-label=\"Attach files\">Attach</button>" : "";
-  out += `<ul class="tk-files" aria-label="Files to send" hidden></ul><div class="tk-row">${attach}<textarea rows="1" placeholder="${asks}" aria-label="${asks}" data-ask="${asks}"${v.walk.may_change ? ` data-change="What should change in #${n}?"` : ""}></textarea><button type="button" data-send>Send</button></div><div class="tk-said" role="alert" hidden></div>`;
-  const hint = v.lock ? "Locked while the work runs: logging opens again when it stops."
-    : `Messages stay in the chat. Press "Add to logbook" on one to post it to #${n} as you.${v.assistant.on ? " Attached files are read for the assistant and never go to the logbook." : ""}`;
-  return out + `<div class="tk-hint">${esc(hint)}</div></div></section>`;
+  return out + "<div class=\"tk-said\" role=\"alert\" hidden></div></div></section>";
 }
 function tkLogbook(v) {
-  let out = `<section class="tk-pane tk-logbook" data-part="logbook" data-count="${v.logbook.length}" aria-label="Logbook"><div class="tk-ph"><h2>Logbook</h2><span>the record on GitHub · read only</span></div><ul class="tk-book">`;
+  let out = `<section class="tk-pane tk-logbook" data-part="logbook" data-count="${v.logbook.length}" aria-label="Logbook"><div class="tk-ph"><h2>Logbook</h2><span>the record on GitHub</span></div><ul class="tk-book">`;
   for (const e of v.logbook) {
     const what = e.kind === "opened" ? " opened the issue" : e.kind ? ` <span class="tk-kind">${esc(e.kind)}</span>` : "";
     out += `<li><div class="tk-line1"><span><b>${esc(e.who)}</b>${what}</span><a href="${esc(e.url)}" rel="noreferrer" data-when="${e.at}"></a></div>`;
@@ -1767,7 +1612,9 @@ function tkLogbook(v) {
     if (e.more > 0) out += `<div class="tk-more"><a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">${e.more} more characters on GitHub ↗</a></div>`;
     out += "</li>";
   }
-  return out + "</ul><div class=\"tk-ro\">A reference: every entry is a comment on GitHub. Entries come from the chat, one press each.</div></section>";
+  const hint = v.lock ? "Locked while the work runs: the logbook opens again when it stops." : `It posts a comment to #${v.issue} on GitHub as you.`;
+  out += `</ul><div class="tk-compose tk-add"><div class="tk-row"><textarea rows="2" placeholder="Write a comment" aria-label="Comment for the logbook" data-max="60000"></textarea><button type="button" data-add${v.lock ? ` disabled data-shut title="${esc(v.lock)}"` : ""}>Add to logbook</button></div>`;
+  return out + `<div class="tk-said" role="alert" hidden></div><div class="tk-hint">${esc(hint)}</div></div></section>`;
 }
 function drawTicket(root, route) {
   const v = W.tickets[route.factory + "/" + route.n];
@@ -1780,7 +1627,7 @@ function drawTicket(root, route) {
 <main id="ticket" class="tk" data-factory="${esc(v.factory)}" data-issue="${v.issue}" data-login="${esc(W.login)}" data-api="/api/${esc(v.factory)}/ticket/${v.issue}">
   ${tkHead(v)}
   ${tkProgress(v)}
-  <div class="tk-switch" role="tablist"><button type="button" role="tab" data-show="chat" aria-selected="true">Chat</button><button type="button" role="tab" data-show="logbook" aria-selected="false">Logbook (${v.logbook.length})</button></div>
+  <div class="tk-switch" role="tablist"><button type="button" role="tab" data-show="chat" aria-selected="true">Activity</button><button type="button" role="tab" data-show="logbook" aria-selected="false">Logbook (${v.logbook.length})</button></div>
   <div class="tk-grid" data-show="chat">
     ${tkChat(v)}
     ${tkLogbook(v)}
@@ -1791,7 +1638,7 @@ function drawTicket(root, route) {
 
 // ---- Factory ----
 // pages::factory (factory.html): the factory's name, its Milestones link
-// when it is managed, its token panel and its achievements.
+// when it is managed, and its token panel.
 function drawFactory(root, route) {
   const name = route.factory;
   if (!W.known.includes(name)) return drawMissing(root);
@@ -1799,7 +1646,7 @@ function drawFactory(root, route) {
   const milestones = W.milestones[name] ? `<p class="lede"><a href="#/factory/${esc(name)}/milestones">Milestones</a></p>` : "";
   root.innerHTML = `<main class="landing">
 <h1 class="factory-name">${esc(name)}</h1>
-${milestones}${usageSection(FACTORY_USAGE_PANEL)}${achievementsPanel(name)}
+${milestones}${usageSection(FACTORY_USAGE_PANEL)}
 </main>`;
 }
 
@@ -1921,15 +1768,22 @@ ${frame ? `<h1 class="factory-name">${e} · Releases</h1>
 function drawRoom(root) {
   document.title = "Room · tehas industry";
   root.innerHTML = `<main class="landing">
-<section class="panel room-stub"><div class="panel-head"><h2>Obeya's room</h2></div>
-<p class="lede pad">The room is kept in Obeya. It is not available here yet.</p>
-<p class="lede pad"><a href="${OBEYA_PROTOTYPE}" target="_blank" rel="noopener">Open Obeya's prototype ↗</a></p></section>
+<section class="panel room-stub"><div class="panel-head"><h2>Room</h2></div>
+<p class="lede pad">An annex keeps the room. It is not available here yet.</p>
+<p class="lede pad"><a href="${OBEYA_PROTOTYPE}" target="_blank" rel="noopener">Open a prototype ↗</a></p></section>
 </main>`;
 }
 // What the server answers for an address it does not know.
 function drawMissing(root) {
   document.title = "Not found";
   root.innerHTML = "<main class=\"landing\"><p class=\"lede\">Not found.</p></main>";
+}
+
+// What the server answers for a factory whose repository the person may not
+// read: the refusal alone, and nothing of the factory (#2943).
+function drawRefused(root) {
+  document.title = "Not a reader";
+  root.innerHTML = "<main class=\"landing\"><p class=\"lede\">Your account cannot read this factory's repository.</p></main>";
 }
 
 // ---- Addresses ----
@@ -1950,7 +1804,7 @@ function parseRoute(text) {
   const name = (s) => { try { return decodeURIComponent(s); } catch (_) { return ""; } };
   if (path === "" || path === "/") r.view = "landing";
   else if (path === "/signin") r.view = "signin";
-  else if (path === "/room") r.view = "room";
+  else if (path === "/room" || path === "/v/obeya/room") r.view = "room";
   else if ((m = path.match(/^\/chat(?:\/([^/]+)(?:\/([1-9]\d{0,8}))?)?\/?$/))) { r.view = "chat"; r.factory = m[1] ? name(m[1]) : null; r.seq = m[2] ? +m[2] : null; }
   else if ((m = path.match(/^\/f\/([^/]+)\/t\/([1-9]\d{0,8})\/?$/))) { r.view = "ticket"; r.factory = name(m[1]); r.n = +m[2]; }
   else if ((m = path.match(/^\/factory\/([^/]+)\/(milestones|releases)\/?$/))) { r.view = m[2]; r.factory = name(m[1]); }
@@ -1988,10 +1842,10 @@ const PER_FACTORY = ["factory", "releases"];
 const SHEETS = {
   landing: ["pages", "industry", "chat"], signin: ["pages", "industry", "chat"], chat: ["pages", "kit", "industry", "chat"],
   ticket: ["pages", "industry", "chat", "ticket"], factory: ["pages", "industry", "chat"], milestones: ["pages", "industry", "chat"],
-  releases: ["pages", "industry", "chat"], room: ["pages", "industry", "chat"], missing: ["pages", "industry", "chat"],
+  releases: ["pages", "industry", "chat"], room: ["pages", "industry", "chat"], missing: ["pages", "industry", "chat"], refused: ["pages", "industry", "chat"],
 };
 const DRAW = { landing: drawLanding, signin: drawSignin, chat: drawChat, ticket: drawTicket, factory: drawFactory,
-  milestones: (root, r) => drawMilestones(root, r, false), releases: (root, r) => drawMilestones(root, r, true), room: drawRoom, missing: drawMissing };
+  milestones: (root, r) => drawMilestones(root, r, false), releases: (root, r) => drawMilestones(root, r, true), room: drawRoom, missing: drawMissing, refused: drawRefused };
 // A new view is a step in the history.
 function go(href) {
   try { history.pushState(null, "", "#" + href); } catch (_) { /* no history here */ }
@@ -2014,7 +1868,9 @@ function drawShell(r) {
   const parts = !W.login || r.view === "signin" ? [] :
     W.views.filter((v) => !core.some((e) => e.label === v.label && e.href === v.href));
   const shown = [...core, ...parts].sort(byOrder);
-  nav.replaceChildren(...shown.map(({ label, href, view }) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
+  // A part's entry says whose it is, under its title.
+  nav.replaceChildren(...shown.map(({ label, href, view, part }) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null },
+    label, ...(part === CORE ? [] : [" ", el("small", { class: "shell-nav-of", text: "from " + part })]))));
   const user = $("shell-user");
   user.replaceChildren(...(W.login ? [el("i", { text: W.login[0].toUpperCase() }), W.login] : []));
   for (const s of document.querySelectorAll("style[id^=css-]")) {
@@ -2030,7 +1886,7 @@ function applyRoute(r) {
   const root = $("view");
   // The chat opens the tab it had open, else the first: its address names it.
   if (r.view === "chat" && !r.factory && W.chat.length) r.factory = chatState.current || W.chat[0].name;
-  const shown = !W.login && r.view !== "room" ? "signin" : r.view;
+  const shown = !W.login && r.view !== "room" ? "signin" : W.hidden.includes(r.factory) ? "refused" : r.view;
   root.dataset.view = shown;
   drawShell(r);
   DRAW[shown](root, r);
@@ -2091,7 +1947,6 @@ document.addEventListener("click", (e) => {
       b.textContent = d.hidden ? "Show status" : "Hide status";
       return;
     }
-  }
   }
 });
 document.addEventListener("submit", (e) => {

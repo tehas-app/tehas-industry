@@ -24,13 +24,8 @@
 //! tokens look like, from the vetted list it took, and refuses a list whose
 //! shapes would blind the mask before it writes anything. Every check
 //! refuses that file when the list gives another. Commit the two together.
-//! `cargo xtask web` writes the `assets.rs` of the workshop,
-//! naming each script and style by a hash of its bytes;
-//! `cargo xtask web check` fails when one is not the one it would write.
-//! Both then check the scripts' types with the pinned `tsc`, when it is
-//! there.
 //! `cargo xtask surface` writes the surface list of the line this tree is
-//! on, `api/surface-2.2.txt` here, the public names of industry 2.2, from
+//! on, `api/surface-2.3.txt` here, the public names of industry 2.3, from
 //! the code; `cargo xtask surface check` fails when the file is not what
 //! it would write.
 //! `cargo xtask api-versions` writes the record of each served API's
@@ -56,10 +51,18 @@
 //! each loaded factory's pushed form into `<out>/<factory>/`
 //! ([`xtask::config_check`]); it exits 78 when `--render` has no
 //! value, or names a path inside the checkout or one that is not empty.
-//! `cargo xtask hop` runs industry's signed v2.0.0 release, kept in
-//! `~/.cache/tehas-industry-hop` by tag, on the settings of each state of
-//! deploy/README.md, "Obeya from 2.0", and fails when it does not read
-//! them as the guide says (#2335). It needs the network the first time.
+//! `cargo xtask hop` runs industry's signed releases, kept in
+//! `~/.cache/tehas-industry-hop` by tag: the 2.0 one on the settings of each
+//! state of deploy/README.md, "Obeya from 2.0", which it must read as the
+//! guide says (#2335), the 2.1 one on a host's settings, whose state
+//! this tree's programs then go on from (tehas-app/tehas-interface#24), and
+//! the 2.2 one the same with two factories, and then back to 2.2 and forward
+//! again. `cargo xtask hop 2.1 2.2` runs those it names, side by side. Each
+//! needs the network the first time.
+//! `cargo xtask pins` is a check before a release is tagged: whatever this
+//! tree pins holds the newest published patch of the line before it, asked
+//! of the pinned repositories' own history ([`pins`]). It needs the network.
+//! `cargo xtask pins <checkout>` asks it of another checkout.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -75,13 +78,17 @@ use std::process::ExitCode;
 /// library surface.
 mod oracle;
 
-/// The 2.0 program on the states of the guide from 2.0: a gate step of
-/// `scripts/verify.sh`, binary-only like the oracle's fixture.
+/// The released programs a host upgrades from, on settings and state this
+/// tree reads too: a gate step of `scripts/verify.sh`, binary-only like the
+/// oracle's fixture.
 mod hop;
 
 /// The served APIs' records: `api-versions` and its check, binary-only
 /// like the two above, so the records add nothing to xtask's library.
 mod api_versions;
+
+/// The check of the pins before a tag, binary-only like the ones above.
+mod pins;
 
 use xtask::{
     ADAPTER_PIN, Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, adapter_pin_refused,
@@ -98,11 +105,11 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas kit <tehas checkout> [<commit>]
        cargo xtask tehas front <tag>
        cargo xtask tehas adapter <tag>
-       cargo xtask web [check]
        cargo xtask surface [check]
        cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
-       cargo xtask hop
+       cargo xtask hop [2.0] [2.1] [2.2]
+       cargo xtask pins [<checkout>]
        cargo xtask quick [base]
        cargo xtask changed <base>
        cargo xtask oracle-fixture <scratch-dir>";
@@ -126,14 +133,14 @@ fn main() -> ExitCode {
         ["tehas", "adapter", tag] => adapter_to_pin(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
         ["tehas", "kit", checkout, commit] => kit_to_vendor(checkout, Some(commit)),
-        ["web"] => web(false),
-        ["web", "check"] => web(true),
         ["surface"] => surface(false),
         ["surface", "check"] => surface(true),
         ["api-versions"] => api_versions(false),
         ["api-versions", "--rewrite"] => api_versions(true),
         ["api-versions", "check"] => api_versions_check(),
-        ["hop"] => hop::run(),
+        ["hop", from @ ..] if from.iter().all(|f| hop::HOPS.contains(f)) => hop::run(from),
+        ["pins"] => pins::run(&root()),
+        ["pins", checkout] => pins::run(std::path::Path::new(checkout)),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         ["changed", base] => changed(base),
@@ -363,39 +370,6 @@ fn check_for(base: &str) -> Result<(), String> {
     }
 }
 
-/// Writes each crate's `assets.rs`, or with `check` only compares them.
-fn web(check: bool) -> Result<(), String> {
-    let root = root();
-    let mut stale = Vec::new();
-    for target in &xtask::web::TARGETS {
-        let want = xtask::web::text(&root, target)?;
-        let path = root.join(target.generated);
-        let have = std::fs::read_to_string(&path).unwrap_or_default();
-        if have == want {
-            println!("{} is current", target.generated);
-        } else if check {
-            stale.push(target.generated);
-        } else {
-            std::fs::write(&path, want).map_err(|e| format!("{}: {e}", path.display()))?;
-            println!("wrote {}", target.generated);
-        }
-    }
-    if !stale.is_empty() {
-        return Err(format!("{} stale: run cargo xtask web", stale.join(", ")));
-    }
-    use xtask::types::{TSC_VAR, TSC_VERSION, check_targets, find_tsc};
-    match find_tsc()? {
-        Some(tsc) => {
-            check_targets(&tsc, &root, &xtask::web::TARGETS)?;
-            println!("the scripts pass the type check (tsc {TSC_VERSION})");
-        }
-        None => println!(
-            "type check skipped: no tsc {TSC_VERSION}; name one in {TSC_VAR} or put it on PATH"
-        ),
-    }
-    Ok(())
-}
-
 /// Writes the surface list of the line this tree is on, or with `check`
 /// only compares it.
 fn surface(check: bool) -> Result<(), String> {
@@ -451,8 +425,6 @@ fn api_versions_check() -> Result<(), String> {
     }
 }
 
-/// The light check: format, clippy, and the tests of what changed since the
-/// point where this branch left `base`, committed or not.
 /// `oracle-fixture <scratch-dir>`: the oracle's built-pages fixture, the
 /// workshop's own router served in process and seeded with the sample
 /// world. It answers until the kit ends it.
@@ -507,6 +479,8 @@ fn changed(base: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The light check: format, clippy, and the tests of what changed since the
+/// point where this branch left `base`, committed or not.
 fn quick(base: &str) -> Result<(), String> {
     use std::process::Command;
     use xtask::quick::{BUILD, Tests, executables, package_name, package_of, tests_for};

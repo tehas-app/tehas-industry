@@ -1,7 +1,6 @@
 //! What the pages that show every factory say to whom: the landing page,
 //! its usage file and its stream, and the chat's list. Each shows the
-//! factories the person may read. The bar names every factory to whoever is
-//! signed in.
+//! factories the person may read, and so does the bar.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -37,6 +36,9 @@ pub(crate) const SHUT: &str = "acme-shut";
 pub(crate) const ALONE: &str = "acme-alone";
 const SAID: &str = "Industry is still finding out which factories you may read. \
                     What is missing comes by itself.";
+
+/// A press on a ticket that any reader may make.
+const NOTE: &str = r#"{"kind":"log","text":"Noted."}"#;
 
 /// How the code host answers a person's read of the private repository.
 #[derive(Clone)]
@@ -85,6 +87,17 @@ impl Host {
     fn asked(&self, p: &Person) -> usize {
         let all = self.asked.lock().unwrap();
         all.iter().filter(|a| **a == actor(p)).count()
+    }
+
+    /// Waits until it is asked with the sign-in of `p`.
+    async fn until_asked(&self, p: &Person) {
+        let asked = async {
+            while self.asked(p) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let asked = tokio::time::timeout(Duration::from_secs(10), asked).await;
+        asked.expect("the code host is not asked with this sign-in");
     }
 
     fn answer(&self, by: &Actor) -> Option<Outcome> {
@@ -325,7 +338,7 @@ impl Rig {
         page
     }
 
-    /// What of it is not the bar, which names every factory.
+    /// What of it is not the bar.
     async fn cards(&self, who: &Person) -> String {
         beside_the_bar(&self.page(who).await)
     }
@@ -333,7 +346,7 @@ impl Rig {
 
 /// `page` without the shell's bar.
 pub(crate) fn beside_the_bar(page: &str) -> String {
-    let (before, rest) = page.split_once("<header class=\"shell-bar\">").unwrap();
+    let (before, rest) = page.split_once("<header class=\"shell-bar\"").unwrap();
     let (_, after) = rest.split_once("</header>").unwrap();
     format!("{before}{after}")
 }
@@ -411,6 +424,7 @@ fn status(now: i64) -> wire::View {
         view_list_at: None,
         plugins: Vec::new(),
         plugins_fault: None,
+        door_fault: None,
     };
     let mut annexes = vec![annex("yard".into(), &all)];
     annexes.extend(all.map(|f| annex(format!("annex {}", word(f)), &[f])));
@@ -523,40 +537,20 @@ impl Rig {
         let now = seconds_now();
         self.app.set_status(status(now));
         self.app.set_usage(usage(now), now).unwrap();
-        self.app.board().set_activity(acts(now));
-        for (n, f) in [OPEN, SHUT, ALONE].iter().enumerate() {
-            let closed = chrono::DateTime::from_timestamp(now - 7200, 0).unwrap();
-            let started = chrono::DateTime::from_timestamp(now - 10800, 0).unwrap();
-            let said =
-                |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-            let issue = 7 + n;
-            let items = crate::ports_fake::closed_items(&[json!({
-                "__typename": "Issue", "number": issue, "title": format!("title {}", word(f)),
-                "state": "CLOSED", "stateReason": "COMPLETED", "closedAt": said(closed),
-                "body": format!("body {}", word(f)), "labels": {"nodes": []},
-                "subIssues": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": []},
-            })]);
-            let board = self.app.board();
-            board.closed_read(f, workshop_sync::Closed::read(items, now - 90000), now);
-            let ran = json!({"kind": "work", "issue": issue, "started": said(started),
-                             "ended": said(closed), "outcome": "merged"});
-            let lines = crate::achievements_panel::history_lines(vec![ran], false);
-            board.history_read(f, lines, now);
-            board.history_failed(f, format!("history {}", word(f)), now);
-        }
+        self.app.board().set_activity(acts(now), now);
     }
 }
 
-/// The bar names every factory with a chat to whoever is signed in, and
-/// the sentence of the page rests on that.
+/// The bar names the factories with a chat that a person may read.
 #[tokio::test]
-async fn the_bar_names_the_factories_to_whoever_is_signed_in() {
+async fn the_bar_names_the_factories_a_person_may_read() {
     let r = rig().await;
     let page = r.page(&r.stranger).await;
     let bar = page.split_once("</header>").unwrap().0;
-    for f in [OPEN, SHUT] {
-        assert!(
+    for (f, named) in [(OPEN, true), (SHUT, false)] {
+        assert_eq!(
             bar.contains(&format!("href=\"/factory/{f}\">{f}</a>")),
+            named,
             "{bar}"
         );
     }
@@ -572,7 +566,7 @@ async fn the_landing_page_shows_what_a_person_may_read() {
     let mut wrong = Vec::new();
     for f in [OPEN, SHUT, ALONE] {
         for text in [
-            "alert", "why", "problem", "blocker", "tag", "fails", "line", "act", "title",
+            "alert", "why", "problem", "blocker", "tag", "fails", "line", "act",
         ] {
             let text = format!("{text} {}", word(f));
             if !reads.contains(&text) {
@@ -588,6 +582,15 @@ async fn the_landing_page_shows_what_a_person_may_read() {
         if not.contains(f) != (f == OPEN) {
             wrong.push(format!("the stranger and the name {f}"));
         }
+    }
+    // A pool with no factory the person may read is not there, not even its
+    // name.
+    let pool = format!("Pool pool-{}", word(ALONE));
+    if !reads.contains(&pool) {
+        wrong.push(format!("jules does not see {pool:?}"));
+    }
+    if not.contains(&pool) {
+        wrong.push(format!("the stranger sees {pool:?}"));
     }
     let counts = [
         // The parts and annexes that fail, and the lines that are missing.
@@ -628,13 +631,7 @@ async fn a_person_who_may_read_no_factory_is_told_so() {
         page.contains("No factory here that you may read."),
         "{page}"
     );
-    for not in [
-        "No pools",
-        "id=\"activity\"",
-        "id=\"achievements\"",
-        SAID,
-        "acme-",
-    ] {
+    for not in ["No pools", "id=\"activity\"", SAID, "acme-"] {
         assert!(!page.contains(not), "{not}: {page}");
     }
 }
@@ -805,8 +802,8 @@ async fn a_new_sign_in_stays_after_one_that_was_refused() {
 }
 
 /// A question asked with one sign-in is under way when the person signs in
-/// again. Its refusal ends the session that asked, and the newer one asks with
-/// its own sign-in.
+/// again. The newer one asks with its own sign-in while the older question is
+/// still open, and the refusal that comes then ends the session that asked.
 #[tokio::test]
 async fn a_refusal_that_comes_late_ends_the_session_that_asked() {
     let r = rig().await;
@@ -816,19 +813,18 @@ async fn a_refusal_that_comes_late_ends_the_session_that_asked() {
     r.ask(LANDING, "/", vec![("cookie", old.clone())]).await;
     let new = r.cookie(&r.again);
     let refused = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        r.host.until_asked(&r.again).await;
         r.host.say(&r.jules, Says::Refuses);
     };
     tokio::join!(r.stays(&new), refused);
-    // The newer sign-in waits for no question of the older one, so its pages
-    // may be done before the refusal is heard.
-    let heard = async {
+    let ended = async {
         while r.lives(&old) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(5), heard).await;
-    assert!(!r.lives(&old) && r.lives(&new));
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+    ended.expect("the refused sign-in ends");
+    assert!(r.lives(&new));
     assert_eq!((r.host.asked(&r.jules), r.host.asked(&r.again)), (1, 1));
 }
 
@@ -874,43 +870,29 @@ async fn a_factory_whose_app_is_refused_signs_nobody_out() {
             assert!(!list.contains(SHUT), "{out:?}: {list}");
         }
         let page = format!("/factory/{SHUT}");
-        let ticket = format!("/api/{SHUT}/ticket/1/say");
+        let ticket = format!("/api/{SHUT}/ticket/1/act");
         let mut press = with();
         press.push(("origin", format!("http://{CHAT}")));
         press.push(("content-type", "application/json".to_owned()));
         for (what, answer) in [
             ("page", r.ask(LANDING, &page, with()).await),
-            (
-                "press",
-                r.send("POST", CHAT, &ticket, press, r#"{"text":"Noted."}"#)
-                    .await,
-            ),
+            ("press", r.send("POST", CHAT, &ticket, press, NOTE).await),
         ] {
             let (status, said) = text(answer).await;
             assert_eq!(status, 502, "{out:?}, {what}: {said}");
-            assert!(
+            // A press does not say what failed.
+            let is_page = what == "page";
+            assert_eq!(
                 said.contains("read the repository"),
+                is_page,
                 "{out:?}, {what}: {said}"
             );
             let says = "no longer takes the adapter's app's token";
-            let refused = matches!(out.1, Fault::SignedOut);
+            let refused = is_page && matches!(out.1, Fault::SignedOut);
             assert_eq!(said.contains(says), refused, "{out:?}, {what}: {said}");
             assert!(!said.contains("your sign-in"), "{out:?}, {what}: {said}");
             assert!(r.lives(&cookie), "{out:?}, {what}");
         }
-        assert!(
-            r.store
-                .chat(
-                    SHUT,
-                    1,
-                    workshop_sync::Whose {
-                        login: "jules",
-                        account: "1"
-                    }
-                )
-                .unwrap()
-                .is_empty()
-        );
     }
 }
 

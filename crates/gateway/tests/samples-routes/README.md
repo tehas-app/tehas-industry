@@ -9,8 +9,10 @@ gateway sends it on. The model answers a relay streams are asserted in
 model client, these are not.
 
 - `gateway.refuse.*`: the gateway's own 404s (a path that is not a pool's
-  `/v1` path, a pool that is not there) and its 401s (no key, a key of
-  another pool). All are refused before a model server is asked.
+  `/v1` path, a pool that is not there), its 401s (no key, a key of
+  another pool) and its 400s, for what stands after `/v1/` and is no plain
+  path and for a TRACE or a CONNECT. All are refused before a model server
+  is asked.
 - `gateway.empty.pool.json`: the gateway's own 503, a pool with no model
   server.
 - `gateway.all-closed.json`: the gateway's own 502, no server of the pool
@@ -29,7 +31,7 @@ model client, these are not.
   request may have run, so no next server is tried.
 - `gateway.head-timeout.json`: a server that never sends a head: when the
   head limit falls, the gateway's own 502, one record, no next server.
-- `gateway.400.cannot-forward.json`: the gateway's own 400, the request
+- `gateway.400.cannot-forward.json`: the gateway's other 400, the request
   builder refusing the call before it left: `proxy.rs` answers it where
   the connection task used to panic. No `Config::parse` answer reaches
   it, so the test sets a URL the parse refuses on a parsed config. No
@@ -63,7 +65,7 @@ model client, these are not.
   verbatim, and the models fan-out does not take it: the caller gets a
   relay call's answer, which hyper strips of its body.
 - `gateway.limit.*`: the body limit as the route's layer (#2091). The
-  bound sits past the gate's shape, pool and key checks, which answer
+  bound sits past the gate's shape, pool, key and path checks, which answer
   oversized calls with their own refusal and never read the body: a call
   with no key keeps its 401 and another pool's key its 401, an off-path
   call and a pool that is not there keep their 404. Past them the

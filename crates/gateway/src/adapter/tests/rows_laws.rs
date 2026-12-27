@@ -8,10 +8,10 @@ use super::super::shown::Script;
 use super::board_laws::{board_body, persisted_target, released_text};
 use super::mint_laws::{
     CLIENT_ID, CLIENT_SECRET, GOOD_SIGNIN_V2, Goes, MINTED, SETTINGS_REPO, USER_TOKEN, adapter_v2,
-    add_factory, forwarded, github, have_read, holds_no_secret, industry_toml, mints, of_repo,
-    of_web, own_project, request_v2, send_as, shipped_api, shipped_persisted, shipped_settings,
-    show, signin_v2, start_shipped_as, start_shipped_reading, start_shipped_saying,
-    start_shipped_shown, start_signing_at, webflow,
+    add_factory, code_host_root, forwarded, github, have_read, holds_no_secret, industry_toml,
+    mints, of_repo, of_web, own_project, request_v2, send_as, shipped_api, shipped_persisted,
+    shipped_settings, show, signin_v2, start_shipped_as, start_shipped_reading,
+    start_shipped_saying, start_shipped_shown, start_signing_at, webflow,
 };
 use super::*;
 use port_site::entry::SHIPPED_LIST;
@@ -56,7 +56,7 @@ async fn start_placed() -> (Fake, Running) {
 }
 
 /// The raw mint route of version 2 asking `scope`.
-fn raw(scope: &str) -> String {
+pub(super) fn raw(scope: &str) -> String {
     format!(
         "POST /v2/mint/{scope} HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: req-m\r\n\
          Tehas-Deadline: {FAR}\r\nConnection: close\r\n\r\n"
@@ -75,13 +75,13 @@ fn cycle_of_the_session() -> String {
 
 /// Nothing was asked of the supplier, neither a mint nor a forward.
 #[track_caller]
-fn nothing_left(sup: &Fake, what: &str) {
+pub(super) fn nothing_left(sup: &Fake, what: &str) {
     assert!(sup.got.lock().unwrap().is_empty(), "{what}: a request left");
 }
 
 /// `got` is a `403` of the word `word` with no token in it.
 #[track_caller]
-fn refused_with(got: &str, word: &str, what: &str) {
+pub(super) fn refused_with(got: &str, word: &str, what: &str) {
     assert_eq!(status_of(got), 403, "{what}: {got}");
     assert_eq!(header_of(got, UPSTREAM_ERROR), Some(word), "{what}: {got}");
     holds_no_secret(what, got, true);
@@ -467,14 +467,14 @@ async fn the_workshop_is_served_what_the_settings_show_now() {
 
 /// acme-web's `millwright.env` in the settings `conf`, naming `lines` after
 /// its own.
-fn millwright_says(conf: &std::path::Path, lines: &str) {
+pub(super) fn millwright_says(conf: &std::path::Path, lines: &str) {
     let at = conf.join("factories/acme-web/millwright.env");
     std::fs::write(at, format!("MW_FACTORY=acme-web\n{lines}")).unwrap();
 }
 
 /// A backlog and a component of acme-web, the factory's own repository
 /// named once more, and a component with none.
-const NAMED: &str =
+pub(super) const NAMED: &str =
     "MW_BACKLOG=acme/backlog\nMW_COMPONENTS=\"web=acme/web parts=Acme/Parts host=-\"\n";
 const BACKLOG: Placed = ("c", "workshop", "0000beef", "acme/backlog");
 const PARTS: Placed = ("d", "workshop", "0000feed", "acme/parts");
@@ -552,6 +552,81 @@ fn not_verbs_of(repo: &str) -> Vec<(String, String)> {
         ("a sign-in".to_owned(), signin_v2(GOOD_SIGNIN_V2)),
     ]);
     asks
+}
+
+/// The host's row of a plugin's repository is given the files reads while the
+/// plugin is on, and may ask what the App is; every other ask is refused, with
+/// nothing asked of the supplier. The factory it is on for is refused the
+/// files, though its own repository be the plugin's. Once the entry is gone
+/// the row asks of the App alone.
+#[tokio::test]
+async fn a_row_of_a_plugin_is_given_its_files_alone() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let entry = |name: &str, repo: &str| {
+        format!(
+            "\n[[plugin]]\nname = {name:?}\nrepo = \"{}{repo}\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+            code_host_root(),
+            "1".repeat(40)
+        )
+    };
+    let was = std::cell::RefCell::default();
+    let run = start_shipped_saying(sup.addr, None, SHIPPED_LIST, None, &[], None, |conf| {
+        let toml = industry_toml(conf);
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let on = entry("notes", "acme/backlog") + &entry("own", "acme/web");
+        std::fs::write(&toml, format!("{text}{on}")).unwrap();
+        was.replace((toml, text));
+    })
+    .await;
+    place(&run, &[("b", "host", "0000abcd", "acme/backlog"), WORKSHOP]);
+    for (what, ask) in not_verbs_of("acme/backlog") {
+        if what == "raw files" || what == "the App" {
+            continue;
+        }
+        refused_with(&send_as(&run, "b", &ask).await, "scope", &what);
+    }
+    refused_with(&send_as(&run, "a", &raw("files")).await, "scope", "factory");
+    nothing_left(&sup, "a plugin's row");
+    let got = send_as(&run, "b", &raw("files")).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert_eq!(mints(&sup), [of_repo("backlog", &[("contents", "read")])]);
+
+    let (toml, text): (std::path::PathBuf, String) = was.into_inner();
+    std::fs::write(toml, text).unwrap();
+    for (what, ask) in not_verbs_of("acme/backlog") {
+        let got = send_as(&run, "b", &ask).await;
+        if what == "the App" {
+            assert_ne!(header_of(&got, UPSTREAM_ERROR), Some("scope"), "{got}");
+        } else {
+            refused_with(&got, "scope", &what);
+        }
+    }
+}
+
+/// A git lock that a crash left stands before the first reading of the
+/// settings: a command of the host still works on a factory's repository, by
+/// the settings the gateway started with. It is refused a skill's files until
+/// the settings can be read, and everything of a repository nothing names.
+#[tokio::test]
+async fn an_old_lock_at_the_start_leaves_the_host_its_factories() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped_saying(sup.addr, None, SHIPPED_LIST, None, &[], None, |conf| {
+        have_read(conf, &["acme/skills"]);
+        let git = conf.parent().unwrap().join(".git");
+        std::fs::create_dir(&git).unwrap();
+        let lock = std::fs::File::create(git.join("index.lock")).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        lock.set_modified(old).unwrap();
+    })
+    .await;
+    let row = |repo| [("b", "host", "0000abcd", repo)];
+    place(&run, &row("acme/web"));
+    let got = send_as(&run, "b", &raw("read")).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    for (repo, ask) in [("acme/skills", "files"), ("acme/notes", "read")] {
+        place(&run, &row(repo));
+        refused_with(&send_as(&run, "b", &raw(ask)).await, "scope", repo);
+    }
 }
 
 /// The workshop's row of a repository that `MW_BACKLOG` or `MW_COMPONENTS`
@@ -1087,7 +1162,7 @@ pub(super) fn ready_at(dir: &Path) -> Ready {
         rows: Some(dir.join("adapter/rows.json")),
         ..Setup::of(&s, |_| None).unwrap()
     };
-    let setup = setup.with_settings(&at, None);
+    let setup = setup.with_settings(&s, &at, None);
     setup.ready(&dir.join("records.jsonl")).unwrap()
 }
 

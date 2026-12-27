@@ -15,9 +15,8 @@
 //! answer against a made-up GitHub app, as web.rs does, and the 303s they
 //! give are pinned. The relay's pass-through cases are inline asserts
 //! below, through the Relay server the workshop's relay command runs;
-//! its 400 has no case because none can reach it through hyper, and
-//! `tests/fixtures/README.md` names it, as #2116 does for the gateway's
-//! forwarder.
+//! what it refuses is asserted beside its code, in workshop-sessions, as
+//! `tests/fixtures/README.md` says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -31,7 +30,6 @@ use hyper::body::Incoming;
 use hyper::header::HeaderMap;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
-use queue::{Epic, State, View};
 use redact::Secret;
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -45,7 +43,7 @@ use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::obeya::ObeyaAccess;
 
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path, item};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path};
 
 const CHAT: &str = "chat.example.org";
 const INDUSTRY: &str = LANDING;
@@ -72,26 +70,7 @@ const KEY: &str = "key-of-work-session";
 const SESSION: &str = "industry_session";
 const NONCE: &str = "industry_signin";
 
-/// Epic #1 with parts #2 and #3; loose #9 and #10.
-fn view() -> View {
-    let mut epics = BTreeMap::new();
-    epics.insert(
-        1,
-        Epic {
-            epic: 1,
-            title: "Maps".into(),
-            parts: vec![item(2, State::CanStart), item(3, State::NeedsApproval)],
-        },
-    );
-    let mut loose = BTreeMap::new();
-    loose.insert(9, item(9, State::CanStart));
-    loose.insert(10, item(10, State::CanStart));
-    View {
-        epics,
-        loose,
-        ..View::default()
-    }
-}
+use crate::web::view;
 
 fn fixture(name: &str) -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -190,8 +169,12 @@ impl Rig {
         );
         app.annex_keys_with(crate::support::obeya_keys());
         app.set_known(Known {
-            factories: BTreeSet::from([FACTORY.to_owned(), "acme-api".to_owned()]),
-            repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
+            factories: [FACTORY, "acme-api", "acme-docs"].map(str::to_owned).into(),
+            repos: BTreeMap::from([
+                (FACTORY.to_owned(), REPO.to_owned()),
+                ("acme-api".to_owned(), "acme/acme-api".to_owned()),
+                ("acme-docs".to_owned(), "acme/acme-docs".to_owned()),
+            ]),
             endpoints: Vec::new(),
         });
         app.keep_milestones(vec![managed()], Default::default());
@@ -209,6 +192,8 @@ impl Rig {
             .person(person.key(), PERSON);
         world.clone().ticket(1, |t| t.title("Add the snapshot"));
         world.clone().ticket(42, |t| t.title("The host's ticket"));
+        let site =
+            || -> Arc<dyn tehas_ports::Site> { Arc::new(tehas_ports::fake::FakeSite::new(&world)) };
         app.keep_tickets(
             vec![workshop_sync::ticket_chat::Setup {
                 factory: FACTORY.into(),
@@ -217,10 +202,9 @@ impl Rig {
                 markers: Default::default(),
                 machine: Default::default(),
             }],
-            BTreeMap::from([(
-                FACTORY.to_owned(),
-                Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
-            )]),
+            [FACTORY, "acme-api", "acme-docs"]
+                .map(|f| (f.to_owned(), site()))
+                .into(),
         );
         // The sign-in goes through the home row's credential host since
         // I-P15b: the rig names its client id, as web.rs does, and the
@@ -521,7 +505,7 @@ pub(crate) async fn frame_session(
 }
 
 /// One request apart from the table: the status, the headers and the body.
-async fn raw(
+pub(crate) async fn raw(
     addr: SocketAddr,
     method: &str,
     host: &str,
@@ -706,7 +690,7 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
             // The foot names the release (assets/shell-foot.html), so the
             // length is taken with it at one stand-in: a page that changes
             // still fails here, a new version alone does not.
-            let foot = format!("tehas industry v{}", workshop::pages::VERSION);
+            let foot = format!("tehas industry v{}", workshop::pages::version());
             let text = text.replace(&foot, "tehas industry v<version>");
             format!("<html title={title} len={}>", text.len())
         } else {
@@ -1036,9 +1020,10 @@ fn every_refusal_a_program_reads_is_a_problem() {
         );
         problems += 1;
     }
-    // 64 when the ticket wizard's cases went (#2745); 77 before, 69 JSON
-    // refusals and 8 call paths' 404s.
-    assert!(problems >= 64, "{problems} problems");
+    // 62 when the two of the chat about a ticket went (#3129); 64 when the
+    // ticket wizard's cases went (#2745); 77 before, 69 JSON refusals and 8
+    // call paths' 404s.
+    assert!(problems >= 62, "{problems} problems");
 }
 
 /// Prints one JSON line per case, the shape of the fixture. Run with
@@ -1064,6 +1049,14 @@ async fn dump_the_route_table() {
             })
         );
     }
+}
+
+/// The host and the path of each page and each answer of the landing's and
+/// the chat's site that a GET is for.
+pub(crate) fn own_gets() -> BTreeSet<(&'static str, String)> {
+    let gets = cases().into_iter().filter(|c| c.method == "GET");
+    let own = gets.filter(|c| [INDUSTRY, CHAT].contains(&c.host) && !c.path.starts_with("/auth"));
+    own.map(|c| (c.host, c.path)).collect()
 }
 
 /// One case per dispatch arm a rig can reach, plus the gate, the hand-off
@@ -1116,14 +1109,6 @@ fn cases() -> Vec<Case> {
             "/api/acme-web/ticket/1/events",
             COOKIE,
             None,
-        ),
-        case(
-            "chat ticket say",
-            "POST",
-            CHAT,
-            "/api/acme-web/ticket/1/say",
-            COOKIE,
-            empty(),
         ),
         case(
             "chat ticket act",
@@ -1267,7 +1252,7 @@ fn cases() -> Vec<Case> {
             "asset css",
             "GET",
             INDUSTRY,
-            "/chat.c4943ef1.css",
+            "/chat.29f2b6ee.css",
             &[],
             None,
         ),
@@ -1275,7 +1260,7 @@ fn cases() -> Vec<Case> {
             "asset css gzip",
             "GET",
             INDUSTRY,
-            "/chat.c4943ef1.css",
+            "/chat.29f2b6ee.css",
             &[("accept-encoding", "gzip")],
             None,
         ),
@@ -1353,9 +1338,9 @@ fn cases() -> Vec<Case> {
             "shell ticket press from another site",
             "POST",
             INDUSTRY,
-            "/api/acme-web/ticket/1/say",
+            "/api/acme-web/ticket/1/act",
             &[("cookie", "%COOKIE"), ("origin", CHAT_ORIGIN)],
-            Some(json!({"text": "x"})),
+            Some(json!({"kind": "top"})),
         ),
         case(
             "factory usage.json gate",
@@ -2028,7 +2013,7 @@ fn cases() -> Vec<Case> {
             "host ticket css",
             "GET",
             HOST_SITE,
-            "/ticket.5ee00acc.css",
+            "/ticket.0c39da2a.css",
             &[],
             None,
         ),
@@ -2047,14 +2032,6 @@ fn cases() -> Vec<Case> {
             "/api/ticket/42/events",
             HOSTC,
             None,
-        ),
-        case(
-            "host ticket say",
-            "POST",
-            HOST_SITE,
-            "/api/ticket/42/say",
-            HOSTW,
-            empty(),
         ),
         case(
             "host ticket act",
@@ -2148,13 +2125,9 @@ fn cases() -> Vec<Case> {
 /// The workshop binary's second HTTP surface: `industry-workshop relay`,
 /// the key-holder in front of the model gateway (main.rs). Its two arms
 /// are a pass-through, so the snapshot pins what the gateway is shown and
-/// what the caller is given back. Its 400, "not a path the gateway can
-/// take", has no case because no request reaches it: hyper's own parser
-/// takes the request apart before the relay sees it, and nothing hyper
-/// admits as a request leaves a target the URI builder cannot make, the
-/// same narrowing as the gateway's forwarder in #2116. workshop-sessions'
-/// own tests/it/relay.rs pins the same server beside the code and stays
-/// as it is.
+/// what the caller is given back. What it refuses, its 400s and its 404,
+/// has its cases in workshop-sessions' own tests/it/relay.rs, which pins
+/// the same server beside the code.
 const GATEWAY_KEY: &str = "gateway-key-not-real";
 
 async fn relay_in_front_of(gateway: &str) -> SocketAddr {

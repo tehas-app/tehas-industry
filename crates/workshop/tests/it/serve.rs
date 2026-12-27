@@ -11,7 +11,6 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -21,10 +20,10 @@ use hyper_util::rt::TokioIo;
 use port_site::testing::{ById, Hosts};
 use serde_json::{Value, json};
 use tehas_ports::fake::{
-    BoardOp, FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, Gate, IdentityOp, Op, World,
+    FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, Gate, IdentityOp, Op, World,
 };
 use tehas_ports::{AccountKind, Actor, Caller, Item, Marker, Ref, Scope, Site, Standing, Write};
-use testing::{TestDir, free_port, write_exe};
+use testing::{Port, TestDir, write_exe};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStderr};
@@ -74,18 +73,7 @@ fn dir() -> TestDir {
     TestDir::new("chat-serve")
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
+use testing::copy_tree;
 
 fn append(path: &Path, text: &str) {
     let old = std::fs::read_to_string(path).unwrap_or_default();
@@ -108,9 +96,8 @@ fn fixtures() -> PathBuf {
 struct Setup {
     d: TestDir,
     repo: PathBuf,
-    /// The port in `[workshop] listen`. `serve` moves it to another when
-    /// something else took this one first.
-    port: AtomicU16,
+    /// The port in `[workshop] listen`.
+    port: Port,
     /// The session cookie once `up` signed in.
     cookie: std::sync::Mutex<Option<String>>,
     /// The facts the boot reads of the code host, written in by the law.
@@ -145,13 +132,14 @@ fn setup(mcp_url: &str) -> Setup {
     // no test host has: the copy carries one that reads beside it.
     testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     with_a_server(&repo.join("industry.toml"));
-    let port = free_port();
+    let port = Port::hold();
     append(
         &repo.join("industry.toml"),
         &format!(
-            "\n[workshop]\nlisten = \"127.0.0.1:{port}\"\nfactories = [\"acme-web\"]\n\
+            "\n[workshop]\nlisten = \"{}\"\nfactories = [\"acme-web\"]\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             url = \"http://industry.tehas\"\n"
+             url = \"http://industry.tehas\"\n",
+            port.at()
         ),
     );
     let factory = repo.join("factories/acme-web");
@@ -201,7 +189,7 @@ fn setup(mcp_url: &str) -> Setup {
     Setup {
         d,
         repo,
-        port: AtomicU16::new(port),
+        port,
         cookie: std::sync::Mutex::new(None),
         world,
         hosts: std::sync::Mutex::new(Some(hosts)),
@@ -360,6 +348,8 @@ impl Setup {
             .arg(bin.join("pi"))
             .arg("--github-web")
             .arg(GITHUB_WEB)
+            .arg("--tmp")
+            .arg(self.d.path().join("tmp"))
             .args(rows)
             .env(
                 "PATH",
@@ -559,59 +549,68 @@ impl Setup {
         (status, set)
     }
 
-    fn port(&self) -> u16 {
-        self.port.load(Ordering::SeqCst)
+    /// `command`, started as systemd starts a service it hands a listening
+    /// socket: the descriptor after the standard three, `name`d, and said to
+    /// be for the process `pid` names, `$$` being its own. The socket's path
+    /// is given back; no copy of it stays open here.
+    fn handed(&self, secrets: &Path, name: &str, pid: &str) -> (tokio::process::Command, PathBuf) {
+        let path = self.d.path().join("handed.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let of = self.command(secrets);
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c")
+            .arg(format!(
+                "exec 3<&0 </dev/null; LISTEN_PID={pid} LISTEN_FDS=1 LISTEN_FDNAMES={name}; \
+                 export LISTEN_PID LISTEN_FDS LISTEN_FDNAMES; exec \"$@\""
+            ))
+            .arg("sh")
+            .arg(of.as_std().get_program())
+            .args(of.as_std().get_args())
+            .envs(of.as_std().get_envs().filter_map(|(k, v)| Some((k, v?))))
+            .stdin(std::os::fd::OwnedFd::from(listener))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        (c, path)
     }
 
-    /// Starts serve and returns once it says it is listening, which it says
-    /// only after it bound the port: before then, whatever answers there is
-    /// another test's server. `free_port` gives a port that was free a moment
-    /// ago, and another test can bind it first, so when serve cannot listen
-    /// there it starts again on another one, as `free_port` asks.
+    fn port(&self) -> u16 {
+        self.port.number()
+    }
+
+    /// Starts serve and returns once it says it is listening.
     async fn serve(&self, secrets: &Path) -> Served {
         self.serve_with(secrets, &[]).await
     }
 
     /// `serve` with `env` set too, in the child alone.
     async fn serve_with(&self, secrets: &Path, env: &[(&str, &OsStr)]) -> Served {
-        let toml = self.repo.join("industry.toml");
-        for _ in 0..10 {
-            let mut child = self
-                .command(secrets)
-                .envs(env.iter().copied())
-                .spawn()
-                .unwrap();
-            let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-            let mut said = String::new();
-            let listening = tokio::time::timeout(Duration::from_secs(30), async {
-                while let Some(line) = lines.next_line().await.unwrap() {
-                    said.push_str(&line);
-                    said.push('\n');
-                    if line.starts_with("industry-workshop: listening on ") {
-                        return true;
-                    }
+        self.serve_by(|| {
+            let mut c = self.command(secrets);
+            c.envs(env.iter().copied());
+            c
+        })
+        .await
+    }
+
+    /// `serve` by the command `made` gives.
+    async fn serve_by(&self, made: impl Fn() -> tokio::process::Command) -> Served {
+        let mut child = made().spawn().unwrap();
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let mut said = String::new();
+        let listening = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                said.push_str(&line);
+                said.push('\n');
+                if line.starts_with("industry-workshop: listening on ") {
+                    return true;
                 }
-                false
-            })
-            .await
-            .unwrap_or_else(|_| panic!("industry-workshop did not listen: {said}"));
-            if listening {
-                return Served { child, said, lines };
             }
-            assert!(
-                said.contains("Address already in use"),
-                "industry-workshop ended before it listened: {said}"
-            );
-            let _ = child.wait().await;
-            let (old, new) = (self.port(), free_port());
-            let text = std::fs::read_to_string(&toml).unwrap().replace(
-                &format!("listen = \"127.0.0.1:{old}\"\n"),
-                &format!("listen = \"127.0.0.1:{new}\"\n"),
-            );
-            std::fs::write(&toml, text).unwrap();
-            self.port.store(new, Ordering::SeqCst);
-        }
-        panic!("industry-workshop found no free port in ten tries");
+            false
+        });
+        assert_eq!(listening.await, Ok(true), "industry-workshop: {said}");
+        Served { child, said, lines }
     }
 
     /// Signs in once serve listens, and keeps the session cookie for `ask`.
@@ -643,6 +642,40 @@ impl Served {
     }
 }
 
+/// The page says of which kind a failed read is, and sends the reader to the
+/// log for the rest: there each of the two reads writes its error's text.
+#[tokio::test]
+async fn the_log_has_the_text_of_a_read_that_failed() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    // This gate prints something for the token use that is no answer.
+    s.fakes();
+    let memory = s.d.path().join("no-memory.db");
+    std::fs::write(&memory, "no database at all. ".repeat(100)).unwrap();
+    let secrets = s.secrets();
+    let mut served = s
+        .serve_by(|| {
+            let mut c = s.command(&secrets);
+            c.arg("--memory").arg(&memory);
+            c
+        })
+        .await;
+    let of_memory = format!("millwright activity: {}: ", memory.display());
+    let want = [
+        "token use: the gate's usage is not an answer the workshop reads",
+        of_memory.as_str(),
+    ];
+    let mut said = std::mem::take(&mut served.said);
+    let both = async {
+        while !want.iter().all(|w| said.contains(w)) {
+            let line = served.lines.next_line().await.unwrap();
+            said.push_str(&line.expect("serve runs"));
+            said.push('\n');
+        }
+    };
+    let both = tokio::time::timeout(Duration::from_secs(30), both).await;
+    assert!(both.is_ok(), "{want:?} not in the log: {said}");
+}
+
 #[tokio::test]
 async fn without_chat_is_78() {
     let s = setup("http://127.0.0.1:9/mcp");
@@ -660,6 +693,67 @@ async fn without_chat_is_78() {
     assert_eq!(out.status.code(), Some(78));
     assert!(String::from_utf8_lossy(&out.stderr).contains("[workshop]"));
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// Each socket is for its user alone: handed one on a machine that has no
+/// such user, the workshop does not start, and says why. On a machine that
+/// has the program's it does not start either: the other sockets are missing.
+/// The queue's alone is one a workshop starts with, so where its user is there
+/// this has nothing to ask.
+#[tokio::test]
+async fn a_socket_with_no_user_to_ask_on_it_is_78() {
+    use workshop::{PROGRAM_SOCKET, PROGRAM_USER, mill_socket};
+    no_user_to_ask(PROGRAM_SOCKET, PROGRAM_USER).await;
+    let mill = mill_socket(FACTORY);
+    if workshop::user_named(&mill).unwrap().is_none() {
+        no_user_to_ask(&mill, &mill).await;
+    }
+}
+
+async fn no_user_to_ask(name: &str, user: &str) {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    let (mut c, _) = s.handed(&secrets, name, "$$");
+    c.env("INDUSTRY_WORKSHOP_MILLS", FACTORY);
+    // One that starts after all would run for ever.
+    let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await;
+    let out = out.expect("it runs, with one socket alone").unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{said}");
+    let why = match workshop::user_named(user).unwrap() {
+        None => format!("the socket {name:?} is for {user:?}, no user here"),
+        Some(_) => format!("the socket {name:?} was handed over without"),
+    };
+    assert!(said.contains(&why), "{said}");
+    assert_opened_nothing(&s);
+}
+
+/// A descriptor of another name is closed and nothing answers on it, and one
+/// handed to another process is not looked at. Either way the workshop runs
+/// as it does with none.
+#[tokio::test]
+async fn a_descriptor_that_is_not_the_program_s_is_not_taken() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    let closed = "closed the descriptor \"other\"";
+    for (name, pid, says) in [
+        ("other", "$$", true),
+        (workshop::PROGRAM_SOCKET, "1", false),
+    ] {
+        let served = s.serve_by(|| s.handed(&secrets, name, pid).0).await;
+        if says {
+            let path = s.d.path().join("handed.sock");
+            let e = std::os::unix::net::UnixStream::connect(path).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
+        }
+        let (status, _) = s.ask("GET", "/health", None).await;
+        assert_eq!(status, 200, "{name}");
+        let said = served.stop().await;
+        assert_eq!(said.contains(closed), says, "{said}");
+        assert!(!said.contains("the program's socket"), "{said}");
+    }
 }
 
 #[tokio::test]
@@ -1626,7 +1720,7 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let out = s.command(&secrets).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    // The refusal names the spelling 2.3 keeps reading.
+    // The refusal names the new spelling.
     assert!(err.contains("INDUSTRY_ADAPTER_CLIENT_ID"), "{err}");
     assert!(err.contains("[workshop] url is needed"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
@@ -1938,11 +2032,8 @@ async fn obeya_boot_door(
     let secrets = s.secrets();
     append(
         &s.repo.join("industry.toml"),
-        &format!(
-            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n\
+        "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
-        ),
     );
     for (name, value) in [
         ("INDUSTRY_ANNEX_OBEYA_KEY", new),
@@ -1971,9 +2062,8 @@ async fn obeya_granted_door(grants: &str, path: &str) -> (u16, String) {
     append(
         &s.repo.join("industry.toml"),
         &format!(
-            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n{grants}\n\
-             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
+            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n{grants}\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n"
         ),
     );
     write_mode(
@@ -2141,11 +2231,8 @@ async fn obeya_set_up_with_no_row_for_its_repository_is_78() {
     let secrets = s.secrets();
     append(
         &s.repo.join("industry.toml"),
-        &format!(
-            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n\
+        "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
-        ),
     );
     write_mode(
         &secrets.join("INDUSTRY_ANNEX_OBEYA_KEY"),
@@ -2364,6 +2451,8 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
         .status()
         .unwrap();
     assert!(killed.success());
+    // Four times the grace of a pi. No call here is slow, so the 75 seconds
+    // that work already begun may have are not waited for.
     let status = tokio::time::timeout(Duration::from_secs(20), served.child.wait())
         .await
         .expect("industry-workshop did not end")
@@ -2459,93 +2548,9 @@ async fn keys_without_user_is_78() {
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
-/// Runs serve until a line of stderr holds `until`, and returns what serve
-/// printed to stderr up to then. The first achievements pass of acme-web logs
-/// its closed-issue read once both reads of the pass are done, and then its
-/// history read when that failed.
-async fn first_achievements_pass(s: &Setup, until: &str) -> String {
-    s.fakes();
-    let Served {
-        child: _child,
-        mut said,
-        mut lines,
-    } = s.serve(&s.secrets()).await;
-    if said.contains(until) {
-        return said;
-    }
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while let Some(line) = lines.next_line().await.unwrap() {
-            said.push_str(&line);
-            said.push('\n');
-            if line.contains(until) {
-                return;
-            }
-        }
-        panic!("serve ended before the achievements pass: {said}");
-    })
-    .await
-    .unwrap_or_else(|_| panic!("no achievements pass: {said}"));
-    said
-}
-
 /// The requests the fake gate was asked, one a line.
 fn gate_asked(s: &Setup) -> String {
     std::fs::read_to_string(s.d.path().join("log/gate")).unwrap_or_default()
-}
-
-/// Closed issue `n`, as the achievements' closed read takes it through the
-/// seam: the World closes it at its clock, inside the pass's window.
-fn closed_issue(n: u64) -> Value {
-    json!({"number": n, "title": format!("Closed {n}"), "state": "CLOSED",
-           "body": "What it asked for.", "author": {"login": "jules"}})
-}
-
-#[tokio::test]
-async fn without_an_archive_the_history_is_never_asked_for_and_said_once() {
-    let s = setup("http://127.0.0.1:9/mcp");
-    // The World holds closed issues for the read; the seam fails its first
-    // one, so the pass says it, after the gate was asked whatever the pass
-    // asks it.
-    ports_fake::put(&s.world, &closed_issue(41));
-    s.serve_site(Arc::new(
-        Faulty::new(FakeSite::new(&s.world))
-            .on(Op::Board(BoardOp::ClosedWork), Fault::Unreachable)
-            .times(1),
-    ));
-    let said = first_achievements_pass(&s, "acme-web: closed issues").await;
-    let off = "achievements history is off: industry.toml has no [archive]";
-    assert_eq!(said.matches(off).count(), 1, "{said}");
-    assert!(!said.contains("acme-web: history:"), "{said}");
-    let asked = gate_asked(&s);
-    assert!(
-        !asked
-            .lines()
-            .any(|l| l.ends_with("factory history acme-web")),
-        "{asked}"
-    );
-}
-
-#[tokio::test]
-async fn with_an_archive_the_history_is_asked_for() {
-    let s = setup("http://127.0.0.1:9/mcp");
-    let archive = s.d.path().join("archive");
-    std::fs::create_dir_all(&archive).unwrap();
-    append(
-        &s.repo.join("industry.toml"),
-        &format!("\n[archive]\ndir = \"{}\"\n", archive.display()),
-    );
-    // The closed tickets read through the seam, and the fake gate answers
-    // with something that is not a history.
-    ports_fake::put(&s.world, &closed_issue(42));
-    let said = first_achievements_pass(&s, "acme-web: history:").await;
-    assert!(!said.contains("achievements history is off"), "{said}");
-    let asked = gate_asked(&s);
-    assert!(
-        asked
-            .lines()
-            .any(|l| l.ends_with("factory history acme-web")),
-        "{asked}"
-    );
 }
 
 /// The repository's World with ticket 9 waiting on ticket 8 by a link the
@@ -2650,12 +2655,9 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
     let s = setup(&mcp.url);
     append(
         &s.repo.join("industry.toml"),
-        &format!(
-            "annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
-             listen = \"127.0.0.1:{}\"\ngrants = [\"factory.read\", \"tickets.read\"]\n\
+        "annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
+             listen = \"127.0.0.1:8493\"\ngrants = [\"factory.read\", \"tickets.read\"]\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
-        ),
     );
     let said_by_the_app = |n: u64, labels: Value, body: &str| {
         ports_fake::put(
@@ -2762,4 +2764,103 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
     );
     assert_eq!(row(9)["asked"], true, "the millwright's question: {rows}");
     assert_eq!(logins, [bot.clone(), bot], "the next pi's logins: {said}");
+}
+
+/// One of a sender's calls: the status and the JSON.
+async fn sender_asks(s: &Setup, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let stream = TcpStream::connect(("127.0.0.1", s.port())).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "chat.tehas")
+        .header("authorization", "Bearer key-of-the-sender")
+        .body(Full::new(Bytes::from(
+            body.map(|b| b.to_string()).unwrap_or_default(),
+        )))
+        .unwrap();
+    let resp = tx.send_request(req).await.unwrap();
+    let status = resp.status().as_u16();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// The state of the sender's message `id` once it is no longer `waiting`.
+async fn settled(s: &Setup, id: i64) -> Value {
+    let path = format!("/api/acme-web/messages/{id}");
+    for _ in 0..600 {
+        let (status, got) = sender_asks(s, "GET", &path, None).await;
+        assert_eq!(status, 200, "{got}");
+        if got["state"] != "waiting" {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("message {id} waits still");
+}
+
+/// The workshop is killed in the middle of a sender's turn and started again
+/// (#3367): the turn, which may have done a part of its work, is not begun
+/// again, neither by the start nor by the same post under its key, and the
+/// sender reads that no answer comes. What was answered before stays, and a
+/// message posted now is answered.
+#[tokio::test]
+async fn a_turn_cut_by_a_restart_is_not_begun_again() {
+    const PART: &str = "wait-for-go with the second part";
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    append(
+        &s.repo.join("industry.toml"),
+        "\n[workshop.senders.work-session]\nfactories = [\"acme-web\"]\n",
+    );
+    s.fakes();
+    let secrets = s.secrets();
+    write_mode(
+        &secrets.join("INDUSTRY_WORKSHOP_SENDER_WORK_SESSION"),
+        "key-of-the-sender",
+        0o600,
+    );
+    let post = |key: &str, text: &str| {
+        let body = json!({"key": key, "message": text});
+        sender_asks(&s, "POST", "/api/acme-web/messages", Some(body))
+    };
+    let log = |name: &str| std::fs::read_to_string(s.d.path().join("log").join(name));
+
+    let mut served = s.serve(&secrets).await;
+    let first = post("k-1", "hello").await.1["id"].as_i64().unwrap();
+    let answered = json!({"state": "answered", "answer": REPLY});
+    assert_eq!(settled(&s, first).await, answered);
+    let cut = post("k-2", PART).await.1["id"].as_i64().unwrap();
+    for _ in 0..600 {
+        if log("records-1").unwrap_or_default().contains(PART) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(log("records-1").unwrap().contains(PART), "no turn began");
+    // The turn goes on only once the workshop is gone. Its log is not read
+    // to the end: the fake pi, which holds it open too, waits for `go`.
+    served.child.kill().await.unwrap();
+    std::fs::write(s.d.path().join("log/go"), "").unwrap();
+
+    let _served = s.serve(&secrets).await;
+    assert_eq!(settled(&s, cut).await["state"], "not-answered");
+    assert_eq!(settled(&s, first).await, answered);
+    let again = post("k-2", PART).await;
+    assert_eq!(again, (202, json!({"id": cut, "repeated": true})));
+    let new = post("k-3", "reply-quiet").await.1["id"].as_i64().unwrap();
+    assert_eq!(settled(&s, new).await["state"], "answered");
+    assert_eq!(settled(&s, cut).await["state"], "not-answered");
+
+    // The new pi has the message once, quoted among what was said, with the
+    // word that it is not to be taken up again.
+    let read = log("records-2").unwrap();
+    assert_eq!(read.matches(PART).count(), 1, "{read}");
+    let (before, after) = read.split_once(PART).unwrap();
+    assert!(before.contains("Where you left off"), "{read}");
+    let word = "\\n[The workshop started again before this message was answered";
+    assert!(after.starts_with(word), "{read}");
 }

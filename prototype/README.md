@@ -16,8 +16,9 @@ that links to Obeya's prototype
 Open `index.html` in a browser, or serve this folder with any static
 server. Each view has an address after the `#`, such as
 `index.html#/factory/acme-web/milestones`. A sample world is chosen with
-`?sample=<name>`: `default`, `signed-out`, `empty-chat`, `unread` or
-`part-350` (a second part's menu view at 350, #2227).
+`?sample=<name>`: `default`, `signed-out`, `empty-chat`, `unread`,
+`part-350` (a second part's menu view at 350, #2227) or `not-a-reader` (a
+person who may not read acme-api's repository, #2943).
 
 ## The oracle
 
@@ -26,8 +27,18 @@ cd prototype/oracle && npm ci && npm test
 ```
 
 runs the scenarios in `oracle/scenarios.js` on the prototype, headless, in
-jsdom. Each is designed in the prototype only for now: the built run comes
-with the fixture mode (#2095).
+jsdom. `npm run test:built` runs them on the pages industry serves:
+`cargo xtask oracle-fixture` serves the workshop's own router with a sample
+world, and the scripts it runs are the Interface's, from the folder of the
+crate that fixture was built with (`docs/pages.md`). `npm run test:both`
+runs them on both.
+
+CI now enforces the oracle on every pull request (`oracle/enforcement`): a
+scenario that fails, or differs between the prototype and the pages, fails
+the `verify` job. The way out is to cure the page. For a change of design,
+change the prototype and the pages together, or name the scenario with
+`designed(name, reason, fn)`, which runs on the prototype only and needs its
+reason.
 
 `oracle/kit/` is the oracle kit, vendored byte for byte from
 tehas-standard's `tools/oracle` at

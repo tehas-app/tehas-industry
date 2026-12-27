@@ -316,15 +316,22 @@ pub fn shown(raw: &str, start: u64, more: bool, first: bool) -> Shown {
 /// where something was taken out ([`redact::mask_joined`]), so a token that
 /// a sequence parted from the word before it is read as it stood.
 pub fn clean(text: &str) -> String {
-    let (shown, joins) = stripped(text);
+    clean_without(text, |_| false)
+}
+
+/// The same without the characters that are `unseen` too, each of which is
+/// taken out as a control character is.
+pub(crate) fn clean_without(text: &str, unseen: fn(char) -> bool) -> String {
+    let (shown, joins) = stripped(text, unseen);
     redact::mask_joined(&shown, &joins)
 }
 
 /// `text` without terminal escape sequences and control characters, but
 /// for newlines and tabs, and the places in what is left where something
 /// was taken out, in order. A carriage return inside a line overwrites it,
-/// as on a terminal, so a progress bar shows its last state.
-fn stripped(text: &str) -> (String, Vec<usize>) {
+/// as on a terminal, so a progress bar shows its last state. What is
+/// `unseen` goes too.
+fn stripped(text: &str, unseen: fn(char) -> bool) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(text.len());
     let mut joins: Vec<usize> = Vec::new();
     let mut chars = text.chars().peekable();
@@ -365,7 +372,7 @@ fn stripped(text: &str) -> (String, Vec<usize>) {
             },
             '\u{9b}' => csi(&mut chars),
             '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => string(&mut chars),
-            c if c.is_control() => {}
+            c if c.is_control() || unseen(c) => {}
             c => {
                 out.push(c);
                 continue;
@@ -411,7 +418,7 @@ mod tests {
     use serde_json::json;
 
     fn strip_controls(text: &str) -> String {
-        stripped(text).0
+        stripped(text, |_| false).0
     }
 
     #[test]

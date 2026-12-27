@@ -15,6 +15,7 @@ mod plugin_features;
 mod plugin_skills;
 mod question;
 mod refresh;
+mod running_plugin;
 mod session;
 mod settings_rules;
 mod start;

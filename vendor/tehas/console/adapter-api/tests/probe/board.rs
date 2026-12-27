@@ -160,7 +160,7 @@ fn work_item(lie: &Lie, key: &TicketKey, ask: &BoardAsk, mut i: WorkItem) -> Wor
 }
 
 /// Each item of a per item read as the lie answers it.
-fn work_items(
+pub(super) fn work_items(
     lie: &Lie,
     ask: &BoardAsk,
     items: Vec<(TicketKey, Got<WorkItem>)>,
@@ -272,6 +272,11 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let key = arg(from::ticket_key(key))?;
             let ask = arg(from::board_ask(ask))?;
             let lie = s.data().lie().clone();
+            let number = |n| tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap());
+            let key = match lie {
+                Lie::RowOfAnother if key == number(4) => number(3),
+                _ => key,
+            };
             let answer = board(&mut s, &h)?.work_item(&key, &ask);
             let answer = answer.map(|i| work_item(&lie, &key, &ask, i));
             Ok(got(answer, |i| {

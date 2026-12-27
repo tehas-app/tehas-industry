@@ -259,9 +259,7 @@ fn pushed_form(
     let env_path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&env_path).map_err(|e| at(format!("instance.env: {e}")))?;
     let models = s.model_lines(f).map_err(at)?;
-    // The record's store read joins the edge with the page (#1759).
-    let plugins = provision::create::plugin_push(s, f, &settings::PluginState::default(), words)
-        .map_err(at)?;
+    let plugins = provision::create::plugin_push(s, f, words).map_err(at)?;
     // With the word open and no upstream to give, the render fails as the
     // install stops: the reason names the factory already.
     let upstream = provision::create::upstream_push(s, f, words, &f.tag)?;

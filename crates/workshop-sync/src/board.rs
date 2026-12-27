@@ -1,6 +1,6 @@
 //! What the workshop keeps between requests and passes, and the channels
 //! its streams hear changes on: each factory's tab and its last sync, the
-//! status, the landing page's reads (usage, activity, achievements) and the
+//! status, the landing page's reads (usage, activity) and the
 //! factories' own reads for the progress line. The App holds one [`Board`];
 //! the passes write it and the routes read it. It is the one place the
 //! events of I11 will be raised from.
@@ -14,10 +14,10 @@ use tokio::sync::{Notify, broadcast};
 use wire::View as Status;
 use wire::{Answer, LIVE_SECONDS, LiveLine};
 
-use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
+use crate::failure::Failure;
 use crate::holders::Judged;
-use crate::store::Store;
+use crate::store::{Store, Whose};
 use crate::whose_text::{self, Epics};
 use net::now;
 use workshop_auth::presence::Presence;
@@ -38,9 +38,6 @@ pub struct Board {
     pub known: Mutex<Known>,
     pub usage: Mutex<KeptUsage>,
     pub activity: Mutex<activity::Kept>,
-    /// The achievements reads: the closed issues and the history lines of each
-    /// factory, each with the failure of its own.
-    pub achievements: Mutex<Achievements>,
     pub floor_read: Mutex<FloorRead>,
 }
 
@@ -80,7 +77,6 @@ impl Board {
                 ..KeptUsage::default()
             }),
             activity: Mutex::new(activity::Kept::default()),
-            achievements: Mutex::new(Achievements::default()),
             floor_read: Mutex::new(FloorRead::default()),
         }
     }
@@ -248,45 +244,22 @@ impl Board {
         lock(&self.known).factories.clone()
     }
 
-    /// What millwright's memory held of its actions, read just now.
-    pub fn set_activity(&self, acts: Vec<activity::Act>) {
+    /// What millwright's memory held of its actions, read at `at`.
+    pub fn set_activity(&self, acts: Vec<activity::Act>, at: i64) {
         *lock(&self.activity) = activity::Kept {
-            acts: Some(acts),
+            last: Some((acts, at)),
             failed: None,
         };
     }
 
-    /// The memory did not read this time: the last read stays, with why.
-    pub fn activity_failed(&self, why: String) {
-        lock(&self.activity).failed = Some(why);
-    }
-
-    /// The closed issues `factory` has now, read at `at`: the last good read
-    /// of the achievements panel, replacing the failure of an earlier one.
-    pub fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64) {
-        lock(&self.achievements).set_closed(factory, closed, at);
-    }
-
-    /// The closed-issue read of `factory` failed: the cards it last gave stay,
-    /// with the failure and its time.
-    pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
-        lock(&self.achievements).closed_failed(factory, why, at);
-    }
-
-    /// The history lines `factory` gave at `at`.
-    pub fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64) {
-        lock(&self.achievements).set_history(factory, lines, at);
-    }
-
-    /// The history read of `factory` failed: the lines it last gave stay, with
-    /// the failure and its time.
-    pub fn history_failed(&self, factory: &str, why: String, at: i64) {
-        lock(&self.achievements).history_failed(factory, why, at);
+    /// The memory did not read this time: the last read stays.
+    pub fn activity_failed(&self, failure: Failure) {
+        lock(&self.activity).failed = Some(failure);
     }
 
     /// The gate gave no answer this time: the last one stays.
-    pub fn usage_failed(&self) {
-        lock(&self.usage).failed = true;
+    pub fn usage_failed(&self, failure: Failure) {
+        lock(&self.usage).failed = Some(failure);
     }
 
     /// A sync of `factory` went through, kept in `store`: the order is put in step with
@@ -354,26 +327,42 @@ impl Board {
         }
     }
 
-    /// What the page keeps of `factory`'s achievements: its closed issues and
-    /// history lines, each with its own failure, and when they were read.
-    /// None before the factory's first pass. This is the surface the page
-    /// draws from: one factory per tab, with no clone of the other factories.
-    pub fn achievements_view(&self, factory: &str) -> Option<achievements::Factory> {
-        lock(&self.achievements).factories.get(factory).cloned()
+    /// [`Board::append`] of `who`'s message under `key`, once
+    /// ([`Store::append_once`]).
+    pub fn append_once(
+        &self,
+        store: &Store,
+        factory: &str,
+        line: &Line,
+        (who, key): (Whose<'_>, &str),
+    ) -> Result<Option<i64>, String> {
+        let seq = store.append_once(factory, line, who, key, line.at)?;
+        if let Some(seq) = seq {
+            let _ = self.notify.send((factory.to_owned(), seq));
+        }
+        Ok(seq)
     }
 
-    /// The achievements reads of every factory, for a view that walks them
-    /// all: the panel's All tab. The per-factory [`Self::achievements_view`]
-    /// is the surface a factory's own tab draws from, so a page that names
-    /// one factory does not copy the store of every other.
-    pub fn achievements_kept(&self) -> Achievements {
-        lock(&self.achievements).clone()
+    /// [`Store::append_sent`], and the windows hear of a new message.
+    pub fn append_sent(
+        &self,
+        store: &Store,
+        factory: &str,
+        line: &Line,
+        message: (&str, &str, &str),
+        allowed: impl FnOnce() -> bool,
+    ) -> Result<crate::Sent, String> {
+        let sent = store.append_sent(factory, line, message, line.at, allowed)?;
+        if let crate::Sent::Taken(seq) = sent {
+            let _ = self.notify.send((factory.to_owned(), seq));
+        }
+        Ok(sent)
     }
 
     /// A line of the gate's `live --json`, read at `at` ([`read_live`]):
     /// the streams hear of it.
     pub fn set_live(&self, live: LiveLine, at: i64) {
-        lock(&self.usage).live = Some((live, at));
+        lock(&self.usage).live = Some((Arc::new(live), at));
         let _ = self.live.send(());
     }
 }
@@ -477,8 +466,6 @@ pub enum Change {
     /// or a sync that read its millwright acts or logbook changed: every
     /// chat about it hears.
     Ticket(String, u64),
-    /// A message in one person's chat about a ticket: only theirs hears.
-    Chat(String, u64, String),
     /// A new answer of the gate's `usage --json`, which holds every
     /// factory's tokens: every stream hears.
     Usage,
@@ -563,10 +550,6 @@ pub const SLOTS: usize = 6;
 /// The days the token panel draws, counted back from an answer's moment.
 pub const USAGE_DAYS: i64 = 30;
 
-/// Who a person's local work is told of to somebody who may not read its
-/// factory.
-pub const OTHERS: &str = "others";
-
 /// Which model holds which colour. Kept between reads and restarts: a
 /// colour follows its model, not its rank.
 pub type Book = [Option<String>; SLOTS];
@@ -617,58 +600,6 @@ impl Usage {
     pub fn answer(&self) -> &Answer {
         &self.answer
     }
-
-    /// The answer for somebody who may read the factories `may` takes: the
-    /// local work of a person on another factory is [`OTHERS`]'. Every total
-    /// stays, as a total names nobody.
-    pub fn naming(&self, may: impl Fn(&str) -> bool) -> Usage {
-        let mut a = self.answer.clone();
-        let hide = |factory: &str, person: &mut String| {
-            if !may(factory) && !person.is_empty() && person != wire::NO_PERSON {
-                OTHERS.clone_into(person);
-            }
-        };
-        for r in a.in_flight.iter_mut().flatten() {
-            hide(&r.factory, &mut r.person);
-        }
-        for r in a.last_5m.iter_mut().chain(&mut a.last_60m) {
-            hide(&r.factory, &mut r.person);
-        }
-        for r in a.minutes.iter_mut().chain(&mut a.hours).chain(&mut a.days) {
-            hide(&r.factory, &mut r.person);
-        }
-        Usage {
-            at: self.at,
-            answer: a,
-        }
-    }
-
-    /// The answer as one factory may see it: the rows of `factory` only, and
-    /// no `first_error`, whose text can come from any line of the records.
-    /// The count in `unreadable` stays, and a missing `in_flight` stays
-    /// missing, since "not known" is not "none". Done before drawing, so a
-    /// mistake there cannot leak a row.
-    ///
-    /// `by_issue` is narrowed too, down to the one row of `factory`: leaving
-    /// the whole map in would keep every other factory's tokens in what a
-    /// factory's page is drawn from.
-    pub fn narrow(&self, factory: &str) -> Usage {
-        let mut a = self.answer.clone();
-        if let Some(f) = a.in_flight.as_mut() {
-            f.retain(|r| r.factory == factory);
-        }
-        a.last_5m.retain(|r| r.factory == factory);
-        a.last_60m.retain(|r| r.factory == factory);
-        for rows in [&mut a.minutes, &mut a.hours, &mut a.days] {
-            rows.retain(|r| r.factory == factory);
-        }
-        a.by_issue.retain(|f, _| f == factory);
-        a.first_error = None;
-        Usage {
-            at: self.at,
-            answer: a,
-        }
-    }
 }
 
 /// The token use the landing page shows.
@@ -676,11 +607,12 @@ impl Usage {
 pub struct KeptUsage {
     /// The gate's answer as read, and when, by the server's clock.
     pub last: Option<(Usage, i64)>,
-    /// Whether the last time the gate was asked it gave no answer.
-    pub failed: bool,
+    /// The last time the gate was asked, when it gave no answer that reads.
+    pub failed: Option<Failure>,
     pub book: Book,
     /// The last line of the gate's `live --json`, and when it was read.
-    pub live: Option<(LiveLine, i64)>,
+    /// Shared, so a reader can tell the line it has from a newer one.
+    pub live: Option<(Arc<LiveLine>, i64)>,
 }
 
 /// The oldest line of seconds still drawn, by the server's clock. The gate
@@ -688,7 +620,7 @@ pub struct KeptUsage {
 pub const LIVE_MAX_AGE: i64 = 30;
 
 impl KeptUsage {
-    pub fn live(&self) -> Option<&LiveLine> {
+    pub fn live(&self) -> Option<&Arc<LiveLine>> {
         self.live
             .as_ref()
             .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)

@@ -1,5 +1,5 @@
-//! The model relay: it adds the gateway key, which only it holds, and
-//! passes everything else through as it comes.
+//! The model relay: it adds the gateway key, which only it holds, passes on
+//! the calls of its list as they come, and refuses all else.
 
 use std::os::unix::fs::PermissionsExt;
 
@@ -105,6 +105,76 @@ async fn the_key_is_added_here_and_the_answer_streams() {
     assert!(!answer.contains(KEY), "{answer}");
 }
 
+/// The relay passes on what pi asks a model for and nothing else: what a
+/// model server keeps of an earlier answer is no session's to ask for. The
+/// gateway hears nothing of the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_question_to_a_model_and_the_list_of_models_pass() {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = gateway.local_addr().unwrap();
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = gateway.accept().await.unwrap();
+            let got = request(&mut s).await;
+            let line = got.lines().next().unwrap_or_default().to_owned();
+            seen_tx.send(line).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        }
+    });
+    let relay = relay_to(&format!("http://{at}")).await;
+    let ask = async |line: &str| {
+        let mut pi = TcpStream::connect(relay).await.unwrap();
+        let head = "Host: 127.0.0.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let text = format!("{line} HTTP/1.1\r\n{head}");
+        pi.write_all(text.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        pi.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    for line in [
+        "POST /main/v1/chat/completions",
+        "POST /v1/completions",
+        "GET /main/v1/models",
+    ] {
+        let answer = ask(line).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{line}: {answer}");
+        let passed = seen.recv().await.unwrap();
+        assert!(passed.starts_with(line), "{passed}");
+    }
+    for line in [
+        "POST /main/v1/responses",
+        "GET /main/v1/responses/resp_1",
+        "DELETE /main/v1/responses/resp_1",
+        "GET /main/v1/chat/completions",
+        "GET /main/v1/chat/completions/chatcmpl-1",
+        "POST /main/v1/chat/completions/chatcmpl-1",
+        "GET /main/v1/files",
+        "POST /main/v1/files",
+        "GET /main/v1/batches",
+        "GET /main/v1/models/../responses/resp_1",
+        "GET /main/v1/models/%2e%2e/files",
+        "GET /main/v1//files",
+        "POST /main/v1/models",
+        "GET /",
+    ] {
+        let answer = ask(line).await;
+        assert!(answer.starts_with("HTTP/1.1 404"), "{line}: {answer}");
+        assert!(seen.try_recv().is_err(), "{line} reached the gateway");
+    }
+    // Who set such a model reads why, and what to set.
+    let answer = ask("POST /main/v1/responses").await;
+    for word in [
+        "may keep what is asked",
+        "models.json",
+        "openai-completions",
+    ] {
+        assert!(answer.contains(word), "{word}: {answer}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn hop_headers_on_the_answer_are_not_passed_on() {
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -115,7 +185,7 @@ async fn hop_headers_on_the_answer_are_not_passed_on() {
         s.write_all(
             b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\
               proxy-connection: keep-alive\r\nkeep-alive: timeout=5\r\n\
-              x-kept: yes\r\ncontent-length: 2\r\n\r\nok",
+              connection: x-named\r\nx-named: yes\r\nx-kept: yes\r\ncontent-length: 2\r\n\r\nok",
         )
         .await
         .unwrap();
@@ -131,6 +201,7 @@ async fn hop_headers_on_the_answer_are_not_passed_on() {
     assert!(head.contains("x-kept: yes"), "{answer}");
     assert!(!head.contains("proxy-connection"), "{answer}");
     assert!(!head.contains("keep-alive"), "{answer}");
+    assert!(!head.contains("x-named"), "{answer}");
     assert!(answer.ends_with("ok"), "{answer}");
 }
 
@@ -151,6 +222,173 @@ async fn a_gateway_that_cannot_be_reached_is_a_502_without_the_key() {
         "{answer}"
     );
     assert!(!answer.contains(KEY), "{answer}");
+}
+
+/// A target that has no path (`*`, a host alone) has no place behind the
+/// gateway's address, and a TRACE or a CONNECT is no call to a model.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_no_call_to_a_model_is_refused_and_nothing_is_asked() {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = gateway.local_addr().unwrap();
+    let mut wrong = Vec::new();
+    let (path, method) = (
+        "not a path the gateway can take",
+        "the gateway takes no TRACE and no CONNECT",
+    );
+    for (line, why) in [
+        ("OPTIONS *", path),
+        ("GET gw.example:443", path),
+        ("CONNECT gw.example:443", method),
+        ("CONNECT /main/v1/models", method),
+        ("TRACE /main/v1/models", method),
+    ] {
+        let relay = relay_to(&format!("http://{at}")).await;
+        let mut pi = TcpStream::connect(relay).await.unwrap();
+        let head = format!("{line} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        pi.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        tokio::select! {
+            read = pi.read_to_string(&mut answer) => { read.unwrap(); }
+            asked = gateway.accept() => {
+                let got = request(&mut asked.unwrap().0).await;
+                wrong.push(format!("{line}: the gateway got {got:?}"));
+                continue;
+            }
+        }
+        if !answer.starts_with("HTTP/1.1 400 ") || !answer.contains(why) {
+            wrong.push(format!("{line}: answered {answer:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The form of a call is judged first, then the list of what the relay passes
+/// on. A caller's key changes neither answer, and the gateway hears nothing.
+/// The list compares the path whole and as it was written. Nobody judges the
+/// query of a model call, neither here nor at the gateway.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_form_is_judged_before_the_list_and_whoever_calls() {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = relay_to(&format!("http://{}", gateway.local_addr().unwrap())).await;
+    let (path, method, unlisted) = (
+        "not a path the gateway can take",
+        "the gateway takes no TRACE and no CONNECT",
+        "the workshop's relay passes on chat/completions, completions and the list of models alone",
+    );
+    let long = format!("GET /{}/v1/models", "a".repeat(64));
+    let mut calls = vec![
+        // Wrong in both ways: the form answers.
+        ("TRACE /main/admin".to_owned(), "400", method),
+        ("CONNECT /main/admin".to_owned(), "400", method),
+        ("CONNECT gw.example:443".to_owned(), "400", method),
+        ("OPTIONS *".to_owned(), "400", path),
+        // Right in its form, and not on the list.
+        ("GET /main/admin".to_owned(), "404", unlisted),
+        // On the list with another method. A HEAD's answer has no body.
+        ("GET /v1/completions".to_owned(), "404", unlisted),
+        ("GET /main/v1/chat/completions".to_owned(), "404", unlisted),
+        ("POST /main/v1/models".to_owned(), "404", unlisted),
+        ("HEAD /main/v1/models".to_owned(), "404", ""),
+        ("GET /v1/v1/models".to_owned(), "404", unlisted),
+        ("GET /a/b/v1/models".to_owned(), "404", unlisted),
+        ("GET /MAIN/v1/models".to_owned(), "404", unlisted),
+        ("GET /-a/v1/models".to_owned(), "404", unlisted),
+        (long, "404", unlisted),
+    ];
+    for crooked in [
+        "/main/../v1/models",
+        "/main/%2e%2e/v1/models",
+        "//v1/models",
+        "/v1/models/",
+        "/main//v1/models",
+        "/main/v1%2fmodels",
+    ] {
+        calls.push((format!("GET {crooked}"), "404", unlisted));
+        calls.push((format!("TRACE {crooked}"), "400", method));
+    }
+    let keys = [
+        String::new(),
+        "Authorization: Bearer other\r\n".to_owned(),
+        format!("Authorization: Bearer {KEY}\r\n"),
+    ];
+    let mut wrong = Vec::new();
+    for (line, status, why) in &calls {
+        for key in &keys {
+            let mut pi = TcpStream::connect(relay).await.unwrap();
+            let head = format!("Host: 127.0.0.1\r\n{key}Connection: close\r\n\r\n");
+            pi.write_all(format!("{line} HTTP/1.1\r\n{head}").as_bytes())
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            tokio::select! {
+                read = pi.read_to_string(&mut answer) => { read.unwrap(); }
+                _ = gateway.accept() => {
+                    wrong.push(format!("{line}, {key:?}: the gateway was asked"));
+                    continue;
+                }
+            }
+            let answers = answer.starts_with(&format!("HTTP/1.1 {status} "));
+            if !answers || !answer.ends_with(why) || answer.contains(KEY) {
+                wrong.push(format!("{line}, {key:?}: answered {answer:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // What is on the list goes on as it was written. A whole URL names no
+    // other place to go.
+    let longest = format!("/{}/v1/models", "a".repeat(63));
+    for (target, there) in [
+        ("/main/v1/models?x=/../y", "/main/v1/models?x=/../y"),
+        (&longest, &longest),
+        ("http://elsewhere.example/main/v1/models", "/main/v1/models"),
+    ] {
+        let mut pi = TcpStream::connect(relay).await.unwrap();
+        let head = "Host: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        pi.write_all(format!("GET {target} HTTP/1.1\r\n{head}").as_bytes())
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        let mut s = tokio::select! {
+            asked = gateway.accept() => asked.unwrap().0,
+            _ = pi.read_to_string(&mut answer) => panic!("{target}: answered {answer:?}"),
+        };
+        let got = request(&mut s).await;
+        let host = format!("host: {}", gateway.local_addr().unwrap());
+        assert_eq!(got.lines().next(), Some(&*format!("GET {there} HTTP/1.1")));
+        assert!(got.lines().any(|l| l == host), "{got}");
+    }
+}
+
+/// What the caller's `Connection` names is for the relay alone, a name behind
+/// one that is empty or no name and one between tabs too. The key the relay
+/// adds goes on whatever is named.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_connection_names_stays_here_and_the_key_goes_on() {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = gateway.local_addr().unwrap();
+    let relay = relay_to(&format!("http://{at}")).await;
+    let mut pi = TcpStream::connect(relay).await.unwrap();
+    pi.write_all(
+        b"GET /main/v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nX-One: 1\r\nX-Two: 2\r\n\
+          X-Three: 3\r\nX-Four: 4\r\nX-Five: 5\r\nX-Six: 6\r\nConnection: close, X-One\r\n\
+          Connection: authorization, host,x-two\r\nConnection: no name, x-four\r\n\
+          Connection: , ,x-five\r\nConnection: close,\tx-six\t\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let (mut s, _) = gateway.accept().await.unwrap();
+    let got = request(&mut s).await;
+    let mut lines: Vec<&str> = got.lines().skip(1).filter(|l| !l.is_empty()).collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            format!("authorization: Bearer {KEY}"),
+            format!("host: {at}"),
+            "x-three: 3".to_owned(),
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -306,27 +544,37 @@ fn the_gateway_key_goes_over_plain_http_only_to_a_local_address() {
 
 /// The relay's listener serves within the limits of `net::serve`: a head
 /// has its time, and a caller past the most is refused.
+///
+/// The clock stands while bytes are under way. The end of a connection may be
+/// late too: a program that another test of this process starts holds a copy of
+/// every socket until its own first step.
 #[tokio::test(start_paused = true)]
 async fn the_relay_serves_within_its_limits() {
     let relay = relay_to("http://127.0.0.1:9").await;
-    let mut held = Vec::new();
-    for _ in 0..net::RELAY_MOST {
-        let mut s = TcpStream::connect(relay).await.unwrap();
-        s.write_all(b"POST / HTTP/1.1\r\n").await.unwrap();
-        held.push(s);
-    }
     let soon = std::time::Duration::from_secs(3);
-    let mut past = TcpStream::connect(relay).await.unwrap();
-    past.write_all(ASK.as_bytes()).await.unwrap();
-    let mut got = String::new();
-    let end = tokio::time::timeout(soon, past.read_to_string(&mut got)).await;
-    assert!(end.is_ok(), "past the most and not refused");
+    let mut held = Vec::new();
+    // The callers are taken in their order, so the time of each one held runs
+    // once the one past them has its answer.
+    let refused = testing::standing(async {
+        for _ in 0..net::RELAY_MOST {
+            let mut s = TcpStream::connect(relay).await.unwrap();
+            s.write_all(b"POST / HTTP/1.1\r\n").await.unwrap();
+            held.push(s);
+        }
+        let mut past = TcpStream::connect(relay).await.unwrap();
+        past.write_all(ASK.as_bytes()).await.unwrap();
+        let mut got = String::new();
+        let end = tokio::time::timeout(soon, past.read_to_string(&mut got)).await;
+        end.map(|_| got)
+    });
     assert_eq!(
-        *got,
+        *refused.await.expect("past the most and not refused"),
         *net::refusal("text/plain; charset=utf-8", net::TOO_MANY)
     );
+    tokio::time::sleep(net::HEAD_TIME + soon).await;
     for s in &mut held {
-        let end = tokio::time::timeout(net::HEAD_TIME + soon, s.read(&mut [0; 9])).await;
+        let mut rest = [0; 9];
+        let end = testing::standing(tokio::time::timeout(soon, s.read(&mut rest))).await;
         assert_eq!(end.expect("open past the head's time").unwrap(), 0);
     }
 }

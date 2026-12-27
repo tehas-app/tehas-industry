@@ -2,7 +2,7 @@
 //! (`create`, with the `Runner` that runs each step and the `System` that
 //! runs them on this host) or moved in (`adopt`), drained, upgraded, started
 //! and stopped (`lifecycle`), its hold, its journal lines, its disk guard,
-//! its archive, analytics and history, the Incus backend, the GitHub reads
+//! its archive and analytics, the Incus backend, the GitHub reads
 //! of an install and the host's layout; systemctl's and git's words it asks
 //! of their owners in the argv-owners crate (#1978). The industry binary
 //! passes in its own version where an install writes it, so nothing here reads one of its
@@ -28,10 +28,10 @@
 //! service-containers now call as one copy. Where
 //! two of them declare the same name, or one of them and the root, the
 //! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
-//! `HOLD_REASON_MAX`, `analytics_answer_of` and `history_answer_of`,
-//! `AnalyticsRefusal` beside the port's `Refusal`,
-//! `archive_lock` and `history_lock`, `history_read`, `hold_read` and
-//! `install_read`, `hold_write`, `install_write` and `journal_write`); each keeps its declared name in its
+//! `HOLD_REASON_MAX`, `analytics_answer_of`, `AnalyticsRefusal` beside the
+//! port's `Refusal`, `archive_lock`, `hold_read` and `install_read`,
+//! `hold_write`, `install_write` and `journal_write`); each keeps its declared
+//! name in its
 //! own module.
 
 pub mod create;
@@ -46,12 +46,17 @@ mod analytics;
 mod archive;
 mod bounds;
 mod downloads;
-mod history;
 mod hold;
 mod incus;
 mod installed;
 mod journal;
 mod machines;
+mod plugin_at;
+mod plugin_change;
+mod plugin_clone;
+mod plugin_pack;
+mod plugin_pins;
+mod plugin_yes;
 
 pub use adapter::{
     ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, ROWS_FOLDER, RowEntry, RowsDoc, cert_make,
@@ -64,25 +69,25 @@ pub use adopt::{
 };
 pub use analytics::{
     Answer, FEATURE, KEY_ENV, POST_MAX_TIME, Post, REASON_MAX as ANALYTICS_REASON_MAX,
-    Refusal as AnalyticsRefusal, SAYS_OFF, SETTINGS, answer_of as analytics_answer_of, key, note,
-    pending, pending_at, pending_dir, pending_name, read_json, read_note, read_state,
+    Refusal as AnalyticsRefusal, SAYS_OFF, SETTINGS, State as ArchiveState,
+    answer_of as analytics_answer_of, key, note, pending, pending_at, pending_dir, pending_name,
+    read_json, read_note, read_state, state_path, write_state,
 };
 pub use archive::{
-    COPY_BOUND, CURSOR, CYCLES, Cursor, FIRST_CURSOR, HISTORY_DIR_MODE, Job, LOCK, Unready,
-    archive, check_dir, cursor_path, cycles_dir, history_dir, lock as archive_lock,
+    COPY_BOUND, CURSOR, CYCLES, Cursor, EXPORT_BOUND, FIRST_CURSOR, HISTORY_BOUND,
+    HISTORY_DIR_MODE, Job, LOCK, ROOM_LEFT, Unready, archive, check_dir, cursor_path, cycles_dir,
+    history_dir, lock as archive_lock,
 };
 /// What a terminal may show of a text a machine gave, and how it is told.
 pub use bounded::{entry, plain, tell};
-pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
+pub use bounds::{
+    AFTER_INTERRUPT, APT_BOUND, END_FOR, PUT_BACK_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit,
+};
 /// The vendored kit's feature words, which `cargo xtask config-check`'s
 /// push is held to as the install's is ([`create::plugin_push`],
 /// [`create::upstream_push`]), never the live factory's `tehas api`, and
 /// the word that opens the upstream's lines.
 pub use factory_api::{ADAPTER_UPSTREAM, kit_words};
-pub use history::{
-    KEEP, Kept, Read, answer_of as history_answer_of, lines_cursor_path, lines_path,
-    lock as history_lock, no_answer, read as history_read,
-};
 pub use hold::{
     CHAT, Hold, REASON_MAX as HOLD_REASON_MAX, check_reason, clear, read as hold_read, shown, who,
     write as hold_write,
@@ -95,7 +100,15 @@ pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_lin
 pub use installed::{Install, read as install_read, write as install_write};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
-pub use incus::argv::{BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, host_as_user};
+pub use plugin_change::{
+    Order as PluginOrder, Stop as PluginStop, What as PluginWhat, change as change_plugin,
+};
+pub use plugin_pins::refused as plugin_versions_refused;
+
+pub use incus::argv::{
+    AFTER_SETUP_SH, ALONE_SH, BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, SETUP_SH, at_work_in,
+    host_as_user, look_in, past_a_setup, units_in,
+};
 #[cfg(feature = "fakes")]
 pub use incus::guest::{roots_in, users_folders};
 pub use incus::transport::{How, Local, Transport};
@@ -110,7 +123,7 @@ pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostName, HostPath, Ids, Image, Invalid, Keep,
     Kind, Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
-    NameSuffix, Nic, Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach,
-    Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status, Target, UserName,
-    Version, Who,
+    NameSuffix, Nic, Note, OfSetup, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran,
+    Reach, Refusal, RootDisk, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status,
+    Target, UserName, Version, Who,
 };

@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use crate::{Backend, Settings};
 
 /// What every fleet command says without `[fleet]`.
-pub const NO_FLEET: &str = "industry.toml: no [fleet]; name the industries industry-fleet drives";
+const NO_FLEET: &str = "industry.toml: no [fleet]; name the industries industry-fleet drives";
 
 /// One industry of `[fleet]`, as loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +50,8 @@ pub struct Fleet {
 }
 
 impl Fleet {
-    /// The fleet of `s`, or [`NO_FLEET`] when it has no `[fleet]`.
+    /// The fleet of `s`, or what every fleet command says when
+    /// it has no `[fleet]`.
     pub fn of(s: &Settings) -> Result<Fleet, String> {
         let industries = s.fleet.clone().ok_or_else(|| NO_FLEET.to_owned())?;
         let planned = industries

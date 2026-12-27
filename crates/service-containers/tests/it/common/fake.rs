@@ -32,6 +32,10 @@ pub type Line = (bool, String);
 /// The parts of a line, and how it exits, what it prints and what it says.
 type Answer = (Vec<String>, i32, String, String);
 
+/// How a host command that ran exits, by its line; None leaves it to the
+/// fake's own answer.
+type HostRuns = Box<dyn Fn(&str) -> Option<i32>>;
+
 #[derive(Default)]
 struct Shared {
     answers: Vec<Answer>,
@@ -123,11 +127,10 @@ pub struct Fake {
     pub other_scope: RefCell<Option<Scope>>,
     /// The repositories a stranger is shown.
     pub shown: RefCell<Vec<String>>,
-    /// Who each site was made to act as.
-    pub reaches: RefCell<Vec<&'static str>>,
     /// The containers there before the run: a launch of one is refused,
     /// and changes nothing.
     there: RefCell<BTreeSet<Target>>,
+    host_runs: RefCell<Option<HostRuns>>,
 }
 
 /// The settings repository of these tests' hosts.
@@ -173,7 +176,9 @@ impl Fake {
                         String::new(),
                     )
                 });
-                let said = if status != 0 && err.is_empty() {
+                // `test` writes nothing, whatever it answers.
+                let quiet = run.cmd.program() == "test";
+                let said = if status != 0 && err.is_empty() && !quiet {
                     "failed".to_owned()
                 } else {
                     err
@@ -195,8 +200,8 @@ impl Fake {
             app: RefCell::new(installed(SETTINGS_REPO)),
             other_scope: RefCell::default(),
             shown: RefCell::default(),
-            reaches: RefCell::default(),
             there: RefCell::default(),
+            host_runs: RefCell::default(),
         }
     }
 
@@ -246,14 +251,14 @@ impl Fake {
         });
     }
 
+    /// The host's commands that run are run by `runs`, where it does.
+    pub fn host_runs(&self, runs: impl Fn(&str) -> Option<i32> + 'static) {
+        *self.host_runs.borrow_mut() = Some(Box::new(runs));
+    }
+
     /// A step whose line holds `part` fails when it runs.
     pub fn fail(&self, part: &str) {
         self.shared().fails.push(part.to_owned());
-    }
-
-    /// A host command whose line starts so cannot be started.
-    pub fn unstarted(&self, starts: &str) {
-        self.shared().unstarted.push(starts.to_owned());
     }
 
     /// The service's container there from an earlier run, at `presence`,
@@ -379,6 +384,11 @@ impl Fake {
                 Call::State(t) => adapter.status(t).map(|_| ()),
                 Call::Nic(t) => adapter.nic(t).map(|_| ()),
                 Call::SetNic(t, nic) => adapter.set_nic(t, nic).map(|_| ()),
+                Call::Stop(t) => adapter.stop(t),
+                Call::StopHard(t) => adapter.stop_hard(t),
+                Call::Unplug(t) => adapter.unplug(t).map(|_| ()),
+                Call::PlugIn(t) => adapter.plug_in(t).map(|_| ()),
+                Call::Annexes => adapter.annexes().map(|_| ()),
                 Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
                 Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
                 Call::Read(t, p) => adapter.read(t, p).map(|_| ()),
@@ -499,7 +509,11 @@ impl Runner for Fake {
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let l = self.host(false, program, args);
-        Ok(Fake::out(self.shared().run(&l)))
+        let own = self.host_runs.borrow().as_ref().and_then(|runs| runs(&l));
+        Ok(Fake::out(match own {
+            Some(status) => (status, String::new(), String::new()),
+            None => self.shared().run(&l),
+        }))
     }
 
     fn run_env(
@@ -517,7 +531,19 @@ impl Runner for Fake {
         let mut s = self.shared();
         s.inputs
             .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
-        Ok(Fake::out(s.run(&l)))
+        let out = s.run(&l);
+        // A file for Caddy stands from here on, for what the same run asks of it
+        // afterwards. The test writes the others.
+        if let ("sh", [_, _, name, at, ..], 0) = (program, args, out.0)
+            && name == "put"
+            && at.starts_with(&std::env::temp_dir().display().to_string())
+            && at.contains("/etc/caddy/")
+            && let Some(folder) = std::path::Path::new(at).parent()
+        {
+            std::fs::create_dir_all(folder)?;
+            std::fs::write(at, stdin)?;
+        }
+        Ok(Fake::out(out))
     }
 
     /// Whether a stranger is shown each of `repos`: those of
@@ -614,6 +640,9 @@ fn on(c: &Call) -> Option<&Target> {
         | Call::Resize(t, _)
         | Call::Nic(t)
         | Call::SetNic(t, _)
+        | Call::StopHard(t)
+        | Call::Unplug(t)
+        | Call::PlugIn(t)
         | Call::Exec(t, ..)
         | Call::RunFed(_, t, ..)
         | Call::Push(t, ..)
@@ -688,6 +717,11 @@ pub fn told(c: &Call) -> String {
                 .unwrap_or_default()
         ),
         Call::Start(t) => format!("start {}", t.name()),
+        Call::Stop(t) => format!("stop {}", t.name()),
+        Call::StopHard(t) => format!("stop {} in any case", t.name()),
+        Call::Unplug(t) => format!("unplug {}", t.name()),
+        Call::PlugIn(t) => format!("plug {} in", t.name()),
+        Call::Annexes => "annexes".to_owned(),
         Call::State(t) => format!("state {}", t.name()),
         Call::WaitBooted(t, _) => format!("wait for {} to boot", t.name()),
         Call::Nic(t) => format!("nic {}", t.name()),

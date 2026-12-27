@@ -77,6 +77,9 @@ Authorization: Bearer <key>
 -> 202 {"id": 412}
 ```
 
+- Since 2.3 a message may have a key, `{"key": "...", "message": "..."}`, so
+  that posted again it is in the chat once: `docs/contract.md`, "A sender's
+  message has a key" (#3354).
 - The route takes no `X-Viewer`, so presence and control do not apply to it.
 - The text is at most 8 KiB. A sender may send 10 messages an hour per factory:
   past that, 429.
@@ -95,7 +98,7 @@ Authorization: Bearer <key>
 ```
 GET /api/<factory>/messages/<id>
 Authorization: Bearer <key>
--> {"state": "waiting|answered", "answer": "..."}
+-> {"state": "waiting|answered|not-answered", "answer": "...", "why": "..."}
 ```
 
 The answer is the millwright's reply text of the turn that took the message. A
@@ -107,7 +110,9 @@ sender reads only its own messages.
   sender's message, is 404.
 - A message pi did not take is answered with a note that says so. One whose
   pi stopped before the turn ended goes to the next pi. Waiting messages do not
-  outlive a restart of industry-foreman: they stay `waiting`.
+  outlive a restart of the workshop: they are marked `not-answered` when it
+  starts, with `why`, and no session is handed them again
+  (`docs/contract.md`, "A sender's message that a restart left").
 
 ## Order of work
 

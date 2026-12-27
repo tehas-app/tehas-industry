@@ -132,7 +132,8 @@ pub enum Pressed {
         why: Outcome,
     },
     /// The note may have been posted: GitHub did not answer whether it was
-    /// (`Unavailable` once it may have been sent). Nothing after it was.
+    /// (`Unavailable` once it may have been sent), or its answer did not
+    /// read (`Unread`). Nothing after it was.
     Unsure(Outcome),
     /// Nothing was applied, for this outcome.
     Failed(Outcome),
@@ -157,12 +158,17 @@ pub async fn press_as(
     let Some(key) = ticket_chat::key(n) else {
         return Pressed::Failed(Outcome::NotFound);
     };
+    let noted = step.note.is_some();
     let got = pass::blocking(site, caller, move |h| {
         Ok(h.ticket_writes(&Actor::Person(person))?.apply(&key, &step))
     })
     .await;
     match got {
         Ok(applied) => of_applied(applied),
+        // A pass that was dropped may have sent its note.
+        Err(o @ Outcome::Unavailable { sent, .. }) if noted && sent != Sent::No => {
+            Pressed::Unsure(o)
+        }
         Err(o) => Pressed::Failed(o),
     }
 }
@@ -174,6 +180,11 @@ fn of_applied((applied, posted): (Applied<StepPart>, Option<Posted<CommentId>>))
         Some((StepPart::Note, why @ Outcome::Unavailable { sent, .. }))
             if applied.done.is_empty() && sent != Sent::No =>
         {
+            Pressed::Unsure(why)
+        }
+        // An answer that does not read may be the answer to a note that was
+        // taken.
+        Some((StepPart::Note, why @ Outcome::Unread(_))) if applied.done.is_empty() => {
             Pressed::Unsure(why)
         }
         Some((_, why)) if applied.done.is_empty() => Pressed::Failed(why),
@@ -189,6 +200,18 @@ fn of_applied((applied, posted): (Applied<StepPart>, Option<Posted<CommentId>>))
 /// What a page says of `o`, in a plain sentence.
 pub fn says(o: &Outcome) -> String {
     says_as(port_site::entry::label(), o)
+}
+
+/// [`says`] of a read made as the App: whose sign-in is refused is the
+/// factory's, never the person's.
+pub fn app_says(o: &Outcome) -> String {
+    let adapter = port_site::entry::label();
+    match o {
+        Outcome::SignedOut => {
+            format!("{adapter} does not take the factory's own sign-in. Look again in a minute.")
+        }
+        o => says_as(adapter, o),
+    }
 }
 
 /// [`says`], with the adapter's name given.
@@ -215,7 +238,15 @@ fn says_as(adapter: &str, o: &Outcome) -> String {
 mod tests {
     use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
-    use super::says_as;
+    use super::{app_says, says_as};
+
+    /// A read of the App that is refused tells nobody to sign in again.
+    #[test]
+    fn a_refusal_of_the_app_is_said_as_the_factorys() {
+        let said = app_says(&Outcome::SignedOut);
+        assert!(said.contains("the factory's own sign-in"), "{said}");
+        assert!(!said.contains("Sign in"), "{said}");
+    }
 
     /// Every refusal names the adapter by the label given, and a ticket
     /// that changed meanwhile names nobody.

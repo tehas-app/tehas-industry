@@ -1,5 +1,5 @@
-//! The program itself, asked for a press of each kind: a message and a press
-//! on a ticket, a press on the milestones, and through Obeya's door a move of
+//! The program itself, asked for a press of each kind: a note and a mark on a
+//! ticket, a press on the milestones, and through Obeya's door a move of
 //! the queue, "To the top" and the two steps of a release.
 
 use std::process::ExitStatus;
@@ -43,8 +43,6 @@ struct Answers {
     /// What was written on the tracker as the person, and the order.
     wrote: usize,
     order: queue::Order,
-    /// How many messages the program's store holds.
-    said: i64,
 }
 
 impl Answers {
@@ -133,6 +131,7 @@ async fn frame(s: &Setup, cookie: &str, door: &[(&str, &str)]) -> String {
 /// Starts the program for `who`, presses each once and stops it.
 async fn pressed_by(who: Who) -> Answers {
     let mut told = Told::default();
+    let annex_port = Port::hold();
     let mcp = fake_mcp::start(fake_mcp::Script::default().tool(
         FactoryTool::Status.name(),
         json!({"status": "pass", "cycles": []}),
@@ -145,7 +144,7 @@ async fn pressed_by(who: Who) -> Answers {
              listen = \"127.0.0.1:{}\"\n\
              grants = [\"person\", \"queue.read\", \"queue.write\", \"tickets.write\", \"releases.read\", \"releases.write\"]\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
+            annex_port.number()
         ),
     );
     append(
@@ -212,7 +211,7 @@ async fn pressed_by(who: Who) -> Answers {
         ("origin", "http://industry.tehas"),
     ];
     let door = [annex[0], annex[1], ("x-industry-session", session.as_str())];
-    let (say, act) = (format!("{TICKET}/say"), format!("{TICKET}/act"));
+    let act = format!("{TICKET}/act");
     let top = format!("{DOOR}/ticket/8/act");
     let steps = ["prepare", "release"].map(|step| format!("{DOOR}/releases/{step}"));
     let minor = json!({"kind": "minor"});
@@ -221,7 +220,12 @@ async fn pressed_by(who: Who) -> Answers {
     let mut heard = host.asked().len();
     told.0.push(format!("before the presses: {heard} calls"));
     for (name, path, with, body) in [
-        ("say", say.as_str(), &page[..], json!({"text": "Noted."})),
+        (
+            "note",
+            act.as_str(),
+            &page[..],
+            json!({"kind": "log", "text": "Noted."}),
+        ),
         (
             "ticket",
             &act,
@@ -279,15 +283,12 @@ async fn pressed_by(who: Who) -> Answers {
         .push(format!("the program said:\n{}", served.stop().await));
     let order = kept_order(&s);
     told.0.push(format!("the order at the end: {order:?}"));
-    let kept = rusqlite::Connection::open(s.d.path().join("state/chat.db")).unwrap();
-    let rows = kept.query_row("SELECT count(*) FROM ticket_chat", [], |r| r.get(0));
     let by_person = |w: &&tehas_ports::fake::Wrote| w.by.kind == AccountKind::Person;
     Answers {
         _told: told,
         pressed,
         wrote: world.wrote().iter().filter(by_person).count(),
         order,
-        said: rows.unwrap(),
     }
 }
 
@@ -346,7 +347,7 @@ async fn each_press_of_a_person_with_every_right_is_taken() {
     }
     assert_eq!(a.order.priority, [queue::Pin::Issue(8)]);
     assert_eq!(a.order.loose, [9, 8]);
-    assert!(a.said > 0 && a.wrote > 0);
+    assert!(a.wrote > 0);
 }
 
 /// One who may not read the repository is told so at each press, on the
@@ -364,19 +365,19 @@ async fn each_press_of_a_person_who_may_not_read_is_refused() {
         assert!(said.contains(why), "{name}: {said}");
     }
     assert!(first(&a.order));
-    assert_eq!((a.wrote, a.said), (0, 0));
+    assert_eq!(a.wrote, 0);
 }
 
-/// One who may read and no more speaks on the ticket. They move nothing and
+/// One who may read and no more leaves a note on the ticket. They move nothing and
 /// release nothing, and hear what is missing.
 #[tokio::test]
-async fn a_reader_speaks_on_the_ticket_and_moves_and_releases_nothing() {
+async fn a_reader_notes_on_the_ticket_and_moves_and_releases_nothing() {
     let who = Who {
         reads: true,
         works: false,
     };
     let a = pressed_by(who).await;
-    assert_eq!(a.of("say").0, 200, "{:?}", a.pressed);
+    assert_eq!(a.of("note").0, 200, "{:?}", a.pressed);
     for (name, status, why) in [
         (
             "move",

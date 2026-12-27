@@ -1,18 +1,19 @@
 //! What the industry's web servers share, so each piece has one
 //! definition: the reply helpers, bearer parsing, the path segments a
-//! server routes on, the address a sign-in comes back to and HTML escaping, in [`theme`] the factory's theme,
-//! fonts and favicon, in [`gzip`] the compressed form of the scripts and
-//! styles, in [`modules`] how the pages' scripts are found, and in
-//! [`markdown`] the one Markdown renderer. The connector and the clock are
-//! net's; the secret readers, hex, the constant-time compare and random
-//! bytes are `settings::secrets`.
+//! server routes on and the address a sign-in comes back to, in [`gzip`]
+//! the compressed form of the scripts and styles and in [`modules`] how the
+//! pages' scripts are found. From the Interface's page layer it passes on
+//! [`escape`], the one HTML escape, in [`theme`] the factory's theme, fonts
+//! and favicon, and in [`markdown`] the one Markdown renderer, so a server
+//! asks one crate for all of it. The connector and the clock are net's; the
+//! secret readers, hex, the constant-time compare and random bytes are
+//! `settings::secrets`.
 
 pub mod gzip;
-pub mod markdown;
 pub mod modules;
-pub mod theme;
 
-use askama::filters::Escaper as _;
+pub use interface_site::{escape, markdown, theme};
+
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::header::{self, HeaderMap, HeaderValue};
@@ -177,37 +178,4 @@ pub fn bearer_value(value: &HeaderValue) -> Option<&str> {
 /// the address the App registers and the workshop answers.
 pub fn callback(origin: &str) -> String {
     format!("{}/auth/callback", origin.trim_end_matches('/'))
-}
-
-/// `s` as HTML text, safe in an element and in a quoted attribute.
-pub fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    // Writing to a String cannot fail.
-    let _ = Html.write_escaped_str(&mut out, s);
-    out
-}
-
-/// The one HTML escape: [`escape`] for text built in code, and the escaper
-/// of every page template, which `askama.toml` names in each crate that has
-/// templates, so a template and a panel built with `format!` escape alike.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Html;
-
-impl askama::filters::Escaper for Html {
-    fn write_escaped_str<W: std::fmt::Write>(&self, mut dest: W, s: &str) -> std::fmt::Result {
-        let mut rest = s;
-        while let Some(at) = rest.find(['&', '<', '>', '"', '\'']) {
-            dest.write_str(&rest[..at])?;
-            let entity = match rest.as_bytes()[at] {
-                b'&' => "&amp;",
-                b'<' => "&lt;",
-                b'>' => "&gt;",
-                b'"' => "&quot;",
-                _ => "&#39;",
-            };
-            dest.write_str(entity)?;
-            rest = &rest[at + 1..];
-        }
-        dest.write_str(rest)
-    }
 }

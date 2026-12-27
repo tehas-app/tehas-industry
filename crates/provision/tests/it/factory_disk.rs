@@ -14,14 +14,7 @@ const DISK: &str = r#"{"api": 1, "time": "2026-11-13T10:00:00Z", "dockerRoot": "
   "filesystems": [{"paths": ["/home/tehas/tehas", "/var/lib/docker"], "mount": "/dev/sda1",
     "freeBytes": 1000, "totalBytes": 9000}]}"#;
 
-fn out(status: i32, stdout: &str, stderr: &str) -> Output {
-    Output {
-        status: Some(status),
-        stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.to_owned(),
-        stderr_bytes: 0,
-    }
-}
+use crate::common::ended as out;
 
 /// Answers `tehas api --json` with `api`, and `tehas disk ...` with `disk`.
 struct Fake {

@@ -58,8 +58,9 @@ for them.
   because Obeya reads them today, each under its own rule: a ticket's
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
   /annex/obeya/f/<factory>/skills` ("What is building").
-- A public name is one line of `api/surface-2.2.txt`, the list of the
-  release the tree is on; `api/surface-2.1.txt` is 2.1's list, kept as that
+- A public name is one line of `api/surface-2.3.txt`, the list of the
+  release the tree is on; `api/surface-2.2.txt` is 2.2's list, written by
+  the 2.2 line alone, and `api/surface-2.1.txt` is 2.1's list, kept as that
   release has it and never written again. A name that is not there is
   internal or building, and may change in any release.
   `api/surface-2.0.txt` is the list industry 2.0 released, kept as that
@@ -83,26 +84,36 @@ for them.
     since `retired.names` would then match it where it stays.
   "Changed in 2.0" lists them all the same. From beta.1 on, the list is
   only added to in 2.x: a name on it goes only in the next major release,
-  or by the owner's decision for one change, named in
-  `api/surface-2.1-departures.txt` and in "Changed in 2.1" with its
-  readers. The cases: #1550 (the owner allowed factory-api's new items),
+  or by the owner's decision for one change, named in the departures file
+  and the "Changed in" part of the release that removes it, with its
+  readers: `api/surface-2.1-departures.txt` and "Changed in 2.1",
+  `api/surface-2.3-departures.txt` and "Changed in 2.3". The cases: #1550 (the owner allowed factory-api's new items),
   #1577 (the Protolab), and in 2.1 #2263 (Obeya's 2.0 names, which no
-  host but the owner's runs: tehas-obeya is a private repository). For
+  host but the owner's runs: tehas-obeya is a private repository) and #2745
+  (the ticket wizard), and in 2.3 #3127 (remanufacture) and #3129
+  (`[workshop] vision_model`, with the chat about a ticket). For
   the 2.1 prereleases this add-only rule is superseded by the amendment
   of 2026-12-07 below.
 - **What 2.2 renames.** The rule above is lifted once, for the names that
-  spoke of GitHub and now speak of the adapter. 2.2 reads each old name, with
-  a notice that names the new one, and 2.3 reads it no more:
+  spoke of GitHub and now speak of the adapter. The old names are still read,
+  each with a notice. Rename them now: a later release ends them and says so
+  one release ahead. They are:
   - the table `[github]` in the settings of industry and of a factory, now `[adapter]`
-  - the secrets `INDUSTRY_GITHUB_APP_ID`, `INDUSTRY_GITHUB_APP_KEY`,
-    `INDUSTRY_GITHUB_APP_INSTALLATION`, `INDUSTRY_GITHUB_CLIENT_ID` and
+  - the secrets `INDUSTRY_GITHUB_APP_KEY`, `INDUSTRY_GITHUB_CLIENT_ID` and
     `INDUSTRY_GITHUB_CLIENT_SECRET`, now `INDUSTRY_ADAPTER_` with the same ending
-  - the state word `pull-gh` of the settings pull, the folder that its unit
-    names, now `pull-adapter`: it held the pull's gh, and holds the two files
-    of git's credential helper. The folder is industry's own: the next
-    workshop create makes the new one and takes the old one away
-  - the flags `--github-api` and `--github-web` of the workshop, which go
-    without a new name
+
+  Old names that are not read:
+  - the secrets `INDUSTRY_GITHUB_APP_ID` and `INDUSTRY_GITHUB_APP_INSTALLATION`,
+    which the upgrade unsets. An upgrade run by 2.0 or later moves an ID that
+    only the secret holds into the settings, as `[adapter] app_id`, and only
+    that table, under its new or its old name, is read. The names 2.2 gave for
+    the two secrets, `INDUSTRY_ADAPTER_APP_ID` and `INDUSTRY_ADAPTER_APP_INSTALLATION`,
+    are read by nothing either
+  - the folder `pull-gh` of the settings pull, whose place `pull-adapter` has
+    taken. The folder is industry's own: the next `workshop create` takes it away
+  - the flags `--github-api` and `--github-web` of the workshop. A start that
+    names one with an http or https URL still starts and says that it does
+    nothing any more, and it may come out
 
   For every other public name the rule holds: within 2.x a name is only added.
 
@@ -139,7 +150,7 @@ upgrades to the rc set and works afterwards, its settings, data, stores
 and pins migrated by the upgrade, except Obeya's settings, which the
 operator writes in 2.1's names by the steps of the guide named below.
 The proof of that path is the
-rehearsal of #2335 on teddy, the owner's host: the recorded move from
+rehearsal of #2335 on the owner's host: the recorded move from
 industry 2.0 and Obeya 1.1 up to the 2.1 rc set, the compatibility item
 of the rc gate, tested through deploy/README.md, "Obeya from 2.0".
 
@@ -151,23 +162,26 @@ supersedes say so where they stand, with this date.
 
 ## How the list is kept
 
-`api/surface-2.2.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.3.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
-is current. `api/surface-2.1.txt` is 2.1's list, kept as that release has
+is current. `api/surface-2.2.txt` is 2.2's list, written by the 2.2 line
+alone. `api/surface-2.1.txt` is 2.1's list, kept as that release has
 it and never written again. `api/surface-2.0.txt` is industry 2.0's list as
 v2.0.2 released it, and is never written again. `api/surface-2.1-departures.txt`
 names, by hand, each 2.0 name that 2.1 removes: the name as the 2.0 list
-has it, a tab, and the issue that removes it.
+has it, a tab, and the issue that removes it. `api/surface-2.3-departures.txt`
+does the same for each name of 2.2's list that 2.3 removes.
 
 `crates/xtask/tests/it/surface.rs`, part of the gate, holds three rules
 (#2263) and fails when:
 
-- a line of the 2.0 list is gone from the code and has no line in the
-  departures file: a public name went;
-- a line of the departures file is still in the code, or is not a name of
-  the 2.0 list;
-- the 2.1 list is not what the generator writes: run `cargo xtask surface`
+- a line of the 2.0 list is gone from the code and has no line in a
+  departures file, or a line of 2.2's list is gone and has none in 2.3's: a
+  public name went;
+- a line of a departures file is still in the code, or is not a name of
+  the list it takes from, 2.0's for 2.1 and 2.2's for 2.3;
+- the list of the line the tree is on is not what the generator writes: run `cargo xtask surface`
   and commit the result, so a new name shows in the pull request's diff;
 - a name on the list is also in `retired.names`;
 - an entry of the generator's `NOT_PUBLIC` list matches no name the code
@@ -223,15 +237,15 @@ stops the generator with its path rather than dropping names.
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
 | `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate. The crate holds one internal class too: the argument builders, the shell quoter and the three free mcp readers (`mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health`), which only industry's own crates use, are internal and leave the list in the generator's `NOT_PUBLIC`: they may change or go in any 2.x release. They stay `pub` in the code, and a later 2.x drops them once those host steps move ("Changed in 2.0", "What is internal") | `factory-api` |
-| The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v2.0.0-alpha.1, the first 2.0 prerelease: a prerelease orders before its release, and the prereleases order by stage, alpha before beta before rc, then by number, so it takes every alpha from alpha.1 on, every beta and rc, and every release of 2.x, where v2.0.0 would refuse the alphas and betas ("Changed in 2.0"). A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
+| The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v2.0.0-alpha.1, the first 2.0 prerelease: a prerelease orders before its release, and the prereleases order by stage, alpha before beta before rc, then by number, so it takes every alpha from alpha.1 on, every beta and rc, and every release of 2.x, where v2.0.0 would refuse the alphas and betas ("Changed in 2.0"). A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. No factory is moved to a tehas newer than the one industry carries ("Changed in 2.3"). Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
-| The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines; under a pool's `/v1` they keep the shape model clients and SDKs read, and the one answer outside it is the one error shape of #2093, which the `gateway-content-type` lines pin. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-content-type`, `gateway-passthrough` |
+| The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. `<path>` goes on as the caller wrote it when it is a plain path, and is answered 400 otherwise ("Changed in 2.3"). A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines; under a pool's `/v1` they keep the shape model clients and SDKs read, and the one answer outside it is the one error shape of #2093, which the `gateway-content-type` lines pin. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-content-type`, `gateway-passthrough` |
 | The routes Obeya calls on the workshop (`/annex/obeya/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
-| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of Obeya's page, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /annex/obeya/take` with the verifier. It answers 404 when Obeya is not configured, 400 when `origin` is not Obeya's, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
-| The relay of an annex's framed views, `GET` and `POST /relay/<annex>/<path>` on the landing site, and its headers `x-industry-relay`, `x-industry-method` and `x-industry-framed` | Public from industry 2.1.1 (#2586, `docs/specs/2026-12-01-ui-layer.md`, section 7.4). The shell's page sends a framed view's `request` and `subscribe` here with the person's session cookie and `x-industry-relay: call`, which a page of another site cannot send without a preflight that industry never grants. The route takes a call only with that header, from a person signed in, for the one annex whose access industry holds when its view site is served now with its release pinned. It refuses a call whose `Sec-Fetch-Site`, when there, is not `same-origin`, whose `Origin`, when there, is not the landing site, and one whose `Sec-Fetch-Mode` is `navigate`. A read is a `GET`, a stream a `GET` with `Accept: text/event-stream`, and a write a `POST` naming `POST`, `PUT`, `PATCH` or `DELETE` in `x-industry-method`, with a JSON body of at most 16777216 bytes. The path is relative to the annex's API root, `/api/` on the annex's site, and never reaches another path of it; it is decoded once and refused with a dot or dot dot segment (with a `;` parameter too), an empty segment inside it, a backslash, a colon, a percent or a control character, and a query is refused with a control character. `x-industry-framed`, when the page sends it, is the framed version. The call goes to the annex's own door with the annex key, `x-industry-session`, a frame session of the person, and `x-industry-framed`, and nothing else of the browser's request: no cookie, no origin. The framed version is the view site's own `/_v/<version>/`: a call framed from a version the view site no longer serves ends `reload` at the relay, with no call of the annex, and otherwise the annex is told in `x-industry-framed` the tag the settings pin it at, the release the view was framed from. An annex that does not serve that release answers with `x-industry-relay: reload`. The route's own outcomes carry `x-industry-relay`, the word the view's call ends with: `refused` (400, 401, 403, 404, 413), `reload` (409), `down` (502, 503, 504) or `failed` (502: an answer over 1048576 bytes, or of a type the relay does not pass on). Every other answer is the annex's: its status and body, typed `application/json`, `application/problem+json` or `text/plain; charset=utf-8` when the annex's one media type is that, or its event stream, with no other header of the annex's. Every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. An annex call has 30 seconds to answer whole, and a stream 30 seconds to answer its head | `route`, `header` |
-| The page of a view opened as a page, `GET /v/<part>/<view>` on the landing site | Public from industry 2.1.1 (#2587, `docs/specs/2026-12-01-ui-layer.md`, section 5). `<part>` is the annex whose embedded plugin gives the view and `<view>` its id; only a view the vouched manifest opens as a page (`"open": "page"`) has one, and a view id two plugins of the annex give has none. A `factory` query names the factory it is opened for, when the annex is on for it. The page holds one `<tehas-plugin-view>` the size of the page, with the attributes `data-annex`, `view`, `theme`, `locale` and, with a factory, `part`, and nothing of the person; signed out it is the sign-in's page; a person signed in whose account cannot read that factory's repository gets 403, as on the factory's own page. A view, an annex or a factory not served is 404. The page's markup is internal | `route` |
+| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of an annex's page, its `[annex.<name>] url` compared whole, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at that annex's own `POST /annex/<name>/take` with the verifier, `/annex/obeya/take` for Obeya. It answers 404 when no annex's door is open, 400 when `origin` is not that of an annex whose door is open, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
+| The relay of an annex's framed views, `GET` and `POST /relay/<annex>/<path>` on the landing site, and its headers `x-industry-relay`, `x-industry-method` and `x-industry-framed` | Public from industry 2.1.1 (#2586, `docs/specs/2026-12-01-ui-layer.md`, section 7.4). The shell's page sends a framed view's `request` and `subscribe` here with the person's session cookie and `x-industry-relay: call`, which a page of another site cannot send without a preflight that industry never grants. The route takes a call only with that header, from a person signed in, for an annex whose door is open and whose view site is served now with its release pinned. An annex whose address industry does not have is relayed no call, and one that passes the checks ends `down`: before #3224 that is each annex beside Obeya. It refuses a call whose `Sec-Fetch-Site`, when there, is not `same-origin`, whose `Origin`, when there, is not the landing site, and one whose `Sec-Fetch-Mode` is `navigate`. A read is a `GET`, a stream a `GET` with `Accept: text/event-stream`, and a write a `POST` naming `POST`, `PUT`, `PATCH` or `DELETE` in `x-industry-method`, with a JSON body of at most 16777216 bytes. The path is relative to the annex's API root, `/api/` on the annex's site, and never reaches another path of it; it is decoded once and refused with a dot or dot dot segment (with a `;` parameter too), an empty segment inside it, a backslash, a colon, a percent or a control character, and a query is refused with a control character. `x-industry-framed`, when the page sends it, is the framed version. The call goes to the annex's own door with the annex key, `x-industry-session`, a frame session of the person at that annex and no other, and `x-industry-framed`, and nothing else of the browser's request: no cookie, no origin, no `x-industry-login`. The framed version is the view site's own `/_v/<version>/`: a call framed from a version the view site no longer serves ends `reload` at the relay, with no call of the annex, and otherwise the annex is told in `x-industry-framed` the tag the settings pin it at, the release the view was framed from. An annex that does not serve that release answers with `x-industry-relay: reload`. The route's own outcomes carry `x-industry-relay`, the word the view's call ends with: `refused` (400, 401, 403, 404, 413, and 409 when the press names somebody else than who is signed in), `reload` (409), `down` (502, 503, 504) or `failed` (502: an answer over 1048576 bytes, of a type the relay does not pass on, or a 101, which is no final answer; the answer after any other 1xx counts). Every other answer is the annex's: its status and body, typed `application/json`, `application/problem+json` or `text/plain; charset=utf-8` when the annex's one media type is that, or its event stream, with no other header of the annex's. Every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. An annex call has 30 seconds to answer whole, and a stream 30 seconds to answer its head. A relayed call that names no factory brings a person who is signed in and no right to any factory; the annex asks for itself what that person may read. From 2.3 a call that comes through the Interface's program may name one in `x-industry-factory`, which no call of this route has: what an annex hears in it, and from when it counts, is said in "What an annex gets with a framed view's call" | `route`, `header` |
+| The page of a view opened as a page, `GET /v/<part>/<view>` on the landing site | Public from industry 2.1.1 (#2587, `docs/specs/2026-12-01-ui-layer.md`, section 5). `<part>` is the annex whose embedded plugin gives the view and `<view>` its id; only a view the vouched manifest opens as a page (`"open": "page"`) has one, and a view id two plugins of the annex give has none. A `factory` query names the factory it is opened for, when the annex is on for it. With no `factory` named it opens for a person who is signed in and to whom the landing page shows a way to the view, the view's frame or a link to its page, and the view is told no factory; anybody else who is signed in gets 404. The page holds one `<tehas-plugin-view>` the size of the page, with the attributes `data-annex`, `view`, `theme`, `locale` and, with a factory, `part`; nothing of the person is on that element, in its attributes or over its port. Signed out it is the sign-in's page; a person signed in whose account cannot read that factory's repository gets 403, as on the factory's own page. A view, an annex or a factory not served is 404, and so is an annex whose door is shut. The page's markup is internal | `route` |
 | What Obeya reads in the answers of `/annex/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
-| The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
+| The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names". Since 2.3 a message may have a key, so that it can be posted again: see "A sender's message has a key" | `route`, `section`, `secret` |
 | Labels and markers industry writes on GitHub | Public: `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
 | "Blocked by" links the App writes | Public: see "Blocked by links" | No |
 | Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
@@ -244,10 +258,12 @@ App. Industry's own vocabulary is not put on them.
 Every part that is built and deployed ships in 1.0 with its surface frozen
 (Decisions): the workshop, the wizard (removed in 2.1: see "The ticket
 wizard is removed"), Obeya's routes, the gateway and its token budgets,
-the night guard (removed in 2.0: see "Changed in 2.0"), remanufacture, the engineer's scoring and achievements. The
+the night guard (removed in 2.0: see "Changed in 2.0"), remanufacture (removed in 2.3: see "Remanufacture
+is removed"), the engineer's scoring and achievements. The
 engineer's scoring is removed in 2.0: see "The industrial engineer and cycle
 scoring are gone". The concierge shipped in 1.0 too; 2.0 removes it ("Changed
 in 2.0", "The concierge is gone").
+Achievements are removed in 2.3: see "The achievements panel is removed".
 
 The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
@@ -330,8 +346,9 @@ is as before this change. Three things hold:
 
 The samples are `tickets.left-out.json` and `releases.left-out.json`.
 
-**Chat items.** The items of a ticket's `chat` on `/annex/obeya/*` (the
-person's own chat with the ticket assistant among them) follow one rule. A chat item always carries `text`, a
+**Chat items.** The items of a ticket's `chat` on `/annex/obeya/*` follow
+one rule. Since 2.3 they are the presses and the ticket's history alone ("The
+chat about a ticket is removed"). A chat item always carries `text`, a
 complete plain-text rendering of it. Items may gain fields and kinds
 within 2.x; the field name `blocks` is reserved for typed content. A
 reader that does not know a kind or a field shows `text`. Industry's own
@@ -379,7 +396,8 @@ class: `bad-request` (400, 422 and another 4xx), `sign-in` (401),
 (413), `too-many` (429), `bad-gateway` (502), `unavailable` (503) and
 `internal` (500 and another 5xx). For example 401 sign
 in, 403 not allowed, 404 not there, 409 not now, 422 the code host would
-not, 502 the code host failed, 503 the factory cannot be reached. Within
+not, 502 the code host failed, 503 the factory cannot be reached, or there is
+no place to read it just now. Within
 one kind the refusals are not told apart for programs: a 409 is a running
 cycle, a stale plan or a release not prepared, among others. A refusal
 may carry members of its own beside these (the millwright's `ask` on a
@@ -533,8 +551,8 @@ keeps its `error`.
 | `tickets.left-out.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets`, `left_out` | recorded only: two open tickets the last sync could not read, in `left_out` with why ("What an answer left out") |
 | `tickets.phase.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | recorded only: a row in a plugin's phase, with `state.phase` (tehas-obeya#124) |
 | `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
-| `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
-| `who.json` | 200 | `login` | public, in the MANIFEST |
+| `who.factory.json` | 200 | `account`, `code_host`, `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
+| `who.json` | 200 | `account`, `code_host`, `login` | public, in the MANIFEST |
 | `who.not-on.json` | 404 | `type`, `title`, `status` | public, in the MANIFEST |
 | `withdraw.json` | 200 | `number`, `closed` | public, in the MANIFEST |
 
@@ -583,8 +601,7 @@ pressed, or the sentence that says why not: the factory's features (below),
 an account the factory takes no work from, "The question is answered
 already." when the factory asks nothing, or "The factory's question could
 not be read just now. Look again in a minute." The workshop's own buttons
-and the assistant's proposed answers send the press of an answer's
-`choice`; a proposed answer's `press` in the chat is that press.
+send the press of an answer's `choice`.
 
 **Only by `tehas answer`.** Industry 2.0 answers a question through the
 verbs alone. Whether a factory has them is read from its feature words
@@ -617,7 +634,7 @@ sentence but 200:
 | 409 | The same answer waits already | |
 | 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
 | 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
-| 503 | The workshop has no way to the factory, or has not read its features yet, or read them and found one industry needs missing (each with its own sentence, above) | |
+| 503 | The workshop has no way to the factory, or has not read its features yet, or read them and found one industry needs missing (each with its own sentence, above), or has no place to ask the factory just now; nothing was sent | |
 | 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
 
 The press is public from industry 2.0.0. The ticket page's own press,
@@ -636,10 +653,18 @@ asked for it, which is read for the record and not sent on;
 `GET /<pool>/v1/models` of a pool whose servers name their models, which
 the gateway answers itself with the list merged from the servers that
 answer; and the hop-by-hop headers, which are not sent on. The gateway's
-own answers are the `gateway-status` lines. The answers under a pool's
-`/v1` keep the shape model servers use, as model clients and SDKs read
-it; the one answer outside it, the fallback for a path that is no pool's
-`/v1` path, is the one error shape of #2093, `application/problem+json`
+own answers are the `gateway-status` lines. The merged list aside, if no
+answer has begun 110 seconds after the gateway has the whole call, however
+many model servers were asked, the call ends with a 502 that carries
+`x-should-retry: false`; a call that asks for its answer in one piece, a
+`POST` of a JSON object without `"stream": true` to `chat/completions`,
+`completions`, `responses` or `messages`, has 29 minutes. An answer that has
+begun is never ended by this. Each call that ends so counts as 32,768 tokens
+against the budgets of its factory and its pool, one with a person's key
+against none. So a model server that hangs can use up a budget and so stop
+new cycles. The answers under a pool's `/v1` keep the shape
+model servers use, as model clients and SDKs read it; the one answer outside
+it, the fallback for a path that is no pool's `/v1` path, is the one error shape of #2093, `application/problem+json`
 with `type`, `title` and `status`, and no `error` (#2187). The two
 shapes are the
 `gateway-content-type` lines. The line
@@ -662,6 +687,12 @@ plain text, as its other refusals), or finds its connection closed with no
 answer when many are refused at once. In both cases nothing of its request
 was read as a call: it may send the same request again.
 
+The live streams of the workshop's web server have a share of its connections;
+the sizes of the shares are internal. A stream past the share of its account, of
+all signed-in people or of everybody else reads a `503` with one sentence and a
+`retry-after`; through the relay the answer is a `503` with `down`. It may be
+asked for again.
+
 ## What is internal
 
 Internal names may change in any release. Each ships in the same release as
@@ -683,8 +714,18 @@ whatever uses it.
   the factory's approval command.
   The command `industry millwright-gate` and its flags are public. Decided,
   see "Borderline names".
+- The workshop's sockets and what they answer, each handed over by systemd
+  ("The queue command asks on a socket of its own"). These are open to one
+  user each: `ui`, for the Interface's program, and a `mill-<id>` for each
+  factory, where `industry-workshop queue` asks for that factory's sessions.
+  The last is `annex`, port 811
+  of the workshop's container, for the annexes and the senders. The routes
+  they ask are public, the port is not.
 - `industry settings finish-pull`, which only `industry-pull.service` runs,
   when its `git pull` fails. The release writes that unit too.
+- `industry workshop lock`, which only `industry upgrade` runs, of the release
+  it puts in place: the file its `workshop create` locks. That `create` is told
+  to wait for its turn by `INDUSTRY_WORKSHOP_CREATE_WAITS=1`.
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
   `/api/<factory>/lines` and the like), `/factory/<name>/*`, the host site's
   ticket page and its API, `/usage.json` and `/live`.
@@ -694,17 +735,15 @@ whatever uses it.
   `millwright.env` sets no `MW_PASS_MINUTES`; a factory that sets it
   runs on its own.
 - Environment names that are not secrets: `INDUSTRY_BY`,
-  `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`, `INDUSTRY_TSC`,
-  `INDUSTRY_TEST_BROWSER`, `INDUSTRY_VERSION`.
+  `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`,
+  `INDUSTRY_VERSION`.
 - tehas's labels industry writes (`tehas:ready`, `tehas:blocked` and the
   others): tehas owns them, in `host/labels.tsv`.
 - The markers industry only reads: `<!-- tehas:park ...` and
   `<!-- pi-rukas:handoff ...`. They are tehas's and pi-rukas's.
 - State and store shapes, the gateway's records file and its gaps file, the archive's layout
-  under `[archive] dir`, `remanufacture-<project>.json`.
-- `remanufacture count --json`. Its one reader is the
-  millwright-remanufacture skill, which ships in the same release, so it has
-  no version key, schema or sample (Decisions).
+  under `[archive] dir`. The `remanufacture-<project>.json` that 2.2 and
+  before wrote stays where it is ("Remanufacture is removed").
 - provision's machine port and its Incus adapter: `Machines`,
   `MachineState`, `MachineHost`, `BridgeProbe`, their values and `Fault`,
   `IncusMachines` and its transports, and the fake world behind the
@@ -799,15 +838,191 @@ generator's `NOT_PUBLIC` as building.
   `[sandbox]` (the generator's `NOT_PUBLIC`).
 - The plugins industry offers, its list (#1758,
   `docs/specs/2026-12-07-plugin-page.md`, "The available list"):
-  `[[plugin]]` (`name`, `repo`, `commit`, `ceiling`) in industry.toml. The
+  `[[plugin]]` (`name`, `repo`, `commit`, `ceiling`, and optionally
+  `version`, `grants` and `factories`) in industry.toml. The settings hold
+  a person's yes (#3232): `grants` is what they agreed to for `commit`,
+  within `ceiling`, `version` is what the commit was then, with no `v`, and
+  `factories` names where the plugin is on. An entry that names a factory
+  without `grants` is refused; `grants = ""` is the yes to a plugin that
+  asks for none. Left out, the plugin is on nowhere, so a new factory has
+  a plugin off unless an entry names it. The yes is for the entry's
+  `commit`: whoever moves the commit gives it again, for the new one.
+  `industry plugin list` says what industry.toml lists and where each is on.
+  `industry plugin disable` takes factories out of an entry's `factories`,
+  in a clone of the settings, and leaves the rest of the entry. The plugin
+  is out of the factory's settings with its next push, which writes only
+  the plugins that are on for the factory (#3224): a create, with the
+  factory drained, or an upgrade to another tag without `--no-drain`. An
+  upgrade of a factory that is at its tag pushes nothing, unless one before it
+  failed after its drain, or left plugins switched off: then it makes that
+  push. While this release gives no factory a plugin, both commands say that it
+  gives none.
+  `industry plugin enable` turns a plugin on for the factories named, or for
+  all there are, and `industry plugin update` moves its version, for the
+  factories it is on for. Both ask the plugin's repository for the commit of
+  the tag `v<version>` and for `tehas-plugin.json` at that commit, as the
+  check asks: https, no account, no redirect. They show the address, the
+  commit, each thing the plugin asks for and what that lets it do, and the
+  factories; `update` also what changed since the commit the entry has. They
+  show the origins that the manifest declares, each address once, and at which
+  a credential may go there (#3383), and refuse a manifest with more than 24.
+  They grant none of them: which a plugin may reach is the factory's own rule.
+  They are what the manifest names as origins, and not all that it may reach.
+  What it may send there is not shown. Then
+  they put one question, and only `yes`, typed at a terminal after it, is a
+  yes to it. They write
+  what was shown into the clone's industry.toml, all of it or nothing, and
+  nothing when the file changed meanwhile. A new plugin is added by `enable`
+  with `--from`, its https address with no capital in the host, and
+  `--version`; its `ceiling` is what it asks for. For one that has `grants`,
+  `enable` changes `factories` alone.
+  Refused, with nothing written: a manifest that is another plugin's, does
+  not read or names a version other than the tag's, one of an adapter, which
+  comes with a release of tehas or an entry of its own and not by this list, an ask the tehas
+  release that industry carries can't grant or that needs a grant of its
+  own, and an ask over the entry's `ceiling`, which only a person's edit
+  raises. So is a word that the tehas release of a factory is not known to take
+  in a grants line, and a factory before v2.1.0-beta.5, which runs no plugins:
+  by the `tag` in its `factory.toml`, for each factory that `enable` adds and
+  for all the plugin is on for with `update` (#3382). `enable` also refuses
+  a tag that was moved and an ask the entry's `grants` lack. A `model:`
+  number is written as the lowest of the ask, the entry's and the ceiling's.
+  A factory runs plugins only where its own `instance.env` sets
+  `TEHAS_PLUGIN=on`. It serves a view or an action only with `TEHAS_DOMAIN`
+  and `TEHAS_PLUGIN_ACCESS` there too, and may refuse every command without
+  them. These commands never write that file. They name what is missing in it, unless the change is
+  refused, from the first release that gives a factory plugins. `enable` refuses to add a factory that has plugins
+  switched off; one that is in already is only named.
+  `--yes <commit>`, all 40 digits, is a yes without a question. It has to be
+  the tag's commit, and covers only what the entry's `grants` have and, for
+  `update`, the manifest before asked for too: no new plugin, no entry nobody
+  granted, no origin that is new, that a credential may go to only now or of
+  which the manifest says another thing at the same address, no
+  moved tag, no version older than the entry's, and none where
+  the entry has no version. It does cover another factory for what is
+  granted. A private repository is not read over the network, and the
+  refusal names `--clone DIR`. With that both read a clone a person made with
+  their own account, and ask no network (#3255): the commit of the clone's tag,
+  which is the clone's own word and said to be, and the manifest by that
+  commit's object, never by the files in the folder. Each object that the
+  manifest is read by is held to its name, and no program that the clone's
+  settings name runs. The address of a new entry is `--from`, or else the clone's `origin` as it stands, which is
+  refused where it is no address an entry may have. The question shows an
+  `origin` other than the entry's address, but not one that can hold a
+  password. The two exit 0 when the change is written or there
+  is none to make, 1 when it is refused, and 78 when the settings don't load.
+  An entry with a `version` is held to its repository's tag `v<version>`,
+  which git is asked for over https with no account. The settings check asks
+  for every entry, and `industry factory create` and `upgrade` for those that
+  are on for the factory, before they touch anything, an upgrade also when it
+  then finds the factory at its tag already. An upgrade that writes a new tag
+  reads the settings again, and asks again before its drain when their plugins
+  are others by then. `industry upgrade` runs the check. All judge alike: a
+  tag at another commit or no such tag refuses the entry. With no answer it
+  passes, with a note, when the host's record has this version of this
+  repository at this commit; else it is refused, and the refusal names the
+  command that confirms it. The repositories are asked at once and get 10
+  seconds; one that has not answered by then gave no answer. A redirect is
+  not followed and is no answer either: write the repository's own address,
+  which on GitLab ends in `.git`. Nor is an empty one: a repository with no
+  commit on its default branch and no such tag tells git nothing, so a tag
+  deleted there reads as no answer and not as gone. An address with an empty, `.` or `..` part
+  is refused by the load; one slash at its end may stay. The check,
+  `industry factory create` and `industry factory upgrade` refuse with 78,
+  `industry upgrade` with 1. The record is
+  `/var/lib/industry-plugins/confirmed.json`: root writes it and anyone reads
+  it. `industry settings check` run as root, and so `industry upgrade`, writes
+  it when a repository answers: a version at its commit is put in, in place of
+  the same version at another commit, and a wrong one taken out. A push runs
+  as the `industry` user and changes nothing in it, so a plugin is confirmed
+  for later by a check run as root, or by running `industry upgrade` again
+  where the program on the host is older than the one that refuses. An upgrade
+  that failed after its drain asks again when it is run again: if the
+  repository is down by then and no check run as root confirmed the version,
+  it is refused and the factory stays drained. The refusal names both ways
+  out: the check to run as root once the repository answers, and if the
+  factory is right as it is, `industry factory undrain`. That takes the
+  upgrade's mark off as well, so a later upgrade to the same tag does not
+  finish the one that failed, unless a plugin is switched off. A record that
+  does not parse confirms nothing and is left as it is, which is said: move it
+  away to start anew. An entry
+  without a `version` is held by its `commit` alone, which the check says. A
+  repository that wants an account, as a private one does, leaves its entry to
+  its `commit` too, on any machine, with a note to look at the name: a code
+  host answers the same for a repository that is not there (#3255). The note
+  also says at which other commit this host was told the version is. The
+  version is held to the tag only when industry fetches the code for a
+  factory, from the code host of the adapter's app; on another host nothing
+  holds it.
+  A create, and an upgrade to another tag without `--no-drain`, of a factory
+  from a release put its plugins in last (#3309, #3315). Until then the
+  factory has those it runs, as far as `grants` still gives each right they
+  have; an upgrade switches them off for its move with `TEHAS_PLUGINS_OFF`,
+  which keeps their code. Then industry writes the lines of the settings and
+  runs the factory's `tehas update` at the tag it has, which puts plugins in
+  and takes off those that are off. A plugin whose code strangers are not
+  shown is fetched by industry, when its repository is on the code host of the
+  adapter's app: with a token of that app for that one repository, contents
+  read, held only while git runs, at the commit of the entry. It goes to
+  `tehas plugin take` of the one factory the entry is on for, and needs a
+  factory whose `tehas api` lists `plugin-take`. A factory that is busy (75)
+  is asked three times, a minute apart.
+  Where industry can't get that code or hand it over, the version in force
+  stays, if `grants` still gives every right it has; else the plugin goes off,
+  and with none in force it is left out. A plugin that the factory itself
+  can't fetch, or refuses, such as one that needs a later release, is not in
+  force either, and its older version is gone. None of this stops the create
+  or the upgrade, which then exits 1 and names each such plugin with the
+  reason. An upgrade that fails before its end may leave plugins switched
+  off, and says so. A drain, a create and an undrain put them in again. A
+  push to a factory that does not answer which plugins it runs stops, as a
+  plugin taken for not running could lose its code. So does one to a factory
+  whose own settings on its machine do not load, `instance.env` or
+  `~/.config/tehas/env`: put that file right there. A factory that has no
+  `instance.env` was never set up, and runs none, as does one whose release has
+  no `tehas plugin`. A factory with no plugin on for it in the settings is
+  stopped by none of the above. A tehas release before v2.1.0-beta.5 runs no
+  plugins, and a line for them in `instance.env` can stop every command of it.
+  So a create or an upgrade to such a release, and an upgrade from one unless it
+  is from a checkout, is refused (78) before its drain where the factory's own
+  `instance.env` sets `TEHAS_PLUGIN` to another value than `off` or `0`, or gives
+  a value to any other name that starts so, or where a push would write a
+  plugin's lines there. Take those lines out, and the plugins off, move the
+  factory to 2.1 or later, then put them back. One word in a plugin's grants
+  that the factory's release does not take stops every command of it too. So
+  the push asks, for the release the factory goes to, and for the one it runs
+  unless the factory is from a checkout, whether it takes each word of the
+  plugins that are on for it, and is refused (78) before the drain where it does
+  not (#3382). So upgrade the factory first, and then give it the new grant: a
+  tag changed in the settings is not enough. A factory whose `tehas api` names no
+  release is judged by the one it goes to alone. The vendored kit's manifest reader says from which release a word
+  is taken. A word it knows no release for is refused at every release, and by
+  `enable` and `update`. The push does
+  not judge a tag that is no release. A factory
+  runs plugins only where its own `instance.env` sets `TEHAS_PLUGIN=on`: with a
+  plugin on for it and that line missing, a create or an upgrade is refused
+  (78) before its drain. So it is where a plugin has a view or an action and
+  the factory lacks `TEHAS_DOMAIN` or `TEHAS_PLUGIN_ACCESS`, without which it
+  serves neither and may refuse every command. A factory whose `instance.env`
+  sets `TEHAS_PLUGIN_COMPONENT_MAX` to another number than 33554432 is refused
+  the same way at tehas v2.3.0-alpha.3 or later, with a plugin on for it or not:
+  industry does not hand that number to the plugins' unit on the machine, and
+  the factory installs nothing where the two differ. A `--no-drain` upgrade writes no settings and switches
+  nothing off, so a plugin the new release refuses ends it with exit 1. A
+  factory from a checkout gets the lines alone, and its own `tehas update` does
+  the rest.
+  Only `enable` and `update` compare `grants` with what the plugin asks for:
+  in an entry written by hand, write only what it asks. An empty `ceiling` is
+  that of a plugin that asks for nothing, which can be granted nothing. The
   settings check and the push (install, upgrade and the config check) read
   the list, the check naming each entry's place and the key and never a
   value. The push writes plugin lines only when the vendored kit's
   feature words list `plugin-fleet`; the v2.1.0-beta.3 kit's do not, so it
   writes none. A factory's
-  `instance.env` may not set `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
-  `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since
-  industry is to write them from the list and its record (#1760). The list stays building until
+  `instance.env` may not name `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
+  `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`,
+  but in a comment line: the list says what is on (#1760). The list stays
+  building until
   the industry release candidate that ships plugins, and may change until then (the generator's
   `NOT_PUBLIC`).
 - The gateway's adapter listener (#1773), the factories' route to their
@@ -863,6 +1078,56 @@ generator's `NOT_PUBLIC` as building.
   organisation, user and account data, and GraphQL's own search across
   them, as industry's App, on its rate limit, which the REST fence
   refuses; nothing parses the document.
+  In version 2 the same address takes the stored queries of industry's own
+  copy of the adapter's release and no other body: a JSON object of `query`,
+  `operationName` and `variables`, each once, whose variables name the
+  factory's own project alone. From 2.3 a query of that form whose variables
+  name no other project, and whose name is not in the release's list or whose
+  text is not the listed one, is `403` with `unknown-query`: the factory's
+  adapter is of another release than industry's. Industry is updated first,
+  then the factories behind it. A variable `owner`, `org`, `name` or `repo`,
+  or a search the gateway can read, that names another project, and another
+  form, is `403` with `board`. A body that is too large, not whole or late is
+  answered as on every other path. The text of an unknown query is not judged
+  for the project it names. Nothing is minted or sent for a query refused with
+  either word, and no answer, record or log holds anything of the body
+  (tehas-app/tehas-industry#3341).
+  From 2.3 a factory's own certificate may ask `person` in version 2 for a dev
+  session on a person's own login, with that person's token, on paths of the
+  factory's own project alone (tehas-app/tehas-industry#3339): the project's
+  facts, a commit's checks, a pull request's reviews, opening an issue,
+  commenting on one, putting a label on and taking it off, making a label or
+  changing one, opening a pull request, changing its title and text, and
+  commenting on it, with the reads these methods make before or after their
+  write: of the issue, of the pull request, of the comments of either, and of
+  the pull requests of one head. A label whose name has a slash, a backslash, a
+  `?` or a `#` can be put on and not taken off or changed: its escape breaks
+  the path rules, and the request is `400` with `protocol`. The same holds for
+  a name with a `%` or a `;`, and the request is `403` with `destination`. The
+  person's own account is read as before, whatever the method. Each of these
+  methods has its own calls, by verb, path and the keys of the query. The body
+  of the change of a pull request is one JSON object of `title`, `body` or
+  both, each once and as text. Of any other `POST` or `PATCH` the gateway
+  judges that the body has no content coding and that its kind, where it names
+  one, is JSON, and not what it says. A body that comes with a `GET` or a
+  `DELETE` is not judged and goes on. A request that is none of its method's
+  calls is `403` with `destination`; a path that breaks the path rules and a
+  body that is too large, not whole or late are answered as on every other
+  path. Every other method is `503` with `not-served`, those that ask a stored
+  query, a search, a merge or a branch among them. Nothing is sent for any of
+  these refusals. The text of a `not-served` says why where the method is on
+  the adapter's list for a person: of a merge, that a session behind industry
+  merges in the browser. The method is the caller's own word, and the gateway
+  does not know whose session it is: the factory's host answers for the token.
+  The gateway keeps and logs no token and no login. The list may grow in any
+  release.
+  `GET /v2/app`, which tells a factory what industry's App is and holds on
+  its project, names that release from 2.3: `adapter` is an object of
+  `release`, its tag, and `operations`, the sha256 of the bytes of the
+  release's `dist/operations.json` in 64 lower case hex digits. Where a
+  factory's own list has that checksum, the two know the same queries. A reader
+  passes over a member it does not know, so a factory of 2.2 reads the
+  answer as before.
   `GET` of GitHub's issue search is forwarded only when its query string
   holds no raw `;`, its keys are `q` once and `page`, `per_page`, `sort`
   and `order` alone, each of those four with a value of ASCII letters
@@ -973,37 +1238,65 @@ generator's `NOT_PUBLIC` as building.
   it is refused over `agent`, a known issue
   (tehas-app/tehas-factory#5661). `edit-change` and `close-change`, refused
   on that route, are sent once more by the issues' route from the GitHub
-  plugin v2.0.1 on. Where the repository of such a row is public and
-  another project, backlog or component of the workshop is private, a
-  request of the scope `agent` that is no read is answered `403` with
-  `scope` and not sent, unless it puts on or takes off labels of tehas's or
-  industry's own and does nothing else. `[workshop] public_text = true` lifts
-  it. Whether a repository is private is what GitHub's answer to the mint
-  says, or, where it does not, a read of the repository with the row's own
-  token. The gateway goes by it for 50 minutes, so a repository that changes
-  its visibility is held as it was for up to that long. Not said counts as
+  plugin v2.0.1 on. Where the repository of such a row is public and another
+  project, backlog or component of the workshop is private, a request of the
+  scope `agent` that is no read is answered `403` with `scope` and not sent,
+  unless it puts on or takes off labels of tehas's or industry's own and
+  does nothing else. `[workshop] public_text = true` lifts it. Whether a
+  repository is private is what GitHub's answer to the mint says, or, where
+  it does not, a read of the repository with the row's own token. The
+  gateway goes by it for 50 minutes, so a repository that changes its
+  visibility is held as it was for up to that long. Not said counts as
   public for the row's own repository and as private for the others, and
-  settings that do not load count as a private one. The record's line of each
-  request of the scope that is no read says in `visibility` where the row's
-  own was said, `mint`, `asked` or `unknown`, and of one refused so has the
-  `cause` `public-text`. The gateway judges each request of a row of the workshop by one reading of the
+  settings that do not load count as a private one. The record's line of
+  each request of the scope that is no read says in `visibility` where the
+  row's own was said, `mint`, `asked` or `unknown`, and of one refused so
+  has the `cause` `public-text`.
+  From 2.3 a factory's own certificate may ask two words
+  more in `adapter` in version 2, beside `full`, `session` and `read`, for
+  the calls its supervisor makes for its containers: `cycle-lend`, which
+  writes contents and pull requests and reads issues, actions, checks and
+  statuses, and `cycle-issues`, which writes issues and reads metadata
+  (tehas-app/tehas-industry#3290). By the issues' routes a token of
+  `cycle-issues` can comment on a pull request, label, retitle, change the
+  body, close and reopen it, as one of `agent` can; it can not push, merge,
+  or open or approve a pull request. The two are asked nowhere else: a row of
+  the rows file, of the host or of the workshop, is answered `403` with
+  `scope`, and so is `POST /v2/mint/<scope>` for either. A word the gateway
+  does not know is that `403` too, before anything is minted. Two answers
+  come before the word is judged: a factory with an App of its own is
+  answered `503` with `own-app`, and the read of a public file (above) goes
+  on with no token, unless a row of the workshop that is held to certain
+  words asks it by another. In
+  version 1 their lists are no bound, and are `403` with `permissions`. An
+  installation that does not grant a permission of the word at its level is
+  `403` with `permissions`, and no other token is minted in its place. The
+  gateway judges each request of a row of the workshop by one reading of the
   settings: a project, a repository those two settings name, or neither,
   which is held as the settings repository's row. The gateway reads that list
   while it runs, again when a settings file changed; while the settings do not load
   or name no factory, no repository is on it, the annex's neither. While git
   writes the checkout the list stays as it was read before. A git lock there,
   `.git/index.lock`, that is more than a minute old counts as settings that do
-  not load once a settings file has changed. A change of the list decides the
+  not load once a settings file has changed, or where the gateway has not read
+  them since its start. A change of the list decides the
   requests that come after it: one already judged runs on to its end, 120 s at
   most, or 600 s for a download. A factory's own certificate does not depend
   on it. The host's row of the settings
   repository, and of a repository whose files the settings have the host read
-  (a `[[skills]]` entry, `[backend] release_repo`, an annex's), is served
+  (a `[[skills]]` entry, `[backend] release_repo`, an annex's, a `[[plugin]]`
+  that is on for a factory), is served
   `POST /v2/mint/files` for that repository; any other row of the host, and
   every factory, is answered `403` with `scope`. The gateway reads those
   repositories from the settings while it runs too, by the same reading and the
   same lock; while the settings do not load, the settings repository is the
-  only one. Each `400`
+  only one. A row of the host whose repository is a plugin's alone is served
+  those files and `/v2/app`, and nothing else: `403` with `scope`. One whose
+  repository the settings name no more is served `/v2/app` alone, and so is the
+  settings repository's own where its checkout does not name it and the settings
+  give the host no work there. While the settings do not load, no row of the
+  host but the settings repository's is given files, and each is judged by those that loaded
+  last, those the gateway started with among them. Each `400`
   the listener answers itself, a request not of the protocol's form,
   carries `Tehas-Upstream-Error: protocol`: a refusal of its gate, a
   request body it does not take (over the cap, an encoding other than
@@ -1139,8 +1432,9 @@ generator's `NOT_PUBLIC` as building.
   is touched.
   The app ID is still written, as the factory still requires it: as
   `TEHAS_ADAPTER_APP_ID` for a release from v2.2.0-alpha.10, and as
-  `TEHAS_GITHUB_APP_ID` before it, which tehas 2.2 reads until 2.3 with a
-  warning on every call; the copy pushed before `tehas update` takes the
+  `TEHAS_GITHUB_APP_ID` before it, which tehas 2.2 and later still read with a
+  warning on every call, and a later release ends that and says so one release
+  ahead; the copy pushed before `tehas update` takes the
   new name only when the release it runs and the one it moves to both read
   it. A factory's `instance.env` may not hold `TEHAS_ADAPTER_UPSTREAM`,
   the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them, nor
@@ -1174,7 +1468,19 @@ generator's `NOT_PUBLIC` as building.
   factory, drain it, run `industry factory create`, then undrain it:
   `industry factory drain <project>`, `industry factory create
   <project>`, `industry factory undrain <project>`. Create runs on a
-  factory that is already there and at its tag. It always installs the
+  factory that is already there and at its tag. Where the tag is older than the
+  release that a factory with its settings in place runs, create is refused
+  with 78 before it touches the machine, and names `industry factory upgrade
+  --tag`, which goes back; the older release may still refuse there, where it
+  can't read what the newer one stored. Where the factory says that it
+  runs another release than the one its machine holds, that upgrade moves it
+  from there. Where the factory names no release, the refusal first names the
+  way to put the newer one right: a drain if the factory answers, the tag of
+  that release, create and undrain. Where the machine is stopped, create
+  starts it to ask, and where the tag is older it then stops with 1 and
+  nothing installed. Where a raise stopped before it reached the factory,
+  which still answers with the older release, create at that release's tag
+  goes on. Create always installs the
   release again, its installer from a fresh folder root makes, an
   install the release's own script is built to run over, writes
   `instance.env` with the pins for the factory's tag, and
@@ -1279,12 +1585,16 @@ generator's `NOT_PUBLIC` as building.
   a `..` part, a part that is not UTF-8 text). The checks after the
   open stay as they were. The config check's
   render reads and refuses alike. An upgrade reads and checks both files
-  again in its install, after `tehas update`, and the bytes staged and
-  pushed are that read's: a file changed between the reads is pushed as
-  it is then, and one that fails a check then stops the upgrade with that
-  check's error, the factory left drained. The bytes checked are the
-  bytes pushed: the install stages them in its own directory, each a new file only its
-  owner reads, and pushes them as root, uid 0 and gid 0, to
+  again in its install, after `tehas update`, and the bytes the
+  machine is given are that read's: a file changed between the reads is
+  pushed as it is then, and one that fails a check then stops the upgrade
+  with that check's error, the factory left drained. A key file that is
+  not UTF-8 text is refused, naming the setting and the path. The bytes
+  checked are the bytes the machine is given: the install writes the
+  certificate to a new file in its own directory, which only its owner
+  reads, and pushes it from there; the key goes from memory through a
+  pipe, and no file of the host's temporary folder holds it. Both are
+  written as root, uid 0 and gid 0, to
   `/etc/tehas/upstream/<user>/client.pem`, mode `0644`, and
   `/etc/tehas/upstream/<user>/client.key`, mode `0600`, `<user>` the
   backend's user, in that directory of root's alone, mode `0700`, made by
@@ -1473,6 +1783,44 @@ generator's `NOT_PUBLIC` as building.
   the files change. The two settings stay building with the listener (the
   generator's `NOT_PUBLIC`).
 
+- An annex registered by settings (#3223): an `[annex.<name>]` entry with
+  `repo` (`owner/repo`) registers an annex industry has no entry of its own
+  for. `program` is `<name>`, the default, `tehas-<name>` or `<name>-<word>`,
+  never `<name>-view` nor another annex's name or program, and at most 64
+  characters. A name starts with a letter, is at most 26 characters and is
+  none of industry's own names nor a project's `<project>-host`, and no
+  project may be named `<name>` or `<name>-view`. The `url` is on a host of
+  its own, a name and no address: not the landing site's, the sign-in's nor
+  another annex's. Under the landing site's `<domain>` (it is at
+  `industry.<domain>`) or the front's, it is on `<name>.<domain>` alone, as
+  every other name there is industry's or a project's. Like Obeya's, it
+  leaves its scheme's default port out. One with a release has a `slot`
+  (#3224), a number from 1 to 16 that no other annex has. It stands for one
+  address on the bridge, which stays the annex's on that host while it has
+  the number; the address itself is not promised. A person sets it: without
+  one, or with one that is taken, the settings are refused and a free one is
+  named, if there is any. An entry without a release takes no `slot`. An
+  entry with a release needs `listen` (#3224), the address and port the annex
+  listens on in its container; without it the settings are refused. The
+  `[annex.<name>.plant]` table of such an annex is its own: industry hands
+  it on unread and refuses one over 16 KiB. Obeya's entry stays industry's
+  own and takes neither `repo`, `program` nor `slot`. Until industry
+  runs such an annex (#3182), `industry settings check` and `industry annex
+  apply` refuse it with 78 before anything of the host is touched; with no
+  name the apply then refuses the whole run and says which name still works.
+  - **A 403 of the proxy's own**, the proxy of the `<suffix>` names on this
+    host, has the header `proxy-status` with exactly `industry;
+    error=http_request_denied` (RFC 9209), from industry 2.3.0 on, once it has
+    written the names. The annex asked a name it is not let in to, or a path
+    of the workshop's that is not its own; or it asked its own path while
+    industry does not find its container at its address, isolated, pinned and
+    filtered there, which the next `industry annex apply` or `init` says if it
+    is still so. All that the proxy lets an annex through to is its own site
+    and its own paths of the workshop, and the workshop never sends that
+    header: a 403 of the workshop's comes without it. It means this in the
+    header of a 403 alone, not in a trailer or another answer. The guard on
+    Obeya's address has no mark: to Obeya, a 403 without the header says
+    nothing about who sent it (#3346).
 - An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
   per annex with a release pinned, where the workshop answers `GET
   /plugin/<name>/<path>` with the annex's embedded plugin files when the
@@ -1489,10 +1837,11 @@ generator's `NOT_PUBLIC` as building.
   settings clone pins <x>, not <tag>: its view site serves nothing until
   it pins <tag>" and stops with `1`; a clone whose `industry.toml` cannot
   be read or parsed serves nothing), with
-  `default-src 'self'`, `connect-src 'none'`, `nosniff`,
+  `default-src 'self'` and the site's own origin by its name, as the
+  settings give it, `connect-src 'none'`, `nosniff`,
   `Access-Control-Allow-Origin: *` (the shell frames a view opaque, so its
   module scripts are CORS fetches; never with credentials, and never on a
-  refusal) and a `frame-ancestors` of the landing and factory sites; no
+  refusal) and a `frame-ancestors` of the landing site alone; no
   session is read there and no cookie set, and
   anything else is a `404`, or a `503` with `Retry-After` while too many
   of the site's files are under way. Each file is also served under a version
@@ -1518,7 +1867,7 @@ generator's `NOT_PUBLIC` as building.
   before, `no-store`. `.wasm` is served as `application/wasm`, checked
   against the index as every file is, and the policy of a plugin whose
   vouched manifest declares view modules (`view_wasm`, the plugin
-  standard's views section) is `default-src 'self' 'wasm-unsafe-eval'`;
+  standard's views section) has `'wasm-unsafe-eval'` after these two;
   no other plugin's has it. `annex apply` takes the copy away before the
   settings load, from the workshop's container whether it runs or is
   stopped, and stops with `1` when it cannot, leaving the old copy, which
@@ -1600,8 +1949,9 @@ later 2.x release sends it as written here, and a reader accepts it now.
 - **`key` on a comment.** `POST /annex/obeya/f/<f>/ticket/<n>/comment` may take
   an optional client id, `key`, beside `text`. It is what Obeya presses
   with: trimmed, at most 200 bytes; empty, over that or not a word, the
-  answer is 400. A repeat of the same key by the same person on the same
-  ticket answers with the first press's `url` and posts nothing more.
+  answer is 400. A repeat of the same key by the same person (the same
+  account, see "Whose a press is") on the same ticket answers with the first
+  press's `url` and posts nothing more.
   While a press of the key has no end yet, a repeat posts nothing and
   answers 409, already on its way; past the pending window the claim ages
   out and a press may go again. A comment without a `key` presses every
@@ -1615,10 +1965,9 @@ it has a name for the case:
 | Status | Means |
 | --- | --- |
 | 0 | Done |
-| 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails after its drain leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. A drain a person set before the upgrade stays (#1074) |
-| 3 | `remanufacture sent`: the module was sent before and is unchanged since. Nothing was written |
+| 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails after its drain leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. Where a tehas newer than industry carries is out, the run needs the `--tag` that its refusal names. A drain a person set before the upgrade stays (#1074) |
 | 64 | The command line is not one the usage text names |
-| 75 | Busy: another run holds the lock (`factory archive`, `factory create` and `factory upgrade` of one factory, the gate's reads). Try again later |
+| 75 | Busy: another run holds the lock (`factory archive`, `factory create` and `factory upgrade` of one factory), or the gateway cannot say yet what is to be reconciled (`usage reconcile`). Try again later |
 | 77 | Refused: not root where root is needed, or a word the gate does not run |
 | 78 | The settings, the secrets or an argument they are read with are missing or malformed, checked before anything is touched |
 
@@ -1682,7 +2031,7 @@ The same rules as tehas's contract:
 - Every JSON object industry prints for a program carries a version key,
   and a schema and a sample live in the repository: the gate's lines
   (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
-  (`"api":1`, `api/status.*`). `remanufacture count --json` is internal.
+  (`"api":1`, `api/status.*`).
   The workshop's `/annex/obeya/*` JSON answers and the senders'
   answers on `POST /api/<factory>/messages` and
   `GET /api/<factory>/messages/<id>` carry none: their readers
@@ -2721,8 +3070,8 @@ close and a logbook entry are written with `TicketWrites::apply` as the
 person who pressed (`Actor::Person`), their user token held for them by
 the site; whether the number a duplicate names is a ticket is
 `Tickets::what_is`. main.rs builds one site a factory
-(`github_client::ports::person_site`), its people held once for all
-(`People`). What going through the ports changes:
+(`github_client::ports::person_site`), and the workshop lends it the
+person's token (`web/lender.rs`). What going through the ports changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
@@ -2801,8 +3150,8 @@ number and its `checks`, merged with `merge` as a merge commit, closed with
 the factory's account through the factory's queue site; a person's press
 (the Milestones view's, Obeya's Prepare, Release, move, apply and a filed
 ticket's release) writes as the person (`Actor::Person`), their user
-token held by the workshop's `People`, through the ticket pages' site, as
-the ticket page's press does. The epics are read through the queue's site
+token lent by the workshop (`web/lender.rs`), through the ticket pages'
+site, as the ticket page's press does. The epics are read through the queue's site
 as the sync reads them, under `workshop.sync`, so the pass may take the
 sync's kept read. The frozen rules of [Milestones](#milestones) do not
 change: the titles, the three slots, the roll, the two presses of a
@@ -2839,8 +3188,8 @@ The ticket wizard's routes (`/wizard/who`, `file`, `withdraw`, `change`)
 and the Obeya routes that use them (`/obeya/who`, a ticket's `withdraw`,
 `change` and `text`, `/obeya/f/<f>/file`), and Obeya's debug output and
 its report, read and write GitHub through tehas's ports (I4 slice 20b), as
-the person (`Actor::Person`), their user token held by the workshop's
-`People`, through the factory's ticket pages' site, under the caller
+the person (`Actor::Person`), their user token lent by the workshop
+(`web/lender.rs`), through the factory's ticket pages' site, under the caller
 `workshop.wizard`: who a person is to a repository is `CodeHost::facts`
 and `Identity::me` as them and `Identity::standing` as the App; a ticket
 is the board's `work_item` as them, `Tickets::what_is` when it is none; a
@@ -2863,7 +3212,7 @@ repository of its own, as the person, never as the App. workshop-sync's
 | A change or an added point made while the ticket changed | behaviour, wizard's wire, Obeya's wire | People, the wizard and Obeya. A change (`/wizard/change`, a ticket's `change` on Obeya and the ticket page) and an added point (`/obeya/f/<f>/ticket/<n>/text`) write only if the issue's title and text are still as the press read them (`edit` since that revision). One edited on GitHub between the read and the write is refused with `409` (`the issue changed meanwhile, so it was not asked to change the issue. Look again.`) and nothing is written over it. 1.x wrote with no condition, and lost such an edit. The workshop's own two points pressed at once still wait on each other, as before |
 | A filed problem's mark | behaviour | People. A ticket filed on Obeya as a problem carries the project's own `bug` mark (`Mark::Project`), the label 1.x put on; the queue's urgency reads that mark, so it counts as urgent as before. It is never the `Bug` type. A mark already on it is done with nothing sent. Since 2.2 the App puts it on, since the adapter host lets no person set a mark, and only for a person whose standing is triage or above, read and kept as for a withdrawal; 2.1 put it on as the person, and GitHub held them to the same. For anyone else, or where the standing cannot be read, nothing is marked. The standing is kept for five minutes, so a right given or taken counts after that at the latest. The release is set as the person, in 2.2 as before, and GitHub sets it only for triage or above: somebody below triage gets neither the mark nor the release from this press, and it is answered `502` with `#N was filed, but could not be marked as a problem, and could not be put in <title>.` Where the mark alone did not go on, the ticket is put in its release all the same, where 2.1 left it out, and the press is answered `502` with `#N was filed, but could not be marked as a problem.` Whatever of a filing fails once a ticket of it is made, the next sync is woken and shows the ticket (tehas-app/tehas-industry#3115) |
 | Who may triage | behaviour | People. Withdraw and "Change it" on a ticket another person filed are the person's when GitHub's standing for them on the repository is triage or above (`Standing::Triage`), read as the App. 1.x read the person's own `permissions` on the repository; the levels are the same, but a custom role is now never above reading, so it no longer triages, and a standing that cannot be read is no triage (fail closed). Filing, withdrawing and changing one's own ticket need no standing, as before |
-| A lost press found again | behaviour | People. A filing whose answer was lost is looked for among the issues the person filed since the press less a minute (`Tickets::filed_by`, as many as 100), on its title and the wizard's first line. Since 2.2.1 a ticket recorded for a draft on the factory is left out. Of two others alike, the newest by number is taken, where 1.x took the first of GitHub's newest-first list: two filed in one second share a time, never a number. A press with no time looks for nothing and asks GitHub nothing. A filing GitHub may have made (no answer in time, a server's failure after the request went out, or, since 2.2.1, an answer that did not read) stays pending and the next press looks first, as before; one GitHub refused made nothing and is forgotten, so the next press files anew |
+| A lost press found again | behaviour | People. A filing whose answer was lost is looked for among the issues the person filed since the press less a minute (`Tickets::filed_by`, as many as 100), on its title and the wizard's first line. Since 2.2.1 a ticket recorded for a draft on the factory is left out. Of two others alike, the newest by number is taken, where 1.x took the first of GitHub's newest-first list: two filed in one second share a time, never a number. Since 2.3 a press with no time is looked for among the issues the person filed in the last seven days, and where the person filed more than 100 since, the press is refused with `502` and files nothing: it says to look for the ticket, and to file it from a new draft if it is not there. A filing GitHub may have made (no answer in time, a server's failure after the request went out, or, since 2.2.1, an answer that did not read) stays pending and the next press looks first, as before; one GitHub refused made nothing and is forgotten, so the next press files anew |
 | A withdrawal | behaviour | People. Its note and its close are one press, as the ticket page's are; a close that fails after the note was posted is said with the close's words, and the next press finds the note and only closes, as before |
 | A ticket the wizard reads | behaviour | People. Read as the board reads a ticket page's, as the person: its newest 100 comments and its newest 100 marks put on, where 1.x read its whole timeline to 1000 events and failed past it. A pull request closing it counts in any state, and more open ones than the read takes count too (they name a pull request); one that names it counts, as before. Its hold is read as the queue reads it, the newest `tehas:ready` by time, so a hold and a `tehas:ready` in one second are ordered by their times alone |
 | Who may answer the millwright | behaviour | Obeya. A person may answer when GitHub's standing for them is write or above, as 1.x's collaborator permission said `write` or `admin`, read as the App through the factory's site: three requests where 1.x made one, kept five minutes as before |
@@ -3739,7 +4088,10 @@ The key is `INDUSTRY_ANNEX_OBEYA_KEY` alone, both ways: the settings phase
 generates it and says `generated INDUSTRY_ANNEX_OBEYA_KEY`, `workshop
 create` gives it to the workshop, and `annex apply` writes it into
 Obeya's unit's environment under that name (`key_variable` of
-`install.json`). 2.0's `INDUSTRY_OBEYA_KEY` is read nowhere: with it alone
+`install.json`). Where `/etc/caddy/industry-workshop.word` has no mark
+`# Obeya's key: made anew by 2.3.`, `workshop create` makes the key anew and
+gives it to both (`deploy/README.md`, "Obeya's key"). 2.0's
+`INDUSTRY_OBEYA_KEY` is read nowhere: with it alone
 the workshop does not start, exit 78, and the sentence names the new
 variable. A host that holds it unsets it by hand (`deploy/README.md`,
 "Obeya from 2.0", step 6). `industry annex apply` asks
@@ -3771,11 +4123,13 @@ runs Obeya, whose path is "Obeya from 2.0".
 The command that makes Obeya's container, or brings it up to date, is
 `industry annex apply [NAME] --repo DIR --secrets DIR` (#2263, epic #2155
 item 10): with `obeya`, Obeya's; with no name, every annex industry
-knows, which is Obeya alone. It does what `industry obeya create` did,
+knows. It does what `industry obeya create` did,
 step for step, with the same flags and exits. A name the registry does
 not hold exits 78 with the registry's sentence, `annex <name> is not an
-annex industry knows; the registry holds obeya`, before the settings are
-read. 2.0's `industry obeya create` and `industry obeya` are no command:
+annex industry knows; the registry holds obeya`. In 2.1 and 2.2 that came
+before the settings were read; since 2.3 the settings may register an annex
+(#3223), so any name but Obeya's is refused after they are read, and settings
+that do not load are said instead. 2.0's `industry obeya create` and `industry obeya` are no command:
 each exits 64 with the usage and runs nothing. On a host init set up,
 `sudo industry annex apply [NAME]` runs it as root with millwright's
 layer, as `obeya create` ran. The refusal of a missing
@@ -3850,6 +4204,65 @@ grants it asks (`person`, `tickets.read`, `tickets.write`,
 Obeya, which writes them in `[annex.obeya]` (`deploy/README.md`,
 "Obeya").
 
+### Each registered annex has a door of its own
+
+An annex the settings register beside Obeya is answered under
+`/annex/<name>/` (#3225): `POST take`, `GET serves`, `GET who` and `POST
+signout`, with the bodies and answers Obeya's four have. It names itself in
+`x-industry-annex` and carries its own key, `INDUSTRY_ANNEX_<NAME>_KEY`, in
+`x-industry-annex-key`. The name in the path, the name in the header and the
+key must be of one annex: every other pair, and a name nothing registers, is
+refused with 401 and `The annex's key is missing or wrong.`, so the door does
+not say which annexes there are. A path that is not plain (`..`, `%2f`) is
+refused with 400 before any door, and that answer has `x-industry-apis` under
+`/annex/obeya/` alone, so it does not say so either. Under `/annex/obeya/`
+the 401 has Obeya's own sentence, with Obeya on or not. `who?factory=<f>` for
+a factory the annex is not on for is 404 and `The annex is not on for that
+factory.`
+A person's one-use code and session are of the annex they were made for and
+nothing at another's, and a sign-out on the landing site ends them all. The
+person of a call is the one of its `x-industry-session` alone: an
+`x-industry-login` and `x-industry-account` are not looked at under `/annex/<name>/`.
+
+The factory routes, `/annex/<name>/f/<factory>/...`, are Obeya's alone
+today: another annex's are 404 once its key, grants and session are taken.
+
+A key that is missing, empty or readable by others shuts that annex's door
+and no other, and the workshop starts and says why in its log. `industry
+status` says it too, as of the workshop's last start: in `--json` that annex
+has `door_fault`, which is left out while its door is open. When the
+workshop's file on it can't be read, `door_fault` says that it is not known;
+an annex registered since the last start has none yet. When that file can't be
+written at a start, the workshop's log says so and `industry status` goes on
+showing the reasons of the start before. A key
+two annexes hold shuts doors as well: both stay shut, but never Obeya's.
+Obeya's own rule stays: without its key the workshop does not start. Its
+routes, answers and sentences are as they were.
+
+The workshop reads three things of an annex when it starts and not again:
+that it is registered, with its `url`, `grants` and key; which factories it is
+on for; and whether its door is open. A change of one of them takes effect
+when the workshop starts again, which `industry workshop create` sees to when
+the settings the workshop starts with changed. Until then the door, the relay
+and the view page go by the old ones. The tag an annex is pinned at is read at
+each call, with no restart. For Obeya, the one annex industry runs today,
+`industry annex apply` names each factory the running workshop does not serve
+it for yet, and says to restart it.
+
+The four routes are an API of their own, `door`, first at 2.0, beside
+`obeya`, which keeps every route under `/annex/obeya/`: its record is
+`api/versions/door/2.1.txt`, and `x-industry-apis`, `industry status --json`
+and Obeya's `industry_apis` name it with the others. An annex names the
+`door` version it needs in its release's declaration, and goes by a refusal's
+status and the last word of its `type`, such as `key-refused`,
+`grant-refused`, `sign-in` or `not-on`: the sentence in `title` is for people
+and may change. Obeya's sentences, the grant's among them, stay as they are,
+since released Obeyas compare them.
+
+No host has such an annex yet: `industry settings check` refuses one until
+industry can run it (#3224). Until then the four routes are in the record
+and not in the public list of names or `api/openapi.yaml`.
+
 ### The surface has a 2.1 list and a departures file
 
 `cargo xtask surface` writes `api/surface-2.1.txt`. `api/surface-2.0.txt`
@@ -3914,8 +4327,8 @@ at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
 `workshop create`, `annex apply` and every other
 command that takes `--repo` load only root's copy when root runs them, but
 the commands that edit the settings. Root still reads the checkout itself
-where a command edits it, as before: `factory add`, `factory set` and
-`pool set` write the settings in the checkout they are given and load it
+where a command edits it, as before: `factory add`, `factory set`,
+`pool set`, `plugin enable`, `plugin update` and `plugin disable` write the settings in the checkout they are given and load it
 there before and after the edit (commands for a person's own checkout,
 not the host's), and `factory upgrade --tag` writes the new tag into the
 factory's `factory.toml` there the same way; and `workshop create` asks
@@ -4314,6 +4727,497 @@ keeps it: the `init --units-only` of an upgrade takes
 | `industry doctor` and `industry workshop create` say when public and private repositories share the workshop, which they are, and what the chat does not do there; that `public_text` is true, while it is; and which repository did not answer, all of them asked within 20 s. The exit status is as it was | log line | Operators |
 | A chat's session is shown the settings of the factories that `[workshop] factories` names, and of no other, in `/var/lib/industry-workshop-agent/settings`. One added to the list is shown after the next `industry workshop create` | behaviour | The workshop's chat |
 
+## Changed in 2.3
+
+What industry 2.3 changes in this contract, with the readers of each
+change. A name that leaves 2.2's list has its line in
+`api/surface-2.3-departures.txt` and is listed here.
+
+### Remanufacture is removed
+
+Remanufacture leaves industry and is to come back as a plugin before 3.0
+(tehas-app/tehas-industry#658). Industry 2.3 removes it with its whole
+surface (tehas-app/tehas-industry#3127), an exception to the add only rule
+by the owner's decision of 2026-12-20, as the ticket wizard was in 2.1; the
+rest of the 2.x surface stays add only. The skill
+`millwright-remanufacture`, which was never on the list, goes with it:
+`industry workshop create`, which an upgrade runs, takes the one an earlier
+release put there out of the workshop's container.
+
+The 13 departures: `command industry remanufacture`, `command industry
+remanufacture count` and `command industry remanufacture sent`; `flag
+industry remanufacture count --clone`, `--json`, `--repo` and `--state`,
+and `flag industry remanufacture sent --clone`, `--repo` and `--state`;
+`exit industry 3`, which `sent` alone ended with; and `section factory.toml
+[remanufacture]` with `setting factory.toml [remanufacture] depth`.
+
+Two leftovers stay, each deprecated, for removal in v3.0:
+
+- `industry remanufacture`, with any words or none, answers
+  `remanufacture: removed in industry 2.3, and nothing was read or written;
+  it is to come back as a plugin (docs/contract.md, "Remanufacture is
+  removed")` and exits 1. It is not in the usage text.
+- A `[remanufacture]` in a `factory.toml` loads ignored, nothing in it
+  checked, so a `depth` that 2.2 refused is no error any more. Its note:
+  `factories/<project>/factory.toml: [remanufacture] is ignored, since 2.3
+  has no remanufacture; take it out of the settings repository once no host
+  that shares it runs industry 2.2.x`.
+
+The record of what was sent stays on the host. `remanufacture sent` wrote
+one file per factory, `remanufacture-<project>.json`, in the directory its
+`--state` named. The skill gave it the millwright's state directory, which
+is `/var/lib/industry/state/millwright` on a host that `industry init` set
+up. No command of 2.3 reads, moves or deletes it, so the plugin can read
+what was sent before.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry remanufacture count` and `sent`, their flags, the exit status 3 and `[remanufacture] depth`, removed | `command`, `flag`, `exit`, `section`, `setting` | The `millwright-remanufacture` skill, which ran both commands and goes with them; operators and scripts that ran them; settings repository authors |
+| `industry remanufacture`, with any words, answers that it was removed and exits 1 | behaviour, deprecated | Operators and scripts of a host that ran 2.2 or before |
+| A `[remanufacture]` in a `factory.toml` loads ignored with a note | behaviour, deprecated | Settings repository authors, `industry settings check` and `cargo xtask config-check` |
+| `remanufacture-<project>.json` is left where it is | state | The plugin that takes remanufacture's place, and operators who clean up a host by hand |
+
+### The achievements panel is removed
+
+The owner dropped the achievements panel on 2026-12-20
+(tehas-app/tehas-industry#3128). It is not moved to a plugin. No name of
+the public surface goes: the pages, `/factory/<name>/*` and the gate's own
+words are internal ("What is internal"). Every field of `usage --json`
+stays, `by_issue` and `issue` among them: the workshop's queue shows the
+tokens of the work that is going on from `by_issue`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The landing page and a factory's page draw no Achievements panel, and the landing page's menu has no item for it | page | People |
+| `/factory/<name>/usage.json` answers `panel` alone, without `achievements` | page | The page's own script, which swaps the token panel in with or without the key |
+| The workshop reads no closed tickets every 600 s, so the adapter's caller `workshop.achievements` is in no meter row any more | behaviour | Operators who read the meter |
+| The gate refuses `factory history <project>` with 77, and its help does not name it. `factory history <project> --issue <n>` stays | behaviour, exit status | The workshop's achievements read was its one caller; industry and the workshop ship together. A workshop of 2.2 that still runs shows one failed read of the achievements per factory, again every ten minutes, until its container is up to date |
+| The workshop no longer says at its start that achievements history is off without `[archive]` | log line | Operators |
+| `lines.jsonl`, `lines.cursor` and `history.lock` under `<archive>/history/<project>/` are left where they are | state | Operators who clean up a host by hand: `deploy/README.md` says which files are the archive's own |
+
+No `factory-api` item changes, so the end-to-end tests are not affected.
+
+### The chat about a ticket is removed
+
+The chat with the assistant on a ticket's page leaves industry
+(tehas-app/tehas-industry#3129), and nothing takes its place on that page: a
+person talks about a ticket with Obeya. On a factory Obeya is not on for,
+nobody answers questions about a ticket. The box that writes to the logbook
+stays on the page, as a comment on GitHub in the person's name, and so do the
+presses, the history and the logbook. The chat with a factory's millwright,
+beside its queue, is another chat and stays.
+
+One name leaves the public surface: `setting industry.toml [workshop]
+vision_model`, the model that read images for the assistant. A file that has
+it loads, whatever it holds, with the note `industry.toml: [workshop]
+vision_model is ignored, since 2.3 has no chat about a ticket; take it out of
+the settings repository once no host that shares it runs industry 2.2.x`.
+That note is deprecated, for removal in v3.0.
+
+What people wrote in the chat stays in the workshop's store and is shown to
+nobody. No command reads or deletes it.
+
+Obeya's answers keep their shape. In a ticket's view `chat` holds rows of the
+kinds `press` and `line` alone, and `assistant` is always
+`{"on": false, "thinking": false}`. Three sentences of `progress` change,
+since they sent people to the chat:
+
+| Sentence before | Sentence now | Samples |
+| --- | --- | --- |
+| `The plan has one open question, in the chat below.` | `The plan has one open question. Answer it.` | none |
+| `The factory asks a question, in the chat below.` | `The factory asks a question. Answer it.` | `act.answer.recorded.json`, `act.answer.words.json`, `act.reply.json` |
+| `Waits on a person:` with ` retry or change it from the chat` | `Waits on a person:` with ` retry or change it` | `ticket.json`, `ticket.stopped.json` |
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[workshop] vision_model` loads ignored with a note | `setting`, behaviour | Settings repository authors, `industry settings check` and `cargo xtask config-check` |
+| `POST` of a ticket's `say` answers 404, on the landing site, the chat's site and a factory's host site | page | The ticket page's own script |
+| A ticket's `chat` holds presses and history alone, and `assistant.on` is always false | field's content | Obeya, and the ticket page |
+| The three sentences above, and the refusal of a withdrawal while the ticket is worked on, which ends "Hold it instead." | words | People |
+| "Add to logbook" takes the text and a key of the press. The same press sent again posts nothing twice and answers as the first did. When no word came of the first press, as when the workshop stopped in the middle of it or the code host's answer was lost, that holds for 30 minutes from it; after that the same press posts the comment again, also when the first one is on the ticket. The answer is the whole view, and once the comment is posted no answer says that it was not | page | The ticket page's own script |
+| A press whose comment got an answer from the code host that does not read: the comment may be there, so the same press sent again within 30 minutes looks for it first and posts it only when it is not. Before, a hold, a close and every other press but a withdrawal wrote its comment again, and a repeat of Obeya's `key` was 409 until its claim aged out | behaviour | People on the ticket page and in Obeya |
+| The stream of `/annex/obeya/f/<f>/events` sends no `chat` hint any more. It told a person's page to read their own chat about a ticket again, and nothing can cause it now. The other hints stay | stream hint, removed | Obeya, whose sample `events.sse` never had it |
+| A press, and any other request of a page, its live stream among them, may name its person in the header `x-industry-login`, and the number of their account in `x-industry-account`. When that is not who is signed in, whatever the letters' case of the login, the answer is 409 and nothing is done; where the request names no number, or an empty one, the login alone decides, and a number is refused too where the sign-in has none; that answer carries `x-industry-other-person: true`, and no other answer does, not one that an annex gave with that header either; under `/relay/` it carries `x-industry-relay: refused` as well. A request without the header is taken as before, and a call under `/annex/`, whose person is in the annex's session, is not compared. It is no sign-in, and it goes on to no annex | `header`, added | The Interface's pages |
+| `industry-workshop serve --relay` is still taken and held to its shape, and nothing reads it | behaviour | `industry workshop create`, whose unit names it no more |
+| The workshop's container gets no `tesseract-ocr`. An installed one is left | host | Operators |
+
+No `factory-api` item changes: `ChatHost::Assistant` and `Shaping` stay, and
+so does `--chat assistant` of the gate's `plugin-skills`. Three things beside
+the chat stay as they were: the annex's `POST /annex/<annex>/f/<f>/file` with
+the grant `tickets.write`, a gateway that sends a message with an image on
+unchanged, and `image` in the `input` of a model in `models.json`.
+
+### The queue command asks on a socket of its own
+
+The workshop takes a socket from systemd for each factory, by the descriptor
+name `mill-<id>`, beside the program's `ui` (tehas-app/tehas-interface#115).
+Its unit names the factories in `INDUSTRY_WORKSHOP_MILLS`, and the `<id>` is
+that of the factory's user (below). Such a socket answers that user alone, by
+the uid the kernel gives, and has one thing: that factory's queue, read or
+moved as the millwright by the same functions, with the same refusals and the
+same words in the chat as before. Any other factory's is answered 404, as a
+name that no factory has.
+
+A third, `annex`, is port 811 of the workshop's container. It answers a caller
+from the bridge's address, the one of `[gateway] listen`, and root in the
+container, and nobody else, and has the routes of the annexes under `/annex/`
+on the landing site and the senders' `/api/<factory>/messages` on the chat's
+site, with the same keys and the same answers as before. Every answer to a call
+it has read names the versions in `x-industry-apis`. An annex may have 512
+connections open there, of which 384 may be event streams, and all the annexes
+1024. A sender may have 8 calls open, and all the senders 16: its connection is
+closed after each answer. A call over that is answered 503. Where the workshop
+may open fewer than 4096 files the annexes' numbers are smaller, and its log
+says them. A body of which nothing comes for 30 seconds ends its call.
+
+Handed none of them the workshop behaves as before, and so it does with the
+queue's alone, on which it then answers too. Handed them all, it leaves the
+people's address to the Interface's program. It does not start (78) when it is
+handed `ui` or `annex` without all the others, some of the queue's sockets
+and not each that is named, or a `ui` or one of the queue's whose user is
+not there, is root, or has the uid of the workshop's own user or of the other
+socket's.
+
+`industry-workshop queue` asks on the factory's own socket,
+`/run/industry/mill-<id>.sock`. Only where no such file is there does it ask at
+`INDUSTRY_WORKSHOP_LISTEN`, as in 2.2. A socket that is there and refuses, or
+does not answer, is an error (1), and the command does not go on to the
+address. With neither it exits 78.
+
+No name of the public surface changes, and `scripts/queue` and
+`scripts/approvals` are called as before. `industry workshop create` makes
+the queue's sockets and both of the others. A session has
+no way to the people's address any more. The way over
+`INDUSTRY_WORKSHOP_LISTEN` is deprecated. Where the Interface's program has that
+address the socket is there, and the command asks on it alone.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry-workshop queue` asks on the socket where it is there | behaviour | The millwright's skill; a person who runs the command by hand on a workshop with the socket is refused unless they are the user of that factory's sessions |
+| `industry-interface`, the Interface's program, is in the release and on the host. `industry workshop create` starts it in the workshop's container, where it answers people | host | Operators |
+| `[workshop] listen` is answered by the Interface's program where the workshop was handed its sockets, the program's, the queue's and the annexes' port; a workshop that can no longer answer one of them ends (1) | behaviour | Operators. `industry workshop create` hands over all of them; the setting's name and values stay as they are, but for the port below |
+| `[workshop] listen` with port 811 is refused (78): the port is kept for the annexes and the senders | setting, a value refused | Operators |
+| `industry workshop create`, `industry annex apply`, `industry upgrade` and `industry secrets unset` of a name in `industry.env` or `millwright.env` change the workshop's container one at a time. One that meets another exits 1 before it changes anything: `another run is at work on the workshop's container: industry <command>, process <pid>`. The lock is `/run/industry-workshop.lock`, free when the first ends in any way. The `workshop create` that an upgrade starts waits for its turn, 30 minutes at most, and says for which run; past that the upgrade exits 1 with the command to run. Changes of the secrets' files wait for each other, up to a minute, and past that exit 1 with that file not changed; the setup of an app waits until its turn comes | behaviour, exit status, log line | Operators, and scripts that start any of them |
+| `industry init` on a host with names takes `/run/industry-workshop.lock` while it writes Caddy's names. It waits for the run that has it, 30 minutes at most, and says for which one; past that it exits 1, before it starts the units. `init --units-only` takes it, and waits as long, only on a host with names and without `[workshop]`, where it writes the names because the log of industry's Caddyfile lacks a line or there is no record that Caddy started | behaviour, exit status, log line | Operators, and scripts that run `init` |
+| One `industry upgrade` runs at a time on a host. A second one exits 1 before it changes anything: `another upgrade is at work on this host: industry upgrade, process <pid>`, or `industry upgrade --continue, process <pid>` where the new release's program finishes the first. The locks are `/run/industry-upgrade.lock` and `/run/industry-upgrade-folder.lock`, free when the first ends in any way; `industry upgrade --continue` takes the second alone | behaviour, exit status, log line | Operators, and scripts that start an upgrade |
+| The check of `industry doctor`, `industry init` and `industry upgrade` says when the workshop waits for the annexes and the senders on port 811 of its container and Caddy's names do not send them there, with the command that writes the names | log line | Operators, and monitors that read the check's lines |
+| `industry doctor` says when Caddy and the workshop do not go by one word (`x-industry-caller-word`), when Caddy's file does not send it or has a log for all sites that does not leave out the headers of requests and answers and the address behind the host (without a workshop too), when the word is to be made new, and when there is no record that Caddy or the workshop started with the files that stand there, each with the command that puts it right. It never shows the word, and none of these fails the check | log line | Operators, and monitors that read the doctor's lines |
+| Where the Interface's program answers people, the check of `industry doctor`, `industry init` and `industry upgrade` says when the bridge is not where the settings want it. `industry doctor` alone gives the program's words of the last day on requests it did not know as the proxy's (`past industry's proxy`), and says when it could not read them | log line | Operators, and monitors that read the check's and the doctor's lines |
+| The lines of Caddy's log name a request by its host and its method, without the address behind the host and without a header of the request or the answer, at Caddy's usual level; the reason of a failure quotes a part of an answer that is not HTTP. `/etc/caddy/industry-workshop.word` begins with a line that says that the log leaves the word out. `industry workshop create` makes a new word where that line is not there | log line, file | Whoever reads Caddy's log or that file. An earlier release takes the line away, and the next `workshop create` of this one makes the word new again |
+| `industry workshop create` and `industry annex apply` read the secrets of `industry.env` and `millwright.env` once they have the container, and not when they are started | behaviour | Operators |
+| `industry upgrade` waits for its bring-up of the workshop's container 2 h 30 min, and systemd ends that unit 90 s before | behaviour, log line | Operators |
+| A workshop that was handed the queue's sockets takes no request at its own address for the millwright's: with no `X-Viewer`, `/api/<factory>/queue` asks for a sign-in; where nobody signs in, a move of it answers 400 and a read is answered as before | behaviour | None known: the command was the one caller |
+| The socket of the Interface's program answers `GET /v1/f/<factory>/held` with what the factory holds for a person: to a person who may read the factory's repository and is one of its allowed labellers. A row of `held` has `issue`, `why`, `text` and `clear`, and `age` is the seconds since the factory's poll that the list is of. `why`, `text` and `clear` are plain text that may hold other people's words: a page escapes them and makes no link or markup of them; `clear` is what a person does, as a sentence, not for a shell. Each is one line of at most 400 characters, and a longer one is cut and ends in `…`; a text ends before the first character of a terminal, and in `…` too, and it may end earlier where it cannot be told safely. What looks like a secret stands as `[hidden]`, breaks stand as blanks, and characters that are not seen and other control characters are taken out. `cut: true` says that the sentence in `clear` is not whole. At most 200 rows are given, and `more` is the number left out, where there are more. `held: null` with a sentence in `said` means that the list was not read, or that the factory has no chat | call, added | The Interface's program |
+| `industry workshop create` makes `INDUSTRY_ANNEX_OBEYA_KEY` anew, once, on a host with `names` and Obeya's container: in `industry.env` and `millwright.env`, each where it was set, for the workshop, and for an Obeya that runs and answers, which is started again. The mark in `/etc/caddy/industry-workshop.word`, its second line `# Obeya's key: made anew by 2.3.`, says that it is done; where that mark is not there the key is made anew. An earlier release takes the mark away, and the next `workshop create` of this one makes the key anew again. A run that cannot give Obeya the key exits 1 and names the command that does | behaviour, exit status, log line, file | Operators, those who set that key by hand or keep a copy of it, and scripts that run `workshop create` |
+| `industry doctor` says when Obeya's key is to be made new, and when the workshop or Obeya does not go by the one in industry's secrets, or that it is not known which key Obeya started with, each with the command that puts it right. It shows no key, and none of these fails the check. `/etc/industry/obeya-key` has a digest of the key Obeya last started with, or, until it has started with another, `anew` from when `workshop create` makes that one and `giving` from when `workshop create` or `annex apply obeya` begins to give it. On a host without `names` neither `workshop create` nor doctor looks at the key, but where that file says `anew` | log line, file | Operators, and monitors that read the doctor's lines |
+
+`factory-api` gains `Held`, `Status::held` and `Status::age`; no other item changes.
+
+### A user for each factory's chat session
+
+In the workshop's container each factory of `[workshop] factories` has a user
+of its own, `mill-<id>`, whose `<id>` is the first eight digits of the SHA-256
+of `mill/<factory>`. A chat's session runs as its factory's user and is shown
+that factory's settings alone, in `/var/lib/industry-mills/<id>/settings`. 2.2
+showed every session the settings of all of the chat's factories, in
+`/var/lib/industry-workshop-agent/settings`. The reader is the session itself,
+which is told its folder by `MW_SETTINGS_DIR`; no other program reads it.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry secrets renew <factory>` gives a factory another MCP key and marks its install as begun, so that the next `industry factory upgrade` of that factory gives it the key | command, added | Operators |
+| `industry init` marks the install of a factory of the chat as begun too when it makes a new MCP key for one that has a machine, and says which commands give the factory and the chat the key; where it cannot mark it, it says that `industry secrets renew` does | behaviour, message | Operators |
+| `industry workshop create --new-gate-key` makes the workshop's key to the host's gate anew and ends the old one. Where it stops before the old key's end it says so, and is run again | flag, added | Operators |
+| `industry doctor` fails for a factory whose MCP key is from before its sessions had a user of their own, or whose new key it does not have yet; and says so where the secrets do not read | message, exit status | Operators |
+| `industry doctor` fails where nothing listens for a factory's sessions, `the chat of <factory> cannot start`, and where that is not known | message, exit status | Operators |
+| A chat's session starts only where the processes of other users are hidden from it. Where they are not, or that cannot be told, the agent ends with 77 before it does anything, the chat and the journal have one line, and `industry doctor` fails with the same words | behaviour, message | Operators: `sudo industry workshop create`, and where that does not help systemd 247 and a kernel 5.8 or later in the workshop's container |
+| `industry settings check` as root, and so an upgrade before it changes anything, refuses two factories of the chat with one MCP key or one `<id>` | refusal | Operators: give one of the two another key, or another name |
+
+### What a press answers and names
+
+A press of the ticket page or of the Milestones view that is answered 4xx or
+503 with a sentence did nothing. From its first write on, a press that fails,
+or whose outcome is not known, is answered 502 or 504, and the sentence says
+what is not known and where to look before pressing again
+(tehas-app/tehas-interface#115).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `POST /api/<factory>/ticket/<n>/act` and `POST /factory/<name>/milestones` answer 502 where something may have been written, whatever stopped the press. A sign-in that ended on the way still ends the person's sessions, and the next call answers 401 | status, words | People, and the pages' own scripts |
+| The view of `GET /api/<factory>/ticket/<n>` has `id` in `question` and `stop`: the question's number, or null when none was read. An answer or a reply on `act` may send it back as `question`, a number: when another question waits now, or none, the answer is 409, when that cannot be read 503, and nothing is sent | field, added | The Interface's pages. Obeya's view and presses have neither |
+| A press on `/api/<factory>/waits` may name `question`, the row's sentence as shown: a row that asks something else now stays, with 409 | field, added | The Interface's pages |
+| A press on `/factory/<name>/milestones` with `action` `patch` or `release` may name `version`, the one the page showed, in full (`0.11.0`): when the release would be of another one, the answer is 409 and nothing is made. A press that names none is made as before; one that the Interface's program brings has to name it | field, added | The Interface's pages |
+| A message on `/api/<factory>/say` may name `key`, a text of at most 200 bytes: the same text under the same key, by the same person, is in the chat once, for 7 days. Another text under that key is another message and is posted; the same key of another person, or in another factory, is another key | field, added | The Interface's pages |
+
+Obeya's routes answer as before, and no `factory-api` item changes.
+
+### Whose a press is
+
+The same person is the same account at the code host, whatever its login is
+by then: for the `key` of a comment and of a message on `say`, for a draft
+that was filed, and for a press cut part way, which the same press made again
+(the same action with the same words) finishes while it can still be finished.
+Another account that has the login is another person. What a release before 2.3
+kept names the login alone, so it is found by the login: by a press with the
+same key or draft, or for a cut press by the same press. Where the sign-in or
+the code host gives no number of the account, the login decides.
+
+### What an annex gets with a framed view's call
+
+A view of an annex makes no call itself. Industry makes it, at the annex's own address and under `/api/` alone: no relayed call reaches another path there.
+
+The call has the annex's key in `x-industry-annex-key` and nowhere else, and no `Authorization`. It has `x-industry-session`, a session of the person at this annex. It has `x-industry-framed`, the release the view was framed from, where the view named its version. It has the method, the path, the query and the JSON body as the view wrote them. It has no cookie, no origin and no login.
+
+New in 2.3 is `x-industry-factory`: the factory the view was opened for. Industry sets it after it has checked that the annex is on for that factory and that the person may read it. Industry drops one that a caller brings. The landing site's own relay never reads it and never sets it: only a call that comes through the Interface's program names a factory. Anybody can send this header to an annex's own address, so it counts only on a call with the right key.
+
+- **When it is there, it narrows the call** and gives no right. Answer for that factory alone. Refuse a path, a query or a body that is about another one.
+- **When it is missing, nothing was checked.** The view was opened for no factory, or this industry does not say. It never means every factory. An annex that asks industry for the person's own standing goes on by that. An annex that knows its caller by a key alone, with no person, refuses whatever is about a factory.
+- **When it names a factory that the annex's settings do not hold**, answer as for a factory the call is not about, and give no hint which it is.
+
+Industry does not read what a path, a query or a body is about. For every factory whose data an answer holds or a write changes, ask `GET /annex/<name>/who?factory=<factory>` with the person's session. Only `can_read: true` lets somebody read. No answer, another status or a missing field is a no. The right to read is not the right to write: for a new ticket go by `can_file`. While a stream is open, ask again.
+
+Industry ends an open stream when the person's sign-in ends, whichever way the call came. A stream of a call that comes through the Interface's program also ends when the annex is no longer served, or when the person may no longer read the factory in the header. The right to read may be up to five minutes old. While the code host cannot be asked, an open stream goes on for up to 15 minutes after the last answer that allowed it. A write that has reached the annex is not called back when the person signs out.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A relayed call may name the factory its view was opened for, in `x-industry-factory` | `header`, added | Annexes with a framed view |
+| The landing page alone may frame the files of an annex's view: their `frame-ancestors` names the landing site, and no factory's site. A dashboard links to the view's own page on the landing site instead, `/v/<part>/<view>`, where the view has one | behaviour | Annexes with a framed view, and whoever built a dashboard that frames one |
+| `/v/<part>/<view>` with no `factory` answers 404 to somebody who is signed in and to whom the landing page shows no way to the view | status | People, and operators who gave out such an address |
+| Obeya's served API is 2.3, for that header. The door's stays 2.1 | version | Annexes, `industry status --json` |
+
+No `factory-api` item changes.
+
+### Who moves the work, and who releases
+
+The order of a factory's work is changed by the people the factory takes work
+from, and a release is pressed by a person who may write to its repository.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `POST /annex/obeya/f/<factory>/queue`, `releases/move` and `releases/apply` answer 403 with a sentence to a person the factory takes no work from, before the body is read | status, words | Obeya, which shows the sentence |
+| `top` on a ticket's `act` answers 409 to that person, and the ticket's view has the press with `enabled` false and the same sentence in `why`. The order changes once the note on the ticket is written. Where it cannot be kept then, the sentence says that the note is there, that the order is as it was, and that pressing again adds a second note: 409 to Obeya, 502 to the pages | status, words | Obeya, the Interface's pages |
+| `releases/prepare`, `releases/release`, and `patch` and `release` on `/factory/<name>/milestones` ask the code host whether the person may write to the repository, before anything is written; a release that is not prepared yet is said first. One who may not gets 409 and "Your account cannot merge in this repository."; without an answer the press fails, and nothing is done. Where the host's word on it does not read, the person's own writes are the host's to judge, and industry writes nothing of its own for the press | status, words | Obeya, the Interface's pages |
+
+### `who` names the person's account
+
+`GET /annex/<name>/who` says whose session it is by the account and its code
+host too, for every annex, with `factory` and without
+(tehas-app/tehas-interface#115). The two belong together: `account` is an id
+at `code_host`.
+
+- `account` is the account's id at the code host, as text. It is to be
+  compared as it is and not read as a number.
+- `code_host` is the code host by the host of its web pages, `github.com`. It
+  is the one the release's adapter names, in lower case and with no port, and
+  no setting of a host or a factory changes it.
+- Both are in each 200, never empty, and `account` is never `0`. They are the
+  same whether the person signed in on the workshop's pages or through the
+  Interface's program.
+- A person whose account is not known gets no `who`, with `factory` or without:
+  the answer is 401 of the kind `sign-in`, the one an annex gets for a session
+  that has ended.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `GET /annex/<name>/who` has `account` and `code_host`; `obeya` is at 2.2 and `door` at 2.1, in `x-industry-apis` and `industry status --json` | field, added | Every annex. One that does not read them goes on as before; one that needs them declares `obeya` 2.2 or `door` 2.1 |
+
+No `factory-api` item changes.
+
+### The reads of the factories have places
+
+What the workshop asks a factory through the gate has a place until its
+program has ended: 16 at once for the people at the pages, 12 for the annexes
+and 8 for what the workshop asks by itself. In each of the first two one person
+has at most 6, one factory at most 4, and one person at one factory at most 3.
+One person is one account at the code host, whatever its login is.
+The workshop itself asks one thing of a factory at a time. A call that finds no
+place waits 2 seconds at most, and the next place goes to whoever has the
+fewest. One person has at most 24 such waits. Those who ask the same at the same
+time share one read. A read that found no place is not kept as an answer, so the
+next call asks again.
+
+What a call without a place is told depends on which places are taken. Where
+the share is full, or the caller's part of it, the call is answered 503 with a
+sentence. Where only the factory's part is, a ticket is shown without what the
+factory did not say, and the box of its line says that there was no place to
+read the factory. Skills, and an answer's press, are 503 there too.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `GET /api/<factory>/ticket/<n>`, and a press on it that asks the factory, are answered 503 where there is no place. An open page's stream says it and tries again | status, words | The Interface's pages |
+| `ticket/<n>`, `releases`, `skills` and an answer press of Obeya's routes are answered 503 where there is no place, and nothing is sent. At a full factory `releases` leaves out the previews. A press that is done and whose ticket cannot be shown for it is a 502 | status, words | Obeya, which knows both statuses |
+
+No `factory-api` item changes.
+
+### A question about a right has an end
+
+Before industry answers one of Obeya's routes about a factory, or an annex's
+`who` with a `factory`, it asks the code host whether the person may read the
+factory, or goes by what it said in the last five minutes. The question ends
+after thirty seconds at the latest.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The routes under `/annex/obeya/f/<factory>/`, and `GET /annex/<name>/who` with a `factory`, answer 504 with a sentence where the code host has not said in that time whether the person may read the factory. It is neither a yes nor a no, and the same call may be made again. Of a press it is asked before anything is written | status, words | Annexes |
+
+### What the milestones say to somebody not signed in
+
+The workshop leaves the names of people, and what only a reader of the factory
+is told, out of the milestones it answers without a sign-in.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `/factory/<f>/milestones.json` for nobody | page | Whoever reads it of a factory with a public repository without a sign-in, where the workshop has one. In `view.pending`, `pressed_by` is empty where a person pressed it, `auto` and `url` are always there, and `head` and `changes` are left out; in `view.bump`, `head` is left out. Where there is no view, `error` is `There are no milestones to show now. They are read every few minutes.`, whether the milestones have not been read yet or did not read. Who is signed in reads every key, and why there is no view |
+
+### A sender's message has a key
+
+A sender that got no answer can post its message again without having it in the
+chat twice (#3354). It gives the message a key of its own choice, and posts to
+`POST /api/<factory>/messages`:
+
+```
+{"key": "4f1c...", "message": "hold #12 until the release"}
+```
+
+- **The key** is 1 to 128 characters: letters A to Z and a to z, digits, and
+  `-`, `_`, `.` and `:`. Any other is refused with 400. It belongs to the
+  sender, by its name in `[workshop.senders.<name>]`, and to the factory: the
+  same key of another sender, or to another factory, is another key.
+- **The text** of a message with a key is in `message`, not in `text`. A body
+  with a `key` and a `text` is refused with 400.
+- **The answer** to a message that is taken is 202 with `{"id": 412,
+  "repeated": false}`. When the same text was taken under that key before, it
+  is 202 with that first message's `id` and `"repeated": true`. Nothing is
+  added to the chat then, and it does not count towards the messages an hour.
+- **`repeated` says that the message is in the chat**, not that the session
+  acts on it. When the workshop starts again before the message is answered, it
+  stays without an answer ("A sender's message that a restart left", below), and
+  the same post again does not ask the session anew. A sender bounds how long it
+  waits for an answer.
+- **Another text** under a key that was used is refused with 409, and is not in
+  the chat. The texts are compared byte for byte.
+- **A key is kept for 7 days** from the message that was taken, over a restart
+  too. After that a message under it is a new one. A message that was refused
+  uses no key.
+- **An older workshop** reads no keys. One of 2.1 or 2.2 refuses such a message
+  with 400 and the title `the message has no text`, and does not take it. From
+  2.3 on no message that has both a valid `key` and a text in `message` is
+  refused with that title.
+
+A message without a key, `{"text": "..."}`, is taken and answered as before:
+posted twice, it is in the chat twice.
+
+`industry-mcp chat-send` gives each message a key of its own. While the chat
+cannot be reached or does not say what became of the message, it posts it again
+under the same key, the last time at most 120 seconds after the first, or at
+most what `--retry <seconds>` says, 0 to 600. A chat that reads no keys gets the
+message once, without one. The exit codes stay.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A message on `POST /api/<factory>/messages` may be `{"key", "message"}`. Its answer has `repeated` beside `id`, and another text under a used key is 409 | field, status, added | Senders |
+| A body with a `key` that is not null and a `text` is refused with 400, where the `key` was passed over | status | Senders. No release named such a member |
+
+### A sender's message that a restart left
+
+When the workshop starts, each sender's message that has no answer gets none any
+more, and says so (#3367). `GET /api/<factory>/messages/<id>` then answers 200
+with:
+
+```
+{"state": "not-answered", "why": "the workshop started again before this message was answered"}
+```
+
+- **The message is not handed to the session again** by itself: the turn that had
+  it may have done a part of what it asks. Whether to ask again is for the
+  sender or a person to decide, after a look in the chat.
+- **The states** are `waiting`, `answered` and `not-answered`. Only `waiting` can
+  still change. A sender that meets a state it does not know takes it as one with
+  no answer, and does not wait on. `why` is a sentence for a person.
+- **The same post under the same key** still says `repeated`, with the first
+  message's `id`, and this state says the rest.
+- **In the chat**, the line of such a message has `"state": "not-answered"`
+  beside `seq` and `line`, on `GET /api/<factory>/lines` and in the stream. Other
+  lines have no `state`. A note in the chat names the messages of the 7 days
+  before the start, the newest five by number and sender. An older one is marked
+  without a note.
+- **An older workshop** on the same state does not know the mark, and says
+  `waiting` of such a message.
+
+`industry-mcp chat-send` ends at once with 4 at a message that gets no answer,
+and says that it was delivered, that it was not answered, and to look in the chat
+before it is sent again. It ends with 75, as before, when no answer came in the
+time given. An older `chat-send` waits its whole time and ends with 75; it does
+not send the message again.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `GET /api/<factory>/messages/<id>` has the state `not-answered`, with `why`, where it said `waiting` with no end | field, added | Senders. One that knows only `waiting` and `answered` has to take any other state as one with no answer |
+| A sender's line in the chat's JSON may have `state` | field, added | The Interface's pages |
+| `industry-mcp chat-send` ends with 4 when the message gets no answer | exit code, added | Whoever runs it |
+
+### The gateway takes plain paths and passes on fewer headers
+
+What stands after `/<pool>/v1/` goes on to the model server as the caller
+wrote it, and it has to be a plain path. It is judged with its escapes
+decoded once, and what that gives has to be UTF-8. The gateway answers 400,
+in the shape model clients read, to one that then holds a double slash, an
+empty, `.` or `..` part, a backslash, a control character or a percent sign.
+A part is read up to a `;`, a `?` or a `#` and without the spaces around it.
+An escaped slash goes on inside a name (`models/org%2Fname`). A name that
+begins or ends with one, has two together, or holds an escaped percent sign
+is refused: `models/%2Fdata%2Fllama`, `models/50%25-pruned`. One plain slash
+at the end goes on as before, and so does the query. No route or status
+joins or leaves the list.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A `TRACE` or a `CONNECT` under a pool's `/v1` is answered 400 by the gateway, and no model server is asked | behaviour | None known |
+| These headers of a call under a pool's `/v1` do not reach the model server: `Cookie`, `Forwarded`, `Max-Forwards`, `Path-Info`, `Script-Name`, `Via`, `X-Envoy-Original-*`, `X-Forwarded`, `X-Forwarded-*`, `X-Host`, `X-HTTP-Host-Override`, `X-HTTP-Method`, `X-HTTP-Method-Override`, `X-Method-Override`, `X-Original-*`, `X-Override-URL`, `X-Real-IP` and `X-Rewrite-URL`, spelled with `-` or with `_`, and those the call's `Connection` names | behaviour | People's own tools that send one of them on purpose |
+| An `X-Api-Key` or `Api-Key`, spelled with `-` or with `_`, whose value is the gateway key the call came with, bare or after `Bearer `, does not reach the model server. Any other value of these two goes on as it came | behaviour | None known |
+| `Accept-Encoding` spelled with `_` does not reach the model server, as with `-` before | behaviour | None known |
+| A call under a pool's `/v1` whose path is not plain is answered 400 by the gateway, and no model server is asked | behaviour | People's own tools: one whose base URL ends in a slash may send a double slash, and one may ask for a model whose name begins with a slash or holds a percent sign. Factories, the millwright and the workshop send plain paths |
+
+### The workshop's relay takes paths and calls alone
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A request to the relay whose target has no path (`*`, a host alone), a `CONNECT` and a `TRACE` | refusal | None known. The relay answers 400 as plain text, `not a path the gateway can take` to the first and `the gateway takes no TRACE and no CONNECT` to the other two, and the gateway is not asked. A target that does not parse, as `v1/models` with no slash before it, is answered 400 with no body. Of a whole URL the relay takes the path and the query alone: the call goes to its own gateway or is refused as above, whatever host the URL names |
+| Any other call to the relay that is none of `POST /v1/chat/completions`, `POST /v1/completions` and `GET /v1/models`, with or without a pool's name before it | refusal | A session of a host whose `models.json` gives a model another `api` than `openai-completions`, such as `openai-responses`: set `openai-completions` for it before the upgrade. The relay answers 404 as plain text and the gateway is not asked. The path is compared whole and as it was written, and the query is not looked at. `/v1/responses` is left out because a model server may keep what it is asked there and hand it to whoever asks; the answer says so, and what to set |
+| The headers that `Connection` names | behaviour | None known. The relay passes them on neither with a request nor with an answer |
+
+### A factory is moved to no tehas newer than industry's
+
+Industry carries one tehas, the one `vendor/tehas/PIN` names, and its gateway
+answers a factory's calls by the lists of that one. So industry comes first,
+then its factories. The order is that of the releases: a prerelease comes
+before its release, and a later patch is newer.
+
+- **`factory upgrade`** to a newer tag is refused with 78, whether `--tag`,
+  `factory.toml` or the newest release that is out names it. Nothing is
+  changed: `factory.toml`, the drain and the machine stay as they were. The
+  line names the tag, the release industry knows and `sudo industry upgrade`.
+  It also names the upgrade that goes on without another industry: with the
+  `--tag` of the release industry knows where the factory runs an older one, or
+  else with the one the factory runs, which finishes an install that did not
+  end. A factory that an upgrade which failed left drained stays drained, and
+  the line says so and how the drain is taken back.
+- **`factory create`** at a newer tag is refused with 78 as well.
+- **A factory that runs the tag already** is not moved, and both commands go on,
+  as its repair. Its own answer says so, or else the release in use on its
+  machine, or the record of its last install. A stopped machine has the record
+  alone and is not started: where that does not name the tag as done, the line
+  says to start the factory first.
+- **`industry settings check`** names a factory whose tag is newer, and passes.
+- Every other command works on such a factory as on any other. A tag up to the
+  one industry carries, a tag that is no release, and an industry that carries
+  a commit are as before.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory upgrade` and `factory create` to a tehas newer than industry carries, of a factory that does not run it yet, end with 78: `<project>: tehas <tag> is newer than <carried>, the newest release this industry knows; nothing was changed. Industry first, then its factories: run sudo industry upgrade, to a release that knows <tag>, then the same command again`, and after it what goes on without that | refusal, exit status | Operators, and scripts that upgrade a factory without `--tag`: upgrade industry first, or give `--tag <carried>` |
+| `industry settings check` has a line on stderr for each factory whose tag is newer than industry carries. Its exit status is as before | log line | Operators |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
@@ -4397,6 +5301,13 @@ means and who reads it, and win where the two differ.
 | 2026-12-24 | #3399 | The model listener, the workshop's web server and the sessions' relay serve within limits: a caller past one reads a 503 with `retry-after`, or finds its connection closed, and a connection that sends no first request within 30 s, or no further one within 150 s of an answer, is closed. A file of an annex's view answers 503 with `Retry-After` while too many are under way. The gateway takes a changed `adapter_spki` after a settings pull that ends well, with no restart | no |
 | 2026-12-25 | #3418 | A token the code host no longer takes ends every sign-in of the account, in each browser, except one that was opened after the code host was asked. A press answers 401 `sign in first` as before | yes |
 | 2026-12-25 | #3418 | A bug or task closed as completed that is in no milestone joins the current one only when the person who opened it, or the one who closed it, is in `TEHAS_ALLOWED_LABELERS`, may write to the repository or is an App, or when a commit or a merged pull request of the repository closed it. Of more than 1,000 tickets closed since the last pass the oldest are left out, where the pass failed before | yes |
+| 2026-12-26 | #3449 | The gateway answers 400 to a call under a pool's `/v1` whose path is not plain. Read with its escapes decoded once, it holds a double slash, an empty, `.` or `..` part, a backslash, a control character, a percent sign or bytes that are not UTF-8. So a model's name with an escaped slash inside goes on, and one that begins or ends with an escaped slash or holds an escaped percent sign does not | no |
+| 2026-12-26 | #3449 | The gateway answers 400 to a `TRACE` and a `CONNECT` under a pool's `/v1`, and does not pass on `Cookie`, `Forwarded`, `Max-Forwards`, `Path-Info`, `Script-Name`, `Via`, `X-Envoy-Original-*`, `X-Forwarded`, `X-Forwarded-*`, `X-Host`, `X-HTTP-Host-Override`, `X-HTTP-Method`, `X-HTTP-Method-Override`, `X-Method-Override`, `X-Original-*`, `X-Override-URL`, `X-Real-IP` and `X-Rewrite-URL`, spelled with `-` or with `_`, nor the headers the call's `Connection` names | no |
+| 2026-12-26 | #3449 | The gateway does not pass on an `X-Api-Key` or `Api-Key`, spelled with `-` or with `_`, whose value is the gateway key the call came with, bare or after `Bearer `, nor `Accept-Encoding` spelled with `_` | no |
+| 2026-12-25 | #3442 | The workshop's relay passes on `POST .../v1/chat/completions`, `POST .../v1/completions` and `GET .../v1/models` alone, and answers 404 to any other call that has a path and is no `CONNECT` or `TRACE`, `/v1/responses` among them. A model that `models.json` gives another `api` must be set to `openai-completions` before the upgrade | no |
+| 2026-12-26 | #3449 | The workshop's relay answers 400 to a request whose target has no path (`not a path the gateway can take`), a `CONNECT` and a `TRACE` (`the gateway takes no TRACE and no CONNECT`), and passes on no header that `Connection` names | no |
+| 2026-12-27 | #3448 | If no answer to a model call has begun 110 seconds after the gateway has the whole call, however many model servers were asked, the gateway ends the call with a 502 that carries `x-should-retry: false`; a call that asks for its answer in one piece has 29 minutes. An answer that has begun is never ended by this. A call that ends so is recorded with usage `unknown`; it counts as 32,768 tokens against the budgets of its factory and its pool, one with a person's key against none, so a model server that hangs can use up a budget and so stop new cycles | no |
+| 2026-12-27 | #3462 | `factory upgrade` and `factory create` to a tehas newer than the one industry carries, of a factory that does not run it yet, end with 78 and change nothing; `industry settings check` names a factory whose tag is newer, and passes | no |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader

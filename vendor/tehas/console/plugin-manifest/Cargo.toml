@@ -1,0 +1,27 @@
+# tehas-plugin-manifest, the reader of a plugin's manifest and the words of
+# its review (tehas-app/tehas-factory#5829): the one reader of tehas and of
+# a tool outside this repository, which builds it from a release's source.
+# A library member of the workspace in ../Cargo.toml. A copy of its source
+# needs ../ports and ../../api/plugins-hosts beside it, as here.
+[package]
+name = "tehas-plugin-manifest"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97"
+publish = false
+
+[features]
+# The rule of a copied text, for the tests of tehas-core. A production
+# build leaves it out.
+testing = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# An event's name and side, the realm and the reach, which a manifest names.
+tehas-ports = { path = "../ports" }
+
+[dev-dependencies]
+# The patterns of api/plugin-manifest.schema.json, which the tests hold the
+# reader to.
+regex = "1"

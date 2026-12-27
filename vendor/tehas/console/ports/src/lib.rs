@@ -1,5 +1,5 @@
 //! The ports of tehas, in tehas's own words: tickets, blueprints and the
-//! code host, identity and the joined reads, the credential port, the
+//! code host, its runs, identity and the joined reads, the credential port, the
 //! types they share, and the ledger and health that report a supplier's
 //! failures once.
 //!
@@ -70,6 +70,7 @@ mod outcome;
 pub mod reach;
 mod remote;
 mod report;
+mod runs;
 mod site;
 mod tickets;
 mod variant;
@@ -94,6 +95,7 @@ pub use outcome::*;
 pub use reach::*;
 pub use remote::*;
 pub use report::*;
+pub use runs::*;
 pub use site::*;
 pub use tickets::*;
 pub use write::*;

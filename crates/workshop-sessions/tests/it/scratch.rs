@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
 use testing::TestDir;
 use workshop_sessions::{Reading, TMP_WARN, Watch};
@@ -81,6 +82,21 @@ fn size_counts_what_the_files_take() {
     std::fs::write(d.path().join("a/b/f"), vec![1u8; 50_000]).unwrap();
     assert!(workshop_sessions::size(d.path()) >= 50_000);
     assert_eq!(workshop_sessions::size(&d.path().join("none")), 0);
+}
+
+/// A reading gives both sizes, and none at all once it is told to stop: a
+/// half figure would read as a `/tmp` that shrank.
+#[test]
+fn a_reading_told_to_stop_gives_no_figure() {
+    let d = dir();
+    let (tmp, root) = (d.path().join("tmp"), d.path().join("root"));
+    for (at, bytes) in [(&tmp, 50_000), (&root, 90_000)] {
+        std::fs::create_dir_all(at).unwrap();
+        std::fs::write(at.join("f"), vec![1u8; bytes]).unwrap();
+    }
+    let r = Reading::take(&tmp, &root, &AtomicBool::new(false)).unwrap();
+    assert!(r.tmp >= 50_000 && r.scratch >= 90_000, "{r:?}");
+    assert_eq!(Reading::take(&tmp, &root, &AtomicBool::new(true)), None);
 }
 
 fn reading(tmp: u64) -> Reading {

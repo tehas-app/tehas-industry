@@ -92,10 +92,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 }
 
 fn gate_running(script: &str) -> Gate {
-    Gate {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), script.to_owned(), "sh".into()],
-    }
+    Gate::new("/bin/sh", vec!["-c".into(), script.to_owned(), "sh".into()])
 }
 
 async fn panel_says(s: &Setup, gate: Gate, words: &'static str) {
@@ -104,13 +101,16 @@ async fn panel_says(s: &Setup, gate: Gate, words: &'static str) {
         gate,
         FACTORY.to_owned(),
     ));
-    let app = s.app.clone();
-    until(words, move || {
-        app.usage_json()["panel"]
+    let said = async {
+        while !s.app.usage_json().await["panel"]
             .as_str()
             .is_some_and(|p| p.contains(words))
-    })
-    .await;
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let said = tokio::time::timeout(Duration::from_secs(10), said).await;
+    said.expect(words);
     task.abort();
 }
 
@@ -127,6 +127,113 @@ async fn a_gate_that_prints_something_else_reads_as_not_available() {
     panel_says(&s, gate, "Token use is not available.").await;
 }
 
+/// An answer of the right form with a time that is none was an answer: the
+/// page may not say that the gate gave none.
+#[tokio::test]
+async fn an_answer_the_pages_cannot_read_is_kept_as_unreadable() {
+    let s = setup();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
+    let mut used: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    used["at"] = json!("no time");
+    let gate = gate_running(&format!("cat <<'END'\n{used}\nEND"));
+    panel_says(&s, gate, "Token use is not available.").await;
+    let failed = s.app.board().usage.lock().unwrap().failed;
+    let kind = failed.expect("it failed").kind;
+    assert_eq!(kind, workshop_sync::FailureKind::Unreadable);
+}
+
+/// Of each factory's memory only its own rows count, and one that does not
+/// read takes nothing from the others.
+#[tokio::test]
+async fn a_factorys_memory_speaks_for_that_factory_alone() {
+    let s = setup();
+    let other = "acme-other";
+    let dir = s._dir.path().to_owned();
+    let read = |board: &workshop_sync::Board| {
+        let kept = board.activity.lock().unwrap();
+        let acts = kept.last.iter().flat_map(|(acts, _)| acts);
+        let acts: Vec<_> = acts
+            .map(|a| (a.factory.clone(), a.detail.clone()))
+            .collect();
+        (acts, kept.failed.is_some())
+    };
+    let both = [FACTORY, other].map(str::to_owned);
+    s.app.board().known.lock().unwrap().factories = both.into();
+    let lay = |name: &str| {
+        let db = rusqlite::Connection::open(dir.join(name)).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE actions (at TEXT, factory TEXT, issue INTEGER, verb TEXT, detail TEXT);
+             INSERT INTO actions VALUES
+               ('2026-12-01T00:00:00Z', '{FACTORY}', 1, 'label', 'in {name}'),
+               ('2026-12-01T00:00:00Z', '{other}', 1, 'label', 'in {name}');"
+        ))
+        .unwrap();
+    };
+    lay(FACTORY);
+    lay(other);
+    let own = |f: &str| (f.to_owned(), format!("in {f}"));
+    for (broken, want) in [
+        (false, vec![own(FACTORY), own(other)]),
+        (true, vec![own(other)]),
+    ] {
+        if broken {
+            std::fs::write(dir.join(FACTORY), "no database").unwrap();
+        }
+        let at = dir.clone();
+        let pass = workshop_sync::keep_activity(s.app.clone(), move |f| at.join(f));
+        let pass = tokio::spawn(pass);
+        let mut want = want;
+        want.sort();
+        until("the read", || {
+            let (mut acts, failed) = read(s.app.board());
+            acts.sort();
+            acts == want && failed == broken
+        })
+        .await;
+        pass.abort();
+    }
+}
+
+/// The time a pass keeps, of a good read and of a failed one, is the one the
+/// read began at: the pages count the age from there.
+#[tokio::test]
+async fn a_pass_keeps_the_time_of_its_read() {
+    let s = setup();
+    s.app.board().known.lock().unwrap().factories = [FACTORY.to_owned()].into();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
+    let missing = s._dir.path().join("no-memory.db");
+    let folder = s._dir.path().to_owned();
+    for (gate, memory, good) in [
+        (
+            gate_running(&format!("cat {}", path.display())),
+            missing,
+            true,
+        ),
+        (gate_running("exit 1"), folder, false),
+    ] {
+        let before = net::now();
+        let usage = workshop_sync::keep_usage(s.app.clone(), gate, FACTORY.to_owned());
+        let activity = workshop_sync::keep_activity(s.app.clone(), move |_| memory.clone());
+        let passes = [tokio::spawn(usage), tokio::spawn(activity)];
+        let times = || {
+            let usage = s.app.board().usage.lock().unwrap();
+            let activity = s.app.board().activity.lock().unwrap();
+            if good {
+                let used = usage.last.as_ref().map(|(_, at)| *at);
+                [used, activity.last.as_ref().map(|(_, at)| *at)]
+            } else {
+                [usage.failed.map(|f| f.at), activity.failed.map(|f| f.at)]
+            }
+        };
+        until("both reads", || times().iter().all(Option::is_some)).await;
+        passes.iter().for_each(tokio::task::JoinHandle::abort);
+        let during = before..=net::now();
+        for at in times().into_iter().flatten() {
+            assert!(during.contains(&at), "good {good}: {at} not in {during:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn keep_usage_keeps_what_the_gate_printed() {
     let s = setup();
@@ -134,7 +241,7 @@ async fn keep_usage_keeps_what_the_gate_printed() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
     let gate = gate_running(&format!("cat {}", fixture.display()));
     panel_says(&s, gate, "Through the gateway").await;
-    assert_eq!(s.app.usage_json()["unreadable"], 0);
+    assert_eq!(s.app.usage_json().await["unreadable"], 0);
 }
 
 /// One queue pass of `acme-web` on `app` and `store`, a managed factory
@@ -192,8 +299,6 @@ pub(crate) async fn pass_over(
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
         queue,
         ordering,
-        index: 0,
-        of: 1,
     };
     workshop_sync::queue_pass(app, store, &watched)
         .await

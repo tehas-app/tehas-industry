@@ -2,6 +2,7 @@
 
 How to work on industry alongside other sessions and machines. AGENTS.md
 holds the rules; this file holds the practice that keeps them cheap.
+A change of a page starts in the Interface's repository: `docs/pages.md`.
 
 ## One build directory per worktree
 

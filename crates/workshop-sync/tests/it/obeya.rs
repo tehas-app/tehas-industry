@@ -1237,6 +1237,11 @@ fn a_plugins_phase_has_its_name_as_a_field_of_the_state() {
     assert!(running.get("phase").is_none(), "{running}");
 }
 
+const JULES: workshop_sync::Whose<'_> = workshop_sync::Whose {
+    login: "jules",
+    account: "1",
+};
+
 /// Every chat item carries `text`, a complete plain-text rendering of it
 /// (docs/contract.md, "Chat items"), whatever its kind: a reader that does
 /// not know a kind or a field shows `text`.
@@ -1251,27 +1256,15 @@ fn every_chat_item_carries_its_text() {
         text: text.into(),
         logged: None,
         shaped: false,
+        account: None,
     };
-    let own = [
-        row(1, "jules", ChatKind::Say, "a note"),
+    let presses = [
         row(2, "jules", ChatKind::Press, "jules assigned this"),
-        row(3, "jules", ChatKind::Assistant, "an answer"),
-        row(
-            4,
-            "jules",
-            ChatKind::File,
-            r#"{"name": "shot.png", "kind": "image", "size": 9}"#,
-        ),
-        row(
-            5,
-            "jules",
-            ChatKind::Propose,
-            &serde_json::to_string(&queue::ticket::Action::Start).unwrap(),
-        ),
+        row(6, "mallory", ChatKind::Press, "mallory held this"),
     ];
-    let others = [row(6, "mallory", ChatKind::Press, "mallory held this")];
-    let items = workshop_sync::ticket_chat::thread(&own, &others, &[]);
-    assert_eq!(items.len(), 6, "{items:?}");
+    let items = workshop_sync::ticket_chat::thread(&presses, &[], JULES);
+    let kinds: Vec<&str> = items.iter().filter_map(|i| i["kind"].as_str()).collect();
+    assert_eq!(kinds, ["press", "line"], "{items:?}");
     for item in &items {
         assert!(
             item["text"].as_str().is_some_and(|t| !t.is_empty()),
@@ -1280,9 +1273,8 @@ fn every_chat_item_carries_its_text() {
     }
 }
 
-/// A person's own press is in their chat (`Store::chat`, matched without
-/// case) and in everyone's presses: kept before 2.0 under GitHub's spelling,
-/// it is still theirs, so it shows once, not again as someone else's line.
+/// A person's own press kept before 2.0 under GitHub's spelling is still
+/// theirs: it shows once, as their bubble, not as someone else's line.
 #[test]
 fn a_mixed_case_person_s_own_press_shows_once() {
     use workshop_sync::{ChatKind, ChatRow};
@@ -1294,17 +1286,23 @@ fn a_mixed_case_person_s_own_press_shows_once() {
         text: text.into(),
         logged: None,
         shaped: false,
+        account: None,
     };
-    let own = [row(2, "JuleS", ChatKind::Press, "JuleS assigned this")];
     let presses = [
         row(2, "JuleS", ChatKind::Press, "JuleS assigned this"),
         row(6, "mallory", ChatKind::Press, "mallory held this"),
     ];
-    let items = workshop_sync::ticket_chat::thread(&own, &presses, &[]);
-    let texts: Vec<&str> = items.iter().filter_map(|i| i["text"].as_str()).collect();
+    let items = workshop_sync::ticket_chat::thread(&presses, &[], JULES);
+    let shown: Vec<[&str; 2]> = items
+        .iter()
+        .map(|i| ["kind", "text"].map(|k| i[k].as_str().unwrap()))
+        .collect();
     assert_eq!(
-        texts,
-        ["JuleS assigned this", "mallory held this"],
+        shown,
+        [
+            ["press", "JuleS assigned this"],
+            ["line", "mallory held this"]
+        ],
         "{items:?}"
     );
 }

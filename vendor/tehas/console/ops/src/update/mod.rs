@@ -65,7 +65,8 @@
 //! gives install.sh the
 //! checksum of each program's source, see src/update/sources.rs. `wait` says how long a lock is waited
 //! for, see src/update/wait.rs. Whether a run may go to its version at all is
-//! src/update/way.rs. `adapter` waits for the adapter host's socket
+//! src/update/way.rs, and whether the industry before the host serves it is
+//! src/update/ahead.rs. `adapter` waits for the adapter host's socket
 //! after install.sh restarted its unit, see src/update/adapter.rs. `files` makes install.sh's copies, see
 //! src/update/files.rs. `carry` is install.sh's one call of the pause carry,
 //! under the dispatcher's hold before the first copy of a program, see
@@ -81,6 +82,7 @@
 //! carried, 78 a setting is missing.
 
 mod adapter;
+mod ahead;
 mod assets;
 pub mod carry;
 mod checkout;
@@ -93,7 +95,7 @@ mod judge;
 #[cfg(test)]
 mod kit;
 mod leftovers;
-mod lock;
+pub(crate) mod lock;
 #[cfg(test)]
 mod pages;
 mod pi;

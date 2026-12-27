@@ -1,4 +1,5 @@
-use workshop_auth::presence::{Act, Presence};
+use workshop_auth::Person;
+use workshop_auth::presence::{Act, GONE, Presence, Window};
 
 #[test]
 fn names_count_up_per_factory() {
@@ -122,4 +123,36 @@ fn here_counts_open_windows() {
     // A leave with no stream open changes nothing.
     p.leave("w1", 5);
     assert_eq!(p.here(5), 0);
+}
+
+/// One window of two people is two viewers: the second one's stream keeps
+/// nothing of the first one's control, which goes as that of any holder who is
+/// gone.
+#[test]
+fn a_window_is_known_by_its_person_too() {
+    let of = |login: &str, number: &str| {
+        let p = Person::signed_in(login.into(), number.into(), "made-up".into(), i64::MAX);
+        Window::of("w1", Some(&p))
+    };
+    let (a, b) = (of("person-1", "1"), of("person-2", "2"));
+    let mut p = Presence::new();
+    p.join(a.as_str(), 0);
+    p.take(a.as_str(), 0);
+    p.leave(a.as_str(), 5);
+    p.join(b.as_str(), 6);
+    let holder = Some("Viewer 1".to_owned());
+    let locked = Act::Locked {
+        holder: "Viewer 1".to_owned(),
+    };
+    assert_eq!(p.act(b.as_str(), 5 + GONE), locked);
+    assert_eq!(p.holder(5 + GONE), holder);
+    assert_eq!(p.holder(6 + GONE), None);
+    assert_eq!(p.act(b.as_str(), 6 + GONE), Act::Ok { took: true });
+
+    // The number is the account's, whatever its login is now. Without one the
+    // login says it, and is never taken for a number.
+    assert_eq!(of("person-1", "1"), of("renamed", "1"));
+    assert_eq!(of("person-1", ""), of("Person-1", ""));
+    assert_ne!(of("1", ""), of("person-1", "1"));
+    assert_ne!(of("person-1", ""), Window::of("w1", None));
 }

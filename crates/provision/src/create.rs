@@ -23,26 +23,34 @@
 //! the tokens and tehas's own commands are applied each time, as tehas runs
 //! them.
 
+use std::borrow::Cow;
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::bounds::guest_limit;
-use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
+use crate::bounds::{
+    AFTER_INTERRUPT, APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, PUT_BACK_BOUND, SETUP_BOUND,
+    STEP_BOUND,
+};
 use crate::incus::IncusMachines;
-use crate::incus::factory::{Output, first_line};
-use crate::incus::transport::Local;
+use crate::incus::argv::{at_work_in, look_in, past_a_setup, units_in};
+use crate::incus::factory::{Output, first_line, refusal, runs_tehas};
+use crate::incus::transport::{Ending, Local, Transport};
 use crate::installed::{self, Install};
+pub use crate::machines::USER_BOUND;
 use crate::machines::{
     Boot as MachineBoot, Bound, CpuLimit, Ended, EnvName, Fault, GIB, GuestCommand, GuestFile,
-    GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
-    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Owner, Presence, ProgramName, PutFile,
-    Ran, Refusal, Run, Secret, Size, Target, UserName, Who,
+    GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineName,
+    MachineSpec, MachineState, Machines, MemoryLimit, Mode, Nic, Note, OfSetup, OwnNic, Owner,
+    Presence, ProgramName, PutFile, Ran, Refusal, Run, Secret, Size, Target, UserName, Who,
 };
+use crate::plugin_pack::{finish, floor};
 use crate::releases::{FirstReads, Unanswered};
 use settings::envfile::{sets, value_of};
 use settings::view::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
@@ -76,6 +84,12 @@ pub enum MachineAct {
     /// Its network device set to `nic`, made its own first while it is its
     /// profile's.
     SetNic(Nic),
+    /// The same, for a machine whose card may have been taken out: it is put
+    /// back first. The machine is stopped before that, as one that runs gets
+    /// its profile's card at once, with no filter and any address. One that
+    /// has `nic` already is left as it is, and when its card can't be read
+    /// the step fails with nothing touched.
+    PlugIn(Nic),
     Exec(Run),
     /// A file of the host, or with `tree` its directory, put at `to`.
     Push {
@@ -141,7 +155,7 @@ pub struct Step {
     /// What the program means by an exit, said after the failure the step
     /// quotes: a code tehas gives a meaning of its own, such as 75 for
     /// "run me again" and 78 for a refusal to fix first.
-    pub exits: Vec<(i32, &'static str)>,
+    pub exits: Vec<(i32, String)>,
 }
 
 pub(crate) fn strings(args: &[&str]) -> Vec<String> {
@@ -252,9 +266,47 @@ impl Step {
         }
     }
 
+    /// A run on the machine that changes a factory's files or its client's:
+    /// one at a time ([`Run::alone`]).
+    fn alone(mut self) -> Step {
+        if let Act::Machine {
+            act: MachineAct::Exec(run),
+            ..
+        } = &mut self.act
+        {
+            run.alone = true;
+        }
+        self
+    }
+
+    /// It begins nothing while a `tehas setup` is at work in the machine: the
+    /// first step on files of a run, so that none works beside the setup of an
+    /// earlier one ([`OfSetup::After`]).
+    pub(crate) fn after_setup(mut self) -> Result<Step, String> {
+        match &mut self.act {
+            Act::Machine {
+                act: MachineAct::Exec(run),
+                ..
+            } => run.setup = Some(OfSetup::After),
+            Act::Machine {
+                act: MachineAct::Push {
+                    to, tree: false, ..
+                },
+                ..
+            } => to.after_setup = true,
+            _ => {
+                return Err(format!(
+                    "{}: only a run or a push waits for a setup",
+                    self.what
+                ));
+            }
+        }
+        Ok(self)
+    }
+
     /// Its failure with exit `code` says `means` after what it quotes.
-    pub fn exit_means(mut self, code: i32, means: &'static str) -> Step {
-        self.exits.push((code, means));
+    pub fn exit_means(mut self, code: i32, means: &str) -> Step {
+        self.exits.push((code, means.to_owned()));
         self
     }
 
@@ -368,16 +420,32 @@ pub trait Runner {
     /// this process reaches it, only those of `env`, since one of them can
     /// carry configuration and so a header. It is read as
     /// [`Runner::ask_capped`] reads, so the reader of the answer checks
-    /// `cap`. A fake that runs no git keeps `ask_env`.
+    /// `cap`, for `bound` at the most. A fake that runs no git keeps
+    /// `ask_env`.
     fn ask_git(
         &self,
         program: &str,
         args: &[String],
         env: &[(String, String)],
         cap: usize,
+        bound: Duration,
     ) -> io::Result<Output> {
-        let _ = cap;
+        let _ = (cap, bound);
         self.ask_env(program, args, env)
+    }
+    /// `ask_git` of each of `asks`, at once: all of them take `bound` at the
+    /// most. A fake, whose git takes no time, asks one after another.
+    fn ask_gits(
+        &self,
+        program: &str,
+        asks: &[Vec<String>],
+        env: &[(String, String)],
+        cap: usize,
+        bound: Duration,
+    ) -> Vec<io::Result<Output>> {
+        asks.iter()
+            .map(|args| self.ask_git(program, args, env, cap, bound))
+            .collect()
     }
     /// Run quietly with `stdin` on its standard input, the way a secret
     /// reaches a command, and return what it printed.
@@ -412,10 +480,20 @@ pub trait Runner {
     fn pause(&self, time: Duration) {
         let _ = time;
     }
+    /// [`Runner::pause`], ended early by an interrupt where the runner hears
+    /// one while it waits. The caller asks [`Runner::interrupted`] after it.
+    fn pause_or_stop(&self, time: Duration) {
+        self.pause(time);
+    }
     /// Where industry's releases are downloaded from with no credential:
     /// [`crate::downloads::ROOT`]. A test gives its own.
     fn downloads_root(&self) -> String {
         crate::downloads::ROOT.to_owned()
+    }
+    /// Where the plugins' confirmed versions are kept:
+    /// [`crate::layout::Layout::plugin_records`]. A test gives its own.
+    fn plugin_records(&self) -> std::path::PathBuf {
+        crate::layout::Layout::system().plugin_records()
     }
     /// GET `url` with no credential, as [`crate::downloads::fetch`]: its
     /// body, or None when there is nothing there. A test gives its own.
@@ -461,6 +539,11 @@ pub trait Runner {
         repo: &str,
     ) -> Result<(std::sync::Arc<dyn tehas_ports::Site>, bool), Unanswered> {
         crate::releases::files_site_eyes(self, &crate::layout::Layout::system(), repo)
+    }
+    /// The token that reads the files of `repo` alone, None where a stranger
+    /// is shown them ([`Runner::release_site`] asks the same way).
+    fn hidden_files(&self, repo: &str) -> Result<Option<tehas_ports::Token>, Unanswered> {
+        crate::releases::hidden_files(self, &crate::layout::Layout::system(), repo)
     }
 
     /// Whether a stranger is shown each of `repos` (`owner/name`), asked
@@ -509,6 +592,12 @@ pub trait Runner {
     fn kit_words(&self) -> Vec<&'static str> {
         factory_api::kit_words()
     }
+    /// What the vendored tehas is, as its pull names it: the newest one a
+    /// factory is moved to ([`crate::lifecycle::check_known`]). A fake
+    /// stands for an industry that carries another.
+    fn kit_tag(&self) -> &str {
+        crate::lifecycle::PULLED
+    }
     /// The machine port this runner reaches. [`System`] passes the Incus
     /// adapter in; a fake gives a fake world, or the adapter over itself.
     fn machines(&self) -> impl Machines + '_
@@ -531,6 +620,12 @@ pub trait Runner {
     fn interrupted(&self) -> bool {
         false
     }
+    /// How long is left of [`AFTER_INTERRUPT`] for all that still speaks to
+    /// the machine, None when the command is not interrupted. A runner with no
+    /// clock has all of it left.
+    fn left(&self) -> Option<Duration> {
+        self.interrupted().then_some(AFTER_INTERRUPT)
+    }
 }
 
 /// [`System`] for a run that names the Incus project its machines live in:
@@ -540,8 +635,8 @@ pub trait Runner {
 /// commands make one from `[backend] project` or a `--project` flag.
 pub struct OnProject {
     pub project: Option<String>,
-    /// Set by whoever hears the interrupt.
-    pub interrupted: Arc<AtomicBool>,
+    /// When the command was interrupted, set by whoever hears it.
+    pub interrupted: Arc<OnceLock<Instant>>,
 }
 
 impl OnProject {
@@ -552,9 +647,10 @@ impl OnProject {
         }
     }
 
-    /// The machine port on the run's project.
-    fn adapter(&self) -> IncusMachines<Local> {
-        IncusMachines::new(Local).with_project(self.project.clone())
+    /// The machine port on the run's project: after an interrupt no call of
+    /// it goes on past what is left.
+    fn adapter(&self) -> IncusMachines<impl Transport + '_> {
+        IncusMachines::new(Ending(|| self.left())).with_project(self.project.clone())
     }
 }
 
@@ -572,7 +668,12 @@ impl Runner for OnProject {
     }
 
     fn interrupted(&self) -> bool {
-        self.interrupted.load(Ordering::Relaxed)
+        self.interrupted.get().is_some()
+    }
+
+    fn left(&self) -> Option<Duration> {
+        let since = self.interrupted.get()?.elapsed();
+        Some(AFTER_INTERRUPT.saturating_sub(since))
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -608,8 +709,20 @@ impl Runner for OnProject {
         args: &[String],
         env: &[(String, String)],
         cap: usize,
+        bound: Duration,
     ) -> io::Result<Output> {
-        System.ask_git(program, args, env, cap)
+        System.ask_git(program, args, env, cap, bound)
+    }
+
+    fn ask_gits(
+        &self,
+        program: &str,
+        asks: &[Vec<String>],
+        env: &[(String, String)],
+        cap: usize,
+        bound: Duration,
+    ) -> Vec<io::Result<Output>> {
+        System.ask_gits(program, asks, env, cap, bound)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
@@ -682,6 +795,18 @@ impl Runner for OnProject {
 
     fn pause(&self, time: Duration) {
         System.pause(time);
+    }
+
+    fn pause_or_stop(&self, time: Duration) {
+        const LOOK: Duration = Duration::from_millis(200);
+        let until = Instant::now() + time;
+        while !self.interrupted() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            System.pause(left.min(LOOK));
+        }
     }
 }
 
@@ -761,7 +886,7 @@ impl Runner for System {
         command
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        asked(program, command, None, ASK_BOUND, ANSWER_MAX)
+        asked(program, command, None, (ASK_BOUND, &|| None), ANSWER_MAX)
     }
 
     fn ask_git(
@@ -770,6 +895,7 @@ impl Runner for System {
         args: &[String],
         env: &[(String, String)],
         cap: usize,
+        bound: Duration,
     ) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
@@ -779,14 +905,43 @@ impl Runner for System {
             }
         }
         command.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        asked(program, command, None, ASK_BOUND, cap)
+        asked(program, command, None, (bound, &|| None), cap)
+    }
+
+    fn ask_gits(
+        &self,
+        program: &str,
+        asks: &[Vec<String>],
+        env: &[(String, String)],
+        cap: usize,
+        bound: Duration,
+    ) -> Vec<io::Result<Output>> {
+        std::thread::scope(|s| {
+            let asked: Vec<_> = asks
+                .iter()
+                .map(|args| s.spawn(move || self.ask_git(program, args, env, cap, bound)))
+                .collect();
+            asked
+                .into_iter()
+                .map(|a| {
+                    a.join()
+                        .unwrap_or_else(|_| Err(io::Error::other("the question broke off")))
+                })
+                .collect()
+        })
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         // A secret on its way in: written to the child, never through a shell.
         let mut command = Command::new(program);
         command.args(args);
-        asked(program, command, Some(stdin), ASK_BOUND, ANSWER_MAX)
+        asked(
+            program,
+            command,
+            Some(stdin),
+            (ASK_BOUND, &|| None),
+            ANSWER_MAX,
+        )
     }
 
     fn input_within(
@@ -798,19 +953,19 @@ impl Runner for System {
     ) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        asked(program, command, Some(stdin), bound, ANSWER_MAX)
+        asked(program, command, Some(stdin), (bound, &|| None), ANSWER_MAX)
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        asked(program, command, None, ASK_BOUND, ANSWER_MAX)
+        asked(program, command, None, (ASK_BOUND, &|| None), ANSWER_MAX)
     }
 
     fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        asked(program, command, None, bound, ANSWER_MAX)
+        asked(program, command, None, (bound, &|| None), ANSWER_MAX)
     }
 
     fn ask_capped_within(
@@ -822,7 +977,7 @@ impl Runner for System {
     ) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        asked(program, command, None, bound, cap)
+        asked(program, command, None, (bound, &|| None), cap)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -838,7 +993,7 @@ impl Runner for System {
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
-        last_error(program, args, env, STEP_BOUND)
+        last_error(program, with_env(program, args, env), STEP_BOUND, &|| None)
     }
 
     fn run_last_error_within(
@@ -848,7 +1003,7 @@ impl Runner for System {
         env: &[(String, String)],
         bound: Duration,
     ) -> io::Result<Output> {
-        last_error(program, args, env, bound)
+        last_error(program, with_env(program, args, env), bound, &|| None)
     }
 
     fn run_env_within(
@@ -858,23 +1013,8 @@ impl Runner for System {
         env: &[(String, String)],
         bound: Duration,
     ) -> io::Result<Output> {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        bounded::run(
-            program,
-            &mut command,
-            None,
-            bound,
-            bounded::Kill::Group,
-            bounded::Out::Stream,
-        )
-        .map(|r| Output {
-            status: r.status.code(),
-            ..Output::default()
-        })
-        .map_err(|f| io::Error::new(f.kind, f.why))
+        let command = with_env(program, args, env);
+        to_terminal(program, command, bound, &|| None)
     }
 
     /// Ended at the bound on a run, [`crate::bounds::STEP_BOUND`]: a wedged
@@ -890,45 +1030,65 @@ impl Runner for System {
     }
 }
 
-/// `program args` with its standard error on the terminal as it comes, its
-/// last line kept for the failure, killed and reaped at `bound`: the words
-/// are those of the bounded helper, and what it said last is the likeliest
-/// reason it did not finish.
-fn last_error(
-    program: &str,
-    args: &[String],
-    env: &[(String, String)],
-    bound: Duration,
-) -> io::Result<Output> {
+/// How long is left for a run once the command is interrupted
+/// ([`Runner::left`]).
+type Left<'a> = &'a dyn Fn() -> Option<Duration>;
+
+/// `program args`, given `env` beside what this process has.
+fn with_env(program: &str, args: &[String], env: &[(String, String)]) -> Command {
     let mut command = Command::new(program);
     command
         .args(args)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    bounded::run(
-        program,
-        &mut command,
-        None,
-        bound,
-        bounded::Kill::Group,
-        bounded::Out::LastLine,
-    )
-    .map(|r| Output {
-        status: r.status.code(),
-        stdout: Vec::new(),
-        stderr: first_line(r.last_line.unwrap_or_default().as_bytes()),
-        stderr_bytes: 0,
-    })
-    .map_err(|f| match f.last_line.as_deref() {
-        Some(said) => {
-            let said = first_line(said.as_bytes());
-            if said.is_empty() {
-                io::Error::new(f.kind, f.why)
-            } else {
-                io::Error::new(f.kind, format!("{}: {said}", f.why))
+    command
+}
+
+/// `command`, named `program`, with its output on the terminal as it comes,
+/// killed and reaped at `bound`, or once nothing is `left`.
+pub(crate) fn to_terminal(
+    program: &str,
+    mut command: Command,
+    bound: Duration,
+    left: Left<'_>,
+) -> io::Result<Output> {
+    let (kill, out) = (bounded::Kill::Group, bounded::Out::Stream);
+    bounded::run_while(program, &mut command, None, bound, left, kill, out)
+        .map(|r| Output {
+            status: r.status.code(),
+            ..Output::default()
+        })
+        .map_err(|f| io::Error::new(f.kind, f.why))
+}
+
+/// `command`, named `program`, with its standard error on the terminal as it
+/// comes, its last line kept for the failure, ended as [`to_terminal`]: the words
+/// are those of the bounded helper, and what it said last is the likeliest
+/// reason it did not finish.
+pub(crate) fn last_error(
+    program: &str,
+    mut command: Command,
+    bound: Duration,
+    left: Left<'_>,
+) -> io::Result<Output> {
+    let (kill, out) = (bounded::Kill::Group, bounded::Out::LastLine);
+    bounded::run_while(program, &mut command, None, bound, left, kill, out)
+        .map(|r| Output {
+            status: r.status.code(),
+            stdout: Vec::new(),
+            stderr: first_line(r.last_line.unwrap_or_default().as_bytes()),
+            stderr_bytes: 0,
+        })
+        .map_err(|f| match f.last_line.as_deref() {
+            Some(said) => {
+                let said = first_line(said.as_bytes());
+                if said.is_empty() {
+                    io::Error::new(f.kind, f.why)
+                } else {
+                    io::Error::new(f.kind, format!("{}: {said}", f.why))
+                }
             }
-        }
-        None => io::Error::new(f.kind, f.why),
-    })
+            None => io::Error::new(f.kind, f.why),
+        })
 }
 
 /// What a factory's machine is made from.
@@ -968,7 +1128,12 @@ impl Machine<'_> {
 
     /// `program args` as root on the machine, asked as a question is: what
     /// it printed, or why the machine could not run it.
-    fn ask_root<R: Runner>(&self, runner: &R, program: &str, args: &[&str]) -> Result<Ran, String> {
+    pub(crate) fn ask_root<R: Runner>(
+        &self,
+        runner: &R,
+        program: &str,
+        args: &[&str],
+    ) -> Result<Ran, String> {
         self.exec(runner, &root_ask(program, args)?)
     }
 
@@ -1022,7 +1187,12 @@ pub(crate) fn exec_on<R: Runner>(runner: &R, name: &str, run: &Run) -> Result<Ra
     runner
         .machines()
         .exec(&factory_target(name)?, run)
-        .map_err(|e| e.to_string())
+        .map_err(|e| match e {
+            Fault::Refused(Refusal::Setup, _) => {
+                format!("{e}. {}", past_a_setup(runner.project(), name))
+            }
+            _ => e.to_string(),
+        })
 }
 
 /// The machine of the factory `name` on the port.
@@ -1066,7 +1236,9 @@ pub(crate) fn streamed(run: Run, within: Duration) -> Run {
     }
 }
 
-fn ended_at(run: Run, within: Duration) -> Run {
+/// `run` ended at `within`, and in the machine a little before
+/// ([`guest_limit`]).
+pub(crate) fn ended_at(run: Run, within: Duration) -> Run {
     Run {
         within: Bound::Within(within),
         guest_limit: guest_limit(within),
@@ -1137,6 +1309,31 @@ fn push_private(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<St
     push_step(m, what, from, to, Some(own(m, what)?), Some(0o600), false)
 }
 
+/// `body` written at `to` on the machine by the factory's user, mode 0600,
+/// from this process's memory: no file of the host holds it.
+fn put_private(m: &Machine<'_>, what: &str, body: &Secret, to: &str) -> Result<Step, String> {
+    put_secret(m, what, body, to, own(m, what)?)
+}
+
+/// [`put_private`] of a file of `owner`.
+fn put_secret(
+    m: &Machine<'_>,
+    what: &str,
+    body: &Secret,
+    to: &str,
+    owner: Owner,
+) -> Result<Step, String> {
+    let bad = |e: Invalid| format!("{what}: {e}");
+    let to = PutFile {
+        path: GuestPath::new(to).map_err(bad)?,
+        owner,
+        mode: Mode::new(0o600).map_err(bad)?,
+        alone: true,
+    };
+    let body = body.clone();
+    Ok(Step::machine(what, m.name, MachineAct::Put { to, body }))
+}
+
 /// The factory's user as the owner of a file.
 fn own(m: &Machine<'_>, what: &str) -> Result<Owner, String> {
     UserName::new(m.user)
@@ -1156,6 +1353,8 @@ fn push_step(
     let bad = |e: Invalid| format!("{what}: {e}");
     let to = GuestFile {
         path: GuestPath::new(to).map_err(bad)?,
+        alone: !tree && matches!(owner, Some(Owner::User(_))),
+        after_setup: false,
         owner,
         mode: mode.map(Mode::new).transpose().map_err(bad)?,
     };
@@ -1166,10 +1365,6 @@ fn push_step(
         MachineAct::Push { from, to, tree },
     ))
 }
-
-/// How long making the factory user may take: `useradd` with a new home
-/// finishes in a second; this leaves room for a loaded host and a slow disk.
-pub const USER_BOUND: Duration = Duration::from_secs(120);
 
 /// How long systemd's reload may take: seconds, even with many units.
 pub const RELOAD_BOUND: Duration = Duration::from_secs(120);
@@ -1501,33 +1696,33 @@ pub use crate::machines::{ANSWER_MAX, ASK_BOUND};
 /// Run `command`, named `program` in what it reports, with `stdin` as its
 /// input or none, and return what it printed within `bound`, [`ASK_BOUND`]
 /// for a question: the bounded helper's words kept as an [`io::Error`], so
-/// a run that outlived `bound`, or said more than `cap` bytes, is a question
-/// with no answer.
-fn asked(
+/// a run that outlived `bound`, or what was `left` of it, or said more than
+/// `cap` bytes, is a question with no answer.
+pub(crate) fn asked(
     program: &str,
     mut command: Command,
     stdin: Option<&[u8]>,
-    bound: Duration,
+    (bound, left): (Duration, Left<'_>),
     cap: usize,
 ) -> io::Result<Output> {
-    bounded::run(
-        program,
-        &mut command,
-        stdin,
-        bound,
-        bounded::Kill::Group,
-        bounded::Out::Capture(cap),
-    )
-    .map(to_output)
-    .map_err(|f| io::Error::new(f.kind, f.why))
+    let of_tehas = runs_tehas(&command);
+    let (kill, out) = (bounded::Kill::Group, bounded::Out::Capture(cap));
+    bounded::run_while(program, &mut command, stdin, bound, left, kill, out)
+        .map(|r| to_output(r, of_tehas))
+        .map_err(|f| io::Error::new(f.kind, f.why))
 }
 
-/// What a kept run becomes for a caller: its exit code and the answer.
-fn to_output(r: bounded::Ran) -> Output {
+/// What a kept run becomes for a caller: its exit code and the answer. Of a
+/// factory's `tehas` it is the [`refusal`] that is kept of its error, of any
+/// other command the first line.
+fn to_output(r: bounded::Ran, of_tehas: bool) -> Output {
     Output {
         status: r.status.code(),
         stdout: r.stdout,
-        stderr: first_line(&r.stderr),
+        stderr: match of_tehas {
+            true => refusal(&r.stderr),
+            false => first_line(&r.stderr),
+        },
         stderr_bytes: r.stderr.len(),
     }
 }
@@ -1841,9 +2036,11 @@ fn release_install<R: Runner>(
 ) -> Result<(), String> {
     let made = "make the installer's release directory";
     say(made);
-    let ran = m
-        .ask_root(runner, "mktemp", &["-d", RELEASE_TEMPLATE])
-        .map_err(|e| format!("{made}: {e}"))?;
+    let run = Run {
+        setup: Some(OfSetup::After),
+        ..root_ask("mktemp", &["-d", RELEASE_TEMPLATE])?
+    };
+    let ran = m.exec(runner, &run).map_err(|e| format!("{made}: {e}"))?;
     if !ran.ended.ok() {
         return Err(format!("{made}: {}", ran.failure()));
     }
@@ -1858,7 +2055,7 @@ fn release_install<R: Runner>(
         let mut argv = vec!["rm", "-rf", "--"];
         argv.extend(named.iter().map(String::as_str));
         let removed = root_step(m, "remove the release directory", &argv)
-            .and_then(|step| finish_steps(runner, &[step], say));
+            .and_then(|step| Ok(finish_steps(runner, &[step], say)?));
         return Err(match removed {
             Ok(()) => e,
             Err(r) => format!("{e}; {r}"),
@@ -1892,7 +2089,7 @@ fn release_install<R: Runner>(
                     let mut argv = vec!["rm", "-rf", "--"];
                     argv.extend(named.iter().map(String::as_str));
                     let removed = root_step(m, "remove the staging directory", &argv)
-                        .and_then(|step| finish_steps(runner, &[step], say));
+                        .and_then(|step| Ok(finish_steps(runner, &[step], say)?));
                     Some(match removed {
                         Ok(()) => e,
                         Err(r) => format!("{e}; {r}"),
@@ -1914,7 +2111,7 @@ fn release_install<R: Runner>(
         "remove the release directory",
         &["rm", "-rf", "--", &work],
     )
-    .and_then(|step| finish_steps(runner, &[step], say));
+    .and_then(|step| Ok(finish_steps(runner, &[step], say)?));
     let removed = match &staging {
         Some(staging) => removed.and_then(|()| {
             root_step(
@@ -1922,7 +2119,7 @@ fn release_install<R: Runner>(
                 "remove the staging directory",
                 &["rm", "-rf", "--", staging],
             )
-            .and_then(|step| finish_steps(runner, &[step], say))
+            .and_then(|step| Ok(finish_steps(runner, &[step], say)?))
         }),
         None => removed,
     };
@@ -1952,8 +2149,8 @@ pub struct Setup {
 /// read by [`FactoryApp::of`] through the settings' own readers and
 /// checked by [`pem_of_base64`], as the built-in client's reader checked
 /// it: a key of the wrong shape stops the run before anything is
-/// touched, with the reader's own words. The text travels only into the
-/// staged file of mode 0600. The type carries no `Debug` at all, so no
+/// touched, with the reader's own words. The text travels only to the
+/// machine, on standard input. The type carries no `Debug` at all, so no
 /// formatter can print the pem.
 #[derive(Clone)]
 pub struct App {
@@ -1968,7 +2165,7 @@ const KEY_WHAT: &str = "the app's private key";
 
 /// The PEM file whose base64 the tokens hold, checked to be an RSA key:
 /// the reader the built-in client carried, in its own words. The answer
-/// is the decoded text, for the staged file of mode 0600 alone: it
+/// is the decoded text, for the file on the machine alone: it
 /// never stands in an argument, a log or an error.
 pub(crate) fn pem_of_base64(b64: &str) -> Result<String, String> {
     use base64::Engine as _;
@@ -2043,9 +2240,9 @@ impl FactoryApp {
     /// whether the key is that App's ([`crate::releases::key_is_of_its_app`]),
     /// and then industry's App's facts through the credential port, the
     /// millwright's login. A refusal of either stops the run where the old
-    /// direct ask stopped it. The key travels to the factory by the same
-    /// push it took in 2.1, staged as a file of mode 0600, and never
-    /// stands in an argument, a log or an error. The gateway road needs
+    /// direct ask stopped it. The key travels to the factory over standard
+    /// input ([`put_private`]), and never stands in a file of the host, an
+    /// argument, a log or an error. The gateway road needs
     /// no key of provision's: a factory paired to the upstream is handed
     /// none ([`app_key_removal`]), a factory with an App of its own stays
     /// on the direct path and its key, and one off the road is handed its
@@ -2191,10 +2388,12 @@ pub struct Sources<'a> {
     pub models: Option<&'a Path>,
     /// A one-line file naming the instance directory on the machine.
     pub instance_dir: &'a Path,
-    /// The factory's tokens: its `~/.config/tehas/env`.
-    pub env: &'a Path,
-    /// The private key of the factory's GitHub App, when it names one.
-    pub app_key: Option<&'a Path>,
+    /// The factory's tokens: its `~/.config/tehas/env`. They go to the
+    /// machine on standard input, never through a file here.
+    pub env: &'a Secret,
+    /// The private key of the factory's GitHub App, when it names one. It
+    /// goes as the tokens do.
+    pub app_key: Option<&'a Secret>,
     /// What the install does with the adapter upstream: on its path the
     /// pushed `instance.env` carries the four lines, the factory reaches
     /// GitHub through the gateway, the App key an earlier setup installed
@@ -2227,13 +2426,12 @@ pub enum UpstreamClient<'a> {
     /// there, the kept client files are put back, and the plain step
     /// does not run. The removal follows the steps.
     Off,
-    /// The factory is on the path: its upstream, and the files of the run
-    /// that hold its client certificate and key, put on the machine as
-    /// root's.
+    /// The factory is on the path: its upstream, whose client key goes to the
+    /// machine on standard input, and the file of the run that holds its
+    /// client certificate, both put there as root's.
     On {
         upstream: &'a Upstream,
         cert: &'a Path,
-        key: &'a Path,
     },
 }
 
@@ -2288,13 +2486,26 @@ pub fn app_key_for_setup(user: &str) -> String {
     format!("{}.setup", app_key_on_machine(user))
 }
 
+/// What a put of the app key that was killed can leave beside each of its two
+/// places.
+fn app_key_parts(user: &str) -> [String; 2] {
+    ["github-app.pem", "github-app.pem.setup"].map(|name| part(user, name))
+}
+
+/// What a killed put of `~/.config/tehas/<name>` can leave beside it.
+fn part(user: &str, name: &str) -> String {
+    format!("/home/{user}/.config/tehas/.{name}.new")
+}
+
 /// The step that goes with every push that writes the adapter upstream's
 /// pair, the one place it is made: it removes, as the factory's user, both
 /// files of the App key an earlier setup can leave, the key it installed
 /// ([`app_key_on_machine`]) and the copy it was given
-/// ([`app_key_for_setup`]), since a factory given the pair reaches GitHub
-/// through the gateway and its files carry no key.
+/// ([`app_key_for_setup`]), and what a killed put can leave beside them,
+/// since a factory given the pair reaches GitHub through the gateway and its
+/// files carry no key.
 fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
+    let [key_part, setup_part] = app_key_parts(m.user);
     as_user(
         m,
         ids,
@@ -2306,8 +2517,11 @@ fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
             "--",
             &app_key_on_machine(m.user),
             &app_key_for_setup(m.user),
+            &key_part,
+            &setup_part,
         ],
     )
+    .map(Step::alone)
 }
 
 /// The directory the instance goes to on the machine.
@@ -2509,9 +2723,12 @@ pub struct UpgradeFiles {
     /// The pushed `instance.env` carries the adapter upstream's pair, so
     /// the pushes remove the App key with it ([`app_key_removal`]).
     upstream: bool,
-    /// The staged App key the pushes give to a factory leaving the
-    /// adapter upstream's path, when this run owes one ([`upgrade_files`]).
-    app_key: Option<PathBuf>,
+    /// The tokens: like the App key, in no file of the host's scratch.
+    tokens: Secret,
+    /// The App key the pushes give to a factory leaving the adapter
+    /// upstream's path, when this run owes one ([`upgrade_files`]). It is
+    /// in no file of the host's scratch.
+    app_key: Option<Secret>,
 }
 
 /// What the push before `tehas update` hands to the machine beyond the
@@ -2609,30 +2826,6 @@ pub fn upgrade_files(
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
-    // Only the owner can read the tokens, as in `install`.
-    let tokens_file = work.0.join("env");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tokens_file)
-        .and_then(|mut file| file.write_all(tokens.as_bytes()))
-        .map_err(|e| format!("{}: {e}", tokens_file.display()))?;
-    // Only the owner can read the key, as the install's copy does.
-    let key_file = match app_key {
-        Some(pem) => {
-            let path = work.0.join("github-app.pem");
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .and_then(|mut file| file.write_all(pem.as_bytes()))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            Some(path)
-        }
-        None => None,
-    };
     // The copy goes to the factory before `tehas update`, which builds its
     // image on it and sources it as shell, so this is the only check it gets
     // before the machine reads it: the install's own comes after. The size
@@ -2664,7 +2857,8 @@ pub fn upgrade_files(
         dir: f.dir.clone(),
         files: settings::view::files(f, false),
         upstream: upstream.is_some(),
-        app_key: key_file,
+        tokens: Secret::new(tokens),
+        app_key: app_key.map(Secret::new),
     })
 }
 
@@ -2683,7 +2877,12 @@ impl UpgradeFiles {
         ids: Ids,
         say: &mut impl FnMut(&str),
     ) -> Result<(), String> {
-        run_steps(runner, &self.push_steps(m, ids)?, say)
+        let mut steps = self.push_steps(m, ids)?;
+        if !steps.is_empty() {
+            let first = steps.remove(0).after_setup()?;
+            steps.insert(0, first);
+        }
+        run_steps(runner, &steps, say)
     }
 
     /// The pushes themselves, for a test that names each step. A caller that
@@ -2698,17 +2897,17 @@ impl UpgradeFiles {
             models: None,
         };
         let mut steps = instance_push_steps(m, &instance)?;
-        steps.push(push_private(
+        steps.push(put_private(
             m,
             "push the tokens",
-            &self.work.0.join("env"),
+            &self.tokens,
             &format!("{}/.config/tehas/env", m.home()),
         )?);
         if let Some(key) = &self.app_key {
             // The same key pushed twice does no harm, and the copy this
             // push writes names no upstream, so `tehas update` reads the
             // machine on the App key path and wants it there.
-            steps.push(push_private(
+            steps.push(put_private(
                 m,
                 "push the app's key",
                 key,
@@ -2811,11 +3010,14 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             )
         };
         let staging = staging(m.user);
-        steps.push(user(
-            &home,
-            "make ~/tehas",
-            &["install", "-d", "--", &format!("{home}/tehas")],
-        )?);
+        steps.push(
+            user(
+                &home,
+                "make ~/tehas",
+                &["install", "-d", "--", &format!("{home}/tehas")],
+            )?
+            .after_setup()?,
+        );
         if *replace {
             steps.extend([
                 root("clear the staging directory", &clear_cmd(&home, STAGING))?,
@@ -2844,20 +3046,23 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             );
         }
     }
-    steps.push(user(
-        &home,
-        "make ~/.config/tehas",
-        &[
-            "install",
-            "-d",
-            "-m",
-            "700",
-            "--",
-            &format!("{home}/.config"),
-            &config,
-            &instance,
-        ],
-    )?);
+    steps.push(
+        user(
+            &home,
+            "make ~/.config/tehas",
+            &[
+                "install",
+                "-d",
+                "-m",
+                "700",
+                "--",
+                &format!("{home}/.config"),
+                &config,
+                &instance,
+            ],
+        )?
+        .alone(),
+    );
     if src.upstream.touched() && !client_first(src) {
         steps.extend(client_dir_steps(m)?);
     }
@@ -2934,7 +3139,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             src.instance_dir,
             &format!("{config}/instance-dir"),
         )?,
-        push_private(m, "push the tokens", src.env, &format!("{config}/env"))?,
+        put_private(m, "push the tokens", src.env, &format!("{config}/env"))?,
     ]);
     if let Some(key) = src.app_key {
         // From a release, tehas setup installs the key; from a checkout
@@ -2943,7 +3148,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             From::Release { .. } => app_key_for_setup(m.user),
             From::Checkout { .. } => app_key_on_machine(m.user),
         };
-        steps.push(push_private(m, "push the app's key", key, &to)?);
+        steps.push(put_private(m, "push the app's key", key, &to)?);
     }
     if !client_first(src) {
         steps.extend(client_push_steps(m, src.upstream)?);
@@ -3048,17 +3253,26 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             let mut cmd = vec![tehas.as_str()];
             let args = setup.args();
             cmd.extend(args.iter().map(String::as_str));
-            setup_part.push(
-                user(&home, "tehas setup", &cmd)?
-                    .within(SETUP_BOUND)?
-                    .last_line(),
-            );
+            let mut setup = user(&home, "tehas setup", &cmd)?
+                .within(SETUP_BOUND)?
+                .last_line();
+            if let Act::Machine {
+                act: MachineAct::Exec(run),
+                ..
+            } = &mut setup.act
+            {
+                run.setup = Some(OfSetup::Is);
+            }
+            setup_part.push(setup);
             if src.app_key.is_some() {
-                finish.push(user(
-                    &home,
-                    "remove the app key setup was given",
-                    &["rm", "-f", "--", &app_key_for_setup(m.user)],
-                )?);
+                finish.push(
+                    user(
+                        &home,
+                        "remove the app key setup was given",
+                        &["rm", "-f", "--", &app_key_for_setup(m.user)],
+                    )?
+                    .alone(),
+                );
             }
             finish.push(enable_cleaner);
             finish.push(start_units);
@@ -3156,6 +3370,18 @@ pub fn kept_on_machine(user: &str) -> String {
     format!("/home/{user}/.config/tehas/industry-kept")
 }
 
+/// Why a run stops at a copy of the previous files that an earlier one left at
+/// `kept`, and what a person does with it: the files belong in `place`.
+fn still_kept(m: &Machine<'_>, kept: &str, place: &str) -> String {
+    format!(
+        "{kept} on {} holds previous files that a create or an upgrade kept and did not take away. \
+         Where that run said to put them back, put them back in {place}; where it said nothing, as \
+         one that was killed, compare them with the files in place first. Then remove {kept}, and \
+         run the same command again",
+        m.name
+    )
+}
+
 /// Which of [`REPLACED`] the machine has now, listed as the factory's user
 /// once `~/.config/tehas` is there. An instance directory counts only with a
 /// file in it: an empty one is the one this run made. A copy left by a create
@@ -3189,11 +3415,7 @@ pub fn previous<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<Vec<
         .iter()
         .any(|l| *l == left || l.starts_with(&format!("{left}/")))
     {
-        return Err(format!(
-            "{kept} on {} holds the files a create kept and did not put back: \
-             put them back in {config} or remove {kept}, then create again",
-            m.name
-        ));
+        return Err(still_kept(m, &kept, &config));
     }
     Ok(REPLACED
         .iter()
@@ -3225,14 +3447,34 @@ pub fn keep_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<Step
             &home,
             "make the place for the previous files",
             &["mkdir", "-m", "700", "--", &dir],
-        )?,
-        as_user(m, ids, &home, "keep the previous files", &cp)?,
+        )?
+        .alone(),
+        as_user(m, ids, &home, "keep the previous files", &cp)?.alone(),
     ])
+}
+
+/// Moves each name after `$2` from the folder `$1` to `$2`. One that is in `$2`
+/// alone is there already, and one in neither fails the run, which moves the
+/// rest first: run again, it ends as it did once.
+pub const MOVE_BACK_SH: &str = "from=$1 to=$2 gone=; shift 2; for n do \
+    if [ -e \"$from/$n\" ] || [ -L \"$from/$n\" ]; then \
+    mv -fT -- \"$from/$n\" \"$to/$n\" || gone=\"$gone $n (not moved)\"; \
+    elif [ ! -e \"$to/$n\" ] && [ ! -L \"$to/$n\" ]; then \
+    gone=\"$gone $n (in neither place)\"; fi; done; \
+    [ -z \"$gone\" ] || { echo \"not back in $to:$gone\" >&2; exit 1; }";
+
+/// Removes the empty folder `$1`, or finds it gone.
+pub const EMPTY_GONE_SH: &str = "{ [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; } || exec rmdir -- \"$1\"";
+
+/// `step`, made to put files back: one at a time, within [`PUT_BACK_BOUND`],
+/// its failure quoting the last line it said.
+fn putting_back(step: Step) -> Result<Step, String> {
+    Ok(step.within(PUT_BACK_BOUND)?.last_line().alone())
 }
 
 /// Remove what this run pushed and put `kept` back, as the factory's user.
 /// With nothing kept, the first create's files are removed and nothing is
-/// put back.
+/// put back. Each step may run twice ([`finish_steps`]).
 pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<Step>, String> {
     let config = format!("{}/.config/tehas", m.home());
     let dir = kept_on_machine(m.user);
@@ -3240,6 +3482,8 @@ pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<S
     let mut rm = vec!["rm".to_owned(), "-rf".to_owned(), "--".to_owned()];
     rm.extend(REPLACED.iter().map(|k| format!("{config}/{k}")));
     rm.push(app_key_for_setup(m.user));
+    rm.extend(app_key_parts(m.user));
+    rm.extend(["env", "instance-dir"].map(|name| part(m.user, name)));
     let rm: Vec<&str> = rm.iter().map(String::as_str).collect();
     let mut steps = vec![as_user(
         m,
@@ -3249,9 +3493,8 @@ pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<S
         &rm,
     )?];
     if !kept.is_empty() {
-        let mut mv = vec!["mv".to_owned(), "-t".to_owned(), config, "--".to_owned()];
-        mv.extend(kept.iter().map(|k| format!("{dir}/{k}")));
-        let mv: Vec<&str> = mv.iter().map(String::as_str).collect();
+        let mut mv = vec!["sh", "-c", MOVE_BACK_SH, "back", &dir, &config];
+        mv.extend(kept.iter().map(String::as_str));
         steps.extend([
             as_user(m, ids, &home, "put the previous files back", &mv)?,
             as_user(
@@ -3259,11 +3502,11 @@ pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<S
                 ids,
                 &home,
                 "remove the empty place they were kept",
-                &["rmdir", "--", &dir],
+                &["sh", "-c", EMPTY_GONE_SH, "empty", &dir],
             )?,
         ]);
     }
-    Ok(steps)
+    steps.into_iter().map(putting_back).collect()
 }
 
 /// Whether the instance home, `~/.config/tehas`, is on the machine, asked
@@ -3292,13 +3535,13 @@ pub fn home_removal_steps(m: &Machine<'_>, ids: Ids, made: bool) -> Result<Vec<S
         return Ok(Vec::new());
     }
     let config = format!("{}/.config/tehas", m.home());
-    Ok(vec![as_user(
+    Ok(vec![putting_back(as_user(
         m,
         ids,
         &m.home(),
         "remove ~/.config/tehas, which this run made",
         &["rm", "-rf", "--", &config],
-    )?])
+    )?)?])
 }
 
 /// Check with a listing of `~/.config`, as the factory's user, that the
@@ -3341,13 +3584,16 @@ pub fn forget_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<St
         return Ok(Vec::new());
     }
     let dir = kept_on_machine(m.user);
-    Ok(vec![as_user(
-        m,
-        ids,
-        &m.home(),
-        "remove the copies of the previous files",
-        &["rm", "-rf", "--", &dir],
-    )?])
+    Ok(vec![
+        as_user(
+            m,
+            ids,
+            &m.home(),
+            "remove the copies of the previous files",
+            &["rm", "-rf", "--", &dir],
+        )?
+        .alone(),
+    ])
 }
 
 /// Where a create keeps the adapter upstream's previous client files, as
@@ -3374,17 +3620,36 @@ const PARENTS_SH: &str = "for d in \"$@\"; do \
     { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
     done";
 
+/// Ends with 11 where `$1`, the copy of the factory's previous files, is still
+/// there, and with 12 where `$2`, that of its client's, is. It only looks.
+pub const LEFT_SH: &str = "if [ -e \"$1\" ] || [ -L \"$1\" ]; then exit 11; fi; \
+    if [ -e \"$2\" ] || [ -L \"$2\" ]; then exit 12; fi";
+
 /// The root steps that make the client's directory, root's alone, in
-/// parents of root's that only root can write.
+/// parents of root's that only root can write. The second only looks, and stops
+/// where an earlier run left a copy of previous files, of the factory's or of
+/// the client's: that may be all there is of them, and a person says what of it
+/// is wanted, before this run keeps, pushes or takes away anything of the
+/// client's.
 fn client_dir_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
     let mut parents = vec!["sh", "-c", PARENTS_SH, "sh"];
     parents.extend(CLIENT_PARENTS);
+    let own = kept_on_machine(m.user);
+    let config = format!("{}/.config/tehas", m.home());
     Ok(vec![
         root_step(
             m,
             "check the parents of the adapter upstream's client directory are root's",
             &parents,
-        )?,
+        )?
+        .after_setup()?,
+        root_step(
+            m,
+            "look for previous files that an earlier run kept",
+            &["sh", "-c", LEFT_SH, "left", &own, CLIENT_KEPT],
+        )?
+        .exit_means(11, &still_kept(m, &own, &config))
+        .exit_means(12, &still_kept(m, CLIENT_KEPT, CLIENT_DIRS)),
         root_step(
             m,
             "make the adapter upstream's client directory, root's alone",
@@ -3399,7 +3664,8 @@ fn client_dir_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
                 "root",
                 &client_dir(m.user),
             ],
-        )?,
+        )?
+        .alone(),
     ])
 }
 
@@ -3407,9 +3673,13 @@ fn client_dir_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
 /// Root's, outside the factory's home: only the units' credentials read
 /// them. The certificate is public; the key is root's alone.
 fn client_push_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
-    let UpstreamClient::On { cert, key, .. } = c else {
+    let UpstreamClient::On { upstream, cert } = c else {
         return Ok(Vec::new());
     };
+    // The certificate's push needs no lock: root's locked steps on this folder
+    // come right before it in every run, so one left at work has ended by then,
+    // and a push that fails is followed by the removal of the whole folder and
+    // the return of the kept one.
     Ok(vec![
         push_root(
             m,
@@ -3418,12 +3688,12 @@ fn client_push_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>
             &client_cert_on_machine(m.user),
             0o644,
         )?,
-        push_root(
+        put_secret(
             m,
             "push the adapter upstream's client key",
-            key,
+            &upstream.key,
             &client_key_on_machine(m.user),
-            0o600,
+            Owner::Root,
         )?,
     ])
 }
@@ -3443,6 +3713,7 @@ fn client_before_installer<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
     c: UpstreamClient<'_>,
+    upgrade: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     run_steps(runner, &client_dir_steps(m)?, say)?;
@@ -3453,10 +3724,19 @@ fn client_before_installer<R: Runner>(
         // Nothing is pushed yet: the files in place are the previous ones.
         return Err(match finish_steps(runner, &forget, say) {
             Ok(()) => e,
-            Err(f) => format!("{e}; {f}"),
+            Err(f) => {
+                let left = Leaves {
+                    still: f.may_go_on(),
+                    partial: &[CLIENT_KEPT],
+                    ..Leaves::default()
+                };
+                let next = what_next(runner, m, upgrade, left);
+                let name = m.name;
+                format!("{e}; {f}: copies may be left in {CLIENT_KEPT} on {name}{next}")
+            }
         });
     }
-    run_steps(runner, &push, say).map_err(|e| client_put_back(runner, m, c, e, say))
+    run_steps(runner, &push, say).map_err(|e| client_put_back(runner, m, c, upgrade, e, say))
 }
 
 /// After failure `e` of a run that pushed the client's files first, put
@@ -3466,23 +3746,148 @@ fn client_put_back<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
     c: UpstreamClient<'_>,
+    upgrade: bool,
     e: String,
     say: &mut impl FnMut(&str),
 ) -> String {
-    match client_restore_steps(m, c).and_then(|r| finish_steps(runner, &r, say)) {
-        Ok(()) => format!("{e}; the client's files are as they were before the run"),
+    let back = client_restore_steps(m, c)
+        .map_err(Failed::from)
+        .and_then(|r| finish_steps(runner, &r, say));
+    let left = Leaves {
+        still: back.as_ref().is_err_and(Failed::may_go_on),
+        whole: if back.is_ok() { &[] } else { &[CLIENT_KEPT] },
+        ..Leaves::default()
+    };
+    let next = what_next(runner, m, upgrade, left);
+    format!("{e}; {}{next}", client_told(m, &back))
+}
+
+/// What is said of the client's files once they were put `back`.
+fn client_told(m: &Machine<'_>, back: &Result<(), Failed>) -> String {
+    match back {
+        Ok(()) => "the client's files are as they were before the run".to_owned(),
         Err(r) => format!(
-            "{e}; putting the client's files back failed too ({r}): the previous ones are in {CLIENT_KEPT} on {}",
+            "putting the client's files back failed too ({r}): what is not back is in {CLIENT_KEPT} on {}",
             m.name
         ),
     }
 }
 
+/// What begins the last sentence of a failure, which names the one command that
+/// comes next.
+const NEXT: &str = ". Next: ";
+
+/// What begins it where something in the machine must end first.
+pub(crate) const WAIT_FIRST: &str = ". Next: wait until ";
+
+/// What is said when a step ended by its time.
+pub(crate) const STILL: &str = "; a step may still be at work in the machine";
+
+/// `e` with `more` said before its last sentence ([`NEXT`]), or at its end where
+/// it has none.
+pub(crate) fn before_next(e: &str, more: &str) -> String {
+    let (e, next) = e.split_at(e.rfind(NEXT).unwrap_or(e.len()));
+    format!("{e}{more}{next}")
+}
+
+/// `e`, which ended a create or an upgrade. Where a step may still be at work in
+/// the machine, or the time after an interrupt is over and nothing more was
+/// done, a person first sees that step end, and only then goes on: with what `e`
+/// names next, or with `again`.
+pub(crate) fn told_end<R: Runner>(runner: &R, name: &str, e: String, again: &str) -> String {
+    let e = if e.contains(STILL) {
+        e
+    } else if runner.left().is_some_and(|left| left.is_zero()) {
+        before_next(&e, STILL)
+    } else {
+        return e;
+    };
+    let see = at_work_in(runner.project(), name);
+    let (e, next) = match e.rsplit_once(NEXT) {
+        Some((e, next)) => (e.to_owned(), next),
+        None => (
+            format!("{e}; what was done till then stays as it is"),
+            again,
+        ),
+    };
+    format!(
+        "{e}{WAIT_FIRST}`{see}` prints nothing, as each line of it is a step at work, then run {next}"
+    )
+}
+
+/// The command that makes the factory again, in the project this one names.
+fn create_again<R: Runner>(runner: &R, name: &str) -> String {
+    let project = runner.project();
+    let project = project.map_or(String::new(), |p| format!(" --project {p}"));
+    format!("sudo industry factory create {name}{project}")
+}
+
+/// How a run left the machine when files were to be put back or their copies
+/// taken away.
+#[derive(Clone, Copy, Default)]
+struct Leaves<'a> {
+    /// A step may still be at work.
+    still: bool,
+    /// `tehas setup` was begun, which starts timers of its own accord.
+    setup: bool,
+    /// The places that may still hold previous files.
+    whole: &'a [&'a str],
+    /// The places of copies that were not made or not taken away to their end:
+    /// the files in place are the ones to keep.
+    partial: &'a [&'a str],
+}
+
+/// The end of what is said when files were to be put back: whether a step may
+/// still be at work, what this run did to the timers, and the one command that
+/// comes next. An upgrade says itself how its timers are, and which command
+/// goes on once nothing is left.
+fn what_next<R: Runner>(runner: &R, m: &Machine<'_>, upgrade: bool, left: Leaves<'_>) -> String {
+    let (name, project) = (m.name, runner.project());
+    let still = if left.still { STILL } else { "" };
+    let (verb, timers) = if upgrade {
+        ("upgrade", String::new())
+    } else if left.setup {
+        let look = units_in(project, name, m.user);
+        let began = format!("; `tehas setup` may have started its timers: `{look}` shows them");
+        ("create", began)
+    } else {
+        ("create", "; this run started no timers".to_owned())
+    };
+    let said = format!("{still}{timers}");
+    let places = [left.partial, left.whole].concat();
+    if places.is_empty() {
+        return if upgrade {
+            said
+        } else {
+            format!("{said}{NEXT}{}", create_again(runner, name))
+        };
+    }
+    let look = look_in(project, name, &places);
+    let partial = left.partial.join(" and ");
+    let mut acts = Vec::new();
+    if !partial.is_empty() {
+        acts.push(format!(
+            "remove {partial}, as the files in place are the good ones and the copies may be partial"
+        ));
+    }
+    match (partial.is_empty(), left.whole) {
+        (_, []) => {}
+        (true, _) => acts.push("put it back or remove it, remove the place".to_owned()),
+        (false, whole) => acts.push(format!(
+            "put back what {} holds or remove it, remove that place",
+            whole.join(" and ")
+        )),
+    }
+    format!(
+        "{said}{NEXT}{look}, which shows what is kept there: {}, and run the {verb} again",
+        acts.join("; ")
+    )
+}
+
 /// Copy the client's directory aside as root, before anything is pushed,
-/// when the install touches it ([`UpstreamClient::touched`]). A copy an
-/// earlier run left is dropped first: the files it held are the
-/// operator's, which the push gives again. The directory is there
-/// already, made in the prepare steps.
+/// when the install touches it ([`UpstreamClient::touched`]). No copy of an
+/// earlier run is there, as [`client_dir_steps`] stops at one. The directory
+/// is there already, made in those steps too.
 fn client_keep_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
     if !c.touched() {
         return Ok(Vec::new());
@@ -3490,14 +3895,10 @@ fn client_keep_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>
     Ok(vec![
         root_step(
             m,
-            "drop an earlier copy of the client's files",
-            &["rm", "-rf", "--", CLIENT_KEPT],
-        )?,
-        root_step(
-            m,
             "make the place for the client's previous files",
             &["mkdir", "-m", "700", "--", CLIENT_KEPT],
-        )?,
+        )?
+        .alone(),
         root_step(
             m,
             "keep the client's previous files",
@@ -3508,17 +3909,18 @@ fn client_keep_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>
                 &client_dir(m.user),
                 &format!("{CLIENT_KEPT}/"),
             ],
-        )?,
+        )?
+        .alone(),
     ])
 }
 
 /// Remove the client files this run pushed and put the kept ones back, as
-/// root.
+/// root. Each step may run twice, as those of [`restore_steps`].
 fn client_restore_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
     if !c.touched() {
         return Ok(Vec::new());
     }
-    Ok(vec![
+    [
         root_step(
             m,
             "remove the client files this run pushed",
@@ -3528,19 +3930,24 @@ fn client_restore_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<St
             m,
             "put the client's previous files back",
             &[
-                "mv",
-                "-t",
+                "sh",
+                "-c",
+                MOVE_BACK_SH,
+                "back",
+                CLIENT_KEPT,
                 CLIENT_DIRS,
-                "--",
-                &format!("{CLIENT_KEPT}/{}", m.user),
+                m.user,
             ],
         )?,
         root_step(
             m,
             "remove the empty place they were kept",
-            &["rmdir", "--", CLIENT_KEPT],
+            &["sh", "-c", EMPTY_GONE_SH, "empty", CLIENT_KEPT],
         )?,
-    ])
+    ]
+    .into_iter()
+    .map(putting_back)
+    .collect()
 }
 
 /// Remove the copy of the client's files once tehas has taken the new
@@ -3549,11 +3956,14 @@ fn client_forget_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Ste
     if !c.touched() {
         return Ok(Vec::new());
     }
-    Ok(vec![root_step(
-        m,
-        "remove the copy of the client's previous files",
-        &["rm", "-rf", "--", CLIENT_KEPT],
-    )?])
+    Ok(vec![
+        root_step(
+            m,
+            "remove the copy of the client's previous files",
+            &["rm", "-rf", "--", CLIENT_KEPT],
+        )?
+        .alone(),
+    ])
 }
 
 /// The create's own plugins call, given to [`apply`] to run once the
@@ -3593,41 +4003,57 @@ fn apply<R: Runner>(
     let first = client_first(src);
     let plan = match plan_apply(runner, m, ids, src, say) {
         Ok(plan) => plan,
-        Err(e) if first => return Err(client_put_back(runner, m, src.upstream, e, say)),
+        Err(e) if first => {
+            return Err(client_put_back(runner, m, src.upstream, !units, e, say));
+        }
         Err(e) => return Err(e),
     };
     let ApplyPlan {
         parts,
-        kept,
-        made,
         keep,
         unkeep,
         restore,
         forget,
     } = plan;
+    let setup = std::cell::Cell::new(false);
+    let put_back =
+        |e: String, say: &mut _| put_back(runner, m, &restore, (!units, setup.get()), e, say);
     if let Err(e) = run_steps(runner, &keep, say) {
         // Nothing of the rest is pushed yet: the files in place are the
         // previous ones.
-        let e = match finish_steps(runner, &unkeep, say) {
-            Ok(()) => e,
-            Err(f) => format!("{e}; {f}"),
+        let left = finish_steps(runner, &unkeep, say).err();
+        let kept = restore.places();
+        let e = match &left {
+            Some(f) => format!(
+                "{e}; {f}: copies may be left in {} on {}",
+                kept.join(" and "),
+                m.name
+            ),
+            None => e,
         };
-        return Err(if first {
-            client_put_back(runner, m, src.upstream, e, say)
-        } else {
-            e
+        return Err(match left {
+            // Nothing more is begun. The client's files that went on first are
+            // the new ones, and their copy is whole.
+            Some(f) if f.by_time() || !first => {
+                let (partial, whole) = if first {
+                    kept.split_at(kept.len() - 1)
+                } else {
+                    (&kept[..], &[][..])
+                };
+                let left = Leaves {
+                    still: f.may_go_on(),
+                    whole,
+                    partial,
+                    ..Leaves::default()
+                };
+                format!("{e}{}", what_next(runner, m, !units, left))
+            }
+            _ if first => client_put_back(runner, m, src.upstream, !units, e, say),
+            _ => e,
         });
     }
     if let Err(e) = run_steps(runner, &parts.apply, say) {
-        return Err(put_back(
-            runner,
-            m,
-            &restore,
-            &kept,
-            made.then_some(ids),
-            e,
-            say,
-        ));
+        return Err(put_back(e, say));
     }
     // The create's plugins part stands here: the pushes above have made
     // the instance directory and put its pointer where the release's
@@ -3646,29 +4072,32 @@ fn apply<R: Runner>(
             restart_user_manager(runner, m, say)
         });
         if let Err(e) = stood {
-            return Err(put_back(
-                runner,
-                m,
-                &restore,
-                &kept,
-                made.then_some(ids),
-                e,
-                say,
-            ));
+            return Err(put_back(e, say));
         }
     }
-    if let Err(e) = run_steps(runner, &parts.setup, say) {
-        return Err(put_back(
-            runner,
-            m,
-            &restore,
-            &kept,
-            made.then_some(ids),
-            e,
-            say,
-        ));
+    // A step is said when it begins, and not when an interrupt came before it.
+    let told = &mut |line: &str| {
+        setup.set(true);
+        say(line);
+    };
+    if let Err(e) = run_steps(runner, &parts.setup, told) {
+        return Err(put_back(e, say));
     }
-    finish_steps(runner, &forget, say)?;
+    finish_steps(runner, &forget, say).map_err(|f| {
+        let places = restore.places();
+        let left = Leaves {
+            still: f.may_go_on(),
+            setup: setup.get(),
+            partial: &places,
+            ..Leaves::default()
+        };
+        let next = what_next(runner, m, !units, left);
+        format!(
+            "{f}: the new files are in place, and copies of the previous ones may be left in {} on {}{next}",
+            places.join(" and "),
+            m.name
+        )
+    })?;
     // Before the timers start: a slice behind the size gives each cycle
     // less memory than its gate needs.
     say("check tehas.slice against the size");
@@ -3681,25 +4110,69 @@ fn apply<R: Runner>(
     run_steps(runner, &finish, say)
 }
 
+/// What puts the files back that a run of [`apply`] pushed.
+struct Restore {
+    /// The factory's own files, as its user.
+    own: Vec<Step>,
+    /// Those of them that are kept, of [`REPLACED`], and where.
+    kept: Vec<String>,
+    kept_in: String,
+    /// The instance home was not there before the run: its rollback
+    /// removes it too, and checks that it is gone.
+    made: Option<Ids>,
+    /// The adapter upstream's client files, as root.
+    client: Vec<Step>,
+}
+
+impl Restore {
+    /// The places on the machine that hold copies of the previous files.
+    fn places(&self) -> Vec<&str> {
+        let own = (!self.kept.is_empty()).then_some(self.kept_in.as_str());
+        let client = (!self.client.is_empty()).then_some(CLIENT_KEPT);
+        own.into_iter().chain(client).collect()
+    }
+}
+
 /// The words of a failure of the pushed files, of the create's plugins
 /// part or of the setup: the copies kept before the pushes go back in
 /// place, or the removal of what was pushed is said, with the machine's
 /// own words when the putting back fails too. An instance home the run
-/// `made` is removed with the files, and a listing shows it gone.
+/// made is removed with the files, and a listing shows it gone. The factory's
+/// files and the client's are put back each for itself, but after a run that
+/// ended by its time nothing more is begun: the machine may not answer, or
+/// still work on them.
 fn put_back<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
-    restore: &[Step],
-    kept: &[String],
-    made: Option<Ids>,
+    restore: &Restore,
+    (upgrade, setup): (bool, bool),
     e: String,
     say: &mut impl FnMut(&str),
 ) -> String {
-    let undone = finish_steps(runner, restore, say).and_then(|()| match made {
-        Some(ids) => home_gone(runner, m, ids),
+    let Restore { kept, made, .. } = restore;
+    let own = finish_steps(runner, &restore.own, say);
+    let client = match &own {
+        Err(f) if f.by_time() && !restore.client.is_empty() => Err(Failed {
+            why: "not begun, as the run before it ended by its time".to_owned(),
+            by: By::TooLate,
+        }),
+        _ => finish_steps(runner, &restore.client, say),
+    };
+    let own = own.and_then(|()| match made {
+        Some(ids) => once_more(runner, || Ok(home_gone(runner, m, *ids)?)),
         None => Ok(()),
     });
-    match (undone, kept.is_empty()) {
+    let still = [&own, &client]
+        .iter()
+        .any(|r| r.as_ref().is_err_and(Failed::may_go_on));
+    let mut left = Vec::new();
+    if own.is_err() && !kept.is_empty() {
+        left.push(restore.kept_in.as_str());
+    }
+    if client.is_err() {
+        left.push(CLIENT_KEPT);
+    }
+    let said = match (own, kept.is_empty()) {
         (Ok(()), true) if made.is_some() => format!(
             "{e}; nothing was there before, so the files pushed and ~/.config/tehas are removed"
         ),
@@ -3711,26 +4184,37 @@ fn put_back<R: Runner>(
             format!("{e}; nothing was there before, so the files pushed are removed")
         }
         (Err(r), false) => format!(
-            "{e}; putting the previous files back failed too ({r}): they are in {} on {}",
-            kept_on_machine(m.user),
+            "{e}; putting the previous files back failed too ({r}): what is not back of {} is in {} on {}",
+            kept.join(", "),
+            restore.kept_in,
             m.name
         ),
         (Err(r), true) => format!("{e}; removing the files pushed failed too ({r})"),
-    }
+    };
+    let client = if restore.client.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", client_told(m, &client))
+    };
+    let left = Leaves {
+        // Said once, also of the step that failed.
+        still: still && !e.contains(STILL),
+        setup,
+        whole: &left,
+        ..Leaves::default()
+    };
+    let next = what_next(runner, m, upgrade, left);
+    format!("{said}{client}{next}")
 }
 
 /// The steps of [`apply`], made and its prepare steps run before any file
 /// is kept.
 struct ApplyPlan {
     parts: Parts,
-    kept: Vec<String>,
-    /// The instance home was not there before the run: its rollback
-    /// removes it too, and checks that it is gone.
-    made: bool,
     keep: Vec<Step>,
     /// What drops the copies when keeping them fails.
     unkeep: Vec<Step>,
-    restore: Vec<Step>,
+    restore: Restore,
     forget: Vec<Step>,
 }
 
@@ -3751,12 +4235,11 @@ fn plan_apply<R: Runner>(
     run_steps(runner, &parts.prepare, say).map_err(|e| aside_failed(m, e))?;
     let kept = previous(runner, m, ids)?;
     let first = client_first(src);
-    let restore = [
+    let own = [
         restore_steps(m, ids, &kept)?,
         home_removal_steps(m, ids, made)?,
-        client_restore_steps(m, src.upstream)?,
-    ]
-    .concat();
+    ];
+    let client = client_restore_steps(m, src.upstream)?;
     let client_forget = client_forget_steps(m, src.upstream)?;
     let forget = [forget_steps(m, ids, &kept)?, client_forget.clone()].concat();
     let (keep, unkeep) = if first {
@@ -3773,11 +4256,15 @@ fn plan_apply<R: Runner>(
     };
     Ok(ApplyPlan {
         parts,
-        kept,
-        made,
         keep,
         unkeep,
-        restore,
+        restore: Restore {
+            own: own.concat(),
+            kept,
+            kept_in: kept_on_machine(m.user),
+            made: made.then_some(ids),
+            client,
+        },
         forget,
     })
 }
@@ -3794,11 +4281,11 @@ pub fn already_done(what: &str) -> String {
 /// takes it after its `tehas update`, so whatever the update of the
 /// release it left did with the file, the key stands there before that
 /// run's install starts the units of the older release
-/// (tehas-app/tehas-industry#3191). The key travels as a file of the run's
-/// own, never in an argument, a log or an error. A push that fails stops
-/// the caller with its words, and so does an empty `pem`: the run read the
-/// factory as behind the gateway, which holds no key, and its settings have
-/// left the gateway since.
+/// (tehas-app/tehas-industry#3191). The key travels on standard input,
+/// never in a file here, an argument, a log or an error. A push that fails
+/// stops the caller with its words, and so does an empty `pem`: the run read
+/// the factory as behind the gateway, which holds no key, and its settings
+/// have left the gateway since.
 pub fn put_app_key_back<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -3811,15 +4298,11 @@ pub fn put_app_key_back<R: Runner>(
             m.name, m.name
         ));
     }
-    let work = Scratch::new(m.name).map_err(|e| format!("a scratch directory: {e}"))?;
-    let file = work.0.join("app-key.pem");
-    write_private(&file, pem.as_bytes())?;
-    let to = app_key_on_machine(m.user);
-    let step = push_private(
+    let step = put_private(
         m,
         "push the app's key under the name the older release reads",
-        &file,
-        &to,
+        &Secret::new(pem),
+        &app_key_on_machine(m.user),
     )?;
     run_steps(runner, &[step], say)
 }
@@ -3835,95 +4318,230 @@ pub fn run_steps<R: Runner>(
         if runner.interrupted() {
             return Err(format!("interrupted before: {}", step.what));
         }
-        each_step(runner, std::slice::from_ref(step), say)
+        each_step(runner, step, say).map_err(|f| match (f.by, &step.act) {
+            (By::Another, _) => format!("{f}: wait for its end, then run the command again"),
+            (By::Setup, Act::Machine { on, .. }) => {
+                format!("{f}. {}", past_a_setup(runner.project(), on))
+            }
+            // A run that the machine should have ended by its own limit.
+            (
+                By::Time,
+                Act::Machine {
+                    act: MachineAct::Exec(run),
+                    ..
+                },
+            ) if run.guest_limit.is_some() => {
+                format!("{f}{STILL}")
+            }
+            _ => f.to_string(),
+        })
     })
 }
 
+/// Why a step failed.
+#[derive(Debug)]
+pub(crate) struct Failed {
+    why: String,
+    by: By,
+}
+
+/// What ended a step that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// Its answer, or a call that could not be made.
+    Answer,
+    /// Its time on the host: what it was to change may still be changing.
+    Time,
+    /// Its limit in the machine, which ended it there.
+    Limit,
+    /// A `tehas setup` at work in the machine, so it did nothing.
+    Setup,
+    /// Its time, while another step on the same files was at work.
+    Another,
+    /// It was not begun: too little time was left.
+    TooLate,
+}
+
+impl Failed {
+    /// Whether no other step on these files may begin after it.
+    fn by_time(&self) -> bool {
+        self.by != By::Answer
+    }
+
+    /// Whether a step may still be at work in the machine.
+    fn may_go_on(&self) -> bool {
+        matches!(self.by, By::Time | By::Another)
+    }
+}
+
+impl std::convert::From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed {
+            why,
+            by: By::Answer,
+        }
+    }
+}
+
+impl std::convert::From<Failed> for String {
+    fn from(f: Failed) -> String {
+        f.why
+    }
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 /// Run `steps` in order, interrupted or not: they put back or take away what
-/// a run left half done, or start what it stopped. The interrupt ends the
-/// step it meets, so that one is run once more.
+/// a run left half done, so each may run twice. The interrupt ends the step it
+/// meets, so that one is run once more, unless it ended by its time. After an
+/// interrupt a step has what is left at the most ([`fitted`]), and one that the
+/// machine could not end by itself in that time is not begun.
 pub(crate) fn finish_steps<R: Runner>(
     runner: &R,
     steps: &[Step],
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<(), Failed> {
     steps.iter().try_for_each(|step| {
-        let step = std::slice::from_ref(step);
-        let before = runner.interrupted();
-        match each_step(runner, step, say) {
-            Err(_) if !before && runner.interrupted() => each_step(runner, step, say),
-            done => done,
-        }
+        once_more(runner, || {
+            each_step(runner, &*fitted(step, runner.left(), true)?, say)
+        })
     })
 }
 
-fn each_step<R: Runner>(
+/// [`finish_steps`] for steps that start units and change no file: they are
+/// tried with whatever is left.
+pub(crate) fn start_steps<R: Runner>(
     runner: &R,
     steps: &[Step],
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    for step in steps {
-        if step.unless.as_ref().is_some_and(|p| holds(runner, p)) {
-            say(&already_done(&step.what));
-            continue;
-        }
-        let line = match &step.act {
-            Act::Host(line) => line,
-            Act::Machine { on, act } => {
-                // The port takes none of these: a secret given here would be
-                // dropped, not sent, and a bound belongs to the `Run` the
-                // act carries.
-                if !step.env.is_empty()
-                    || step.stdin.is_some()
-                    || step.last_error
-                    || step.within.is_some()
-                {
-                    return Err(format!(
-                        "{}: a step on the machine takes no environment, input, last line or bound",
-                        step.what
-                    ));
-                }
-                on_machine(&runner.machines(), step, on, act, say)?;
-                continue;
+) -> Result<(), Failed> {
+    steps.iter().try_for_each(|step| {
+        once_more(runner, || {
+            each_step(runner, &*fitted(step, runner.left(), false)?, say)
+        })
+    })
+}
+
+/// `run`, and once more when the interrupt met it and it failed with an
+/// answer.
+fn once_more<R: Runner>(
+    runner: &R,
+    mut run: impl FnMut() -> Result<(), Failed>,
+) -> Result<(), Failed> {
+    let before = runner.interrupted();
+    match run() {
+        Err(f) if !f.by_time() && !before && runner.interrupted() => run(),
+        done => done,
+    }
+}
+
+/// `step` as it is run with `left` of the time after an interrupt: a run on the
+/// machine is bounded by its own bound, by [`PUT_BACK_BOUND`] and by what is
+/// left, the smallest of them. One on `files` with no room for a limit in the
+/// machine fails without being run: past its bound it would go on there with
+/// nobody waiting.
+fn fitted(step: &Step, left: Option<Duration>, files: bool) -> Result<Cow<'_, Step>, Failed> {
+    let (
+        Some(left),
+        Act::Machine {
+            act: MachineAct::Exec(run),
+            ..
+        },
+    ) = (left, &step.act)
+    else {
+        return Ok(Cow::Borrowed(step));
+    };
+    let Bound::Within(own) = run.within;
+    let bound = own.min(PUT_BACK_BOUND).min(left);
+    if left.is_zero() || files && guest_limit(bound).is_none() {
+        return Err(Failed {
+            why: format!(
+                "{}: not begun, with {} seconds left after the interrupt",
+                step.what,
+                left.as_secs()
+            ),
+            by: By::TooLate,
+        });
+    }
+    let mut step = step.clone();
+    if let Act::Machine {
+        act: MachineAct::Exec(run),
+        ..
+    } = &mut step.act
+    {
+        *run = ended_at(run.clone(), bound);
+    }
+    Ok(Cow::Owned(step))
+}
+
+fn each_step<R: Runner>(runner: &R, step: &Step, say: &mut impl FnMut(&str)) -> Result<(), Failed> {
+    if step.unless.as_ref().is_some_and(|p| holds(runner, p)) {
+        say(&already_done(&step.what));
+        return Ok(());
+    }
+    let line = match &step.act {
+        Act::Host(line) => line,
+        Act::Machine { on, act } => {
+            // The port takes none of these: a secret given here would be
+            // dropped, not sent, and a bound belongs to the `Run` the
+            // act carries.
+            if !step.env.is_empty()
+                || step.stdin.is_some()
+                || step.last_error
+                || step.within.is_some()
+            {
+                return Err(format!(
+                    "{}: a step on the machine takes no environment, input, last line or bound",
+                    step.what
+                )
+                .into());
             }
-        };
-        // A bound is not kept with an input: the step runs through `input`,
-        // which this loop gives no bound, and the bound would go unheard.
-        // Refused like the machine guard above: a caller that wants both
-        // says which one it means.
-        if step.within.is_some() && step.stdin.is_some() {
-            return Err(format!(
-                "{}: a step with a bound of its own takes no input",
-                step.what
-            ));
+            return on_machine(&runner.machines(), step, on, act, say);
         }
-        say(&step.what);
-        let (program, args) = (line.program, &line.args);
-        let out = match &step.stdin {
-            Some(text) => runner
-                .input(program, args, text.as_bytes())
+    };
+    // A bound is not kept with an input: the step runs through `input`,
+    // which this loop gives no bound, and the bound would go unheard.
+    // Refused like the machine guard above: a caller that wants both
+    // says which one it means.
+    if step.within.is_some() && step.stdin.is_some() {
+        return Err(format!(
+            "{}: a step with a bound of its own takes no input",
+            step.what
+        )
+        .into());
+    }
+    say(&step.what);
+    let (program, args) = (line.program, &line.args);
+    let out = match &step.stdin {
+        Some(text) => runner
+            .input(program, args, text.as_bytes())
+            .map_err(|e| format!("{}: {e}", step.what))?,
+        // A run that keeps its last line waits its own bound, or the
+        // bound on a run: it is asked with one either way, so a runner
+        // without a clock of its own still sees it.
+        None if step.last_error => runner
+            .run_last_error_within(program, args, &step.env, step.within.unwrap_or(STEP_BOUND))
+            .map_err(|e| match step.within {
+                Some(_) => bound_failure(&step.what, e),
+                None => format!("{}: {e}", step.what),
+            })?,
+        None => match step.within {
+            Some(bound) => runner
+                .run_env_within(program, args, &step.env, bound)
+                .map_err(|e| bound_failure(&step.what, e))?,
+            None => runner
+                .run_env(program, args, &step.env)
                 .map_err(|e| format!("{}: {e}", step.what))?,
-            // A run that keeps its last line waits its own bound, or the
-            // bound on a run: it is asked with one either way, so a runner
-            // without a clock of its own still sees it.
-            None if step.last_error => runner
-                .run_last_error_within(program, args, &step.env, step.within.unwrap_or(STEP_BOUND))
-                .map_err(|e| match step.within {
-                    Some(_) => bound_failure(&step.what, e),
-                    None => format!("{}: {e}", step.what),
-                })?,
-            None => match step.within {
-                Some(bound) => runner
-                    .run_env_within(program, args, &step.env, bound)
-                    .map_err(|e| bound_failure(&step.what, e))?,
-                None => runner
-                    .run_env(program, args, &step.env)
-                    .map_err(|e| format!("{}: {e}", step.what))?,
-            },
-        };
-        if !out.ok() {
-            return Err(step.failure_of(out.status, format!("{}: {}", step.what, out.failure())));
-        }
+        },
+    };
+    if !out.ok() {
+        return Err(step
+            .failure_of(out.status, format!("{}: {}", step.what, out.failure()))
+            .into());
     }
     Ok(())
 }
@@ -3970,9 +4588,17 @@ fn on_machine(
     on: &str,
     act: &MachineAct,
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<(), Failed> {
     let what = step.what.as_str();
-    let failed = |f: Fault| format!("{what}: {f}");
+    let failed = |f: Fault| Failed {
+        why: format!("{what}: {f}"),
+        by: match f {
+            Fault::NoAnswer { .. } => By::Time,
+            Fault::Refused(Refusal::Held, _) => By::Another,
+            Fault::Refused(Refusal::Setup, _) => By::Setup,
+            _ => By::Answer,
+        },
+    };
     let t = Target::of(on).map_err(|e| format!("{what}: {e}"))?;
     let done = already_done(what);
     match act {
@@ -4014,6 +4640,18 @@ fn on_machine(
             say(what);
             port.set_nic(&t, nic).map_err(failed)?;
         }
+        MachineAct::PlugIn(nic) => {
+            let has = port.nic(&t).map_err(&failed)?;
+            if has.is_some_and(|n| n.covers(nic)) {
+                return Ok(());
+            }
+            say(what);
+            if port.state(&t) != Ok(Presence::Stopped) {
+                port.stop_hard(&t).map_err(&failed)?;
+            }
+            port.plug_in(&t).map_err(&failed)?;
+            port.set_nic(&t, nic).map_err(failed)?;
+        }
         MachineAct::Exec(run) => {
             say(what);
             let ran = port.exec(&t, run).map_err(failed)?;
@@ -4022,7 +4660,13 @@ fn on_machine(
                     Ended::Exit(code) => Some(code),
                     _ => None,
                 };
-                return Err(step.failure_of(code, format!("{what}: {}", ran.failure())));
+                return Err(Failed {
+                    why: step.failure_of(code, format!("{what}: {}", ran.failure())),
+                    by: match ran.ended {
+                        Ended::GuestLimit => By::Limit,
+                        _ => By::Answer,
+                    },
+                });
             }
         }
         MachineAct::Push { from, to, tree } => {
@@ -4049,6 +4693,32 @@ fn size_of(cpus: u32, memory_gib: u32) -> Result<Size, String> {
         .checked_mul(1024)
         .ok_or_else(|| format!("{memory_gib} GiB is too much"))?;
     Size::new(cpus, mib).map_err(|e| e.to_string())
+}
+
+/// Refused when the machine `name` is there and is an annex's container: a
+/// create takes a machine that is there as the factory's own. A machine with
+/// no mark is not refused, as no factory's has one.
+fn not_an_annexs<R: Runner>(runner: &R, name: &str) -> Result<(), String> {
+    let m = MachineName::new(name).map_err(|e| e.to_string())?;
+    if !runner
+        .machines()
+        .exists(&Target::Factory(m.clone()))
+        .map_err(|f| format!("read the state of {name}: {f}"))?
+    {
+        return Ok(());
+    }
+    let mark = runner
+        .machines()
+        .note(&m, Note::Annex)
+        .map_err(|f| format!("{name}: whose machine it is: {f}"))?;
+    match mark {
+        None => Ok(()),
+        Some(annex) => Err(format!(
+            "{name}: the machine of that name is the container of annex {annex}, not a \
+             factory's. Nothing on it was changed. Where the annex is gone for good, delete \
+             its container with incus delete --force {name} and run this again"
+        )),
+    }
 }
 
 /// What a factory's machine is launched with.
@@ -4270,24 +4940,6 @@ pub fn endpoint(models: &str, provider: &str) -> Result<String, String> {
         })
 }
 
-/// Industry's shared tokens alone, [`SHARED`] in `secrets`: what a program
-/// that is no factory's reads, such as the loop acting as the App.
-pub fn shared_tokens(secrets: &Path, repo: &Path) -> Result<String, String> {
-    match tokens_file(secrets, repo, SHARED)? {
-        Some(p) => read_tokens(&p),
-        None => Err(format!("no {}/{SHARED}", secrets.display())),
-    }
-}
-
-/// A tokens file's text, refused when a line of it is not one the secrets
-/// file's grammar takes (`settings::envfile`): a line the reader cannot name
-/// is one no filter can keep off a factory.
-fn read_tokens(p: &Path) -> Result<String, String> {
-    let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    settings::envfile::checked(&p.display().to_string(), &text)?;
-    Ok(text)
-}
-
 /// Every refusal of the tokens of factory `name` in `secrets`: each line of
 /// `<secrets>/industry.env` and `<secrets>/<name>.env` the grammar does not
 /// take, and each token industry refuses. A command asks this before it
@@ -4322,33 +4974,50 @@ pub fn refused_in(secrets: &Path, repo: &Path, file: &str) -> Vec<String> {
 /// The factory's tokens: `<secrets>/industry.env`, which every factory
 /// gets, with `<secrets>/<project>.env` over it. At least one must be there.
 pub fn tokens(secrets: &Path, repo: &Path, name: &str) -> Result<String, String> {
-    let shared = tokens_file(secrets, repo, SHARED)?;
-    let own = tokens_file(secrets, repo, &format!("{name}.env"))?;
+    let read = |file: &str| match tokens_file(secrets, repo, file)? {
+        Some(p) => std::fs::read_to_string(&p)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", p.display())),
+        None => Ok(None),
+    };
+    let own = read(&format!("{name}.env"))?;
+    tokens_of(secrets, read(SHARED)?.as_deref(), own.as_deref(), name)
+}
+
+/// [`tokens`] of the two layers' texts, None where one is not there. `secrets`
+/// is where they stand, for the words of a refusal.
+pub fn tokens_of(
+    secrets: &Path,
+    shared: Option<&str>,
+    own: Option<&str>,
+    name: &str,
+) -> Result<String, String> {
+    let at = |file: &str| secrets.join(file).display().to_string();
     // A factory's own app is its own: its key in the shared layer would be
     // every factory's.
-    if let Some(p) = &shared
-        && std::fs::read_to_string(p)
-            .is_ok_and(|t| value_of(&t, settings::FACTORY_APP_KEY).is_some())
-    {
+    if shared.is_some_and(|t| value_of(t, settings::FACTORY_APP_KEY).is_some()) {
         return Err(format!(
             "{}: {} is a factory's own key; set it with sudo industry secrets set {} --factory <factory> and unset it here",
-            p.display(),
+            at(SHARED),
             settings::FACTORY_APP_KEY,
             settings::FACTORY_APP_KEY
         ));
     }
     if shared.is_none() && own.is_none() {
         return Err(format!(
-            "no tokens: put them in {}/{SHARED}, or {}/{name}.env for this factory alone",
-            secrets.display(),
-            secrets.display()
+            "no tokens: put them in {}, or {} for this factory alone",
+            at(SHARED),
+            at(&format!("{name}.env"))
         ));
     }
-    let read = |p: Option<PathBuf>| match p {
-        Some(p) => read_tokens(&p),
-        None => Ok(String::new()),
+    let checked = |file: &str, text: Option<&str>| {
+        let text = text.unwrap_or_default();
+        settings::envfile::checked(&at(file), text).map(|_| text.to_owned())
     };
-    Ok(merge_tokens(&read(shared)?, &read(own)?))
+    Ok(merge_tokens(
+        &checked(SHARED, shared)?,
+        &checked(&format!("{name}.env"), own)?,
+    ))
 }
 
 /// Refuse a factory on industry's models whose pool has no model server:
@@ -4423,7 +5092,7 @@ pub fn create<R: Runner>(
     if let Some(f) = settings.factories.get(name) {
         crate::lifecycle::check_supported(&f.tag).map_err(|e| format!("{name}: {e}"))?;
     }
-    install(
+    let missed = install(
         runner,
         settings,
         repo,
@@ -4444,7 +5113,36 @@ pub fn create<R: Runner>(
         None,
         say,
     )
+    .map_err(|e| told_end(runner, name, e, &create_again(runner, name)))?;
+    // Last, once the factory stands: what a person can still turn on there.
+    let on = settings.plugin_state(name).on;
+    let listed = settings.plugins.iter().map(|p| p.name.as_str());
+    let off: Vec<&str> = listed.filter(|p| !on.contains(*p)).collect();
+    if !off.is_empty() && runner.kit_words().contains(&factory_api::PLUGIN_FLEET) {
+        say(&format!(
+            "plugins off on {name}: {}; one is on once its [[plugin]] entry in industry.toml names {name} under factories",
+            off.join(", ")
+        ));
+    }
+    whole(name, missed)
 }
+
+/// The end of a command that brought factory `name` up, for what its install
+/// says of the plugins that are `missed`.
+pub(crate) fn whole(name: &str, missed: Option<String>) -> Result<(), String> {
+    missed.map_or(Ok(()), |why| {
+        Err(format!(
+            "{name} is up, but the end of the push did not go well:\n{why}\n\
+             once that is cured, sudo industry factory drain {name}, \
+             sudo industry factory create {name} and sudo industry factory undrain {name} \
+             do that end again"
+        ))
+    })
+}
+
+/// The setting that names a factory's plugins that are switched off: their
+/// code and their lines stay, and nothing of them runs.
+pub(crate) const PLUGINS_OFF: &str = "TEHAS_PLUGINS_OFF";
 
 /// The plugin lines the push writes into factory `f`'s `instance.env`
 /// ([`settings::Settings::plugin_lines`]), held to the feature words
@@ -4460,13 +5158,12 @@ pub fn create<R: Runner>(
 pub fn plugin_push(
     settings: &settings::Settings,
     f: &settings::Factory,
-    state: &settings::PluginState,
     words: &[&str],
 ) -> Result<Vec<(String, String)>, String> {
     if !words.contains(&factory_api::PLUGIN_FLEET) {
         return Ok(Vec::new());
     }
-    settings.plugin_lines(f, state)
+    settings.plugin_lines(f, &settings.plugin_state(&f.name))
 }
 
 /// The adapter upstream a push gives a factory on its path (#1773, #2634):
@@ -4480,7 +5177,7 @@ pub struct Upstream {
     /// each `NAME=value`, in that order.
     pub lines: [String; 4],
     cert: Vec<u8>,
-    key: Vec<u8>,
+    key: Secret,
 }
 
 impl std::fmt::Debug for Upstream {
@@ -4537,8 +5234,11 @@ fn client_removal(m: &Machine<'_>) -> Result<Step, String> {
             "--",
             &client_cert_on_machine(m.user),
             &client_key_on_machine(m.user),
+            // What a put of the key that was killed can leave beside it.
+            &format!("{}/.client.key.new", client_dir(m.user)),
         ],
     )
+    .map(Step::alone)
 }
 
 /// The directory a factory's client certificate and key for the adapter
@@ -4568,7 +5268,7 @@ pub fn takes_login(release: &str) -> bool {
 }
 
 /// The first tehas release that reads the app it acts as under the 2.2
-/// name, `TEHAS_ADAPTER_APP_ID`. It reads the 2.1 name too until 2.3, with
+/// name, `TEHAS_ADAPTER_APP_ID`. It still reads the 2.1 name too, with
 /// a warning on every call; a 2.1 release reads the 2.1 name alone.
 const ADAPTER_APP_ID_SINCE: &str = "v2.2.0-alpha.10";
 
@@ -4695,7 +5395,14 @@ fn upstream_push_on(
         ([upstream, pins], Some(([cert_line, key_line], [cert, key]))) => Ok(Some(Upstream {
             lines: [upstream, pins, cert_line, key_line],
             cert,
-            key,
+            // It goes to the machine as text, as each secret does.
+            key: String::from_utf8(key).map(Secret::new).map_err(|_| {
+                let file = f.adapter_client_key.as_deref().unwrap_or(Path::new(""));
+                at(format!(
+                    "adapter_client_key {} is not UTF-8 text",
+                    file.display()
+                ))
+            })?,
         })),
         (_, None) => Err(at("the settings gave no client certificate".to_owned())),
     }
@@ -5045,7 +5752,7 @@ fn plugins_step<R: Runner>(
         let mut argv = vec!["rm", "-rf", "--"];
         argv.extend(named.iter().map(String::as_str));
         let removed = root_step(m, "remove the work directory", &argv)
-            .and_then(|step| finish_steps(runner, &[step], say));
+            .and_then(|step| Ok(finish_steps(runner, &[step], say)?));
         return Err(match removed {
             Ok(()) => e,
             Err(r) => format!("{e}; {r}"),
@@ -5081,7 +5788,7 @@ fn plugins_step<R: Runner>(
     let done = steps.and_then(|steps| run_steps(runner, &steps, say));
     rendered.set(done.is_ok());
     let removed = root_step(m, "remove the work directory", &["rm", "-rf", "--", &work])
-        .and_then(|step| finish_steps(runner, &[step], say));
+        .and_then(|step| Ok(finish_steps(runner, &[step], say)?));
     match (done, removed) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(e), Ok(())) => Err(e),
@@ -5342,6 +6049,115 @@ pub fn restart_ahead<R: Runner>(
     Ok((!holds).then_some(unit))
 }
 
+/// The release that a create of `name` would replace by an older one, asked
+/// before the create touches the machine (tehas-app/tehas-industry#3396). The
+/// install puts the older release in place before the machine's `instance.env`
+/// is written anew, and one word there that it does not take stops every
+/// command of the factory.
+///
+/// The machine answers, as the factory may be one that a create is to put right
+/// ([`crate::incus::factory::release_in_use`]); the caller asks the factory
+/// whether it runs the older one all the same. `None` for a factory from a
+/// checkout, a machine with no release yet, one whose first create stopped
+/// before its instance stood, where no line is there to misread, and a tag
+/// that is no release. The caller has found the machine running.
+pub fn newer_ahead<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let Some(f) = settings.factories.get(name) else {
+        return Ok(None);
+    };
+    match of_a_release(settings, f) {
+        Some(m) => newer_on(runner, &m, &f.tag),
+        None => Ok(None),
+    }
+}
+
+/// The machine of the factory `f`, none where it is from a checkout.
+fn of_a_release<'a>(
+    settings: &'a settings::Settings,
+    f: &'a settings::Factory,
+) -> Option<Machine<'a>> {
+    let settings::Backend::Incus {
+        user,
+        image,
+        source,
+        ..
+    } = &settings.backend;
+    matches!(source, settings::Source::Release { .. }).then_some(Machine {
+        name: &f.name,
+        user,
+        image,
+        cpus: f.limits.cpus,
+        memory_gib: f.limits.memory_gib,
+    })
+}
+
+/// The release in use on the running machine of the factory `f`, where its
+/// instance stands. `None` as [`newer_ahead`] has it.
+pub(crate) fn runs_there<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+) -> Result<Option<String>, String> {
+    let Some(m) = of_a_release(settings, f) else {
+        return Ok(None);
+    };
+    let Some(runs) = crate::incus::factory::release_in_use(runner, &m)? else {
+        return Ok(None);
+    };
+    Ok(instance_there(runner, m.name, m.user)?.then_some(runs))
+}
+
+/// [`newer_ahead`] of the machine `m`, for a create at `tag`.
+fn newer_on<R: Runner>(runner: &R, m: &Machine<'_>, tag: &str) -> Result<Option<String>, String> {
+    let Some(runs) = crate::incus::factory::release_in_use(runner, m)? else {
+        return Ok(None);
+    };
+    Ok((before(tag, &runs) && instance_there(runner, m.name, m.user)?).then_some(runs))
+}
+
+/// Why a create at `tag` stops before a machine with the newer `runs`, and the
+/// ways out. `changed` says what the create did until then, `said` which release
+/// the factory says it runs. An upgrade asks the factory first, so where it
+/// names none, a create at `runs` comes before the way back. Where it names
+/// another one the upgrade goes at once, and nothing sends the factory to
+/// `runs`, which it may never have run.
+pub fn no_create_back(
+    name: &str,
+    tag: &str,
+    runs: &str,
+    said: Option<&str>,
+    changed: &str,
+) -> String {
+    match said {
+        None => format!(
+            "{name}: its settings have the tag {tag} and its machine holds tehas {runs}, which is \
+             newer, but the factory does not say that it runs it: a create would install the older \
+             release over settings that it may not read; {changed}. First put {runs} right: take \
+             any line that it refuses out of the settings and commit that, drain the factory if it \
+             answers (sudo industry factory drain {name}), set the tag to {runs}, run sudo industry \
+             factory create {name} and then, unless you had drained it yourself, sudo industry \
+             factory undrain {name}. To go back after that, set the tag to {tag} again and run \
+             sudo industry factory upgrade {name} --tag {tag}"
+        ),
+        Some(said) if said != runs => format!(
+            "{name}: its settings have the tag {tag} and its machine holds tehas {runs}, which is \
+             newer, but the factory says that it runs {said}: a create would install the older \
+             release over settings that it may not read; {changed}. Run sudo industry factory \
+             upgrade {name} --tag {tag}, which moves it from {said} to {tag}"
+        ),
+        Some(_) => format!(
+            "{name}: its settings have the tag {tag} and it runs tehas {runs}, which is newer: a \
+             create would install the older release over settings that it may not read; {changed}. \
+             To go back, run sudo industry factory upgrade {name} --tag {tag}; to stay, set the tag \
+             to {runs}"
+        ),
+    }
+}
+
 /// Whether the factory's instance directory is on the machine
 /// ([`instance_on_machine`]): an earlier create pushed it, and cycles may
 /// have run from it, unless that create was cut before `tehas setup`.
@@ -5494,6 +6310,12 @@ pub fn at_or_past(release: &str, since: &str) -> bool {
     }
 }
 
+/// Whether tehas `release` comes before `since`, as [`at_or_past`] reads the
+/// two: a tag that parses as no release answers false here too.
+pub(crate) fn before(release: &str, since: &str) -> bool {
+    queue::milestone::Tag::parse(release).is_some() && !at_or_past(release, since)
+}
+
 /// The first tehas release that reaches its site through the adapter host
 /// alone: the built-in client left its tree with this tag. The eight alphas
 /// before it carry that client still and work without the host.
@@ -5524,7 +6346,7 @@ const UPSTREAM_SINCE: &str = "v2.1.0-beta.3";
 /// release is taken not to, and keeps the App key path. That a release
 /// takes the options does not say that it runs with them here: that is
 /// [`runs_behind_gateway`]'s to answer.
-pub(crate) fn takes_upstream(release: &str) -> bool {
+pub fn takes_upstream(release: &str) -> bool {
     at_or_past(release, UPSTREAM_SINCE)
 }
 
@@ -5752,6 +6574,8 @@ fn begun<R: Runner>(runner: &R, f: &settings::Factory, upgrade: bool) -> Result<
 /// machine's own `bootstrap.sh` advertises the upstream options in root's
 /// usage ([`bootstrap_direct_probe`]), and removes the client files after
 /// that step.
+/// An install that went well may still answer with words: the plugins of the
+/// settings that the factory does not run now, each with the reason.
 #[allow(clippy::too_many_arguments)]
 pub fn install<R: Runner>(
     runner: &R,
@@ -5790,7 +6614,7 @@ pub fn install<R: Runner>(
     // one is asked then whose key it holds.
     apps: Option<&FactoryApp>,
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let f = settings
         .factories
         .get(name)
@@ -5821,14 +6645,14 @@ pub fn install<R: Runner>(
     let repo_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let model_lines = settings.model_lines(f)?;
-    // The record's store read joins the edge when the page (#1759)
-    // writes records: until then every listed plugin goes off and
-    // ungranted, as the spec says a listed plugin reaches every factory
-    // of the plugin fleet. The push is held to the vendored kit's words,
-    // as to its settings rules, not to the live factory's `tehas api`:
+    // The settings hold the yes (#3232): a listed plugin is on only where
+    // its entry names the factory. The push is held to the vendored kit's
+    // words, as to its settings rules, not to the live factory's `tehas api`:
     // while the kit's words lack the fleet word no factory gets a line.
+    // Their versions are held to their commits by the command, a create's or
+    // an upgrade's, before it asks for a drain or makes one.
     let words = runner.kit_words();
-    let plugin_lines = plugin_push(settings, f, &settings::PluginState::default(), &words)?;
+    let plugin_lines = plugin_push(settings, f, &words)?;
     // The upstream, held to the same words: with the word open and no
     // upstream to give, the create stops here, before anything is asked or
     // touched (AGENTS.md rule 2). The pair goes only to a factory whose tag
@@ -5919,23 +6743,26 @@ pub fn install<R: Runner>(
     };
     // The copy pushed as instance.env, made before anything is asked or
     // touched: a line of the factory's own it refuses stops the create.
-    let pushed_env = settings::view::instance_env(
-        &repo_text,
-        &settings::view::Pushed {
-            models: &model_lines,
-            app_id: app.id,
-            // The release this install puts in place, and the one that
-            // reads the copy from then on.
-            adapter_app_id: takes_adapter_app_id(&f.tag),
-            millwright: apps.millwright.as_deref(),
-            concurrency: size.concurrency,
-            slice_containers: f.cycles,
-            plugins: &plugin_lines,
-            upstream: upstream.as_ref().map(|u| &u.lines),
-            bot_login,
-        },
-    )
-    .map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let env_with = |plugins: &[(String, String)]| {
+        settings::view::instance_env(
+            &repo_text,
+            &settings::view::Pushed {
+                models: &model_lines,
+                app_id: app.id,
+                // The release this install puts in place, and the one that
+                // reads the copy from then on.
+                adapter_app_id: takes_adapter_app_id(&f.tag),
+                millwright: apps.millwright.as_deref(),
+                concurrency: size.concurrency,
+                slice_containers: f.cycles,
+                plugins,
+                upstream: upstream.as_ref().map(|u| &u.lines),
+                bot_login,
+            },
+        )
+        .map_err(|e| format!("{}: {e}", repo_env.display()))
+    };
+    let pushed_env = env_with(&plugin_lines)?;
     let tokens = env_tokens(
         settings,
         name,
@@ -5957,16 +6784,7 @@ pub fn install<R: Runner>(
     let instance_dir = work.0.join("instance-dir");
     std::fs::write(&instance_dir, format!("{}\n", instance_on_machine(user)))
         .map_err(|e| format!("{}: {e}", instance_dir.display()))?;
-    // Only the owner can read the merged tokens, in a directory only the
-    // owner can enter, removed when the run ends.
-    let env = work.0.join("env");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&env)
-        .and_then(|mut file| file.write_all(tokens.as_bytes()))
-        .map_err(|e| format!("{}: {e}", env.display()))?;
+    let env = Secret::new(tokens);
     let models_file = match &models {
         Some(text) => {
             let path = work.0.join(settings::MODELS);
@@ -5975,7 +6793,6 @@ pub fn install<R: Runner>(
         }
         None => None,
     };
-    let app_key_file = work.0.join("github-app.pem");
     if gives_key && app.pem.is_empty() {
         // The answer this run holds came from the gateway road, which
         // reads no key: a push that now wants one contradicts it, and
@@ -5985,43 +6802,28 @@ pub fn install<R: Runner>(
              the factory is on the gateway road and its settings name no adapter upstream"
         ));
     }
-    if gives_key {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&app_key_file)
-            .and_then(|mut file| file.write_all(app.pem.as_bytes()))
-            .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
-    }
-    let app_key = gives_key.then_some(app_key_file.as_path());
-    // The client's files as read and checked, staged where only the owner
-    // can read them, before the machine is touched: the bytes pushed are
+    let app_key = gives_key.then(|| Secret::new(app.pem.clone()));
+    // The client's certificate as read and checked, staged before the machine
+    // is touched, and its key from memory: the bytes the machine is given are
     // the bytes the settings checked against the pins.
     let client_files = match &upstream {
         Some(u) => {
             let cert = work.0.join("client.pem");
-            let key = work.0.join("client.key");
             write_private(&cert, &u.cert)?;
-            write_private(&key, &u.key)?;
-            Some((u, cert, key))
+            Some((u, cert))
         }
         None => None,
     };
     let client = match &client_files {
-        Some((upstream, cert, key)) => UpstreamClient::On {
-            upstream,
-            cert,
-            key,
-        },
+        Some((upstream, cert)) => UpstreamClient::On { upstream, cert },
         None if words.contains(&factory_api::ADAPTER_UPSTREAM) => UpstreamClient::Off,
         None => UpstreamClient::Closed,
     };
     let instance_env_file = work.0.join("instance.env");
     // Written once the platform is at hand and before the machine is
     // touched.
-    let write_instance_env = || {
-        std::fs::write(&instance_env_file, &pushed_env)
+    let write_instance_env = |text: &str| {
+        std::fs::write(&instance_env_file, text)
             .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
@@ -6050,7 +6852,10 @@ pub fn install<R: Runner>(
             if !out.ok() {
                 return Err(format!("clone the platform: {}", out.failure()));
             }
-            write_instance_env()?;
+            write_instance_env(&pushed_env)?;
+            if !upgrade {
+                not_an_annexs(runner, name)?;
+            }
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
             begun(runner, f, upgrade)?;
@@ -6078,7 +6883,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key,
+                app_key: app_key.as_ref(),
                 upstream: client,
                 mcp,
             };
@@ -6088,7 +6893,13 @@ pub fn install<R: Runner>(
                 // made above are pinned only by the factory's own command.
                 pin_labels(runner, &m, ids, "create", say)?;
             }
-            Ok(())
+            if words.contains(&factory_api::PLUGIN_FLEET) && !plugin_lines.is_empty() {
+                say(&format!(
+                    "{name} runs from a checkout: its settings name its plugins now, and only \
+                     `tehas update` as its own user puts them in or takes one off"
+                ));
+            }
+            Ok(None)
         }
         settings::Source::Release { repo: release_repo } => {
             // What tehas setup is given. The release's console checks each
@@ -6192,16 +7003,35 @@ pub fn install<R: Runner>(
                 fetch_release(runner, release_repo, &f.tag, &work_dir, &mut reads, say)?;
                 &work_dir
             };
-            write_instance_env()?;
+            write_instance_env(&pushed_env)?;
+            if !upgrade {
+                not_an_annexs(runner, name)?;
+            }
             // A stopped machine says nothing of its factory, whose timers
             // start with it: the drain that the restart of the user's manager
             // takes is asked of it as soon as it runs, before the installer
             // (tehas-app/tehas-industry#3219).
-            let unasked = !upgrade && plugins.is_some() && stopped(runner, &m)?;
+            // Nor which release is in use there ([`newer_ahead`]), which is
+            // asked first: a refusal then leaves no record of an install.
+            let unasked = !upgrade && stopped(runner, &m)?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
             if unasked {
-                crate::lifecycle::started_takes_a_drain(runner, settings, &m)?;
+                let changed = format!(
+                    "nothing was installed, and the machine, which was stopped, runs now (sudo \
+                     industry factory stop {name} stops it)"
+                );
+                let newer = newer_on(runner, &m, &f.tag);
+                if let Some(runs) = newer.map_err(|e| format!("{name}: {changed}: {e}"))? {
+                    let said = crate::lifecycle::says_it_runs(runner, &m);
+                    let said = said.as_deref();
+                    if said != Some(f.tag.as_str()) {
+                        return Err(no_create_back(name, &f.tag, &runs, said, &changed));
+                    }
+                }
+                if plugins.is_some() {
+                    crate::lifecycle::started_takes_a_drain(runner, settings, &m)?;
+                }
             }
             begun(runner, f, upgrade)?;
             // The installer refuses a credential file that is not there,
@@ -6209,7 +7039,7 @@ pub fn install<R: Runner>(
             // and anything that fails after puts them back.
             let first = client.on();
             if first {
-                client_before_installer(runner, &m, client, say)?;
+                client_before_installer(runner, &m, client, upgrade, say)?;
             }
             // Once the root step succeeded, the root's unit carries what
             // the release rendered, and a later failure puts back the files
@@ -6280,12 +7110,30 @@ pub fn install<R: Runner>(
                     release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
                 }
                 let ids = ids(runner, &m)?;
+                // Until the end of this push the factory keeps the plugins it
+                // runs: its own update alone puts one in or takes one off.
+                // Asked here, where the machine runs and has its release, and
+                // before its settings change.
+                let running = if words.contains(&factory_api::PLUGIN_FLEET) {
+                    let running =
+                        crate::incus::factory::read_before_push(runner, (settings, f), &m, ids)?;
+                    let lines = finish::as_it_runs(settings, f, &running)?;
+                    write_instance_env(&env_with(&lines)?)?;
+                    Some(running)
+                } else {
+                    None
+                };
                 let pushed = std::fs::read_to_string(&instance_env_file)
                     .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
                 factory_settings_check(runner, &m, ids, &f.tag, &pushed, say)
                     .map_err(|e| format!("{}: {e}", repo_env.display()))?;
+                if pushed != pushed_env {
+                    // The lines the end of this push writes.
+                    factory_settings_check(runner, &m, ids, &f.tag, &pushed_env, say)
+                        .map_err(|e| format!("{}: {e}", repo_env.display()))?;
+                }
                 run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
-                Ok(ids)
+                Ok((ids, running))
             })();
             let after_root = |e: String| {
                 if rendered.get() {
@@ -6299,18 +7147,21 @@ pub fn install<R: Runner>(
                     } else {
                         ""
                     };
-                    format!(
-                        "{e}; the root's unit carries what the plugins slice of tehas {} rendered{left} until the create or upgrade is run again, which puts it right",
+                    let unit = format!(
+                        "; the root's unit carries what the plugins slice of tehas {} rendered{left} until the create or upgrade is run again, which puts it right",
                         f.tag
-                    )
+                    );
+                    before_next(&e, &unit)
                 } else {
                     e
                 }
             };
-            let ids = match ready {
-                Ok(ids) => ids,
+            let (ids, running) = match ready {
+                Ok(ready) => ready,
                 Err(e) if first => {
-                    return Err(after_root(client_put_back(runner, &m, client, e, say)));
+                    return Err(after_root(client_put_back(
+                        runner, &m, client, upgrade, e, say,
+                    )));
                 }
                 Err(e) => return Err(after_root(e)),
             };
@@ -6330,7 +7181,9 @@ pub fn install<R: Runner>(
                 match made {
                     Ok(()) => {}
                     Err(e) if first => {
-                        return Err(after_root(client_put_back(runner, &m, client, e, say)));
+                        return Err(after_root(client_put_back(
+                            runner, &m, client, upgrade, e, say,
+                        )));
                     }
                     Err(e) => return Err(after_root(e)),
                 }
@@ -6343,7 +7196,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key,
+                app_key: app_key.as_ref(),
                 upstream: client,
                 mcp,
             };
@@ -6366,9 +7219,54 @@ pub fn install<R: Runner>(
                 say(&line);
                 return Err(after_root(line));
             }
-            Ok(())
+            if let Some(running) = &running {
+                let entry = crate::releases::vetted_entry()?;
+                let mut host = floor::Host {
+                    r: runner,
+                    m: &m,
+                    ids,
+                    root: entry.git_root.as_deref(),
+                    tag: &f.tag,
+                    env: &env_with,
+                    file: &instance_env_file,
+                    say,
+                };
+                return match finish::finish(&mut host, settings, f, running, upgrade) {
+                    // Its plugins are off for the move, and this was what
+                    // switches them on: the factory is not to run without.
+                    Err(why) if upgrade && runner.interrupted() => {
+                        Err(format!("interrupted while its plugins were put in: {why}"))
+                    }
+                    done => Ok(done.err()),
+                };
+            }
+            Ok(None)
         }
     }
+}
+
+/// The step that puts `file` on the machine as the factory's `instance.env`.
+pub(crate) fn push_env(m: &Machine<'_>, file: &Path) -> Result<Step, String> {
+    let to = format!("{}/instance.env", instance_on_machine(m.user));
+    push_private(m, "push instance.env", file, &to)
+}
+
+/// Runs the factory's own update to `tag`, the release it has: its plugins
+/// are fetched, put in and taken away as its settings say.
+pub(crate) fn update_at<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    tag: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let home = m.home();
+    let update = factory_api::factory::update_args(tag).join(" ");
+    let script = crate::incus::factory::tehas_script(&home, &update);
+    let what = format!("put the plugins in place (tehas {update})");
+    let step = as_user(m, ids, &home, &what, &["bash", "-c", &script])?
+        .within(crate::bounds::INSTALL_BOUND)?;
+    run_steps(runner, &[step], say)
 }
 
 /// How long `tehas labels` may take: a read of the repository's labels, a
@@ -6812,7 +7710,12 @@ pub(crate) fn release_labels(dir: &Path, tag: &str) -> Result<String, String> {
 /// A directory of this run's own, removed when dropped: the copy of
 /// `instance.env` an upgrade pushes before `tehas update` is written here.
 /// Only `create` mints one, so only `create` deletes a directory it made.
-pub(crate) struct Scratch(pub(crate) PathBuf);
+/// Its lock is held as long as it is, so that [`clear_scratch`] of another
+/// run leaves it.
+pub(crate) struct Scratch(pub(crate) PathBuf, Option<File>);
+
+/// What the name of each [`Scratch`] begins with.
+const SCRATCH: &str = "industry-create-";
 
 impl Scratch {
     pub fn new(name: &str) -> io::Result<Scratch> {
@@ -6822,32 +7725,258 @@ impl Scratch {
         // at a path a caller composed.
         let name = if settings::is_name(name) { name } else { "-" };
         let dir = std::env::temp_dir().join(format!(
-            "industry-create-{name}-{}-{}",
+            "{SCRATCH}{name}-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
-        // Made new, never one found there: it gets the tokens' neighbours.
+        // Made new, never one found there: it gets the files a factory is given.
         std::fs::create_dir(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        Ok(Scratch(dir))
+        let lock = files::hold_folder(&dir);
+        Ok(Scratch(dir, lock))
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        drop(self.1.take());
     }
+}
+
+/// The process id in `name`, if it is the name of a [`Scratch`]. It is read
+/// from the right, as a factory's name may hold hyphens and numbers.
+fn scratch_pid(name: &str) -> Option<u32> {
+    let mut parts = name.strip_prefix(SCRATCH)?.rsplitn(3, '-');
+    let n: u32 = parts.next()?.parse().ok()?;
+    let pid: u32 = parts.next()?.parse().ok()?;
+    let of = parts.next()?;
+    // Written again, so that `+7` and `007` are no numbers of ours.
+    ((of == "-" || settings::is_name(of)) && name == format!("{SCRATCH}{of}-{pid}-{n}"))
+        .then_some(pid)
+}
+
+/// Remove each [`Scratch`] that an earlier run of this user left, as a killed
+/// one does, and say so.
+pub fn clear_scratch(say: &mut impl FnMut(&str)) {
+    files::clear_left(scratch_pid, say);
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientHost, Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH,
-        Upstream, WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs,
-        parent_chain, plugins_argv, plugins_due, refuse_pair, runs_behind_gateway, takes_login,
-        takes_repo, takes_upstream, trusted_tehas_keys, upstream_push, upstream_push_on, work_dir,
+        ClientHost, Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, Secret,
+        UNPACK_SH, Upstream, WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path,
+        named_work_dirs, parent_chain, plugins_argv, plugins_due, refuse_pair, runs_behind_gateway,
+        scratch_pid, takes_login, takes_repo, takes_upstream, trusted_tehas_keys, upstream_push,
+        upstream_push_on, work_dir,
     };
+    use std::path::{Path, PathBuf};
     use std::process::Command;
+
+    /// A process id no process has: above the most the kernel gives.
+    const NO_PID: u32 = (1 << 22) + 1;
+
+    /// This user, as the clearing reads it.
+    fn me() -> Option<u32> {
+        crate::layout::effective_uid(&std::fs::read_to_string("/proc/self/status").unwrap())
+    }
+
+    /// The lines of a clearing of `tmp` for the user `me`.
+    fn cleared(tmp: &Path, me: Option<u32>) -> Vec<String> {
+        let mut lines = Vec::new();
+        files::clear_left_in(tmp, me, scratch_pid, &mut |line| {
+            lines.push(line.to_owned())
+        });
+        lines
+    }
+
+    /// A folder `name` in `tmp` with a file in it.
+    fn folder(tmp: &Path, name: &str) -> PathBuf {
+        let at = tmp.join(name);
+        std::fs::create_dir(&at).unwrap();
+        std::fs::write(at.join("file"), "text").unwrap();
+        at
+    }
+
+    /// Not a law: the process that the next law runs and kills. It does
+    /// nothing in a run of the tests.
+    #[test]
+    fn helper_keeps_a_temporary_folder_until_it_ends() {
+        use std::io::Write;
+        if std::env::var_os("INDUSTRY_SCRATCH_HELPER").is_none() {
+            return;
+        }
+        let kept = Scratch::new("acme-web-2").unwrap();
+        std::fs::write(kept.0.join("file"), "text").unwrap();
+        // Straight to the pipe: the test harness captures `println!`.
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "\nkept {}", kept.0.display()).unwrap();
+        out.flush().unwrap();
+        drop(out);
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    #[test]
+    fn a_temporary_folder_stays_while_its_run_lives_and_goes_once_it_was_killed() {
+        use std::io::BufRead;
+        use std::process::Stdio;
+        let tmp = testing::TestDir::new("industry-clear-killed");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "create::tests::helper_keeps_a_temporary_folder_until_it_ends",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("INDUSTRY_SCRATCH_HELPER", "1")
+            .env("TMPDIR", tmp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let kept = std::io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .find_map(|l| l.unwrap().strip_prefix("kept ").map(PathBuf::from))
+            .expect("the helper made its folder");
+        let while_it_lives = cleared(&tmp, me());
+        let stayed = kept.join("file").exists();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(stayed, "the folder of a run that lives was removed");
+        assert_eq!(while_it_lives, [""; 0]);
+        assert!(kept.join("file").exists(), "a killed run leaves its folder");
+
+        let lines = cleared(&tmp, me());
+        assert!(
+            !kept.exists(),
+            "the folder of a killed run stays: {lines:?}"
+        );
+        let name = kept.file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            lines,
+            [format!(
+                "removed from {} the temporary folders that an earlier run left: {name}",
+                tmp.display()
+            )]
+        );
+        assert_eq!(cleared(&tmp, me()), [""; 0]);
+    }
+
+    /// Each of the two signs of a run that lives keeps its folder alone.
+    #[test]
+    fn a_process_or_a_lock_alone_keeps_a_temporary_folder() {
+        let tmp = testing::TestDir::new("industry-clear-lives");
+        let fresh = folder(&tmp, &format!("industry-create-a-{}-0", std::process::id()));
+        let locked = folder(&tmp, &format!("industry-create-a-{NO_PID}-0"));
+        let _lock = files::hold_folder(&locked).unwrap();
+        assert_eq!(cleared(&tmp, me()), [""; 0]);
+        assert!(fresh.join("file").exists(), "its process lives");
+        assert!(locked.join("file").exists(), "its lock is held");
+    }
+
+    #[test]
+    fn a_temporary_folder_is_locked_as_long_as_it_is_held() {
+        let held = Scratch::new("a").unwrap();
+        let again = files::hold_folder(&held.0);
+        assert!(again.is_none(), "no lock is on the folder");
+    }
+
+    #[test]
+    fn only_a_real_folder_of_this_user_and_of_our_name_is_removed() {
+        let tmp = testing::TestDir::new("industry-clear-ours");
+        let elsewhere = testing::TestDir::new("industry-clear-elsewhere");
+        let behind = folder(&elsewhere, "behind").join("file");
+        let mut stay = Vec::new();
+        for name in [
+            format!("industry-create-a-{NO_PID}"),
+            format!("industry-create-{NO_PID}-0"),
+            format!("industry-create-a-{NO_PID}-0-old"),
+            format!("industry-create-a-{NO_PID}-0.bak"),
+            format!("industry-create-a-+{NO_PID}-0"),
+            format!("industry-create-a-{NO_PID}-00"),
+            format!("industry-create-A b-{NO_PID}-0"),
+            format!("my-industry-create-a-{NO_PID}-0"),
+            format!("industry-settings.{NO_PID}.0"),
+        ] {
+            stay.push(folder(&tmp, &name).join("file"));
+        }
+        let file = tmp.join(format!("industry-create-file-{NO_PID}-0"));
+        std::fs::write(&file, "text").unwrap();
+        stay.push(file);
+        let link = tmp.join(format!("industry-create-link-{NO_PID}-0"));
+        std::os::unix::fs::symlink(elsewhere.join("behind"), &link).unwrap();
+        // A link inside a folder that does go is not followed either.
+        let ours = folder(&tmp, &format!("industry-create-a-{NO_PID}-0"));
+        std::os::unix::fs::symlink(elsewhere.join("behind"), ours.join("link")).unwrap();
+
+        let other = me().map(|uid| uid + 1);
+        assert_eq!(cleared(&tmp, other), [""; 0]);
+        assert!(ours.exists(), "the folder of another user was removed");
+
+        let lines = cleared(&tmp, me());
+        assert!(!ours.exists(), "{lines:?}");
+        for at in stay {
+            assert!(at.exists(), "{} was removed", at.display());
+        }
+        assert!(link.symlink_metadata().is_ok(), "the link was removed");
+        assert!(behind.exists(), "a link was followed");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn the_process_is_read_from_the_right_of_a_temporary_folder_s_name() {
+        assert_eq!(scratch_pid("industry-create-acme-7-12-3"), Some(12));
+        assert_eq!(scratch_pid("industry-create---12-3"), Some(12));
+        assert_eq!(scratch_pid("industry-create-12-3"), None);
+        assert_eq!(scratch_pid("industry-create--12-3"), None);
+    }
+
+    /// What cannot be removed or read is said, and the rest still goes.
+    #[test]
+    fn a_temporary_folder_that_cannot_be_removed_is_said_and_stops_nothing() {
+        let tmp = testing::TestDir::new("industry-clear-shut");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode;
+        let shut = folder(&tmp, &format!("industry-create-shut-{NO_PID}-0"));
+        let open = folder(&tmp, &format!("industry-create-open-{NO_PID}-0"));
+        std::fs::set_permissions(&shut, mode(0o000)).unwrap();
+        let lines = cleared(&tmp, me());
+        std::fs::set_permissions(&shut, mode(0o700)).unwrap();
+        assert!(!open.exists(), "{lines:?}");
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "{}: a temporary folder that an earlier run left stays: \
+                     Permission denied (os error 13)",
+                    shut.display()
+                ),
+                format!(
+                    "removed from {} the temporary folders that an earlier run left: \
+                     industry-create-open-{NO_PID}-0",
+                    tmp.display()
+                ),
+            ]
+        );
+
+        let none = tmp.join("none\u{1b}[31m");
+        for (lines, why) in [
+            (
+                cleared(&none, me()),
+                "No such file or directory (os error 2)",
+            ),
+            (cleared(&none, None), "/proc does not say who runs this"),
+        ] {
+            assert_eq!(
+                lines,
+                [format!(
+                    "{}/none\\u{{1b}}[31m: not looked through for temporary folders of \
+                     earlier runs: {why}",
+                    tmp.display()
+                )]
+            );
+        }
+    }
 
     /// An upstream as the push gives it, with no client bytes.
     fn upstream() -> Upstream {
@@ -6860,7 +7989,7 @@ mod tests {
             ]
             .map(str::to_owned),
             cert: Vec::new(),
-            key: Vec::new(),
+            key: Secret::new(""),
         }
     }
 
@@ -6975,7 +8104,7 @@ mod tests {
             .push_as_root(accounts((me, me + 2), (me + 3, me + 4)))
             .unwrap()
             .expect("the factory is on the path");
-        assert_eq!([given.cert, given.key], tree.pair);
+        assert_eq!([given.cert, given.key.expose().into()], tree.pair);
     }
 
     /// The uid of industry alone opens that way: not its group's number, not
@@ -7028,7 +8157,7 @@ mod tests {
         let given = upstream_push(&tree.settings, f, &["adapter-upstream"], "v2.31.0")
             .unwrap()
             .expect("the factory is on the path");
-        assert_eq!([given.cert, given.key], tree.pair);
+        assert_eq!([given.cert, given.key.expose().into()], tree.pair);
     }
 
     /// The plugins call each create or upgrade at the machine's tag gets
@@ -7080,6 +8209,11 @@ mod tests {
             assert_eq!(has_plugins_part(tag), has(parts, "plugins"), "{tag}");
             assert_eq!(takes_upstream(tag), has(options, "--upstream"), "{tag}");
             assert_eq!(takes_repo(tag), has(options, "--repo"), "{tag}");
+            assert_eq!(
+                super::at_or_past(tag, crate::plugin_pins::COMPONENT_MAX_SINCE),
+                has(options, "--component-max"),
+                "{tag}"
+            );
             rows += 1;
         }
         assert!(rows > 2, "the table holds the releases");
@@ -7231,7 +8365,7 @@ mod tests {
                 "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/client.key".to_owned(),
             ],
             cert: Vec::new(),
-            key: Vec::new(),
+            key: Secret::new(""),
         };
         let run = |script: &str, argv: &[&str]| -> (i32, String) {
             let out = Command::new("bash")
@@ -7662,7 +8796,8 @@ mod tests {
     fn a_private_release_repository_is_read_by_the_lent_eye() {
         let world = World::new().named(FETCH_REPO).private();
         give_release(&world, "v9.9.9");
-        let dir = testing::TestDir::new("provision-fetch-private").join("release");
+        let held = testing::TestDir::new("provision-fetch-private");
+        let dir = held.join("release");
         let lent = SiteOnly {
             site: std::sync::Arc::new(FakeSite::new(&world)),
             shown: false,
@@ -7700,7 +8835,8 @@ mod tests {
             ),
             shown: true,
         };
-        let dir = testing::TestDir::new("provision-fetch-half").join("release");
+        let held = testing::TestDir::new("provision-fetch-half");
+        let dir = held.join("release");
         let e = fetch_once(&dead, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
         assert!(e.contains("no longer good"), "{e}");
         assert!(!dir.exists(), "no half of the dead fetch stands");
@@ -7721,7 +8857,8 @@ mod tests {
     fn the_fetch_carries_its_own_time_bound() {
         let world = World::new().named(FETCH_REPO);
         give_release(&world, "v9.9.9");
-        let dir = testing::TestDir::new("provision-fetch-bound").join("release");
+        let held = testing::TestDir::new("provision-fetch-bound");
+        let dir = held.join("release");
         // The clock past the bound the fetch takes for its passes: every
         // view of the site is already past its deadline.
         let wall = std::time::SystemTime::now()

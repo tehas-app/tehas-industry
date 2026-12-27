@@ -668,6 +668,7 @@ mod tests {
             text: format!("{PERSON} answered: Per address"),
             logged: Some("https://example.org/c/1".into()),
             shaped: false,
+            account: None,
         }]);
         assert_eq!(
             presses[0].to_json(),
@@ -834,6 +835,7 @@ mod tests {
                 text: format!("{PERSON} answered: Per address"),
                 logged: Some("https://example.org/c/1".into()),
                 shaped: false,
+                account: None,
             },
             ChatRow {
                 id: 2,
@@ -843,6 +845,7 @@ mod tests {
                 text: "again".into(),
                 logged: None,
                 shaped: false,
+                account: None,
             },
         ]);
         assert_eq!(presses[0].kind(), Some(Kind::Press));

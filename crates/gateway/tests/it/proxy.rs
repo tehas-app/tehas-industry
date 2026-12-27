@@ -28,7 +28,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 const KEY: &str = "factory-a-key-0123456789abcdef0123";
 const OTHER_POOL_KEY: &str = "factory-b-key-0123456789abcdef0123";
@@ -259,23 +259,6 @@ async fn upstream() -> Upstream {
     up
 }
 
-/// A server that accepts every connection and never answers it: the request
-/// is written to it, so it may have been served, and its head never comes.
-/// Each connection is held, as one the server let go of would end the wait
-/// with an error and not with the bound.
-async fn deaf() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            // Held for ever: the request stays unanswered.
-            let (s, _) = listener.accept().await.unwrap();
-            std::mem::forget(s);
-        }
-    });
-    addr
-}
-
 /// An address that takes the SYN and never completes the handshake: a
 /// documentation address with nothing behind it, so the connect waits for the
 /// bound rather than being refused at once, which is what `closed` does.
@@ -284,7 +267,7 @@ fn blackhole() -> SocketAddr {
 }
 
 /// An address nothing listens on.
-async fn closed() -> SocketAddr {
+pub async fn closed() -> SocketAddr {
     // Bound but never listening, so a connect is refused. The socket is kept
     // open for the rest of the test run: a port let go of could be taken by a
     // test running beside this one, and then it answers.
@@ -916,6 +899,31 @@ async fn a_json_answer_passes_unchanged_and_is_counted() {
     );
 }
 
+/// A message with an image in it goes on to the model server byte for byte,
+/// and the answer comes back: what a caller sends a model that reads images
+/// is between the two. The image is in no record.
+#[tokio::test]
+async fn a_message_with_an_image_goes_on_unchanged() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ";
+    let body = format!(
+        r#"{{"model":"chat","messages":[{{"role":"user","content":[{{"type":"text","text":"What is in it?"}},{{"type":"image_url","image_url":{{"url":"{image}"}}}}]}}]}}"#
+    );
+    let resp = chat(&gw, &body).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(text(resp).await, ANSWER);
+    let seen = up.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/v1/chat/completions");
+    assert_eq!(seen[0].body, body.as_bytes(), "the request byte for byte");
+    let line = serde_json::to_string(&gw.record().await).unwrap();
+    assert!(
+        !line.contains("image") && !line.contains("base64"),
+        "{line}"
+    );
+}
+
 /// Every token in the last seconds, a moment after now so the second the
 /// answer ended in is whole.
 fn spent(gw: &Gw) -> u64 {
@@ -1278,36 +1286,244 @@ async fn a_server_that_cannot_be_reached_moves_to_the_next() {
     assert_eq!(gw.record().await.tokens, counted());
 }
 
+/// Waits until `up` was asked, and then lets the clock run to `until` at once.
+async fn once_asked(up: &Upstream, until: Instant) {
+    let asked = timeout(WAIT_BOUND, async {
+        while up.seen().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    asked.await.expect("the server was asked");
+    tokio::time::pause();
+    tokio::time::sleep_until(until).await;
+    tokio::time::resume();
+}
+
+/// A call of `body` to the servers `before`, which cannot be reached, and then
+/// to one that takes it and never answers ends at `bound` from its start, as one
+/// 502 and one record, and the server after that is not asked.
+async fn ends_at(bound: Duration, before: &[SocketAddr], body: &str) {
+    let (up, second) = (upstream().await, upstream().await);
+    let mut gw = gateway(&[before, &[up.addr, second.addr]].concat()).await;
+    let began = Instant::now();
+    let call = async {
+        let resp = timeout(bound + LATE, chat(&gw, body)).await;
+        (began.elapsed(), resp)
+    };
+    // The last second is a real one, so the answer has the clock it is timed by.
+    let last = Duration::from_secs(1);
+    let ((waited, resp), ()) = tokio::join!(call, once_asked(&up, began + bound - last));
+    assert!(
+        waited >= bound && waited < bound + gateway::proxy::CONNECT,
+        "the call ended after {waited:?}, not at {bound:?}"
+    );
+    let resp = resp.expect("an answer in the time checked above");
+    assert_eq!(resp.status(), 502);
+    assert_eq!(resp.headers()["x-should-retry"], "false");
+    assert_eq!(
+        text(resp).await,
+        r#"{"error":{"message":"the model server did not answer in time","type":"gateway"}}"#
+    );
+    let r = gw.record().await;
+    assert_eq!(
+        (r.status, r.tokens),
+        (502, Tokens::Unknown { reason: None }),
+        "the model may have run"
+    );
+    let line = serde_json::to_value(&r).unwrap();
+    assert_eq!(line["usage"], "unknown", "{line}");
+    assert!(line.get("reason").is_none(), "{line}");
+    gw.no_record().await;
+    gw.in_flight(NOTHING).await;
+    assert_eq!((up.seen().len(), second.seen().len()), (1, 0));
+}
+
 #[tokio::test]
 async fn a_server_that_never_answers_is_a_502_within_the_head_bound() {
-    let head = gateway::proxy::HEAD;
-    let mut gw = gateway(&[deaf().await]).await;
-    let began = std::time::Instant::now();
-    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
-    let waited = began.elapsed();
-    assert_eq!(resp.status(), 502, "a silent server cannot be waited on");
-    let v: Value = serde_json::from_str(&text(resp).await).unwrap();
-    assert_eq!(v["error"]["type"], "gateway");
-    // A hair over the bound is the gateway's own work, not a missed bound;
-    // twice the bound would be the OS's TCP timeout, which is minutes.
+    ends_at(Duration::from_secs(29 * 60), &[], r#"{"model":"stall"}"#).await;
+}
+
+#[tokio::test]
+async fn a_stream_that_does_not_begin_is_a_502_after_110_seconds() {
+    ends_at(BEGUN, &[], STALLED_STREAM).await;
+}
+
+/// The time spent on a server that cannot be reached is part of the call's.
+#[tokio::test]
+async fn a_server_that_hangs_after_an_unreachable_one_gets_what_is_left_of_the_time() {
+    ends_at(BEGUN, &[blackhole()], STALLED_STREAM).await;
+}
+
+/// How long a stream has to begin.
+const BEGUN: Duration = Duration::from_secs(110);
+const STALLED_STREAM: &str = r#"{"model":"stall","stream":true}"#;
+
+/// Only the time to begin has an end: a stream with pauses and a long answer in
+/// one piece come whole, each long after its bound.
+#[tokio::test]
+async fn an_answer_that_has_begun_comes_whole_however_long_it_takes() {
+    let one: Vec<String> = ANSWER
+        .as_bytes()
+        .chunks(ANSWER.len() / 5)
+        .map(|c| String::from_utf8(c.to_vec()).unwrap())
+        .collect();
+    let cases = [
+        (true, "text/event-stream", events(true), events(false)),
+        (false, "application/json", one.clone(), one),
+    ];
+    for (stream, kind, sent, wanted) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut gw = gateway(&[listener.local_addr().unwrap()]).await;
+        let body = format!(r#"{{"model":"chat","stream":{stream}}}"#);
+        let begun = async {
+            let (mut server, _) = listener.accept().await.unwrap();
+            asked(&mut server).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ntransfer-encoding: chunked\r\n\r\n"
+            );
+            server.write_all(head.as_bytes()).await.unwrap();
+            server
+        };
+        let (resp, mut server) = tokio::join!(chat(&gw, &body), begun);
+        assert_eq!(resp.status(), 200);
+        let began = Instant::now();
+        tokio::time::pause();
+        let rest = async {
+            for part in &sent {
+                tokio::time::sleep(Duration::from_secs(400)).await;
+                // An answer that was ended is what the caller's side shows.
+                let part = format!("{:x}\r\n{part}\r\n", part.len());
+                let _ = server.write_all(part.as_bytes()).await;
+            }
+            let _ = server.write_all(b"0\r\n\r\n").await;
+        };
+        let (got, ()) = tokio::join!(resp.into_body().collect(), rest);
+        assert!(began.elapsed() > Duration::from_secs(29 * 60));
+        tokio::time::resume();
+        let got = got.map(|b| b.to_bytes());
+        let got = got.as_deref().map(String::from_utf8_lossy);
+        assert!(
+            got.as_ref().is_ok_and(|g| *g == wanted.concat()),
+            "{kind}: the answer was ended on its way: {got:?}"
+        );
+        let r = gw.record().await;
+        assert_eq!((r.status, r.tokens), (200, counted()), "{kind}");
+    }
+}
+
+/// Reads a call from `server` to the end of its JSON body.
+async fn asked(server: &mut TcpStream) {
+    let mut asked = Vec::new();
+    while !asked.ends_with(b"}") {
+        assert!(server.read_buf(&mut asked).await.unwrap() > 0);
+    }
+}
+
+/// `x-should-retry` is on the 502 of the gateway's own bound alone.
+#[tokio::test]
+async fn no_other_answer_says_not_to_try_again() {
+    let up = upstream().await;
+    let down = upstream().await;
+    down.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let cases = [
+        ("not reached", closed().await, "chat", 502),
+        ("broke off", goes_away("").await, "chat", 502),
+        ("a server's own 502", down.addr, "chat", 502),
+        ("a server's own 503", up.addr, "busy503", 503),
+        ("a server's own 429", up.addr, "busy429", 429),
+        ("an answer", up.addr, "chat", 200),
+    ];
+    for (what, server, model, status) in cases {
+        let gw = gateway(&[server]).await;
+        let resp = chat(&gw, &format!(r#"{{"model":"{model}"}}"#)).await;
+        assert_eq!(resp.status(), status, "{what}");
+        let said = resp.headers().get("x-should-retry");
+        assert_eq!(said, None, "{what}");
+    }
+}
+
+/// A server that hangs before its list of models or inside it holds up the
+/// lists of the others for 30 seconds.
+#[tokio::test]
+async fn a_server_that_hangs_has_30_seconds_for_its_list_of_models() {
+    const PART: &str = "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\n{";
+    for sent in ["", PART] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hangs = listener.local_addr().unwrap();
+        let up = upstream().await;
+        let gw = gateway_models(&[(hangs, Some(&["chat"])), (up.addr, Some(&["coder"]))]).await;
+        let began = Instant::now();
+        let bound = Duration::from_secs(30);
+        let call = async {
+            let asked = send(&gw, "GET", "/main/v1/models", Some(KEY), "");
+            let resp = timeout(bound + LATE, asked).await;
+            (began.elapsed(), resp)
+        };
+        let hang = async {
+            let (mut server, _) = listener.accept().await.unwrap();
+            assert!(server.read(&mut [0; 4096]).await.unwrap() > 0);
+            server.write_all(sent.as_bytes()).await.unwrap();
+            // The part sent is at the gateway before the clock runs.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::pause();
+            tokio::time::sleep_until(began + bound - Duration::from_secs(1)).await;
+            tokio::time::resume();
+            server
+        };
+        let ((waited, resp), _server) = tokio::join!(call, hang);
+        assert!(
+            waited >= bound && waited < bound + gateway::proxy::CONNECT,
+            "the list came after {waited:?}, not at {bound:?}"
+        );
+        let resp = resp.expect("an answer in the time checked above");
+        let list: Value = serde_json::from_str(&text(resp).await).unwrap();
+        assert_eq!(list["data"].as_array().unwrap().len(), 1, "{list}");
+        assert_eq!(list["data"][0]["id"], "coder", "{list}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_a_stream_may_begin_after_150_seconds() {
+    for servers in [1, 2] {
+        let (up, second) = (upstream().await, upstream().await);
+        let mut gw = gateway(&[up.addr, second.addr][..servers]).await;
+        let (resp, ()) = tokio::join!(chat(&gw, r#"{"model":"stall"}"#), async {
+            once_asked(&up, Instant::now() + Duration::from_secs(150)).await;
+            up.gate.notify_one();
+        });
+        let status = resp.status();
+        assert_eq!((status.as_u16(), text(resp).await), (200, ANSWER.into()));
+        let r = gw.record().await;
+        assert_eq!((r.status, r.tokens), (200, counted()));
+        gw.no_record().await;
+        assert_eq!((up.seen().len(), second.seen().len()), (1, 0));
+    }
+}
+
+/// The wait for an answer without a stream is as long as its caller's: the
+/// connection to the model server closes when the caller's does.
+#[tokio::test]
+async fn a_caller_that_leaves_after_150_seconds_ends_the_call_to_the_server() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut gw = gateway(&[listener.local_addr().unwrap()]).await;
+    let body = r#"{"model":"chat"}"#;
+    let caller = gw.socket(body.len(), body).await;
+    let (mut server, _) = listener.accept().await.unwrap();
+    asked(&mut server).await;
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(150)).await;
+    tokio::time::resume();
+    gw.in_flight(open("chat", 1)).await;
+    drop(caller);
+    let end = timeout(LATE, server.read(&mut [0; 1])).await;
     assert!(
-        waited < head * 2,
-        "the head bound of {head:?} did not fire: {waited:?}"
+        matches!(end, Ok(Ok(0))),
+        "the call to the model server goes on without its caller: {end:?}"
     );
-    // One record of one request: no second server was asked.
     let r = gw.record().await;
-    assert_eq!((r.status, r.tokens), (502, Tokens::None));
-    assert!(
-        matches!(gw.records.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-        "a second record"
-    );
+    assert_eq!((r.status, r.tokens), (499, Tokens::unknown(Unread::Gone)));
+    gw.no_record().await;
     gw.in_flight(NOTHING).await;
-    // A server that answers the connection but not the request is not passed
-    // over to the next, so the connect bound must stay under the head one.
-    assert!(
-        gateway::proxy::CONNECT < head,
-        "a connect bound above the head one is dead"
-    );
 }
 
 #[tokio::test]
@@ -1433,6 +1649,462 @@ async fn the_query_string_goes_on() {
     let gw = gateway(&[up.addr]).await;
     send(&gw, "GET", "/main/v1/models?limit=2", Some(KEY), "").await;
     assert_eq!(up.seen()[0].path, "/v1/models?limit=2");
+}
+
+/// A model server that writes down each request's first line as it stood
+/// on the wire, read by nothing that could tidy it.
+async fn writes_down() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    keeps(|head| head.lines().next().unwrap_or_default().to_owned()).await
+}
+
+/// [`writes_down`] with the whole head of each request.
+async fn writes_heads() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    keeps(str::to_owned).await
+}
+
+/// A model server that keeps `part` of each request's head.
+async fn keeps(part: fn(&str) -> String) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = lines.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                // What came along of the body is no part of the head.
+                let end = head.find("\r\n\r\n").map_or(head.len(), |at| at + 4);
+                let head = &head[..end];
+                kept.lock().unwrap().push(part(head));
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                          content-length: 2\r\nconnection: close\r\n\r\n{}",
+                    )
+                    .await;
+            });
+        }
+    });
+    (addr, lines)
+}
+
+/// What stands after `/v1/` is a plain path, read raw, decoded once or
+/// decoded twice. The refusal names the double slash, which a person's own
+/// tool sends when its base address ends in a slash.
+#[tokio::test]
+async fn a_path_that_is_not_plain_is_refused_and_no_server_is_asked() {
+    let (server, lines) = writes_down().await;
+    let mut gw = gateway(&[server]).await;
+    let mut sent_on = Vec::new();
+    let mut answers = Vec::new();
+    for rest in [
+        // A dot part, first, in the middle and last.
+        "../other",
+        "models/../../other",
+        "models/..",
+        "./models",
+        "models/.",
+        // The same with the dots, the slash or both escaped.
+        "%2e%2e/other",
+        "%2E%2e/other",
+        ".%2e/other",
+        "..%2fother",
+        "..%2Fother",
+        "models%2f..%2f..%2fother",
+        "%2e%2e%2fother",
+        "%2e/models",
+        // Escaped twice.
+        "%252e%252e/other",
+        "..%252fother",
+        "models/a%252fb",
+        "models/50%25-pruned",
+        "%25%32%65%25%32%65/other",
+        // A percent sign that begins no escape.
+        "%2%65%2%65/other",
+        "models/a%zz",
+        "models/a%",
+        "%u002e%u002e/other",
+        "%+e%+e/other",
+        // A backslash.
+        "..\\other",
+        "models\\..\\..\\other",
+        "..%5cother",
+        "..%5Cother",
+        // An empty part.
+        "/other",
+        "models//x",
+        "models%2f%2fx",
+        "models/%2fx",
+        "models/%2Fdata%2Fllama",
+        "/chat/completions",
+        "models//",
+        "/",
+        "models%2f",
+        "models%2F",
+        "models/%2f",
+        "models%2f/",
+        "../",
+        "models/../",
+        // A part that is empty or dots up to a `;`, a `?` or a `#`, or but
+        // for the spaces around it.
+        "..;/other",
+        "..%20",
+        "%20..%20%20/other",
+        ".%2e%c2%a0/other",
+        "models/%20",
+        "models/;x",
+        ";x/models",
+        "models/%3fx",
+        "%23x/models",
+        "..;a=b/other",
+        "..%3b/other",
+        "..%3fx/other",
+        "..%23x/other",
+        // A control character, and bytes that are not UTF-8.
+        "..%00/other",
+        "..%7f/other",
+        "..%c2%85/other",
+        "models/a%c2%80b",
+        ".%09./other",
+        "models/a%0d%0ab",
+        "%c0%ae%c0%ae/other",
+        "models/a%ff",
+        "models/a%FFb",
+    ] {
+        let asked_before = lines.lock().unwrap().len();
+        let path = format!("/main/v1/{rest}");
+        let resp = send(&gw, "GET", &path, Some(KEY), "").await;
+        let status = resp.status().as_u16();
+        let said = text(resp).await;
+        if let Some(line) = lines.lock().unwrap().get(asked_before) {
+            sent_on.push(line.clone());
+        } else if status != 400 || said != PATH_REFUSAL {
+            answers.push(format!("{rest}: {status} {said}"));
+        }
+    }
+    assert_eq!(sent_on, Vec::<String>::new(), "the server got these");
+    assert_eq!(answers, Vec::<String>::new(), "refused in other words");
+    gw.no_record().await;
+}
+
+const PATH_REFUSAL: &str = r#"{"error":{"message":"the path after /v1/ is read with its escapes decoded and may hold no double slash, no empty, . or .. part, no backslash, no percent sign, no control character and nothing but UTF-8; for a double slash, take the last slash off the base URL","type":"gateway"}}"#;
+
+/// A call that works goes on as it was written, one escaped slash in the
+/// name of a model too: the gateway judges the path and never rewrites it.
+#[tokio::test]
+async fn a_path_under_v1_goes_on_byte_for_byte() {
+    let (server, lines) = writes_down().await;
+    let gw = gateway(&[server]).await;
+    for rest in [
+        "models",
+        "chat/completions",
+        "models/org%2Fname",
+        "models/org%2fname",
+        "models/org/name",
+        "models/org%2Fname%2Fpart",
+        "models/name:tag",
+        "models/name%3Atag",
+        "models/v1.5..final",
+        "models/...",
+        "models/.hidden",
+        "models/a;b",
+        "models/a%20b",
+        "models/caf%C3%A9",
+        "models/@org",
+        // One plain slash at the end.
+        "models/",
+    ] {
+        lines.lock().unwrap().clear();
+        let path = format!("/main/v1/{rest}");
+        let resp = send(&gw, "GET", &path, Some(KEY), "").await;
+        assert_eq!(resp.status(), 200, "{rest}");
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [format!("GET /v1/{rest} HTTP/1.1")],
+            "{rest}"
+        );
+    }
+}
+
+/// A query stays a query: dots and slashes in it name no place, so it goes
+/// on as it was written.
+#[tokio::test]
+async fn a_query_with_dots_and_slashes_stays_the_query() {
+    let (server, lines) = writes_down().await;
+    let gw = gateway(&[server]).await;
+    let query = "after=/../../other&x=%2e%2e%2f&y=a?b\\c&z=%252e";
+    let path = format!("/main/v1/models?{query}");
+    let resp = send(&gw, "GET", &path, Some(KEY), "").await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        *lines.lock().unwrap(),
+        [format!("GET /v1/models?{query} HTTP/1.1")]
+    );
+}
+
+/// The same rule for every method, for a pool whose servers name their
+/// models, and before a byte of the body is read. A caller with no key
+/// gets the 401 it always got.
+#[tokio::test]
+async fn the_path_is_judged_for_every_route_of_a_pool() {
+    let (server, lines) = writes_down().await;
+    let gw = gateway_models(&[(server, Some(&["chat"]))]).await;
+    let body = r#"{"model":"chat"}"#;
+    let mut wrong = Vec::new();
+    for method in [
+        "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE",
+    ] {
+        let resp = send(&gw, method, "/main/v1/../other", Some(KEY), body).await;
+        let status = resp.status().as_u16();
+        let said = text(resp).await;
+        // The answer to a HEAD has no body.
+        let right = if method == "HEAD" { "" } else { PATH_REFUSAL };
+        if status != 400 || said != right {
+            wrong.push(format!("{method}: {status} {said}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    // A body that never comes: the answer does not wait for it.
+    let mut s = TcpStream::connect(gw.addr).await.unwrap();
+    let head = format!(
+        "POST /main/v1/../other HTTP/1.1\r\nhost: gw\r\n\
+         authorization: Bearer {KEY}\r\ncontent-length: 10\r\n\r\n"
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    let mut first = [0; 12];
+    timeout(WAIT_BOUND, s.read_exact(&mut first))
+        .await
+        .expect("an answer before the body")
+        .unwrap();
+    assert_eq!(&first, b"HTTP/1.1 400");
+    let resp = send(&gw, "GET", "/main/v1/../other", None, "").await;
+    assert_eq!(resp.status(), 401);
+    assert_eq!(*lines.lock().unwrap(), Vec::<String>::new());
+}
+
+/// `head` sent as it stands, and all that came back.
+async fn raw(gw: &Gw, head: &str) -> String {
+    let mut s = TcpStream::connect(gw.addr).await.unwrap();
+    s.write_all(head.as_bytes()).await.unwrap();
+    let mut got = Vec::new();
+    timeout(WAIT_BOUND, s.read_to_end(&mut got))
+        .await
+        .expect("the answer ends")
+        .unwrap();
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+/// Neither is a call to a model. The key is asked for first, as for every
+/// method.
+#[tokio::test]
+async fn trace_and_connect_are_refused_and_no_server_is_asked() {
+    let (server, heads) = writes_heads().await;
+    let gw = gateway(&[server]).await;
+    let mut wrong = Vec::new();
+    for method in ["TRACE", "CONNECT"] {
+        for (key, status) in [(KEY, "400"), ("no-key-of-ours", "401")] {
+            let got = raw(
+                &gw,
+                &format!(
+                    "{method} /main/v1/models HTTP/1.1\r\nhost: gw\r\n\
+                     authorization: Bearer {key}\r\nconnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            if !got.starts_with(&format!("HTTP/1.1 {status} ")) {
+                wrong.push(format!("{method} was answered {got:?}, not {status}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(*heads.lock().unwrap(), Vec::<String>::new());
+}
+
+/// The names of the headers in a request's `head`.
+fn names(head: &str) -> Vec<&str> {
+    let lines = head.lines().skip(1);
+    lines.filter_map(|l| Some(l.split_once(':')?.0)).collect()
+}
+
+/// A header that names another path, host or method, or the way the request
+/// came, stays with the gateway, spelled with `-` or with `_`. So do a
+/// cookie and what the caller's own `Connection` names. The caller's other
+/// headers go on. The list of models is asked for in the same way.
+#[tokio::test]
+async fn headers_that_speak_of_the_way_do_not_go_on() {
+    let kept_back = [
+        "x-original-url",
+        "x-original-uri",
+        "x-original-host",
+        "x-original-method",
+        "X_Original_URL",
+        "x-rewrite-url",
+        "x-override-url",
+        "x-http-method-override",
+        "x-http-method",
+        "x-method-override",
+        "x-http-host-override",
+        "x-host",
+        "x-envoy-original-dst-host",
+        "x-envoy-original-path",
+        "forwarded",
+        "x-forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-path",
+        "x-forwarded-port",
+        "x-forwarded-prefix",
+        "x-forwarded-proto",
+        "x-forwarded-server",
+        "x-forwarded-uri",
+        "X_Forwarded_Host",
+        "x-real-ip",
+        "SCRIPT_NAME",
+        "path-info",
+        "via",
+        "cookie",
+        "max-forwards",
+        "x-named-one",
+        "x-named-two",
+        "x-named-three",
+    ];
+    let goes_on = ["x-session-affinity", "traceparent", "x-trace", "user-agent"];
+    let mut head =
+        format!("GET /main/v1/models HTTP/1.1\r\nhost: gw\r\nauthorization: Bearer {KEY}\r\n");
+    for name in kept_back.iter().chain(&goes_on) {
+        head.push_str(&format!("{name}: 1\r\n"));
+    }
+    head.push_str(
+        "connection: close, X-Named-One\r\nconnection: x-named-two\r\n\
+         connection: \u{e9}, x-named-three\r\n\r\n",
+    );
+    for models in [None, Some(&["chat"][..])] {
+        let (server, heads) = writes_heads().await;
+        let gw = gateway_models(&[(server, models)]).await;
+        raw(&gw, &head).await;
+        let heads = heads.lock().unwrap();
+        assert_eq!(heads.len(), 1, "the server is asked once");
+        let got = names(&heads[0]);
+        let went: Vec<_> = kept_back
+            .iter()
+            .filter(|n| got.contains(&n.to_lowercase().as_str()))
+            .collect();
+        assert_eq!(went, Vec::<&&str>::new(), "the server got these");
+        let lost: Vec<_> = goes_on.iter().filter(|n| !got.contains(n)).collect();
+        assert_eq!(lost, Vec::<&&str>::new(), "the server did not get these");
+    }
+}
+
+/// An API key header whose value is the key the call came with, bare or as a
+/// bearer, stays with the gateway. Any other value of these headers goes on
+/// as it came.
+#[tokio::test]
+async fn an_api_key_header_with_the_callers_key_stays_here() {
+    let (server, heads) = writes_heads().await;
+    let gw = gateway(&[server]).await;
+    let ask = async |lines: &str| {
+        let head = format!(
+            "GET /main/v1/models HTTP/1.1\r\nhost: gw\r\nauthorization: Bearer {KEY}\r\n\
+             {lines}connection: close\r\n\r\n"
+        );
+        raw(&gw, &head).await;
+        let head = heads.lock().unwrap().pop().expect("the server is asked");
+        let mut got: Vec<String> = head
+            .lines()
+            .skip(1)
+            .filter(|l| {
+                !l.is_empty() && !l.starts_with("host:") && !l.starts_with("authorization:")
+            })
+            .map(str::to_owned)
+            .collect();
+        got.sort_unstable();
+        got
+    };
+    for name in ["x-api-key", "api-key", "X_Api_Key", "API_KEY"] {
+        for value in [
+            KEY.to_owned(),
+            format!("Bearer {KEY}"),
+            format!("Bearer  {KEY} "),
+        ] {
+            let got = ask(&format!("{name}: {value}\r\n")).await;
+            assert_eq!(got, Vec::<String>::new(), "{name}: {value}");
+        }
+        let low = name.to_lowercase();
+        for value in [
+            "a-key-of-their-own".to_owned(),
+            "Bearer a-key-of-their-own".to_owned(),
+            format!("{KEY}x"),
+            format!("x{KEY}"),
+            KEY[1..].to_owned(),
+            KEY.to_uppercase(),
+            "\u{e9}".to_owned(),
+            String::new(),
+        ] {
+            let got = ask(&format!("{name}: {value}\r\n")).await;
+            assert_eq!(got, [format!("{low}: {value}")]);
+        }
+        let got = ask(&format!("{name}: one\r\n{name}: {KEY}\r\n{name}: two\r\n")).await;
+        assert_eq!(got, [format!("{low}: one"), format!("{low}: two")]);
+        let got = ask(&format!("{name}: one\r\nconnection: {name}\r\n")).await;
+        assert_eq!(got, Vec::<String>::new(), "{name}, named by Connection");
+    }
+}
+
+/// The usage is read from the answer, so no spelling of the header that
+/// asks for a packed one goes on.
+#[tokio::test]
+async fn no_spelling_of_accept_encoding_goes_on() {
+    let (server, heads) = writes_heads().await;
+    let gw = gateway(&[server]).await;
+    for name in ["accept-encoding", "Accept_Encoding"] {
+        let head = format!(
+            "GET /main/v1/models HTTP/1.1\r\nhost: gw\r\nauthorization: Bearer {KEY}\r\n\
+             {name}: gzip\r\nconnection: close\r\n\r\n"
+        );
+        raw(&gw, &head).await;
+        let head = heads.lock().unwrap().pop().expect("the server is asked");
+        assert!(!head.contains("gzip"), "{head}");
+    }
+}
+
+/// What the caller's `Connection` names takes away the caller's own headers
+/// alone. What the gateway sets itself, the server's token before all, goes
+/// on whatever is named.
+#[tokio::test]
+async fn connection_takes_nothing_of_the_gateways_own() {
+    let (server, heads) = writes_heads().await;
+    let gw = gateway(&[server]).await;
+    let body = r#"{"model":"chat"}"#;
+    let head = format!(
+        "POST /main/v1/chat/completions HTTP/1.1\r\nhost: gw\r\n\
+         authorization: Bearer {KEY}\r\ncontent-length: {}\r\n\
+         connection: Authorization, host,content-length\r\n\
+         connection: close, transfer-encoding, , no good\r\n\r\n{body}",
+        body.len()
+    );
+    let got = raw(&gw, &head).await;
+    assert!(got.starts_with("HTTP/1.1 200 "), "{got}");
+    let heads = heads.lock().unwrap();
+    let mut lines: Vec<&str> = heads[0].lines().skip(1).filter(|l| !l.is_empty()).collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            format!("authorization: Bearer {TOKEN}"),
+            format!("content-length: {}", body.len()),
+            format!("host: {server}"),
+        ]
+    );
 }
 
 // --- What is in flight ----------------------------------------------------------

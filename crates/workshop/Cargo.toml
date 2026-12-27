@@ -8,10 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 # tests/it runs again as one binary through its own entry below; autotests
-# stays off so only the named targets build. Four of its files stand out of
-# the module list in tests/it/main.rs, each named there with its laws:
-# serve, obeya_api and obeya_routes come with tehas-app/tehas-industry#2921,
-# ticket_page with tehas-app/tehas-industry#2934.
+# stays off so only the named targets build.
 autotests = false
 [[bin]]
 name = "industry-workshop"
@@ -28,7 +25,6 @@ path = "tests/it/main.rs"
 [dependencies]
 # The settings clone's git words, from their owner (#1978).
 argv-owners = { path = "../argv-owners" }
-askama.workspace = true
 # The route table answers the site arms (web.rs, #2090); the dependency
 # entry is the workspace's (#2091).
 axum.workspace = true
@@ -38,7 +34,6 @@ base64.workspace = true
 bounded = { path = "../bounded" }
 bytes.workspace = true
 chrono.workspace = true
-model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
 # The drop from root in main.rs: the user's identity, and the calls that
 # shed it. Only the features those live behind.
@@ -55,6 +50,11 @@ workshop-sync = { path = "../workshop-sync" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+# The pages and what they are drawn from; only src/ui.rs names these two.
+interface-model.workspace = true
+interface-pages.workspace = true
+# The socket systemd hands over for the Interface's program (src/inside/).
+listenfd.workspace = true
 mcp = { path = "../mcp" }
 queue = { path = "../queue" }
 serde.workspace = true
@@ -68,28 +68,29 @@ tokio.workspace = true
 # The route table is called as a tower service (web.rs).
 tower-service.workspace = true
 site = { path = "../site" }
-zip.workspace = true
-quick-xml.workspace = true
-calamine.workspace = true
-pdf-extract.workspace = true
+# The one list of the characters that a person cannot see (web/held.rs).
+ticket-text = { path = "../ticket-text" }
 
 [dev-dependencies]
-# The tests read the clock (chrono::Utc::now), which the library does not.
-chrono.workspace = true
 # The route snapshots decode a gzip answer to its plain bytes.
 flate2.workspace = true
 gate-client = { path = "../gate-client" }
+# The Interface's program, started beside a real App, and the seam its test
+# sign-in stands in for (tests/it/inside.rs). Its client of the socket reads
+# the real answers (tests/it/inside_reads.rs).
+interface-auth.workspace = true
+interface-inside.workspace = true
+# Its table of the core's routes, which tests/it/inside_routes.rs walks.
+interface-pages = { workspace = true, features = ["unstable-routes"] }
+interface-program.workspace = true
 millwright = { path = "../millwright" }
 # The serve laws boot the program over the seam's test host, whose rows
 # file and sockets the hidden `--adapter-rows` names.
 port-site = { path = "../port-site", features = ["testing"] }
 rusqlite.workspace = true
-serde.workspace = true
 # The agent's law runs the skill's scripts with the settings file that
 # industry workshop create writes for the agent, its one writer.
 service-containers = { path = "../service-containers" }
-# The prototype's oracle kit is checked against its hash list.
-sha2.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # A paused clock for the listener's times.
 tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "body": {
+    "account": "1",
+    "code_host": "github.com",
+    "login": "jules",
+    "can_read": true,
+    "can_file": true,
+    "visibility": "private",
+    "allowed": false
+  }
+}

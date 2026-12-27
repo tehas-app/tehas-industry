@@ -336,7 +336,14 @@ fn annex_line(a: &wire::Annex, now: Seconds) -> String {
         Some(at) => format!("view list {} old", ago(now - at)),
         None => "no view list read".to_owned(),
     };
-    format!("{}: {on}; {release}{plugins}; {reached}; {list}", a.name)
+    let door = match &a.door_fault {
+        Some(why) => format!("; door shut: {why}"),
+        None => String::new(),
+    };
+    format!(
+        "{}: {on}; {release}{plugins}; {reached}; {list}{door}",
+        a.name
+    )
 }
 
 /// The view for a person, read at `now`: the same view `--json` prints.

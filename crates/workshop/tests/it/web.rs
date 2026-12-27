@@ -19,7 +19,7 @@ use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::Store;
 
 use crate::support::{
-    Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, frame_path, item, padded, seconds_now,
+    Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, frame_path, item, padded, page_file, seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -34,7 +34,7 @@ fn dir() -> TestDir {
 }
 
 /// Epic #1 with parts #2 and #3; loose #9 and #10.
-fn view() -> View {
+pub fn view() -> View {
     let mut epics = BTreeMap::new();
     epics.insert(
         1,
@@ -284,6 +284,27 @@ impl Server {
     }
 }
 
+/// Where nobody signs in, a message under a key is said once, and its row
+/// names nobody.
+#[tokio::test]
+async fn without_sign_in_a_message_under_a_key_is_said_once() {
+    let s = server().await;
+    let path = format!("/api/{FACTORY}/say");
+    for (key, said) in [("k-1", 1), ("k-1", 1), ("k-2", 2)] {
+        let body = json!({"text": "start epic 1", "key": key});
+        let (status, v) = s.ask("POST", &path, Some("w1"), Some(body)).await;
+        assert_eq!(status, 200, "{v}");
+        let lines = s.lines().into_iter().filter(|l| l.kind == Kind::Admin);
+        let from: Vec<_> = lines.map(|l| l.from).collect();
+        assert_eq!(from, vec![None; said], "{key}");
+    }
+    let db = rusqlite::Connection::open(&s.db).unwrap();
+    let mut q = db.prepare("SELECT login FROM said_keys").unwrap();
+    let rows = q.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    let whose: Vec<_> = rows.map(Result::unwrap).collect();
+    assert_eq!(whose, ["", ""]);
+}
+
 struct Stream {
     body: Incoming,
     buf: String,
@@ -352,7 +373,7 @@ fn feed(s: &Server, text: &str) {
 }
 
 /// A report that names two waits, as the skill teaches the model to write it.
-fn report() -> &'static str {
+pub(crate) fn report() -> &'static str {
     "2 pushes, 1 merged.\n\nWhat waits:\n\n\
      - #1260 https://github.com/o/r/pull/1260 Read and merge, or restart? choices: Read and merge | Leave it\n\
      - #1207 https://github.com/o/r/issues/1207 Name the findings backlog. choices:\n\n\
@@ -396,6 +417,31 @@ async fn the_deck_is_served_and_a_press_takes_its_row() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v.as_array().unwrap().len(), 1, "{body}");
     assert_eq!(v[0]["issue"], 1207);
+}
+
+/// A press that names the question its row showed takes that row alone: one
+/// that asks something else by now stays, and nobody takes control.
+#[tokio::test]
+async fn the_press_of_a_row_that_asks_something_else_is_refused() {
+    let s = crate::web::server().await;
+    feed(&s, report());
+    let path = format!("/api/{FACTORY}/waits");
+    let rows = async || {
+        let (_, body) = s.ask("GET", &path, Some("v1"), None).await;
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let shown = rows().await[0]["question"].clone();
+    for (question, status) in [(json!("Merge it now?"), 409), (json!(7), 400), (shown, 200)] {
+        let body = json!({"issue": 1260, "question": question});
+        let (got, body) = s.ask("POST", &path, Some("v1"), Some(body)).await;
+        assert_eq!(got, status, "{question}: {body}");
+        let left = if status == 200 { 1 } else { 2 };
+        assert_eq!(rows().await.as_array().unwrap().len(), left, "{question}");
+    }
+    // A row that is gone is answered as before.
+    let body = json!({"issue": 1260, "question": "Merge it now?"});
+    let (got, _) = s.ask("POST", &path, Some("v1"), Some(body)).await;
+    assert_eq!(got, 200);
 }
 
 /// A stored deck row the store cannot read is a failure, not a report that
@@ -1195,7 +1241,7 @@ async fn say_with_a_bad_viewer_is_400() {
 async fn queue_cli_posts_move() {
     let s = server().await;
     let home = testing::TestDir::new("workshop-home");
-    let queue = || tokio::process::Command::from(crate::program::workshop(&home));
+    let queue = || tokio::process::Command::from(crate::program::queue(&home));
     let out = queue()
         .args(["queue", FACTORY, &pin9(0).to_string()])
         .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
@@ -1265,7 +1311,7 @@ async fn queue_cli_says_a_refusal_s_title() {
         s.write_all(answer.as_bytes()).await.unwrap();
     });
     let home = testing::TestDir::new("workshop-home");
-    let out = tokio::process::Command::from(crate::program::workshop(&home))
+    let out = tokio::process::Command::from(crate::program::queue(&home))
         .args(["queue", FACTORY, &pin9(0).to_string()])
         .env("INDUSTRY_WORKSHOP_LISTEN", addr.to_string())
         .output()
@@ -1281,7 +1327,7 @@ async fn queue_cli_says_a_refusal_s_title() {
 async fn queue_cli_fails_closed() {
     let home = testing::TestDir::new("workshop-home");
     let run = |args: &[&str], listen: Option<&str>| {
-        let mut c = crate::program::workshop(&home);
+        let mut c = crate::program::queue(&home);
         c.args(args).env_remove("INDUSTRY_WORKSHOP_LISTEN");
         if let Some(l) = listen {
             c.env("INDUSTRY_WORKSHOP_LISTEN", l);
@@ -1330,58 +1376,98 @@ async fn signed_server() -> (Server, Arc<Auth>, String, Person) {
     (s, auth, format!("industry_session={id}"), jules)
 }
 
+/// The site of a private repository that `person` may read.
+fn read_by(person: &Person) -> Arc<dyn tehas_ports::Site> {
+    let world = tehas_ports::fake::World::new()
+        .with_account(
+            &person.login,
+            tehas_ports::AccountKind::Person,
+            tehas_ports::Standing::Read,
+        )
+        .person(person.key(), &person.login)
+        .private();
+    Arc::new(tehas_ports::fake::FakeSite::new(&world))
+}
+
+/// Makes `site` the one that says who may read the factory's repository. The
+/// factory has no ticket pages.
+fn reads_of(s: &Server, site: Arc<dyn tehas_ports::Site>) {
+    listed_with(s, Vec::new(), site);
+}
+
+/// [`reads_of`], the factory taking work from jules, as a pull asks.
+fn pulls_of(s: &Server, site: Arc<dyn tehas_ports::Site>) {
+    listed_with(s, vec![setup_of(&["jules"])], site);
+}
+
+/// The setup of a factory that takes work from `listed`.
+fn setup_of(listed: &[&str]) -> workshop_sync::ticket_chat::Setup {
+    workshop_sync::ticket_chat::Setup {
+        factory: FACTORY.into(),
+        repo: "acme/acme-web".into(),
+        tickets: settings::Tickets::Managed,
+        markers: listed.iter().map(|n| (*n).to_owned()).collect(),
+        machine: Default::default(),
+    }
+}
+
+fn listed_with(
+    s: &Server,
+    setups: Vec<workshop_sync::ticket_chat::Setup>,
+    site: Arc<dyn tehas_ports::Site>,
+) {
+    s.app.set_known(workshop_sync::Known {
+        factories: [FACTORY.to_string()].into(),
+        repos: BTreeMap::from([(FACTORY.to_string(), "acme/acme-web".to_string())]),
+        endpoints: Vec::new(),
+    });
+    s.app
+        .keep_tickets(setups, BTreeMap::from([(FACTORY.to_owned(), site)]));
+}
+
 /// Nobody who is not signed in learns by a page or a press which factories
 /// there are: a name the workshop knows, whose repository is private, and one
 /// it does not know are answered alike.
 #[tokio::test]
 async fn signed_out_a_name_that_is_known_is_answered_as_one_that_is_not() {
     let (s, _, _, jules) = signed_server().await;
-    let world = tehas_ports::fake::World::new()
-        .private()
-        .person(jules.key(), "jules");
-    let site: Arc<dyn tehas_ports::Site> = Arc::new(tehas_ports::fake::FakeSite::new(&world));
+    let site = read_by(&jules);
+    reads_of(&s, Arc::clone(&site));
     let sites = BTreeMap::from([(FACTORY.to_owned(), site)]);
-    s.app.set_known(workshop_sync::Known {
-        factories: [FACTORY.to_string()].into(),
-        repos: BTreeMap::from([(FACTORY.to_string(), "acme/acme-web".to_string())]),
-        endpoints: Vec::new(),
-    });
-    s.app.keep_tickets(Vec::new(), sites.clone());
     s.app.read_public_words(&sites).await;
-    let asks = [
-        ("GET", LANDING, "/factory/{f}"),
-        ("GET", LANDING, "/factory/{f}/milestones"),
-        ("GET", LANDING, "/factory/{f}/milestones.json"),
-        ("GET", LANDING, "/factory/{f}/releases"),
-        ("GET", LANDING, "/factory/{f}/releases.json"),
-        ("GET", LANDING, "/factory/{f}/usage.json"),
-        ("GET", LANDING, "/factory/{f}/live"),
-        ("GET", LANDING, "/f/{f}/t/9"),
-        ("GET", LANDING, "/chat/{f}"),
-        ("GET", LANDING, "/api/{f}/ticket/9"),
-        ("GET", LANDING, "/v/obeya/board?factory={f}"),
-        ("GET", CHAT, "/{f}/ticket/9"),
-        ("GET", CHAT, "/chat/{f}"),
-        ("GET", CHAT, "/api/{f}/ticket/9"),
-        ("GET", CHAT, "/api/{f}/lines"),
-        ("GET", CHAT, "/api/{f}/events"),
-        ("GET", CHAT, "/api/{f}/queue"),
-        ("GET", CHAT, "/api/{f}/waits"),
-        ("POST", LANDING, "/factory/{f}/milestones"),
-        ("POST", LANDING, "/api/{f}/ticket/9/act"),
-        ("POST", LANDING, "/api/{f}/ticket/9/say"),
-        ("POST", CHAT, "/api/{f}/ticket/9/act"),
-        ("POST", CHAT, "/api/{f}/ticket/9/say"),
-        ("POST", CHAT, "/api/{f}/say"),
-        ("POST", CHAT, "/api/{f}/waits"),
-        ("POST", CHAT, "/api/{f}/queue"),
-        ("POST", CHAT, "/api/{f}/control"),
+    let pages = [
+        (LANDING, "/factory/{f}"),
+        (LANDING, "/factory/{f}/milestones"),
+        (LANDING, "/factory/{f}/milestones.json"),
+        (LANDING, "/factory/{f}/releases"),
+        (LANDING, "/factory/{f}/releases.json"),
+        (LANDING, "/factory/{f}/usage.json"),
+        (LANDING, "/factory/{f}/live"),
+        (LANDING, "/f/{f}/t/9"),
+        (LANDING, "/chat/{f}"),
+        (LANDING, "/api/{f}/ticket/9"),
+        (LANDING, "/v/obeya/board?factory={f}"),
+        (CHAT, "/{f}/ticket/9"),
+        (CHAT, "/chat/{f}"),
+        (CHAT, "/api/{f}/ticket/9"),
+        (CHAT, "/api/{f}/lines"),
+        (CHAT, "/api/{f}/events"),
+        (CHAT, "/api/{f}/queue"),
+        (CHAT, "/api/{f}/waits"),
     ];
+    let presses = workshop::web::App::presses().filter_map(|(site, shape)| match site {
+        "landing" => Some((LANDING, shape)),
+        "chat" => Some((CHAT, shape)),
+        // A host site names its factory by its own address.
+        _ => None,
+    });
+    let asks = pages.map(|(host, shape)| ("GET", host, shape));
+    let asks = asks.into_iter().chain(presses.map(|(h, p)| ("POST", h, p)));
     let mut wrong = Vec::new();
     for (method, host, shape) in asks {
         let mut answers = Vec::new();
         for name in [FACTORY, "nowhere"] {
-            let path = shape.replace("{f}", name);
+            let path = shape.replace("{f}", name).replace("{n}", "9");
             let (status, body) = unsigned(&s, method, host, &path).await;
             answers.push((status, body.replace(name, "{f}")));
         }
@@ -1635,7 +1721,7 @@ async fn the_frame_page_is_only_on_the_landing_site() {
 fn queue_cli_names_a_bad_move() {
     let home = testing::TestDir::new("workshop-home");
     let stderr = |m: &str| {
-        let out = crate::program::workshop(&home)
+        let out = crate::program::queue(&home)
             .args(["queue", FACTORY, m])
             .env("INDUSTRY_WORKSHOP_LISTEN", "127.0.0.1:9")
             .output()
@@ -1669,7 +1755,7 @@ fn queue_cli_names_a_bad_move() {
 
 const INDUSTRY: &str = "industry.example.org";
 
-fn managed(release: bool) -> workshop_sync::milestones::Setup {
+pub(crate) fn managed(release: bool) -> workshop_sync::milestones::Setup {
     workshop_sync::milestones::Setup {
         factory: FACTORY.to_owned(),
         repo: "acme/acme-web".to_owned(),
@@ -1695,7 +1781,7 @@ impl Server {
     }
 }
 
-fn milestone_view(release: bool) -> workshop_sync::milestones::View {
+pub(crate) fn milestone_view(release: bool) -> workshop_sync::milestones::View {
     let m = |number, title: &str| workshop_sync::milestones::Milestone {
         number,
         title: title.to_owned(),
@@ -1831,13 +1917,7 @@ async fn in_world(
         FACTORY.to_owned(),
         Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
     )]);
-    let setup = listed.map(|names| workshop_sync::ticket_chat::Setup {
-        factory: FACTORY.into(),
-        repo: "acme/acme-web".into(),
-        tickets: settings::Tickets::Managed,
-        markers: names.iter().map(|n| (*n).to_owned()).collect(),
-        machine: Default::default(),
-    });
+    let setup = listed.map(setup_of);
     s.app
         .keep_tickets(setup.into_iter().collect(), sites.clone());
     // The word that opens the pages to anybody is read ahead of them.
@@ -1906,7 +1986,8 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
 /// view answers the signed-in person alone.
 #[tokio::test]
 async fn signed_out_no_page_names_a_factory() {
-    let (s, _, cookie, _) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
+    reads_of(&s, read_by(&jules));
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     s.app.milestones_read(FACTORY, Ok(pressed_view()));
@@ -1921,9 +2002,9 @@ async fn signed_out_no_page_names_a_factory() {
     }
     let (_, _, page) = shell_get(&s, LANDING, "/room", &cookie).await;
     assert!(page.contains(&named), "signed in: {page}");
-    // Releases of a factory the workshop holds no repository for: the
-    // sign-in's gate answers the signed-out visitor, page and JSON both,
-    // and tells no name; the frame answers the signed-in person.
+    // Releases of a private repository: the sign-in's gate answers the
+    // signed-out visitor, page and JSON both, and tells no name; the frame
+    // answers the signed-in person.
     let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", "").await;
     assert_eq!(status, 200, "{page}");
     assert!(page.contains("/auth/signin?back="), "{page}");
@@ -1973,15 +2054,15 @@ async fn a_labels_factory_has_no_milestones_view() {
 /// reaches them: current 0.9 (#1), next 0.10 (#2) and the backlog 0.11
 /// (#3), tagged 0.9.1, and epic #40 with its parts #41 and #42; jules
 /// signed in. The sites over `inner`, the World's site or a faulty one.
-fn milestones_world(
+pub(crate) fn milestones_world(
     jules: &Person,
     inner: impl FnOnce(&tehas_ports::fake::World) -> Arc<dyn tehas_ports::Site>,
 ) -> (tehas_ports::fake::World, workshop_sync::milestones::Sites) {
     use tehas_ports::{AccountKind, Standing, TicketKey};
     // jules is known to the World by the key of their own session.
     let world = tehas_ports::fake::World::new()
-        .with_account("jules", AccountKind::Person, Standing::Write)
-        .person(jules.key(), "jules");
+        .with_account(&jules.login, AccountKind::Person, Standing::Write)
+        .person(jules.key(), &jules.login);
     world.put_file("main", "Cargo.toml", b"version = \"0.9.1\"\n");
     let head = world.head("main").unwrap();
     world.clone().tag("v0.9.1", &head);
@@ -2033,7 +2114,7 @@ async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
     let (world, sites) = milestones_world(&jules, |w| {
         Arc::new(tehas_ports::fake::FakeSite::new(w)) as _
     });
-    in_public(&s, &jules).await;
+    pulls_of(&s, sites.person.clone().unwrap());
     s.app.keep_milestones(
         vec![managed(false)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -2074,7 +2155,7 @@ async fn a_release_pressed_by_a_person_who_may_not_write_asks_for_no_pass() {
     let (world, sites) = milestones_world(&jules, |w| {
         Arc::new(tehas_ports::fake::FakeSite::new(w)) as _
     });
-    in_public(&s, &jules).await;
+    pulls_of(&s, sites.person.clone().unwrap());
     s.app.keep_milestones(
         vec![managed(true)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -2089,10 +2170,14 @@ async fn a_release_pressed_by_a_person_who_may_not_write_asks_for_no_pass() {
     assert_eq!(status, 200, "{body}");
     assert!(wanted().await);
     let wrote = world.wrote().len();
-    world
-        .clone()
-        .with_account(&jules.login, AccountKind::Person, Standing::Read);
-    for action in ["patch", "release"] {
+    for (standing, action) in [
+        (Standing::Read, "patch"),
+        (Standing::Read, "release"),
+        (Standing::Triage, "patch"),
+        (Standing::Triage, "release"),
+    ] {
+        let known = world.clone();
+        known.with_account(&jules.login, AccountKind::Person, standing);
         let (status, body) = milestones_press(&s, &cookie, json!({"action": action})).await;
         assert_eq!(status, 409, "{action}: {body}");
         let why = "Your account cannot merge in this repository.";
@@ -2222,7 +2307,7 @@ async fn a_signed_out_milestones_press_ends_the_session() {
                 .on(Op::Tickets(TicketsOp::SetTarget), Fault::SignedOut),
         ) as _
     });
-    in_public(&s, &jules).await;
+    pulls_of(&s, sites.person.clone().unwrap());
     s.app.keep_milestones(
         vec![managed(false)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -2256,7 +2341,7 @@ async fn a_milestones_press_whose_app_is_refused_leaves_the_person_signed_in() {
                 .times(1),
         ) as _
     });
-    in_public(&s, &jules).await;
+    pulls_of(&s, sites.person.clone().unwrap());
     s.app.keep_milestones(
         vec![managed(false)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -2269,6 +2354,47 @@ async fn a_milestones_press_whose_app_is_refused_leaves_the_person_signed_in() {
     assert!(world.wrote().is_empty());
     let (status, body) = milestones_press(&s, &cookie, press).await;
     assert_eq!(status, 200, "{body}");
+}
+
+/// A Milestones press that fails once it has begun, or whose write may have
+/// been made, is a 502 that says so and where to look: never a refusal. A
+/// sign-in that ended on the way ends the session, which the next press says.
+#[tokio::test]
+async fn a_milestones_press_that_began_is_no_refusal() {
+    use tehas_ports::Refusal;
+    use tehas_ports::fake::{Fault, Faulty, Op, TicketsOp};
+    // The fault, after how many writes it comes, and how many were made.
+    for (fault, after, made) in [
+        (Fault::SignedOut, 1, 1),
+        (Fault::Forbidden, 2, 2),
+        (Fault::Refused(Refusal::Invalid), 1, 1),
+        (Fault::Timeout, 1, 1),
+        (Fault::TimeoutMaybe { applied: true }, 0, 1),
+        (Fault::Malformed, 0, 0),
+    ] {
+        let (s, auth, cookie, jules) = signed_server().await;
+        let (world, sites) = milestones_world(&jules, |w| {
+            Arc::new(
+                Faulty::new(tehas_ports::fake::FakeSite::new(w))
+                    .on(Op::Tickets(TicketsOp::SetTarget), fault)
+                    .after(after),
+            ) as _
+        });
+        pulls_of(&s, sites.person.clone().unwrap());
+        s.app.keep_milestones(
+            vec![managed(false)],
+            BTreeMap::from([(FACTORY.to_owned(), sites)]),
+        );
+        let press = json!({"action": "pull", "epic": 40, "into": "next"});
+        let (status, body) = milestones_press(&s, &cookie, press).await;
+        assert_eq!(status, 502, "{fault:?}: {body}");
+        for says in ["It is not known how much", "Look at the milestones"] {
+            assert!(body.contains(says), "{fault:?}: {body}");
+        }
+        assert_eq!(world.wrote().len(), made, "{fault:?}");
+        let ended = auth.person(Some(&cookie), net::now()).is_none();
+        assert_eq!(ended, fault == Fault::SignedOut, "{fault:?}");
+    }
 }
 
 /// A pass that failed (a spent budget, an outage) leaves the last view it
@@ -2376,7 +2502,7 @@ fn held_back_says_why_a_held_issue_does_not_start() {
 /// chat's note cannot say different things.
 #[test]
 fn the_page_holds_the_queues_words_for_each_reason() {
-    let js = include_str!("../../assets/industry-chat-queue.model.js");
+    let js = page_file("industry-chat-queue.model.js");
     for why in [
         Unnamed::NoMarker,
         Unnamed::Edited,
@@ -2622,7 +2748,8 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
 
 #[tokio::test]
 async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
-    let (s, _, cookie, _) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
+    reads_of(&s, read_by(&jules));
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     let (status, _, page) = raw(
@@ -2639,13 +2766,13 @@ async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
     // (the shell's address is pinned in ticket_page.rs).
     assert!(page.contains("data-tickets=\"\""), "{page}");
     assert!(!page.contains("/host/ticket"), "{page}");
-    let js = include_str!("../../assets/milestones.js");
+    let js = page_file("milestones.js");
     assert!(js.contains("? tickets + n"), "{js}");
     assert!(
         js.contains(": \"https://github.com/\" + repo + \"/issues/\" + n"),
         "{js}"
     );
-    let js = include_str!("../../assets/industry-chat-queue.model.js");
+    let js = page_file("industry-chat-queue.model.js");
     assert!(js.contains("f.tickets ? f.tickets + n"));
     // Pull requests stay on GitHub.
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
@@ -2663,13 +2790,22 @@ const SIGNIN_TOKEN: &str = "gho_jules_signin_session";
 /// true end. Never a web stub: nothing listens, no request rides, and a
 /// code it was not given is refused before anything is answered.
 #[derive(Clone, Default)]
-struct CredPort {
+pub(crate) struct CredPort {
     /// Each call the port took: the code, and the back it was traded
     /// under.
     asked: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// The login and the token of who signs in, where it is not jules.
+    who: Option<(&'static str, &'static str)>,
 }
 
 impl CredPort {
+    pub(crate) fn of(login: &'static str, token: &'static str) -> CredPort {
+        CredPort {
+            who: Some((login, token)),
+            ..CredPort::default()
+        }
+    }
+
     fn asked(&self) -> Vec<(String, String)> {
         self.asked.lock().unwrap().clone()
     }
@@ -2705,16 +2841,17 @@ impl tehas_ports::Credentials for CredPort {
             // `signin/exchange` refuses it.
             return Err(tehas_ports::Outcome::Forbidden);
         }
+        let (login, token) = self.who.unwrap_or(("jules", SIGNIN_TOKEN));
         let mut account = tehas_ports::Account::new(
             tehas_ports::Realm::CodeHost,
-            tehas_ports::Login::new("jules"),
+            tehas_ports::Login::new(login),
             tehas_ports::AccountKind::Person,
         );
         account.id = Some(tehas_ports::AccountId::new("7"));
         Ok(tehas_ports::SignedIn::new(
             account,
             tehas_ports::Token::new(
-                tehas_ports::Secret::new(SIGNIN_TOKEN),
+                tehas_ports::Secret::new(token),
                 tehas_ports::At::new(4_000_000_000),
             ),
         ))
@@ -2729,11 +2866,15 @@ impl tehas_ports::Credentials for CredPort {
 
 /// Opens that port again for each trade: one instance per call, as the
 /// row's console socket is one connection per call.
-struct CredOpener(CredPort);
+pub(crate) struct CredOpener(pub(crate) CredPort);
 
 impl workshop::web::CredentialOpener for CredOpener {
     fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
         Ok(Box::new(self.0.clone()))
+    }
+
+    fn home_row(&self) -> workshop::web::HomeRow {
+        workshop::web::HomeRow::Takes
     }
 }
 
@@ -2861,6 +3002,10 @@ impl workshop::web::CredentialOpener for GatedOpener {
         self.held.fetch_sub(1, SeqCst);
         assert!(!self.breaks.load(SeqCst), "the test's own panic");
         Ok(Box::new(self.port.clone()))
+    }
+
+    fn home_row(&self) -> workshop::web::HomeRow {
+        workshop::web::HomeRow::Takes
     }
 }
 
@@ -3365,7 +3510,7 @@ async fn the_landing_site_serves_the_shells_pages() {
     );
     let (status, _, page) = shell_get(&s, LANDING, "/room", "").await;
     assert_eq!(status, 200, "{page}");
-    assert!(page.contains("Obeya's room"), "{page}");
+    assert!(page.contains("An annex keeps the room."), "{page}");
     assert!(
         page.contains("aria-current=\"page\" href=\"/room\">Room</a>"),
         "{page}"
@@ -3381,7 +3526,8 @@ async fn the_landing_site_serves_the_shells_pages() {
 /// of the shell's. The bar names the person and offers no Sign in.
 #[tokio::test]
 async fn signed_in_the_landing_site_leads_chat_to_the_chat_site() {
-    let (s, _, cookie, _) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
+    reads_of(&s, read_by(&jules));
     let (status, location, _) = shell_get(&s, LANDING, "/chat", &cookie).await;
     assert_eq!(
         (status, location.as_str()),
@@ -3411,12 +3557,9 @@ async fn the_chat_site_a_redirect_names_keeps_the_settings_port() {
         origin: "http://industry.example.org:8490".into(),
     }));
     s.app.sign_in_with(Arc::clone(&auth));
-    let id = auth
-        .session_for(
-            Person::new("jules".into(), "gho_secret".into()),
-            seconds_now(),
-        )
-        .unwrap();
+    let jules = Person::new("jules".into(), "gho_secret".into());
+    reads_of(&s, read_by(&jules));
+    let id = auth.session_for(jules, seconds_now()).unwrap();
     let cookie = format!("industry_session={id}");
     let (status, location, body) =
         shell_get(&s, "industry.example.org:8490", "/chat/acme-web", &cookie).await;
@@ -3451,7 +3594,8 @@ async fn the_chat_site_answers_its_tab_addresses() {
 async fn the_web_server_serves_within_its_limits() {
     use net::{HEAD_TIME, IDLE_TIME};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (s, _, cookie, _) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
+    in_public(&s, &jules).await;
     let soon = Duration::from_secs(3);
     let mut stream = TcpStream::connect(s.addr).await.unwrap();
     let ask = format!(
@@ -3501,6 +3645,7 @@ const OK: &str = "HTTP/1.1 200 OK\r\n";
 /// sign-in and the health go on, and somebody signed in has a stream.
 #[tokio::test]
 async fn streams_with_no_session_leave_the_others_their_places() {
+    testing::needs_files(2048);
     let (s, auth, cookie, jules) = signed_server().await;
     in_public(&s, &jules).await;
     s.app.sign_in_via("client-id".into());
@@ -3565,6 +3710,87 @@ async fn streams_with_no_session_leave_the_others_their_places() {
         }
     }
     panic!("only {} places came back", again.len());
+}
+
+/// The streams of one account have a number of their own, however many browsers
+/// it is signed in with. With as many asked for as the web server takes
+/// connections, the sign-in and the pages answer the others, and each of them
+/// has streams.
+#[tokio::test]
+async fn the_streams_of_one_account_leave_the_others_their_places() {
+    testing::needs_files(2048);
+    let (s, auth, _, jules) = signed_server().await;
+    let person = |login: &str, account: &str| {
+        Person::signed_in(login.into(), account.into(), "made-up".into(), i64::MAX)
+    };
+    // Two browsers of one account, whose login was changed between the two, and
+    // another account.
+    let people = [
+        person("person-1", "101"),
+        person("person-one", "101"),
+        person("person-2", "102"),
+    ];
+    // The code host knows them all, so none of their sign-ins ends.
+    let mut world = tehas_ports::fake::World::new();
+    for p in &people {
+        let (kind, may) = (
+            tehas_ports::AccountKind::Person,
+            tehas_ports::Standing::Read,
+        );
+        world = world
+            .with_account(&p.login, kind, may)
+            .person(p.key(), &p.login);
+    }
+    in_world(&s, &jules, world, Some(&["jules"])).await;
+    s.app.sign_in_via("client-id".into());
+    let [one, again, other] = people.map(|p| {
+        let id = auth.open_session(p, net::now()).unwrap();
+        format!("industry_session={id}")
+    });
+    let browsers = [one, again];
+    let live = format!("/factory/{FACTORY}/live");
+    let paths = ["/live", &live];
+    let (mut held, mut past) = (Vec::new(), String::new());
+    for n in 0..net::WORKSHOP_MOST {
+        let (c, got) = stream(&s, LANDING, paths[n % 2], &browsers[n / 2 % 2]).await;
+        match got.starts_with(OK) {
+            true => held.push(c),
+            false => past = got,
+        }
+    }
+    let got = stream(&s, LANDING, "/auth/signin", "").await.1;
+    assert!(
+        got.starts_with("HTTP/1.1 303 "),
+        "one account has {} streams open, and the sign-in answers: {got}",
+        held.len()
+    );
+    assert_eq!(held.len(), 24, "{past}");
+    assert!(past.starts_with("HTTP/1.1 503 "), "{past}");
+    assert!(past.contains("\r\nretry-after: 5\r\n"), "{past}");
+    for path in paths {
+        let (c, got) = stream(&s, LANDING, path, &other).await;
+        assert!(got.starts_with(OK), "{path}: {got}");
+        held.push(c);
+    }
+}
+
+/// Where the web server may open 1024 files, as one started by hand, it takes 256
+/// connections and one account has 16 streams of them.
+#[tokio::test]
+async fn a_server_with_fewer_descriptors_has_smaller_shares_of_streams() {
+    let me = "web::a_server_with_fewer_descriptors_has_smaller_shares_of_streams";
+    if !testing::again_with_files(1024, me) {
+        return;
+    }
+    let (s, _, mina, _) = signed_server().await;
+    let mut held = Vec::new();
+    for n in 0..16 {
+        let (c, got) = stream(&s, LANDING, "/live", &mina).await;
+        assert!(got.starts_with(OK), "{n}: {got}");
+        held.push(c);
+    }
+    let got = stream(&s, LANDING, "/live", &mina).await.1;
+    assert!(got.starts_with("HTTP/1.1 503 "), "{got}");
 }
 
 /// A script of the pages, about as large as their files get.

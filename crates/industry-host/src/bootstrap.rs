@@ -23,16 +23,62 @@ pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(
         .map_err(|e| format!("download {tag} for {arch}: {e}"))
 }
 
-/// After the check: copy, unpack the programs into `/usr/local/bin` and
-/// the skills into their own directory, replacing what was there, clean
+/// The programs the checked tarball of `tag` in `dir` gives a host. A release
+/// older than `own`, this program's version, has none that came later, and is
+/// taken without them; of any other each is named, and one that is missing
+/// stops the unpacking.
+pub fn programs_of(
+    tag: &str,
+    arch: &str,
+    dir: &Path,
+    own: &str,
+) -> Result<Vec<&'static str>, String> {
+    let mut programs = release::host_programs()?;
+    if super::upgrade::version(tag)? >= super::upgrade::version(own)? {
+        return Ok(programs);
+    }
+    let tarball = dir.join(provision::layout::tarball(tag, arch));
+    let shown = tarball.display().to_string();
+    let file = std::fs::File::open(&tarball).map_err(|e| format!("{shown}: {e}"))?;
+    let folder = provision::layout::top_folder(tag);
+    let new_shape = provision::layout::release_is_new(tag);
+    let mut has = Vec::new();
+    provision::layout::walk_release(
+        std::io::BufReader::new(file),
+        &shown,
+        new_shape.then_some(folder.as_str()),
+        |e| -> Result<(), provision::layout::EntryRefusal> {
+            has.push(e.path.to_owned());
+            Ok(())
+        },
+    )?;
+    programs.retain(|p| has.contains(&member(tag, p)));
+    if !programs.contains(&"industry") {
+        return Err(format!("{shown} holds no industry"));
+    }
+    Ok(programs)
+}
+
+/// Where the tarball of `tag` holds `program`.
+fn member(tag: &str, program: &str) -> String {
+    if provision::layout::release_is_new(tag) {
+        format!("{}/bin/{program}", provision::layout::top_folder(tag))
+    } else {
+        program.to_owned()
+    }
+}
+
+/// After the check: copy, unpack `programs` ([`programs_of`]) into
+/// `/usr/local/bin` and the skills into their own directory, replacing what was there, clean
 /// up, and the preseed file when there is one.
 pub fn install_steps(
     target: &str,
     tag: &str,
     arch: &str,
     dir: &Path,
+    programs: &[&str],
     preseed: Option<&Path>,
-) -> Result<Vec<Step>, String> {
+) -> Vec<Step> {
     let remote = format!("/tmp/industry-{tag}.tar.gz");
     let host = Layout::system();
     let bin = host.bin().display().to_string();
@@ -50,24 +96,21 @@ pub fn install_steps(
     // always was.
     let new_shape = provision::layout::release_is_new(tag);
     let top = provision::layout::top_folder(tag);
-    let mut programs = vec!["sudo", "tar", "-xzf", &remote, "-C", &bin];
+    let mut unpack = vec!["sudo", "tar", "-xzf", &remote, "-C", &bin];
     let members: Vec<String>;
     if new_shape {
-        programs.push("--strip-components=2");
+        unpack.push("--strip-components=2");
         // Named one by one: a bare tar would unpack the laptop's program too.
-        members = release::host_programs()?
-            .into_iter()
-            .map(|p| format!("{top}/bin/{p}"))
-            .collect();
-        programs.extend(members.iter().map(String::as_str));
+        members = programs.iter().map(|p| member(tag, p)).collect();
+        unpack.extend(members.iter().map(String::as_str));
     } else {
         // Named one by one: a bare tar would unpack the laptop's program too.
-        programs.extend(release::host_programs()?);
+        unpack.extend(programs);
         // The adapter's files travel as one uncompressed tar of their own,
         // kept where the programs are; the release carries none for a
         // machine of another kind.
         if arch == "x86_64" {
-            programs.push(super::adapter::ADAPTER_FILES);
+            unpack.push(super::adapter::ADAPTER_FILES);
         }
     }
     let skill_top;
@@ -94,7 +137,7 @@ pub fn install_steps(
                 format!("{target}:{remote}"),
             ],
         ),
-        ssh("install the programs", &programs),
+        ssh("install the programs", &unpack),
         ssh(
             "a directory for the skills",
             &["sudo", "install", "-d", "-m", "0755", &share],
@@ -148,7 +191,7 @@ pub fn install_steps(
             ],
         ));
     }
-    Ok(steps)
+    steps
 }
 
 /// `ssh`'s arguments for `init` on the host, with a terminal, so it asks

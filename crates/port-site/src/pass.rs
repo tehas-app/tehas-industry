@@ -5,7 +5,7 @@
 //! which makes the pass's handles. Each handle drives its requests through
 //! the runtime its site holds, so no second runtime starts.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tehas_adapter_api::frame::MAX_FRAME;
 use tehas_ports::{
@@ -85,6 +85,40 @@ impl Handles {
     }
 }
 
+/// The callers of the passes that run now, one entry a pass.
+static UNDER_WAY: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// A pass that runs, from its first line to its last, a panic included.
+struct Begun(&'static str);
+
+impl Begun {
+    fn by(caller: Caller) -> Begun {
+        let mut now = UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
+        now.push(caller.as_str());
+        Begun(caller.as_str())
+    }
+}
+
+impl Drop for Begun {
+    fn drop(&mut self) {
+        let mut now = UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = now.iter().position(|c| *c == self.0) {
+            now.swap_remove(at);
+        }
+    }
+}
+
+/// Whose passes run now, a name for each pass and in the names' order: what a
+/// program that ends without waiting longer says it left unfinished.
+pub fn under_way() -> Vec<&'static str> {
+    let mut now = UNDER_WAY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    now.sort_unstable();
+    now
+}
+
 /// One pass of `caller` on `site` for a consumer: runs `pass` on tokio's
 /// blocking pool with the `Handles` of `site` for `caller`. The site is the
 /// caller's: a program's own or a fake. A pass the runtime dropped before
@@ -99,7 +133,11 @@ where
         site: Arc::clone(site),
         caller,
     };
-    let ran = tokio::task::spawn_blocking(move || pass(&h)).await;
+    let ran = tokio::task::spawn_blocking(move || {
+        let _begun = Begun::by(caller);
+        pass(&h)
+    })
+    .await;
     match ran {
         Ok(got) => got,
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
@@ -306,7 +344,7 @@ mod tests {
     };
 
     use super::{Handles, bot_id, off_runtime, on_own_runtime, own_id};
-    use crate::pass::blocking;
+    use crate::pass::{blocking, under_way};
 
     /// The caller the tests count under.
     const C: Caller = Caller::new("port-site.test");
@@ -315,6 +353,24 @@ mod tests {
     fn site() -> Arc<dyn tehas_ports::Site> {
         let world = World::new();
         Arc::new(FakeSite::new(&world))
+    }
+
+    /// A pass is under way from its first line to its last, a panic included,
+    /// and then no more.
+    #[tokio::test]
+    async fn a_pass_is_under_way_while_it_runs_and_not_after() {
+        const WHO: Caller = Caller::new("port-site.under-way");
+        let runs = || under_way().contains(&WHO.as_str());
+        assert!(!runs());
+        let site = site();
+        let ran = blocking(&site, WHO, move |_| Ok(under_way().contains(&WHO.as_str())));
+        assert_eq!(ran.await.ok(), Some(true));
+        assert!(!runs(), "it is over");
+        let died = tokio::spawn(async move {
+            blocking(&site, WHO, |_| -> Got<()> { panic!("a pass that dies") }).await
+        });
+        assert!(died.await.is_err());
+        assert!(!runs(), "one that died is over too");
     }
 
     /// A pass runs on the blocking pool, not on the runtime's own thread:

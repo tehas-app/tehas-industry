@@ -40,7 +40,8 @@ pub(crate) struct Annex {
 /// The annexes the list poll asks, by the registry: every annex industry
 /// knows that has an `[annex.<name>]` entry, at its url.
 pub(crate) fn annexes(s: &settings::Settings) -> Vec<Annex> {
-    annexes_of(&settings::view::annex::KNOWN, |name| {
+    let known: Vec<&str> = s.registry.iter().map(|a| a.name).collect();
+    annexes_of(&known, |name| {
         settings::view::annex::registered(s, name).map(|a| a.url.clone())
     })
 }
@@ -429,7 +430,7 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
             Some((views, pinned)),
             annex,
             &super::annex_view::Ask::get(path),
-            &[],
+            super::annex_view::Named::default(),
             None,
         )
     };
@@ -529,8 +530,7 @@ impl App {
     /// beside the landing site. None with no sign-in set up, as there is
     /// then no landing site.
     pub(super) fn plugin_views(&self) -> Vec<PluginView> {
-        let (Some((on, pins)), Some(landing)) = (self.view_annexes.get(), self.landing_site())
-        else {
+        let Some((on, pins)) = self.view_annexes.get() else {
             return Vec::new();
         };
         let dir = self
@@ -544,10 +544,7 @@ impl App {
             let Some(pinned) = pins.now(annex) else {
                 continue;
             };
-            let site = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
-            let Some(origin) =
-                settings::dashboard_origin(&landing, &site).filter(|o| settings::is_origin(o))
-            else {
+            let Some(origin) = self.view_site(annex) else {
                 continue;
             };
             let read = vouched(dir, &pinned, annex, &origin);
@@ -555,6 +552,14 @@ impl App {
             out.extend(read.views);
         }
         out
+    }
+
+    /// The origin of `annex`'s view site beside the landing site, whether
+    /// it is served or not. None with no sign-in set up, as there is then
+    /// no landing site.
+    pub(crate) fn view_site(&self, annex: &str) -> Option<String> {
+        let site = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
+        settings::dashboard_origin(&self.landing_site()?, &site).filter(|o| settings::is_origin(o))
     }
 }
 
@@ -713,7 +718,7 @@ impl Kept {
         let body = serde_json::to_vec(&self.entries(now)).expect("the entries are JSON");
         let path = dir.join(wire::view_list::FILE);
         let said = path.clone();
-        let done = tokio::task::spawn_blocking(move || settings::write_atomic(&path, &body, 0o666))
+        let done = tokio::task::spawn_blocking(move || settings::write_atomic(&path, &body, 0o644))
             .await
             .map_err(|_| format!("{}: the write task died", said.display()))
             .and_then(|w| w.map_err(|e| format!("{}: {e}", said.display())));
@@ -1004,12 +1009,17 @@ impl App {
 }
 
 impl Kept {
+    /// Every annex the settings register, as the start read them.
+    pub(crate) fn annexes(&self) -> &[Annex] {
+        self.annexes.get().map(Vec::as_slice).unwrap_or_default()
+    }
+
     /// One round of the poll: each annex asked in turn, each answer kept
     /// under its own name, then one write of the file. `clock` is read
     /// once, after the asks, for the keeping and the writing, so the file
     /// says what the keeper said at one instant.
     async fn round(&self, client: &Asker, door: Option<SocketAddr>, clock: impl Fn() -> i64) {
-        let annexes = self.annexes.get().map(Vec::as_slice).unwrap_or_default();
+        let annexes = self.annexes();
         let mut asked = Vec::with_capacity(annexes.len());
         for annex in annexes {
             asked.push((annex.name.as_str(), ask_annex(client, door, annex).await));
@@ -1214,6 +1224,32 @@ mod tests {
                 .expect("the last good list"),
             good,
             "a 500 replaced it"
+        );
+    }
+
+    /// An error status over the body cap is still an error status: the
+    /// ask says its kind before the body is read, so a proxy error page
+    /// of any size fails the ask and keeps the list, as the same status
+    /// with a small body does (#2866).
+    #[tokio::test]
+    async fn an_error_answer_with_a_large_body_keeps_the_list() {
+        let (door, says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        let good = kept
+            .get(settings::view::annex::NAME, NOW)
+            .expect("the sample list is kept");
+        *says.lock().unwrap() = Says {
+            status: 502,
+            body: Some("x".repeat(view_list::BODY_MAX + 6 * 1024)),
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert_eq!(
+            kept.get(settings::view::annex::NAME, NOW)
+                .expect("the last good list"),
+            good,
+            "a 502 with a body over the cap replaced it"
         );
     }
 
@@ -2103,6 +2139,39 @@ mod tests {
 mod vouched_tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// The factories of these tests, each with a repository that jules reads.
+    /// Returns their sign-in.
+    fn read_by_jules(app: &App) -> auth::Person {
+        let jules = auth::Person::new("jules".into(), "gho_secret".into());
+        let factories = ["acme-web", "acme-api", "acme-ops"].map(str::to_owned);
+        for f in &factories {
+            app.obeya_kept.let_in(f, jules.key());
+        }
+        app.set_known(Known {
+            repos: factories
+                .iter()
+                .map(|f| (f.clone(), format!("acme/{f}")))
+                .collect(),
+            factories: factories.into(),
+            endpoints: Vec::new(),
+        });
+        jules
+    }
+
+    /// Somebody signed in who reads every factory of these tests.
+    fn jules() -> Reader {
+        reads(&["acme-web", "acme-api", "acme-ops"])
+    }
+
+    /// Somebody signed in who reads `factories`.
+    fn reads(factories: &[&str]) -> Reader {
+        Reader {
+            login: Some("jules".to_owned()),
+            account: None,
+            may: super::super::readable::Readable::of(factories, false),
+        }
+    }
 
     const ANNEX: &str = settings::view::annex::NAME;
     /// The tag the copies of these tests are vouched at and pinned at.
@@ -3069,6 +3138,16 @@ mod vouched_tests {
             let (_, body) = get(&format!("?factory={f}"), "").await;
             assert!(!body.contains("tehas-plugin-view"), "{f}: {body}");
         }
+        // Its bar says that something may be missing while it is asked.
+        for asking in [true, false] {
+            let mut who = jules();
+            who.may = super::super::readable::Readable::of(&["acme-open"], asking);
+            let page = app.view_page(ANNEX, "room", "factory=acme-open", &who);
+            assert_eq!(page.status(), StatusCode::OK);
+            let page = http_body_util::BodyExt::collect(page.into_body()).await;
+            let page = String::from_utf8(page.unwrap().to_bytes().to_vec()).unwrap();
+            assert_eq!(page.contains("class=\"shell-few\""), asking, "{page}");
+        }
     }
 
     /// Through the workshop's own bar: an annex it serves has its vouched
@@ -3082,7 +3161,8 @@ mod vouched_tests {
         let app = |annexes: ViewListAnnexes| {
             let store = Arc::new(Store::open(&d.path().join("bar.db")).unwrap());
             let (notify, _) = broadcast::channel(16);
-            let app = App::new(store, notify, Vec::new());
+            let tab: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+            let app = App::new(store, notify, vec![("acme-web".to_owned(), tab)]);
             app.annex_views_in(views.clone());
             app.view_list_annexes(annexes);
             app.sign_in_with(Arc::new(Auth::new(auth::Sites {
@@ -3091,7 +3171,7 @@ mod vouched_tests {
             app
         };
         let on = app(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
-        let bar = on.shell_bar("/", Some("jules"), "");
+        let bar = on.shell_bar("/", &jules(), "");
         let framed: Vec<&pages::PluginFrame> =
             bar.entries.iter().filter_map(|e| e.view.as_ref()).collect();
         assert_eq!(framed.len(), 1, "{bar:?}");
@@ -3105,13 +3185,35 @@ mod vouched_tests {
             format!("{POLICY}; frame-src {ORIGIN}/_v/{v}/plugin/room/")
         );
         assert!(
-            on.shell_bar("/", None, "")
+            on.shell_bar("/", &Reader::default(), "")
                 .entries
                 .iter()
                 .all(|e| e.view.is_none())
         );
+        // On for one factory, it is for those who may read that.
+        on.obeya_with(
+            workshop_sync::obeya::ObeyaAccess::new(
+                "http://obeya.tehas".to_owned(),
+                "key-not-real".to_owned(),
+            )
+            .with_factories(["acme-web".to_owned()]),
+        );
+        for (factories, frames) in [(&["acme-web"], 1), (&["acme-api"], 0)] {
+            let bar = on.shell_bar("/", &reads(factories), "");
+            let framed = bar.entries.iter().filter(|e| e.view.is_some());
+            assert_eq!(framed.count(), frames, "{factories:?}: {bar:?}");
+            assert!(!bar.waiting, "{factories:?}");
+        }
+        // While it is asked whether they may read that one, the bar has all else
+        // and says that something may be missing.
+        let known = on.shell_bar("/room", &reads(&["acme-api"]), "");
+        let mut who = reads(&["acme-api"]);
+        who.may = super::super::readable::Readable::of(&["acme-api"], true);
+        let bar = on.shell_bar("/room", &who, "");
+        assert_eq!(format!("{:?}", bar.entries), format!("{:?}", known.entries));
+        assert!(bar.waiting && !known.waiting, "{bar:?}");
         let off = app(ViewListAnnexes::serving(&[]));
-        let bar = off.shell_bar("/", Some("jules"), "");
+        let bar = off.shell_bar("/", &jules(), "");
         assert!(bar.entries.iter().all(|e| e.view.is_none()), "{bar:?}");
         assert_eq!(shell_policy(&bar), POLICY);
     }
@@ -3133,7 +3235,7 @@ mod vouched_tests {
             origin: "http://industry.tehas".to_owned(),
         })));
         let framed = |app: &App| {
-            let bar = app.shell_bar("/", Some("jules"), "");
+            let bar = app.shell_bar("/", &jules(), "");
             let src = bar
                 .entries
                 .iter()
@@ -3226,6 +3328,7 @@ mod vouched_tests {
             origin: "http://industry.tehas".to_owned(),
         }));
         app.sign_in_with(Arc::clone(&auth));
+        let jules_signed_in = read_by_jules(&app);
         app.obeya_with(
             workshop_sync::obeya::ObeyaAccess::new(
                 "http://obeya.tehas".to_owned(),
@@ -3233,12 +3336,7 @@ mod vouched_tests {
             )
             .with_factories(["acme-web".to_owned()]),
         );
-        let id = auth
-            .session_for(
-                auth::Person::new("jules".into(), "gho_secret".into()),
-                now(),
-            )
-            .unwrap();
+        let id = auth.session_for(jules_signed_in, now()).unwrap();
         let cookie = format!("{}={id}", auth::COOKIE);
         let get = |path: &str, cookie: Option<&str>| {
             let mut b = Request::builder()
@@ -3278,8 +3376,8 @@ mod vouched_tests {
         assert_eq!(html.matches(&element).count(), 1, "{html}");
         assert_eq!(html.matches("plugin-page-view").count(), 1, "{html}");
         for script in [
-            crate::assets::PLUGIN_VIEW_JS,
-            crate::assets::SHELL_RELAY_WIRE_JS,
+            crate::ui::assets::PLUGIN_VIEW_JS,
+            crate::ui::assets::SHELL_RELAY_WIRE_JS,
         ] {
             assert!(html.contains(script), "{script}: {html}");
         }
@@ -3319,6 +3417,176 @@ mod vouched_tests {
         assert!(html.contains("/auth/signin"), "{html}");
     }
 
+    /// The landing page links Obeya's room for a factory where the room opens
+    /// for it, and has no link to it in any other state: Obeya not run, its view
+    /// not given yet or of another tag, the view not opened as a page, and a
+    /// factory Obeya is not on for or the person may not read.
+    #[tokio::test]
+    async fn a_factorys_row_links_obeyas_room_where_it_opens() {
+        let d = testing::TestDir::new("workshop-row-room");
+        let page = views_with(&d.path().join("page"), ONE_VIEW, PINNED);
+        let dock = views_with(&d.path().join("dock"), DOCK_VIEW, PINNED);
+        let both = ["acme-web", "acme-api"];
+        let web = ["acme-web"].as_slice();
+        for (at, views, pin, on, linked) in [
+            ("open", Some(&page), PINNED, Some(web), web),
+            ("open for two", Some(&page), PINNED, Some(&both[..]), &both),
+            ("not run", Some(&page), PINNED, None, &[]),
+            ("not given", None, PINNED, Some(web), &[]),
+            ("another tag", Some(&page), "v9.9.9", Some(web), &[]),
+            ("in the dock", Some(&dock), PINNED, Some(web), &[]),
+            ("off", Some(&page), PINNED, Some(&["acme-ops"]), &[]),
+        ] {
+            let store = Arc::new(Store::open(&d.path().join(format!("{at}.db"))).unwrap());
+            let (notify, _) = broadcast::channel(16);
+            let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+            let tabs = both.map(|f| (f.to_owned(), Arc::clone(&sink)));
+            let app = App::new(store, notify, tabs.to_vec());
+            app.annex_views_in(views.map_or_else(|| d.path().join("none"), PathBuf::clone));
+            app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, pin)]));
+            let auth = Arc::new(Auth::new(auth::Sites {
+                origin: "http://industry.tehas".to_owned(),
+            }));
+            app.sign_in_with(Arc::clone(&auth));
+            let jules_signed_in = read_by_jules(&app);
+            let row = |f: &str| {
+                json!({"name": f, "priority": "normal", "tag": "v1.0.0", "installed": "v1.0.0",
+                    "running": 0, "cycles": null, "plan": null, "why": null, "held": 0,
+                    "problem": null, "limit_at": null})
+            };
+            let pool = json!({"name": "main", "ceiling": 2, "max_wait": 3600,
+                "factories": both.map(row)});
+            let status = json!({"api": 2, "at": now(), "pools": [pool]});
+            app.set_status(serde_json::from_value(status).unwrap());
+            if let Some(on) = on {
+                let url = "http://obeya.tehas".to_owned();
+                let access = workshop_sync::obeya::ObeyaAccess::new(url, "not-real".to_owned());
+                app.obeya_with(access.with_factories(on.iter().map(|f| (*f).to_owned())));
+            }
+            let person = jules_signed_in;
+            let id = auth.session_for(person, now()).unwrap();
+            let ask = async |path: &str| {
+                let req = Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "industry.tehas")
+                    .header(header::COOKIE, format!("{}={id}", auth::COOKIE))
+                    .body(Out::empty())
+                    .unwrap();
+                let r = Arc::clone(&app).ask_door(req).await;
+                let status = r.status();
+                let body = r.into_body().collect().await.unwrap().to_bytes();
+                (status, String::from_utf8(body.to_vec()).unwrap())
+            };
+            let (_, html) = ask("/").await;
+            assert!(html.contains("<b>acme-api</b>"), "{at}: {html}");
+            for f in both {
+                let room = format!("/v/obeya/room?factory={f}");
+                let link = format!("<a href=\"{room}\">Obeya</a>");
+                let there = linked.contains(&f);
+                let links = html.matches(&link).count();
+                assert_eq!(links, usize::from(there), "{at} {f}: {html}");
+                let (status, _) = ask(&room).await;
+                assert_eq!(status == StatusCode::OK, there, "{at} {f}");
+            }
+            // None but those, and none on Obeya's own origin.
+            let all = html.matches(">Obeya").count();
+            assert_eq!(all, linked.len(), "{at}: {html}");
+            assert!(!html.contains("//obeya.tehas/"), "{at}: {html}");
+            // Nobody hears of a factory they may not read.
+            let theirs = app.obeya_rooms(&reads(&["acme-api"]));
+            assert!(!theirs.contains("acme-web"), "{at}");
+        }
+    }
+
+    /// A second annex's page view has all that Obeya's has (#3226): its page
+    /// for a factory the annex is on for and no other, its link in the bar,
+    /// and its files at its own view site, by a name that only the settings
+    /// register. With its door shut it has neither page nor link.
+    #[tokio::test]
+    async fn a_second_annexs_page_view_opens_for_the_factories_it_is_on_for() {
+        const OTHER: &str = "plant-b";
+        let d = testing::TestDir::new("workshop-second-page-view");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        std::fs::rename(views.join(ANNEX), views.join(OTHER)).unwrap();
+        let set = std::fs::read_to_string(views.join(format!("{ANNEX}.set.json"))).unwrap();
+        let mut set: Value = serde_json::from_str(&set).unwrap();
+        set["annex"] = OTHER.into();
+        std::fs::write(views.join(format!("{OTHER}.set.json")), set.to_string()).unwrap();
+        let app = |open: bool, db: &str| {
+            let store = Arc::new(Store::open(&d.path().join(db)).unwrap());
+            let (notify, _) = broadcast::channel(16);
+            let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+            let tabs = ["acme-web", "acme-api"].map(|f| (f.to_owned(), Arc::clone(&sink)));
+            let app = App::new(store, notify, tabs.to_vec());
+            app.annex_views_in(views.clone());
+            app.view_list_annexes(ViewListAnnexes::serving(&[(OTHER, PINNED)]));
+            let auth = Arc::new(Auth::new(auth::Sites {
+                origin: "http://industry.tehas".to_owned(),
+            }));
+            app.sign_in_with(Arc::clone(&auth));
+            let jules_signed_in = read_by_jules(&app);
+            if open {
+                let url = "http://b.example.org".to_owned();
+                // On for one the settings name and this workshop does not run.
+                let on = ["acme-web", "acme-ops"].map(str::to_owned);
+                let access = crate::AnnexAccess::new(url, on);
+                app.annexes_with(BTreeMap::from([(OTHER.to_owned(), access)]));
+            }
+            let person = jules_signed_in;
+            let id = auth.session_for(person, now()).unwrap();
+            (app, format!("{}={id}", auth::COOKIE))
+        };
+        let ask = async |app: &Arc<App>, host: &str, path: &str, cookie: &str| {
+            let req = Request::builder()
+                .uri(path)
+                .header(header::HOST, host)
+                .header(header::COOKIE, cookie)
+                .body(Out::empty())
+                .unwrap();
+            let r = Arc::clone(app).ask_door(req).await;
+            let status = r.status();
+            let body = r.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        };
+        let page = "/v/plant-b/room?factory=acme-web";
+        let linked = |app: &App, who: &Reader| -> Vec<String> {
+            let bar = app.shell_bar("/", who, "");
+            let hrefs = bar.entries.into_iter().map(|e| e.href);
+            hrefs.filter(|h| h.starts_with("/v/")).collect()
+        };
+        let (on, cookie) = app(true, "on.db");
+        let (status, html) = ask(&on, "industry.tehas", page, &cookie).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        for its in ["data-annex=\"plant-b\"", " part=\"acme-web\""] {
+            assert!(html.contains(its), "{its}: {html}");
+        }
+        assert_eq!(linked(&on, &jules()), [page]);
+        assert_eq!(linked(&on, &reads(&["acme-api"])), [""; 0]);
+        for gone in [
+            "/v/plant-b/room?factory=acme-api",
+            "/v/plant-b/room?factory=ghost",
+            "/v/plant-b/room?factory=acme-ops",
+        ] {
+            let (status, _) = ask(&on, "industry.tehas", gone, &cookie).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+        }
+        let file = "/plugin/room/dist/view/room.js";
+        let (status, js) = ask(&on, "plant-b-view.tehas", file, &cookie).await;
+        assert_eq!((status, js.as_str()), (StatusCode::OK, "export {};\n"));
+        // One they may not read is not there either.
+        let known = lock(&on.board.known).clone();
+        on.set_known(Known::default());
+        let (status, _) = ask(&on, "industry.tehas", page, &cookie).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        on.set_known(known);
+        let (shut, cookie) = app(false, "shut.db");
+        for gone in [page, "/v/plant-b/room"] {
+            let (status, _) = ask(&shut, "industry.tehas", gone, &cookie).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+        }
+        assert_eq!(linked(&shut, &jules()), [""; 0]);
+    }
+
     /// The bar never frames a page view: it links to the view's own
     /// route once for each factory the annex is on for, naming the
     /// factory, so the page tells the view its factory (#2587). With no
@@ -3344,8 +3612,8 @@ mod vouched_tests {
         app.sign_in_with(Arc::new(Auth::new(auth::Sites {
             origin: "http://industry.tehas".to_owned(),
         })));
-        let links = |app: &App, path: &str| -> Vec<(String, String, bool)> {
-            let bar = app.shell_bar(path, Some("jules"), "");
+        let links = |app: &App, who: &Reader| -> Vec<(String, String, bool)> {
+            let bar = app.shell_bar("/", who, "");
             assert!(bar.entries.iter().all(|e| e.view.is_none()), "{bar:?}");
             assert_eq!(shell_policy(&bar), POLICY);
             bar.entries
@@ -3355,7 +3623,7 @@ mod vouched_tests {
                 .collect()
         };
         // No factory the annex is on for: no entry, and no frame.
-        assert_eq!(links(&app, "/"), []);
+        assert_eq!(links(&app, &jules()), []);
         app.obeya_with(
             workshop_sync::obeya::ObeyaAccess::new(
                 "http://obeya.tehas".to_owned(),
@@ -3364,7 +3632,7 @@ mod vouched_tests {
             .with_factories(["acme-web".to_owned(), "acme-ops".to_owned()]),
         );
         assert_eq!(
-            links(&app, "/"),
+            links(&app, &jules()),
             [
                 (
                     "acme-ops · Room".to_owned(),
@@ -3378,6 +3646,9 @@ mod vouched_tests {
                 ),
             ]
         );
+        let one = ("Room", "/v/obeya/room?factory=acme-web", false);
+        let one = (one.0.to_owned(), one.1.to_owned(), one.2);
+        assert_eq!(links(&app, &reads(&["acme-web", "acme-api"])), [one]);
     }
 
     /// One factory on: the link has the view's own label, and is the
@@ -3410,7 +3681,7 @@ mod vouched_tests {
             .with_factories(["acme-web".to_owned()]),
         );
         for (path, current) in [("/", false), ("/v/obeya/room", true)] {
-            let bar = app.shell_bar(path, Some("jules"), "");
+            let bar = app.shell_bar(path, &jules(), "");
             let room: Vec<_> = bar
                 .entries
                 .iter()

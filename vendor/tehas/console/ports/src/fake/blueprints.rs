@@ -3,6 +3,7 @@
 use std::num::NonZeroU32;
 
 use super::faulty::{BlueprintsOp, Op};
+use super::part_links::told_blueprint;
 use super::site::{
     blueprint, comment, comments_of, edit_markers, first, matches, no_blueprint, revision, text_of,
     whole, whole_kept, writable, Ctx, Handle,
@@ -12,8 +13,8 @@ use super::tickets::{page, since};
 use crate::{
     Attachment, AttachmentId, Blueprint, BlueprintChange, BlueprintDelta, BlueprintHit,
     BlueprintNo, BlueprintWrites, Blueprints, Bound, Comment, CommentId, Cursor, Depth, Did, Edit,
-    Got, Lost, Marker, MarkerEdit, NewBlueprint, Outcome, Pool, Posted, Revision, Took, WebLink,
-    Whole, Within, Write,
+    Got, Lost, Marker, MarkerEdit, NewBlueprint, Outcome, Pool, Posted, Revision, Took, Untold,
+    WebLink, Whole, Within, Write,
 };
 
 fn hits(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Vec<BlueprintHit> {
@@ -45,17 +46,23 @@ fn comment_at(s: &State, id: &CommentId) -> Got<usize> {
 }
 
 impl Blueprints for Handle {
+    fn untold(&self) -> Vec<Untold> {
+        self.world.lock().untold_of(&self.actor)
+    }
+
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
-        self.run(Pool::Calls, |s, _| {
+        self.run(Pool::Calls, |s, ctx| {
             let at = no_blueprint(s, no)?;
-            blueprint(s, &s.items[at], depth)
+            let read = blueprint(s, &s.items[at], depth)?;
+            Ok(told_blueprint(&ctx.untold, read))
         })
     }
 
     fn several(&mut self, nos: &[BlueprintNo], depth: Depth) -> Vec<(BlueprintNo, Got<Blueprint>)> {
-        self.each(nos, |s, _, no| {
+        self.each(nos, |s, ctx, no| {
             let at = no_blueprint(s, *no)?;
-            blueprint(s, &s.items[at], depth)
+            let read = blueprint(s, &s.items[at], depth)?;
+            Ok(told_blueprint(&ctx.untold, read))
         })
     }
 
@@ -162,7 +169,7 @@ impl Blueprints for Handle {
 
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
         self.run(Pool::Calls, |s, _| {
-            let after = since(from);
+            let after = since(s, from)?;
             let mut blueprints = Vec::new();
             let mut comments = Vec::new();
             for item in &s.items {
@@ -184,7 +191,8 @@ impl Blueprints for Handle {
                     }
                 }
             }
-            let (blueprints, comments, next, more) = page(s, blueprints, comments, bound);
+            let (blueprints, comments, next, more) =
+                page(s, (after, s.touched_from), blueprints, comments, bound);
             let mut delta = BlueprintDelta::new(next);
             delta.blueprints = blueprints;
             delta.comments = comments;

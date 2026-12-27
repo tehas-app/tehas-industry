@@ -311,7 +311,7 @@ fn loaded() -> settings::Settings {
     // no test host has: the copy carries one that reads beside it.
     testing::copy_example(&root, &dir, settings::adapter_cert_set);
     let s = settings::load(&dir).unwrap();
-    std::mem::forget(dir);
+    testing::keep(dir);
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());
     s
@@ -349,7 +349,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             alerts: settings::Alerts::default(),
             repo: "acme/web".to_owned(),
             domain: None,
-            remanufacture: settings::Remanufacture::default(),
             om_outbox: None,
             sandbox: None,
             adapter_spki: Vec::new(),
@@ -544,7 +543,6 @@ fn chat_alone_is_a_gateway_caller() {
         shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
         model: "m".into(),
         pool: "main".into(),
-        vision_model: None,
         public_text: false,
         url: None,
         tickets: settings::Tickets::Labels,

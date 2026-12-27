@@ -23,7 +23,10 @@ const FD: i32 = 7;
 
 const POLL: Duration = Duration::from_millis(50);
 
-pub(super) struct Held(File);
+/// How long a lock that was let go may still look held.
+const LET_GO: Duration = Duration::from_millis(500);
+
+pub(crate) struct Held(File);
 
 impl Held {
     /// The lock under `home`, waited for up to `wait` seconds. Err is the status:
@@ -60,6 +63,27 @@ impl Held {
                     ));
                     return Err(1);
                 }
+            }
+        }
+    }
+
+    /// The lock under `home` if nobody holds it, with nothing said. Ok(None):
+    /// an update, or another program that takes it, is running. One just let
+    /// go can be held a moment more, by a child forked meanwhile until its
+    /// exec, so it is asked for half a second.
+    pub fn free(home: &Path) -> io::Result<Option<Held>> {
+        fs::create_dir_all(Home::new(home).state_dir())?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(Home::new(home).state(State::UpdateLock))?;
+        let until = Instant::now() + LET_GO;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(Some(Held(lock))),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => sleep(POLL),
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(e)) => return Err(e),
             }
         }
     }
@@ -106,6 +130,30 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(1));
         assert_eq!(Held::take(&d.0, 1).err(), Some(1));
         assert!(start.elapsed() >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_lock_that_is_held_a_moment_more_is_taken_as_free() {
+        let d = dir("lock-moment");
+        let held = Held::free(&d.0).unwrap().unwrap();
+        // As a forked child has it: another copy, closed a moment later.
+        let copy = held.0.try_clone().unwrap();
+        drop(held);
+        let child = std::thread::spawn(move || {
+            sleep(POLL * 2);
+            drop(copy);
+        });
+        assert!(Held::free(&d.0).unwrap().is_some());
+        child.join().unwrap();
+    }
+
+    #[test]
+    fn a_free_lock_is_taken_and_a_held_one_is_told_soon() {
+        let d = dir("lock-free");
+        let held = Held::free(&d.0).unwrap().unwrap();
+        assert!(Held::free(&d.0).unwrap().is_none());
+        assert_eq!(Held::take(&d.0, 0).err(), Some(1));
+        drop(held);
     }
 
     #[test]

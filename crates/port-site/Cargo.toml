@@ -11,13 +11,13 @@ publish.workspace = true
 # The test host: each site behind real sockets in a folder of its own,
 # with a rows file naming the repositories. Only dev-dependencies turn
 # it on; no program builds it.
-testing = ["dep:sha2"]
+testing = []
 
 [dependencies]
 net = { path = "../net" }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = { workspace = true, optional = true }
+sha2.workspace = true
 tehas-adapter-api.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true

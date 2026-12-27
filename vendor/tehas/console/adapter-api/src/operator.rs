@@ -188,6 +188,9 @@ impl p::Site for Unreached {
     fn board(&self, _: &p::Actor, _: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
         unreached()
     }
+    fn runs(&self, _: &p::Actor, _: p::Caller) -> p::Got<Box<dyn p::Runs + Send>> {
+        unreached()
+    }
     fn meter(&self) -> Vec<p::MeterRow> {
         Vec::new()
     }

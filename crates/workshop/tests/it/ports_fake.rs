@@ -18,15 +18,43 @@ use std::time::Duration;
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
-    Actor, At, BlueprintNo, Board, BoardAsk, Caller, ChangeState, CloseReason, CommentId, Got,
-    Happened, Identity, Mark, MarkName, Marker, MillwrightAction, MillwrightMarker, Outcome,
-    Passing, QuestionKind, Realm, Report, Reports, Sent, Site, TicketKey, WorkItem,
+    AccountKind, Actor, At, BlueprintNo, Board, BoardAsk, Caller, ChangeState, CloseReason,
+    CommentId, Got, Happened, Identity, Mark, MarkName, Marker, MillwrightAction, MillwrightMarker,
+    Outcome, Passing, QuestionKind, Realm, Report, Reports, Sent, Site, Standing, TicketKey,
+    WorkItem,
 };
+
+use workshop::web::App;
+use workshop_auth::Person;
+use workshop_sync::ticket_chat::Setup;
 
 /// The user token string the laws give a person when they sign a session.
 /// The value is its own: the port hands each sign in its own credential,
 /// so only its being set and distinct matters to the rig.
 pub const USER_TOKEN: &str = "gho_fakeuser";
+
+/// The code host for `repos`, each a factory and its repository, all of them
+/// public: anybody reads them, and so do `people`, whom their factories take
+/// work from. The workshop is told of the factories beside it.
+pub async fn all_public(app: &App, repos: &[(&str, &str)], people: &[&Person]) {
+    let world = people.iter().fold(World::new(), |world, p| {
+        let world = world.with_account(&p.login, AccountKind::Person, Standing::Read);
+        world.person(p.key(), p.login.as_str())
+    });
+    let setup = |(f, repo): &(&str, &str)| Setup {
+        factory: (*f).to_owned(),
+        repo: (*repo).to_owned(),
+        tickets: settings::Tickets::Labels,
+        markers: people.iter().map(|p| p.login.clone()).collect(),
+        machine: Default::default(),
+    };
+    let site = |(f, _): &(&str, &str)| -> (String, Arc<dyn Site>) {
+        ((*f).to_owned(), Arc::new(FakeSite::new(&world)))
+    };
+    let sites: BTreeMap<String, Arc<dyn Site>> = repos.iter().map(site).collect();
+    app.keep_tickets(repos.iter().map(setup).collect(), sites.clone());
+    app.read_public_words(&sites).await;
+}
 
 /// What a [`Counted`] site and its boards share.
 #[derive(Default)]
@@ -75,6 +103,15 @@ impl Counted {
                 }
             }
             site.code_host(by, c)
+        }));
+        // A note's id is the same on writing as on reading.
+        let s = Arc::clone(&shared);
+        hooks.ticket_writes = Some(Arc::new(move |site: &dyn Site, by, c| {
+            let s = Arc::clone(&s);
+            Ok(Box::new(crate::ports_forward::PassWrites::naming(
+                site.ticket_writes(by, c)?,
+                Box::new(move |id| read_as(&id, &s.names.lock().unwrap())),
+            )))
         }));
         // The view with a deadline is told the same.
         hooks.until = Some(Arc::new(|pass, until| {
@@ -195,11 +232,7 @@ fn numbered(item: &mut WorkItem, names: &BTreeMap<String, String>) {
     let issue = format!("https://github.com/acme/acme-web/issues/{n}");
     item.ticket.digest.link = tehas_ports::WebLink::new(issue.clone()).unwrap();
     let fix = |c: &mut tehas_ports::Comment| {
-        if let Some(id) = names.get(c.id.as_str()) {
-            c.id = CommentId::new(id.clone());
-        } else if let Some(n) = c.id.as_str().strip_prefix("comment-") {
-            c.id = CommentId::new(n.to_owned());
-        }
+        c.id = read_as(&c.id, names);
         c.link =
             tehas_ports::WebLink::new(format!("{issue}#issuecomment-{}", c.id.as_str())).unwrap();
     };
@@ -207,6 +240,13 @@ fn numbered(item: &mut WorkItem, names: &BTreeMap<String, String>) {
     for b in &mut item.blueprints {
         b.comments.items.iter_mut().for_each(fix);
     }
+}
+
+/// The id a comment of the World is read by: see [`numbered`].
+fn read_as(id: &CommentId, names: &BTreeMap<String, String>) -> CommentId {
+    let own = id.as_str();
+    let number = own.strip_prefix("comment-").unwrap_or(own);
+    CommentId::new(names.get(own).map_or(number, String::as_str))
 }
 
 /// The time of a 1.x read's `createdAt`.
@@ -586,50 +626,6 @@ pub fn number_of(item: &WorkItem) -> u64 {
     }
 }
 
-/// `issues`, as the 1.x closed-issues read gave them, as the achievements
-/// read takes them through the board (I4 slice 18): each filed into one
-/// World at its `closedAt`, so it closes then, and read with
-/// `achievements::closed_ask`.
-pub fn closed_items(issues: &[Value]) -> Vec<WorkItem> {
-    use tehas_ports::Site;
-    let world = World::new();
-    put_parts(&world, issues);
-    let then = world.now();
-    for v in issues {
-        if let Some(when) = at(&v["closedAt"]) {
-            world.set_now(when);
-        }
-        put(&world, v);
-    }
-    world.set_now(then);
-    let site = FakeSite::new(&world);
-    let mut board = site
-        .board(
-            &workshop_sync::open_work::QUEUE_ACTOR,
-            port_site::callers::WORKSHOP_ACHIEVEMENTS,
-        )
-        .unwrap();
-    issues
-        .iter()
-        .map(|v| {
-            let n = v["number"].as_u64().unwrap();
-            board
-                .work_item(&world.key(n), &workshop_sync::closed_ask())
-                .unwrap_or_else(|o| panic!("#{n}: {o:?}"))
-        })
-        .collect()
-}
-
-/// `issues` by factory, read as [`closed_items`] reads them.
-pub fn closed_by(
-    issues: &std::collections::BTreeMap<String, Vec<Value>>,
-) -> std::collections::BTreeMap<String, Vec<WorkItem>> {
-    issues
-        .iter()
-        .map(|(f, v)| (f.clone(), closed_items(v)))
-        .collect()
-}
-
 /// Files a bare open ticket for each part `issues` name that they do not
 /// hold themselves, so a part reads with its state.
 fn put_parts(world: &World, issues: &[Value]) {
@@ -656,28 +652,62 @@ pub struct PersonSite {
     pass: Arc<crate::ports_forward::PassSite>,
     standing: Arc<Mutex<Option<tehas_ports::Standing>>>,
     standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
+    me_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     after: Arc<Mutex<Option<After>>>,
+    asked: Arc<Mutex<Option<Asked>>>,
+    knows: Arc<Mutex<Option<(World, &'static str)>>>,
     logins: Arc<std::sync::atomic::AtomicU32>,
+    /// Whether the facts wait, and how often they were asked.
+    held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)>,
+    /// How long each read of the repository takes.
+    takes: Arc<Mutex<std::time::Duration>>,
     standings: Arc<std::sync::atomic::AtomicU32>,
 }
 
 /// What runs once after the next read of a ticket: a test's way to change
 /// the World between a press's read and its write.
 type After = Box<dyn FnOnce() + Send>;
+/// The same before the answer to a person's question, and what that one alone is
+/// refused with.
+type Asked = Box<dyn FnOnce() -> Option<tehas_ports::Outcome> + Send>;
 
 impl PersonSite {
     pub fn new(inner: Arc<dyn Site>) -> PersonSite {
         let standing: Arc<Mutex<Option<tehas_ports::Standing>>> = Arc::default();
         let standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
+        let me_fails: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let facts: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let after: Arc<Mutex<Option<After>>> = Arc::default();
+        let asked: Arc<Mutex<Option<Asked>>> = Arc::default();
+        let knows: Arc<Mutex<Option<(World, &'static str)>>> = Arc::default();
         let logins: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let standings: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
+        let held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)> = Arc::default();
+        let takes: Arc<Mutex<std::time::Duration>> = Arc::default();
         {
+            let takes = Arc::clone(&takes);
             let facts = Arc::clone(&facts);
+            let held = Arc::clone(&held);
+            let asked = Arc::clone(&asked);
+            let knows = Arc::clone(&knows);
             hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
+                let known = knows.lock().unwrap().clone();
+                if let (Actor::Person(key), Some((world, login))) = (by, known) {
+                    let _ = world.person(key.as_str(), login);
+                }
+                if matches!(by, Actor::Person(_)) {
+                    let once = asked.lock().unwrap().take();
+                    if let Some(refused) = once.and_then(|f| f()) {
+                        return Err(refused);
+                    }
+                }
+                let mut now = held.0.lock().unwrap();
+                now.1 += 1;
+                drop(held.1.wait_while(now, |(waits, _)| *waits).unwrap());
+                let takes = *takes.lock().unwrap();
+                std::thread::sleep(takes);
                 if let Some(o) = facts.lock().unwrap().clone() {
                     return Err(o);
                 }
@@ -687,6 +717,7 @@ impl PersonSite {
         {
             let standing = Arc::clone(&standing);
             let fails = Arc::clone(&standing_fails);
+            let me_fails = Arc::clone(&me_fails);
             let logins = Arc::clone(&logins);
             let standings = Arc::clone(&standings);
             hooks.identity = Some(Arc::new(move |site: &dyn Site, by, c| {
@@ -694,6 +725,7 @@ impl PersonSite {
                     inner: site.identity(by, c)?,
                     standing: *standing.lock().unwrap(),
                     fails: fails.lock().unwrap().clone(),
+                    me_fails: me_fails.lock().unwrap().clone(),
                     logins: Arc::clone(&logins),
                     standings: Arc::clone(&standings),
                 }))
@@ -732,16 +764,62 @@ impl PersonSite {
             pass: Arc::new(crate::ports_forward::PassSite::with(inner, hooks)),
             standing,
             standing_fails,
+            me_fails,
             facts,
             after,
+            asked,
+            knows,
             logins,
+            held,
+            takes,
             standings,
         }
+    }
+
+    /// Lets each read of the repository take `each`.
+    pub fn takes(&self, each: std::time::Duration) {
+        *self.takes.lock().unwrap() = each;
+    }
+
+    /// Lets the reads of the repository wait until what this gives is dropped.
+    #[must_use]
+    pub fn hold(&self) -> Hold {
+        self.held.0.lock().unwrap().0 = true;
+        Hold(Arc::clone(&self.held))
+    }
+
+    /// How often the repository was asked for, those that wait among them.
+    pub fn facts_asked(&self) -> u32 {
+        self.held.0.lock().unwrap().1
     }
 
     /// Runs `f` once, right after the next read of a ticket.
     pub fn after_read(&self, f: impl FnOnce() + Send + 'static) {
         *self.after.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Runs `f` once, when a person next asks for the repository, before the
+    /// answer.
+    pub fn when_asked(&self, f: impl FnOnce() + Send + 'static) {
+        *self.asked.lock().unwrap() = Some(Box::new(|| {
+            f();
+            None
+        }));
+    }
+
+    /// The same, and that one question is refused with `o`. Those after it are
+    /// answered.
+    pub fn refuses_once(&self, o: tehas_ports::Outcome, f: impl FnOnce() + Send + 'static) {
+        *self.asked.lock().unwrap() = Some(Box::new(|| {
+            f();
+            Some(o)
+        }));
+    }
+
+    /// Each sign-in that asks from now on is one of `login`: its key is made up
+    /// when it begins, so a test cannot name it before.
+    pub fn knows(&self, world: &World, login: &'static str) {
+        *self.knows.lock().unwrap() = Some((world.clone(), login));
     }
 
     /// Every account's standing, as GitHub would say it; None: the World's.
@@ -766,6 +844,11 @@ impl PersonSite {
         *self.standing_fails.lock().unwrap() = o;
     }
 
+    /// Every question of whose sign-in it is answered with `o`.
+    pub fn me_fails(&self, o: Option<tehas_ports::Outcome>) {
+        *self.me_fails.lock().unwrap() = o;
+    }
+
     /// How many accounts were asked for by login.
     pub fn logins_asked(&self) -> u32 {
         self.logins.load(std::sync::atomic::Ordering::SeqCst)
@@ -781,10 +864,22 @@ impl PersonSite {
     }
 }
 
+/// Holds the reads of a [`PersonSite`], also when a test fails meanwhile: a
+/// read that waits would keep its thread, and the test, for ever.
+pub struct Hold(Arc<(Mutex<(bool, u32)>, std::sync::Condvar)>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().0 = false;
+        self.0.1.notify_all();
+    }
+}
+
 struct PersonIdentity {
     inner: Box<dyn Identity + Send>,
     standing: Option<tehas_ports::Standing>,
     fails: Option<tehas_ports::Outcome>,
+    me_fails: Option<tehas_ports::Outcome>,
     logins: Arc<std::sync::atomic::AtomicU32>,
     standings: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -797,6 +892,9 @@ impl Reports for PersonIdentity {
 
 impl Identity for PersonIdentity {
     fn me(&mut self) -> Got<tehas_ports::Account> {
+        if let Some(o) = &self.me_fails {
+            return Err(o.clone());
+        }
         self.inner.me()
     }
     fn standing(&mut self, who: &tehas_ports::AccountId) -> Got<tehas_ports::Standing> {

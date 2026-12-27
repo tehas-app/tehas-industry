@@ -11,11 +11,11 @@ use super::state::{nz, split_key, ItemRec, Layout, State};
 use crate::{
     AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeDigest, ChangeState, CloseReason,
     Closed, ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got,
-    Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey,
-    MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step, StepPart,
-    Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within,
-    Write,
+    Happened, HappenedKind, Item, ItemName, Kind, LabelNames, Mark, MarkHeld, MarkSpec, Marker,
+    MarkerEdit, MarkerKey, MarkerKind, NewTicket, Outcome, Part, PartSince, Pool, Posted, Priority,
+    ProjectName, Ref, Refusal, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketChange,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared,
+    WebLink, Whole, Window, WithCloser, Within, Write, UNSEEN_ITEM,
 };
 
 fn at_ticket(s: &State, key: &TicketKey) -> Got<usize> {
@@ -61,8 +61,8 @@ fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ti
         Depth::Cut { .. } => super::site::cut(&item.text),
         _ => item.text.clone(),
     };
-    let parts = item.parts.iter().map(|k| part(s, k)).collect();
-    let blockers = item.blockers.iter().map(|on| blocker(s, on)).collect();
+    let parts = parts_of(s, item);
+    let blockers = blockers_of(s, item);
     Ok(Ticket {
         digest,
         text,
@@ -76,6 +76,30 @@ fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ti
         mentioned_by: item.mentioned_by.iter().map(|n| Ref::Here(*n)).collect(),
         history,
     })
+}
+
+/// What the site names a ticket the handle may not see.
+fn unseen<T>() -> Ref<T> {
+    Ref::Elsewhere {
+        project: ProjectName::new("unknown/unknown"),
+        item: ItemName::new(UNSEEN_ITEM),
+    }
+}
+
+/// The parts of an item, and after them one open entry for each the handle
+/// may not see.
+fn parts_of(s: &State, item: &super::state::ItemRec) -> Vec<Part> {
+    let hidden = std::iter::repeat_with(|| Part::new(unseen(), true)).take(item.unseen.0);
+    let seen = item.parts.iter().map(|k| part(s, k));
+    seen.chain(hidden).collect()
+}
+
+/// What an item waits on, and after it one open entry for each the handle
+/// may not see.
+fn blockers_of(s: &State, item: &super::state::ItemRec) -> Vec<Blocker> {
+    let hidden = std::iter::repeat_with(|| Blocker::new(unseen(), BlockerState::Open));
+    let seen = item.blockers.iter().map(|on| blocker(s, on));
+    seen.chain(hidden.take(item.unseen.1)).collect()
 }
 
 fn blocker(s: &State, on: &Item) -> Blocker {
@@ -272,21 +296,61 @@ fn target_counts(s: &State, t: &Target) -> Target {
     t
 }
 
-fn seq_of(c: Option<&Cursor>) -> u64 {
+pub(crate) fn seq_of(c: Option<&Cursor>) -> u64 {
     c.and_then(|c| c.as_str().strip_prefix('s'))
+        .and_then(|n| n.split(['.', '+']).next())
         .and_then(|n| n.parse().ok())
         .unwrap_or(0)
 }
 
-pub(crate) fn since(c: Option<&Cursor>) -> u64 {
-    seq_of(c)
+/// The changes a cursor carries that the list went on past, each with how
+/// often it was asked for.
+pub(crate) fn late_in(c: Option<&Cursor>) -> Vec<(u64, u32)> {
+    let text = c.map_or("", |c| c.as_str());
+    let named = text.split('.').next().unwrap_or("").split('+').skip(1);
+    named
+        .filter_map(|one| one.split_once('x'))
+        .filter_map(|(no, asked)| Some((no.parse().ok()?, asked.parse().ok()?)))
+        .collect()
+}
+
+/// Where a delta reads on from. A world of long cursors takes back only
+/// those it gave, byte for byte.
+pub(crate) fn since(s: &State, c: Option<&Cursor>) -> Got<u64> {
+    let after = seq_of(c);
+    match c {
+        Some(c) if s.cursor_len > 0 && *c != cursor(s, after, &late_in(Some(c))) => {
+            Err(Outcome::Refused(Refusal::Invalid))
+        }
+        _ => Ok(after),
+    }
+}
+
+/// The cursor after change `last` that carries `late`, filled up to the
+/// world's length with digits that name their own place, so a lost or moved
+/// byte shows.
+pub(crate) fn cursor(s: &State, last: u64, late: &[(u64, u32)]) -> Cursor {
+    let mut text = format!("s{last}");
+    for (no, asked) in late {
+        text.push_str(&format!("+{no}x{asked}"));
+    }
+    if text.len() < s.cursor_len {
+        text.push('.');
+        while text.len() < s.cursor_len {
+            text.push(char::from(b'0' + (text.len() % 7) as u8));
+        }
+    }
+    Cursor::new(text)
 }
 
 /// A delta's page: the items and the notes, each with the sequence of its
 /// change, oldest change first, the first `bound` of them, the cursor after
-/// the last one taken, and whether more wait past it.
+/// the last one taken, and whether more wait past it. The page ends
+/// before the change `held`, with the cursor `after` where nothing came
+/// before it.
 pub(crate) fn page<A, B>(
     s: &State,
+    (after, held): (u64, Option<u64>),
     mut items: Vec<(u64, A)>,
     mut notes: Vec<(u64, B)>,
     bound: Bound,
@@ -297,8 +361,14 @@ pub(crate) fn page<A, B>(
     seqs.extend(notes.iter().map(|(q, _)| *q));
     seqs.sort_unstable();
     let n = bound.get() as usize;
-    let (last, more) = if seqs.len() > n {
+    let given = seqs
+        .iter()
+        .take_while(|q| held.is_none_or(|h| **q < h))
+        .count();
+    let (last, more) = if given > n {
         (seqs[n - 1], true)
+    } else if given < seqs.len() {
+        (seqs[..given].last().copied().unwrap_or(after), true)
     } else {
         (s.seq, false)
     };
@@ -312,7 +382,7 @@ pub(crate) fn page<A, B>(
         .filter(|(q, _)| *q <= last)
         .map(|(_, x)| x)
         .collect();
-    (items, notes, Cursor::new(format!("s{last}")), more)
+    (items, notes, cursor(s, last, &[]), more)
 }
 
 fn has_marker(markers: &[Marker], kind: &MarkerKind, key: &MarkerKey) -> bool {
@@ -430,15 +500,23 @@ impl Tickets for Handle {
     fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
         self.run(Pool::Calls, |s, _| {
             let at = at_ticket(s, key)?;
-            whole_kept(s.items[at].blockers.iter().map(|b| blocker(s, b)).collect())
+            whole_kept(blockers_of(s, &s.items[at]))
         })
     }
 
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         self.run(Pool::Calls, |s, _| {
             let at = at_ticket(s, key)?;
-            whole_kept(s.items[at].parts.iter().map(|k| part(s, k)).collect())
+            whole_kept(parts_of(s, &s.items[at]))
         })
+    }
+
+    fn parts_since(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)> {
+        if !self.world.lock().part_events_on {
+            let no = Outcome::Refused(Refusal::Unsupported);
+            return keys.iter().map(|k| (k.clone(), Err(no.clone()))).collect();
+        }
+        self.each(keys, |s, _, k| s.part_since(k))
     }
 
     fn closed_since(
@@ -523,31 +601,11 @@ impl Tickets for Handle {
     /// The marks any item carries, the factory's once prepared, and each
     /// project mark ensured, by word.
     fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
-        self.run(Pool::Calls, |s, _| {
-            let mut all: Vec<Mark> = s.items.iter().flat_map(|i| i.marks.clone()).collect();
-            all.extend(s.changes.iter().flat_map(|c| c.marks.clone()));
-            if s.prepared {
-                all.extend(crate::laws::marks::factory_marks());
-            }
-            all.extend(s.prepared_marks.iter().cloned());
-            all.extend(
-                s.project_marks
-                    .iter()
-                    .map(|m| Mark::Project(m.name.clone())),
-            );
-            let mut named: Vec<MarkHeld> = Vec::new();
-            for m in all {
-                if let Some(id) = s.mark_id(&m) {
-                    if !named.iter().any(|n| n.mark == m) {
-                        let mut held = MarkHeld::new(m, id);
-                        held.created = s.mark_made_at(&held.mark);
-                        named.push(held);
-                    }
-                }
-            }
-            named.sort_by(|a, b| a.id.cmp(&b.id));
-            whole(named, bound)
-        })
+        self.run(Pool::Calls, |s, _| whole(s.marks_named(), bound))
+    }
+
+    fn label_names(&mut self, bound: Bound) -> Got<LabelNames> {
+        self.run(Pool::Calls, |s, _| s.label_names(bound))
     }
 
     fn kinds(&mut self) -> Got<Whole<Kind>> {
@@ -573,7 +631,7 @@ impl Tickets for Handle {
 
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
         self.run(Pool::Calls, |s, _| {
-            let after = since(from);
+            let after = since(s, from)?;
             let mut tickets = Vec::new();
             let mut notes = Vec::new();
             for (at, item) in s.items.iter().enumerate() {
@@ -584,7 +642,7 @@ impl Tickets for Handle {
                     let mut change = TicketChange::new(d.clone());
                     change.text = item.text.clone();
                     change.closed = item.closed;
-                    change.parts = item.parts.iter().map(|k| part(s, k)).collect();
+                    change.parts = parts_of(s, item);
                     tickets.push((item.seq, change));
                 }
                 for c in notes_of(s, at) {
@@ -594,7 +652,8 @@ impl Tickets for Handle {
                     }
                 }
             }
-            let (tickets, notes, next, more) = page(s, tickets, notes, bound);
+            let (tickets, notes, next, more) =
+                page(s, (after, s.touched_from), tickets, notes, bound);
             let mut delta = TicketDelta::new(next);
             delta.tickets = tickets;
             delta.notes = notes;
@@ -898,6 +957,10 @@ impl TicketWrites for Handle {
             }
             if let Some(p) = parent {
                 s.items[p].parts.push(key.clone());
+                if let Some(of) = s.items[p].ticket.clone() {
+                    let by = Some(ctx.me(s));
+                    s.record_part(&of, &key, true, by, ctx.now);
+                }
             }
             ctx.wrote(s, Write::FileTicket(new.clone()));
             let link = s.ticket_link(&key);
@@ -1083,6 +1146,8 @@ impl TicketWrites for Handle {
             }
             if !s.items[at].parts.contains(child) {
                 s.items[at].parts.push(child.clone());
+                let by = Some(ctx.me(s));
+                s.record_part(parent, child, true, by, ctx.now);
                 s.touch(at, ctx.now);
             }
             ctx.wrote(

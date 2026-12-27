@@ -9,13 +9,16 @@ use std::time::Duration;
 
 use bounded::plain;
 use factory_api::factory::REFRESH_TIMEOUT;
+use factory_api::{PluginStand, RunningPlugin};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 
-use super::argv::{Line, PROGRAM, RUNUSER};
+use super::argv::{self, PROGRAM, RUNUSER};
+use crate::create::{self, Machine, Runner};
 use crate::machines::{
-    ANSWER_MAX, GuestCommand, GuestPath, HISTORY_MAX, Invalid, Run, UserName, Who,
+    ANSWER_MAX, Ended, GuestCommand, GuestPath, HISTORY_MAX, Invalid, Ran, Run, UserName, Who,
 };
+use crate::plugin_pack::heard;
 
 pub use factory_api::factory::{Backend, Factory, Output};
 
@@ -52,6 +55,126 @@ pub async fn read_disk<B: Backend + Sync>(
     factory_api::disk::Disk::parse(text.trim())
         .map(|d| d.lines())
         .map_err(|e| format!("{shown}: {e}"))
+}
+
+/// The plugins the factory on `m` runs, by its own `tehas plugin --json`,
+/// which answers by the settings it has. One that was never set up, or whose
+/// release has no such command, runs none; any other that does not say is an
+/// error, since a plugin that is taken for not running may lose its code.
+pub(crate) fn read_running<R: Runner>(
+    r: &R,
+    m: &Machine<'_>,
+    ids: create::Ids,
+) -> Result<Vec<RunningPlugin>, String> {
+    let out = ask_plugins(r, m, ids)?;
+    match out.ended {
+        // The exit for settings that are missing, and for ones that are broken.
+        Ended::Exit(78) if !has_settings(r, m, ids)? => Ok(Vec::new()),
+        Ended::Exit(78) => Err(format!(
+            "{ASK_PLUGINS}: {}. Its settings on its machine, {}/instance.env or \
+             ~/.config/tehas/env, do not load, so nobody can say. Put that file right there and \
+             run the command again; with instance.env moved away the factory counts as one that \
+             runs none",
+            heard(&out.failure()),
+            create::instance_on_machine(m.user)
+        )),
+        // The exit for a command it does not know.
+        Ended::Exit(64) if !read_api(r, m, ids)?.has(LISTS_PLUGINS) => Ok(Vec::new()),
+        _ => read(out, RunningPlugin::parse),
+    }
+}
+
+/// The feature word of a release that has `tehas plugin`.
+const LISTS_PLUGINS: &str = "plugins";
+
+/// Whether the factory on `m` was ever given settings.
+fn has_settings<R: Runner>(r: &R, m: &Machine<'_>, ids: create::Ids) -> Result<bool, String> {
+    let file = format!("{}/instance.env", create::instance_on_machine(m.user));
+    let cmd = ["test", "-e", &file, "-o", "-L", &file];
+    let out = m
+        .user_run(ids, &m.home(), &cmd)
+        .and_then(|run| m.exec(r, &run))
+        .map_err(|e| format!("{ASK_PLUGINS}: {}", heard(&e)))?;
+    match out.ended {
+        Ended::Exit(0) => Ok(true),
+        Ended::Exit(1) => Ok(false),
+        _ => Err(format!("{ASK_PLUGINS}: {file}: {}", heard(&out.failure()))),
+    }
+}
+
+/// [`read_running`] for a push of the settings `s` to factory `f`. Where they
+/// have no plugin on for it, there is none to lose, and one that does not say
+/// is taken for one that runs none: a create puts it right as ever.
+pub(crate) fn read_before_push<R: Runner>(
+    r: &R,
+    (s, f): (&settings::Settings, &settings::Factory),
+    m: &Machine<'_>,
+    ids: create::Ids,
+) -> Result<Vec<RunningPlugin>, String> {
+    let on = s.plugins.iter().any(|p| p.factories.contains(&f.name));
+    read_running(r, m, ids).or_else(|e| if on { Err(e) } else { Ok(Vec::new()) })
+}
+
+/// How each plugin of the factory on `m` stands, by the same command.
+pub(crate) fn read_stands<R: Runner>(
+    r: &R,
+    m: &Machine<'_>,
+    ids: create::Ids,
+) -> Result<Vec<PluginStand>, String> {
+    read(ask_plugins(r, m, ids)?, PluginStand::parse)
+}
+
+const ASK_PLUGINS: &str = "ask the factory which plugins it runs";
+
+fn ask_plugins<R: Runner>(r: &R, m: &Machine<'_>, ids: create::Ids) -> Result<Ran, String> {
+    let args = factory_api::plugin_args().join(" ");
+    let script = installed_tehas_script(&m.home(), &args);
+    m.user_run(ids, &m.home(), &["bash", "-c", &script])
+        .and_then(|run| m.exec(r, &run))
+        .map_err(|e| format!("{ASK_PLUGINS}: {}", heard(&e)))
+}
+
+fn read<T>(out: Ran, parse: fn(&str) -> Result<T, factory_api::Error>) -> Result<T, String> {
+    if !out.ended.ok() {
+        return Err(format!("{ASK_PLUGINS}: {}", heard(&out.failure())));
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| format!("{ASK_PLUGINS}: not UTF-8"))?;
+    parse(text.trim()).map_err(|e| format!("{ASK_PLUGINS}: {}", heard(&e.to_string())))
+}
+
+/// What the release the factory on `m` runs can do, by its `tehas api`.
+pub(crate) fn read_api<R: Runner>(
+    r: &R,
+    m: &Machine<'_>,
+    ids: create::Ids,
+) -> Result<factory_api::Api, String> {
+    let args = factory_api::factory::api_args().join(" ");
+    let script = tehas_script(&m.home(), &args);
+    let what = "ask the factory what it can do";
+    let out = create::ask_as_user(r, m, ids, &m.home(), what, &["bash", "-c", &script])
+        .map_err(|e| heard(&e))?;
+    let text = String::from_utf8(out).map_err(|_| format!("{what}: not UTF-8"))?;
+    factory_api::Api::parse(text.trim()).map_err(|e| heard(&format!("{what}: {e}")))
+}
+
+/// The tag of the release in use on the factory's machine, by the link to it
+/// ([`Machine::current`]). None: no release is in use, or the link names none.
+/// The factory's user can write the link, so nothing but a release's tag is
+/// taken from it.
+pub(crate) fn release_in_use<R: Runner>(r: &R, m: &Machine<'_>) -> Result<Option<String>, String> {
+    let link = m.current();
+    let what = format!("ask which release {link} is");
+    let ran = m
+        .ask_root(r, "readlink", &["--", &link])
+        .map_err(|e| format!("{what}: {e}"))?;
+    match ran.ended {
+        Ended::Exit(0) => {}
+        Ended::Exit(1) => return Ok(None),
+        _ => return Err(format!("{what}: {}", heard(&ran.failure()))),
+    }
+    let to = String::from_utf8_lossy(&ran.stdout);
+    let tag = to.trim_end().rsplit('/').next().unwrap_or_default();
+    Ok(queue::milestone::Tag::parse(tag).map(|_| tag.to_owned()))
 }
 
 /// A shell line for a host step that runs `tehas <args>` as the factory's
@@ -144,12 +267,6 @@ impl Incus {
         out.push(format!("{home}/tehas/bin/tehas"));
         out.extend(args.iter().cloned());
         out
-    }
-
-    /// The line of [`Incus::args`], for a transport that carries it to
-    /// another host. Only its test calls it since fleet's report went (#1932).
-    pub fn line(&self, factory: &str, args: &[String]) -> Line {
-        Line::incus(self.args(factory, args))
     }
 
     /// The arguments after `incus` for `cmd` as the factory's user, in its
@@ -385,6 +502,7 @@ async fn answered(
     input: Option<&[u8]>,
     most: usize,
 ) -> io::Result<Output> {
+    let of_tehas = runs_tehas(command.as_std());
     let mut child = command
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -407,7 +525,10 @@ async fn answered(
         Ok(Output {
             status: child.wait().await?.code(),
             stdout,
-            stderr: first_line(&stderr),
+            stderr: match of_tehas {
+                true => refusal(&stderr),
+                false => first_line(&stderr),
+            },
             stderr_bytes: stderr.len(),
         })
     };
@@ -426,6 +547,55 @@ pub fn first_line(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     plain(line.trim()).chars().take(STDERR_MAX).collect()
+}
+
+/// What stands between the two lines of a [`refusal`].
+const BETWEEN: &str = " / ";
+
+/// Words of a tehas notice about a name it still reads. A line without them
+/// may be a notice as well, or the reason itself: `is no longer read` is
+/// said by both.
+const NOTICE: [&str; 3] = ["is deprecated in", "is deprecated since", "notice until"];
+
+/// What a tehas command said on standard error, as one line. tehas says its
+/// notices first, one line each, and the reason it ends for after them, at
+/// times with its usage behind that. So this is the first line that is no
+/// known notice, and the last line where that is another one, each as
+/// [`first_line`] cuts and cleans it. Of notices alone it is the last.
+pub(crate) fn refusal(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let first = lines
+        .clone()
+        .find(|l| !NOTICE.iter().any(|words| l.contains(words)));
+    let last = lines.next_back().unwrap_or("");
+    let shown = |line: &str| first_line(line.as_bytes());
+    match first {
+        // The same line, not one that reads the same.
+        Some(first) if !std::ptr::eq(first, last) => {
+            format!("{}{BETWEEN}{}", shown(first), shown(last))
+        }
+        _ => shown(last),
+    }
+}
+
+/// The first line of a [`refusal`] within `reason`, for a reader that decides
+/// by its words: the words of two lines are never read as those of one.
+pub(crate) fn first_said(reason: &str) -> &str {
+    reason
+        .split_once(BETWEEN)
+        .map_or(reason, |(first, _)| first)
+}
+
+/// Whether `command` runs a factory's `tehas`: as the program its user runs,
+/// by its path or by its name ([`argv::users_program`]), or in a shell line
+/// that reads the factory's `env.sh` first, as [`script_of`] does.
+pub(crate) fn runs_tehas(command: &std::process::Command) -> bool {
+    let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+    argv::users_program(&args).is_some_and(|p| p == "tehas" || p.ends_with("/tehas/bin/tehas"))
+        || args
+            .iter()
+            .any(|a| a.contains("/tehas/env.sh") && a.contains("/bin/tehas "))
 }
 
 #[cfg(test)]
@@ -472,5 +642,181 @@ mod tests {
         assert_eq!((out.status, out.stdout.len()), (Some(0), ANSWER_MAX));
         let e = said("exec sleep 60", Duration::from_millis(100)).await;
         assert_eq!(e.unwrap_err().to_string(), "no answer in time");
+    }
+
+    /// `text` on the standard error of a command that ends with 78, as each
+    /// of the two ways to a factory keeps it: the loop's and that of a step.
+    /// `path` is what the command's line names as its program.
+    async fn kept(path: &str, text: &str) -> [Output; 2] {
+        let dir = testing::TestDir::new("kept-of-an-error");
+        let file = dir.path().join("said");
+        std::fs::write(&file, text).unwrap();
+        let script = format!("cat {} >&2; exit 78", file.display());
+        let args = ["-c", &script, "sh", RUNUSER, "-u", "tehas", "--", path].map(str::to_owned);
+        let mut command = Command::new("sh");
+        command.args(&args);
+        let of_loop = answered(command, Duration::from_secs(60), None, ANSWER_MAX);
+        let of_step = create::System.ask("sh", &args);
+        [of_loop.await.unwrap(), of_step.unwrap()]
+    }
+
+    const TEHAS: &str = "/home/tehas/tehas/bin/tehas";
+    const PEM: &str = "tehas: github-app.pem is deprecated in tehas 2.2: renamed adapter-app.pem \
+        (the key of the App, in the instance's secrets); it is read with this notice until tehas \
+        2.3, so rename the line";
+    const SH: &str = "tehas: lib/github-app.sh: 2.2 renamed it lib/adapter-app.sh, and the old \
+        name is read with a notice until 2.3";
+    /// The same notices as tehas says them from v2.3.0-beta.2 on, and the one
+    /// of a word that nothing uses any more.
+    const SINCE: &str = "tehas: setting `TEHAS_GITHUB_APP_ID` is deprecated since 2.2: use \
+        `TEHAS_ADAPTER_APP_ID`. The old name is still read; a later release ends that and says so \
+        one release ahead.";
+    const UNUSED: &str = "tehas: setting `TEHAS_GITHUB_WRITES_LOG` is deprecated since 2.2 and \
+        nothing uses it any more: take it out";
+    const REASON: &str = "tehas: TEHAS_REPO: not owner/name";
+
+    /// tehas says its notices first. What a person is shown is why the
+    /// command ended, however many notices stand before it.
+    #[tokio::test]
+    async fn the_reason_a_tehas_command_ends_for_is_shown_behind_its_notices() {
+        let unknown = "tehas: TEHAS_ENERGY is no longer read: it left core";
+        let both = format!("exit 78: {unknown} / {REASON}");
+        let alone = format!("exit 78: {REASON}");
+        for (what, said, want) in [
+            ("no notice", format!("{REASON}\n"), &alone),
+            ("one notice", format!("{PEM}\n{REASON}\n"), &alone),
+            ("two notices", format!("{PEM}\n{SH}\n\n{REASON}\n"), &alone),
+            (
+                "the notices of 2.3",
+                format!("{SINCE}\n{UNUSED}\n{REASON}\n"),
+                &alone,
+            ),
+            (
+                "a line that may be one",
+                format!("{PEM}\n{unknown}\n{REASON}\n"),
+                &both,
+            ),
+            (
+                "a usage behind it",
+                format!("{PEM}\n{REASON}\nusage: tehas api\n       [--json]\n"),
+                &format!("{alone} / [--json]"),
+            ),
+        ] {
+            for out in kept(TEHAS, &said).await {
+                assert_eq!(&out.failure(), want, "{what}");
+                assert_eq!(out.stderr_bytes, said.len(), "{what}");
+            }
+        }
+    }
+
+    /// Where a command that failed said notices alone, the last is shown.
+    #[tokio::test]
+    async fn notices_alone_are_not_kept_back() {
+        for out in kept(TEHAS, &format!("{PEM}\n{SH}\n")).await {
+            assert_eq!(out.failure(), format!("exit 78: {SH}"));
+        }
+        for out in kept(TEHAS, "\n \n").await {
+            assert_eq!(out.failure(), "exit 78");
+        }
+    }
+
+    /// What a factory says is one clean line within a bound: it makes no line
+    /// that could pass for one of industry's.
+    #[tokio::test]
+    async fn what_a_factory_says_is_one_clean_line_within_a_bound() {
+        let long = "x".repeat(5000);
+        let many = format!("{long}\n").repeat(500);
+        for out in kept(TEHAS, &many).await {
+            assert_eq!(out.stderr, format!("{0} / {0}", &long[..STDERR_MAX]));
+        }
+        let forged = "a\x1b[2J\rindustry: done\nb\x07\x1b[1Aindustry: done\r\n";
+        for out in kept(TEHAS, forged).await {
+            assert_eq!(out.stderr, "a [2J industry: done / b  [1Aindustry: done");
+        }
+    }
+
+    /// Of every other command the first line alone is kept, as its readers
+    /// expect: what a server wrote behind git's own line is not passed on.
+    #[tokio::test]
+    async fn of_a_command_that_is_not_tehas_the_first_line_is_kept() {
+        for path in ["/usr/bin/git", "/usr/bin/tehas-other"] {
+            for out in kept(path, &format!("{PEM}\nfatal: no\nrun this\n")).await {
+                assert_eq!(out.stderr, first_line(PEM.as_bytes()), "{path}");
+            }
+        }
+    }
+
+    /// Each line that industry writes to run a factory's `tehas` is known
+    /// for one, by the builders that write it.
+    #[test]
+    fn every_line_that_runs_tehas_is_known_for_one() {
+        let i = Incus {
+            user: "tehas".to_owned(),
+            project: None,
+        };
+        let m = Machine {
+            name: "a",
+            user: "tehas",
+            image: "",
+            cpus: 1,
+            memory_gib: 1,
+        };
+        let ids = create::Ids {
+            uid: 1000,
+            gid: 1000,
+        };
+        let home = m.home();
+        let args = factory_api::factory::api_args();
+        let line = args.join(" ");
+        let written = |run: Run| {
+            let line = argv::exec(&argv::Project::new(None), "a", &run).unwrap();
+            line.args().to_vec()
+        };
+        let as_user = |cmd: &[&str]| m.user_run(ids, &home, cmd).unwrap();
+        let bound = Duration::from_secs(90);
+        let known = |args: &[String]| {
+            let mut command = std::process::Command::new(PROGRAM);
+            command.args(args);
+            runs_tehas(&command)
+        };
+        let take = factory_api::plugin_take_args("notes", "c0ffee");
+        let check = factory_api::store::store_check_args();
+        let cycles = i.tehas_run(&factory_api::disk_cycles_args(), bound);
+        let shell = tehas_script(&home, &line);
+        let installed = installed_tehas_script(&home, &line);
+        let unknown: Vec<&str> = [
+            ("the loop's", i.args("a", &args)),
+            ("refresh", i.refresh_pr_args("a", 7).unwrap()),
+            ("start", i.start_args("a", 7).unwrap()),
+            ("a shell line", written(as_user(&["bash", "-c", &shell]))),
+            (
+                "a shell line with a limit",
+                written(create::ended_at(
+                    as_user(&["bash", "-c", &installed]),
+                    bound,
+                )),
+            ),
+            ("plugin take", written(as_user(&create::tehas_cmd(&take)))),
+            ("adopt's api", written(as_user(&create::tehas_cmd(&args)))),
+            (
+                "adopt's state check",
+                create::as_user_line(&m, ids, &home, &create::tehas_cmd(&check), Some("p"))
+                    .unwrap()
+                    .args,
+            ),
+            ("disk --cycles", written(cycles.unwrap().limited(bound))),
+        ]
+        .into_iter()
+        .filter(|(_, args)| !known(args))
+        .map(|(what, _)| what)
+        .collect();
+        assert_eq!(unknown, Vec::<&str>::new(), "not known for tehas");
+
+        assert!(!known(&i.command_args("a", &["test", "-e", TEHAS])));
+        assert!(!known(&written(as_user(&["test", "-e", TEHAS]))));
+        assert!(!known(&written(as_user(&["rm", "--", TEHAS]))));
+        assert!(!known(&i.clean_args("a", true)));
+        let clean = i.run(&i.cleaner(false), bound).unwrap();
+        assert!(!known(&written(clean.limited(bound))));
     }
 }

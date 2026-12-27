@@ -3,7 +3,9 @@
 use queue::{Item, State};
 use serde_json::{Value, json};
 use std::sync::Mutex;
+use workshop_auth::Person;
 use workshop_sessions::{Input, Sink};
+use workshop_sync::Whose;
 use workshop_sync::obeya::{AnnexKeys, Grant, Grants};
 
 /// The factory most tests run.
@@ -14,6 +16,18 @@ pub const LANDING: &str = "industry.example.org";
 pub const OFF: &str = "acme-api";
 pub const OBEYA: &str = "http://obeya.tehas";
 pub const OBEYA_KEY: &str = "obeya-key-not-real";
+
+/// jules, as the store keeps what a press of theirs leaves.
+pub const JULES: Whose<'_> = Whose {
+    login: "jules",
+    account: "id-jules",
+};
+
+/// `login` signed in, with the number the World gives their account.
+pub fn person(login: &str, token: &str) -> Person {
+    let number = format!("id-{login}");
+    Person::signed_in(login.into(), number, token.into(), i64::MAX)
+}
 
 /// The grants the rigs give Obeya: every one a person's route asks, so
 /// a route's test meets the route and not a grant's refusal (#2271).
@@ -52,6 +66,13 @@ pub struct Quiet;
 
 impl Sink for Quiet {
     fn input(&self, _: Input) {}
+}
+
+/// The text of a file of the pages, as the Interface keeps it: what a test
+/// compares industry's own words and addresses with.
+pub fn page_file(name: &str) -> String {
+    let path = std::path::Path::new(workshop::ASSETS_DIR).join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 /// The code in the frame page's script.
@@ -108,4 +129,48 @@ pub fn padded(mut base: Value, want: usize) -> Value {
     base["pad"] = json!("x".repeat(room));
     assert_eq!(base.to_string().len(), want, "the pad math");
     base
+}
+
+/// Sends a `POST` whose body comes late: `meanwhile` runs once the server
+/// waits for it, and so after what it asks before the body. The status and the
+/// body of the answer.
+pub(crate) async fn post_late<S>(
+    mut stream: S,
+    (host, path): (&str, &str),
+    headers: &[(&str, &str)],
+    body: &str,
+    meanwhile: impl FnOnce(),
+) -> (u16, String)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut head = format!(
+        "POST {path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\
+         expect: 100-continue\r\ncontent-length: {}\r\n",
+        body.len()
+    );
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    let whole = async {
+        stream
+            .write_all(format!("{head}\r\n").as_bytes())
+            .await
+            .unwrap();
+        let wait = b"HTTP/1.1 100 Continue\r\n\r\n";
+        let mut got = vec![0; wait.len()];
+        stream.read_exact(&mut got).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(wait));
+        meanwhile();
+        stream.write_all(body.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(20), whole);
+    let answer = answer.await.expect("an answer in time");
+    let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
+    let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+    (status, body.to_owned())
 }

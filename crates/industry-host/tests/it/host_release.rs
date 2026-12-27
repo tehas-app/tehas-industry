@@ -3,7 +3,7 @@
 //! are there (provision's tests/it/release.rs).
 
 use crate::common::line;
-use crate::host_upgrade::{pinned_members, release_package};
+use crate::host_upgrade::{pinned_members, release_members, release_package};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -619,9 +619,9 @@ fn bootstrap_never_puts_a_secret_in_argv() {
         "v0.2.0",
         "x86_64",
         Path::new("/tmp/d"),
+        &industry_host::host_programs().unwrap(),
         None,
-    )
-    .unwrap();
+    );
     for s in &steps {
         assert!(s.env.is_empty() && s.stdin.is_none(), "{}", s.what);
         assert!(
@@ -640,7 +640,7 @@ fn bootstrap_never_puts_a_secret_in_argv() {
             "scp -q /tmp/d/industry-v0.2.0-linux-x86_64.tar.gz root@factory-host:/tmp/industry-v0.2.0.tar.gz",
             "ssh root@factory-host sudo tar -xzf /tmp/industry-v0.2.0.tar.gz -C /usr/local/bin \
              industry industry-gateway industry-workshop industry-mcp industry-millwright \
-             industry-adapter-files",
+             industry-interface industry-adapter-files",
             "ssh root@factory-host sudo install -d -m 0755 /usr/local/share/industry",
             "ssh root@factory-host sudo rm -rf /usr/local/share/industry/skills",
             "ssh root@factory-host sudo tar -xzf /tmp/industry-v0.2.0.tar.gz -C /usr/local/share/industry skills",
@@ -664,9 +664,9 @@ fn bootstrap_runs_init_on_a_terminal() {
         "v0.2.0",
         "x86_64",
         Path::new("/tmp/d"),
+        &industry_host::host_programs().unwrap(),
         Some(Path::new("answers.toml")),
-    )
-    .unwrap();
+    );
     assert!(with.iter().any(|s| line(s).args.join(" ")
         == "-q answers.toml root@factory-host:/tmp/industry-preseed.toml"));
 }
@@ -759,8 +759,54 @@ fn the_install_script_installs_the_programs_of_a_host() {
 #[test]
 fn the_programs_the_host_runs_are_in_the_list() {
     let host = industry_host::host_programs().unwrap();
-    for p in &service_containers::workshop::PROGRAMS {
+    for p in service_containers::workshop::PROGRAMS
+        .iter()
+        .chain([&service_containers::workshop::PROGRAM])
+    {
         assert!(host.contains(p), "{p} is not a host program of the list");
+    }
+}
+
+/// The release builds the crate of each program it gives the packer, and gives
+/// them in the packer's order.
+#[test]
+fn the_release_builds_and_packs_each_program_in_order() {
+    let script = repo_file("scripts/pack-release.sh");
+    let staged: Vec<&str> = script
+        .lines()
+        .filter_map(|l| {
+            let l = l.strip_prefix("install -m 0755 \"$")?;
+            l.rsplit_once("\"$stage/")?.1.strip_suffix('"')
+        })
+        .filter(|p| *p != "industry-wizard")
+        .collect();
+    let release = repo_file(".github/workflows/release.yml");
+    let given: Vec<&str> = release
+        .split("\"$bin/")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('"').map(|(p, _)| p))
+        .collect();
+    assert_eq!(given, staged);
+    let build = release.lines().find(|l| l.contains(" -p industry -p "));
+    let built: Vec<&str> = build.expect("the build").split_whitespace().collect();
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manifests: Vec<String> = std::fs::read_dir(crates)
+        .unwrap()
+        .filter_map(|c| std::fs::read_to_string(c.unwrap().path().join("Cargo.toml")).ok())
+        .collect();
+    for program in staged {
+        // The one crate that names no program has its own name.
+        let named = format!("name = \"{program}\"");
+        let krate = manifests
+            .iter()
+            .find(|m| m.lines().any(|l| l == named))
+            .unwrap_or_else(|| panic!("no crate has {program}"));
+        let name = krate.lines().find_map(|l| l.strip_prefix("name = \""));
+        let name = name.unwrap().trim_end_matches('"');
+        assert!(
+            built.windows(2).any(|w| w == ["-p", name]),
+            "{name} is not built"
+        );
     }
 }
 
@@ -827,19 +873,7 @@ mod adapter_hosts {
     use provision::{GuestPath, MachineName, Service, Target};
     use settings::view::Place;
 
-    /// `from`'s tree under `to`.
-    fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for e in std::fs::read_dir(from).unwrap() {
-            let e = e.unwrap();
-            let t = to.join(e.file_name());
-            if e.file_type().unwrap().is_dir() {
-                copy(&e.path(), &t);
-            } else {
-                std::fs::copy(e.path(), &t).unwrap();
-            }
-        }
-    }
+    use testing::copy_tree as copy;
 
     /// The example's settings under a folder of their own, every factory at
     /// `tag`.
@@ -876,6 +910,7 @@ mod adapter_hosts {
             settings,
             backlog: Some("acme/backlog"),
             components: &["acme/components", "acme/parts"],
+            code_host: Some("https://github.com/"),
         }
     }
 
@@ -916,6 +951,60 @@ mod adapter_hosts {
         assert_eq!(ids.len(), before, "a repository stands twice");
     }
 
+    /// A row says what it is for. A repository that is several things has one
+    /// row, for the first of them, and the settings repository's row says so
+    /// whatever else that repository is, at both places.
+    #[test]
+    fn a_row_says_what_it_is_for() {
+        use settings::view::{Named, Place, Purpose, rows};
+        let annex = settings::view::annex::OBEYA.repo;
+        let (_d, _at, s) = with_files("adapter-row-purposes");
+        let of = |place, settings, components: &[&str]| -> Vec<(String, Purpose)> {
+            let named = Named {
+                settings,
+                backlog: Some("acme/backlog"),
+                components,
+                code_host: Some("https://github.com/"),
+            };
+            let rows = rows(&s, place, &named).unwrap();
+            rows.into_iter()
+                .map(|r| (r.repository, r.purpose))
+                .collect()
+        };
+        let want = |rows: &[(&str, Purpose)]| -> Vec<(String, Purpose)> {
+            rows.iter().map(|(r, p)| ((*r).to_owned(), *p)).collect()
+        };
+        let web = "example-org/acme-web";
+        assert_eq!(
+            of(
+                Place::Workshop,
+                "acme/settings",
+                &["Example-Org/Acme-Web", annex, "acme/parts", "Acme/Settings"]
+            ),
+            want(&[
+                (web, Purpose::Project),
+                ("acme/settings", Purpose::Settings),
+                (annex, Purpose::Project),
+                ("acme/backlog", Purpose::Verbs),
+                ("acme/parts", Purpose::Verbs),
+            ])
+        );
+        assert_eq!(
+            of(Place::Host, "acme/settings", &["acme/parts"]),
+            want(&[
+                (web, Purpose::Project),
+                ("acme/skills", Purpose::Files),
+                ("acme/factories", Purpose::Files),
+                (annex, Purpose::Files),
+                ("acme/settings", Purpose::Settings),
+            ])
+        );
+        for place in [Place::Host, Place::Workshop] {
+            let rows = of(place, "Example-Org/Acme-Web", &[]);
+            assert_eq!(rows[0], (web.to_owned(), Purpose::Settings), "{place:?}");
+        }
+    }
+
     /// A settings file with `[[skills]]` repositories answers the host's
     /// rows with each of them among the row names, beside the factories'
     /// and the settings': the lent eye of a skills repository mints
@@ -948,6 +1037,74 @@ mod adapter_hosts {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), before, "a repository stands twice");
+    }
+
+    /// The host reads the files of a plugin's repository where the plugin is
+    /// on for a factory and its address is one of the code host: a repository
+    /// of the same name elsewhere is another one, and gets no row.
+    #[test]
+    fn the_repository_of_a_plugin_that_is_on_is_a_row_of_the_host() {
+        let (_d, _at, mut s) = example("adapter-plugin-rows", "v2.2.0");
+        let plugin = |name: &str, repo: &str, factories: &[&str]| settings::Plugin {
+            name: name.to_owned(),
+            repo: repo.to_owned(),
+            commit: "1".repeat(40),
+            ceiling: "view".to_owned(),
+            version: None,
+            grants: Some("view".to_owned()),
+            factories: factories.iter().map(|f| (*f).to_owned()).collect(),
+        };
+        s.plugins = vec![
+            plugin("on", "https://github.com/acme/on", &["acme-web"]),
+            plugin("off", "https://github.com/acme/off", &[]),
+            plugin(
+                "far",
+                "https://github.com.example.org/acme/far",
+                &["acme-web"],
+            ),
+        ];
+        let rows = |place| settings::view::rows(&s, place, &named("acme/settings")).unwrap();
+        let host = rows(settings::view::Place::Host);
+        let [web, on, own] = &host[..] else {
+            panic!("{host:?}");
+        };
+        assert_eq!(
+            [&web.repository, &on.repository, &own.repository],
+            ["example-org/acme-web", "acme/on", "acme/settings"]
+        );
+        assert!(on.files && !web.files);
+        assert_eq!(on.purpose, settings::view::Purpose::Files);
+        let work = rows(settings::view::Place::Workshop);
+        assert!(!work.iter().any(|r| r.repository == "acme/on"), "{work:?}");
+    }
+
+    /// `init` itself makes that row stand on a host.
+    #[test]
+    fn init_makes_the_row_of_a_plugin_that_is_on() {
+        let (d, at, _s) = example("adapter-plugin-init", "v2.2.0");
+        let toml = at.join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let entry = format!(
+            "\n[[plugin]]\nname = \"on\"\nrepo = \"https://github.com/acme/on\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+            "1".repeat(40)
+        );
+        std::fs::write(&toml, text + &entry).unwrap();
+        let l = Layout::under(&d);
+        std::fs::create_dir_all(l.settings()).unwrap();
+        copy(&at, &l.settings());
+        let a = provision::layout::Answers {
+            settings_url: "git@github.com:acme/settings.git".to_owned(),
+            settings_dir: None,
+            names: None,
+        };
+        provision::layout::save(&l, &a).unwrap();
+        let h = common::Host::default();
+        h.answer("id tehas-ad-", 1, "");
+        h.answer("sh -c test -f", 1, "");
+        h.answer("systemctl is-enabled", 1, "");
+        industry_host::init::units_only(&h, &l, None, &mut |_| {}).unwrap();
+        let rows = std::fs::read_to_string(industry_host::adapter::rows_file(&l)).unwrap();
+        assert!(rows.contains("acme/on"), "{rows}");
     }
 
     /// The example's settings with a private skills repository, skills in
@@ -1055,6 +1212,7 @@ mod adapter_hosts {
                     settings: "Acme/Settings",
                     backlog: None,
                     components: &[],
+                    code_host: Some("https://github.com/"),
                 },
                 &common::carried_pin(),
                 None,
@@ -1207,6 +1365,7 @@ mod adapter_hosts {
                 settings: "acme/settings",
                 backlog: None,
                 components: &[],
+                code_host: Some("https://github.com/"),
             },
             &common::carried_pin(),
             None,
@@ -1322,6 +1481,7 @@ mod adapter_hosts {
                 settings: "acme/settings",
                 backlog: None,
                 components: &[],
+                code_host: Some("https://github.com/"),
             },
             &common::carried_pin(),
             None,
@@ -1442,6 +1602,7 @@ mod adapter_hosts {
                 settings: "acme/settings",
                 backlog: None,
                 components: &[],
+                code_host: Some("https://github.com/"),
             },
             &common::carried_pin(),
             None,
@@ -2422,9 +2583,9 @@ fn bootstrap_reads_a_new_release_from_under_its_one_top_folder() {
         "v9.0.0",
         "x86_64",
         Path::new("/tmp/d"),
+        &industry_host::host_programs().unwrap(),
         None,
-    )
-    .unwrap();
+    );
     let lines: Vec<String> = steps
         .iter()
         .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
@@ -2437,7 +2598,8 @@ fn bootstrap_reads_a_new_release_from_under_its_one_top_folder() {
              --strip-components=2 tehas-industry-v9.0.0/bin/industry \
              tehas-industry-v9.0.0/bin/industry-gateway \
              tehas-industry-v9.0.0/bin/industry-workshop tehas-industry-v9.0.0/bin/industry-mcp \
-             tehas-industry-v9.0.0/bin/industry-millwright",
+             tehas-industry-v9.0.0/bin/industry-millwright \
+             tehas-industry-v9.0.0/bin/industry-interface",
             "ssh root@factory-host sudo install -d -m 0755 /usr/local/share/industry",
             "ssh root@factory-host sudo rm -rf /usr/local/share/industry/skills",
             "ssh root@factory-host sudo tar -xzf /tmp/industry-v9.0.0.tar.gz -C /usr/local/share/industry \
@@ -2462,9 +2624,9 @@ fn bootstrap_gives_an_arm_host_no_adapter_files() {
         "v9.0.0",
         "aarch64",
         Path::new("/tmp/d"),
+        &industry_host::host_programs().unwrap(),
         None,
-    )
-    .unwrap();
+    );
     let lines: Vec<String> = steps
         .iter()
         .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
@@ -2550,11 +2712,21 @@ fn packed(tag: &str, arch: &str) -> Vec<u8> {
 /// Pack `tag` for `arch`, run its lines whole under a law folder, and hand
 /// back that folder with BIN, SHARE and the installer folder of the tag.
 fn law_run(what: &str, tag: &str, arch: &str) -> (testing::TestDir, PathBuf, PathBuf, PathBuf) {
+    law_run_of(what, tag, arch, &packed(tag, arch))
+}
+
+/// [`law_run`] over `package`, by a program newer than `tag`.
+fn law_run_of(
+    what: &str,
+    tag: &str,
+    arch: &str,
+    package: &[u8],
+) -> (testing::TestDir, PathBuf, PathBuf, PathBuf) {
     let r = testing::TestDir::new(what);
     let dl = r.path().join("dl");
     std::fs::create_dir_all(&dl).unwrap();
     let tar = dl.join(provision::layout::tarball(tag, arch));
-    std::fs::write(&tar, packed(tag, arch)).unwrap();
+    std::fs::write(&tar, package).unwrap();
     let host = provision::layout::Layout::system();
     let p = |x: &Path| law_path(r.path(), &x.display().to_string());
     let (bin, share, adapter) = (
@@ -2563,7 +2735,8 @@ fn law_run(what: &str, tag: &str, arch: &str) -> (testing::TestDir, PathBuf, Pat
         p(&adapter::program_dir(&host, tag)),
     );
     std::fs::create_dir_all(&bin).unwrap();
-    let steps = install_steps("root@factory-host", tag, arch, &dl, None).unwrap();
+    let programs = industry_host::bootstrap_programs(tag, arch, &dl, "v9.9.9").unwrap();
+    let steps = install_steps("root@factory-host", tag, arch, &dl, &programs, None);
     run_lines(r.path(), &steps);
     (r, bin, share, adapter)
 }
@@ -2585,6 +2758,53 @@ fn stands_at(d: &Path, share: &Path, extra: &[&str]) {
     assert!(sk.is_file(), "no skill at SHARE/skills");
     let dd = share.join("skills/skills");
     assert!(!dd.exists(), "the skills stand doubled");
+}
+
+/// `tag`'s package for another kind of machine, without `program`.
+fn packed_without(tag: &str, program: &str) -> Vec<u8> {
+    let mut made = release_members(tag);
+    let whole = made.len();
+    made.retain(|(name, _, _)| name.rsplit('/').next() != Some(program));
+    assert_eq!(made.len(), whole - 1, "{program} was not in the package");
+    let members: Vec<(&str, &[u8], u32)> = made
+        .iter()
+        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+        .collect();
+    crate::common::release_tar(&members)
+}
+
+/// An older release has no program that came later: the host gets every other,
+/// in both shapes, and the lines run whole.
+#[test]
+fn bootstrap_takes_an_older_release_without_a_later_program() {
+    let later = "industry-millwright";
+    for tag in ["v2.1.0", "v9.0.0"] {
+        let package = packed_without(tag, later);
+        let (_r, bin, _, _) = law_run_of("bootstrap-older", tag, "aarch64", &package);
+        for p in industry_host::host_programs().unwrap() {
+            assert_eq!(bin.join(p).is_file(), p != later, "{tag}: {p}");
+        }
+    }
+}
+
+/// Of this program's own version, and of a newer one, every program is named,
+/// so one that is missing stops the unpacking; and no release is without
+/// `industry`.
+#[test]
+fn bootstrap_lets_no_program_of_a_whole_release_be_missing() {
+    let r = testing::TestDir::new("bootstrap-whole");
+    let (tag, arch) = ("v9.0.0", "aarch64");
+    let tar = r.path().join(provision::layout::tarball(tag, arch));
+    std::fs::write(&tar, packed_without(tag, "industry-millwright")).unwrap();
+    let of = |own| industry_host::bootstrap_programs(tag, arch, r.path(), own);
+    let whole = industry_host::host_programs().unwrap();
+    assert_eq!(of("v9.0.0").unwrap(), whole);
+    assert_eq!(of("v8.0.0").unwrap(), whole);
+    assert_eq!(of("v9.0.1").unwrap().len(), whole.len() - 1);
+
+    std::fs::write(&tar, packed_without(tag, "industry")).unwrap();
+    let e = of("v9.0.1").unwrap_err();
+    assert!(e.ends_with("holds no industry"), "{e}");
 }
 
 /// The first law of the packed tree, on the disk: the new-shape lines run

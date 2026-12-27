@@ -71,26 +71,28 @@
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tehas_ports::{
     Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
     Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board,
     BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
-    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangedFile, Checks, Cite, Cites,
-    CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId, CommitId,
-    Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, GitRemote, Got, HappenedKind,
-    Identity, InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
-    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, Named, NewBlueprint, NewChange,
-    NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectId, ProjectName,
-    Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Sent, Site, SitePage, Standing, Step, StepPart, Sum, Tag,
-    TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser,
-    Within, WorkItem,
+    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeStates, ChangedFile, Checks, Cite,
+    Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
+    CommitId, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, GitRemote, Got,
+    HappenedKind, Identity, InstanceWords, Item, Join, Kind, LabelNames, Links, Login, Mark,
+    MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MergeWays, MeterRow,
+    Named, NewBlueprint, NewChange, NewTicket, OpenWork, Outcome, Part, PartSince, Passing, Pool,
+    PortName, Posted, ProjectId, ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal,
+    Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Runs, Sent, Site,
+    SitePage, Standing, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared,
+    Unread, Untold, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 use url::Url;
-use wasmtime::component::{Component, Instance, Linker, ResourceAny, Val};
+use wasmtime::component::{
+    Component, ComponentNamedList, Func, Instance, Lift, Linker, Lower, ResourceAny, Val,
+};
 use wasmtime::{ResourceLimiter, Store};
 
 use crate::bindings;
@@ -100,7 +102,10 @@ use crate::bindings::tehas::adapter::outcome as w;
 use crate::blobs::Given;
 use crate::cross::{from, to};
 use crate::http::grant;
+use crate::serve::now_secs;
 
+mod reads;
+mod runs;
 mod words;
 
 pub use words::spelled_kind_words;
@@ -149,9 +154,7 @@ enum PartFails {
 /// `TIMEOUT` where `until` is at or past now, by the host's clock: the
 /// component has none (10.2, "time is call input").
 fn past(until: Option<At>) -> Got<()> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let now = now_secs();
     match until {
         Some(until) if until.secs() <= now => Err(TIMEOUT),
         _ => Ok(()),
@@ -229,18 +232,10 @@ pub const TICK: Duration = Duration::from_millis(500);
 /// it is left time enough to end before it.
 const SERVED_CALL_CAP: i64 = crate::caller::SERVED_CALL_CAP.as_secs() as i64;
 
-/// The wall clock, seconds since the epoch: the component keeps none
-/// (10.2, "time is call input"), so the deadline is read by the host.
-fn secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
 /// The latest time the call now entering may run to: the earlier of the
 /// deadline it carries and the cap of a served call, the poll's bound.
 fn cap(until: Option<At>) -> At {
-    let host = At::new(secs().saturating_add(SERVED_CALL_CAP));
+    let host = At::new(now_secs().saturating_add(SERVED_CALL_CAP));
     until.map_or(host, |a| a.min(host))
 }
 
@@ -251,7 +246,7 @@ const SINK_CALL_CAP: i64 = crate::caller::SINK_CALL_CAP.as_secs() as i64;
 /// The latest time the sink call now entering may run to: the earlier of
 /// the deadline it carries and the sink's own bound.
 fn sink_cap(until: Option<At>) -> At {
-    let host = At::new(secs().saturating_add(SINK_CALL_CAP));
+    let host = At::new(now_secs().saturating_add(SINK_CALL_CAP));
     until.map_or(host, |a| a.min(host))
 }
 
@@ -286,7 +281,7 @@ pub trait Sinks: Http {
 /// past it, and two are given over the count so a deadline that falls
 /// inside one is not read as passed before it is.
 fn ticks_of(end: At) -> u64 {
-    let left = end.secs().saturating_sub(secs()).max(0) as u64;
+    let left = end.secs().saturating_sub(now_secs()).max(0) as u64;
     let strides = Duration::from_secs(1).as_millis() as u64 / TICK.as_millis() as u64;
     left * strides + 2
 }
@@ -329,8 +324,10 @@ fn every<K: Clone, R>(keys: &[K], o: Outcome) -> Vec<(K, Got<R>)> {
 
 /// The answers of a call asked of each of `keys`, read, in the order of
 /// `keys`: a key the answer leaves out is `Unread`, one it was not asked
-/// of is dropped, and an answer that does not read is dropped too. An
-/// answer that names an account `ours` fails every key (`from::batch`).
+/// of is dropped, and an answer that does not read is dropped too. A key
+/// answered more often than it was asked is malformed: its rows may differ,
+/// and none of them is known to be the one. An answer that names an
+/// account `ours` fails every key (`from::batch`).
 fn matched<K: Clone + PartialEq, W, R>(
     keys: &[K],
     answered: Vec<W>,
@@ -341,8 +338,19 @@ fn matched<K: Clone + PartialEq, W, R>(
         each.filter_map(Result::ok).collect()
     });
     let mut read: Vec<Option<(K, Got<R>)>> = read.into_iter().map(Some).collect();
-    keys.iter()
+    let over: Vec<bool> = keys
+        .iter()
         .map(|k| {
+            let rows = read.iter().flatten().filter(|(key, _)| key == k).count();
+            rows > 1 && rows > keys.iter().filter(|key| *key == k).count()
+        })
+        .collect();
+    keys.iter()
+        .zip(over)
+        .map(|(k, over)| {
+            if over {
+                return (k.clone(), Err(from::MALFORMED));
+            }
             read.iter_mut()
                 .find(|a| a.as_ref().is_some_and(|(key, _)| key == k))
                 .and_then(Option::take)
@@ -1455,6 +1463,17 @@ fn en_remote() -> Entry {
     Entry::of("code-host.remote", vec![])
 }
 
+fn en_diff(no: ChangeNo, limit: u64) -> Entry {
+    Entry::of(
+        "code-host.diff",
+        vec![("no", as_number(no.get())), ("limit", as_number(limit))],
+    )
+}
+
+fn en_merge_ways() -> Entry {
+    Entry::of("code-host.merge_ways", vec![])
+}
+
 fn en_open_change() -> Entry {
     Entry::of("code-host-writes.open_change", vec![])
 }
@@ -1521,6 +1540,40 @@ fn en_propose(branch: &Branch, files: &[(RepoPath, Sum)]) -> Entry {
             ("files-bytes", as_number(proposal_files_bytes(files))),
         ],
     )
+}
+
+fn en_set_draft(no: ChangeNo, draft: bool) -> Entry {
+    Entry::of(
+        "code-host-writes.set_draft",
+        vec![
+            ("no", as_number(no.get())),
+            ("draft", vec![draft.to_string()]),
+        ],
+    )
+}
+
+/// The merge of `merge`'s head pin, with its subject where one is given,
+/// and, where it drops the head, the change's own branch `dropped` as the
+/// word the route table binds the deleted ref by, in the form the write
+/// sends (heads/<branch>), as the proposal's: the branch the shim read
+/// off the change, never one the adapter names.
+fn en_merge_as(
+    no: ChangeNo,
+    head: &CommitId,
+    subject: Option<&str>,
+    dropped: Option<&Branch>,
+) -> Entry {
+    let mut values = vec![
+        ("no", as_number(no.get())),
+        ("head", as_text(head.as_str())),
+    ];
+    if let Some(subject) = subject {
+        values.push(("subject", as_text(subject)));
+    }
+    if let Some(branch) = dropped {
+        values.push(("ref", as_text(&format!("heads/{}", branch.as_str()))));
+    }
+    Entry::of("code-host-writes.merge_as", values)
 }
 
 fn en_tag(name: &TagName, at: &CommitId) -> Entry {
@@ -1634,6 +1687,34 @@ pub struct Adapter<T: 'static> {
     project: Arc<Mutex<Option<InstanceWords>>>,
     /// The downloads this pass sent itself (`Handle::sink`).
     sunk: Sunk,
+    /// The callers that opened a handle of a port the world's `port-name`
+    /// does not hold (`unnamed`), with that port.
+    unnamed: Unnamed,
+}
+
+/// Each caller that opened a handle of a port the world cannot name, and
+/// the port: the meter's rows the component could only call the unknown
+/// port's are read back as that port's (`Site::meter`).
+type Unnamed = Arc<Mutex<Vec<(Caller, PortName)>>>;
+
+/// Whether the world's `port-name` holds no word of `port`, as it holds
+/// none of the runs before its next major: a component reports and meters
+/// a call of such a port as the unknown port's.
+fn unnamed(port: PortName) -> bool {
+    port != PortName::Unknown && to::port_name(port) == w::PortName::Unknown
+}
+
+/// `row`, where the component could name no port of it, as the one port
+/// the world cannot name that its caller opened; as it came where its
+/// caller opened none of them, or more than one.
+fn named_row(mut row: MeterRow, opened: &[(Caller, PortName)]) -> MeterRow {
+    if row.port == PortName::Unknown {
+        let mut ports = opened.iter().filter(|(c, _)| *c == row.caller);
+        if let (Some((_, port)), None) = (ports.next(), ports.next()) {
+            row.port = *port;
+        }
+    }
+    row
 }
 
 /// The meter's lines of the requests the shim sends in the component's
@@ -1667,6 +1748,63 @@ type CiteCall<T, A> = fn(&Guest, &mut Store<T>, ResourceAny, &w::Cite) -> wasmti
 type Call<'a, T, W> = Box<
     dyn FnOnce(&Guest, &mut Store<T>, ResourceAny) -> wasmtime::Result<Result<W, w::Outcome>> + 'a,
 >;
+
+/// A call of the site's exports with the raw instance beside the
+/// bindings: an export the host's typed view leaves out (`minor`) is
+/// called off the instance itself (`site_func`).
+type Reach<'a, T, W> = Box<
+    dyn FnOnce(
+            &Guest,
+            &Instance,
+            &mut Store<T>,
+            ResourceAny,
+        ) -> wasmtime::Result<Result<W, w::Outcome>>
+        + 'a,
+>;
+
+/// `call` as a `Reach` that leaves the raw instance alone.
+fn typed<'a, T: 'static, W: 'a>(call: Call<'a, T, W>) -> Reach<'a, T, W> {
+    Box::new(move |g, _, s, h| call(g, s, h))
+}
+
+/// The function `name` of the site's interface in `instance`, looked up
+/// by its name off the instance itself: `[method]code-host.diff`,
+/// `[static]runs.open`. None where the component exports no such
+/// function, as one built for an older minor of the world does not.
+fn site_func<T>(store: &mut Store<T>, instance: &Instance, name: &str) -> Option<Func> {
+    let site = instance.get_export_index(&mut *store, None, SITE)?;
+    let func = instance.get_export_index(&mut *store, Some(&site), name)?;
+    instance.get_func(&mut *store, func)
+}
+
+/// The functions the world's minor 3.1.0 added to the code host's
+/// resources (`minor::METHODS`), as the site exports them: a component
+/// of the older minor has none, and each port method of them answers
+/// `LATER` with nothing sent (`Handle::ask_export`).
+const DIFF: &str = "[method]code-host.diff";
+const MERGE_WAYS: &str = "[method]code-host.merge-ways";
+const SET_DRAFT: &str = "[method]code-host-writes.set-draft";
+const MERGE_AS: &str = "[method]code-host-writes.merge-as";
+
+/// A call of the site's function `name` off `instance`, typed by its
+/// parameters and its one result as the world writes them: an export the
+/// host's typed view leaves out. A function of another type, or none,
+/// is the call's fault, as a trap is.
+fn reached<T, P, R>(
+    store: &mut Store<T>,
+    instance: &Instance,
+    name: &str,
+    params: P,
+) -> wasmtime::Result<R>
+where
+    P: ComponentNamedList + Lower,
+    (R,): ComponentNamedList + Lift,
+{
+    let func = site_func(store, instance, name)
+        .ok_or_else(|| wasmtime::format_err!("the site exports no {name}"))?;
+    let (answer,) = func.typed::<P, (R,)>(&*store)?.call(&mut *store, params)?;
+    Ok(answer)
+}
 
 impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// The adapter of a pass: `component` instantiated in `store` through
@@ -1732,6 +1870,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             bot,
             project: Arc::new(Mutex::new(None)),
             sunk: Sunk::default(),
+            unnamed: Unnamed::default(),
         })
     }
 
@@ -1757,13 +1896,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
         let Pass {
             store, instance, ..
         } = &mut *pass;
-        let Some(site) = instance.get_export_index(&mut *store, None, SITE) else {
-            return false;
-        };
-        let Some(word) = instance.get_export_index(&mut *store, Some(&site), NAMING) else {
-            return false;
-        };
-        let Some(func) = instance.get_func(&mut *store, word) else {
+        let Some(func) = site_func(store, instance, NAMING) else {
             return false;
         };
         // The call is at the component's own level, where the world's
@@ -1774,13 +1907,6 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             ("name".to_string(), Val::String(name.to_string())),
         ])];
         func.call(&mut *store, &words, &mut []).is_ok()
-    }
-
-    /// The pass's data, read from outside the store: the adapter host
-    /// reads its own data's gate state through this.
-    pub fn with_data<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        let pass = lock(&self.pass);
-        f(pass.store.data())
     }
 
     /// The pass's data, written from outside the store: the adapter host
@@ -1870,19 +1996,61 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             &String,
         ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
     ) -> Got<Handle<T>> {
+        self.open_export(port, by, caller, None, |g, _, s, by, caller| {
+            open(g, s, by, caller)
+        })
+    }
+
+    /// `open` of a resource the host's typed view may leave out: `export`
+    /// names its `[static]` open in the site's interface, and `open` is
+    /// handed the raw instance to call it off. Where the instance exports
+    /// no such function, as a component of an older minor of the world
+    /// does not, the open answers `LATER` before anything enters the
+    /// component. None names no export: a resource of the typed view.
+    fn open_export(
+        &self,
+        port: PortName,
+        by: &Actor,
+        caller: Caller,
+        export: Option<&str>,
+        open: impl FnOnce(
+            &Guest,
+            &Instance,
+            &mut Store<T>,
+            &w::Actor,
+            &String,
+        ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
+    ) -> Got<Handle<T>> {
         // The lock is let go before the fault is read: `failed_at` takes
         // it again to ask the store what the call made.
         let opened = {
             let mut pass = lock(&self.pass);
+            let Pass {
+                store, instance, ..
+            } = &mut *pass;
+            if export.is_some_and(|name| site_func(store, instance, name).is_none()) {
+                return Err(LATER);
+            }
             bound_pass(&mut pass, self.until, None, false);
-            let Pass { store, world, .. } = &mut *pass;
+            let Pass {
+                store,
+                world,
+                instance,
+            } = &mut *pass;
             open(
                 world.tehas_adapter_site(),
+                instance,
                 &mut *store,
                 &to::actor(by),
                 &caller.as_str().to_string(),
             )
         };
+        if matches!(opened, Ok(Ok(_))) && unnamed(port) {
+            let mut seen = self.unnamed.lock().unwrap_or_else(|p| p.into_inner());
+            if !seen.contains(&(caller, port)) {
+                seen.push((caller, port));
+            }
+        }
         match opened {
             Ok(Ok(handle)) => Ok(Handle {
                 pass: Arc::clone(&self.pass),
@@ -1899,6 +2067,10 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 refused: Cell::new(0),
                 bot: self.bot.bot_id(),
                 ours: matches!(by, Actor::Ours(_)),
+                own: matches!(by, Actor::Ours(_) | Actor::Given(_)),
+                untold: None,
+                whole: Cell::new(None),
+                beside: Vec::new(),
                 bare: matches!(by, Actor::Anonymous),
                 project: self
                     .project
@@ -1922,6 +2094,58 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             g.code_host().call_open(s, by, caller)
         })
         .ok()
+    }
+
+    /// The blueprints' read handle, held to what it says it does not tell
+    /// (`Handle::tells`).
+    fn blueprint_reads(&self, by: &Actor, caller: Caller) -> Got<Handle<T>> {
+        let mut h = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
+            g.blueprints().call_open(s, by, caller)
+        })?;
+        h.names_untold(reads::BLUEPRINTS_UNTOLD);
+        Ok(h)
+    }
+
+    /// The code host's read handle, held as `blueprint_reads` holds its own.
+    fn code_host_reads(&self, by: &Actor, caller: Caller) -> Got<Handle<T>> {
+        let mut h = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
+            g.code_host().call_open(s, by, caller)
+        })?;
+        h.names_untold(reads::CODE_HOST_UNTOLD);
+        Ok(h)
+    }
+
+    /// The handles a served board of the factory's own account is held by:
+    /// its records hold what the blueprints and the code host read, and it
+    /// has no `untold` of its own. None for any other actor, and none of a
+    /// port whose `untold` the component does not export, as one of 3.0.0
+    /// does not. One that exports it and does not open the port says
+    /// nothing of what its board leaves out, so the board does not open:
+    /// `refused` of `unsupported`.
+    fn beside_board(&self, by: &Actor, caller: Caller) -> Got<Vec<Handle<T>>> {
+        if !matches!(by, Actor::Ours(_) | Actor::Given(_)) {
+            return Ok(Vec::new());
+        }
+        let has = |name| {
+            let mut pass = lock(&self.pass);
+            let Pass {
+                store, instance, ..
+            } = &mut *pass;
+            site_func(store, instance, name).is_some()
+        };
+        let mut beside = Vec::new();
+        for (name, open) in [
+            (
+                reads::BLUEPRINTS_UNTOLD,
+                Self::blueprint_reads as fn(&Self, &Actor, Caller) -> Got<Handle<T>>,
+            ),
+            (reads::CODE_HOST_UNTOLD, Self::code_host_reads),
+        ] {
+            if has(name) {
+                beside.push(open(self, by, caller)?);
+            }
+        }
+        Ok(beside)
     }
 
     /// The write resource of `port`, as `open` makes it, held to the id on
@@ -2204,18 +2428,15 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
     }
 
     fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        let h = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
-            g.blueprints().call_open(s, by, caller)
-        })?;
-        Ok(Box::new(BlueprintsHandle(h)))
+        Ok(Box::new(BlueprintsHandle(
+            self.blueprint_reads(by, caller)?,
+        )))
     }
 
     /// The write resource, beside the read handle this site opens for the
     /// same actor and caller, as `ticket_writes` pairs them (10.2, Q-12).
     fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
-        let reads = self.open(PortName::Blueprints, by, caller, |g, s, by, caller| {
-            g.blueprints().call_open(s, by, caller)
-        })?;
+        let reads = self.blueprint_reads(by, caller)?;
         let writes = self.write_open(PortName::Blueprints, by, caller, |g, s, by, caller| {
             g.blueprint_writes().call_open(s, by, caller)
         })?;
@@ -2226,9 +2447,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
     }
 
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
-        let h = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
-            g.code_host().call_open(s, by, caller)
-        })?;
+        let h = self.code_host_reads(by, caller)?;
         let standing = self.identity_beside(by, caller);
         Ok(Box::new(CodeHostHandle(h, self.pin.clone(), standing)))
     }
@@ -2236,9 +2455,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
     /// The write resource, beside the read handle this site opens for the
     /// same actor and caller, as `ticket_writes` pairs them (10.2, Q-12).
     fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
-        let reads = self.open(PortName::CodeHost, by, caller, |g, s, by, caller| {
-            g.code_host().call_open(s, by, caller)
-        })?;
+        let reads = self.code_host_reads(by, caller)?;
         let writes = self.write_open(PortName::CodeHost, by, caller, |g, s, by, caller| {
             g.code_host_writes().call_open(s, by, caller)
         })?;
@@ -2270,7 +2487,10 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
             g.board().call_open(s, by, caller)
         });
         match opened {
-            Ok(h) => Ok(Box::new(BoardHandle(h))),
+            Ok(mut h) => {
+                h.beside = self.beside_board(by, caller)?;
+                Ok(Box::new(BoardHandle(h)))
+            }
             Err(o) if o == LATER => Ok(Box::new(Join {
                 tickets: self.tickets(by, caller)?,
                 blueprints: self.blueprints(by, caller)?,
@@ -2281,13 +2501,36 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
         }
     }
 
+    /// The runs resource, which the host's typed view leaves out: opened
+    /// off the instance by its name, and refused as unsupported before
+    /// anything enters a component that exports none of it.
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        let h = self.open_export(
+            PortName::Runs,
+            by,
+            caller,
+            Some(runs::OPEN),
+            |_, i, s, by, caller| runs::open(s, i, by, caller),
+        )?;
+        Ok(Box::new(runs::RunsHandle(h)))
+    }
+
     /// The adapter's meter, each row read back, none where the call gave
     /// no answer, with the downloads the shim sent itself on their lines.
     /// A view shares its site's meter.
     fn meter(&self) -> Vec<MeterRow> {
+        let opened = self
+            .unnamed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let mut rows: Vec<MeterRow> = self
             .site_call(|g, s| g.call_meter(s))
-            .map(|rows| rows.into_iter().map(from::meter_row).collect())
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|r| named_row(from::meter_row(r), &opened))
+                    .collect()
+            })
             .unwrap_or_default();
         for row in self.sunk.lock().unwrap_or_else(|p| p.into_inner()).iter() {
             metered(&mut rows, row);
@@ -2376,6 +2619,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
             bot: Arc::clone(&self.bot),
             project: Arc::clone(&self.project),
             sunk: Arc::clone(&self.sunk),
+            unnamed: Arc::clone(&self.unnamed),
         })
     }
 }
@@ -2414,6 +2658,17 @@ struct Handle<T: 'static> {
     bot: Option<NonZeroU64>,
     /// The handle was opened by the factory's own actor.
     ours: bool,
+    /// The handle is of the factory's own account: `ours`, or `given`.
+    own: bool,
+    /// The export that names what the handle's reads do not tell, on a read
+    /// handle of the factory's own account whose records hold such a field.
+    untold: Option<&'static str>,
+    /// Whether the handle's reads tell all, once it has said so
+    /// (`Handle::tells`): its answer stays as long as it lives.
+    whole: Cell<Option<bool>>,
+    /// The handles that answer for this one what its reads do not tell: a
+    /// served board's, which has no such export (`Adapter::beside_board`).
+    beside: Vec<Handle<T>>,
     /// The handle was opened by no one: a stranger's calls enter bare,
     /// with no credential and no writes (`Given::stranger`).
     bare: bool,
@@ -2466,9 +2721,33 @@ impl<T: Given + Send + 'static> Handle<T> {
         call: Call<'_, T, W>,
         read: impl FnOnce(W) -> Got<R>,
     ) -> Got<R> {
+        self.ask_export(until, None, entry, typed(call), read)
+    }
+
+    /// `ask_by` of an export the host's typed view may leave out: `export`
+    /// names it in the site's interface, and `call` is handed the raw
+    /// instance to call it off. Where the instance exports no such
+    /// function, as a component of an older minor of the world does not,
+    /// the call answers `LATER` first: before its deadline is read, before
+    /// the pin's question (`confirm`) and before any entry, so nothing is
+    /// sent. Past that it is `ask_by`'s call, its bound, deadline, trap
+    /// count and `ANSWER` cap all the same. None names no export: a call
+    /// of the typed view.
+    fn ask_export<W, R>(
+        &mut self,
+        until: Option<At>,
+        export: Option<&str>,
+        entry: &Entry,
+        call: Reach<'_, T, W>,
+        read: impl FnOnce(W) -> Got<R>,
+    ) -> Got<R> {
+        if let Some(name) = export {
+            self.exports(name)?;
+        }
         past(until)?;
+        let until = self.tells(until)?;
         let until = self.confirm(until)?;
-        match self.raw_by(until, Some(entry), call) {
+        match self.raw_export(until, Some(entry), call) {
             Ok(Ok(value)) => {
                 let _bot = from::bot(self.bot);
                 read(value)
@@ -2593,13 +2872,38 @@ impl<T: Given + Send + 'static> Handle<T> {
         entry: Option<&Entry>,
         call: Call<'_, T, W>,
     ) -> Result<Result<W, w::Outcome>, Fault> {
+        self.raw_export(until, entry, typed(call))
+    }
+
+    /// `raw_by` with the raw instance handed to the call beside the
+    /// bindings.
+    fn raw_export<W>(
+        &self,
+        until: Option<At>,
+        entry: Option<&Entry>,
+        call: Reach<'_, T, W>,
+    ) -> Result<Result<W, w::Outcome>, Fault> {
         // The handle's actor decides the entry as it enters: the mark of
         // a stranger's handle rides the call from `bound_end`, whatever
         // the port method named.
         let mut pass = lock(&self.pass);
         bound_pass(&mut pass, until, entry, self.bare);
-        let Pass { store, world, .. } = &mut *pass;
-        call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
+        let Pass {
+            store,
+            world,
+            instance,
+        } = &mut *pass;
+        call(world.tehas_adapter_site(), instance, store, self.handle).map_err(|e| Fault::of(&e))
+    }
+
+    /// `LATER` where the handle's instance exports no function `name` in
+    /// the site's interface. The look up enters nothing.
+    fn exports(&self, name: &str) -> Got<()> {
+        let mut pass = lock(&self.pass);
+        let Pass {
+            store, instance, ..
+        } = &mut *pass;
+        site_func(store, instance, name).map(|_| ()).ok_or(LATER)
     }
 
     /// A call that answers a value of each key it was asked of. Each key
@@ -2613,10 +2917,11 @@ impl<T: Given + Send + 'static> Handle<T> {
         call: Call<'_, T, Vec<W>>,
         read: impl FnMut(W) -> Got<(K, Got<R>)>,
     ) -> Vec<(K, Got<R>)> {
-        if let Err(o) = past(self.until) {
-            return every(keys, o);
-        }
-        let answered = match self.raw(Some(entry), call) {
+        let until = match past(self.until).and_then(|()| self.tells(self.until)) {
+            Ok(until) => until,
+            Err(o) => return every(keys, o),
+        };
+        let answered = match self.raw_by(until, Some(entry), call) {
             Ok(Ok(answered)) => answered,
             Ok(Err(o)) => return every(keys, from::outcome(o)),
             Err(fault) => return every(keys, self.failed_at(&fault)),
@@ -2642,10 +2947,29 @@ impl<T: Given + Send + 'static> Handle<T> {
         fails: PartFails,
         word: impl Fn(&K) -> Option<String>,
         mut ask: impl FnMut(&[K]) -> Call<'static, T, Vec<W>>,
+        read: impl FnMut(W) -> Got<(K, Got<R>)>,
+    ) -> Got<Vec<(K, Got<R>)>>
+    where
+        W: 'static,
+    {
+        self.batched_export(entry, keys, fails, word, |part| typed(ask(part)), read)
+    }
+
+    /// `batched` of an export the host's typed view may leave out: each
+    /// part's call is handed the raw instance. Its caller looks first
+    /// whether the instance exports it (`exports`).
+    fn batched_export<K: Clone + PartialEq, W, R>(
+        &mut self,
+        entry: &Entry,
+        keys: &[K],
+        fails: PartFails,
+        word: impl Fn(&K) -> Option<String>,
+        mut ask: impl FnMut(&[K]) -> Reach<'static, T, Vec<W>>,
         mut read: impl FnMut(W) -> Got<(K, Got<R>)>,
     ) -> Got<Vec<(K, Got<R>)>> {
         past(self.until)?;
         let end = Some(cap(self.until));
+        let end = self.tells(end)?;
         let mut out = Vec::with_capacity(keys.len());
         let hundred = grant::Limits::default().call as usize;
         let parts = keys.len().div_ceil(words::ALIASED).min(hundred);
@@ -2654,7 +2978,7 @@ impl<T: Given + Send + 'static> Handle<T> {
             let entry = entry.clone().with(words::numbers(&nos));
             let got = match past(end) {
                 Err(late) => late,
-                Ok(()) => match self.raw_by(end, Some(&entry), ask(part)) {
+                Ok(()) => match self.raw_export(end, Some(&entry), ask(part)) {
                     Ok(Ok(answered)) => {
                         let _bot = from::bot(self.bot);
                         out.extend(matched(part, answered, &mut read));
@@ -2681,11 +3005,24 @@ impl<T: Given + Send + 'static> Handle<T> {
     /// handle's own counted rows alone: its instance is gone with its
     /// counts, and this take keeps no row of its own.
     fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Got<Vec<Report>> {
-        let mut reports: Vec<Report> = match self.raw(None, take) {
+        self.reports_by(typed(take))
+    }
+
+    /// `reports` of a resource the host's typed view may leave out, its
+    /// take handed the raw instance. A report the component could name
+    /// no port of, as one of a port the world's `port-name` does not
+    /// hold, is the handle's own port's (`unnamed`).
+    fn reports_by(&mut self, take: Reach<'_, T, Vec<w::Report>>) -> Got<Vec<Report>> {
+        let mut reports: Vec<Report> = match self.raw_export(self.until, None, take) {
             Ok(Ok(r)) => r.into_iter().map(from::report).collect(),
             Ok(Err(o)) => return Err(from::outcome(o)),
             Err(_) => Vec::new(),
         };
+        if unnamed(self.port) {
+            for r in reports.iter_mut().filter(|r| r.port == PortName::Unknown) {
+                r.port = self.port;
+            }
+        }
         for (fault, calls) in [
             (Fault::Trapped, self.trapped.take()),
             (Fault::Past, self.past.take()),
@@ -3180,6 +3517,14 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
         )
     }
 
+    fn parts_since(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)> {
+        self.0.parts_since(keys)
+    }
+
+    fn label_names(&mut self, bound: Bound) -> Got<LabelNames> {
+        self.0.label_names(bound)
+    }
+
     fn closed_since(
         &mut self,
         filter: &Filter,
@@ -3434,6 +3779,14 @@ impl<T: Given + Send + 'static> Tickets for TicketWritesHandle<T> {
 
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         self.reads.parts(key)
+    }
+
+    fn parts_since(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)> {
+        self.reads.parts_since(keys)
+    }
+
+    fn label_names(&mut self, bound: Bound) -> Got<LabelNames> {
+        self.reads.label_names(bound)
     }
 
     fn closed_since(
@@ -3792,6 +4145,10 @@ impl<T: Given + Send + 'static> Cites for BlueprintsHandle<T> {
 }
 
 impl<T: Http + Sinks + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
+    fn untold(&self) -> Vec<Untold> {
+        self.0.untold_said(reads::BLUEPRINTS_UNTOLD)
+    }
+
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         let entry = en_blueprint(no);
         let asked = depth.notes();
@@ -4056,6 +4413,10 @@ impl<T: Given + Send + 'static> Cites for BlueprintWritesHandle<T> {
 }
 
 impl<T: Http + Sinks + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
+    fn untold(&self) -> Vec<Untold> {
+        self.reads.untold()
+    }
+
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         self.reads.blueprint(no, depth)
     }
@@ -4381,6 +4742,10 @@ fn project_holds(project: Option<&InstanceWords>, text: &str) -> bool {
 }
 
 impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
+    fn untold(&self) -> Vec<Untold> {
+        self.0.untold_said(reads::CODE_HOST_UNTOLD)
+    }
+
     fn facts(&mut self) -> Got<Facts> {
         let entry = en_facts();
         self.0.ask(
@@ -4799,6 +5164,34 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
         }
         Ok(remote)
     }
+
+    /// A sink, as `download`: the request that fetches the change's diff.
+    /// The export is the minor's: a component of the older minor is asked
+    /// nothing.
+    fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let entry = en_diff(no, limit);
+        let no = no.get().to_string();
+        let most = limit.to_string();
+        let req: wh::Outbound = self.0.ask_export(
+            self.0.until,
+            Some(DIFF),
+            &entry,
+            Box::new(move |_, i, s, h| reached(s, i, DIFF, (h, no.as_str(), most.as_str()))),
+            Ok,
+        )?;
+        self.0.sink(&entry, req, limit, into)
+    }
+
+    fn merge_ways(&mut self) -> Got<MergeWays> {
+        let entry = en_merge_ways();
+        self.0.ask_export(
+            self.0.until,
+            Some(MERGE_WAYS),
+            &entry,
+            Box::new(|_, i, s, h| reached(s, i, MERGE_WAYS, (h,))),
+            from::merge_ways,
+        )
+    }
 }
 
 /// The words the host says when it refuses a remote on a port.
@@ -4851,6 +5244,10 @@ impl<T: Given + Send + 'static> Cites for CodeHostWritesHandle<T> {
 }
 
 impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
+    fn untold(&self) -> Vec<Untold> {
+        self.reads.untold()
+    }
+
     fn facts(&mut self) -> Got<Facts> {
         self.reads.facts()
     }
@@ -4959,6 +5356,14 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostWritesHandle
             self.writes.confirm(self.writes.until)?;
         }
         self.reads.remote(access)
+    }
+
+    fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        self.reads.diff(no, limit, into)
+    }
+
+    fn merge_ways(&mut self) -> Got<MergeWays> {
+        self.reads.merge_ways()
     }
 }
 
@@ -5116,6 +5521,90 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
             Ok,
         )
     }
+
+    fn set_draft(&mut self, no: ChangeNo, draft: bool) -> Did {
+        let entry = en_set_draft(no, draft);
+        let no = no.get().to_string();
+        self.writes.ask_export(
+            self.writes.until,
+            Some(SET_DRAFT),
+            &entry,
+            Box::new(move |_, i, s, h| reached(s, i, SET_DRAFT, (h, no.as_str(), draft))),
+            Ok,
+        )
+    }
+
+    /// `LATER` where the component exports no merge-as: the look up
+    /// enters nothing.
+    fn merges_as(&mut self) -> Did {
+        self.writes.exports(MERGE_AS)
+    }
+
+    /// `merge`'s head pin, with the base, the subject and the drop of the
+    /// head. The export is looked for first: a component of the older minor
+    /// is asked nothing, not even the change. The base is the adapter's to
+    /// compare. A merge that drops the head
+    /// reads the change before it writes: the branch the write deletes is
+    /// the change's own head, never one the adapter names, and a head in
+    /// another project, or the project's default branch, refuses the merge
+    /// `Refused(Invalid)` with nothing written. A branch the answer names
+    /// is held to that one (`from::left_branch`): any other is `Unread`,
+    /// and the host's log says which it was (`Given::misnamed`).
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        base: &Branch,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        self.merges_as()?;
+        let dropped = if drop_head {
+            let change = self.reads.change(no, tehas_ports::ALL_MAX)?.digest;
+            let default = self.reads.facts()?.default_branch;
+            if change.from_fork || change.head == default {
+                return Err(Outcome::Refused(Refusal::Invalid));
+            }
+            Some(change.head)
+        } else {
+            None
+        };
+        let entry = en_merge_as(no, head, subject, dropped.as_ref());
+        let change = no;
+        let no = no.get().to_string();
+        let head = head.as_str().to_string();
+        let base = base.as_str().to_string();
+        let how = to::merge_how(how);
+        let subject = subject.map(str::to_string);
+        let left = self.writes.ask_export(
+            self.writes.until,
+            Some(MERGE_AS),
+            &entry,
+            Box::new(move |_, i, s, h| {
+                reached(
+                    s,
+                    i,
+                    MERGE_AS,
+                    (
+                        h,
+                        no.as_str(),
+                        head.as_str(),
+                        base.as_str(),
+                        how,
+                        subject.as_deref(),
+                        drop_head,
+                    ),
+                )
+            }),
+            |left| Ok(from::left_branch(left, dropped.as_ref())),
+        )?;
+        left.map_err(|why| {
+            let mut pass = lock(&self.writes.pass);
+            pass.store.data_mut().misnamed(change, &why);
+            why.outcome()
+        })
+    }
 }
 
 /// The kind of a wire event: its variant names it, as `Happened::kind`
@@ -5144,7 +5633,8 @@ fn wire_kind(what: &w::Happened) -> HappenedKind {
 /// notes, and each blueprint's comments, to the depth's; its history to
 /// each kind's window where the ask names any (an event of a kind it does
 /// not name is past its window of none), else to `BoardAsk.history` or the
-/// depth's; its changes to the changes window. Held on the wire, before
+/// depth's; its changes to the changes window, and open changes asked for
+/// alone to no `more` at any window. Held on the wire, before
 /// the item is read: one past a window is `Unread(Cut)` whether or not it
 /// reads, and one within every window that does not read is
 /// `Unread(Malformed)`.
@@ -5187,6 +5677,11 @@ fn item_within(item: &w::WorkItem, ask: &BoardAsk) -> Got<()> {
         if whole && history.more {
             return Err(CUT);
         }
+    }
+    // Open changes come whole or not at all: one left out may be the change
+    // that closes the ticket, and nobody would know of it.
+    if item.changes.more && matches!(ask.changes, Some((ChangeStates::Open, _))) {
+        return Err(CUT);
     }
     taken(
         item.changes.items.len(),
@@ -5239,6 +5734,25 @@ fn items_within(items: &mut [(w::TicketKey, Result<w::WorkItem, w::Outcome>)], a
 /// bound does.
 struct BoardHandle<T: 'static>(Handle<T>);
 
+impl<T: Given + Send + 'static> BoardHandle<T> {
+    /// `work-item` as one part of a served call that ends by `until`.
+    fn item_by(&mut self, until: Option<At>, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
+        let entry = en_work_item(key, ask);
+        let held = ask;
+        let key = to::ticket_key(key);
+        let ask = to::board_ask(ask);
+        self.0.ask_by(
+            until,
+            &entry,
+            Box::new(move |g, s, h| g.board().call_work_item(s, h, &key, &ask)),
+            |i| {
+                item_within(&i, held)?;
+                from::work_item(i)
+            },
+        )
+    }
+}
+
 impl<T: Given + Send + 'static> Reports for BoardHandle<T> {
     fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.0.reports(Box::new(|g, s, h| {
@@ -5264,18 +5778,32 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
     }
 
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
-        let entry = en_work_item(key, ask);
-        let held = ask;
-        let key = to::ticket_key(key);
-        let ask = to::board_ask(ask);
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.board().call_work_item(s, h, &key, &ask)),
-            |i| {
-                item_within(&i, held)?;
-                from::work_item(i)
-            },
-        )
+        self.item_by(self.0.until, key, ask)
+    }
+
+    /// A component that does not export the read, or does not serve this
+    /// ask of it, is asked `work-item` of each key, one after the other,
+    /// all within the bound of the one served call. A call for each key;
+    /// its first caller bounds their number.
+    fn work_items(
+        &mut self,
+        keys: &[TicketKey],
+        ask: &BoardAsk,
+    ) -> Vec<(TicketKey, Got<WorkItem>)> {
+        let end = Some(cap(self.0.until));
+        let answers = self.0.work_items(keys, ask);
+        if !reads::unserved(&answers) {
+            return answers;
+        }
+        let each = keys.iter().map(|key| {
+            let item = self.item_by(end, key, ask);
+            let mut item = item.and_then(|item| reads::of_its_key(key, item));
+            if let Ok(item) = &mut item {
+                item.ticket.mentioned_by.clear();
+            }
+            (key.clone(), item)
+        });
+        each.collect()
     }
 
     fn closed_work(
@@ -5372,13 +5900,57 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        bound_data, cap, en_propose, own_comment, project_holds, proposal_files_bytes,
-        refuse_remote, remote_authority, remote_holds, secs, Entry, Outcome, Refusal, REMOTE_PORT,
-        SERVED_CALL_CAP,
+        bound_data, cap, en_merge_as, en_propose, now_secs, own_comment, project_holds,
+        proposal_files_bytes, refuse_remote, remote_authority, remote_holds, Entry, Outcome,
+        Refusal, DIFF, MERGE_AS, MERGE_WAYS, REMOTE_PORT, SERVED_CALL_CAP, SET_DRAFT,
     };
     use crate::caller::{MARGIN, POLL_BOUND};
     use std::num::NonZeroU64;
     use tehas_ports as p;
+
+    /// The functions the shim calls off the instance are what the minor
+    /// added to the resources 3.0.0 had, each once.
+    #[test]
+    fn the_exports_called_off_the_instance_are_the_minors() {
+        let named: Vec<String> = crate::minor::METHODS
+            .iter()
+            .map(|(resource, method)| format!("[method]{resource}.{method}"))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                super::reads::PARTS_SINCE,
+                super::reads::LABEL_NAMES,
+                super::reads::BLUEPRINTS_UNTOLD,
+                super::reads::CODE_HOST_UNTOLD,
+                DIFF,
+                MERGE_WAYS,
+                SET_DRAFT,
+                MERGE_AS,
+                super::reads::WORK_ITEMS,
+            ]
+        );
+    }
+
+    /// The merge that drops the head carries the change's own branch as
+    /// the ref the route binds the delete by, in the form the write sends;
+    /// one that keeps the head carries no ref, and a subject rides only
+    /// where one is given.
+    #[test]
+    fn the_merge_as_entry_binds_the_ref_to_the_branch_it_is_given() {
+        let no = p::ChangeNo::new(7).unwrap();
+        let head = p::CommitId::new("a".repeat(40)).unwrap();
+        let branch = p::Branch::new("work").unwrap();
+        let dropping = en_merge_as(no, &head, Some("Land"), Some(&branch));
+        assert_eq!(dropping.method, "code-host-writes.merge_as");
+        assert_eq!(dropping.value("ref"), Some(vec!["heads/work".to_string()]));
+        assert_eq!(dropping.value("subject"), Some(vec!["Land".to_string()]));
+        assert_eq!(dropping.value("head"), Some(vec!["a".repeat(40)]));
+        let keeping = en_merge_as(no, &head, None, None);
+        assert_eq!(keeping.value("ref"), None);
+        assert_eq!(keeping.value("subject"), None);
+        assert_eq!(keeping.value("no"), Some(vec!["7".to_string()]));
+    }
 
     fn comment_by(author: Option<(p::AccountKind, &str)>) -> p::Got<p::Comment> {
         let mut c = p::Comment::new(
@@ -5446,9 +6018,9 @@ mod laws {
         assert_eq!(MARGIN, 1, "one margin at each hop (10.9)");
         assert_eq!(SERVED_CALL_CAP, 29, "the cap keeps one margin of the poll");
         assert_eq!(SERVED_CALL_CAP, POLL_BOUND - MARGIN);
-        let before = secs();
+        let before = now_secs();
         let end = cap(None).secs();
-        let after = secs();
+        let after = now_secs();
         assert!(
             end >= before + 29 && end <= after + 29,
             "a call with no deadline of its own ends 29 seconds on: {} past now",

@@ -153,10 +153,14 @@ fn steps_for_in(sources: &[String], get: &dyn Fn(&str) -> String) -> Vec<String>
     } else if !servers.is_empty() {
         steps.push(format!("units {}", servers.join(" ")));
     }
-    // The kit goes into the image as a context of its own: whatever moved in
-    // it, copied or swept, owes the build as a moved pin does.
+    // The kit and tehas-forge go into the image, each as a context of its own:
+    // whatever moved in the kit, copied or swept, and a new tehas-forge owe the
+    // build as a moved pin does.
     if any(&|s| {
-        s.starts_with("sandbox/") || s == "versions.env" || s.starts_with("libexec/adapter/kit")
+        s.starts_with("sandbox/")
+            || s == "versions.env"
+            || s.starts_with("libexec/adapter/kit")
+            || s.ends_with("/tehas-forge")
     }) {
         steps.push("sandbox".to_string());
     }
@@ -484,6 +488,16 @@ mod tests {
             [format!("units {}", UNITS.join(" "))]
         );
         assert!(asked(&["libexec/dispatch"]).is_empty());
+    }
+
+    #[test]
+    fn a_new_tehas_forge_owes_the_sandbox_build_alone() {
+        for source in [
+            "libexec/tehas-forge",
+            "/src/console/target/x86_64-unknown-linux-musl/release/tehas-forge",
+        ] {
+            assert_eq!(asked(&[source]), ["sandbox"], "{source}");
+        }
     }
 
     #[test]

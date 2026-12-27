@@ -4,9 +4,11 @@
 //!     <instance sandbox.Dockerfile> <recorded sha256 file> \
 //!     <installed kit.json> <offered kit.json>
 //!
-//! One line of three digits, each 0 or 1: the pins the image reads or its kit
+//! One line of four digits, each 0 or 1: the pins the image reads or its kit
 //! moved, the instance's sandbox file changed since the last install, that
-//! file cannot be read. Exit 0, or 64 on a usage error.
+//! file cannot be read, a pin of versions.env has another value than the
+//! host's copy gives it, so bootstrap.sh user is due. Exit 0, or 64 on a
+//! usage error.
 //!
 //! The host's copy of versions.env is read before the copies begin, so the
 //! record and the next: lines come from one reading of the file the host held:
@@ -19,6 +21,7 @@
 use super::{say, tell};
 #[cfg(test)]
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -75,6 +78,17 @@ fn versions_owed(host: Option<&[u8]>, checkout: Option<&[u8]>) -> bool {
     kept != current
 }
 
+/// Whether a pin of the checkout's versions.env, or one the host's copy has
+/// beside it, differs in value: a comment, a blank or the order of the lines
+/// is no pin. A host with no copy has its tools from bootstrap.sh already.
+fn pins_moved(host: Option<&[u8]>, checkout: Option<&[u8]>) -> bool {
+    let pins = |bytes: &[u8]| -> BTreeMap<String, String> {
+        let text = String::from_utf8_lossy(bytes);
+        tehas_core::env_file::assigned(&text).into_iter().collect()
+    };
+    host.is_some_and(|host| pins(host) != pins(checkout.unwrap_or_default()))
+}
+
 /// What the instance's sandbox file says: (changed, unreadable). A file that is
 /// not there owes nothing. One that cannot be read is said, so the run stops:
 /// recording it as seen would owe the build once and then never again.
@@ -119,10 +133,11 @@ pub fn verb(given: &[String]) -> u8 {
         || kit_owed(installed.as_deref(), offered.as_deref());
     let (changed, unread) = dockerfile(Path::new(file), Path::new(recorded));
     say(&format!(
-        "{} {} {}",
+        "{} {} {} {}",
         digit(versions),
         digit(changed),
-        digit(unread)
+        digit(unread),
+        digit(pins_moved(host.as_deref(), checkout.as_deref()))
     ));
     0
 }
@@ -139,6 +154,24 @@ VIPUNE_MODEL_REVISION=r1\nVIPUNE_MODEL_SHA256_ONNX=cc\n";
 
     fn owed(host: Option<&str>, checkout: &str) -> bool {
         versions_owed(host.map(str::as_bytes), Some(checkout.as_bytes()))
+    }
+
+    #[test]
+    fn a_pin_s_value_moves_and_its_comment_does_not() {
+        let moved = |host: &str| pins_moved(Some(host.as_bytes()), Some(CHECKOUT.as_bytes()));
+        let mut lines: Vec<&str> = CHECKOUT.lines().rev().collect();
+        lines.insert(1, "# another word");
+        lines.insert(3, "");
+        assert!(!moved(&lines.join("\n")), "comments, blanks and the order");
+        assert!(!moved(&CHECKOUT.replace("=2.7.1", "='2.7.1' # why")));
+        // One that bootstrap.sh alone reads counts as the image's do.
+        assert!(moved(&CHECKOUT.replace("=2.7.1", "=2.7.2")));
+        assert!(moved(&format!("{CHECKOUT}GONE_VERSION=1\n")));
+        assert!(moved("# pins\n"));
+        assert!(
+            !pins_moved(None, Some(CHECKOUT.as_bytes())),
+            "a first install"
+        );
     }
 
     #[test]

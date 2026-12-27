@@ -5,9 +5,9 @@
 //! "<question>" "<choice> | <choice>"`, and `ask open` prints one ask a line;
 //! `parse_row` reads that. The millwright's report also says what waits, one
 //! line a wait under `What waits:`, and `parse_waits` reads that. The page
-//! reads the same lines itself, out of the transcript it already holds, and
-//! `tests/fixtures/waits.json` is read by both so neither can drift from the
-//! other unnoticed.
+//! reads the same lines itself, out of the transcript it already holds; its
+//! reader and that reader's cases are the Interface's. This one is held to
+//! workshop's `tests/fixtures/waits.json`.
 //!
 //! It is deliberately the only shape a waiting row can take: the hourly report
 //! is prose, and prose is hard to act on, so a row says its issue, its
@@ -596,6 +596,13 @@ impl Waits {
             .iter()
             .filter(|r| (now - r.at).abs() <= WAITS_HOLD_SECONDS)
             .collect()
+    }
+
+    /// Whether `issue` has a row and it asks another question than `shown`.
+    pub fn asks_other(&self, issue: u64, shown: &str) -> bool {
+        self.rows
+            .iter()
+            .any(|r| r.issue == issue && r.question != shown)
     }
 
     /// A row was pressed, so it is no longer held, and `true` when there was

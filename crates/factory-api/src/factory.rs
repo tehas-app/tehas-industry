@@ -33,7 +33,9 @@ pub struct Output {
     /// The exit status; None when a signal ended it.
     pub status: Option<i32>,
     pub stdout: Vec<u8>,
-    /// The first line of standard error, for the log.
+    /// The first line of standard error, for the log. Of a factory's `tehas`
+    /// a backend passes over the notices before it, and may put the last line
+    /// behind it, on the same line.
     pub stderr: String,
     /// Bytes seen on the error end, counted before the cut to its first
     /// line: at most one byte past the cap of a capped ask. Zero when the
@@ -913,7 +915,7 @@ pub enum ApiOutcome {
 
 /// The first line of `bytes` that holds something, trimmed and cut to
 /// [`ANSWER_LINE_MAX`] characters: what one line of an answer costs a log,
-/// the bound the adapters put on the first line of an error.
+/// the bound the adapters put on a line of an error.
 fn first_line(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
@@ -929,8 +931,9 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
-/// Room for an exit status and the error line a backend keeps.
-const REASON_LINE_MAX: usize = 300;
+/// Room for an exit status and the two error lines a backend may keep, each
+/// of 200 characters.
+const REASON_LINE_MAX: usize = 500;
 
 /// The most `tehas limit --json` may answer, in bytes. An answer is five
 /// short fields and a reason of at most 200 characters.

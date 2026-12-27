@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use settings::{FactoryChange, Retag, add, pool_set, retag, set};
+use settings::{FactoryChange, add, look, plugin_off, plugin_put, pool_set, set};
 
 const INDUSTRY: &str = r#"# The pools and the sizes.
 [adapter]
@@ -336,28 +336,275 @@ fn a_pool_set_that_would_leave_the_settings_malformed_is_put_back() {
     assert!(pool_set(&r.repo(), "main", None, None, None).is_err());
 }
 
-/// A factory.toml as fleet's tests write it in a settings checkout.
-fn factory_toml(tag: &str) -> String {
-    format!("tag = \"{tag}\"\npool = \"slow\"\nsize = \"small\"\n\n[workshop]\ntickets = true\n")
+// --- plugin disable ---------------------------------------------------------
+
+/// Two factories, `notes` on for both and `memo` for one.
+fn with_plugins() -> Repo {
+    let r = Repo::new();
+    add(
+        &r.repo(),
+        "acme-api",
+        &r.instance(),
+        &change(Some("v0.8.0"), Some("main"), Some("small"), None),
+    )
+    .unwrap();
+    let c = "1".repeat(40);
+    r.write(
+        "repo/industry.toml",
+        &format!(
+            r#"{INDUSTRY}
+# Ours.
+[[plugin]]
+name = "memo"
+repo = "https://example.org/memo"
+commit = "{c}"
+ceiling = "view"
+grants = "view"
+factories = ["acme-web"]
+
+[[plugin]]
+name = "notes"
+repo = "https://example.org/notes"
+version = "1.2.0"
+commit = "{c}" # what 1.2.0 was
+ceiling = "view"
+grants = "view"
+factories = ["acme-api", "acme-web"]
+"#
+        ),
+    );
+    r
 }
 
+/// Where each plugin is on, by the settings as they load.
+fn on(r: &Repo) -> Vec<(String, Vec<String>)> {
+    loads(&r.repo())
+        .plugins
+        .into_iter()
+        .map(|p| (p.name, p.factories))
+        .collect()
+}
+
+fn names(all: &[&str]) -> Vec<String> {
+    all.iter().map(|n| (*n).to_owned()).collect()
+}
+
+/// Off for one factory: the other keeps it, and so does every other entry,
+/// the yes to the commit and each comment.
 #[test]
-fn retag_changes_the_top_level_tag_only() {
-    let text = factory_toml("v0.9.0");
+fn a_plugin_is_turned_off_for_the_factories_named() {
+    let r = with_plugins();
+    let was = r.read("repo/industry.toml");
+    let off = plugin_off(&r.repo(), "notes", Some(&names(&["acme-api"]))).unwrap();
+    assert_eq!(off, ["acme-api"]);
     assert_eq!(
-        retag(&text, "v0.9.0", "v1.0.0").unwrap(),
-        factory_toml("v1.0.0")
+        on(&r),
+        [
+            ("memo".to_owned(), names(&["acme-web"])),
+            ("notes".to_owned(), names(&["acme-web"])),
+        ]
     );
-    assert!(retag(&text, "v0.8.0", "v1.0.0").is_err());
-    assert!(retag("pool = \"slow\"\n", "v0.9.0", "v1.0.0").is_err());
-    let twice = "tag = \"v0.9.0\"\ntag = \"v0.9.0\"\n";
-    assert!(retag(twice, "v0.9.0", "v1.0.0").is_err());
-    // A `tag` inside a table is some other setting's.
-    let nested = "tag = \"v0.9.0\"\n[release]\ntag = \"other\"\n";
     assert_eq!(
-        retag(nested, "v0.9.0", "v1.0.0").unwrap(),
-        "tag = \"v1.0.0\"\n[release]\ntag = \"other\"\n"
+        r.read("repo/industry.toml"),
+        was.replace(r#"["acme-api", "acme-web"]"#, r#"["acme-web"]"#)
     );
+}
+
+/// Off everywhere, by name or by all: the entry stays with its grants, so
+/// that turning it on again is no new yes.
+#[test]
+fn a_plugin_turned_off_everywhere_keeps_its_entry() {
+    for which in [Some(names(&["acme-web", "acme-api"])), None] {
+        let r = with_plugins();
+        let was = r.read("repo/industry.toml");
+        let off = plugin_off(&r.repo(), "notes", which.as_deref()).unwrap();
+        assert_eq!(off, ["acme-api", "acme-web"]);
+        assert_eq!(on(&r)[1], ("notes".to_owned(), names(&[])));
+        assert_eq!(
+            r.read("repo/industry.toml"),
+            was.replace(r#"["acme-api", "acme-web"]"#, "[]")
+        );
+    }
+}
+
+/// In a list of several lines each comment stays with its factory: the ones
+/// above its line and the one behind it. Those of a factory that goes, go
+/// with it. What stands around the list stays.
+#[test]
+fn a_plugin_turned_off_keeps_the_other_factories_comments() {
+    let list = r#"# Where it is on.
+factories = [
+    # the api first: ticket 12
+    "acme-api", # api why
+    # web: ticket 13
+    "acme-web", # web why
+    # no more for now
+] # ask before you add one
+"#;
+    let without_api = r#"# Where it is on.
+factories = [
+    # web: ticket 13
+    "acme-web", # web why
+    # no more for now
+] # ask before you add one
+"#;
+    let without_web = r#"# Where it is on.
+factories = [
+    # the api first: ticket 12
+    "acme-api", # api why
+    # no more for now
+] # ask before you add one
+"#;
+    let with_none = r#"# Where it is on.
+factories = [
+    # no more for now
+] # ask before you add one
+"#;
+    let bare = |s: &str| s.replace("\"acme-web\",", "\"acme-web\"");
+    let last = |s: &str| s.replace("\"acme-api\",", "\"acme-api\"");
+    let comma_first =
+        "factories = [\n    \"acme-api\" # api why\n    , \"acme-web\" # web why\n]\n";
+    let behind = |rest: &str| format!("factories = [ # both sites\n{rest}\n");
+    let same_line = |rest: &str| behind(&format!("    \"acme-api\",{rest}]"));
+    for (from, off, to) in [
+        (list.to_owned(), "acme-api", without_api.to_owned()),
+        (list.to_owned(), "acme-web", without_web.to_owned()),
+        (list.to_owned(), "", with_none.to_owned()),
+        // The same with no comma after the last one.
+        (bare(list), "acme-api", bare(without_api)),
+        (bare(list), "acme-web", last(without_web)),
+        (bare(list), "", with_none.to_owned()),
+        // A comment behind the bracket is the list's, whatever goes, and
+        // never takes in what stood on the line of a factory that went.
+        (
+            same_line(" \"acme-web\",\n"),
+            "acme-api",
+            behind("    \"acme-web\",\n]"),
+        ),
+        (same_line(" \"acme-web\",\n"), "", behind("]")),
+        (same_line(" \"acme-web\""), "", behind("]")),
+        // A comment before the comma is its factory's too.
+        (
+            comma_first.to_owned(),
+            "acme-web",
+            "factories = [\n    \"acme-api\" # api why\n]\n".to_owned(),
+        ),
+        (
+            comma_first.to_owned(),
+            "acme-api",
+            "factories = [\n     \"acme-web\" # web why\n]\n".to_owned(),
+        ),
+    ] {
+        let r = with_plugins();
+        let was = r
+            .read("repo/industry.toml")
+            .replace("factories = [\"acme-api\", \"acme-web\"]\n", &from);
+        r.write("repo/industry.toml", &was);
+        let off = (!off.is_empty()).then(|| names(&[off]));
+        plugin_off(&r.repo(), "notes", off.as_deref()).unwrap();
+        assert_eq!(r.read("repo/industry.toml"), was.replace(&from, &to));
+    }
+}
+
+/// A comment on a line that holds several factories is all of theirs: it
+/// goes when the last of them does. No space is left where one stood.
+#[test]
+fn a_line_of_several_factories_keeps_its_comments_while_one_stays() {
+    let pilots = "[\n    # the pilots: ticket 12\n    \"acme-api\", \"acme-web\", # both\n]";
+    let two = "[\n    # first\n    \"acme-api\",\n    # second\n    \"acme-web\" # last\n]";
+    for (from, off, to) in [
+        (
+            pilots,
+            "acme-api",
+            "[\n    # the pilots: ticket 12\n    \"acme-web\", # both\n]",
+        ),
+        (
+            pilots,
+            "acme-web",
+            "[\n    # the pilots: ticket 12\n    \"acme-api\", # both\n]",
+        ),
+        (pilots, "", "[\n]"),
+        (
+            two,
+            "acme-api",
+            "[\n    # second\n    \"acme-web\" # last\n]",
+        ),
+        (two, "acme-web", "[\n    # first\n    \"acme-api\"\n]"),
+        (r#"["acme-api", "acme-web"]"#, "acme-api", r#"["acme-web"]"#),
+        (r#"["acme-api", "acme-web"]"#, "acme-web", r#"["acme-api"]"#),
+        (
+            r#"[ "acme-api", "acme-web" ]"#,
+            "acme-web",
+            r#"[ "acme-api" ]"#,
+        ),
+        (
+            r#"["acme-api", "acme-web",]"#,
+            "acme-web",
+            r#"["acme-api",]"#,
+        ),
+        // The literal string is a string too, and stays one.
+        (r#"['acme-api', "acme-web"]"#, "acme-web", r#"['acme-api']"#),
+    ] {
+        let r = with_plugins();
+        let list = |of: &str| format!("factories = {of}\n");
+        let was = r
+            .read("repo/industry.toml")
+            .replace(&list(r#"["acme-api", "acme-web"]"#), &list(from));
+        r.write("repo/industry.toml", &was);
+        let named = (!off.is_empty()).then(|| names(&[off]));
+        plugin_off(&r.repo(), "notes", named.as_deref()).unwrap();
+        assert_eq!(
+            r.read("repo/industry.toml"),
+            was.replace(&list(from), &list(to)),
+            "{from} without {off:?}"
+        );
+    }
+}
+
+/// Plugins written as one inline list are not edited, and it is said.
+#[test]
+fn plugins_in_an_inline_list_are_left_for_a_person() {
+    let r = with_plugins();
+    let text = r.read("repo/industry.toml");
+    let (before, _) = text.split_once("# Ours.").unwrap();
+    let c = "0123456789abcdef0123456789abcdef01234567";
+    let was = format!(
+        "plugin = [{{ name = \"notes\", repo = \"https://example.org/notes\", commit = \"{c}\", ceiling = \"view\", grants = \"view\", factories = [\"acme-web\"] }}]\n{before}"
+    );
+    r.write("repo/industry.toml", &was);
+    let e = plugin_off(&r.repo(), "notes", None).unwrap_err();
+    assert!(e.contains("change it by hand"), "{e}");
+    assert_eq!(r.read("repo/industry.toml"), was);
+}
+
+/// Nothing to turn off is no change, and no failure.
+#[test]
+fn a_plugin_that_is_off_already_changes_nothing() {
+    let r = with_plugins();
+    let was = r.read("repo/industry.toml");
+    // Written again, a file with CRLF line ends would come out with LF.
+    let was = was.replace('\n', "\r\n");
+    r.write("repo/industry.toml", &was);
+    let off = plugin_off(&r.repo(), "memo", Some(&names(&["acme-api"]))).unwrap();
+    assert_eq!(off, names(&[]));
+    assert_eq!(r.read("repo/industry.toml"), was);
+}
+
+/// A name the settings do not have is a slip of the hand, not something
+/// that is off.
+#[test]
+fn a_plugin_or_a_factory_the_settings_do_not_name_is_refused() {
+    let r = with_plugins();
+    let was = r.read("repo/industry.toml");
+    assert_eq!(
+        plugin_off(&r.repo(), "nots", None).unwrap_err(),
+        "industry.toml has no [[plugin]] nots; it lists memo, notes"
+    );
+    assert_eq!(
+        plugin_off(&r.repo(), "notes", Some(&names(&["acme-web", "acme-wbe"]))).unwrap_err(),
+        "no factory acme-wbe in the settings"
+    );
+    assert_eq!(r.read("repo/industry.toml"), was);
 }
 
 // --- the listener certificate edit ----------------------------------------
@@ -644,57 +891,9 @@ fn a_set_keeps_the_file_s_mode() {
     );
 }
 
-/// A rename replaces a link, never follows one: a link put in the file's
-/// place after the read is taken away, and what it named is left alone.
-#[test]
-fn a_link_put_in_its_place_after_the_read_is_replaced_not_followed() {
-    let r = Repo::new();
-    let ok = Retag::read(&r.repo(), "acme-web", "v0.8.0", "v1.0.0").unwrap();
-    let file = r.repo().join("factories/acme-web/factory.toml");
-    let outside = outside(
-        &r,
-        "outside",
-        "what a link should never be asked to write\n",
-    );
-    std::fs::remove_file(&file).unwrap();
-    std::os::unix::fs::symlink(&outside, &file).unwrap();
-    ok.write().unwrap();
-    assert_eq!(
-        std::fs::read_to_string(&outside).unwrap(),
-        "what a link should never be asked to write\n"
-    );
-    let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("v1.0.0"), "{text}");
-}
-
-#[test]
-fn a_retag_read_names_the_file_it_cannot_read_or_retag() {
-    let r = Repo::new();
-    let checkout = r.repo();
-    let e = Retag::read(&checkout, "acme-api", "v0.8.0", "v1.0.0")
-        .err()
-        .unwrap();
-    assert!(e.starts_with("factories/acme-api/factory.toml: "), "{e}");
-    let e = Retag::read(&checkout, "acme-web", "v0.7.0", "v1.0.0")
-        .err()
-        .unwrap();
-    assert!(e.starts_with("factories/acme-web/factory.toml: "), "{e}");
-    let ok = Retag::read(&checkout, "acme-web", "v0.8.0", "v1.0.0").unwrap();
-    ok.write().unwrap();
-    let text = std::fs::read_to_string(checkout.join("factories/acme-web/factory.toml")).unwrap();
-    assert_eq!(text, FACTORY.replace("v0.8.0", "v1.0.0"));
-}
-
 // --- The carried table goes out with the edit (2.2) --------------------------
 
-/// The settings file's table row of the carry table, `(kind, old, new)`,
-/// read from the table the law proves.
-fn carried_table_row() -> (&'static str, &'static str, &'static str) {
-    *settings::carry::CARRY
-        .iter()
-        .find(|(kind, _, _)| *kind == "setting")
-        .expect("the carry table carries the settings file's table row")
-}
+use crate::settings::carried_table_row;
 
 /// A `factory set` that means to set the app must not leave a carried table
 /// standing beside the new name's: the edit the carry table drives takes the
@@ -753,4 +952,182 @@ fn taking_a_factory_app_out_takes_the_carried_github_table_with_it() {
     assert!(!text.contains(new), "{text}");
     assert!(!text.contains(old), "{text}");
     assert!(text.contains("tag = \"v0.8.0\""), "the rest stays: {text}");
+}
+
+// --- plugin enable and update ------------------------------------------------
+
+/// `notes` of [`with_plugins`] as the settings have it.
+fn notes(r: &Repo) -> settings::Plugin {
+    let all = loads(&r.repo()).plugins;
+    all.into_iter().find(|p| p.name == "notes").unwrap()
+}
+
+fn put(r: &Repo, want: &settings::Plugin) -> Result<(), String> {
+    plugin_put(&r.repo(), &look(&r.repo()).unwrap().1, want, || Ok(()))
+}
+
+/// A new version, commit and grants change three values and no comment.
+#[test]
+fn a_plugin_is_updated_in_its_place() {
+    let r = with_plugins();
+    let was = r.read("repo/industry.toml");
+    let c2 = "2".repeat(40);
+    let want = settings::Plugin {
+        version: Some("1.3.0".to_owned()),
+        commit: c2.clone(),
+        grants: Some(String::new()),
+        ..notes(&r)
+    };
+    put(&r, &want).unwrap();
+    assert_eq!(notes(&r), want);
+    let (memo, entry) = was.split_once("name = \"notes\"").unwrap();
+    let entry = entry
+        .replace("1.2.0\"\n", "1.3.0\"\n")
+        .replace(&"1".repeat(40), &c2)
+        .replace("grants = \"view\"", "grants = \"\"");
+    assert_eq!(
+        r.read("repo/industry.toml"),
+        format!("{memo}name = \"notes\"{entry}")
+    );
+}
+
+/// A value that stays keeps the quotes it is written in.
+#[test]
+fn a_plugin_s_value_that_stays_is_left_as_it_is_written() {
+    let r = with_plugins();
+    let was = r
+        .read("repo/industry.toml")
+        .replace("version = \"1.2.0\"", "version = '1.2.0'");
+    assert!(was.contains("'1.2.0'"));
+    r.write("repo/industry.toml", &was);
+    put(&r, &notes(&r)).unwrap();
+    assert_eq!(r.read("repo/industry.toml"), was);
+}
+
+/// An entry nobody had granted gets the keys it lacks.
+#[test]
+fn a_plugin_that_nobody_granted_gets_its_grants_and_factories() {
+    let r = with_plugins();
+    let c = "1".repeat(40);
+    r.write(
+        "repo/industry.toml",
+        &format!(
+            "{INDUSTRY}\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\ncommit = \"{c}\"\nceiling = \"view menu\"\n"
+        ),
+    );
+    let want = settings::Plugin {
+        version: Some("1.2.0".to_owned()),
+        grants: Some("view".to_owned()),
+        factories: names(&["acme-web"]),
+        ..notes(&r)
+    };
+    put(&r, &want).unwrap();
+    assert_eq!(notes(&r), want);
+}
+
+/// A new one stands behind the others, or is the first, and one that asks
+/// for nothing has an empty ceiling and empty grants.
+#[test]
+fn a_new_plugin_gets_an_entry_of_its_own() {
+    for (first, words) in [(false, "view"), (true, "view"), (true, "")] {
+        let r = with_plugins();
+        if first {
+            r.write("repo/industry.toml", INDUSTRY);
+        }
+        // What a section's last lines say of it stays with it.
+        // The last file has no end to its last line.
+        let end = if words.is_empty() { "" } else { "\n" };
+        let was = r.read("repo/industry.toml") + "\n[disk]\n# a setting left out" + end;
+        r.write("repo/industry.toml", &was);
+        let want = settings::Plugin {
+            name: "clock".to_owned(),
+            repo: "https://example.org/clock".to_owned(),
+            commit: "3".repeat(40),
+            ceiling: words.to_owned(),
+            version: Some("0.1.0".to_owned()),
+            grants: Some(words.to_owned()),
+            factories: names(&["acme-web"]),
+        };
+        put(&r, &want).unwrap();
+        assert_eq!(loads(&r.repo()).plugins.last(), Some(&want));
+        let c = "3".repeat(40);
+        assert_eq!(
+            r.read("repo/industry.toml"),
+            format!(
+                "{}\n\n[[plugin]]\nname = \"clock\"\nrepo = \"https://example.org/clock\"\nceiling = \"{words}\"\nversion = \"0.1.0\"\ncommit = \"{c}\"\ngrants = \"{words}\"\nfactories = [\"acme-web\"]\n",
+                was.trim_end()
+            )
+        );
+    }
+}
+
+/// A factory joins the list the way the list is written, and each comment
+/// stays with what it was behind.
+#[test]
+fn a_factory_joins_the_list_as_it_is_written() {
+    for (from, to) in [
+        ("[]", r#"["acme-web"]"#),
+        (r#"["acme-api"]"#, r#"["acme-api", "acme-web"]"#),
+        (r#"["acme-api",]"#, r#"["acme-api", "acme-web",]"#),
+        (
+            "[\n    \"acme-api\", # why\n    # no more\n]",
+            "[\n    \"acme-api\", # why\n    \"acme-web\",\n    # no more\n]",
+        ),
+        (
+            "[\n  \"acme-api\" # why\n]",
+            "[\n  \"acme-api\", # why\n  \"acme-web\"\n]",
+        ),
+        (
+            "[\n    # none yet\n]",
+            "[\n    \"acme-web\"\n    # none yet\n]",
+        ),
+    ] {
+        let r = with_plugins();
+        let list = |of: &str| format!("factories = {of}\n");
+        let was = r
+            .read("repo/industry.toml")
+            .replace(&list(r#"["acme-api", "acme-web"]"#), &list(from));
+        r.write("repo/industry.toml", &was);
+        let mut want = notes(&r);
+        if !want.factories.contains(&"acme-web".to_owned()) {
+            want.factories.push("acme-web".to_owned());
+        }
+        put(&r, &want).unwrap();
+        assert_eq!(notes(&r), want, "{from}");
+        assert_eq!(
+            r.read("repo/industry.toml"),
+            was.replace(&list(from), &list(to)),
+            "{from}"
+        );
+    }
+}
+
+/// The yes was to what was shown, so a file that changed since is left.
+#[test]
+fn a_plugin_is_not_written_over_a_change_made_meanwhile() {
+    let r = with_plugins();
+    let (_, shown, _) = look(&r.repo()).unwrap();
+    let theirs = r.read("repo/industry.toml") + "# one more line\n";
+    r.write("repo/industry.toml", &theirs);
+    let want = settings::Plugin {
+        commit: "2".repeat(40),
+        ..notes(&r)
+    };
+    let why = plugin_put(&r.repo(), &shown, &want, || Ok(())).unwrap_err();
+    assert!(why.contains("changed while this command ran"), "{why}");
+    assert_eq!(r.read("repo/industry.toml"), theirs);
+}
+
+/// What the load refuses is put back.
+#[test]
+fn a_plugin_the_load_refuses_leaves_the_file_as_it_was() {
+    let r = with_plugins();
+    let was = r.read("repo/industry.toml");
+    let want = settings::Plugin {
+        grants: Some("view menu".to_owned()),
+        ..notes(&r)
+    };
+    let why = put(&r, &want).unwrap_err();
+    assert!(why.contains("grants asks more than the ceiling"), "{why}");
+    assert_eq!(r.read("repo/industry.toml"), was);
 }

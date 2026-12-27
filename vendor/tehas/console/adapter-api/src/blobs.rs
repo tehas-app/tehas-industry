@@ -89,6 +89,12 @@ pub trait Given {
         false
     }
 
+    /// The merge-as of change `no` was answered done, and named what is
+    /// not the branch it was to delete. The caller hears only `Unread`, so
+    /// the host's log says which of the three it was. The data that keeps
+    /// no log says nothing.
+    fn misnamed(&mut self, _no: tehas_ports::ChangeNo, _why: &crate::cross::Misnamed) {}
+
     /// What the host read of the standing pair of the standing call in
     /// flight: the two rows of the standing read of the vetted entry,
     /// their answers of this call, and the id the caller itself gave as

@@ -13,14 +13,16 @@ use provision::{Op, Service, Times};
 use ring::signature::KeyPair as _;
 use serde_json::json;
 use service_containers::obeya;
-use service_containers::workshop::{ANNEX_VIEW_SET, ANNEX_VIEWS, Stop};
+use service_containers::workshop::{self, ANNEX_VIEW_SET, ANNEX_VIEWS, SERVED_BY, ServedBy, Stop};
 use service_containers::{
-    AnnexPair, annex_clear_view, annex_create, annex_names_problems, annex_releases,
+    ANNEX_ANSWER_RETRIES, AnnexPair, annex_clear_view, annex_names_problems, annex_releases,
 };
 use settings::view::Obeya;
 use settings::view::{ObeyaNames, Sites};
 use tehas_ports::fake::World as CodeWorld;
 use tehas_ports::{Actor, Scope};
+
+mod slow_start;
 
 const APP_KEY: &str = common::APP_KEY;
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
@@ -37,10 +39,10 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/
 const OBEYA_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/obeya");
 const GATEWAY_KEY: &str = common::GATEWAY_KEY;
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";
-const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
+pub(crate) const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
                          CapBnd:\t0000000000000000\n";
 /// Obeya's fixed address on the example's bridge, the third fixed one.
-const ADDRESS: &str = "192.0.2.252";
+pub(crate) const ADDRESS: &str = "192.0.2.252";
 /// The release the fixtures above were signed for, which the settings name:
 /// industry names no Obeya release, so any tag whose declaration fits runs,
 /// and the fixtures' key has no secret half left to sign another tag with.
@@ -58,11 +60,21 @@ const SERVED: &[(&str, &str)] = &[
 /// samples tehas-obeya reads are written with this table, as
 /// `industry annex apply obeya` writes it from `industry::SERVED_APIS`.
 const SERVED_NOW: &[(&str, &str)] = &[
-    ("obeya", "2.1"),
+    ("obeya", "2.3"),
     ("view-list", "2.0"),
     ("a2ui", "2.0"),
     ("gateway", "2.0"),
 ];
+
+/// `door` is left out, which no annex builds on yet, as `api/versions.toml`
+/// says there.
+#[test]
+fn the_samples_are_written_with_the_apis_that_are_served_now() {
+    let served = wire::SERVED_APIS.iter().filter(|(api, _)| *api != "door");
+    let served: Vec<_> = served.copied().collect();
+    assert_eq!(SERVED_NOW, served, "SERVED_NOW and api/versions.toml");
+}
+
 /// The version main.rs passes in, industry's; a version that is no crate's.
 const INDUSTRY_VERSION: &str = "9.8.7";
 /// The program in the release's tarball.
@@ -119,7 +131,7 @@ fn obeya_fixture(name: &str) -> Vec<u8> {
 /// Answers a command line that holds every part of a key, the key with the
 /// most text first; anything else exits 0.
 /// A host whose code host has Obeya's private repository.
-fn fake() -> Fake {
+pub(crate) fn fake() -> Fake {
     Fake::new(Some((
         SPEC.repo,
         CodeWorld::new().named(SPEC.repo).private(),
@@ -304,6 +316,23 @@ fn clone_pulled(f: &Fake, w: &World) {
     f.answer(&[clone_read().as_str()], 0, &text);
 }
 
+/// [`service_containers::annex_create`] as `annex apply` calls it: under the
+/// lock of the workshop's container, with the keys of the folder `secrets`.
+fn annex_create(
+    f: &Fake,
+    l: &provision::layout::Layout,
+    loaded: &provision::layout::Loaded,
+    secrets: &Path,
+    pair: AnnexPair<'_>,
+    spec: &settings::view::annex::Spec,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let alone = workshop::alone(l, "annex apply")?;
+    let read = || provision::create::tokens(secrets, loaded.checkout(), settings::MILLWRIGHT);
+    let keys = workshop::Keys::under(&alone, &read);
+    service_containers::annex_create(f, l, loaded, keys, pair, spec, say)
+}
+
 /// Run the apply, the workshop's settings clone [`clone_pulled`].
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     run_listing(f, w, &[])
@@ -324,6 +353,7 @@ fn run_listing(f: &Fake, w: &World, listed: &[&str]) -> Result<Vec<String>, Stop
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
             plugin_list: &listed,
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |l: &str| {
@@ -362,6 +392,40 @@ fn applied_digest(w: &World) -> String {
 /// What is said of a tarball that passed both checks.
 fn checked_line(tarball: &str) -> String {
     format!("{tarball}: signed with Obeya's key, and the hash its .sha256 names")
+}
+
+/// The release of these tests in the settings `repo` of another suite's host.
+pub(crate) fn pins_the_release(l: &provision::layout::Layout, repo: &Path) {
+    let key = TestKey::new().public_text();
+    std::fs::write(repo.join("obeya-minisign.pub"), key).unwrap();
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let head = "\n[annex.obeya.release]";
+    let (_, release) = OBEYA.split_once(head).unwrap();
+    std::fs::write(toml, format!("{text}{head}{release}")).unwrap();
+    roots_above(l);
+}
+
+/// `annex apply obeya` of [`pins_the_release`] on `f`, where a slow Obeya is
+/// asked once.
+pub(crate) fn applies(
+    f: &Fake,
+    l: &provision::layout::Layout,
+    (repo, secrets): (&Path, &Path),
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let release = plugin_tarball(&room_files(ANNEX, VERSION));
+    fresh_made_at(f, TAG, &TestKey::new(), &release);
+    let text = std::fs::read_to_string(repo.join("industry.toml")).unwrap();
+    f.answer(&[clone_read().as_str()], 0, &text);
+    let loaded = provision::layout::load_settings(l, repo).unwrap_or_else(|p| panic!("{p}"));
+    let pair = AnnexPair {
+        industry_version: INDUSTRY_VERSION,
+        served_apis: SERVED,
+        plugin_list: &[],
+        answer_retries: 0,
+    };
+    annex_create(f, l, &loaded, secrets, pair, SPEC, say)
 }
 
 /// The good case: one regular file, its `.sha256` matching, its signature
@@ -1265,6 +1329,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
             plugin_list: &[],
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |_| {},
@@ -1301,6 +1366,7 @@ fn the_release_key_is_read_from_roots_copy() {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
             plugin_list: &[],
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |_| {},
@@ -1404,7 +1470,7 @@ fn no_secret_is_on_a_command_line() {
     let lines = f.adapter_lines();
     let key = lines
         .iter()
-        .find(|(argv, _)| argv.iter().any(|w| w == KEY_FILE))
+        .find(|(argv, given)| given.is_some() && argv.iter().any(|w| w == KEY_FILE))
         .unwrap_or_else(|| panic!("{lines:#?}"));
     assert!(key.1.is_some_and(|n| n > 0), "{key:?}");
     for (argv, _) in &lines {
@@ -1452,6 +1518,7 @@ fn the_config_has_the_specs_names_and_no_more() {
         industry_version: "9.8.7",
         served_apis: served,
         plugin_list: &[],
+        answer_retries: ANNEX_ANSWER_RETRIES,
     };
     let text = obeya::config_json(&w.obeya(), pair).unwrap_or_else(|e| panic!("{e:?}"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1506,6 +1573,7 @@ fn the_config_has_the_specs_names_and_no_more() {
             industry_version: "9.8.7",
             served_apis: served,
             plugin_list: &[],
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |_: &str| {},
@@ -1607,16 +1675,45 @@ fn on_a_host_with_names_the_workshop_and_obeya_must_be_on_them() {
     assert_eq!(names_problems(&o, "example.org").len(), 2);
 }
 
+/// Where the program has the people's address the annexes have a port of their
+/// own, but only once `workshop create` has handed the workshop its sockets:
+/// until then nobody hears that port.
 #[test]
 fn on_a_host_whose_names_match_caddy_gets_obeyas_site() {
+    for handed in [false, true] {
+        let w = world();
+        with_names(&w, "tehas");
+        let f = fake();
+        fresh(&f);
+        if handed {
+            f.made(Service::Workshop, provision::create::ISOLATED);
+            let hands_over = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
+            f.seed(Service::Workshop, hands_over, "[Service]\n");
+        }
+        run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+        let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
+        assert!(caddy.contains("http://obeya.tehas {"), "{caddy}");
+        assert!(caddy.contains("path_regexp ^/annex/obeya/"), "{caddy}");
+        let on = handed && SERVED_BY == ServedBy::Program;
+        assert_eq!(caddy.contains("port 811\n"), on, "{caddy}");
+    }
+}
+
+/// The workshop is asked whom it serves where it answers annexes in this
+/// release: on their own port where the program has the people's address.
+#[test]
+fn the_workshop_is_asked_where_it_answers_annexes() {
     let w = world();
-    with_names(&w, "tehas");
     let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
-    assert!(caddy.contains("http://obeya.tehas {"), "{caddy}");
-    assert!(caddy.contains("path_regexp ^/annex/obeya/"), "{caddy}");
+    let port = match SERVED_BY {
+        ServedBy::Workshop => 8490,
+        ServedBy::Program => 811,
+    };
+    let asked = format!("http://127.0.0.1:{port}/annex/obeya/");
+    let lines = f.every_line();
+    assert!(lines.iter().any(|l| l.contains(&asked)), "{lines:#?}");
 }
 
 #[test]
@@ -1712,14 +1809,6 @@ fn a_failed_apply_fails_the_run_and_touches_no_factory() {
             .any(|l| l.contains("systemctl disable --now tehas-obeya.service"))
     );
     assert!(f.input_of("tehas-obeya.applied").is_none());
-}
-
-#[test]
-fn the_page_of_a_factory_is_under_f() {
-    let w = world();
-    let o = w.obeya();
-    assert_eq!(obeya::page(&o, "acme-web"), "http://obeya.tehas/f/acme-web");
-    assert_eq!(o.factories, ["acme-web"]);
 }
 
 #[test]
@@ -1843,6 +1932,7 @@ fn the_samples_are_what_obeya_create_writes() {
         industry_version: INDUSTRY_VERSION,
         served_apis: SERVED_NOW,
         plugin_list: &[],
+        answer_retries: ANNEX_ANSWER_RETRIES,
     };
     let text = obeya::config_json(&w.obeya(), pair).unwrap_or_else(|e| panic!("{e:?}"));
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -3035,6 +3125,7 @@ fn a_refused_recheck_leaves_no_kept_vouched_set() {
             industry_version: INDUSTRY_VERSION,
             served_apis: &[],
             plugin_list: &[],
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |_| {},
@@ -3352,4 +3443,36 @@ fn a_load_refusal_keeps_no_vouched_set_at_either_tag() {
         !moved.join("vouched.json").exists(),
         "the run was refused at the settings and the new tag's set still stands"
     );
+}
+
+/// The apply takes the lock of the proxy's names while it has the workshop's
+/// container, and never the other way round.
+#[test]
+fn an_apply_takes_the_names_after_the_container() {
+    let w = world();
+    let answers = provision::layout::Answers {
+        settings_url: "https://git.example.org/acme/settings".to_owned(),
+        settings_dir: None,
+        names: Some("tehas".to_owned()),
+    };
+    provision::layout::save(&w.l, &answers).unwrap();
+    std::fs::create_dir_all(w.l.names_lock().parent().unwrap()).unwrap();
+    let mut names = Some(files::Lock::new().take(&w.l.names_lock()).unwrap());
+    let f = fake();
+    fresh(&f);
+    clone_pulled(&f, &w);
+    let pair = AnnexPair {
+        industry_version: INDUSTRY_VERSION,
+        served_apis: SERVED,
+        plugin_list: &[],
+        answer_retries: ANNEX_ANSWER_RETRIES,
+    };
+    annex_create(&f, &w.l, &w.loaded(), &w.secrets, pair, SPEC, &mut |line| {
+        if line.contains("waiting for it") {
+            assert!(workshop::alone(&w.l, "secrets unset").is_err(), "{line}");
+            names = None;
+        }
+    })
+    .unwrap();
+    assert!(names.is_none(), "it never asked for the names");
 }

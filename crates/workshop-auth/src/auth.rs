@@ -56,6 +56,7 @@ use settings::secrets::{random_id, same};
 use sha2::{Digest, Sha256};
 
 use crate::Caller;
+use crate::ends::Ends;
 pub use site::callback;
 
 /// The cookie that holds a session id.
@@ -96,11 +97,6 @@ const FRAMES_EACH: usize = 32;
 /// known from the seconds the code host gave the token, by this host's clock,
 /// so the two differ by the answer's way and by what a clock drifts.
 const OWN_END: i64 = 5 * 60;
-/// How long the end of a sign-in is kept for a refusal that comes after it, in
-/// seconds: longer than any question takes.
-const ENDED_TTL: i64 = 600;
-/// The most of them kept; past it the oldest go.
-const ENDED_MAX: usize = 1024;
 /// A signed-in person: their GitHub login and account id, the kept end of
 /// their user token, and the Secret of it, which the pages write to GitHub
 /// with. The token lives in this process's memory alone: nothing of it goes
@@ -121,6 +117,8 @@ pub struct Person {
     ends: i64,
     /// The session's key: what the workshop's lender knows this person by.
     key: String,
+    /// Whether the Interface's program holds the sign-in, by a handle.
+    by_handle: bool,
     /// Which sign-in of this run it is, counted from the first; 0 before it is
     /// opened. Its sessions on each site and its frames have the same.
     nth: u64,
@@ -131,7 +129,16 @@ pub struct Person {
 
 /// How many sign-ins were opened in this run, with each time that some were
 /// ended. Sessions are in memory only, so both begin anew with the process.
-static SIGN_INS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SIGN_INS: AtomicU64 = AtomicU64::new(0);
+
+/// [`Person::counted_as`], of a login and the number of its account; the
+/// number is empty where it is not known.
+pub fn counted_as(login: &str, account: &str) -> String {
+    match account {
+        "" => format!("login {}", login.to_ascii_lowercase()),
+        number => format!("account {number}"),
+    }
+}
 
 impl Person {
     /// A person with a token, for a test and for the hand-offs of one
@@ -153,6 +160,7 @@ impl Person {
             // browser's token, so the word comes from the system's source
             // and the process stops when that one cannot answer.
             key: random_id().expect("the system hands out random words"),
+            by_handle: false,
             nth: 0,
             seen: u64::MAX,
         }
@@ -182,6 +190,24 @@ impl Person {
         self.key == asked.key || self.nth <= asked.seen
     }
 
+    /// The same person, for a sign-in that a handle names.
+    pub fn held_by_handle(self) -> Person {
+        Person {
+            by_handle: true,
+            ..self
+        }
+    }
+
+    /// How many sign-ins there were when this was looked up.
+    pub(crate) fn seen(&self) -> u64 {
+        self.seen
+    }
+
+    /// Whether a handle names the sign-in.
+    pub fn by_handle(&self) -> bool {
+        self.by_handle
+    }
+
     /// The person's GitHub token, for a write made as them.
     pub fn token(&self) -> &str {
         self.token.expose()
@@ -209,6 +235,20 @@ impl Person {
             "" => self.login.eq_ignore_ascii_case(&who.login),
             number => self.account == number,
         }
+    }
+
+    /// The text by which shares and limits are counted for this person: one for
+    /// all the sign-ins of their account, by its number, whatever its login is,
+    /// and by the login, in lower case, where the number is not known. The word
+    /// before it keeps the two apart: a login may be all digits.
+    pub fn counted_as(&self) -> String {
+        counted_as(&self.login, self.account())
+    }
+
+    /// Whether a refusal of the token now is its end, which says nothing of the
+    /// person's other sign-ins: it has come, or does within [`OWN_END`].
+    pub fn runs_out(&self, now: i64) -> bool {
+        self.ends.saturating_sub(now) <= OWN_END
     }
 
     /// True when the token's kept end has come: nothing is lent after it,
@@ -268,35 +308,42 @@ struct Handoff {
     family: String,
 }
 
-/// The program a frame's code and session are for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seat {
+/// The program a frame's code and session are for: an annex, by the name
+/// `[annex.<name>]` registers it under. Both are kept with that name, so
+/// one annex's code or session is nothing at another's.
+#[derive(Clone, Copy, Debug)]
+pub enum Seat<'a> {
+    /// Obeya's, the annex of [`settings::view::annex::NAME`].
     Obeya,
+    /// The annex of this name.
+    Annex(&'a str),
+}
+
+impl<'a> Seat<'a> {
+    /// The annex's name: what two seats are compared by.
+    pub fn name(self) -> &'a str {
+        match self {
+            Seat::Obeya => settings::view::annex::NAME,
+            Seat::Annex(name) => name,
+        }
+    }
 }
 
 /// A code handed to a program's frame, until the program takes it.
 struct FrameCode {
     at: i64,
-    seat: Seat,
+    /// The name of the seat it was made for.
+    seat: String,
     challenge: String,
     person: Person,
 }
 
 /// A session a program's frame holds, sent as a header.
 struct Frame {
-    seat: Seat,
+    /// The name of the seat it is for.
+    seat: String,
     person: Person,
     last: i64,
-}
-
-/// A sign-in that a refusal or a sign-out ended.
-struct Ended {
-    at: i64,
-    /// The count of the sign-ins at its end: a question that began before it
-    /// has seen less.
-    nth: u64,
-    /// The questions that were lent no token since, and are not answered yet.
-    unlent: u32,
 }
 
 /// The sign-ins under way and the sessions, in memory.
@@ -309,7 +356,7 @@ pub struct Auth {
     frames: Mutex<HashMap<String, Frame>>,
     /// The sign-ins that ended lately, by their key. It is locked before the
     /// sessions and the frames, never after them.
-    ended: Mutex<HashMap<String, Ended>>,
+    ended: Mutex<Ends>,
     /// The codes being traded now, each by whom it is traded for.
     trades: Arc<Mutex<Vec<Option<Caller>>>>,
     /// The factories of `[workshop]`, whose sites may ask for a hand-off.
@@ -545,9 +592,7 @@ impl Auth {
     /// on the way out, so a press after the end answers the one sentence.
     pub fn person_by_key(&self, key: &str, now: i64) -> Option<Person> {
         let Some(found) = self.holder(key) else {
-            if let Some(e) = lock(&self.ended).get_mut(key) {
-                e.unlent += 1;
-            }
+            lock(&self.ended).lent_nothing(key);
             return None;
         };
         if found.ended(now) {
@@ -555,6 +600,12 @@ impl Auth {
             return None;
         }
         Some(found)
+    }
+
+    /// Whether the sign-in with `key` has not ended. It lends nothing, so unlike
+    /// [`Auth::person_by_key`] it counts as no question of the code host.
+    pub fn is_there(&self, key: &str, now: i64) -> bool {
+        self.holder(key).is_some_and(|p| !p.ended(now))
     }
 
     /// The person of the live session or frame made with `key`.
@@ -797,22 +848,7 @@ impl Auth {
         let before = self.keys();
         let done = end();
         let left = self.keys();
-        ended.retain(|_, e| now - e.at <= ENDED_TTL);
-        if before.is_subset(&left) {
-            return done;
-        }
-        let nth = SIGN_INS.fetch_add(1, Ordering::SeqCst) + 1;
-        for key in before.difference(&left) {
-            let (at, unlent) = (now, 0);
-            ended.insert(key.clone(), Ended { at, nth, unlent });
-        }
-        while ended.len() > ENDED_MAX {
-            let oldest = ended.iter().min_by_key(|(_, e)| e.nth);
-            let Some(oldest) = oldest.map(|(k, _)| k.clone()) else {
-                break;
-            };
-            ended.remove(&oldest);
-        }
+        ended.note(before.difference(&left).cloned(), now);
         done
     }
 
@@ -939,8 +975,9 @@ impl Auth {
     /// for it. Each answer is told here once: a second time would count as
     /// another question's.
     pub fn end_sign_in(&self, person: &Person, now: i64) {
-        let ran_out = person.ends.saturating_sub(now) <= OWN_END;
-        if !ran_out && self.holder(person.key()).is_none() && !self.refused_since(person, now) {
+        let ran_out = person.runs_out(now);
+        let over = self.holder(person.key()).is_none();
+        if !ran_out && over && !lock(&self.ended).refused_since(person, now) {
             return;
         }
         let its = |p: &Person| match ran_out {
@@ -954,21 +991,6 @@ impl Auth {
         });
     }
 
-    /// Whether the token of `person`, whose sign-in is over, was refused by an
-    /// answer to a question from before its end. Of two answers one of which
-    /// was lent no token, the first counts as that one.
-    fn refused_since(&self, person: &Person, now: i64) -> bool {
-        let mut ended = lock(&self.ended);
-        let Some(e) = ended.get_mut(person.key()) else {
-            return false;
-        };
-        if e.unlent > 0 {
-            e.unlent -= 1;
-            return false;
-        }
-        now - e.at <= ENDED_TTL && person.seen < e.nth
-    }
-
     /// Ends the frame sessions of whom `its` names, and the frame codes made
     /// for them.
     fn end_frames(&self, its: impl Fn(&Person) -> bool) {
@@ -980,7 +1002,7 @@ impl Auth {
     /// `challenge` the frame sent: good for [`HANDOFF_TTL`] seconds.
     pub fn frame_code(
         &self,
-        seat: Seat,
+        seat: Seat<'_>,
         person: &Person,
         challenge: &str,
         now: i64,
@@ -988,9 +1010,13 @@ impl Auth {
         let code = self.ids.next_id()?;
         let mut codes = lock(&self.frame_codes);
         codes.retain(|_, c| now - c.at <= HANDOFF_TTL);
-        while codes.len() >= STATES_MAX {
+        // Each program has its own room for them: a flood of one's codes
+        // drops none of another's.
+        let its = |c: &FrameCode| c.seat == seat.name();
+        while codes.values().filter(|c| its(c)).count() >= STATES_MAX {
             let Some(oldest) = codes
                 .iter()
+                .filter(|(_, c)| its(c))
                 .min_by_key(|(_, c)| c.at)
                 .map(|(k, _)| k.clone())
             else {
@@ -1002,7 +1028,7 @@ impl Auth {
             code.clone(),
             FrameCode {
                 at: now,
-                seat,
+                seat: seat.name().to_owned(),
                 challenge: challenge.to_owned(),
                 person: person.clone(),
             },
@@ -1013,18 +1039,24 @@ impl Auth {
     /// `seat` takes a frame's code with the verifier the frame kept: once,
     /// right or wrong, within [`HANDOFF_TTL`] seconds, and only when the code
     /// was made for `seat` and the verifier's [`challenge`] is the one it was
-    /// made for, while the person's sign-in lives. The answer is a new frame
-    /// session of the same person.
-    pub fn frame_take(&self, seat: Seat, code: &str, verifier: &str, now: i64) -> Option<String> {
+    /// made for, while the person's sign-in lives. Another seat's try leaves
+    /// the code as it is. The answer is a new frame session of the same
+    /// person.
+    pub fn frame_take(
+        &self,
+        seat: Seat<'_>,
+        code: &str,
+        verifier: &str,
+        now: i64,
+    ) -> Option<String> {
         let id = self.ids.next_id().ok()?;
         // Held to the end: `end_frames` takes the codes before the frames,
         // so it finds the code or the session made of it.
         let mut codes = lock(&self.frame_codes);
+        codes.get(code).filter(|c| c.seat == seat.name())?;
         let c = codes.remove(code)?;
-        if c.seat != seat
-            || now - c.at > HANDOFF_TTL
-            || !is_verifier(verifier)
-            || !same(challenge(verifier).as_bytes(), c.challenge.as_bytes())
+        if now - c.at > HANDOFF_TTL
+            || !answers(verifier, &c.challenge)
             || !lock(&self.sessions)
                 .values()
                 .any(|k| k.person.key() == c.person.key())
@@ -1045,7 +1077,7 @@ impl Auth {
         frames.insert(
             id.clone(),
             Frame {
-                seat,
+                seat: seat.name().to_owned(),
                 person: c.person,
                 last: now,
             },
@@ -1056,9 +1088,9 @@ impl Auth {
     /// The person a frame session of `seat` belongs to, if it is live; a
     /// live session's clock starts again. The kept end of its token ends the
     /// sign-in it came from, and no other.
-    pub fn frame_person(&self, seat: Seat, id: &str, now: i64) -> Option<Person> {
+    pub fn frame_person(&self, seat: Seat<'_>, id: &str, now: i64) -> Option<Person> {
         let mut frames = lock(&self.frames);
-        let f = frames.get_mut(id).filter(|f| f.seat == seat)?;
+        let f = frames.get_mut(id).filter(|f| f.seat == seat.name())?;
         if now - f.last > IDLE {
             frames.remove(id);
             return None;
@@ -1075,18 +1107,18 @@ impl Auth {
 
     /// Whether a frame session is live, without starting its clock again:
     /// an open stream is not a request.
-    pub fn frame_alive(&self, seat: Seat, id: &str, now: i64) -> bool {
+    pub fn frame_alive(&self, seat: Seat<'_>, id: &str, now: i64) -> bool {
         lock(&self.frames)
             .get(id)
-            .is_some_and(|f| f.seat == seat && now - f.last <= IDLE && !f.person.ended(now))
+            .is_some_and(|f| f.seat == seat.name() && now - f.last <= IDLE && !f.person.ended(now))
     }
 
     /// Ends one frame session of `seat`, as its program signs the person
     /// out. Whether it was there.
-    pub fn frame_end(&self, seat: Seat, id: &str, now: i64) -> bool {
+    pub fn frame_end(&self, seat: Seat<'_>, id: &str, now: i64) -> bool {
         self.ending(now, || {
             let mut frames = lock(&self.frames);
-            let its = frames.get(id).is_some_and(|f| f.seat == seat);
+            let its = frames.get(id).is_some_and(|f| f.seat == seat.name());
             its && frames.remove(id).is_some()
         })
     }
@@ -1273,6 +1305,11 @@ fn is_verifier(v: &str) -> bool {
 /// PKCE's S256 makes it.
 pub fn challenge(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+/// Whether `verifier` is one, and the one `asked` is the [`challenge`] of.
+pub fn answers(verifier: &str, asked: &str) -> bool {
+    is_verifier(verifier) && same(challenge(verifier).as_bytes(), asked.as_bytes())
 }
 
 /// Whether `v` could be a challenge: 32 bytes in base64url, unpadded.

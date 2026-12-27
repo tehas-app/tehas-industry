@@ -72,10 +72,12 @@ const ALL: &[&str] = &[
     "gateway.models.fanout.json",
     "gateway.models.passthrough.json",
     "gateway.models.refused-url.json",
+    "gateway.refuse.method.json",
     "gateway.refuse.no-key.json",
     "gateway.refuse.no-pool.json",
     "gateway.refuse.not-v1.json",
     "gateway.refuse.other-key.json",
+    "gateway.refuse.path.json",
     "gateway.refuse.v1-alone.json",
 ];
 
@@ -238,15 +240,7 @@ async fn upstream_as(list: &str, front_502: bool) -> Arc<Upstream> {
     up
 }
 
-/// An address nothing listens on. As in `proxy.rs`: the socket is kept, so
-/// no test running beside this one can take the port and answer.
-async fn closed() -> SocketAddr {
-    let s = tokio::net::TcpSocket::new_v4().unwrap();
-    s.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let addr = s.local_addr().unwrap();
-    std::mem::forget(s);
-    addr
-}
+use crate::proxy::closed;
 
 /// A server that hangs up on each call before any head: the connection
 /// was made, so the gateway says the answer broke off.
@@ -468,6 +462,14 @@ async fn the_refusals_answer_as_they_do() {
             CHAT,
         )
         .await,
+    );
+    check(
+        "gateway.refuse.method.json",
+        &ask(&gw, "TRACE", "/main/v1/models", Some(KEY), &[], "").await,
+    );
+    check(
+        "gateway.refuse.path.json",
+        &ask(&gw, "GET", "/main/v1//models", Some(KEY), &[], "").await,
     );
     // HEAD is refused where it is refused today, before a model server
     // is asked: no arm takes the verb, and the refusals do not look at
@@ -1009,7 +1011,7 @@ async fn a_server_that_hangs_up_before_any_head_answers_as_it_does() {
 
 #[tokio::test(start_paused = true)]
 async fn a_server_that_never_sends_a_head_answers_as_it_does() {
-    // The head limit is 30 seconds of the runtime's clock, which runs
+    // The head limit is 29 minutes of the runtime's clock, which runs
     // fast here: the call, the stalled server and the test are the only
     // work the paused runtime has, so the clock reaches the limit while
     // all three wait. While the connect is still pending the nearest

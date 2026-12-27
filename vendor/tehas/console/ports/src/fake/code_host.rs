@@ -4,21 +4,22 @@ use std::io::Read as _;
 use std::num::NonZeroU32;
 
 use super::faulty::{CodeHostOp, Op};
+use super::part_links::told_change;
 use super::site::{
     comments_of, edit_markers, first, known_mark, text_of, web, whole, window, writable, Ctx,
     Handle,
 };
 use super::state::{ChangeRec, ProposalRec, State};
-use super::tickets::{close_item, page, since};
+use super::tickets::{close_item, cursor, late_in, page, seq_of, since};
 use super::world::{Status, StatusState};
 use crate::{
     Access, Actor, Applied, Blobs, Branch, Change, ChangeDelta, ChangeDigest, ChangeEvent,
     ChangeFilter, ChangeHappened, ChangeNo, ChangeReview, ChangeState, ChangeStates, ChangedFile,
     Checks, CloseReason, Closer, CodeHost, CodeHostWrites, Comment, CommentId, CommitId, Cursor,
     Did, Facts, FileName, GitCredential, GitRemote, Got, Login, Lost, Mark, Marker, MarkerEdit,
-    MergeHow, Mergeable, NewChange, Outcome, Overall, Pool, Posted, Proposal, ProposalPart,
-    Proposed, Ref, Refusal, Release, Remote, RepoPath, Rev, ReviewComment, Secret, Sum, Tag,
-    TagName, Takeover, Token, Took, Unread, WebLink, Whole, Window, Write,
+    MergeHow, MergeWays, Mergeable, NewChange, Outcome, Overall, Pool, Posted, Proposal,
+    ProposalPart, Proposed, Ref, Refusal, Release, Remote, RepoPath, Rev, ReviewComment, Secret,
+    Sum, Tag, TagName, Takeover, Token, Took, Unread, Untold, WebLink, Whole, Window, Write,
 };
 use crate::{Author, Bound, Check, CheckStatus, Conclusion};
 
@@ -176,6 +177,10 @@ fn same_message(a: &str, b: &str) -> bool {
 }
 
 impl CodeHost for Handle {
+    fn untold(&self) -> Vec<Untold> {
+        self.world.lock().untold_of(&self.actor)
+    }
+
     fn facts(&mut self) -> Got<Facts> {
         self.run(Pool::Calls, |s, _| {
             Ok(Facts {
@@ -226,18 +231,18 @@ impl CodeHost for Handle {
                 if lean {
                     (d.merge_state, d.size) = (Mergeable::Unknown, None);
                 }
-                d
+                told_change(&ctx.untold, d)
             };
             whole(all.into_iter().map(digest).collect(), bound)
         })
     }
 
     fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
-        self.run(Pool::Calls, |s, _| {
+        self.run(Pool::Calls, |s, ctx| {
             let c = &s.changes[at_change(s, no)?];
             s.readable(no.get())?;
             Ok(Change {
-                digest: change_digest(s, c, true),
+                digest: told_change(&ctx.untold, change_digest(s, c, true)),
                 body: c.body.clone(),
                 files: whole(c.files.clone(), bound)?.into_items(),
                 reviews: whole(c.reviews.clone(), bound)?.into_items(),
@@ -361,11 +366,12 @@ impl CodeHost for Handle {
         self.run(Pool::Calls, |s, _| resolve(s, &Rev::Tag(name.clone())))
     }
 
-    /// Newest made first; ties and tags with no time newest held first.
+    /// By the date of the commit each names, newest first; ties newest held
+    /// first.
     fn recent_tags(&mut self, n: NonZeroU32) -> Got<Took<Tag>> {
         self.run(Pool::Calls, |s, _| {
             let mut all: Vec<Tag> = s.tags.iter().rev().cloned().collect();
-            all.sort_by_key(|t| std::cmp::Reverse(t.at));
+            all.sort_by_key(|t| std::cmp::Reverse(s.commit(&t.commit).map(|c| c.made)));
             Ok(first(all, n.get()))
         })
     }
@@ -456,13 +462,19 @@ impl CodeHost for Handle {
     }
 
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
-        self.run(Pool::Calls, |s, _| {
-            let after = since(from);
+        self.run(Pool::Calls, |s, ctx| {
+            let after = since(s, from)?;
             let mut changes = Vec::new();
+            let mut passed = Vec::new();
             let mut comments = Vec::new();
             for c in &s.changes {
                 if c.seq > after {
-                    changes.push((c.seq, change_digest(s, c, true)));
+                    if s.late.iter().any(|(no, _)| *no == c.no.get()) {
+                        passed.push((c.seq, c.no.get()));
+                    } else {
+                        let digest = change_digest(s, c, true);
+                        changes.push((c.seq, told_change(&ctx.untold, digest)));
+                    }
                 }
                 for id in &c.comments {
                     if let Some(at) = s.comment_at(id) {
@@ -473,11 +485,35 @@ impl CodeHost for Handle {
                     }
                 }
             }
-            let (changes, comments, next, more) = page(s, changes, comments, bound);
-            let mut delta = ChangeDelta::new(next);
-            delta.changes = changes;
+            let (changes, comments, next, more) = page(
+                s,
+                (after, s.held_from.or(s.touched_from)),
+                changes,
+                comments,
+                bound,
+            );
+            let last = seq_of(Some(&next));
+            let (mut found, mut late) = (Vec::new(), Vec::new());
+            for (no, asked) in late_in(from) {
+                let reads = s.late.iter().find(|(n, _)| *n == no).map_or(0, |l| l.1);
+                let room = found.len() + changes.len() + comments.len() < bound.get() as usize;
+                if passed.iter().any(|(_, n)| *n == no) {
+                    // Touched since: the list meets it again.
+                } else if more || (asked >= reads && !room) {
+                    late.push((no, asked));
+                } else if asked < reads {
+                    late.push((no, asked + 1));
+                } else if let Some(c) = s.changes.iter().find(|c| c.no.get() == no) {
+                    found.push(told_change(&ctx.untold, change_digest(s, c, true)));
+                }
+            }
+            passed.sort_unstable();
+            late.extend(passed.iter().filter(|p| p.0 <= last).map(|p| (p.1, 1)));
+            found.extend(changes);
+            let mut delta = ChangeDelta::new(cursor(s, last, &late));
+            delta.changes = found;
             delta.comments = comments;
-            delta.more = more;
+            delta.more = more || !late.is_empty();
             Ok(delta)
         })
     }
@@ -535,6 +571,17 @@ impl CodeHost for Handle {
             };
             Ok(Remote { url, with })
         })
+    }
+
+    fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let bytes = self.run(Pool::Calls, |s, _| {
+            Ok(diff_of(s, &s.changes[at_change(s, no)?]))
+        })?;
+        write_out(&bytes, limit, into)
+    }
+
+    fn merge_ways(&mut self) -> Got<MergeWays> {
+        self.run(Pool::Calls, |s, _| Ok(s.merge_ways))
     }
 }
 
@@ -706,6 +753,121 @@ fn propose(
     })
 }
 
+/// A cycle's merge grant covers a change its account opened, the
+/// factory's; which cycle opened it the site cannot tell.
+fn may_merge(s: &State, ctx: &Ctx, c: &ChangeRec) -> Did {
+    if ctx.scope == Some(crate::Scope::CycleMerge)
+        && c.author.as_ref().map(|a| &a.login) != Some(&ctx.me(s).login)
+    {
+        return Err(Outcome::Forbidden);
+    }
+    Ok(())
+}
+
+/// Merge change `no` at `head`, its commit's message `subject` or its
+/// title, as `merge` says, and into `base` alone where one is given. One
+/// merged already at `head` is done. It records no write: its caller does.
+fn merge_change(
+    s: &mut State,
+    ctx: &Ctx,
+    no: ChangeNo,
+    head: &CommitId,
+    base: Option<&Branch>,
+    how: MergeHow,
+    subject: Option<&str>,
+) -> Did {
+    let at = at_change(s, no)?;
+    let c = s.changes[at].clone();
+    may_merge(s, ctx, &c)?;
+    let merged = matches!(c.state, ChangeState::Merged { .. }) && c.head_commit == *head;
+    if c.state != ChangeState::Open && !merged {
+        return Err(Outcome::Refused(Refusal::NotMergeable));
+    }
+    if c.head_commit != *head {
+        return Err(Outcome::Conflict(Lost::HeadMoved));
+    }
+    if base.is_some_and(|base| *base != c.base) {
+        return Err(Outcome::Conflict(Lost::Changed));
+    }
+    if merged {
+        return Ok(());
+    }
+    if let Mergeable::No(_) = c.merge_state {
+        return Err(Outcome::Refused(Refusal::NotMergeable));
+    }
+    if c.draft {
+        return Err(Outcome::Refused(Refusal::NotMergeable));
+    }
+    let base_tip = s
+        .branch_at(&c.base)
+        .ok_or(Outcome::Refused(Refusal::NotMergeable))?;
+    let me = ctx
+        .me
+        .clone()
+        .unwrap_or_else(|| super::world::FACTORY.into());
+    let parents = match how {
+        MergeHow::Merge | MergeHow::Site => vec![base_tip, head.clone()],
+        MergeHow::Squash | MergeHow::Rebase | MergeHow::Unknown => vec![base_tip],
+    };
+    let files = s.commit(head).map(|k| k.files.clone()).unwrap_or_default();
+    let commit = s.new_commit(parents, subject.unwrap_or(&c.title), &me, files);
+    s.set_branch(&c.base, commit.clone());
+    let by = Some(ctx.me(s));
+    s.changes[at].state = ChangeState::Merged {
+        at: ctx.now,
+        by,
+        commit: Some(commit),
+    };
+    change_event(s, ctx, at, ChangeHappened::Merged);
+    for b in &c.closes {
+        if let Some(i) = s.blueprint_at(*b) {
+            if s.items[i].open {
+                close_item(s, ctx, i, &CloseReason::Done);
+                s.items[i].closer = Some(Closer::Change { no, merged: true });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Delete the branch of the merged change at `at`, where it still points
+/// at `head`; the branch, where it still stands. A branch an open change
+/// merges into is kept. One already gone is none.
+fn drop_branch(s: &mut State, at: usize, head: &CommitId) -> Option<Branch> {
+    let name = s.changes[at].head.clone();
+    let based = s
+        .changes
+        .iter()
+        .any(|c| c.base == name && c.state == ChangeState::Open);
+    let stands_at = s.branch_at(&name)?;
+    if based || stands_at != *head {
+        return Some(name);
+    }
+    s.branches.retain(|(b, _)| *b != name);
+    None
+}
+
+/// The fake's diff of a change: for each file its head holds with other
+/// bytes than its base commit, a line `+++ <path>` and then its bytes at
+/// the head; for each file the head no longer holds, a line `--- <path>`.
+fn diff_of(s: &State, c: &ChangeRec) -> Vec<u8> {
+    let files = |id: &CommitId| s.commit(id).map(|k| k.files.clone()).unwrap_or_default();
+    let (base, head) = (files(&c.base_commit), files(&c.head_commit));
+    let mut out = Vec::new();
+    for (path, bytes) in &head {
+        if !base.iter().any(|(p, b)| p == path && b == bytes) {
+            out.extend_from_slice(format!("+++ {}\n", path.as_str()).as_bytes());
+            out.extend_from_slice(bytes);
+        }
+    }
+    for (path, _) in &base {
+        if !head.iter().any(|(p, _)| p == path) {
+            out.extend_from_slice(format!("--- {}\n", path.as_str()).as_bytes());
+        }
+    }
+    out
+}
+
 impl CodeHostWrites for Handle {
     fn open_change(&mut self, new: &NewChange) -> Got<Posted<ChangeNo>> {
         self.write(Op::CodeHost(CodeHostOp::OpenChange), |s, ctx| {
@@ -838,65 +1000,17 @@ impl CodeHostWrites for Handle {
         })
     }
 
-    /// At a head that moved, `Conflict(HeadMoved)`. A change that cannot
-    /// merge, or is not open, is `Refused(NotMergeable)`. Merged, its base
-    /// moves to a new commit and the blueprints it closes close.
+    /// At a head that moved, `Conflict(HeadMoved)`. A change already merged
+    /// at `head` is done. One that cannot merge, or is not open, is
+    /// `Refused(NotMergeable)`. Merged, its base moves to a new commit and
+    /// the blueprints it closes close.
     /// `MergeHow::Site` is a merge commit, the fake project's default.
     fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did {
         if how == MergeHow::Unknown {
             return Err(Outcome::Refused(Refusal::Invalid));
         }
         self.write(Op::CodeHost(CodeHostOp::Merge), |s, ctx| {
-            let at = at_change(s, no)?;
-            let c = s.changes[at].clone();
-            // A cycle's merge grant covers a change its account opened, the
-            // factory's; which cycle opened it the site cannot tell.
-            if ctx.scope == Some(crate::Scope::CycleMerge)
-                && c.author.as_ref().map(|a| &a.login) != Some(&ctx.me(s).login)
-            {
-                return Err(Outcome::Forbidden);
-            }
-            if c.state != ChangeState::Open {
-                return Err(Outcome::Refused(Refusal::NotMergeable));
-            }
-            if c.head_commit != *head {
-                return Err(Outcome::Conflict(Lost::HeadMoved));
-            }
-            if let Mergeable::No(_) = c.merge_state {
-                return Err(Outcome::Refused(Refusal::NotMergeable));
-            }
-            if c.draft {
-                return Err(Outcome::Refused(Refusal::NotMergeable));
-            }
-            let base_tip = s
-                .branch_at(&c.base)
-                .ok_or(Outcome::Refused(Refusal::NotMergeable))?;
-            let me = ctx
-                .me
-                .clone()
-                .unwrap_or_else(|| super::world::FACTORY.into());
-            let parents = match how {
-                MergeHow::Merge | MergeHow::Site => vec![base_tip, head.clone()],
-                MergeHow::Squash | MergeHow::Rebase | MergeHow::Unknown => vec![base_tip],
-            };
-            let files = s.commit(head).map(|k| k.files.clone()).unwrap_or_default();
-            let commit = s.new_commit(parents, &c.title, &me, files);
-            s.set_branch(&c.base, commit.clone());
-            let by = Some(ctx.me(s));
-            s.changes[at].state = ChangeState::Merged {
-                at: ctx.now,
-                by,
-                commit: Some(commit),
-            };
-            change_event(s, ctx, at, ChangeHappened::Merged);
-            for b in &c.closes {
-                if let Some(i) = s.blueprint_at(*b) {
-                    if s.items[i].open {
-                        close_item(s, ctx, i, &CloseReason::Done);
-                        s.items[i].closer = Some(Closer::Change { no, merged: true });
-                    }
-                }
-            }
+            merge_change(s, ctx, no, head, None, how, None)?;
             ctx.wrote(
                 s,
                 Write::Merge {
@@ -947,6 +1061,78 @@ impl CodeHostWrites for Handle {
                 },
             );
             Ok(())
+        })
+    }
+
+    /// A change not open is `Refused(Invalid)`.
+    fn set_draft(&mut self, no: ChangeNo, draft: bool) -> Did {
+        self.write(Op::CodeHost(CodeHostOp::SetDraft), |s, ctx| {
+            let at = at_change(s, no)?;
+            if s.changes[at].state != ChangeState::Open {
+                return Err(Outcome::Refused(Refusal::Invalid));
+            }
+            if s.changes[at].draft != draft {
+                let seq = s.bump();
+                let c = &mut s.changes[at];
+                c.draft = draft;
+                c.seq = seq;
+            }
+            ctx.wrote(s, Write::SetDraft { no, draft });
+            Ok(())
+        })
+    }
+
+    /// `merge`'s rules, held to `base`, then the subject and the drop of
+    /// the branch. A change that merges into another branch, or did, is
+    /// `Conflict(Changed)`. The
+    /// fake sets a subject on a merge commit and a squash, the site's way
+    /// among them, and not on a rebase. A change already merged at `head`
+    /// is done again: nothing is merged, and the branch asked for is
+    /// dropped or named as the first time.
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        base: &Branch,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        if how == MergeHow::Unknown {
+            return Err(Outcome::Refused(Refusal::Invalid));
+        }
+        if let Some(line) = subject {
+            if how == MergeHow::Rebase {
+                return Err(Outcome::Refused(Refusal::Unsupported));
+            }
+            if line.trim().is_empty() || line.contains(['\n', '\r']) {
+                return Err(Outcome::Refused(Refusal::Invalid));
+            }
+        }
+        self.write(Op::CodeHost(CodeHostOp::MergeAs), |s, ctx| {
+            let at = at_change(s, no)?;
+            let c = s.changes[at].clone();
+            if drop_head && (c.fork || c.head == s.default_branch) {
+                return Err(Outcome::Refused(Refusal::Invalid));
+            }
+            merge_change(s, ctx, no, head, Some(base), how, subject)?;
+            let left = if drop_head {
+                drop_branch(s, at, head)
+            } else {
+                None
+            };
+            ctx.wrote(
+                s,
+                Write::MergeAs {
+                    no,
+                    head: head.clone(),
+                    base: base.clone(),
+                    how,
+                    subject: subject.map(str::to_string),
+                    drop_head,
+                },
+            );
+            Ok(left)
         })
     }
 }

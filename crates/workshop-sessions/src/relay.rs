@@ -8,7 +8,10 @@
 //! file pi's user cannot read, puts the key on each request.
 //!
 //! The relay gives pi the gateway's service and nothing else: every request
-//! goes to the one gateway it was given, and the key is never in an answer.
+//! goes to the one gateway it was given, and the key is never in an answer. It
+//! passes on a question to a model and the list of models. What a model server
+//! may keep of an answer, and hand to whoever asks for it, stays out of reach
+//! of every session alike.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -20,8 +23,10 @@ use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue};
-use hyper::{Request, Response, StatusCode, Uri};
+use hyper::header::{
+    AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue,
+};
+use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use tokio::net::TcpListener;
@@ -32,11 +37,12 @@ type Out = BoxBody<Bytes, hyper::Error>;
 
 /// How long the relay waits for the gateway's answer to begin: the
 /// connection and the head. The body, once begun, streams as long as the
-/// model writes. The gateway bounds each model server's head at 30 s
-/// itself (`gateway::proxy::HEAD`), so a chat answer that has not begun in
-/// this long comes from a gateway that hangs. Not every answer is that
-/// quick: the gateway's `GET .../models` asks each server of the pool in
-/// turn, up to 30 s for the head and 30 s for the body each, and sends its
+/// model writes. The gateway ends a call for a stream itself when no answer
+/// has begun after 110 s, and a stream is what pi asks for, so a chat answer
+/// that has not begun in this long comes from a gateway that hangs. Not every
+/// answer is that quick: one asked for without a stream ends here when the
+/// model takes longer, and the gateway's `GET .../models` can ask each server
+/// of the pool in turn, up to 30 s for the head and 30 s for the body each, and sends its
 /// head only when all have answered or timed out. With two hung servers
 /// that can pass this bound, and pi then gets a 502 where it would have
 /// waited for the partial list.
@@ -132,7 +138,21 @@ impl Relay {
 
     async fn handle(&self, req: Request<Incoming>) -> Response<Out> {
         let (mut parts, body) = req.into_parts();
-        let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+        // The client leaves out the path of a CONNECT that has one.
+        if matches!(parts.method, Method::CONNECT | Method::TRACE) {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "the gateway takes no TRACE and no CONNECT",
+            );
+        }
+        // `*` is no path behind the gateway's address.
+        let path = parts.uri.path_and_query().map_or("", |p| p.as_str());
+        if !path.starts_with('/') {
+            return refuse(StatusCode::BAD_REQUEST, "not a path the gateway can take");
+        }
+        if let Err(why) = passes(&parts.method, parts.uri.path()) {
+            return refuse(StatusCode::NOT_FOUND, why);
+        }
         let target = format!("{}{path}", self.gateway);
         let Ok(uri) = target.parse::<Uri>() else {
             return refuse(StatusCode::BAD_REQUEST, "not a path the gateway can take");
@@ -173,7 +193,41 @@ impl Relay {
     }
 }
 
+/// Whether `method` on `path` goes on to the gateway, or why it does not: the
+/// calls this list names, whole, of a pool or of the gateway's own.
+fn passes(method: &Method, path: &str) -> Result<(), &'static str> {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let call = match path.split_once('/') {
+        Some((pool, call)) if pool != "v1" && settings::is_name(pool) => call,
+        _ => path,
+    };
+    match (method, call) {
+        (&Method::POST, "v1/chat/completions" | "v1/completions") | (&Method::GET, "v1/models") => {
+            Ok(())
+        }
+        (_, "v1/responses") => Err(
+            "the workshop's relay does not pass on /v1/responses: a model server may keep what is \
+             asked there. In models.json give the model the api openai-completions",
+        ),
+        _ => Err(
+            "the workshop's relay passes on chat/completions, completions and the list of models \
+             alone",
+        ),
+    }
+}
+
+/// Takes out what is for one connection alone: the names in [`settings::HOP`]
+/// and those that `Connection` gives.
 fn drop_hop(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .flat_map(|v| v.as_bytes().split(|b| *b == b','))
+        .filter_map(|name| HeaderName::from_bytes(name.trim_ascii()).ok())
+        .collect();
+    for name in named {
+        headers.remove(name);
+    }
     for name in settings::HOP {
         headers.remove(HeaderName::from_static(name));
     }

@@ -39,7 +39,7 @@ pub const NAMES: [&str; 5] = [
 
 /// The agent's socket file, bound not in the socket folder but in the
 /// folder of the agent's own beside it, and only where the unit names
-/// the agent's uid: the host admits that uid and root there alone.
+/// the agent's uids: the host admits those and root there alone.
 pub const AGENT_NAME: &str = "agent.sock";
 
 /// The folder of the MCP server's socket of its own, beside the socket
@@ -58,7 +58,8 @@ pub const MCP_DIR: &str = "mcp";
 /// login user and root before it reads a frame.
 const MCP_MODE: u32 = 0o666;
 
-/// The mode of the agent's socket: the agent's uid dials it as other.
+/// The mode of the agent's socket: each of the agent's uids dials it as
+/// other.
 const AGENT_MODE: u32 = 0o606;
 
 /// The scope words the agent's socket knows, and no others. A frame on
@@ -70,13 +71,14 @@ pub const AGENT_SCOPES: [&str; 2] = ["agent", "read"];
 /// The writes of the code host that the agent's socket serves, and no
 /// others. The list is closed: a write that it does not name is refused
 /// there, one added to the port later too, until it is named here.
-pub const AGENT_CHANGE_WRITES: [&str; 6] = [
+pub const AGENT_CHANGE_WRITES: [&str; 7] = [
     "open-change",
     "edit-change",
     "mark-change",
     "unmark-change",
     "comment-change",
     "close-change",
+    "set-draft",
 ];
 
 /// One caller's socket.
@@ -119,6 +121,9 @@ pub enum Port {
     Identity,
     /// The joined reads.
     Board,
+    /// The runs read handle: the runs of the code host's automation. No
+    /// runs write handle exists.
+    Runs,
     /// The cycle mint: the host is asked to mint the cycle's token
     /// through the upstream (tehas-factory #4421 G2a). No handle and
     /// no site method: it is served on the cycle's and the console's
@@ -151,6 +156,7 @@ impl Port {
             "code-host-writes" => Port::CodeHostWrites,
             "identity" => Port::Identity,
             "board" => Port::Board,
+            "runs" => Port::Runs,
             "mint" => Port::Mint,
             "credential" => Port::Credential,
             _ => return None,
@@ -169,6 +175,7 @@ impl Port {
             Port::CodeHostWrites => "code-host-writes",
             Port::Identity => "identity",
             Port::Board => "board",
+            Port::Runs => "runs",
             Port::Mint => "mint",
             Port::Credential => "credential",
         }
@@ -218,6 +225,10 @@ pub fn serves(socket: Socket, port: Port) -> bool {
         // (tehas-app/tehas-factory#5179).
         Socket::Cycle | Socket::Console => true,
         // The mint and the credential calls are no dispatcher's ports.
+        // The dispatcher and the MCP server are held by what they may not
+        // serve, so a read port such as `runs` is theirs with no line of
+        // its own here; the plugin gate's list names what it serves, and
+        // `runs` is not on it.
         Socket::Dispatch => !matches!(port, Port::Mint | Port::Credential),
         Socket::Mcp => !matches!(
             port,
@@ -235,7 +246,8 @@ pub fn serves(socket: Socket, port: Port) -> bool {
 }
 
 /// The port set of the agent's socket: the reads the world exports and
-/// their writes, the identity and the board, and no mint, no credential.
+/// their writes, the identity, the board and the runs, and no mint, no
+/// credential.
 /// Of the code host's writes it serves [`AGENT_CHANGE_WRITES`] alone. The
 /// agent reads and writes its own work; it mints no token and answers
 /// none of the credential port's five calls, on any frame.
@@ -251,18 +263,26 @@ pub fn serves_agent(port: Port) -> bool {
             | Port::CodeHostWrites
             | Port::Identity
             | Port::Board
+            | Port::Runs
     )
 }
 
 /// Which socket of the host answers a connection: one of the five caller
-/// sockets, or the agent's own. The socket decides the port set, never
-/// the frame text (10.5). The agent's socket is no [`Socket`] of the
-/// five: a caller dials it by this name, in the folder of the agent's
-/// own, and the host's peer check says who may stand on it.
+/// sockets of the service, the one socket of a child host, or the agent's
+/// own. The socket decides the port set, never the frame text (10.5). The
+/// agent's socket is no [`Socket`] of the five: a caller dials it by this
+/// name, in the folder of the agent's own, and the host's peer check says
+/// who may stand on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Serve {
-    /// One of the five caller sockets.
+    /// One of the five caller sockets of the service.
     Caller(Socket),
+    /// The one socket of a child host, for the command that started it. It
+    /// serves the ports of the service's socket of that name; only its
+    /// longest answer is its own ([`Serve::most`]). A host answers as a
+    /// child by [`crate::serve::answer_child`] alone: a caller that takes
+    /// the service's socket for a child's gets no longer answer from it.
+    Child(Socket),
     /// The agent's socket, in the folder of the agent's own.
     Agent,
 }
@@ -274,20 +294,30 @@ impl From<Socket> for Serve {
 }
 
 impl Serve {
-    /// The socket's file name.
-    pub fn name(self) -> &'static str {
+    /// The row of the socket table this socket is held to; none for the
+    /// agent's, which has a table of its own ([`serves_agent`]).
+    pub fn caller(self) -> Option<Socket> {
         match self {
-            Serve::Caller(socket) => socket.name(),
-            Serve::Agent => AGENT_NAME,
+            Serve::Caller(socket) | Serve::Child(socket) => Some(socket),
+            Serve::Agent => None,
         }
     }
 
+    /// The socket's file name.
+    pub fn name(self) -> &'static str {
+        self.caller().map_or(AGENT_NAME, Socket::name)
+    }
+
     /// The most bytes of one `end` on this socket (10.2). The dispatcher,
-    /// a cycle and the console read whole lists and may ask for a long one;
-    /// the others are answered within one frame, whatever their call names.
+    /// a cycle and the console read whole lists and may ask for a long one.
+    /// So may the command that started a child host, on whichever socket it
+    /// bound: it reads all releases of a project with their texts. The
+    /// others are answered within one frame, whatever their call names.
     pub fn most(self) -> usize {
         match self {
-            Serve::Caller(Socket::Dispatch | Socket::Cycle | Socket::Console) => MAX_END,
+            Serve::Caller(Socket::Dispatch | Socket::Cycle | Socket::Console) | Serve::Child(_) => {
+                MAX_END
+            }
             Serve::Caller(Socket::Mcp | Socket::PluginGate) | Serve::Agent => MAX_FRAME,
         }
     }
@@ -295,14 +325,162 @@ impl Serve {
     /// Whether this socket serves `port`: the table of 10.5 for the
     /// callers, [`serves_agent`] for the agent.
     pub fn serves(self, port: Port) -> bool {
-        match self {
-            Serve::Caller(socket) => serves(socket, port),
-            Serve::Agent => serves_agent(port),
+        match self.caller() {
+            Some(socket) => serves(socket, port),
+            None => serves_agent(port),
         }
+    }
+
+    /// Whether this socket holds a kept place of its own: the
+    /// dispatcher's, the console's and the MCP server's do, one each
+    /// ([`KEEPERS`]). The cycle's, the agent's and the plugin gate's do
+    /// not, for the cycles and the forge supervisors, of cycles, planning
+    /// turns and dev sessions on the App's token, come many at once, and
+    /// the gate answers the web; each of the three holds a bound of its
+    /// own inside the shared places instead ([`MAX_CYCLE`], [`MAX_AGENT`],
+    /// [`MAX_GATE`]).
+    pub fn keeps(self) -> bool {
+        matches!(self, Serve::Caller(socket) if KEEPERS.contains(&socket))
     }
 }
 
-/// The eleven port words the world's sockets serve, in the order the
+/// The mark of a cycle's: the name tehas-cycle sets, with the cycles'
+/// socket's own file name for its value, in the environment of every
+/// program it starts (its status pass, its attachment checker, every
+/// command of the console it runs). A caller that would ride the
+/// console's socket rides the cycles' where it stands
+/// ([`console_cycle_or_dispatch`]): its connection counts with the
+/// cycles' under [`MAX_CYCLE`] and takes no place kept for the console.
+/// The cycles' socket serves no port the console's does not, and admits
+/// no person's frame the console's would refuse, so whoever sets the mark
+/// by hand only moves a caller under the cycles' smaller bound; any other
+/// value is no mark. The console's closed starts drop it with every other
+/// name they do not pass, so a program the console starts in a closed
+/// environment never carries it.
+pub const CYCLE_MARK: &str = "TEHAS_CYCLE_MARK";
+
+/// The mark of the dispatcher's: the name tehas-dispatch sets, with the
+/// dispatcher's socket's own file name for its value, on the runs of its
+/// poll it starts and on nothing else (`tehasbot status` and
+/// `console tidy run`, and health). A caller that would ride the
+/// console's socket rides the dispatcher's where it stands and no cycle's
+/// mark does ([`console_cycle_or_dispatch`]): the run is the dispatcher's
+/// own work, and takes the dispatcher's kept place, which the dispatcher
+/// lets go of while the run goes, and no place kept for the console. The
+/// dispatcher's socket serves no port the console's does not and admits
+/// no person's frame at all, so whoever sets the mark by hand only moves
+/// a caller onto the dispatcher's one place; any other value is no mark.
+/// The console's closed starts drop it as they drop the cycle's.
+pub const DISPATCH_MARK: &str = "TEHAS_DISPATCH_MARK";
+
+/// The socket of a caller that would ride the console's: the cycles'
+/// where `lookup` reads [`CYCLE_MARK`] as the cycles' socket's own file
+/// name, else the dispatcher's where it reads [`DISPATCH_MARK`] as the
+/// dispatcher's socket's own file name, the console's else. The cycle's
+/// mark comes first: a run a cycle starts counts against the cycles'
+/// bound, whatever else its environment carries. The operator's site and
+/// the attachment checker both pick their socket here, and nowhere else.
+pub fn console_cycle_or_dispatch(lookup: &dyn Fn(&str) -> Option<String>) -> Socket {
+    if lookup(CYCLE_MARK).is_some_and(|word| word == Socket::Cycle.name()) {
+        return Socket::Cycle;
+    }
+    if lookup(DISPATCH_MARK).is_some_and(|word| word == Socket::Dispatch.name()) {
+        return Socket::Dispatch;
+    }
+    Socket::Console
+}
+
+/// The instances at once in the adapter host (10.9): past it a further
+/// connection is closed unread, so one caller cannot make instances of
+/// the adapter, and threads with them, without end (10.5, #4346). A cycle
+/// that starts during a status poll holds several beside the long-lived
+/// callers (tehas-app/tehas-factory#5719).
+pub const MAX_LIVE: usize = 16;
+
+/// The sockets that hold a place of [`MAX_LIVE`] of their own, one
+/// each, that no other socket may take: the dispatcher's, the console's
+/// and the MCP server's. Each takes its own place first, and past it a
+/// place of the shared ones ([`MAX_SHARED`]) where one is free, so one
+/// connection of each of them is served while every other socket asks
+/// past its bound, and a second one only where a shared place is free.
+/// The dispatcher's place is its poll's: the poll's own site holds it,
+/// and lets go of its link before each run the poll starts, whose one
+/// link then holds it ([`DISPATCH_MARK`]): the poll's status run and its
+/// tidy each hold one host link at a time, their children's included. So
+/// with every shared place taken, the poll's runs, one connection of a
+/// person's console command and one of an MCP read are each served. A cycle's runs ride the
+/// cycles' socket ([`CYCLE_MARK`]), so no run of a cycle or of the poll
+/// takes the console's place.
+pub const KEEPERS: [Socket; 3] = [Socket::Dispatch, Socket::Console, Socket::Mcp];
+
+/// The places each socket of [`KEEPERS`] holds of its own.
+pub const KEPT_EACH: usize = 1;
+
+/// The kept places: [`KEPT_EACH`] for each socket of [`KEEPERS`].
+pub const KEPT: usize = KEEPERS.len() * KEPT_EACH;
+
+/// The places every socket may take, the cycle's, the agent's and the
+/// plugin gate's, and a socket of [`KEEPERS`] past its own: all of
+/// [`MAX_LIVE`] but the kept ones. Every cycle and every forge
+/// supervisor, a cycle's, a planning turn's or a dev session's on the
+/// App's token, share the one cycle socket. The supervisor of a dev
+/// session on a person's token rides the console's, the one socket that
+/// serves a person's credential, with one connection at most and only
+/// while a call of it waits. The cycles', the agent's and the gate's sockets
+/// each take them under a bound of their own besides ([`MAX_CYCLE`],
+/// [`MAX_AGENT`], [`MAX_GATE`]): a connection takes its own count first,
+/// then a shared place, then a place of the whole, and past the first
+/// that is full it is closed unread, at once, and nothing of it is sent.
+/// A connection whose peer the host does not admit is closed unread the
+/// same way, before it takes any count, so its caller cannot tell the two
+/// refusals apart ([`crate::caller::CLOSED_UNREAD`] says both); the host's
+/// own log names which.
+pub const MAX_SHARED: usize = MAX_LIVE - KEPT;
+
+/// The cycle socket holds at most this many places at once, for all the
+/// cycles, every forge supervisor, a cycle's, a planning turn's or a dev
+/// session's on the App's token, and every program a cycle starts (its checker, its status
+/// pass), which carry the cycle's mark ([`CYCLE_MARK`]) and ride this
+/// socket: fewer than [`MAX_SHARED`],
+/// so the cycles never take every shared place. It is below the cycles
+/// an instance runs at once by default (`TEHAS_MAX_CYCLES`, 7): past it a
+/// cycle's call is refused unsent until a place frees.
+pub const MAX_CYCLE: usize = 4;
+
+/// The agent holds at most this many places at once: its socket is one
+/// caller among the host's, and no single account may spend the whole
+/// host on it.
+pub const MAX_AGENT: usize = 3;
+
+/// The plugin gate's socket holds at most this many places at once. The
+/// gate answers the web, up to 64 connections at once, and every one of
+/// them that asks the host rides this socket: without a bound of its own
+/// the web would take every shared place and leave none to the cycles
+/// and the agent. Past it a call of the gate is refused unsent, as past
+/// any bound, and the gate answers its web caller as it answers a host
+/// that is not there: 503, or its own page saying the host could not be
+/// asked. The gate holds one link for its access questions and a
+/// connection of its own for each sign-in's exchange while it lasts, so
+/// two places serve the link and one sign-in at a time.
+pub const MAX_GATE: usize = 2;
+
+// The host's whole is a kept place of its own for each of the three
+// keepers and the shared places, nothing else; the cycles', the agent's
+// and the gate's bounds lie inside the shared places, each leaving one to
+// another socket, and the gate's leaves one to a cycle and one to the
+// agent at once: however many connections the web makes, a cycle and the
+// agent are each still served.
+const _: () = assert!(
+    KEEPERS.len() == 3
+        && KEPT_EACH == 1
+        && KEEPERS.len() * KEPT_EACH + MAX_SHARED == MAX_LIVE
+        && MAX_CYCLE < MAX_SHARED
+        && MAX_AGENT < MAX_SHARED
+        && MAX_GATE < MAX_SHARED
+        && MAX_GATE + 2 <= MAX_SHARED
+);
+
+/// The twelve port words the world's sockets serve, in the order the
 /// mains' laws of their sockets walk them when they open every port on
 /// their own socket. The credential port is the world's own answer, not
 /// a handle the world exports: it joins the list because the socket
@@ -312,7 +490,7 @@ impl Serve {
 /// `test-ports` feature of this crate, which the four binaries enable for
 /// their test builds, opens this name and [`opened_port`].
 #[cfg(any(feature = "test-ports", test))]
-pub const WORLD_PORTS: [&str; 11] = [
+pub const WORLD_PORTS: [&str; 12] = [
     "site",
     "tickets",
     "ticket-writes",
@@ -322,6 +500,7 @@ pub const WORLD_PORTS: [&str; 11] = [
     "code-host-writes",
     "identity",
     "board",
+    "runs",
     "mint",
     "credential",
 ];
@@ -330,7 +509,7 @@ pub const WORLD_PORTS: [&str; 11] = [
 /// under `sock_dir`, stands opened: the read every main's law of its own
 /// socket makes when it holds each port to the table of 10.5.
 ///
-/// The nine ports of the world open through the site's own method under
+/// The ten ports of the world open through the site's own method under
 /// the caller, and what comes back of the handle decides nothing: the
 /// opening stands or falls. The mint is the host's own port, asked by a
 /// cycle of its host alone: the socket a cycle works on serves it, the
@@ -364,6 +543,7 @@ pub fn opened_port(
         Port::CodeHostWrites => site.code_host_writes(by, caller).is_ok(),
         Port::Identity => site.identity(by, caller).is_ok(),
         Port::Board => site.board(by, caller).is_ok(),
+        Port::Runs => site.runs(by, caller).is_ok(),
         Port::Mint => {
             let mut conn =
                 crate::caller::Connection::connect(sock_dir, socket).expect("the host is up");
@@ -562,7 +742,7 @@ fn bind_staged(dir: &Path, stage: &Path, owner: u32) -> io::Result<Listeners> {
 /// Binds the agent's socket in the folder of the agent's own, `dir`, the
 /// folder the host holds beside the socket folder, making the folder
 /// when the unit first names the agent ([`bind_sole`]). The host's peer
-/// check admits the agent's uid and root alone on it.
+/// check admits the agent's uids and root alone on it.
 pub fn bind_agent(dir: &Path) -> io::Result<std::os::unix::net::UnixListener> {
     bind_sole(dir, AGENT_NAME, true, AGENT_MODE)
         .map(|bound| bound.expect("the folder was made above when it was absent"))
@@ -649,6 +829,118 @@ mod tests {
     use super::*;
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::UnixStream;
+
+    /// The kept places are the dispatcher's, the console's and the MCP
+    /// server's alone, one each; every socket shares the rest.
+    #[test]
+    fn the_kept_places_are_the_three_callers_of_the_host_alone() {
+        let kept: Vec<&str> = NAMES
+            .iter()
+            .copied()
+            .filter(|name| Serve::Caller(Socket::parse(name).expect("a socket")).keeps())
+            .collect();
+        assert_eq!(kept, ["dispatch.sock", "console.sock", "mcp.sock"]);
+        assert!(!Serve::Agent.keeps());
+        assert_eq!(KEPT, kept.len());
+        assert_eq!(MAX_SHARED + KEPT, MAX_LIVE);
+    }
+
+    /// The cycle's mark moves a caller off the console's socket onto the
+    /// cycles' alone, and only on its one word: a socket that serves no
+    /// port the console's does not and holds no kept place.
+    #[test]
+    fn the_cycles_mark_moves_a_caller_onto_the_cycles_socket_alone() {
+        let marked = |word: Option<&'static str>| {
+            move |name: &str| {
+                (name == CYCLE_MARK)
+                    .then_some(word)
+                    .flatten()
+                    .map(str::to_string)
+            }
+        };
+        assert_eq!(
+            console_cycle_or_dispatch(&marked(Some("cycle.sock"))),
+            Socket::Cycle
+        );
+        for word in [
+            None,
+            Some(""),
+            Some("console.sock"),
+            Some("dispatch.sock"),
+            Some("cycle"),
+        ] {
+            assert_eq!(
+                console_cycle_or_dispatch(&marked(word)),
+                Socket::Console,
+                "{word:?}"
+            );
+        }
+        for word in WORLD_PORTS {
+            let port = Port::parse(word).expect("a port");
+            assert!(
+                !serves(Socket::Cycle, port) || serves(Socket::Console, port),
+                "{word}: the cycles' socket serves a port the console's does not"
+            );
+        }
+        assert!(!Serve::Caller(Socket::Cycle).keeps());
+    }
+
+    /// The dispatcher's mark moves a caller off the console's socket onto
+    /// the dispatcher's, only on its one word and only where no cycle's
+    /// mark stands: the cycle's mark wins, so a run a cycle starts counts
+    /// against the cycles' bound. The dispatcher's socket serves no port
+    /// the console's does not.
+    #[test]
+    fn the_dispatchers_mark_moves_a_caller_onto_the_dispatchers_socket_unless_a_cycle_marked_it() {
+        let marked = |cycle: Option<&'static str>, dispatch: Option<&'static str>| {
+            move |name: &str| {
+                match name {
+                    CYCLE_MARK => cycle,
+                    DISPATCH_MARK => dispatch,
+                    _ => None,
+                }
+                .map(str::to_string)
+            }
+        };
+        let dispatch = Some("dispatch.sock");
+        assert_eq!(
+            console_cycle_or_dispatch(&marked(None, dispatch)),
+            Socket::Dispatch
+        );
+        assert_eq!(
+            console_cycle_or_dispatch(&marked(Some("cycle.sock"), dispatch)),
+            Socket::Cycle,
+            "the cycle's mark wins"
+        );
+        for cycle in [None, Some(""), Some("console.sock"), Some("dispatch.sock")] {
+            assert_eq!(
+                console_cycle_or_dispatch(&marked(cycle, dispatch)),
+                Socket::Dispatch,
+                "{cycle:?}"
+            );
+        }
+        for word in [
+            None,
+            Some(""),
+            Some("console.sock"),
+            Some("cycle.sock"),
+            Some("dispatch"),
+        ] {
+            assert_eq!(
+                console_cycle_or_dispatch(&marked(None, word)),
+                Socket::Console,
+                "{word:?}"
+            );
+        }
+        for word in WORLD_PORTS {
+            let port = Port::parse(word).expect("a port");
+            assert!(
+                !serves(Socket::Dispatch, port) || serves(Socket::Console, port),
+                "{word}: the dispatcher's socket serves a port the console's does not"
+            );
+        }
+        assert!(Serve::Caller(Socket::Dispatch).keeps());
+    }
 
     /// A fresh instance directory of the host's own.
     fn temp_run(name: &str) -> PathBuf {
@@ -882,5 +1174,40 @@ mod tests {
             !serves(Socket::Mcp, Port::Credential),
             "nor a credential call"
         );
+    }
+
+    #[test]
+    fn each_world_port_reads_back_by_its_word() {
+        assert_eq!(
+            WORLD_PORTS.len(),
+            12,
+            "the ten of the world, the mint, the credential"
+        );
+        for word in WORLD_PORTS {
+            let port = Port::parse(word).expect(word);
+            assert_eq!(port.name(), word);
+        }
+        assert_eq!(Port::parse("runs"), Some(Port::Runs));
+        for word in ["run", "Runs", "runs ", "recent", "runs.recent"] {
+            assert_eq!(Port::parse(word), None, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn the_runs_are_read_on_every_socket_but_the_plugin_gate() {
+        for socket in [
+            Socket::Dispatch,
+            Socket::Cycle,
+            Socket::Console,
+            Socket::Mcp,
+        ] {
+            assert!(serves(socket, Port::Runs), "{socket:?}");
+        }
+        assert!(
+            !serves(Socket::PluginGate, Port::Runs),
+            "the gate reads none"
+        );
+        assert!(serves_agent(Port::Runs), "the agent reads them");
+        assert!(Serve::Agent.serves(Port::Runs));
     }
 }

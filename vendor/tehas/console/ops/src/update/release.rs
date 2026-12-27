@@ -29,11 +29,13 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
+use tehas_core::kept;
 use tehas_core::release::Package;
 use tehas_core::rukas::{reach, Reach, FOLLOW_FLOOR, FOLLOW_LINE};
 use tehas_core::{release, version};
 use tehas_ports::{
-    Actor, CodeHost, FileName, Got, Outcome, Passing, Release, Scope, Sent, TagName, ALL_MAX,
+    Actor, CodeHost, FileName, Got, Outcome, Passing, Release, Scope, Sent, TagName, Unread,
+    ALL_MAX,
 };
 
 /// Seconds for each call out: a remote that stops answering fails the update.
@@ -402,7 +404,7 @@ fn follow_refusal(follow: &str, target: &str) -> Option<String> {
 /// the instance is authoritative over the line of versions.env and over the
 /// pin a release carries (src/settings/load.rs).
 fn instance_follow() -> Option<String> {
-    let file = PathBuf::from(instance_dir()).join("instance.env");
+    let file = kept::INSTANCE_ENV.within(Path::new(&instance_dir()));
     let text = fs::read_to_string(file).ok()?;
     tehas_core::env_file::value(&text, "PI_RUKAS_FOLLOW")
 }
@@ -525,6 +527,27 @@ fn bound(seconds: u32) -> Duration {
     Duration::from_secs(seconds.into())
 }
 
+/// What of the list of releases was too much, where that is why it was not
+/// read. The texts are, where the host cut the answer for its length (`long`)
+/// or a page was past what the adapter can hold. Cut without a length, it is
+/// the number of releases.
+fn too_much(
+    repo: &str,
+    why: &Outcome,
+    long: Option<tehas_adapter_api::caller::TooLong>,
+) -> Option<String> {
+    match (why, long) {
+        (Outcome::Unread(Unread::Cut), None) => Some(format!(
+            "{repo} has more than {} releases, the most that are read at once",
+            ALL_MAX.get()
+        )),
+        (Outcome::Unread(Unread::Cut | Unread::TooLarge), _) => Some(format!(
+            "the list of all releases of {repo} with their texts is too long to be read whole"
+        )),
+        _ => None,
+    }
+}
+
 /// The published releases, newest first.
 pub(crate) fn list(site: Releases) -> Result<Vec<Published>, u8> {
     let repo = repo()?;
@@ -537,6 +560,13 @@ pub(crate) fn list(site: Releases) -> Result<Vec<Published>, u8> {
             ));
             if stopped.not_public() {
                 tell(&not_public_words(&repo));
+            }
+            if let Some(why) = too_much(&repo, &stopped.why, tehas_adapter_api::caller::too_long())
+            {
+                tell(&format!(
+                    "release: {why}; nothing was changed, and the factory goes on as it is. Try again later; if it stays so, report it at https://github.com/{}/issues",
+                    release::pinned_repo()
+                ));
             }
             Err(1)
         }
@@ -1065,7 +1095,7 @@ fn image_id(image: &str) -> Option<String> {
 /// The sum of the instance's sandbox.Dockerfile, empty without one, None when
 /// it cannot be read.
 fn layer_now() -> Option<String> {
-    let file = PathBuf::from(instance_dir()).join("sandbox.Dockerfile");
+    let file = kept::SANDBOX.within(Path::new(&instance_dir()));
     if !file.exists() {
         return Some(String::new());
     }
@@ -1254,10 +1284,14 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
     notes(&target, &installed, &from_note, &list);
 
     let current = host.current();
+    let tree = host.home.join("versions").join(&target);
     plan.tree = host.checkout().display().to_string();
     if check {
         if target != installed {
             say(&format!("release: would switch to {target}"));
+            if let Some(words) = super::ahead::warning(&from_note, &target, &tree) {
+                say(&words);
+            }
             plan.found = true;
         }
         // What is installed is checked by the install.sh it came from.
@@ -1291,7 +1325,6 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
         tell(&words);
         return 78;
     }
-    let tree = host.home.join("versions").join(&target);
     if first_line(&tree.join("VERSION")) == target {
         say(&format!(
             "release: {target} is on this host from before; it is not downloaded again"
@@ -1301,6 +1334,10 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
         if rc != 0 {
             return rc;
         }
+    }
+    if let Some(words) = super::ahead::refusal(&from_note, &target, &tree) {
+        tell(&words);
+        return 78;
     }
     match settings_hold(&tree, SETTINGS_LIMIT) {
         Held::Yes => {}
@@ -1317,8 +1354,10 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
             return 1;
         }
     }
-    let (unknown, unread) =
-        unknown_keys(&tree, &PathBuf::from(instance_dir()).join("instance.env"));
+    let (unknown, unread) = unknown_keys(
+        &tree,
+        &kept::INSTANCE_ENV.within(Path::new(&instance_dir())),
+    );
     for key in unknown {
         tell(&format!(
             "WARN: {}/instance.env sets {key}, which {target} does not know",

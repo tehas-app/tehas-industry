@@ -11,14 +11,14 @@
 //! the pin compiled into this program. The rows file is written whole and
 //! renamed into place; keys it does not know are refused, never kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use provision::create::{Runner, Step};
 use provision::layout::Layout;
 use settings::Settings;
 use settings::view::Named;
-use settings::view::{Place, RowId, credential_row, listener_of, row_id, rows};
+use settings::view::{Place, listener_of, rows};
 
 /// The name the release carries the adapter's files under at the top of
 /// the package: one uncompressed tar, so a host of 2.1, which puts in
@@ -235,25 +235,78 @@ pub fn folder_holds(dir: &Path, pin: &Pin) -> bool {
     true
 }
 
-/// Whether every pinned member that must run carries the executable bit,
-/// as the write below leaves them: a folder of 0644 files can hold the
-/// pinned bytes and still answer [`folder_holds`], yet a program that
-/// cannot run is no program. Such a folder may not take the fast return,
-/// it must go through the swap that ends it executable.
-fn folder_endures(dir: &Path, pin: &Pin) -> bool {
-    pin.files.keys().all(|member| {
-        if member.ends_with(".wasm") || member.ends_with(".json") {
-            return true;
+/// The mode the pinned `member` is put in place with: the adapter hosts' own
+/// users read each file, and run those that are programs.
+fn member_mode(member: &str) -> u32 {
+    if member.ends_with(".wasm") || member.ends_with(".json") {
+        0o644
+    } else {
+        0o755
+    }
+}
+
+/// The members in `dir` that not everybody can read, or run where it is a
+/// program, each with the mode that lets them: of its bits for reading, writing
+/// and running none is taken, and none that makes it run as its owner is kept.
+fn shut_members(dir: &Path, pin: &Pin) -> Result<Vec<(PathBuf, u32)>, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut shut = Vec::new();
+    for member in pin.files.keys() {
+        let at = dir.join(member);
+        let meta = std::fs::symlink_metadata(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+        let (mode, all) = (
+            meta.permissions().mode() & 0o7777,
+            member_mode(member) & 0o555,
+        );
+        if mode & all != all || mode & 0o7000 != 0 {
+            shut.push((at, mode & 0o777 | all));
         }
-        std::fs::symlink_metadata(dir.join(member))
-            .is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
-    })
+    }
+    Ok(shut)
+}
+
+/// Whether everybody can read every pinned member and run each program: a
+/// folder can hold the pinned bytes and still answer [`folder_holds`], yet
+/// a program that its host's user cannot start is no program.
+fn folder_endures(dir: &Path, pin: &Pin) -> bool {
+    shut_members(dir, pin).is_ok_and(|shut| shut.is_empty())
+}
+
+/// Open the folders the adapter hosts' users go through to the program of
+/// `pin`, whatever mode an earlier run left them with. They are industry's own,
+/// from `/usr/local/lib/industry` down; what is not a folder there, a link
+/// too, is left as it is.
+pub fn open_program_folders(l: &Layout, pin: &Pin) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = program_dir(l, &pin.tag);
+    let mut own: BTreeSet<PathBuf> = [lib(l), lib(l).join("adapter")].into();
+    for member in pin.files.keys() {
+        let at = dir.join(member);
+        let above = at.ancestors().skip(1);
+        own.extend(
+            above
+                .take_while(|p| p.starts_with(&dir))
+                .map(Path::to_owned),
+        );
+    }
+    for at in own {
+        let Ok(meta) = std::fs::symlink_metadata(&at) else {
+            continue;
+        };
+        let mode = meta.permissions().mode() & 0o7777;
+        if meta.is_dir() && mode & 0o055 != 0o055 {
+            std::fs::set_permissions(&at, PermissionsExt::from_mode(mode | 0o055))
+                .map_err(|e| format!("{}: {e}", at.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Stand the program folder of the pinned release, taking the members from
 /// `src` when given (the package's `adapter/` folder or its adapter tar), else from
 /// what this host keeps ([`members_here`]). True when the folder was made
-/// anew. A folder that already holds exactly the pinned files is left; with
+/// anew, or files of it opened. A folder that already holds exactly the pinned
+/// files is left, but for the modes its hosts' users need; with
 /// no good folder and no source the run says what to do instead.
 /// `own_tag` is the tag of the release the running program is, when its
 /// caller knows it.
@@ -265,8 +318,20 @@ pub fn place_program(
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
     let dir = program_dir(l, &pin.tag);
-    if folder_holds(&dir, pin) && folder_endures(&dir, pin) {
-        return Ok(false);
+    if folder_holds(&dir, pin) {
+        let shut = shut_members(&dir, pin)?;
+        // Through a link at the folder's own place no mode is changed.
+        if shut.is_empty() || std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            for (at, mode) in &shut {
+                std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(*mode))
+                    .map_err(|e| format!("{}: {e}", at.display()))?;
+                say(&format!(
+                    "{}: its mode is put right for the adapter hosts",
+                    at.display()
+                ));
+            }
+            return Ok(!shut.is_empty());
+        }
     }
     let members: BTreeMap<String, Vec<u8>> = match src {
         Some(from) => {
@@ -299,7 +364,7 @@ pub fn place_program(
     for (member, bytes) in &members {
         let at = fresh.join(member);
         if let Some(p) = at.parent() {
-            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            files::make_open_folders(p).map_err(|e| format!("{}: {e}", p.display()))?;
         }
         std::fs::write(&at, bytes).map_err(|e| format!("{}: {e}", at.display()))?;
         // Hash on the copy that will run, not on the bytes that came in.
@@ -310,13 +375,7 @@ pub fn place_program(
         }
         std::fs::set_permissions(
             &at,
-            std::os::unix::fs::PermissionsExt::from_mode(
-                if member.ends_with(".wasm") || member.ends_with(".json") {
-                    0o644
-                } else {
-                    0o755
-                },
-            ),
+            std::os::unix::fs::PermissionsExt::from_mode(member_mode(member)),
         )
         .map_err(|e| format!("{}: {e}", at.display()))?;
     }
@@ -324,7 +383,7 @@ pub fn place_program(
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     if let Some(p) = dir.parent() {
-        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        files::make_open_folders(p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     std::fs::rename(&fresh, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     say(&format!(
@@ -1112,22 +1171,7 @@ pub fn adapter_unit_name(id: &str) -> String {
     provision::layout::adapter_unit_name(id)
 }
 
-/// Write a file when its contents differ. True when it changed.
-fn put(path: &Path, text: &str) -> Result<bool, String> {
-    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
-        return Ok(false);
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(true)
-}
-
-/// The credential host's socket, beside the rows'.
-pub fn credential_socket(l: &Layout) -> PathBuf {
-    sock_dir(l, credential_row().as_str()).join("console.sock")
-}
+use crate::machine::put;
 
 /// Whether a socket answers: someone has bound it. The check opens every
 /// row this way and says which do not answer.
@@ -1183,10 +1227,4 @@ fn systemctl(verb: &str, flags: &[&str], unit: &str) -> Vec<String> {
         .into_iter()
         .map(str::to_owned)
         .collect()
-}
-
-/// The id of one repository's row at one place, for the tests and the
-/// renderer alike.
-pub fn id_for(place: Place, repository: &str) -> RowId {
-    row_id(place, repository)
 }

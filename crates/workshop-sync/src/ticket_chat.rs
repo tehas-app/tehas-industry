@@ -1,5 +1,5 @@
 //! The ticket page (spec `docs/specs/2026-11-05-ticket-state.md`, "The
-//! ticket page"): one person's chat about one ticket, the ticket's logbook,
+//! ticket page"): the presses and the history of one ticket, its logbook,
 //! and what may be pressed on it.
 //!
 //! It is drawn on the factory's host site, `<factory>-host.<suffix>/ticket/<n>`
@@ -11,7 +11,7 @@
 //! What the page shows is worked out here from what was read, with no
 //! network, clock or store (AGENTS.md rule 4): the ticket as the board
 //! gave it (`tehas_ports::Board::work_item`, I4 slice 17), the person's own
-//! chat rows, everyone's presses and the ticket's history. The server
+//! presses, everyone's and the ticket's history. The server
 //! reads those and applies a press through the tickets port
 //! (`TicketWrites::apply`), as the person who pressed.
 
@@ -25,17 +25,15 @@ use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
 use tehas_ports::{
-    Account, ChangeDigest, ChangeState, CloseReason, Comment, Happened, Mark, Marker,
+    Account, AccountId, ChangeDigest, ChangeState, CloseReason, Comment, Happened, Mark, Marker,
     Step as PortStep, StepPart, TicketKey, TicketState, WorkItem,
 };
 
 use factory_api::ISSUE_MAX;
 use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
 
-use crate::store::{ChatKind, ChatRow, HistoryRow};
+use crate::store::{ChatRow, HistoryRow, Whose};
 
-/// The longest message a person may send in the chat, in characters.
-pub const SAY_MAX: usize = 4000;
 /// The longest text one logbook entry shows, in characters.
 const LOGBOOK_TEXT_MAX: usize = 2000;
 /// How long after a press a history row that says the same is the same
@@ -60,11 +58,12 @@ pub const UNKNOWN_KIND: &str = "The factory asks a kind of question this worksho
 /// choice is offered.
 pub const QUESTION_UNREAD: &str =
     "The factory's question could not be read just now. Look again in a minute.";
+/// What a page says when the factory has as many reads open as it may, so it
+/// was not asked.
+pub const NO_PLACE: &str = "There is no place to read the factory just now. Try again in a moment.";
 /// What the view says of a question it did not ask the factory about: the
 /// first view asks no factory, and the full one brings the answers.
 pub const QUESTION_NOT_ASKED: &str = "The factory's question has not been asked yet.";
-/// What a proposed answer says on a ticket where no question or stop waits.
-pub const NO_QUESTION: &str = "No question waits on this ticket.";
 /// What a reply says when the person's own sign-in is not held: tehas
 /// counts only the person's own words.
 pub const NO_OWN_SIGN_IN: &str = "Your own sign-in is needed to answer as yourself. Sign in again.";
@@ -97,14 +96,6 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a
 /// the ports name it.
 pub fn key(n: u64) -> Option<TicketKey> {
     NonZeroU64::new(n).map(TicketKey::Number)
-}
-
-/// The number of `item`'s ticket; 0 for a ticket of another tracker.
-pub fn number_of(item: &WorkItem) -> u64 {
-    match item.ticket.digest.key {
-        TicketKey::Number(n) => n.get(),
-        _ => 0,
-    }
 }
 
 /// A press's step as the tickets port applies it: its note with its
@@ -160,8 +151,12 @@ impl Setup {
     /// written in, as GitHub's own labels are matched to it.
     pub fn takes_from(&self, login: &str) -> bool {
         let app = &*self.machine.millwright;
-        let mut takes = self.markers.iter().map(String::as_str).chain([app]);
-        !login.is_empty() && takes.any(|m| m.eq_ignore_ascii_case(login))
+        self.is_labeller(login) || !login.is_empty() && app.eq_ignore_ascii_case(login)
+    }
+
+    /// Whether `login` is one of `markers`, in any case.
+    pub fn is_labeller(&self, login: &str) -> bool {
+        !login.is_empty() && self.markers.iter().any(|m| m.eq_ignore_ascii_case(login))
     }
 }
 
@@ -255,19 +250,25 @@ impl Cut {
     }
 
     /// Whether the cut's note is on `item`: by its id when GitHub gave one,
-    /// or a comment by `login`, posted since the press began (give or take
-    /// [`CLOCKS_APART`]), with the same text and markers: all a note whose
-    /// answer was lost leaves.
-    pub fn noted(&self, item: &WorkItem, login: &str) -> bool {
+    /// or a comment posted since the press began (give or take
+    /// [`CLOCKS_APART`]) with the same text and markers: all a note whose
+    /// answer was lost leaves. Either way it is `who`'s, by the numbers
+    /// ([`by_number`]). Else the kept id decides, and without one the login.
+    // The sign-in's number and those of `board.work_item`'s comments are of
+    // one form; those of `tickets.notes` are not until
+    // tehas-app/tehas-plugin-github#401 is done.
+    pub fn noted(&self, item: &WorkItem, who: Whose<'_>) -> bool {
+        let theirs = |by: Option<&Account>, kept: bool| {
+            by_number(by, who).unwrap_or_else(|| kept || by_login(by, who))
+        };
         item.ticket_comments().items.iter().any(|c| {
-            self.posted.as_deref() == Some(c.id.as_str())
-                || (c
-                    .author
-                    .as_ref()
-                    .is_some_and(|a| a.login.as_str().eq_ignore_ascii_case(login))
-                    && c.created.secs() >= self.at - CLOCKS_APART
-                    && c.body.trim() == self.note.as_deref().unwrap_or("").trim()
-                    && (c.markers == self.markers || c.markers == ticket::uncounted(&self.markers)))
+            let kept = self.posted.as_deref() == Some(c.id.as_str());
+            theirs(c.author.as_ref(), kept)
+                && (kept
+                    || c.created.secs() >= self.at - CLOCKS_APART
+                        && c.body.trim() == self.note.as_deref().unwrap_or("").trim()
+                        && (c.markers == self.markers
+                            || c.markers == ticket::uncounted(&self.markers)))
         })
     }
 
@@ -289,6 +290,19 @@ impl Cut {
     pub fn stale(&self, now: i64) -> bool {
         now - self.at >= PENDING_STALE
     }
+}
+
+/// Whether `by` is the account of `who`, where the numbers of both are there
+/// and not empty: then they decide. None where one is missing.
+pub fn by_number(by: Option<&Account>, who: Whose<'_>) -> Option<bool> {
+    let number = by.and_then(|a| a.id.as_ref()).map(AccountId::as_str);
+    let number = number.filter(|n| !n.is_empty() && !who.account.is_empty());
+    number.map(|n| n == who.account)
+}
+
+/// Whether `by` has the login of `who`: what decides without the numbers.
+pub fn by_login(by: Option<&Account>, who: Whose<'_>) -> bool {
+    login(by).is_some_and(|l| l.eq_ignore_ascii_case(who.login))
 }
 
 /// The ticket's state as the page shows it, from the ticket as the board
@@ -357,39 +371,11 @@ pub fn pressed(a: &Action, by: &str) -> String {
     }
 }
 
-/// Whether the assistant may propose `a`: any press but "Add to logbook",
-/// which only the person makes, on a message of their own, a close, which
-/// the person chooses on their own with its reason, and a reply, which is
-/// the person's own words.
-pub fn proposable(a: &Action) -> bool {
-    !matches!(
-        a,
-        Action::Log { .. } | Action::Close { .. } | Action::Reply { .. }
-    )
-}
-
-/// A proposed press as its button says it.
-pub fn proposal(a: &Action) -> String {
-    match a {
-        Action::Start => "Start".to_owned(),
-        Action::Hold { reason } => format!("Hold: {}", reason.trim()),
-        Action::Release => RELEASE.to_owned(),
-        Action::Top => "To the top".to_owned(),
-        Action::Retry => "Retry".to_owned(),
-        Action::Plan => "Ask for a blueprint".to_owned(),
-        Action::Refine => "Refine".to_owned(),
-        Action::Answer { choice } => format!("Answer: {}", choice.trim()),
-        Action::Reply { text } => format!("Reply to the planner: {}", text.trim()),
-        Action::Log { .. } => "Add to logbook".to_owned(),
-        Action::Close { .. } => "Close".to_owned(),
-    }
-}
-
 /// The press that ends a hold, by what it does: `act` puts `tehas:ready` on
 /// with it, whatever the ticket waited on.
 const RELEASE: &str = "Release and start";
 
-/// The quick actions above the message box, in the page's order.
+/// The quick actions, in the page's order.
 const QUICK: [(&str, &str); 6] = [
     ("start", "Start"),
     ("hold", "Hold"),
@@ -490,6 +476,10 @@ pub const ANSWERS_UNREAD: &str =
     "The factory's features have not been read yet. Try again in a minute.";
 /// What the answer press says when the factory did not keep the answer.
 pub const NOT_KEPT: &str = "The factory could not keep the answer. Try again.";
+/// What the answer press says when the factory's command failed with no
+/// outcome that reads: the answer may have been recorded.
+pub const MAYBE_KEPT: &str = "It is not known whether the factory has the answer. Look at the \
+     ticket before you press again.";
 
 /// The answer press of industry 2.0 (tehas-obeya#61): `{"issue", "choice",
 /// "text"?, "by"}`, with a `kind` of `answer` allowed beside them. A route
@@ -558,6 +548,33 @@ pub fn answer_asked(asked: &Asked) -> Result<(), &'static str> {
             Err(UNKNOWN_KIND)
         }
         _ => Ok(()),
+    }
+}
+
+/// What a press is told that names a question which waits no more, while
+/// another one does.
+pub const OTHER_QUESTION: &str = "The page showed another question than the one that waits now. \
+     Nothing was sent. Load the page again.";
+
+/// Why a press made under the question `shown` does not go to the question
+/// `asked` says waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotShown {
+    /// Another question waits, or none, in the words for the person.
+    Changed(&'static str),
+    /// Which one waits could not be read.
+    Unread,
+}
+
+/// Whether the question `shown` to the person, by its id, is the one that
+/// waits. A press that names none is not held to it.
+pub fn still_shown(shown: Option<u64>, asked: &Asked) -> Result<(), NotShown> {
+    let Some(shown) = shown else { return Ok(()) };
+    match asked {
+        Asked::Read(QuestionOutcome::Waits { question }) if question.id() == shown => Ok(()),
+        Asked::Read(QuestionOutcome::Waits { .. }) => Err(NotShown::Changed(OTHER_QUESTION)),
+        Asked::Read(_) => Err(NotShown::Changed(ANSWERED)),
+        Asked::Unread | Asked::NoPlace | Asked::NotAsked => Err(NotShown::Unread),
     }
 }
 
@@ -701,7 +718,7 @@ fn cut(text: &str, max: usize) -> (String, usize) {
 /// The ticket's logbook with every text whole, as [`logbook`] lists it.
 /// The texts come without our markers, as the adapter read them, and
 /// without any other hidden comment.
-pub fn whole(item: &WorkItem) -> Vec<Value> {
+fn whole(item: &WorkItem) -> Vec<Value> {
     let d = &item.ticket.digest;
     let why = crate::whose_text::says(item).map(|s| format!("{s}\n\n"));
     let why = why.unwrap_or_default();
@@ -781,97 +798,29 @@ pub fn logbook(item: &WorkItem) -> Vec<Value> {
         .collect()
 }
 
-/// One person's chat as the page draws it, oldest first: their own
-/// messages and presses as bubbles, everyone else's presses and the
-/// ticket's history as lines between them. A history row that only says
-/// again what a press just did is left out.
-pub fn thread(own: &[ChatRow], presses: &[ChatRow], history: &[HistoryRow]) -> Vec<Value> {
+/// What was done on a ticket as one person's page draws it, oldest first:
+/// of the ticket's `presses` those `who` made as bubbles ([`Whose::made`]),
+/// everyone else's as lines, and the ticket's history as lines between them. A
+/// history row that only says again what a press just did is left out.
+pub fn thread(presses: &[ChatRow], history: &[HistoryRow], who: Whose<'_>) -> Vec<Value> {
     let mut out: Vec<(i64, i64, Value)> = Vec::new();
-    for r in own {
-        let row = match r.kind {
-            ChatKind::Say | ChatKind::Press => json!({
+    for r in presses {
+        let row = if who.made(r) {
+            json!({
                 "id": r.id,
                 "at": r.at,
-                "kind": if r.kind == ChatKind::Say { "say" } else { "press" },
+                "kind": "press",
                 "who": r.login,
                 "text": r.text,
                 "logged": r.logged,
-            }),
-            // An answer may go to the logbook as the person's, once they
-            // have read and edited it; a turn that failed may not.
-            ChatKind::Assistant => json!({
-                "id": r.id,
-                "at": r.at,
-                "kind": "assistant",
-                "text": r.text,
-                "logged": r.logged,
-                "may_log": r.text != crate::assistant::NO_ANSWER,
-                "shaped": r.shaped,
-            }),
-            // A file the person attached: its chip on the page, its text for
-            // the assistant. A row that does not read is left out.
-            ChatKind::File => match serde_json::from_str::<Value>(&r.text) {
-                Ok(f) if f["name"].is_string() => json!({
-                    "id": r.id,
-                    "at": r.at,
-                    "kind": "file",
-                    "who": r.login,
-                    "name": f["name"],
-                    "file_kind": f["kind"],
-                    "size": f["size"],
-                    "how": f["how"],
-                    // Every item carries its text in plain words; a file
-                    // read to none is said by its name.
-                    "text": f["text"].as_str().or(f["name"].as_str()),
-                }),
-                _ => continue,
-            },
-            // A row that does not read as a press or a change is no button.
-            ChatKind::Propose => match serde_json::from_str::<Action>(&r.text) {
-                Ok(a) if proposable(&a) => json!({
-                    "id": r.id,
-                    "at": r.at,
-                    "kind": "propose",
-                    "press": a,
-                    "text": proposal(&a),
-                }),
-                Ok(_) => continue,
-                Err(_) => match serde_json::from_str::<crate::assistant::KeptEdit>(&r.text) {
-                    // A new title and text, shown whole, saved only by the
-                    // person's own press.
-                    Ok(k) => json!({
-                        "id": r.id,
-                        "at": r.at,
-                        "kind": "edit",
-                        "text": "A new title and text",
-                        "title": k.edit.title,
-                        "body": k.edit.body,
-                        "shaped_with": k.shaped_with,
-                        "saved": r.logged.is_some(),
-                    }),
-                    Err(_) => continue,
-                },
-            },
+            })
+        } else {
+            json!({ "at": r.at, "kind": "line", "text": r.text, "logged": r.logged })
         };
         out.push((r.at, r.id, row));
     }
-    // One of their own is in `own` already, by its id: a login may have been
-    // another account's, whose presses are lines like anyone's.
-    let others = presses.iter().filter(|r| own.iter().all(|o| o.id != r.id));
-    for r in others.clone() {
-        out.push((
-            r.at,
-            r.id,
-            json!({ "at": r.at, "kind": "line", "text": r.text, "logged": r.logged }),
-        ));
-    }
-    let all_presses: Vec<&ChatRow> = own
-        .iter()
-        .filter(|r| r.kind == ChatKind::Press)
-        .chain(others)
-        .collect();
     for h in history {
-        let echo = all_presses.iter().any(|p| {
+        let echo = presses.iter().any(|p| {
             (p.at..=p.at + ECHO).contains(&h.at)
                 && (p.text == h.what || p.text.starts_with(&format!("{}:", h.what)))
         });
@@ -933,17 +882,13 @@ pub struct Page<'a> {
     pub now: &'a Ticket,
     pub epic: Option<(u64, usize)>,
     pub allowed: bool,
-    pub login: &'a str,
-    pub own: &'a [ChatRow],
+    /// Whom the page is drawn for.
+    pub who: Whose<'a>,
     pub presses: &'a [ChatRow],
     pub history: &'a [HistoryRow],
-    /// Whether this workshop has the assistant, and whether it is answering
-    /// this person about this ticket now.
-    pub assistant: bool,
-    pub thinking: bool,
     /// What the sync read of the factory's features: every one industry
     /// needs, `answer` and `question` among them, or the first it lacks;
-    /// None before the first read. The answers and proposals are decided by
+    /// None before the first read. The answers are decided by
     /// [`answer_route`] from it, as the route decides the press.
     pub has_answer: Option<crate::watch::Features>,
     /// Whether the factory's `tehas question` was asked of the ticket, and
@@ -958,6 +903,8 @@ pub enum Asked {
     /// ticket that shows no question or stop, or a factory whose features
     /// the sync has not found whole.
     NotAsked,
+    /// There was no place to ask it.
+    NoPlace,
     /// It was asked and did not answer in time, or what it said did not
     /// read.
     Unread,
@@ -973,6 +920,9 @@ pub enum Asked {
 pub struct Answers {
     pub answers: Vec<Offered>,
     pub why: Option<String>,
+    /// The question's id, which a press sends back as `question`; None when
+    /// no question of the kind was read.
+    pub id: Option<u64>,
 }
 
 /// The [`Answers`] of the question of `kind`. A question of another kind,
@@ -980,14 +930,15 @@ pub struct Answers {
 /// nothing either, whatever the labels show, and says so: it is drawn by
 /// its text alone, in the logbook.
 fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
-    let offered: Vec<Offered> = match p.asked {
+    let (id, offered) = match p.asked {
         Asked::Read(QuestionOutcome::Waits { question }) if question.kind() == kind => {
-            question.choices().to_vec()
+            (Some(question.id()), question.choices().to_vec())
         }
-        _ => Vec::new(),
+        _ => (None, Vec::new()),
     };
     let unoffered = match p.asked {
         Asked::NotAsked => QUESTION_NOT_ASKED,
+        Asked::NoPlace => NO_PLACE,
         Asked::Unread => QUESTION_UNREAD,
         Asked::Read(_) => ANSWERED,
     };
@@ -1001,6 +952,7 @@ fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
     Answers {
         answers: offered,
         why,
+        id,
     }
 }
 
@@ -1016,8 +968,7 @@ fn asks(p: &Page<'_>) -> Option<QuestionKind> {
     }
 }
 
-/// The page's JSON: everything the script draws. It holds this person's
-/// chat and no one else's, and names no label.
+/// The page's JSON: everything the page draws. It names no label.
 pub fn view(p: &Page<'_>) -> Value {
     let lock = ticket::locked(p.now);
     let waits = match p.now {
@@ -1036,17 +987,18 @@ pub fn view(p: &Page<'_>) -> Value {
         "issue": p.number,
         "title": p.issue.ticket.digest.title,
         "url": p.issue.ticket.digest.link.as_str(),
-        "you": p.login,
+        "you": p.who.login,
         "managed": p.managed,
         "state": { "says": ticket::says(p.now), "tone": tone(p.now) },
         "lock": lock,
         "waits": waits,
         "question": question,
         "stop": stop,
-        "actions": actions(p.now, p.managed, p.allowed, p.login),
-        "chat": as_markdown(proposals(thread(p.own, p.presses, p.history), p), |r| r["kind"] == "assistant"),
-        "assistant": { "on": p.assistant, "thinking": p.thinking },
-        "logbook": as_markdown(with_question(logbook(p.issue), p.asked), |e| e["text"] != ""),
+        "actions": actions(p.now, p.managed, p.allowed, p.who.login),
+        "chat": thread(p.presses, p.history, p.who),
+        // The chat had an assistant until 2.3. Obeya reads this shape.
+        "assistant": { "on": false, "thinking": false },
+        "logbook": as_markdown(with_question(logbook(p.issue), p.asked)),
         // The changes that close it were too many to read (more open ones
         // than the page reads): no pull request is drawn, and this says so.
         "changes_unread": p.issue.changes.more && p.issue.changes.items.is_empty(),
@@ -1058,8 +1010,8 @@ pub fn view(p: &Page<'_>) -> Value {
 /// is the entry's. A comment it does not name is no question, whatever it
 /// says, and a question the store keeps no comment for marks none.
 /// The ticket view is the one owner of the kind, since only it asks the
-/// factory: [`whole`], [`entry`] and [`logbook`] mark no question, nor do
-/// the assistant's `read_ticket` and `read_entry` or Obeya's entry route.
+/// factory: [`whole`], [`entry`] and [`logbook`] mark no question, nor does
+/// Obeya's entry route.
 fn with_question(mut entries: Vec<Value>, asked: &Asked) -> Vec<Value> {
     if let Asked::Read(QuestionOutcome::Waits { question }) = asked
         && let Some(comment) = question.comment()
@@ -1075,64 +1027,14 @@ fn with_question(mut entries: Vec<Value>, asked: &Asked) -> Vec<Value> {
     entries
 }
 
-/// `rows` with the text of each that `shown` picks also as `html`, from the
-/// one Markdown renderer: the logbook as GitHub writes it, and the
-/// assistant's answers. `text` stays, since "Add to logbook" edits it. An
-/// answer plugin skills shaped has no live link: the skill's text, not the
-/// factory's rules, may have put it there.
-fn as_markdown(mut rows: Vec<Value>, shown: impl Fn(&Value) -> bool) -> Vec<Value> {
-    for row in rows.iter_mut().filter(|r| shown(r)) {
-        let refs = if row["shaped"] == true {
-            Refs::Unlinked
-        } else {
-            Refs::Tickets
-        };
-        let html = markdown::render(row["text"].as_str().unwrap_or(""), refs);
-        row["html"] = json!(html);
+/// The logbook's entries, each text also as `html` from the one Markdown
+/// renderer, as GitHub shows it.
+fn as_markdown(mut entries: Vec<Value>) -> Vec<Value> {
+    for e in entries.iter_mut().filter(|e| e["text"] != "") {
+        let html = markdown::render(e["text"].as_str().unwrap_or(""), Refs::Tickets);
+        e["html"] = json!(html);
     }
-    rows
-}
-
-/// The chat with each proposed press greyed out, and why, as the quick
-/// action of the same press would be. A proposed answer is the answer press
-/// of the choice it names, offered while the question that waits offers
-/// that choice, and said by the choice's label. The server asks again on
-/// the press.
-fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
-    let block = asks(p).map(|kind| answers(p, kind));
-    for row in chat.iter_mut().filter(|r| r["kind"] == "propose") {
-        let why = match serde_json::from_value::<Action>(row["press"].clone()) {
-            Ok(_) if !p.managed => Some(LABELS_ONLY.to_owned()),
-            Ok(Action::Answer { choice }) => {
-                row["press"] = json!({"issue": p.number, "choice": choice, "by": p.login});
-                let Some(block) = &block else {
-                    row["enabled"] = json!(false);
-                    row["why"] = json!(NO_QUESTION);
-                    continue;
-                };
-                let typed = factory_api::factory::Choice::from_word(&choice);
-                let found = block
-                    .answers
-                    .iter()
-                    .find(|o| typed.as_ref() == Some(o.choice()));
-                match found {
-                    Some(o) => {
-                        row["text"] = json!(format!("Answer: {}", o.label()));
-                        block.why.clone()
-                    }
-                    // Nothing offered: why, as the ticket's own block says
-                    // it. Something else offered: not one of them.
-                    None if block.answers.is_empty() => block.why.clone(),
-                    None => Some(NOT_A_CHOICE.to_owned()),
-                }
-            }
-            Ok(a) => refused(p.now, &a, p.login, p.allowed),
-            Err(_) => Some("This is not a press.".to_owned()),
-        };
-        row["enabled"] = json!(why.is_none());
-        row["why"] = json!(why);
-    }
-    chat
+    entries
 }
 
 /// The pull request of the ticket for its progress line, as the board

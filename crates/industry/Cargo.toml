@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "2.2.3"
+version = "2.3.0-rc.1"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -41,7 +41,6 @@ redact = { path = "../redact" }
 # `industry usage reconcile`: a person's account of a gap in the gateway's
 # records, kept in its gaps file. The gate's tests write its records too.
 gateway = { path = "../gateway" }
-remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 # The seam: the site of each repository from the rows file, the pass bridge.
 port-site = { path = "../port-site" }
@@ -50,6 +49,8 @@ sha2.workspace = true
 # The open of a lock already there with no link followed and no wait on
 # a pipe (#2357).
 libc.workspace = true
+# What was typed before a question is no answer to it (#3232).
+nix.workspace = true
 
 [dev-dependencies]
 # A test app's key, as the base64 of its .pem, in a factory's layer.
@@ -57,9 +58,6 @@ base64.workspace = true
 # The test host: each fake site served on the sockets of its row, with a
 # rows file naming it (the om tests drive intake over real sockets).
 port-site = { path = "../port-site", features = ["testing"] }
-# tehas's fake site over a World, which mints the batch millwright's token
-# (I4 slice 22c).
-tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # The machine port's fake world, which the host gates' tests ask.
 provision = { path = "../provision", features = ["fakes"] }

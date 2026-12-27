@@ -9,8 +9,8 @@ use std::process::{self, ExitCode};
 
 use industry::check_project;
 use industry::host::cli::{
-    check_scratch, check_settings_on, factory_ops, host_secrets_refused_on, is_root, upgrade_gated,
-    want_project,
+    check_scratch, check_settings_on, developer_key_on, factory_ops, host_secrets_refused_on,
+    is_root, upgrade_gated, want_project,
 };
 use industry_host::Op;
 use provision::Output;
@@ -245,6 +245,10 @@ impl Runner for Fake {
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         Ok(out(self.0.call(program, args)))
     }
+
+    fn input(&self, program: &str, args: &[String], _: &[u8]) -> io::Result<Output> {
+        self.ask(program, args)
+    }
 }
 
 impl industry_host::HostRunner for Fake {
@@ -309,7 +313,6 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
     );
     let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();
-    std::mem::forget(dir);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
     assert!(
         refused.iter().any(|line| line
@@ -342,7 +345,6 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     );
     let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();
-    std::mem::forget(dir);
     let f = Fake::default();
     f.concierge(true);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
@@ -381,23 +383,121 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     assert!(!said.iter().any(|m| m.contains("c2Vj")), "{said:?}");
 }
 
+/// What would stop or change the workshop's create after an upgrade is asked
+/// where nothing is replaced yet: one MCP key for two factories is refused,
+/// by the names of the two and never the key, and a repository that both name
+/// is said.
+#[test]
+fn the_root_settings_check_asks_what_two_factories_share() {
+    let d = TestDir::new("industry-shared-check");
+    let l = Layout::under(&d);
+    provision::layout::save(
+        &l,
+        &Answers {
+            settings_url: "git@github.com:acme/settings.git".into(),
+            settings_dir: None,
+            names: None,
+        },
+    )
+    .unwrap();
+    let dir = TestDir::new("industry-host-cli-shared");
+    testing::copy_example(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &dir,
+        settings::adapter_cert_set,
+    );
+    let toml = dir.path().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    let chat = "\n[workshop]\nlisten = \"127.0.0.1:8490\"\n\
+                factories = [\"acme-web\", \"acme-api\"]\n\
+                model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+    std::fs::write(&toml, text + chat).unwrap();
+    let [web, api] = ["acme-web", "acme-api"].map(|f| dir.path().join("factories").join(f));
+    copy_tree(&web, &api);
+    let env = std::fs::read_to_string(api.join("instance.env")).unwrap();
+    std::fs::write(
+        api.join("instance.env"),
+        env.replace("acme-web", "acme-api"),
+    )
+    .unwrap();
+    for at in [&web, &api] {
+        std::fs::write(at.join("millwright.env"), "MW_BACKLOG=acme/backlog\n").unwrap();
+    }
+    let s = settings::load(dir.path()).unwrap();
+    let f = Fake::default();
+    f.concierge(false);
+    let key = "mcpkey-0123456789abcdef0123456789abcdef";
+    let names = ["INDUSTRY_MCP_KEY_ACME_WEB", "INDUSTRY_MCP_KEY_ACME_API"];
+    let secrets = names.map(|n| format!("{n}={key}\n")).concat();
+    f.0.answer("systemd-creds decrypt", 0, &secrets);
+    let mut said = Vec::new();
+    let refused = host_secrets_refused_on(&f, ROOT, &s, dir.path(), &l, &mut |m: &str| {
+        said.push(m.to_owned());
+    });
+    let both = |line: &&String, words: [&str; 2]| words.iter().all(|w| line.contains(w));
+    assert!(refused.iter().any(|l| both(&l, names)), "{refused:?}");
+    assert!(!refused.iter().chain(&said).any(|l| l.contains(key)));
+    let shared = |l: &&String| l.contains("acme/backlog") && both(l, ["acme-web", "acme-api"]);
+    assert!(said.iter().any(|l| shared(&l)), "{said:?}");
+    // The person stands on the release before, which has these commands.
+    let line = refused.iter().find(|l| both(l, names)).unwrap();
+    assert!(line.contains("sudo industry secrets set INDUSTRY_MCP_KEY_ACME_"));
+    assert!(!line.contains("secrets renew"), "{line}");
+
+    // The check reads the keys from the two layers that the workshop's create
+    // reads, the millwright's over the shared one: what a factory's own layer
+    // says neither makes nor hides one key for two.
+    let another = "mcpkey-fedcba9876543210fedcba9876543210";
+    let [of_web, of_api] = names;
+    for (industry, millwright, own, one_key) in [
+        (
+            format!("{of_web}={key}\n"),
+            format!("{of_api}={key}\n"),
+            another,
+            true,
+        ),
+        (
+            format!("{of_web}={key}\n{of_api}={key}\n"),
+            String::new(),
+            another,
+            true,
+        ),
+        (
+            format!("{of_web}={key}\n{of_api}={key}\n"),
+            format!("{of_api}={another}\n"),
+            key,
+            false,
+        ),
+        (
+            format!("{of_web}={key}\n{of_api}={another}\n"),
+            String::new(),
+            key,
+            false,
+        ),
+    ] {
+        let own = format!("{of_api}={own}\n");
+        for (layer, text) in [
+            ("/industry.env", &industry),
+            ("/millwright.env", &millwright),
+            ("/acme-api.env", &own),
+            ("/acme-web.env", &String::new()),
+        ] {
+            f.0.answer_containing(&format!("{layer} -"), 0, text);
+        }
+        let refused = host_secrets_refused_on(&f, ROOT, &s, dir.path(), &l, &mut |_: &str| {});
+        let told = refused.iter().any(|l| both(&l, names));
+        assert_eq!(told, one_key, "{industry}{millwright}: {refused:#?}");
+    }
+}
+
 /// What a root run's `/proc/self/status` looks like, and another user's.
 const ROOT: &str = "Uid:\t0\t0\t0\t0\n";
 const OTHER: &str = "Uid:\t1000\t1000\t1000\t1000\n";
 
-/// The tree at `from` copied into `to`, which must not exist yet.
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy_tree(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), &t).unwrap();
-        }
-    }
-}
+use testing::copy_tree;
 
 /// A host whose answers are kept and whose settings folder holds the
 /// gate's 2.0 Obeya tree: the checkout refuses to load under 2.1, as the
@@ -424,7 +524,7 @@ fn obeya_host(name: &str) -> Layout {
         refused.contains("[obeya] is not read since 2.1"),
         "{refused}"
     );
-    std::mem::forget(d);
+    testing::keep(d);
     l
 }
 
@@ -519,4 +619,97 @@ fn settings_check_prints_a_broken_line_without_its_secret() {
         shown.extend(sample.shows_in(&said).then_some(said));
     }
     assert!(shown.is_empty(), "the token shows in {shown:#?}");
+}
+
+/// A plugin's version nobody answers for does not pass the check, and is
+/// named (#3232). It is the first line on stderr, the one an upgrade reads,
+/// also with another plugin that has something to note, which goes to stdout,
+/// and with settings that have a note of their own, which comes after.
+/// Port 1 of this machine takes no connection.
+#[test]
+fn settings_check_does_not_pass_a_plugin_version_it_could_not_ask_for() {
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let dir = TestDir::new("industry-check-plugin-version");
+    testing::copy_example(&example, &dir, settings::adapter_cert_set);
+    let toml = dir.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[mcp]\n");
+    for (name, version) in [("alone", ""), ("notes", "version = \"1.2.0\"\n")] {
+        text.push_str(&format!(
+            "\n[[plugin]]\nname = \"{name}\"\nrepo = \"https://127.0.0.1:1/{name}\"\n{version}commit = \"{}\"\nceiling = \"view\"\n",
+            "1".repeat(40)
+        ));
+    }
+    std::fs::write(&toml, text).unwrap();
+    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["settings", "check", "--repo"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{stderr}");
+    let first = stderr.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with("industry: plugin notes: never confirmed to this host")
+            && first.contains(&format!(
+                "run `sudo industry settings check --repo {}` once",
+                dir.display()
+            ))
+            && first.contains(": the tag \"v1.2.0\" of "),
+        "{stderr}"
+    );
+    assert!(stderr.contains("[mcp] is ignored"), "{stderr}");
+    assert_eq!(
+        stdout,
+        "industry: plugin alone: it names no version, so it is held by its commit alone\n"
+    );
+}
+
+/// `industry developer key` on a host set up with `names`: what it says, and
+/// its exit code.
+fn developer_key(names: Option<&str>, out: &mut impl io::Write) -> (ExitCode, String) {
+    let d = TestDir::new("industry-developer-key");
+    let l = Layout::under(&d);
+    let answers = Answers {
+        settings_url: "git@github.com:acme/settings.git".into(),
+        settings_dir: None,
+        names: names.map(str::to_owned),
+    };
+    provision::layout::save(&l, &answers).unwrap();
+    let alice = settings::Developer {
+        name: "alice".into(),
+        project: "acme-web".into(),
+        pool: "lan".into(),
+    };
+    let people = [("alice".to_owned(), alice)].into();
+    let mut said = String::new();
+    let mut say = |line: &str| said += &format!("{line}\n");
+    let done = developer_key_on(&Fake::default(), &l, &people, "alice", out, &mut say);
+    (done, said)
+}
+
+/// The address is under the name init was given, and with none it is not
+/// said.
+#[test]
+fn a_developer_key_has_the_address_of_inits_answer() {
+    let mut out = Vec::new();
+    let (code, said) = developer_key(Some("example"), &mut out);
+    assert_eq!(code, ExitCode::SUCCESS, "{said}");
+    assert!(said.contains("http://gateway.example/lan/v1\n"), "{said}");
+    assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 1);
+    let (code, said) = developer_key(None, &mut out);
+    assert_eq!(code, ExitCode::SUCCESS, "{said}");
+    assert!(said.contains("no name on the network"), "{said}");
+    assert!(!said.contains("http://"), "{said}");
+}
+
+/// A key that is not printed is a failure, by its exit code too.
+#[test]
+fn a_developer_key_that_is_not_printed_fails() {
+    let mut full = io::Cursor::new([0u8; 0]);
+    let (code, said) = developer_key(Some("example"), &mut full);
+    assert_eq!(code, ExitCode::from(1), "{said}");
+    assert!(said.contains("was not shown"), "{said}");
+    assert!(!said.contains("http://"), "{said}");
 }

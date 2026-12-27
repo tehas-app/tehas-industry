@@ -63,7 +63,7 @@ pub const SINK_QUIET: Duration = Duration::from_secs(30);
 
 /// What a caller waits past the host's own bound, so the host's word of a
 /// call it cut arrives before the caller gives the host up.
-const GRACE: Duration = Duration::from_secs(2);
+pub const GRACE: Duration = Duration::from_secs(2);
 
 /// The most the host works at giving one frame to its caller: as long as a
 /// caller waits for the whole of a served call. A frame is written after its
@@ -141,7 +141,7 @@ pub fn stopped() -> bool {
 /// nothing is closed by the read timeout, so silence never holds a host
 /// thread for ever (10.5). The site gives up a connection idle past
 /// three of the limit, so a live call never meets this close mid-frame.
-pub(crate) const CALL_WAIT: Duration = Duration::from_secs(20);
+pub const CALL_WAIT: Duration = Duration::from_secs(20);
 
 /// The seconds a served connection waits for its caller mid-exchange, an
 /// `ack` or a callback answer: one quiet limit. A caller that stops
@@ -168,6 +168,23 @@ pub struct Down {
     /// that holds all its places does: a later connection may be served
     /// (tehas-app/tehas-factory#5719).
     pub turned_away: bool,
+}
+
+/// The words a [`Down`] carries where the host took the connection and
+/// closed it before it answered a byte of the site's first question. The
+/// adapter host closes a connection so, unread, for either of two
+/// refusals the caller cannot tell apart: past one of its bounds (10.9),
+/// or a caller it does not admit, whose peer check failed (such as a user
+/// missing the instance's group). The host's own log names which. Nothing
+/// of the caller's own work was sent on it.
+pub const CLOSED_UNREAD: &str =
+    "the host closed the connection unread: past a bound, or a caller it does not admit";
+
+/// Whether `why`, the words of a [`Down`] as a caller passed them on,
+/// says the host closed the connection unread ([`CLOSED_UNREAD`]): a
+/// refusal that sent nothing, which a run may ask once more after a wait.
+pub fn closed_unread(why: &str) -> bool {
+    why.contains(CLOSED_UNREAD)
 }
 
 /// What answers the host's `callback` question for the token handle `id`:
@@ -197,7 +214,7 @@ pub(crate) struct Lend<'a, 'b> {
 /// and where they go as they come. The caller enforces it beside the
 /// host (10.5), so a stream that runs past the bound ends there and
 /// never fills the caller with what it cannot hold.
-pub(crate) struct StreamBound<'a> {
+pub struct StreamBound<'a> {
     /// The most bytes the call can take.
     pub max_bytes: u64,
     /// Where the bytes go as they are read; the call's own file. None
@@ -230,6 +247,9 @@ pub struct Connection {
     /// Whether the last end read carried [`TAKEN`]: a host that serves
     /// the credential port took that call.
     taken: bool,
+    /// Whether the host has sent a byte on this connection: one it
+    /// closed before any is a connection it closed unread.
+    heard: bool,
     /// The most bytes of an `end` on this socket, which each call names
     /// where it is more than one frame.
     most: usize,
@@ -345,8 +365,14 @@ impl Connection {
             broken: false,
             dropped: BTreeSet::new(),
             taken: false,
+            heard: false,
             most: frame::MAX_FRAME,
         }
+    }
+
+    /// Whether the host has sent a byte on this connection yet.
+    pub fn heard(&self) -> bool {
+        self.heard
     }
 
     /// Whether the last call's end said a host that serves the credential
@@ -359,6 +385,13 @@ impl Connection {
     /// minute.
     pub fn waiting(mut self, waits: Waits) -> Connection {
         self.waits = waits;
+        self
+    }
+
+    /// The same connection with an `end` of one frame at most, whatever its
+    /// socket gives: for a caller that passes each answer on in one frame.
+    pub fn within_a_frame(mut self) -> Connection {
+        self.most = frame::MAX_FRAME;
         self
     }
 
@@ -410,21 +443,6 @@ impl Connection {
             .map(|(end, _)| end)
     }
 
-    /// One call whose answer may come with a stream (10.2, typed
-    /// streams): the bytes of its `chunk` frames, in order, beside the
-    /// call's one `end`. Every chunk is acked for its credit as it comes.
-    pub fn streamed(
-        &mut self,
-        port: Port,
-        method: &str,
-        args: Vec<(String, Item)>,
-        until: Option<At>,
-        deadline: Option<At>,
-        renew: Renewer<'_>,
-    ) -> Result<(End, Vec<u8>), Outcome> {
-        self.stream(port, method, args, (until, deadline), renew, None)
-    }
-
     /// The call with the stream's own bound added: where the call named
     /// one, bytes past it end the read there; where the call gave a
     /// destination writer, each `chunk` frame's bytes are written through
@@ -459,7 +477,13 @@ impl Connection {
         .map(|(end, _)| end)
     }
 
-    pub(crate) fn stream(
+    /// One call with its stream held to `bound`: the bytes of each
+    /// `chunk` go through the bound's writer as the frame is read, or are
+    /// gathered where it names none, and never past its `max_bytes`. A
+    /// caller that passes a stream on as it comes (the forge supervisor)
+    /// calls this, never [`Connection::call`], which drops the stream's
+    /// bytes.
+    pub fn stream(
         &mut self,
         port: Port,
         method: &str,
@@ -509,6 +533,7 @@ impl Connection {
             });
         }
         TOO_LONG.set(None);
+        UNKNOWN_QUERY.set(false);
         let call = self.next_call;
         self.next_call += 1;
         let mut entries = vec![
@@ -560,7 +585,7 @@ impl Connection {
     /// and an older host's answer of it as unknown is read past by the
     /// next call (#4447). A frame the socket would not take whole leaves
     /// the connection out of step, and its owner connects anew.
-    pub(crate) fn let_go(&mut self, port: Port, handle: u64) {
+    pub fn let_go(&mut self, port: Port, handle: u64) {
         if self.broken {
             return;
         }
@@ -622,8 +647,14 @@ impl Connection {
                         bytes,
                         most: self.most as u64,
                     }));
-                    if frame.body.text("cause") == Some(Cause::Query.to_string().as_str()) {
+                    let cause = frame.body.text("cause");
+                    if cause == Some(Cause::Query.to_string().as_str()) {
                         QUERY_REFUSED.store(true, Ordering::Relaxed);
+                    }
+                    let unknown = cause == Some(tehas_ports::UNKNOWN_QUERY);
+                    UNKNOWN_QUERY.set(unknown);
+                    if unknown {
+                        QUERY_UNKNOWN.store(true, Ordering::Relaxed);
                     }
                     return Ok((read_end(&frame.body), bytes));
                 }
@@ -791,7 +822,10 @@ impl Connection {
             let look = self.stream.set_read_timeout(Some(left.min(LOOK)));
             match look.and_then(|()| self.stream.read(&mut buffer[n..])) {
                 Ok(0) => return Err(gone()),
-                Ok(k) => n += k,
+                Ok(k) => {
+                    n += k;
+                    self.heard = true;
+                }
                 Err(why)
                     if matches!(
                         why.kind(),
@@ -955,13 +989,71 @@ pub fn too_long() -> Option<TooLong> {
 /// Whether an answer since the last ask said [`Cause::Query`].
 static QUERY_REFUSED: AtomicBool = AtomicBool::new(false);
 
+/// Whether an answer since the last ask said [`Cause::UnknownQuery`].
+static QUERY_UNKNOWN: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static UNKNOWN_QUERY: Cell<bool> = const { Cell::new(false) };
+}
+
 /// What to do about a query of this release that the upstream did not take,
 /// where a call of this program met one since this was last asked: the
 /// program says it once, however many calls met it.
 pub fn query_refused() -> Option<String> {
-    QUERY_REFUSED
-        .swap(false, Ordering::Relaxed)
-        .then(|| Cause::Query.to_string())
+    let old = QUERY_REFUSED.swap(false, Ordering::Relaxed);
+    let unknown = QUERY_UNKNOWN.swap(false, Ordering::Relaxed);
+    unknown
+        .then_some(Cause::UnknownQuery)
+        .or(old.then_some(Cause::Query))
+        .map(|c| c.to_string())
+}
+
+/// Whether `outcome`, which the last call of this thread gave, says that the
+/// site could not be reached, or that an item is too large, where the industry
+/// refused a query it does not know. The ports have no word for it, so it is
+/// asked here, before another call is made.
+pub fn unknown_query(outcome: &Outcome) -> bool {
+    is_unknown(outcome, met_unknown())
+}
+
+/// Whether the last call of this thread met a query that the industry does
+/// not know, for a caller that reads its answer after another call.
+pub fn met_unknown() -> bool {
+    UNKNOWN_QUERY.get()
+}
+
+fn is_unknown(outcome: &Outcome, met: bool) -> bool {
+    let its_word = matches!(
+        outcome,
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::Maybe,
+        } | Outcome::Unread(Unread::TooLarge)
+    );
+    its_word && met
+}
+
+/// The line of `outcome`, or the true cause and its cure where it is
+/// [`unknown_query`]'s.
+pub fn said(outcome: &Outcome) -> &'static str {
+    match unknown_query(outcome) {
+        true => tehas_ports::UNKNOWN_QUERY,
+        false => outcome.line(),
+    }
+}
+
+/// [`said`] for a program that says the cure once for all its calls: each
+/// line has the cause alone.
+pub fn said_briefly(outcome: &Outcome) -> &'static str {
+    said_after(outcome, met_unknown())
+}
+
+/// [`said_briefly`] of a call that [`met_unknown`] was asked of.
+pub fn said_after(outcome: &Outcome, met: bool) -> &'static str {
+    match is_unknown(outcome, met) {
+        true => "industry does not know the question",
+        false => outcome.line(),
+    }
 }
 
 /// One of the ports' outcomes as the `end` frame's body: the words

@@ -21,10 +21,9 @@ use workshop::{
 };
 use workshop_sessions::Sink;
 
-use workshop_sync::Known;
-use workshop_sync::Store;
+use workshop_sync::{Failure, FailureKind, Known, Store};
 
-use crate::support::{FACTORY, Quiet, seconds_now};
+use crate::support::{FACTORY, Quiet, page_file, seconds_now};
 
 const HOST: &str = "industry.example.org";
 
@@ -62,23 +61,16 @@ impl Feed for App {
     }
 }
 
+/// The gate asked just now, with nothing for an answer.
+fn no_answer() -> Failure {
+    Failure {
+        kind: FailureKind::NoAnswer,
+        at: seconds_now(),
+    }
+}
+
 fn snapshot(v: &Value) -> wire::View {
     serde_json::from_value(v.clone()).expect("a status")
-}
-
-/// `pages::landing` of the status as the gate printed it.
-fn landing_value(
-    status: Option<&Value>,
-    known: &Known,
-    chat: &[String],
-    opts: &pages::Landing,
-) -> String {
-    pages::landing(status.map(snapshot).as_ref(), known, chat, opts)
-}
-
-/// `pages::features` of the status as the gate printed it.
-fn features_of(status: Option<&Value>) -> String {
-    pages::features(status.map(snapshot).as_ref())
 }
 
 fn known() -> Known {
@@ -277,7 +269,7 @@ async fn chat_page_is_served() {
     assert!(talk.text().contains(">${r.text}</div>"));
     // A sender's line is drawn apart from the administrator's, with its
     // name (chat.test.html checks how).
-    let model = include_str!("../../assets/industry-chat-talk.model.js");
+    let model = page_file("industry-chat-talk.model.js");
     assert!(model.contains("case \"sender\":"));
     assert!(model.contains("row(\"msg sender\""));
 
@@ -340,13 +332,13 @@ async fn chat_page_is_served() {
 async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
     let s = server().await;
     let gzip = [("accept-encoding", "gzip, deflate, br")];
-    let plain = include_bytes!("../../assets/chat.js");
+    let plain = page_file("chat.js").into_bytes();
     let js = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
     assert_eq!(js.status, 200);
     assert_eq!(js.encoding, "gzip");
     assert_eq!(js.vary, "accept-encoding");
     assert_eq!(js.cache, "public, max-age=31536000, immutable");
-    assert_eq!(js.body, site::gzip::gzip(plain).unwrap());
+    assert_eq!(js.body, site::gzip::gzip(&plain).unwrap());
     // Asked again, the same bytes: compressed once.
     let again = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
     assert_eq!(again.body, js.body);
@@ -383,14 +375,17 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
 async fn landing_opens_with_the_last_turn_and_the_pools() {
     let s = server().await;
     s.app.feed_status(status());
-    s.app.board().set_activity(vec![workshop_sync::Act {
-        seq: 1,
-        at: seconds_now() - 60,
-        factory: "acme-web".to_owned(),
-        issue: 42,
-        verb: "label".to_owned(),
-        detail: "owner priority: queued with tehas:ready".to_owned(),
-    }]);
+    s.app.board().set_activity(
+        vec![workshop_sync::Act {
+            seq: 1,
+            at: seconds_now() - 60,
+            factory: "acme-web".to_owned(),
+            issue: 42,
+            verb: "label".to_owned(),
+            detail: "owner priority: queued with tehas:ready".to_owned(),
+        }],
+        seconds_now(),
+    );
     s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let turn = html
@@ -492,144 +487,6 @@ async fn landing_lists_factories_from_status() {
     assert!(!html.contains("<script>alert"));
 }
 
-/// The Tag column is what the loop enforces, read from `status.json` every
-/// 30 seconds. The settings held v0.10.2 for acme-web when the chat process
-/// started; a merged change to factory.toml reaches the page without a
-/// restart of the chat.
-#[test]
-fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
-    let mut s = status();
-    s["pools"][0]["factories"][0]["tag"] = serde_json::json!("v0.21.0");
-    s["pools"][0]["factories"][0]["installed"] = serde_json::json!("v0.21.0");
-    let html = landing_value(
-        Some(&s),
-        &known(),
-        &[FACTORY.to_owned()],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: 1793280030,
-            domain: Some("example.org".to_owned()),
-            reading: Default::default(),
-            usage: String::new(),
-            activity: String::new(),
-            achievements: String::new(),
-            shell: None,
-        },
-    );
-    assert!(html.contains("v0.21.0"), "{html}");
-    assert!(
-        !html.contains("v0.10.2"),
-        "not the startup settings: {html}"
-    );
-}
-
-/// Each factory Obeya is on for links to it, in a tab of its own, and no
-/// other factory does.
-#[test]
-fn the_landing_page_links_obeya_where_it_is_on() {
-    let opts = |obeya: Option<pages::ObeyaLinks>| pages::Landing {
-        obeya,
-        login: None,
-        now: 1793280030,
-        domain: Some("example.org".to_owned()),
-        reading: Default::default(),
-        usage: String::new(),
-        activity: String::new(),
-        achievements: String::new(),
-        shell: None,
-    };
-    let html = landing_value(
-        Some(&status()),
-        &known(),
-        &[FACTORY.to_owned()],
-        &opts(Some(pages::ObeyaLinks {
-            origin: "http://obeya.example.org".to_owned(),
-            factories: BTreeSet::from([FACTORY.to_owned()]),
-        })),
-    );
-    let link = "<a href=\"http://obeya.example.org/f/acme-web/\" target=\"_blank\" \
-                rel=\"noopener\">Obeya ↗</a>";
-    assert!(html.contains(link), "{html}");
-    assert_eq!(
-        html.matches("http://obeya.example.org/").count(),
-        1,
-        "{html}"
-    );
-    let html = landing_value(
-        Some(&status()),
-        &known(),
-        &[FACTORY.to_owned()],
-        &opts(None),
-    );
-    assert!(!html.contains("Obeya"), "{html}");
-}
-
-/// A reported tag is text from a factory, and it goes through `escape` like
-/// everything else on the page.
-#[test]
-fn a_reported_tag_is_escaped() {
-    let mut s = status();
-    s["pools"][0]["factories"][0]["tag"] = serde_json::json!("v0.20.0");
-    s["pools"][0]["factories"][0]["installed"] =
-        serde_json::json!("v0.20.1<script>alert(1)</script>");
-    let html = landing_value(
-        Some(&s),
-        &known(),
-        &[FACTORY.to_owned()],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: 1793280030,
-            domain: Some("example.org".to_owned()),
-            reading: Default::default(),
-            usage: String::new(),
-            activity: String::new(),
-            achievements: String::new(),
-            shell: None,
-        },
-    );
-    assert!(
-        html.contains(
-            "<span class=\"problem\">at v0.20.1&lt;script&gt;alert(1)&lt;/script&gt;</span>"
-        ),
-        "{html}"
-    );
-    assert!(!html.contains("<script>alert"), "{html}");
-}
-
-#[test]
-fn escape_escapes() {
-    assert_eq!(pages::escape("<script>"), "&lt;script&gt;");
-    assert_eq!(
-        pages::escape(r#"a & "b" 'c'"#),
-        "a &amp; &quot;b&quot; &#39;c&#39;"
-    );
-    assert_eq!(pages::escape("plain"), "plain");
-}
-
-#[test]
-fn landing_without_a_domain_has_no_links() {
-    let html = landing_value(
-        Some(&status()),
-        &known(),
-        &[FACTORY.to_owned()],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: 1793280030,
-            domain: None,
-            reading: Default::default(),
-            usage: String::new(),
-            activity: String::new(),
-            achievements: String::new(),
-            shell: None,
-        },
-    );
-    assert!(html.contains("acme-web"));
-    assert!(!html.contains("href=\"//"), "{html}");
-}
-
 #[tokio::test]
 async fn usage_json_before_any_read_says_so() {
     let s = server().await;
@@ -664,8 +521,8 @@ async fn usage_json_is_the_answer_with_its_age_by_the_servers_clock() {
 async fn a_failed_read_keeps_the_last_answer_and_its_age() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now() - 300).unwrap();
-    s.app.board().usage_failed();
-    let v = s.app.usage_json();
+    s.app.board().usage_failed(no_answer());
+    let v = s.app.usage_json().await;
     assert!(v["age_seconds"].as_i64().unwrap() >= 300);
     assert_eq!(v["at"], usage()["at"]);
     let panel = v["panel"].as_str().unwrap();
@@ -676,19 +533,22 @@ async fn a_failed_read_keeps_the_last_answer_and_its_age() {
     );
 
     s.app.feed_usage(usage(), seconds_now()).unwrap();
-    let panel = s.app.usage_json()["panel"].as_str().unwrap().to_owned();
+    let panel = s.app.usage_json().await["panel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(!panel.contains("not available"), "{panel}");
 }
 
 #[tokio::test]
 async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
     let s = server().await;
-    s.app.board().usage_failed();
+    s.app.board().usage_failed(no_answer());
     s.app.feed_status(status());
     let html = s.get("/", "industry.example.org").await.text();
     assert!(html.contains("Token use is not available."), "{html}");
     assert!(html.contains("1 of 4 cycles running"), "the factories stay");
-    let v = s.app.usage_json();
+    let v = s.app.usage_json().await;
     assert_eq!(v["age_seconds"], Value::Null);
     let panel = v["panel"].as_str().unwrap();
     assert!(panel.contains("Token use is not available."), "{panel}");
@@ -698,13 +558,13 @@ async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
 async fn an_answer_that_does_not_read_is_refused_and_keeps_the_last() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now()).unwrap();
-    let before = unaged(&s.app.usage_json());
+    let before = unaged(&s.app.usage_json().await);
     let mut bad = usage();
     bad["hours"] = serde_json::json!("many");
     bad["at"] = serde_json::json!("2026-11-01T12:30:00Z");
     assert!(s.app.feed_usage(bad, seconds_now()).is_err());
-    assert_eq!(s.app.usage_json()["at"], usage()["at"]);
-    assert_eq!(unaged(&s.app.usage_json()), before);
+    assert_eq!(s.app.usage_json().await["at"], usage()["at"]);
+    assert_eq!(unaged(&s.app.usage_json().await), before);
 }
 
 /// The panel without its "Read N s ago", which a second can tick between
@@ -800,8 +660,8 @@ async fn a_poll_that_hangs_is_given_up_before_the_next_one() {
     assert!(script_const(&script, "WAIT_MS") < script_const(&script, "EVERY_MS"));
 }
 
-#[test]
-fn colours_survive_a_restart() {
+#[tokio::test]
+async fn colours_survive_a_restart() {
     let d = dir();
     let open = || {
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
@@ -824,7 +684,7 @@ fn colours_survive_a_restart() {
     let mut after = usage();
     after["hours"].as_array_mut().unwrap().push(z(1));
     app.feed_usage(after, 1793280000).unwrap();
-    let panel = app.usage_json()["panel"].as_str().unwrap().to_owned();
+    let panel = app.usage_json().await["panel"].as_str().unwrap().to_owned();
     assert!(
         panel.contains("<li><i class=\"swatch m1\"></i>z</li>"),
         "{panel}"
@@ -842,21 +702,27 @@ fn with_error() -> Value {
     v
 }
 
-/// The landing page is not signed in: it shows the count of lines that did
-/// not read, and never their error text, which can come from any line of the
-/// records (#1133). The factory's page drops it by narrowing; the landing
+/// The landing page is not signed in: it says how many lines did not read,
+/// and never their error text, which can come from any line of the records
+/// (#1133). The factory's page drops it by narrowing; the landing
 /// must not need narrowing to hide it.
 #[tokio::test]
-async fn the_landing_page_shows_the_count_and_not_the_error_text() {
+async fn the_landing_page_says_that_lines_are_missing_and_not_the_error_text() {
     let s = server().await;
     s.app.feed_status(status());
     s.app.feed_usage(with_error(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
-    assert!(html.contains("1 line did not read"), "{html}");
+    assert!(
+        html.contains("1 line did not read and is not counted."),
+        "{html}"
+    );
     assert!(!html.contains(HIDDEN_ERROR), "{html}");
     let a = s.get("/usage.json", "industry.example.org").await;
     let text = String::from_utf8_lossy(&a.body).to_string();
-    assert!(text.contains("1 line did not read"), "{text}");
+    assert!(
+        text.contains("1 line did not read and is not counted."),
+        "{text}"
+    );
     assert!(!text.contains(HIDDEN_ERROR), "{text}");
 }
 
@@ -914,47 +780,13 @@ async fn a_factorys_usage_json_is_the_panel_and_nothing_else() {
     assert_eq!(a.status, 200);
     assert!(a.kind.starts_with("application/json"), "{}", a.kind);
     let v: Value = serde_json::from_slice(&a.body).unwrap();
-    // The panel and the achievements: the two blocks a factory's page swaps in.
-    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    assert_eq!(keys, ["achievements", "panel"]);
-    assert!(v["achievements"].as_str().unwrap().contains("achievements"));
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["panel"]);
     let text = a.text();
     for never in [OTHER_FACTORY, OTHER_MODEL, HIDDEN_ERROR, "\"factory\""] {
         assert!(!text.contains(never), "{never} in {text}");
     }
     assert!(v["panel"].as_str().unwrap().contains("usage-graph"));
-}
-
-#[tokio::test]
-async fn a_factorys_head_line_holds_its_own_tokens_and_no_other_factories() {
-    // The gate's `by_issue` carries a row for every factory that spent tokens.
-    // The head line of a factory's page must add only its own: another
-    // factory's numbers under this factory's name would be a figure no one
-    // spent, and a leak the name check above cannot see.
-    let s = server().await;
-    assert!(
-        usage()["by_issue"][OTHER_FACTORY]["7"]["input"] == 4000,
-        "the fixture must hold a second factory's rows to prove anything"
-    );
-    s.app.feed_usage(usage(), seconds_now()).unwrap();
-    read_one(&s.app);
-    let html = s.get("/factory/acme-web", HOST).await.text();
-    let said = head_of(&html).expect("a head line");
-    // acme-web's one row: 1,200 input and 300 output.
-    assert!(
-        said.contains("<b>1,500</b> tokens for the 7 days (300 output, 1,200 input)"),
-        "{said}"
-    );
-    // None of acme-api's 4,900, and none of the two figures it is made of.
-    for never in ["4,900", "4,000", "900"] {
-        assert!(!said.contains(never), "{never} in {said}");
-    }
-    // Its poll says the same as its page: both are drawn from the narrowed read.
-    let a = s.get("/factory/acme-web/usage.json", HOST).await;
-    let v: Value = serde_json::from_slice(&a.body).unwrap();
-    let polled = head_of(v["achievements"].as_str().unwrap()).expect("a head line");
-    assert_eq!(polled, said, "the poll's head line is the page's");
 }
 
 #[tokio::test]
@@ -967,7 +799,7 @@ async fn a_factorys_panel_says_when_nothing_has_been_read() {
     )
     .unwrap();
     assert!(v["panel"].as_str().unwrap().contains("not been read yet"));
-    s.app.board().usage_failed();
+    s.app.board().usage_failed(no_answer());
     let html = s
         .get("/factory/acme-web", "industry.example.org")
         .await
@@ -1111,8 +943,8 @@ fn industry_version() -> String {
 async fn every_page_names_the_release_in_its_foot() {
     let foot = "<footer class=\"foot";
     let release = format!("tehas industry v{}", industry_version());
-    assert_eq!(pages::VERSION, industry_version());
     let s = server().await;
+    assert_eq!(pages::version(), industry_version());
     for (path, host) in [
         ("/", "industry.example.org"),
         ("/factory/acme-web", "industry.example.org"),
@@ -1129,397 +961,85 @@ async fn every_page_names_the_release_in_its_foot() {
     }
 }
 
-#[test]
-fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
-    let html = pages::endpoints(&[settings::view::Endpoint {
-        pool: "main".to_owned(),
-        url: "http://gateway.tehas/main/v1".to_owned(),
-        models: vec!["qwen3.8-flash-next".to_owned(), "<x>".to_owned()],
-    }]);
-    assert!(html.contains("<h2>Endpoints</h2>"), "{html}");
-    assert!(
-        html.contains("<code>http://gateway.tehas/main/v1</code>"),
-        "{html}"
-    );
-    assert!(html.contains("qwen3.8-flash-next, &lt;x&gt;"), "{html}");
-    assert!(html.contains("sudo industry developer key"), "{html}");
-    assert!(!html.to_lowercase().contains("bearer"), "{html}");
+/// The pages whose scripts say the adapter's name hand it to them on the
+/// body: the workshop names the Interface's pages the label of the entry
+/// the release carries, beside the version, when it starts.
+#[tokio::test]
+async fn the_shell_gives_the_scripts_the_label() {
+    let _s = server().await;
+    assert_eq!(pages::adapter_label(), port_site::entry::label());
+    assert_eq!(pages::adapter_host(), port_site::entry::web_host());
+    let body = format!("<body data-adapter=\"{}\">", port_site::entry::label());
+    let host = pages::TicketHome::Host;
+    for (page, html) in [
+        ("chat", pages::chat(None, None)),
+        ("ticket", pages::ticket(FACTORY, 7, None, None)),
+        ("ticket_at", pages::ticket_at(host, FACTORY, 7, None, None)),
+        ("milestones", pages::milestones(FACTORY, None, None)),
+        ("releases", pages::releases(FACTORY, None, None)),
+    ] {
+        assert!(html.contains(&body), "{page}: {html}");
+    }
 }
 
-/// The status with a part checked and a line, so the liveness and the line
-/// panels are drawn between the others, and the features and a disk with
-/// every step off, so the page's foot is drawn too.
-fn with_liveness_and_line() -> Value {
-    let mut s = status();
-    s["features"] = serde_json::json!(["millwright"]);
-    s["disk"] = hold(false);
-    s["liveness"] = serde_json::json!([
-        {"name": "workshop", "factory": null, "failing_since": null, "why": null}
-    ]);
-    s["lines"] = serde_json::json!([
-        {"factory": "acme-web", "record": null, "problem": "no line record read"}
-    ]);
-    s
+/// The sign-in page's button names the adapter by the label of the entry
+/// the release carries, as the person signs in with it.
+#[tokio::test]
+async fn the_sign_in_page_names_the_entrys_label() {
+    let _s = server().await;
+    let html = pages::signin("/auth/signin?back=%2F", None);
+    let button = format!("Sign in with {}</a>", port_site::entry::label());
+    assert!(html.contains(&button), "{html}");
 }
 
+/// The texts that name the adapter take its label, and the rest a fixed
+/// word: no line but a comment writes a provider's name in the workshop's
+/// files that hold them. The pages' templates and scripts are the
+/// Interface's, which holds the same rule over them.
 #[test]
-fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_features_disk() {
-    let mut k = known();
-    k.endpoints = vec![settings::view::Endpoint {
-        pool: "main".to_owned(),
-        url: "http://gateway.tehas/main/v1".to_owned(),
-        models: vec!["m".to_owned()],
-    }];
-    let html = landing_value(
-        Some(&with_liveness_and_line()),
-        &k,
-        &[],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: seconds_now(),
-            domain: None,
-            reading: Default::default(),
-            usage: "<section id=\"usage-mark\"></section>".to_owned(),
-            activity: "<section id=\"activity-mark\"></section>".to_owned(),
-            achievements: "<section id=\"achievements-mark\"></section>".to_owned(),
-            shell: None,
-        },
-    );
-    let at = |needle: &str| {
-        html.find(needle)
-            .unwrap_or_else(|| panic!("{needle}: {html}"))
-    };
-    assert!(at("Industry's last turn was") < at("<h2>Pool "), "{html}");
-    assert!(at("<h2>Pool ") < at("usage-mark"), "{html}");
-    assert!(at("usage-mark") < at("id=\"line\""), "{html}");
-    assert!(at("id=\"line\"") < at("id=\"liveness\""), "{html}");
-    assert!(at("id=\"liveness\"") < at("activity-mark"), "{html}");
-    assert!(at("activity-mark") < at("achievements-mark"), "{html}");
-    assert!(at("achievements-mark") < at("id=\"endpoints\""), "{html}");
-    assert!(at("id=\"endpoints\"") < at("id=\"features\""), "{html}");
-    assert!(at("id=\"features\"") < at("id=\"disk\""), "{html}");
-}
-
-/// The line and the liveness are one row of two: both inside the pair, the
-/// line first, and nothing else in it. The style sheet makes it two columns
-/// on a wide screen and one at the page's narrow breakpoint.
-#[test]
-fn the_line_and_the_liveness_share_a_row() {
-    let html = landing_value(
-        Some(&with_liveness_and_line()),
-        &known(),
-        &[],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: seconds_now(),
-            domain: None,
-            reading: Default::default(),
-            usage: String::new(),
-            activity: String::new(),
-            achievements: String::new(),
-            shell: None,
-        },
-    );
-    let pair = html
-        .split_once("<div class=\"pair\">")
-        .and_then(|(_, p)| p.split_once("</section>\n</div>\n"))
-        .map(|(p, _)| p)
-        .unwrap_or_else(|| panic!("{html}"));
-    assert_eq!(pair.matches("<section").count(), 2, "{pair}");
-    let line = pair.find("id=\"line\"").unwrap_or_else(|| panic!("{pair}"));
-    let live = pair
-        .find("id=\"liveness\"")
-        .unwrap_or_else(|| panic!("{pair}"));
-    assert!(line < live, "{pair}");
-
-    let css = include_str!("../../assets/chat.css");
-    assert!(
-        css.contains(
-            ".landing .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);"
+fn the_labelled_texts_name_no_provider() {
+    let mut named = Vec::new();
+    for (file, text) in [
+        ("web.rs", include_str!("../../src/web.rs")),
+        (
+            "web/ticket_port.rs",
+            include_str!("../../src/web/ticket_port.rs"),
         ),
-        "two columns"
-    );
-    let narrow = css
-        .split_once("@media (max-width: 900px) {")
-        .and_then(|(_, m)| m.split_once("\n}"))
-        .map(|(m, _)| m)
-        .unwrap();
-    assert!(
-        narrow.contains(".landing .pair { grid-template-columns: minmax(0, 1fr); }"),
-        "{narrow}"
-    );
-}
-
-/// With only one of the two drawn, there is no row: the panel is a full
-/// width one as the others are.
-#[test]
-fn one_of_line_and_liveness_is_no_row() {
-    let mut s = with_liveness_and_line();
-    s["lines"] = json!([]);
-    let html = landing_value(
-        Some(&s),
-        &known(),
-        &[],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: seconds_now(),
-            domain: None,
-            reading: Default::default(),
-            usage: String::new(),
-            activity: String::new(),
-            achievements: String::new(),
-            shell: None,
-        },
-    );
-    assert!(html.contains("id=\"liveness\""), "{html}");
-    assert!(!html.contains("id=\"line\""), "{html}");
-    assert!(!html.contains("class=\"pair\""), "{html}");
-}
-
-#[test]
-fn each_section_with_an_id_is_a_menu_item_in_page_order() {
-    let mut k = known();
-    k.endpoints = vec![settings::view::Endpoint {
-        pool: "main".to_owned(),
-        url: "http://gateway.tehas/main/v1".to_owned(),
-        models: vec!["m".to_owned()],
-    }];
-    let html = landing_value(
-        Some(&with_liveness_and_line()),
-        &k,
-        &[],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: seconds_now(),
-            domain: None,
-            reading: Default::default(),
-            usage: "<section class=\"panel\" id=\"usage\"><h2>Token use</h2></section>".to_owned(),
-            activity:
-                "<section class=\"panel\" id=\"activity\"><h2>Millwright activity</h2></section>"
-                    .to_owned(),
-            achievements:
-                "<section class=\"panel\" id=\"achievements\"><h2>Achievements</h2></section>"
-                    .to_owned(),
-            shell: None,
-        },
-    );
-    let nav = html
-        .split_once("<nav class=\"tabs\" aria-label=\"Sections\">")
-        .and_then(|(_, n)| n.split_once("</nav>"))
-        .map(|(n, _)| n)
-        .unwrap_or_else(|| panic!("{html}"));
-    let ids: Vec<&str> = nav
-        .split("href=\"#")
-        .skip(1)
-        .map(|h| h.split('"').next().unwrap())
-        .collect();
-    assert!(ids[0].starts_with("pool-"), "{nav}");
-    let pools = ids.iter().take_while(|i| i.starts_with("pool-")).count();
-    assert_eq!(
-        ids[pools..],
-        [
-            "usage",
-            "line",
-            "liveness",
-            "activity",
-            "achievements",
-            "endpoints",
-            "features",
-            "disk"
-        ],
-        "{nav}"
-    );
-    for id in &ids {
-        assert!(html.contains(&format!("id=\"{id}\"")), "{id}: {html}");
+        (
+            "web/debug_output.rs",
+            include_str!("../../src/web/debug_output.rs"),
+        ),
+        ("ticket_acts.rs", include_str!("../../src/ticket_acts.rs")),
+    ] {
+        for (n, line) in text.lines().enumerate() {
+            if line.contains("GitHub") && !line.trim_start().starts_with("//") {
+                named.push(format!("{file}:{}: {}", n + 1, line.trim()));
+            }
+        }
     }
-    assert!(nav.contains(">Token use</a>"), "{nav}");
-    assert!(nav.contains(">Endpoints</a>"), "{nav}");
+    assert!(named.is_empty(), "{}:\n{}", named.len(), named.join("\n"));
 }
 
-#[test]
-fn a_section_without_an_id_is_no_menu_item() {
-    assert_eq!(
-        pages::tabs("<section class=\"panel\"><h2>Factories</h2></section>"),
-        ""
-    );
-    assert_eq!(
-        pages::tabs("<section id=\"a\"><h2>A</h2></section><section><h2>B</h2></section>"),
-        "<a class=\"tab\" href=\"#a\">A</a>"
-    );
-}
+// --- the achievements are gone ------------------------------------------------
 
-#[test]
-fn no_endpoints_draw_nothing() {
-    assert_eq!(pages::endpoints(&[]), "");
-    let html = landing_value(
-        Some(&status()),
-        &known(),
-        &[],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: seconds_now(),
-            domain: None,
-            reading: Default::default(),
-            usage: String::new(),
-            activity: String::new(),
-            achievements: String::new(),
-            shell: None,
-        },
-    );
-    assert!(!html.contains("Endpoints"), "{html}");
-}
-
-fn landing_drawn(status: &Value) -> String {
-    landing_value(
-        Some(status),
-        &known(),
-        &[],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: seconds_now(),
-            domain: None,
-            reading: Default::default(),
-            usage: String::new(),
-            activity: "<section id=\"activity-mark\"></section>".to_owned(),
-            achievements: String::new(),
-            shell: None,
-        },
-    )
-}
-
-#[test]
-fn the_landing_page_lists_industrys_features_at_the_bottom() {
-    let mut s = status();
-    s["features"] = serde_json::json!(["gateway", "millwright", "<x>"]);
-    let html = landing_drawn(&s);
-    let at = |needle: &str| {
-        html.find(needle)
-            .unwrap_or_else(|| panic!("{needle}: {html}"))
-    };
-    assert!(at("activity-mark") < at("id=\"features\""), "{html}");
-    assert!(html.contains("<li><code>gateway</code></li>"), "{html}");
-    assert!(html.contains("<li><code>millwright</code></li>"), "{html}");
-    assert!(html.contains("<code>&lt;x&gt;</code>"), "escaped: {html}");
-    assert!(html.contains("href=\"#features\">Features</a>"), "{html}");
-}
-
-#[test]
-fn a_status_without_features_draws_nothing_about_them() {
-    // The fixture is a status from before the list: it says nothing, and an
-    // empty list says nothing either, not that everything is off.
-    let old = status();
-    assert!(old.get("features").is_none());
-    for s in [old.clone(), {
-        let mut s = old;
-        s["features"] = serde_json::json!([]);
-        s
-    }] {
-        let html = landing_drawn(&s);
-        assert!(!html.contains("Features"), "{html}");
-        assert!(!html.contains("id=\"features\""), "{html}");
+/// 2.3 has no Achievements panel: neither the landing page nor a factory's
+/// draws one, read or not, and no menu leads to it.
+#[tokio::test]
+async fn no_page_draws_the_achievements() {
+    let s = server().await;
+    for read in [false, true] {
+        if read {
+            s.app.feed_status(status());
+            s.app.feed_usage(usage(), seconds_now()).unwrap();
+        }
+        for path in ["/", "/factory/acme-web"] {
+            let html = s.get(path, HOST).await.text();
+            assert!(html.contains("id=\"usage\""), "{path}: {html}");
+            for never in ["chievements", "\"ach-", " ach-"] {
+                assert!(!html.contains(never), "{path}, {never}: {html}");
+            }
+        }
     }
-    assert_eq!(features_of(None), "");
-}
-
-// --- the achievements panel on the server -------------------------------------
-
-#[tokio::test]
-async fn the_achievements_panel_sits_after_the_activity_and_before_the_endpoints() {
-    let s = server().await;
-    s.app.feed_status(status());
-    s.app.feed_usage(usage(), seconds_now()).unwrap();
-    read_one(&s.app);
-    let html = s.get("/", "industry.example.org").await.text();
-    let at = |needle: &str| {
-        html.find(needle)
-            .unwrap_or_else(|| panic!("{needle}: {html}"))
-    };
-    // The order the design gives: pools, tokens, millwright's activity, the
-    // achievements, then the endpoints. The id and the first heading are what
-    // `pages::tabs` turns into a menu item, so both must be in the panel.
-    assert!(
-        at("id=\"activity\"") < at("id=\"achievements\""),
-        "the achievements come after the activity: {html}"
-    );
-    // The endpoints section only exists when the settings name pools; this
-    // fixture names none, so compare against it only when it is drawn.
-    if let Some(endpoints) = html.find("id=\"endpoints\"") {
-        assert!(
-            at("id=\"achievements\"") < endpoints,
-            "the achievements come before the endpoints: {html}"
-        );
-    }
-    assert!(html.contains("<h2>Achievements</h2>"), "{html}");
-    assert!(html.contains("Rework the footer"), "{html}");
-    // No sign-in is set up here, so no landing origin: the card's number
-    // stands alone.
-    assert!(
-        html.contains("<span class=\"ach-issue\">#31</span>"),
-        "{html}"
-    );
-}
-
-#[tokio::test]
-async fn a_factorys_page_holds_the_panel_and_its_poll_returns_it() {
-    let s = server().await;
-    s.app.feed_usage(usage(), seconds_now()).unwrap();
-    read_one(&s.app);
-    let html = s.get("/factory/acme-web", HOST).await.text();
-    assert!(html.contains("id=\"achievements\""), "{html}");
-    assert!(html.contains("Rework the footer"), "{html}");
-    // A factory's page holds that factory alone, so it has no tabs of its own.
-    assert!(!html.contains("name=\"achievements\""), "{html}");
-    // No card names a factory: on its own page every card is that page's own,
-    // so the chip the landing page adds would be wrong here.
-    let grid = html
-        .find("ach-grid")
-        .unwrap_or_else(|| panic!("no card on the page: {html}"));
-    assert!(
-        !html[grid..].contains("ach-factory"),
-        "a card named a factory on its own page: {html}"
-    );
-    // Its poll carries the block beside the token panel, so the script swaps
-    // both from one answer.
-    let a = s.get("/factory/acme-web/usage.json", HOST).await;
-    assert_eq!(a.status, 200);
-    let v: Value = serde_json::from_slice(&a.body).unwrap();
-    assert!(
-        v["achievements"]
-            .as_str()
-            .unwrap()
-            .contains("Rework the footer"),
-        "{v}"
-    );
-}
-
-#[tokio::test]
-async fn the_panel_holds_its_last_cards_while_a_read_is_broken() {
-    let s = server().await;
-    read_one(&s.app);
-    let html = s.get("/", HOST).await.text();
-    assert!(html.contains("Rework the footer"), "{html}");
-    assert!(!html.contains("did not read"), "nothing has failed: {html}");
-    // The next pass of GitHub fails. The card stays, and the panel says the
-    // read failed and when, rather than drawing no card at all.
-    s.app.board().closed_failed(
-        FACTORY,
-        "GitHub answered 502 to the closed issues query".to_owned(),
-        seconds_now() - 600,
-    );
-    let html = s.get("/", HOST).await.text();
-    assert!(html.contains("Rework the footer"), "kept its cards: {html}");
-    assert!(
-        html.contains("acme-web's closed issues did not read (10 min ago)"),
-        "and said so: {html}"
-    );
-    // The card itself says its read is the last one that worked.
-    assert!(html.contains("read failed 10 min ago"), "{html}");
 }
 
 #[tokio::test]
@@ -1528,82 +1048,12 @@ async fn an_answer_whose_tokens_half_read_is_refused_whole() {
     // read, so no factory is drawn as one that spent nothing, and the page
     // keeps the last answer that read.
     let s = server().await;
-    read_one(&s.app);
     s.app.feed_usage(usage(), seconds_now()).unwrap();
     let mut answer = usage();
     answer["by_issue"][FACTORY]["31"]["input"] = serde_json::json!("1200");
     assert!(s.app.feed_usage(answer, seconds_now()).is_err());
     let html = s.get("/", HOST).await.text();
-    assert!(
-        html.contains("<b>1,500</b> tokens"),
-        "the last answer's: {html}"
-    );
-}
-
-#[tokio::test]
-async fn the_panel_says_so_before_any_read() {
-    let s = server().await;
-    let html = s.get("/", "industry.example.org").await.text();
-    assert!(html.contains("<h2>Achievements</h2>"), "{html}");
-    assert!(
-        html.contains("have not been read yet"),
-        "no cards before the first read: {html}"
-    );
-    assert!(!html.contains("ach-card"), "{html}");
-}
-
-/// The head line of a drawn panel: the sentence naming what finished, or
-/// `None` when the panel has none because nothing was read.
-fn head_of(html: &str) -> Option<&str> {
-    let start = html.find("<p class=\"ach-head\">")? + "<p class=\"ach-head\">".len();
-    let rest = &html[start..];
-    Some(&rest[..rest.find("</p>").expect("a closed head line")])
-}
-
-/// One factory's two reads, both of which worked: an issue closed a day ago
-/// that its history shows the factory worked on an hour ago.
-fn read_one(app: &App) {
-    let now = seconds_now();
-    app.board().closed_read(
-        FACTORY,
-        workshop_sync::Closed::read(
-            crate::ports_fake::closed_items(&[closed_issue(31, "Rework the footer")]),
-            now,
-        ),
-        now,
-    );
-    app.board().history_read(
-        FACTORY,
-        crate::achievements_panel::history_lines(
-            // Work time: only an issue with a cycle of seconds above 0 is a
-            // card.
-            vec![json!({"kind": "work", "issue": 31, "outcome": "closed",
-                        "started": iso_ago(5_400), "ended": iso_ago(3_600)})],
-            false,
-        ),
-        now,
-    );
-}
-
-/// An issue as the closed-issue read gives it: closed a day ago, which is in
-/// the panel's window.
-fn closed_issue(n: u64, title: &str) -> Value {
-    json!({"__typename": "Issue", "number": n, "title": title, "state": "CLOSED",
-           "stateReason": "COMPLETED", "closedAt": iso_ago(86_400), "body": "",
-           "labels": {"nodes": []}, "subIssues": {"nodes": []},
-           "closedByPullRequestsReferences": {"nodes": []}})
-}
-
-/// `secs` seconds before now, as the gate's history prints a moment.
-fn iso_ago(secs: i64) -> String {
-    let at = seconds_now() - secs.max(0);
-    // The gate prints RFC 3339; the panel reads only that, so the fixture must
-    // print it too rather than lean on the panel's tolerance. chrono is the
-    // crate's own dependency and `workshop_sync::time` is its mirror, so the
-    // calendar is not hand-rolled here.
-    chrono::DateTime::from_timestamp(at, 0)
-        .expect("a moment the panel reads")
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    assert!(html.contains("usage-graph"), "the last answer's: {html}");
 }
 
 // --- The live stream of tokens per second ---------------------------------------
@@ -1718,7 +1168,10 @@ async fn an_old_line_of_seconds_draws_no_line() {
     s.app
         .feed_live(&live_line(&[("acme-web", 7)]), seconds_now() - 31)
         .unwrap();
-    let panel = s.app.usage_json()["panel"].as_str().unwrap().to_owned();
+    let panel = s.app.usage_json().await["panel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(!panel.contains("<polyline"), "{panel}");
     assert!(panel.contains("No line"), "{panel}");
 }
@@ -1738,492 +1191,4 @@ async fn the_panel_draws_the_line_once_seconds_have_come() {
             .feed_live(&serde_json::json!({}), seconds_now())
             .is_err()
     );
-}
-
-#[test]
-fn landing_has_a_sign_out_button_that_posts() {
-    let html = landing_value(
-        Some(&status()),
-        &known(),
-        &[FACTORY.to_owned()],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: 1793280030,
-            domain: None,
-            reading: Default::default(),
-            usage: String::new(),
-            activity: String::new(),
-            achievements: String::new(),
-            shell: None,
-        },
-    );
-    assert!(
-        html.contains("<form class=\"signout\" method=\"post\" action=\"/auth/signout\">"),
-        "{html}"
-    );
-}
-
-/// The landing page is drawn in the shell's view, as the prototype's
-/// shell holds every view (#2098): its own top bar and its panels are
-/// inside `#view`, and the page's script is not.
-#[test]
-fn the_landing_page_is_drawn_in_the_shells_view() {
-    let html = landing_drawn(&status());
-    let at = |needle: &str| {
-        html.find(needle)
-            .unwrap_or_else(|| panic!("{needle}: {html}"))
-    };
-    let view = at("<div class=\"shell-view\" id=\"view\">");
-    let end = view
-        + html[view..]
-            .find("</main>\n</div>")
-            .expect("the view ends after the page's main");
-    assert!(view < at("<header class=\"topbar\">"), "{html}");
-    assert!(at("<main class=\"landing\">") < end, "{html}");
-    assert!(!html[view..end].contains("<script"), "{html}");
-}
-
-#[test]
-fn the_sign_in_page_has_no_inline_style_the_policy_would_block() {
-    let html = pages::signin("/auth/signin?back=%2F", None);
-    assert!(!html.contains("<style"), "{html}");
-    assert!(!html.contains("style="), "{html}");
-    assert!(html.contains("width=\"120\" height=\"120\""), "{html}");
-}
-
-#[test]
-fn landing_says_who_is_signed_in_before_sign_out() {
-    let opts = |login: Option<&str>| pages::Landing {
-        obeya: None,
-        login: login.map(str::to_owned),
-        now: 1793280030,
-        domain: None,
-        reading: Default::default(),
-        usage: String::new(),
-        activity: String::new(),
-        achievements: String::new(),
-        shell: None,
-    };
-    let html = landing_value(
-        Some(&status()),
-        &known(),
-        &[FACTORY.to_owned()],
-        &opts(Some("octo-cat")),
-    );
-    assert!(
-        html.contains("<span class=\"who\">octo-cat</span><form class=\"signout\""),
-        "{html}"
-    );
-    // A login is GitHub's, and goes on the page as text.
-    let html = landing_value(Some(&status()), &known(), &[], &opts(Some("<b>")));
-    assert!(
-        html.contains("<span class=\"who\">&lt;b&gt;</span>"),
-        "{html}"
-    );
-    let html = landing_value(Some(&status()), &known(), &[], &opts(None));
-    assert!(!html.contains("class=\"who\""), "{html}");
-    assert!(!html.contains("{{who}}"), "{html}");
-}
-
-#[test]
-fn the_chat_page_hands_its_script_who_is_signed_in() {
-    let html = pages::chat(Some("octo-cat"), None);
-    assert!(html.contains("data-login=\"octo-cat\""), "{html}");
-    let html = pages::chat(Some("\"><script>"), None);
-    assert!(
-        html.contains("data-login=\"&quot;&gt;&lt;script&gt;\""),
-        "{html}"
-    );
-    let html = pages::chat(None, None);
-    assert!(html.contains("data-login=\"\""), "{html}");
-    assert!(!html.contains("{{login}}"), "{html}");
-}
-
-/// The pages whose scripts say the adapter's name hand it to them on the
-/// body: it is the label of the entry the release carries.
-#[test]
-fn the_shell_gives_the_scripts_the_label() {
-    let body = format!("<body data-adapter=\"{}\">", port_site::entry::label());
-    let host = pages::TicketHome::Host;
-    for (page, html) in [
-        ("chat", pages::chat(None, None)),
-        ("ticket", pages::ticket(FACTORY, 7, None, None)),
-        ("ticket_at", pages::ticket_at(host, FACTORY, 7, None, None)),
-        ("milestones", pages::milestones(FACTORY, None, None)),
-        ("releases", pages::releases(FACTORY, None, None)),
-    ] {
-        assert!(html.contains(&body), "{page}: {html}");
-    }
-}
-
-/// The sign-in page's button names the adapter by the label of the entry
-/// the release carries, as the person signs in with it.
-#[test]
-fn the_sign_in_page_names_the_entrys_label() {
-    let html = pages::signin("/auth/signin?back=%2F", None);
-    let button = format!("Sign in with {}</a>", port_site::entry::label());
-    assert!(html.contains(&button), "{html}");
-}
-
-/// The texts that name the adapter take its label, and the rest a fixed
-/// word: no line but a comment writes a provider's name in the files that
-/// hold them.
-#[test]
-fn the_labelled_texts_name_no_provider() {
-    let mut named = Vec::new();
-    for (file, text) in [
-        ("web.rs", include_str!("../../src/web.rs")),
-        (
-            "web/ticket_port.rs",
-            include_str!("../../src/web/ticket_port.rs"),
-        ),
-        (
-            "web/debug_output.rs",
-            include_str!("../../src/web/debug_output.rs"),
-        ),
-        ("ticket_acts.rs", include_str!("../../src/ticket_acts.rs")),
-        ("signin.html", include_str!("../../assets/signin.html")),
-        (
-            "milestones.html",
-            include_str!("../../assets/milestones.html"),
-        ),
-        ("milestones.js", include_str!("../../assets/milestones.js")),
-        (
-            "industry-ticket.render.js",
-            include_str!("../../assets/industry-ticket.render.js"),
-        ),
-        (
-            "industry-chat-queue.model.js",
-            include_str!("../../assets/industry-chat-queue.model.js"),
-        ),
-        (
-            "industry-chat-talk.model.js",
-            include_str!("../../assets/industry-chat-talk.model.js"),
-        ),
-    ] {
-        for (n, line) in text.lines().enumerate() {
-            if line.contains("GitHub") && !line.trim_start().starts_with("//") {
-                named.push(format!("{file}:{}: {}", n + 1, line.trim()));
-            }
-        }
-    }
-    assert!(named.is_empty(), "{}:\n{}", named.len(), named.join("\n"));
-}
-
-fn landing_of(s: &Value) -> String {
-    landing_value(
-        Some(s),
-        &known(),
-        &[FACTORY.to_owned()],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: 1793280030,
-            domain: Some("example.org".to_owned()),
-            reading: Default::default(),
-            usage: String::new(),
-            activity: String::new(),
-            achievements: String::new(),
-            shell: None,
-        },
-    )
-}
-
-/// A stuck factory shows as stuck with what each issue waits on, and not as
-/// held, whatever its held clock kept. A blocker is the factory's text and
-/// is escaped.
-#[test]
-fn the_landing_page_shows_a_stuck_factory_with_its_blockers() {
-    let mut s = status();
-    let api = &mut s["pools"][0]["factories"][1];
-    api["stuck"] = json!(true);
-    api["stuck_for"] = json!(1830);
-    api["blockers"] = json!([
-        "wait #1318: tehas:blocked holds it: #1211 is open",
-        "skip #664: <b>a planning session</b> is open on it",
-    ]);
-    let html = landing_of(&s);
-    for want in [
-        "stuck 1830 s: room and issues in line, nothing started",
-        "<li>wait #1318: tehas:blocked holds it: #1211 is open</li>",
-        "<li>skip #664: &lt;b&gt;a planning session&lt;/b&gt; is open on it</li>",
-    ] {
-        assert!(html.contains(want), "{want:?} not in {html}");
-    }
-    assert!(!html.contains("held 600 s"), "stuck, not held: {html}");
-    assert!(!html.contains("<b>a planning"), "{html}");
-}
-
-/// A stuck factory whose tehas does not say its blockers is still shown
-/// stuck, and the page says where to look.
-#[test]
-fn a_stuck_factory_with_no_blockers_says_where_to_look() {
-    let mut s = status();
-    s["pools"][0]["factories"][1]["stuck"] = json!(true);
-    s["pools"][0]["factories"][1]["stuck_for"] = json!(1830);
-    let html = landing_of(&s);
-    assert!(html.contains("stuck 1830 s"), "{html}");
-    assert!(html.contains("tehas dispatch --dry-run"), "{html}");
-}
-
-/// A factory not reported stuck shows nothing stuck, as one written before
-/// the field existed does.
-#[test]
-fn a_factory_not_stuck_shows_nothing_stuck() {
-    let mut s = status();
-    let html = landing_of(&s);
-    assert!(!html.contains("stuck"), "{html}");
-    s["pools"][0]["factories"][1]["stuck"] = json!(false);
-    s["pools"][0]["factories"][1]["stuck_for"] = json!(90);
-    let html = landing_of(&s);
-    assert!(!html.contains("stuck"), "{html}");
-    assert!(html.contains("held 600 s"), "{html}");
-}
-
-/// The landing page with `disk` as the loop wrote it under the status.
-fn landing_with_disk(disk: serde_json::Value) -> String {
-    let mut s = status();
-    s["disk"] = disk;
-    landing_value(
-        Some(&s),
-        &known(),
-        &[FACTORY.to_owned()],
-        &pages::Landing {
-            obeya: None,
-            login: None,
-            now: 1793280030,
-            domain: None,
-            reading: Default::default(),
-            usage: String::new(),
-            activity: String::new(),
-            achievements: String::new(),
-            shell: None,
-        },
-    )
-}
-
-/// A hold as `industry status --json` writes it: every field, null where
-/// the loop did not know it.
-fn hold(holding: bool) -> serde_json::Value {
-    serde_json::json!({
-        "host": "tehas",
-        "holding": holding,
-        "why": "the pool's disk is 86% in use with 14.0 GiB free, over the hold line",
-        "at": 1793280000,
-        "stale": false,
-        "fs": {"source": "/srv/pool", "mount": "/mnt/pool", "total": 107374182400u64, "free": 15032385536u64},
-    })
-}
-
-#[test]
-fn the_page_says_whether_a_disk_hold_is_in_force() {
-    let html = landing_with_disk(hold(true));
-    assert!(html.contains("id=\"disk\""), "{html}");
-    assert!(
-        html.contains("Hold in force: every factory has a limit of 0"),
-        "{html}"
-    );
-    assert!(html.contains("Running cycles go on"), "{html}");
-    assert!(html.contains("<b>tehas</b>"), "{html}");
-    assert!(html.contains("14.0 GiB free of 100.0 GiB"), "{html}");
-    // At the foot of the page; the banner at the top points to it.
-    assert!(html.find("id=\"pool-") < html.find("id=\"disk\""), "{html}");
-
-    let html = landing_with_disk(hold(false));
-    assert!(html.contains("No hold"), "{html}");
-    assert!(!html.contains("Hold in force"), "{html}");
-}
-
-/// A block that lacks a field, or has one of the wrong kind, is no status:
-/// the page never defaults `holding`, `fs` or `host` to say all is well, and
-/// keeps the last status that read.
-#[test]
-fn a_partial_disk_hold_is_no_status() {
-    let reads = |d: Value| {
-        let mut s = status();
-        s["disk"] = d;
-        serde_json::from_value::<wire::View>(s).is_ok()
-    };
-    assert!(reads(hold(true)));
-    for key in ["holding", "why", "host", "stale", "fs"] {
-        let mut d = hold(true);
-        d.as_object_mut().unwrap().remove(key);
-        assert!(!reads(d), "{key}");
-    }
-    for key in ["mount", "free", "total"] {
-        let mut d = hold(false);
-        d["fs"].as_object_mut().unwrap().remove(key);
-        assert!(!reads(d), "fs.{key}");
-    }
-    let mut d = hold(false);
-    d["holding"] = serde_json::json!("no");
-    assert!(!reads(d), "a holding that is no bool");
-    // A status from a loop that still carried the pause step reads.
-    let mut d = hold(false);
-    d["pause"] = serde_json::json!("on");
-    assert!(reads(d), "the gone pause step is read past");
-}
-
-/// Null is a field the loop did not know, not a field missing: a disk the
-/// guard could not read, and a host whose name was not read, are said.
-#[test]
-fn the_page_says_what_the_loop_did_not_know() {
-    let mut d = hold(true);
-    d["fs"] = serde_json::Value::Null;
-    d["host"] = serde_json::Value::Null;
-    d["stale"] = serde_json::json!(true);
-    let html = landing_with_disk(d);
-    assert!(html.contains("Hold in force"), "{html}");
-    assert!(html.contains("a host whose name was not read"), "{html}");
-    assert!(html.contains("The guard's finding is stale"), "{html}");
-    assert!(!html.contains("free of"), "{html}");
-}
-
-/// The host's name, the mount and the reason are text from the host, and go
-/// through `escape` wherever they are shown.
-#[test]
-fn the_disk_panel_escapes_the_host() {
-    let mut d = hold(true);
-    d["host"] = serde_json::json!("<img src=x onerror=alert(1)>");
-    d["fs"]["mount"] = serde_json::json!("/mnt/<b>pool");
-    d["why"] = serde_json::json!("full & <i>held</i>");
-    let html = landing_with_disk(d);
-    assert!(!html.contains("<img src=x"), "{html}");
-    assert!(
-        html.contains("&lt;img src=x onerror=alert(1)&gt;"),
-        "{html}"
-    );
-    assert!(html.contains("/mnt/&lt;b&gt;pool"), "{html}");
-    assert!(
-        html.contains("full &amp; &lt;i&gt;held&lt;/i&gt;"),
-        "{html}"
-    );
-}
-
-/// A status from a loop older than the hold says nothing of the disk, and
-/// the page shows no panel rather than a guess.
-#[test]
-fn no_disk_in_the_status_is_no_panel() {
-    let html = landing_with_disk(serde_json::Value::Null);
-    assert!(!html.contains("id=\"disk\""), "{html}");
-}
-
-/// The Disk panel's head says whether the guard holds.
-#[test]
-fn the_disk_panel_head_says_the_hold() {
-    let html = landing_with_disk(hold(true));
-    assert!(html.contains("<span>holding</span>"), "{html}");
-    let html = landing_with_disk(hold(false));
-    assert!(html.contains("<span>no hold</span>"), "{html}");
-}
-
-/// The disk guard's banner at the top of the landing page, or None when
-/// there is none: the section with the guard's heading, before the pools.
-fn disk_banner(disk: serde_json::Value) -> Option<String> {
-    let html = landing_with_disk(disk);
-    let at = html.find("<h2>The disk guard is on</h2>")?;
-    let start = html[..at].rfind("<section").unwrap();
-    let end = at + html[at..].find("</section>").unwrap();
-    assert!(start < html.find("id=\"pool-").unwrap(), "{html}");
-    assert!(html[start..at].contains("role=\"alert\""), "{html}");
-    Some(html[start..end].to_owned())
-}
-
-#[test]
-fn a_hold_is_a_banner_that_links_to_the_disk_panel() {
-    let b = disk_banner(hold(true)).expect("a banner");
-    assert!(b.contains("href=\"#disk\""), "{b}");
-    assert!(
-        b.contains("Hold</b>: every factory has a limit of 0"),
-        "{b}"
-    );
-}
-
-/// The gone pause step makes no banner, whatever an older loop wrote.
-#[test]
-fn every_disk_step_off_is_no_banner() {
-    assert_eq!(disk_banner(hold(false)), None);
-    for step in ["on", "unknown", "off"] {
-        let mut d = hold(false);
-        d["pause"] = serde_json::json!(step);
-        assert_eq!(disk_banner(d), None, "{step}");
-    }
-    assert_eq!(disk_banner(serde_json::Value::Null), None);
-}
-
-#[test]
-fn no_rule_waits_on_a_mode_nothing_sets() {
-    // tehas's theme keys its dark set on `data-mode`, set by a mode button on
-    // its business page. No page here has that button, so a rule on the mode
-    // would never apply: it comes back only with the code that sets it.
-    let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let mut sets = false;
-    let mut rules = Vec::new();
-    for entry in std::fs::read_dir(&assets).unwrap() {
-        let path = entry.unwrap().path();
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            continue;
-        };
-        let text = std::fs::read_to_string(&path).unwrap();
-        match ext {
-            "css" if text.contains("[data-mode") => rules.push(path),
-            "js" | "html" if text.contains("data-mode") || text.contains("dataset.mode") => {
-                sets = true;
-            }
-            _ => {}
-        }
-    }
-    assert!(
-        sets || rules.is_empty(),
-        "rules on data-mode nothing sets: {rules:?}"
-    );
-}
-
-/// Every page is a template, and what it is given goes on the page as text,
-/// escaped as a panel built in code escapes it. Nothing of the template's
-/// own syntax is left for a browser to see.
-#[test]
-fn every_page_writes_what_it_is_given_as_text() {
-    let bad = "\"><b>'&";
-    let text = "&quot;&gt;&lt;b&gt;&#39;&amp;";
-    let opts = pages::Landing {
-        obeya: None,
-        login: Some(bad.to_owned()),
-        now: 1793280030,
-        domain: Some(bad.to_owned()),
-        reading: Default::default(),
-        usage: String::new(),
-        activity: String::new(),
-        achievements: String::new(),
-        shell: None,
-    };
-    let pages = [
-        pages::chat(Some(bad), None),
-        pages::signin(bad, None),
-        pages::ticket(bad, 7, Some(bad), None),
-        pages::ticket_at(pages::TicketHome::Host, bad, 7, Some(bad), None),
-        pages::factory(bad, "", "", true, None),
-        pages::milestones(bad, Some(bad), None),
-        landing_value(Some(&status()), &known(), &[FACTORY.to_owned()], &opts),
-    ];
-    for html in pages {
-        assert!(html.contains(text), "{html}");
-        assert!(!html.contains(bad), "{html}");
-        assert!(!html.contains("{{") && !html.contains("{%"), "{html}");
-        assert!(
-            html.contains(&format!("tehas industry v{}", pages::VERSION)),
-            "{html}"
-        );
-    }
-}
-
-/// The ticket page has its top bar and its foot, and no frame form.
-#[test]
-fn the_ticket_page_has_its_top_bar_and_its_foot() {
-    let html = pages::ticket(FACTORY, 7, None, None);
-    assert!(html.contains("class=\"topbar\""), "{html}");
-    assert!(html.contains("<footer class=\"foot slim\">"), "{html}");
-    assert!(!html.contains("data-frame"), "{html}");
-    assert!(!html.contains("class=\"who\""), "{html}");
 }

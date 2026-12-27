@@ -2,59 +2,53 @@
 //! factory's queue, and the landing page. The name is
 //! `docs/plans/2026-11-07-workshop-rename.md`.
 
-mod achievements_panel;
-mod activity_panel;
 mod alerts;
-// Generated whole by `cargo xtask web`, with a preload list for every
-// script; the pages use only some of them.
-#[allow(dead_code)]
-mod assets;
-mod attach;
+mod annex_door;
 mod config;
 mod console;
 pub mod fragment;
+// What the Interface's program and the agent ask the workshop, each over a
+// local socket of its own.
+mod inside;
 mod issues_kept;
-mod liveness_panel;
-pub mod pages;
+// The people signed in through the Interface's program, by their handles.
+mod people;
 pub mod record;
 pub mod report;
-mod ticket_parts;
-mod usage;
+mod ticket_acts;
+// The seam to the Interface, whose crates draw the pages.
+mod ui;
+mod user;
 // The view list a part publishes and the reader of it, read by the list
 // poll in `web::view_lists` (the parts of #2097).
-mod ticket_acts;
 pub(crate) mod view_list;
 pub mod web;
 
 // The five modules kept public are what the workshop is to its readers: the
-// web site, its pages, the fragments a part sends, the record it keeps and the
-// report it files. The others are crate-private (#1985); the items the binary
-// and the tests name are re-exported here by a named list, no glob. A name two
-// private modules share takes its module word at the root.
-pub use achievements_panel::{
-    GROUP_MAX, Panel as AchievementsPanel, section as achievements_section,
-};
-pub use activity_panel::{LINE, line, section as activity_section};
-pub use alerts::{banners, said};
-pub use assets::{
-    CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS, KIT_JS, LANDING_JS,
-    MILESTONES_JS, PAGES_CSS, SOLID_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
-    THEME_INDUSTRY_CSS, TICKET_CSS, TICKET_JS,
-};
-pub use attach::{Format, Images, Ocr, See, VISION_WAIT, Vision, format_of, read_document};
+// web site, its pages (the Interface's, through `ui`), the fragments a part
+// sends, the record it keeps and the report it files. The others are
+// crate-private (#1985); the items the binary and the tests name are
+// re-exported here by a named list, no glob. A name two private modules share
+// takes its module word at the root.
+pub use alerts::said;
+pub use annex_door::{AnnexAccess, AnnexDoors, annex_doors};
 pub use config::{
     FactoryConfig, ObeyaBoot, factory_config, loopback, obeya_boot, reserved, secret, sender_keys,
 };
 pub use console::{CHUNK, Consoles, clean};
+pub use inside::{
+    ANNEX_SOCKET, AnnexSocket, DESCRIPTORS, HandedSockets, Handles, MillSocket, PROGRAM_SOCKET,
+    PROGRAM_USER, ProgramSocket, ServedBy, handles_of, mill_path, mill_queue, mill_socket,
+    mill_sockets, serve_annexes, serve_annexes_for, serve_mill, serve_program, sockets_to_serve,
+};
 pub use issues_kept::IssuesKept;
-pub use liveness_panel::panel;
-pub use ticket_acts::{
-    Appended, Changed, Reply, SHAPED, Who, Withdrawn, may_close, reason_of, walk_back,
+pub use people::{Moment, People};
+pub use ticket_acts::{Reply, SHAPED, may_close, reason_of, walk_back};
+pub use ui::assets::{
+    CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS, KIT_JS, LANDING_JS,
+    MILESTONES_JS, PAGES_CSS, SOLID_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS, TICKET_CSS, TICKET_JS,
 };
-pub use ticket_parts::{
-    PARTS, SHAPED_NO_LOG, Sent, chat, head, item_url, logbook, parts, progress,
-};
-pub use usage::{
-    Panel as UsagePanel, compact, keep_colours, live_of, live_parts, section as usage_section,
-    slot_of,
-};
+pub use ui::ticket_parts::{PARTS, Sent, chat, logbook, parts, progress};
+pub use ui::{ASSETS_DIR, pages};
+pub use user::user_named;

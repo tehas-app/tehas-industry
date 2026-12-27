@@ -36,7 +36,7 @@ use reach::{BumpState, By, Failed, Reach};
 /// factory's queue site, which the pass reads and writes through as the
 /// factory's account and the epics are read through as the queue reads
 /// them; and the site a person's press goes through, the ticket pages' own
-/// on the workshop's one `Program`, whose `People` hold their user tokens.
+/// on the workshop's one `Program`, whose lender has their user tokens.
 #[derive(Clone)]
 pub struct Sites {
     pub queue: QueueSite,
@@ -679,11 +679,39 @@ pub fn write_extra(state: &std::path::Path, setup: &Setup, view: &View) -> Resul
 /// press, pending release or login (spec
 /// `docs/specs/2026-11-12-release-target.md`, "On the factory's dashboard").
 pub fn public(v: &View) -> View {
+    // Written down whole, so that a new field is looked at before anybody gets
+    // it.
+    let issues = |all: &[Row]| -> Vec<Row> {
+        let one = |i: &Row| Row {
+            number: i.number,
+            title: i.title.clone(),
+        };
+        all.iter().map(one).collect()
+    };
+    let shown = |m: &Shown| Shown {
+        number: m.number,
+        title: m.title.clone(),
+        version: m.version.clone(),
+        open_issues: m.open_issues,
+        closed_issues: m.closed_issues,
+        epics: issues(&m.epics),
+    };
     View {
-        buttons: Buttons::default(),
+        repo: v.repo.clone(),
+        latest: v.latest.clone(),
+        own_releases: v.own_releases,
+        hand: v.hand,
+        current: v.current.as_ref().map(shown),
+        next: v.next.as_ref().map(shown),
+        later: v.later.iter().map(shown).collect(),
+        backlog: v.backlog.as_ref().map(shown),
+        target: v.target.clone(),
+        epics: issues(&v.epics),
+        patch_holds: issues(&v.patch_holds),
         pending: None,
+        buttons: Buttons::default(),
         bump: None,
-        ..v.clone()
+        dropped: None,
     }
 }
 
@@ -697,17 +725,31 @@ pub enum Press {
     /// Close an extra milestone between next and the backlog that holds no
     /// issues: one from before industry kept three, which it leaves alone.
     Drop { milestone: u64 },
-    /// Release a patch of the current milestone: `version` is the one the
-    /// page showed, `X.Y.Z`.
+    /// Release a patch of the current milestone. `version` is the one the
+    /// person was shown, in full.
     Patch {
         #[serde(default)]
         version: Option<String>,
     },
-    /// Release the next milestone, a minor, `version` as in a patch.
+    /// Release the next milestone, a minor.
     Release {
         #[serde(default)]
         version: Option<String>,
     },
+}
+
+impl Press {
+    fn releases(&self) -> bool {
+        matches!(self, Press::Patch { .. } | Press::Release { .. })
+    }
+
+    /// Whether it releases and names no version the person was shown.
+    pub fn names_no_version(&self) -> bool {
+        matches!(
+            self,
+            Press::Patch { version: None } | Press::Release { version: None }
+        )
+    }
 }
 
 /// Whether the version the person was `shown` is `now`, or else the start of
@@ -742,30 +784,36 @@ pub enum Refused {
     /// The page showed another version than the one that is next: 409, in
     /// words for the person.
     Outdated(String),
+    /// Refused as a conflict is, and the prepared bump was closed: 409.
+    Closed(String),
     /// GitHub or the store failed: 502.
     Failed(String),
     /// GitHub no longer takes the person's sign-in (`Outcome::SignedOut` of a
     /// call made as them): their sessions end, 401. What was said is for the
     /// log. The App's own refusal is a `Failed`.
     SignedOut(String),
-    /// Refused as a conflict is, and the prepared bump was closed: 409.
-    Closed(String),
-    /// Whether the person may write to the repository could not be found out,
-    /// and nothing was done: 502. `signed_out` when their sign-in ended, which
-    /// ends their sessions: 401.
-    Unasked { why: String, signed_out: bool },
+    /// The press may be done in part, or whole: 502. `signed_out` when the
+    /// person's sign-in ended on the way, which ends their sessions too.
+    Begun { why: String, signed_out: bool },
 }
 
-/// Whether a press that came to `done` may leave something for the next pass
-/// to see: one that was refused leaves nothing. One whose page showed another
+/// Whether a press that came to `done` leaves something for the next pass to
+/// see: one that was refused leaves nothing. One whose page showed another
 /// version tells that the pass's own read is behind, so it reads again.
 pub fn wants_a_pass<T>(done: &Result<T, Refused>) -> bool {
-    !matches!(done, Err(Refused::Conflict(_) | Refused::Unasked { .. }))
+    matches!(
+        done,
+        Ok(_) | Err(Refused::Outdated(_) | Refused::Closed(_) | Refused::Begun { .. })
+    )
 }
 
-/// The question whether the person may write failed on `f`.
-fn unasked(f: Failed) -> Refused {
-    Refused::Unasked {
+/// What a write of a press failed on, `before` when an earlier one of the
+/// same press was made.
+fn stopped(f: Failed, before: bool) -> Refused {
+    if !before && !f.may_be_done() {
+        return failed(f);
+    }
+    Refused::Begun {
         signed_out: f.signed_out,
         why: f.said,
     }
@@ -1308,7 +1356,9 @@ async fn roll_forward(
                 at: now,
                 why,
             }),
-            Err(Refused::Failed(e) | Refused::SignedOut(e) | Refused::Unasked { why: e, .. }) => checked.push(Checked {
+            Err(
+                Refused::Failed(e) | Refused::SignedOut(e) | Refused::Begun { why: e, .. },
+            ) => checked.push(Checked {
                 kind: w.kind,
                 version: w.version.to_string(),
                 at: now,
@@ -1373,7 +1423,10 @@ async fn open_release(
         ),
         files,
     };
-    let opened = gh.propose(&by.who, &base, &bump).await.map_err(failed)?;
+    let opened = gh
+        .propose(&by.who, &base, &bump)
+        .await
+        .map_err(|f| stopped(f, false))?;
     let pull = opened.number;
     let pending = Pending {
         version: version.to_string(),
@@ -1401,7 +1454,10 @@ async fn open_release(
                 Ok(())
             }
         })
-        .map_err(failed)?;
+        .map_err(|why| Refused::Begun {
+            why,
+            signed_out: false,
+        })?;
     Ok(pending)
 }
 
@@ -1645,7 +1701,7 @@ fn rows(held: &[Held]) -> Vec<Row> {
 }
 
 /// What `login` pressed, as them: the person whose user token the
-/// program's `People` hold under `person`. Writes it to GitHub through the
+/// workshop lends under `person`. Writes it to GitHub through the
 /// person's site and says what was done.
 pub async fn press(
     sites: &Sites,
@@ -1657,27 +1713,24 @@ pub async fn press(
     now: i64,
 ) -> Result<Pressed, Refused> {
     let gh = &Reach::press(sites);
-    match what {
-        Press::Patch { .. } | Press::Release { .. } => {
-            writer(gh, &person).await?;
-        }
-        Press::Pull { .. } => may_pull(sites, &person).await?,
-        Press::Drop { .. } => {}
+    if what.releases() {
+        writer(gh, &person).await?;
+    }
+    if matches!(what, Press::Pull { .. }) {
+        may_pull(sites, &person).await?;
     }
     let as_person = By::Person(person);
     if setup.mode != settings::Milestones::Industry {
         return Err(conflict("a person keeps this factory's milestones by hand"));
     }
-    if matches!(what, Press::Patch { .. } | Press::Release { .. }) && setup.release.is_none() {
+    if what.releases() && setup.release.is_none() {
         return Err(conflict(
             "this factory has no [release] settings, so it makes no releases",
         ));
     }
     let tags = gh.tags().await.map_err(failed)?;
     let standing = ms::standing(&tags);
-    if matches!(what, Press::Patch { .. } | Press::Release { .. })
-        && matches!(standing, Standing::Pre(_))
-    {
+    if what.releases() && matches!(standing, Standing::Pre(_)) {
         return Err(conflict(
             "the project makes its own releases: its milestones follow its tags",
         ));
@@ -1709,8 +1762,11 @@ pub async fn press(
                 .iter()
                 .find(|e| e.number == *epic)
                 .ok_or_else(|| conflict(format!("#{epic} is not an open epic")))?;
-            for n in std::iter::once(e.number).chain(e.parts.iter().copied()) {
-                gh.set(&as_person, n, target.number).await.map_err(failed)?;
+            let all = std::iter::once(e.number).chain(e.parts.iter().copied());
+            for (at, n) in all.enumerate() {
+                gh.set(&as_person, n, target.number)
+                    .await
+                    .map_err(|f| stopped(f, at > 0))?;
             }
             Ok(Pressed::said(format!(
                 "#{epic} and its parts are in {}",
@@ -1736,7 +1792,7 @@ pub async fn press(
             }
             gh.edit(&as_person, m.number, None, Some(false))
                 .await
-                .map_err(failed)?;
+                .map_err(|f| stopped(f, false))?;
             Ok(Pressed::said(format!("{} is dropped", m.title)))
         }
         Press::Patch { version: shown } | Press::Release { version: shown } => {
@@ -1803,7 +1859,7 @@ pub async fn press(
 }
 
 /// Puts ticket `issue` in milestone `milestone` as the person whose user
-/// token the program's `People` hold under `person`, through the person's
+/// token the workshop lends under `person`, through the person's
 /// site: Obeya's moves and a filed ticket's release. What failed is said
 /// as a clause in our words, for the caller's sentence.
 pub async fn place(
@@ -2191,7 +2247,7 @@ pub const MAY_NOT_WRITE: &str = "Your account cannot merge in this repository.";
 /// not read: the press then writes as the person alone, and nothing as the
 /// factory.
 async fn writer(gh: &Reach, key: &PersonKey) -> Result<bool, Refused> {
-    match gh.may_write(key).await.map_err(unasked)? {
+    match gh.may_write(key).await.map_err(failed)? {
         Some(false) => Err(conflict(MAY_NOT_WRITE)),
         may => Ok(may.is_some()),
     }
@@ -2204,15 +2260,13 @@ pub const MAY_NOT_PULL: &str = "Your account cannot write to this repository.";
 /// milestone, once for all it writes. An answer that does not read refuses it
 /// too: only a person known to write moves work between releases.
 pub async fn may_pull(sites: &Sites, key: &PersonKey) -> Result<(), Refused> {
-    let unread = |what: &str, signed_out| Refused::Unasked {
-        why: format!("Nothing was moved. It could not be read {what}"),
-        signed_out,
-    };
+    let unread = |what: &str| format!("Nothing was moved. It could not be read {what}");
     match Reach::press(sites).may_write(key).await {
         Ok(Some(true)) => Ok(()),
         Ok(Some(false)) => Err(conflict(MAY_NOT_PULL)),
-        Ok(None) => Err(unread(reach::MAY_WRITE, false)),
-        Err(f) => Err(unread(&f.said, f.signed_out)),
+        Ok(None) => Err(Refused::Failed(unread(reach::MAY_WRITE))),
+        Err(f) if f.signed_out => Err(Refused::SignedOut(unread(&f.said))),
+        Err(f) => Err(Refused::Failed(unread(&f.said))),
     }
 }
 
@@ -2247,13 +2301,13 @@ pub struct Released {
     pub url: Option<String>,
 }
 
-/// The second step of a release: the person whose user token the program's
-/// `People` hold under `person` merges the prepared bump of `kind` as
+/// The second step of a release: the person whose user token the workshop
+/// lends under `person` merges the prepared bump of `kind` as
 /// them, read again from GitHub first, its checks among it, so a bump whose
 /// checks have not passed, or whose head moved since it was prepared, is
 /// refused. So is a pull request that is not the bump industry opened
-/// ([`our_bump`]), before anything is written: the pass after the press
-/// drops that release and tells the chat. After a merge the pass tags the
+/// ([`our_bump`]), before anything is written: the next pass drops that
+/// release and tells the chat. After a merge the pass tags the
 /// merge commit as it does for one made on GitHub, and records who pressed
 /// and who merged. A page that `shown` another version than the bump's
 /// releases nothing.
@@ -2303,12 +2357,13 @@ pub async fn release_bump(
             }
             // The close is the App's: one that failed is no release either.
             gh.close(p.pull).await.map_err(|f| {
-                Refused::Failed(format!(
+                let said = format!(
                     "{}, so it is not released. The close of pull request #{}: {}",
                     gained_start(&p.version, more.len()),
                     p.pull,
                     f.clause()
-                ))
+                );
+                stopped(Failed { said, ..f }, false)
             })?;
             store
                 .update_releases(&setup.factory, |r| {
@@ -2317,7 +2372,10 @@ pub async fn release_bump(
                     }
                     Ok(())
                 })
-                .map_err(failed)?;
+                .map_err(|why| Refused::Begun {
+                    why,
+                    signed_out: false,
+                })?;
             return Err(Refused::Closed(gained_said(&p.version, more.len(), true)));
         }
     }
@@ -2328,7 +2386,7 @@ pub async fn release_bump(
     match gh
         .merge(&By::Person(person), p.pull, &pull.head)
         .await
-        .map_err(failed)?
+        .map_err(|f| stopped(f, false))?
     {
         Merge::Done => Ok(Released {
             version: p.version,

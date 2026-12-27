@@ -504,13 +504,18 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
             .to_string(),
         "tehas limit: an answer of more than 8192 bytes"
     );
+    // Both lines that a backend may keep of an error fit whole.
+    let both = format!("{} / {}", "w".repeat(200), "r".repeat(200));
+    let two: &str = Box::leak(both.clone().into_boxed_str());
+    let said = now(Factory::new(&Says(two), "acme-web").limit_read()).unwrap_err();
+    assert_eq!(said.to_string(), format!("tehas limit: exit 1: {both}"));
     let endless: &str = Box::leak("x".repeat(9000).into_boxed_str());
     let said = now(Factory::new(&Says(endless), "acme-web").limit_read()).unwrap_err();
     assert_eq!(
         said.to_string(),
         format!(
             "tehas limit: exit 1: {}",
-            "x".repeat(300 - "exit 1: ".len())
+            "x".repeat(500 - "exit 1: ".len())
         )
     );
     let escapes = Says("no\u{1b}[2Jlimit\rhere");

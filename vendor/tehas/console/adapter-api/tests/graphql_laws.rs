@@ -65,6 +65,7 @@ impl Keys for FakeKeys {
         Stamp {
             request: Some([9; 16]),
             scope: Some(Scope::Full),
+            port: None,
             resolved: vec![(s("api.example.com"), vec![[192, 0, 2, 1].into()])],
         }
     }
@@ -2298,6 +2299,29 @@ fn the_word_on_a_calls_first_query_names_no_query() {
     let (got, last) = second(true, vec![site(BAD), gateway("boards")]);
     assert!(matches!(got, Err(Error::Unavailable(_))), "{got:?}");
     assert_eq!(last, other);
+}
+
+/// A gateway that does not know a query of the release says so by a word of
+/// its own. It names the query whether or not the call asked one before, and
+/// the call ends as it does for a newer query.
+#[test]
+fn a_query_the_gateway_does_not_know_is_told_by_its_own_cause() {
+    let unknown = Decision::Failed(Fault::Upstream(Sent::Maybe, Cause::UnknownQuery));
+    let mut g = gate();
+    g.wire_mut().upstream = true;
+    g.wire_mut().script.push_back(gateway("unknown-query"));
+    g.begin(reads(), soon(), None).unwrap();
+    let got = g.request(post(&named("TicketExtras")));
+    assert!(matches!(got, Err(Error::Unavailable(_))), "{got:?}");
+    assert_eq!(g.records().last().unwrap().decision, unknown);
+    assert_eq!(g.wire().seen.len(), 1, "it was sent again");
+    let (got, last) = second(true, vec![site(BAD), gateway("unknown-query")]);
+    assert_eq!(got.map_err(|e| format!("{e:?}")).unwrap().0, BAD);
+    assert_eq!(last, unknown);
+    // From the site itself the word is part of its answer.
+    let (got, last) = second(false, vec![gateway("unknown-query")]);
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!(last, Decision::Answered);
 }
 
 /// The site's own refusal, and the word from anyone but a gateway, are the

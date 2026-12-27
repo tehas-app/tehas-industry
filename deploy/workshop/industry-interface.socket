@@ -1,0 +1,17 @@
+# Made by industry workshop create in the workshop's container, and only by a
+# release whose Interface's program has the people's address. An edit here is lost.
+# Not enabled at boot: the workshop's drop-in interface.conf pulls it in.
+# No PartOf=: people's requests wait here while the workshop or the program
+# starts again, and are not refused.
+[Unit]
+Description=industry-interface: the people's address
+
+[Socket]
+ListenStream=@LISTEN@
+FileDescriptorName=people
+Service=industry-interface.service
+# The address may be there later than this at a boot.
+FreeBind=yes
+Accept=no
+# As many as the kernel lets wait (net.core.somaxconn).
+Backlog=4096

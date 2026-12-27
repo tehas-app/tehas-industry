@@ -12,6 +12,8 @@ publish.workspace = true
 argv-owners = { path = "../argv-owners" }
 # The GitHub setup keeps an app's key as the base64 of its .pem.
 base64.workspace = true
+# The locks of an upgrade.
+files = { path = "../files" }
 net = { path = "../net" }
 # A factory's machine and the host's layout, the runner, the release names.
 provision = { path = "../provision" }
@@ -42,17 +44,19 @@ toml.workspace = true
 wire = { path = "../wire" }
 
 [dev-dependencies]
+# A paused clock for the waits for a lock.
+files = { path = "../files", features = ["fakes"] }
 # The machine port's fake world.
 provision = { path = "../provision", features = ["fakes"] }
 testing = { path = "../testing", features = ["fakes"] }
 # The handshake law stands the listener and a row's dial in memory, as the
 # gateway and the row's client do it: rustls with ring, and the PEM types.
 rustls.workspace = true
-rustls-pki-types.workspace = true
 # The front's laws make a release tarball the fake site can serve, with
 # the front member inside it, as the pack writes one.
 flate2.workspace = true
 tar.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

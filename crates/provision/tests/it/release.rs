@@ -4359,7 +4359,8 @@ fn install_text() -> String {
 
 /// The hidden rows-file argument is a test host's to give and no host's
 /// to hold: no file under `deploy/` names it, so no shipped unit carries
-/// it and no installer can give it.
+/// it and no installer can give it. No unit names the hidden `--tmp` of
+/// `serve` either, with which a test measures a folder of its own.
 #[test]
 fn no_shipped_unit_names_the_rows_argument() {
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -4379,6 +4380,9 @@ fn no_shipped_unit_names_the_rows_argument() {
     for f in files {
         let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_string();
         assert!(!text.contains("--adapter-rows"), "{} names it", f.display());
+        if f.extension().is_some_and(|e| e == "service") {
+            assert!(!text.contains("--tmp"), "{} names --tmp", f.display());
+        }
     }
 }
 
@@ -4706,6 +4710,39 @@ fn an_install_marks_the_gateway_that_runs_as_stale() {
         install.find(end) < install.find("install -m 0755"),
         "the mark stands before the first program"
     );
+}
+
+/// Each adapter host goes through both folders as a user of its own, so the
+/// script opens them whatever the umask of root's shell, also where they stand
+/// closed. The folder above them is not industry's and keeps its mode.
+#[test]
+fn the_adapter_install_opens_its_two_folders_under_a_strict_umask() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let install = install_text();
+    let block = install_block(&install, "# adapter-install begin", "# adapter-install end");
+    let script = format!(
+        "set -eu\numask 077\ndie() {{ echo \"$1\" >&2; exit 1; }}\n\
+         ADAPTER=$1\nname=n\ntop=t\nversion=v9.9.9\nsrc=$2\narch=x86_64\n{block}\n"
+    );
+    for stands in [false, true] {
+        let dir = testing::TestDir::new("industry-provision-adapter-umask");
+        let lib = dir.join("lib");
+        let adapter = lib.join("industry/adapter");
+        std::fs::create_dir_all(dir.join("src/adapter")).unwrap();
+        std::fs::create_dir_all(if stands { &adapter } else { &lib }).unwrap();
+        let closed = || std::fs::Permissions::from_mode(0o700);
+        for at in [&lib, adapter.parent().unwrap(), &adapter] {
+            if at.exists() {
+                std::fs::set_permissions(at, closed()).unwrap();
+            }
+        }
+        let src = dir.join("src");
+        let (rc, _, err) = run_sh(&script, &[adapter.to_str().unwrap(), src.to_str().unwrap()]);
+        assert_eq!(rc, 0, "{err}");
+        let modes = [&lib, adapter.parent().unwrap(), &adapter]
+            .map(|at| std::fs::metadata(at).unwrap().permissions().mode() & 0o777);
+        assert_eq!(modes, [0o700, 0o755, 0o755], "{modes:?}, stood: {stands}");
+    }
 }
 
 /// The adapter install of the installer's new shape: the block between

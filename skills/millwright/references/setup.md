@@ -78,7 +78,8 @@ A factory's settings come from two places. Run every script with
    in the chat or on the site.
 5. `scripts/mw-mem init` once per machine; it also brings an older memory up
    to date in place. The memory is `~/.local/share/millwright/memory.db`
-   (`MW_MEMORY` overrides it). One memory serves every factory.
+   (`MW_MEMORY` overrides it). One memory serves every factory,
+   except in the workshop's chat, where each factory has one of its own.
 
 Every script exits 78 with one line when a setting is missing or malformed:
 `MW_SETTINGS_DIR` without its `millwright.env`, a reserved word that is not a

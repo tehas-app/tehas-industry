@@ -135,6 +135,10 @@ impl Rec {
 }
 
 impl Runner for Rec {
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
     fn machines(&self) -> impl provision::Machines + '_ {
         provision::over_runner(self).with_project(self.project.clone())
     }
@@ -176,6 +180,20 @@ impl Runner for Rec {
     }
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         self.keep("input", program, args, Some(stdin))
+    }
+    fn input_within(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: &[u8],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.keep(
+            &format!("input_within {bound:?}"),
+            program,
+            args,
+            Some(stdin),
+        )
     }
     fn run_last_error_within(
         &self,
@@ -311,7 +329,8 @@ fn start_asks_as_lifecycle_did() {
 /// The whole of what `lifecycle::destroy` asked: the state, then the delete.
 #[tokio::test]
 async fn delete_asks_as_lifecycle_did() {
-    let today = asked(&["incus query /1.0/instances/a/state", "incus delete a"]);
+    let mut today = asked(&["incus query /1.0/instances/a/state", "incus delete a"]);
+    today[1].0 = "ask_within 1800s".to_owned();
     let r = stopped();
     lifecycle::destroy(&r, &NoFactory, "a", true, &mut quiet())
         .await
@@ -411,6 +430,8 @@ fn a_run_as_the_user_is_create_s_as_user() {
     let path = "/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
                 /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     let run = Run {
+        alone: false,
+        setup: None,
         who: Who::User {
             name: UserName::new("tehas").unwrap(),
             session: Some(1000),
@@ -441,6 +462,8 @@ fn a_push_of_a_tree_is_the_release_s() {
     create::run_steps(&r, &push, &mut quiet()).unwrap();
     let today = r.take();
     let to = GuestFile {
+        alone: false,
+        after_setup: false,
         path: GuestPath::new(&format!("{work}/")).unwrap(),
         owner: None,
         mode: None,
@@ -608,7 +631,8 @@ async fn the_delete_fails_in_lifecycle_s_words() {
         lifecycle::destroy(&broken, &NoFactory, "a", true, &mut quiet())
             .await
             .unwrap_err(),
-        "incus: broken",
+        "incus: broken. Incus may still be deleting it: sudo industry factory destroy a \
+         --delete-disk, run again, says whether it is gone",
         "delete broke"
     );
     assert_eq!(
@@ -635,36 +659,6 @@ fn the_size_fails_in_create_s_words() {
             &fine,
         );
     }
-}
-
-/// The factory's own command as its user, in the words fleet's `Ssh`
-/// backend wrote itself before IND-G1 slice 12. fleet stopped carrying the
-/// line in #1932.
-#[test]
-fn a_factory_s_line_is_fleet_s_of_before() {
-    let incus = provision::Incus {
-        user: "tehas".to_owned(),
-        project: None,
-    };
-    let args = ["'api'".to_owned(), "'--json'".to_owned()];
-    assert_eq!(
-        incus.line("beta", &args).argv(),
-        [
-            "incus",
-            "exec",
-            "beta",
-            "--cwd",
-            "/home/tehas",
-            "--",
-            "/usr/sbin/runuser",
-            "-u",
-            "tehas",
-            "--",
-            "/home/tehas/tehas/bin/tehas",
-            "'api'",
-            "'--json'",
-        ]
-    );
 }
 
 // --- create's machine part, as it asked and said at c40758f1 ---------------
@@ -1545,6 +1539,100 @@ fn a_failure_past_the_most_kept_is_cut() {
         e,
         whole.chars().take(provision::SAID_MAX).collect::<String>()
     );
+}
+
+/// The containers launched for an annex: each machine whose mark is its own
+/// name, and no other. A list that fails is a fault, never none.
+#[test]
+fn the_host_says_which_containers_were_launched_for_an_annex() {
+    let line = "incus list --format csv -c n,config:user.industry.annex";
+    let r = Rec::answering(&[(
+        line,
+        0,
+        "acme-web,\nobeya,obeya\nother,sample\nsample,sample\nworkshop,\n",
+    )]);
+    let got = over_runner(&r).annexes().unwrap();
+    assert_eq!(got.iter().map(|s| s.name()).collect::<Vec<_>>(), ["sample"]);
+    assert_eq!(r.take(), asked(&[line]));
+    let none = Rec::answering(&[(line, 0, "")]);
+    assert_eq!(over_runner(&none).annexes(), Ok(Vec::new()));
+    let failed = over_runner(&Rec::default().with(line, 1, "", BOOM)).annexes();
+    assert_eq!(
+        failed.unwrap_err().to_string(),
+        "`incus list` exited 1: Error: boom"
+    );
+}
+
+/// The lines asked, without how.
+fn words(r: &Rec) -> Vec<String> {
+    r.take().into_iter().map(|(_, line, _)| line).collect()
+}
+
+/// The card is taken out once: the machine's own goes and a device that is
+/// none takes the place of the profile's, which a cut in between leaves.
+#[test]
+fn a_card_is_taken_out_once() {
+    let sample = Target::of("sample").unwrap();
+    let kind = "incus config device get sample eth0 type";
+    let remove = "incus config device remove sample eth0";
+    let none = "incus config device add sample eth0 none";
+    let own = Rec::answering(&[(kind, 0, "nic\n"), (remove, 0, ""), (none, 0, "")]);
+    assert_eq!(over_runner(&own).unplug(&sample), Ok(true));
+    assert_eq!(words(&own), [kind, remove, none]);
+    let cut_off = Rec::answering(&[(none, 0, "")]).with(
+        kind,
+        1,
+        "",
+        "Error: Device from profile(s) cannot be retrieved for individual instance",
+    );
+    assert_eq!(over_runner(&cut_off).unplug(&sample), Ok(true));
+    assert_eq!(words(&cut_off), [kind, none]);
+    let done = Rec::answering(&[(kind, 0, "none\n")]);
+    assert_eq!(over_runner(&done).unplug(&sample), Ok(false));
+    assert_eq!(words(&done), [kind]);
+}
+
+/// The card comes back as the profile has it, and only where it was out.
+#[test]
+fn a_card_that_was_taken_out_is_put_back() {
+    let sample = Target::of("sample").unwrap();
+    let kind = "incus config device get sample eth0 type";
+    let remove = "incus config device remove sample eth0";
+    let out = Rec::answering(&[(kind, 0, "none\n"), (remove, 0, "")]);
+    assert_eq!(over_runner(&out).plug_in(&sample), Ok(true));
+    assert_eq!(words(&out), [kind, remove]);
+    let own = Rec::answering(&[(kind, 0, "nic\n")]);
+    assert_eq!(over_runner(&own).plug_in(&sample), Ok(false));
+    assert_eq!(words(&own), [kind]);
+}
+
+/// A machine that is to stop in any case is asked first, and then forced.
+#[test]
+fn a_machine_that_does_not_shut_down_is_stopped_by_force() {
+    let sample = Target::of("sample").unwrap();
+    let clean = "incus stop sample --timeout 60";
+    let force = "incus stop sample --force";
+    // Each ended at STOP_BOUND, past the 60 s of the shutdown.
+    let within = |l: &str| ("run_env_within 120s".to_owned(), l.to_owned(), None);
+    let forced = ("ask_within 120s".to_owned(), force.to_owned(), None);
+    let good = Rec::answering(&[(clean, 0, "")]);
+    over_runner(&good).stop_hard(&sample).unwrap();
+    assert_eq!(good.take(), [within(clean)]);
+    let slow = Rec::answering(&[(force, 0, "")]).with(clean, 1, "", BOOM);
+    over_runner(&slow).stop_hard(&sample).unwrap();
+    assert_eq!(slow.take(), [within(clean), forced]);
+    // It stopped by itself just then.
+    let late = Rec::default().with(clean, 1, "", BOOM).with(
+        force,
+        1,
+        "",
+        "Error: The instance is already stopped",
+    );
+    over_runner(&late).stop_hard(&sample).unwrap();
+    let stuck = Rec::default()
+        .with(clean, 1, "", BOOM)
+        .with(force, 1, "", BOOM);
+    assert!(over_runner(&stuck).stop_hard(&sample).is_err());
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Whether an Obeya release fits this industry, read from the release's
-//! signed declaration, `tehas-obeya-<tag>-requires.json`
+//! signed declaration, its `-<tag>-requires.json`
 //! (docs/specs/2026-12-01-ui-layer.md, section 11.4). Pure: bytes and the
 //! served table in, every problem out at once.
 //!

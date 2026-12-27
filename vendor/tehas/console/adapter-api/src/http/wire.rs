@@ -45,6 +45,10 @@ pub struct Outgoing<'a> {
     /// The calling socket's permission bound, as core sent it with the
     /// call: Some only in the class `Factory`.
     pub bound: Option<&'a [(String, String)]>,
+    /// The part of `bound` the same request may go under where the upstream
+    /// refuses `bound` itself ([`crate::stamp::narrower`]). None where it goes
+    /// under no other, and always on the direct path.
+    pub narrower: Option<&'a [(String, String)]>,
     /// The addresses core resolved for the call, by name: the wire
     /// resolves nothing itself.
     pub resolved: &'a [(String, Vec<IpAddr>)],

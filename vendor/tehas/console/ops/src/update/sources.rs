@@ -629,6 +629,7 @@ app = { path = "app" }
                 "store",
                 "core",
                 "cycle",
+                "forge-supervise",
                 "ops",
                 "ports",
                 "adapter-api"

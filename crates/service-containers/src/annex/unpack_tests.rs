@@ -1650,3 +1650,5 @@ fn the_digest_of_the_folder_is_the_digest_of_its_index() {
     assert_eq!(plugins.len(), 1);
     assert_eq!(plugins[0].package_sha256, vouch::hex(&index));
 }
+
+mod form_tests;

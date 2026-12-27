@@ -169,6 +169,12 @@ struct InFlight {
     /// no end of the call says that nothing was sent
     /// (tehas-app/tehas-factory#5533).
     out: bool,
+    /// Whether the upstream may have taken a request of this call: one left
+    /// and was not refused for the call's scope word.
+    taken: bool,
+    /// Whether the upstream refused a request of this call for its scope
+    /// word.
+    unknown: bool,
     /// The holder's assertion of the credential call in flight: asked
     /// of the holder once a call and held for the rows that follow it,
     /// the way the armed call itself is held. Outside a credential
@@ -184,6 +190,26 @@ struct InFlight {
     /// The stored queries the upstream did not take in this call. None is
     /// sent a second time.
     not_taken: Vec<String>,
+}
+
+impl InFlight {
+    /// The cause to keep of a request that `left` or not and failed for
+    /// `cause`, if it did. [`Cause::ScopeNotServed`] says that nothing of
+    /// the call was done, so it is kept only while the upstream refused
+    /// every request of the call for its word: with one it may have taken,
+    /// before or after, the cause is [`Cause::ScopeCut`].
+    fn kept(&mut self, left: bool, cause: Option<Cause>) -> Option<Cause> {
+        if cause == Some(Cause::ScopeNotServed) {
+            self.unknown = true;
+        } else {
+            self.taken |= left;
+        }
+        match cause {
+            Some(Cause::ScopeNotServed) if self.taken => Some(Cause::ScopeCut),
+            None if left && self.unknown => Some(Cause::ScopeCut),
+            cause => cause,
+        }
+    }
 }
 
 /// The credential call in flight: the values of one project's call,
@@ -1102,6 +1128,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             unread: false,
             refused: false,
             out: false,
+            taken: false,
+            unknown: false,
             app: None,
             app_asked: false,
             site_said: None,
@@ -1782,18 +1810,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return Err(e);
             }
             // The scope word is the frame's; the list the header carries
-            // is the one table beside the stamp, read here, so the wire
-            // never makes a header from frame text.
-            let bound: Option<Vec<(String, String)>> = f
-                .stamp
-                .scope
-                .filter(|_| kind == Credential::Factory)
-                .map(|scope| {
-                    crate::stamp::permissions(scope, false)
-                        .iter()
-                        .map(|(name, level)| (name.to_string(), level.to_string()))
-                        .collect()
-                });
+            // is the one table beside the stamp, read here by the scope and
+            // the call's port, so the wire never makes a header from frame
+            // text.
+            let scope = f.stamp.scope.filter(|_| kind == Credential::Factory);
+            let bound = scope.map(|scope| owned(crate::stamp::bound(scope, f.stamp.port)));
+            let narrower = scope
+                .filter(|_| upstream)
+                .and_then(|scope| crate::stamp::narrower(scope, f.stamp.port))
+                .map(owned);
             // The row of the credential ports is rendered from the
             // call's values and what its answers have taken: path and
             // body are the gate's, filled from the row's template. A
@@ -1881,6 +1906,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 until: SystemTime::now() + end.saturating_duration_since(Instant::now()),
                 request: f.stamp.request.as_ref(),
                 bound: bound.as_deref(),
+                narrower: narrower.as_deref(),
                 resolved: &f.stamp.resolved,
             };
             let sent = body.as_ref().map_or(0, |b| b.len() as u64);
@@ -1933,16 +1959,21 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             let mut incoming = match got {
                 Err(fault) => {
+                    let hit = check.as_ref().is_some_and(|check| check.hit);
+                    let cause = match fault {
+                        Fault::Upstream(_, c) if !hit => Some(c),
+                        _ => None,
+                    };
+                    if let Some(c) = f.kept(left, cause) {
+                        self.keys.failed(c);
+                    }
                     // A stream the checker stopped is a secret, whatever
                     // the wire says the write's end was: the file is not
                     // to be used.
-                    if check.as_ref().is_some_and(|check| check.hit) {
+                    if hit {
                         self.note(req, &path, Decision::Answered, started);
                         self.refuse_last(Rule::Secret);
                         return Err(Error::RefusedAfterSend(Rule::Secret));
-                    }
-                    if let Fault::Upstream(_, c) = fault {
-                        self.keys.failed(c);
                     }
                     if let Some(f) = self.call.as_mut().filter(|_| b.stored.is_some()) {
                         if fault == Fault::TooLarge {
@@ -1963,11 +1994,18 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // whatever its status: the request reached the upstream, so
             // it may have gone on. It is never followed, and never read as
             // the supplier's. On the direct path the header means nothing.
-            let newer =
-                b.stored.is_some() && self.call.as_ref().is_some_and(|f| f.site_said.is_some());
+            let stored = b.stored.is_some();
+            let newer = stored && f.site_said.is_some();
             let told = upstream
-                .then(|| upstream_fault(&incoming.headers, newer))
+                .then(|| upstream_fault(&incoming.headers, &f.stamp, stored, newer))
                 .flatten();
+            let cause = match told {
+                Some(Fault::Upstream(_, c)) => Some(c),
+                _ => None,
+            };
+            if let Some(c) = f.kept(left, cause) {
+                self.keys.failed(c);
+            }
             let decision = told.map_or(Decision::Answered, Decision::Failed);
             self.note(req, &path, decision, started);
             // A sink hop's body has left the wire already, into the
@@ -1985,15 +2023,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                         f.site_said = Some(incoming.status);
                     }
                 }
-                Some(Fault::Upstream(_, Cause::Query)) => {
-                    self.keys.failed(Cause::Query);
+                // A query of the release that nothing was asked before is
+                // the call's own: it fails as any other, under its cause.
+                Some(Fault::Upstream(_, c)) if newer && c.of_a_query() => {
                     if let Some(f) = self.call.as_mut() {
                         f.not_taken.extend(b.stored);
                     }
                     return self.not_taken();
                 }
                 Some(Fault::Upstream(s, c)) => {
-                    self.keys.failed(c);
                     // The site's two refusals are refusals, not
                     // failures of the way out: the record above keeps
                     // which it was, its bytes are the wire's own, and
@@ -2556,6 +2594,14 @@ fn stream_hop<W: Wire, K: Keys>(
     (got, held.finish())
 }
 
+/// A table of the stamp's as a request carries it.
+fn owned(table: &[(&str, &str)]) -> Vec<(String, String)> {
+    table
+        .iter()
+        .map(|(name, level)| (name.to_string(), level.to_string()))
+        .collect()
+}
+
 fn secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2569,8 +2615,11 @@ fn answered(cause: Cause) -> bool {
         Cause::Destination
         | Cause::NotInstalled
         | Cause::NotAllowed
+        | Cause::ScopeNotServed
+        | Cause::ScopeCut
         | Cause::NotServed
         | Cause::Query
+        | Cause::UnknownQuery
         | Cause::Busy
         | Cause::Supplier
         | Cause::Other => true,
@@ -2592,8 +2641,14 @@ fn answered(cause: Cause) -> bool {
 /// `newer` one alone: a stored query asked after the site has answered
 /// another of the call. Of any other request, a call's first query with it,
 /// it is a word like one nobody knows: that may be another project's gateway.
-fn upstream_fault(headers: &[(String, String)], newer: bool) -> Option<Fault> {
-    let cause = Cause::named(headers)?;
+/// `unknown-query` is said of a `stored` query alone and names it, first or not.
+fn upstream_fault(
+    headers: &[(String, String)],
+    stamp: &Stamp,
+    stored: bool,
+    newer: bool,
+) -> Option<Fault> {
+    let cause = Cause::named_for(headers, stamp)?;
     let word = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
@@ -2602,6 +2657,8 @@ fn upstream_fault(headers: &[(String, String)], newer: bool) -> Option<Fault> {
         Fault::Timeout(Sent::Maybe)
     } else if newer && word.eq_ignore_ascii_case("board") {
         Fault::Upstream(Sent::Maybe, Cause::Query)
+    } else if stored && word.eq_ignore_ascii_case("unknown-query") {
+        Fault::Upstream(Sent::Maybe, Cause::UnknownQuery)
     } else {
         Fault::Upstream(Sent::Maybe, cause)
     })
@@ -2832,6 +2889,8 @@ mod tests {
             unread: false,
             refused: false,
             out: false,
+            taken: false,
+            unknown: false,
             app: None,
             app_asked: false,
             site_said: None,
@@ -2887,6 +2946,48 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    /// The gate fills the repository's owner and name as the settings give
+    /// them, past the types a table declares for them. The count of the
+    /// longest question is never below what is sent.
+    #[test]
+    fn a_long_owner_and_name_are_sent_within_the_count() {
+        let text = "query Keep($owner: String!, $name: String!) { shed(owner: $owner, name: $name) { shedId } }";
+        let word = "n".repeat(255);
+        let var = |name: &str| (name.to_string(), Var::Instance(word.clone()));
+        let asks = |name: &str| (name.to_string(), "String!".to_string());
+        let route = Route {
+            origin: "api".to_string(),
+            method: "POST".to_string(),
+            path: "/operations".to_string(),
+            vars: vec![var("owner"), var("name")],
+            query: vec![],
+            body: Some(20480),
+            write: false,
+            idempotent: false,
+            persisted: Some(grant::Operation {
+                name: "Keep".to_string(),
+                kind: grant::Kind::Query,
+                text: text.to_string(),
+                searches: Some(Vec::new()),
+                variables: vec![asks("owner"), asks("name")],
+            }),
+        };
+        let body = br#"{"operation":"Keep","variables":{}}"#;
+        let repo = format!("{word}/{word}");
+        let sent = operation_body(
+            [&route].into_iter(),
+            Some(body),
+            Some(&repo),
+            Some(&reach()),
+        );
+        let (_, sent) = sent.expect("the gate fills it");
+        let declared = [
+            ("owner", grant::Bound::Instance(Type::Login)),
+            ("name", grant::Bound::Instance(Type::Label)),
+        ];
+        assert_eq!(sent.len(), grant::longest_body("Keep", text, &declared));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! What the crates' tests share: the helper that writes a script and then
-//! runs it, a scratch directory that removes itself, a free port, a fake
+//! runs it, a scratch directory that removes itself, a held port, a fake
 //! host that answers command lines and records them, and the runner of the
-//! `*.test.html` pages in a headless browser and of the page scripts' Node
-//! tests, and the reading of a directory's files for a pure crate. With
+//! scripts' Node tests, the way to a real Caddy, and the reading of a directory's files for a pure
+//! crate. With
 //! the `fakes` feature, the fake servers too: a factory's MCP server and a
 //! plain server that answers each path what the test gives it, and a paused
 //! clock that stands while real sockets are at work. One of each,
@@ -23,7 +23,7 @@
 //! Here the file is only ever open for writing inside the `install` child, so
 //! no fork of the test process can hold it.
 
-pub mod browser;
+mod caddy;
 #[cfg(feature = "fakes")]
 mod clock;
 pub mod fake_host;
@@ -33,18 +33,67 @@ pub mod fake_http;
 pub mod fake_mcp;
 mod keep_rules;
 pub mod node;
+#[cfg(feature = "fakes")]
+mod port;
 #[cfg(feature = "schema")]
 mod schema;
+#[cfg(feature = "fakes")]
+pub use port::Port;
 #[cfg(feature = "schema")]
 pub use schema::check;
 
+pub use caddy::{CADDY_REQUIRED, RealCaddy, real_caddy};
 #[cfg(feature = "fakes")]
 pub use clock::standing;
 pub use keep_rules::{Keeper, keeps_as_the_store_does};
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Runs the test `name` of this binary once more, in a process of its own that may
+/// open `files` files, and says false when it passed there. In that process it says
+/// true, and the test goes on. So the lower limit meets no other test, also where
+/// all run in one process.
+pub fn again_with_files(files: usize, name: &str) -> bool {
+    const CHILD: &str = "TESTING_AGAIN_WITH_FILES";
+    if std::env::var_os(CHILD).is_some_and(|n| n == name) {
+        return true;
+    }
+    let out = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("ulimit -Sn {files} && exec \"$0\" \"$@\""))
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.contains("1 passed"),
+        "{}: {said}{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    false
+}
+
+/// Lets this process open `files` files at least, for a test with many
+/// connections in a shell that allows fewer. The limit is never lowered.
+pub fn needs_files(files: usize) {
+    let limits = std::fs::read_to_string("/proc/self/limits").unwrap();
+    let line = limits
+        .lines()
+        .find_map(|l| l.strip_prefix("Max open files"));
+    let has = line.and_then(|l| l.split_whitespace().next()).unwrap();
+    if has.parse().is_ok_and(|has: usize| has < files) {
+        let me = std::process::id().to_string();
+        let set = ["--pid", &me, &format!("--nofile={files}:")];
+        let set = Command::new("prlimit").args(set).status();
+        assert!(set.unwrap().success(), "this test needs {files} open files");
+    }
+}
 
 /// A mark no other test's process carries: `test.<what>.<pid>.<n>`, `n`
 /// counting the marks this process has made. Tests put it in the
@@ -114,6 +163,68 @@ impl Drop for TestDir {
     }
 }
 
+thread_local! {
+    /// The directories [`keep`] was given on this thread.
+    static KEPT: RefCell<Vec<TestDir>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keeps `dir` until this thread ends, and removes it then: for a helper that
+/// gives a test something that names files of `dir`, such as loaded settings,
+/// and not `dir` itself. Each test has a thread of its own, so the directory
+/// lives as long as the test that asked for it, whether that passes or panics.
+/// Call it on the test's own thread, not on one the test starts. Never
+/// `std::mem::forget` a `TestDir`: nothing removes it then.
+pub fn keep(dir: TestDir) {
+    KEPT.with_borrow_mut(|kept| kept.push(dir));
+}
+
+/// Runs the test `name` of this program again in a process of its own, whose
+/// umask is `mask`, and says whether this is that run, which goes on with the
+/// test. A umask is the whole process's, so no test changes it beside others.
+pub fn under_umask(mask: &str, name: &str) -> bool {
+    const UNDER: &str = "TESTING_UNDER_UMASK";
+    let this = format!("{mask} {name}");
+    if std::env::var(UNDER).is_ok_and(|run| run == this) {
+        return true;
+    }
+    let out = Command::new("sh")
+        .args(["-c", "umask \"$1\" && shift && exec \"$@\"", "sh", mask])
+        .arg(std::env::current_exe().expect("this test"))
+        .args(["--exact", name, "--nocapture"])
+        .env(UNDER, this)
+        .output()
+        .expect("sh runs");
+    let said = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "no test {name}: {said}");
+    false
+}
+
+/// A group of the user running this test beside `mine`: a file can be given to
+/// it without root. `None` on GitHub's runners alone, whose user is in one
+/// group: the test that asks then stops, and counts as not run.
+pub fn second_group(mine: u32) -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let groups = status.lines().find_map(|l| l.strip_prefix("Groups:"));
+    let on_github = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
+    group_beside(mine, groups.unwrap_or_default(), on_github)
+}
+
+/// The first of `groups` that is not `mine`. A user in no second group is a
+/// failure, not a skip, as a tool that is not there is one to
+/// `scripts/verify.sh`; `on_github` it is a skip, which is printed.
+pub fn group_beside(mine: u32, groups: &str, on_github: bool) -> Option<u32> {
+    let mut groups = groups.split_whitespace().map(|g| g.parse().unwrap());
+    let second = groups.find(|g| *g != mine);
+    if second.is_none() {
+        let why = "the user running this test has to be in a second group: see `id -G`";
+        assert!(on_github, "{why}");
+        eprintln!("skipped: {why}");
+    }
+    second
+}
+
 /// The settings' listener certificate: the PEM the settings' adapter
 /// tests give the gateway's adapter listener as `adapter_cert`. It names
 /// `gw.example.org` exactly, the name the example's listener carries.
@@ -145,6 +256,20 @@ pub fn give_example_listener_cert(
     set(repo, &cert).expect("listener certificate: cannot set the line");
 }
 
+/// The folder `from` with all in it, copied to `to`.
+pub fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("copy_tree: cannot make a folder");
+    for e in std::fs::read_dir(from).expect("copy_tree: cannot read a folder") {
+        let e = e.expect("copy_tree: one entry");
+        let t = to.join(e.file_name());
+        if e.file_type().expect("copy_tree: one file type").is_dir() {
+            copy_tree(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), &t).expect("copy_tree: cannot copy a file");
+        }
+    }
+}
+
 /// The whole example tree copied into `repo`, which must not exist, with a
 /// readable listener certificate ([`give_example_listener_cert`], whose
 /// `set` argument this passes on). A loaded `Settings` names the files of
@@ -154,31 +279,8 @@ pub fn copy_example(
     repo: &Path,
     set: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
 ) {
-    fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).expect("copy_example: cannot make a folder");
-        for e in std::fs::read_dir(from).expect("copy_example: cannot read a folder") {
-            let e = e.expect("copy_example: one entry");
-            let t = to.join(e.file_name());
-            if e.file_type().expect("copy_example: one file type").is_dir() {
-                copy(&e.path(), &t);
-            } else {
-                std::fs::copy(e.path(), &t).expect("copy_example: cannot copy a file");
-            }
-        }
-    }
-    copy(example, repo);
+    copy_tree(example, repo);
     give_example_listener_cert(repo, set);
-}
-
-/// A port on 127.0.0.1 that was free a moment ago, for a program under test
-/// to listen on. Another process can take it before the program binds it, so
-/// a test that starts a server on it retries on a new port when the start
-/// fails.
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("free_port: cannot bind 127.0.0.1:0")
-        .port()
 }
 
 /// `body` at `path`, mode 0755, ready to run.

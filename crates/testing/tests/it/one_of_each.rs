@@ -1,4 +1,4 @@
-//! The crates' tests use this crate's scratch directory, free port and fake
+//! The crates' tests use this crate's scratch directory, held port and fake
 //! servers, not private copies of them: a copy drifts, and the last one that
 //! forgot to remove its directory filled a runner's `/tmp`.
 
@@ -80,6 +80,33 @@ fn no_test_builds_its_own_temp_path() {
     assert!(copies.is_empty(), "use testing::TestDir: {copies:?}");
 }
 
+/// The names of the scratch directories `text` forgets: nothing removes one
+/// then, and a run of one test program left a thousand of them. It sees the
+/// shape they had, a `let` of a `TestDir::new` and a forget of that name.
+fn forgotten_dirs(text: &str) -> Vec<&str> {
+    let made: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("TestDir::new("))
+        .filter_map(|l| l.trim_start().strip_prefix("let ")?.split_once(" = "))
+        .map(|(name, _)| name)
+        .collect();
+    text.lines()
+        .filter_map(|l| l.split_once("mem::forget(")?.1.split_once(')'))
+        .map(|(name, _)| name)
+        .filter(|name| made.contains(name))
+        .collect()
+}
+
+#[test]
+fn no_test_forgets_a_scratch_directory() {
+    let left: Vec<String> = test_sources()
+        .iter()
+        .filter(|(_, text)| !forgotten_dirs(text).is_empty())
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    assert!(left.is_empty(), "use testing::keep: {left:?}");
+}
+
 #[test]
 fn no_test_declares_its_own_free_port() {
     let copies: Vec<String> = test_sources()
@@ -94,7 +121,18 @@ fn no_test_declares_its_own_free_port() {
         })
         .map(|(path, _)| path.display().to_string())
         .collect();
-    assert!(copies.is_empty(), "use testing::free_port: {copies:?}");
+    assert!(copies.is_empty(), "use testing::Port: {copies:?}");
+}
+
+#[test]
+fn no_test_finds_a_real_caddy_by_itself() {
+    let by_hand = concat!("Command::new(", "\"caddy\")");
+    let copies: Vec<String> = test_sources()
+        .iter()
+        .filter(|(_, text)| text.contains(by_hand))
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    assert!(copies.is_empty(), "use testing::real_caddy: {copies:?}");
 }
 
 /// A line that pulls in a test file of another crate, the way the fakes were
@@ -167,6 +205,13 @@ fn the_check_sees_a_copy() {
     assert!(!builds_a_temp_path(
         "        assert!(parent.starts_with(std::env::temp_dir()));"
     ));
+    assert_eq!(
+        forgotten_dirs("    let d = testing::TestDir::new(\"x\");\n    std::mem::forget(d);"),
+        ["d"]
+    );
+    assert!(
+        forgotten_dirs("    let d = TestDir::new(\"x\");\n    std::mem::forget(s);").is_empty()
+    );
     assert!(includes_another_crate_s_test(
         "#[path = \"../../mcp/tests/fake/mod.rs\"]"
     ));

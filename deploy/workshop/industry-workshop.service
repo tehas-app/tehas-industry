@@ -8,20 +8,20 @@
 # itself, carrying the user's name in an Environment= line. It stops with 78
 # on a missing or malformed setting and is started again, so a fix that
 # arrives with the settings pull is picked up. pi reaches the models through
-# the relay, which holds the gateway key, and so does the assistant in the
-# ticket chat. pi does not run as millwright: each session is asked of the
-# agent's socket and runs in a unit of its own, as the agent's user.
+# the relay, which holds the gateway key. pi does not run as millwright: each
+# session is asked of the agent's socket and runs in a unit of its own, as
+# the agent's user.
 [Unit]
 Description=industry-workshop: a millwright per factory, the chat and the landing page
-After=network-online.target industry-workshop-relay.service industry-agent.socket
-Wants=network-online.target industry-workshop-relay.service industry-agent.socket
+After=network-online.target industry-workshop-relay.service
+Wants=network-online.target industry-workshop-relay.service
 
 [Service]
 # serve starts as root, reads the sign-in from @KEYS@, and becomes
 # millwright before anything else runs: it sets these itself, as systemd
 # would for a unit naming its user.
 Environment=HOME=/home/millwright USER=millwright LOGNAME=millwright
-ExecStart=/usr/local/bin/industry-workshop serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --keys @KEYS@ --user millwright --pi /usr/local/bin/pi --gate gate --relay http://@RELAY_LISTEN@ --agent @AGENT_SOCKET@ --memory @AGENT_MEMORY@
+ExecStart=/usr/local/bin/industry-workshop serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --keys @KEYS@ --user millwright --pi /usr/local/bin/pi --gate gate --agent @AGENT_SOCKET@ --memory @AGENT_MEMORY@
 # The default of 1024 gives the web server 256 connections. Its 384, of three
 # files each, and the 256 kept for the rest of its work need 1408; this leaves
 # 640 more.
@@ -32,6 +32,9 @@ RestartSec=30
 # reads what it writes meanwhile. Sent to pi too, pi writes into a pipe
 # whose reader is gone and dies on EPIPE. What is left at the end is killed.
 KillMode=mixed
+# Longer than industry-workshop takes to end: 5 seconds for pi, twice at most,
+# then 75 for work already begun. Named here, since a host can set another default.
+TimeoutStopSec=90
 
 [Install]
 WantedBy=multi-user.target

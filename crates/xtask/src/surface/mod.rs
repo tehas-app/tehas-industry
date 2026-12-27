@@ -1,5 +1,5 @@
 //! `cargo xtask surface` writes the surface list of the line this tree is
-//! on: `api/surface-2.2.txt` here, every public name of industry 2.2, one
+//! on: `api/surface-2.3.txt` here, every public name of industry 2.3, one
 //! per line with its kind first, sorted. The line is the `major.minor` of
 //! the version in `crates/industry/Cargo.toml`, and [`file`] names each
 //! line's list; a tree on a line the tool has no list for stops. Once a
@@ -7,7 +7,8 @@
 //! line writes it. The list of 2.0,
 //! `api/surface-2.0.txt`, is what industry 2.0 released, kept and never
 //! written again; `api/surface-2.1-departures.txt` names, by hand, each of
-//! its names 2.1 removes (#2263). It reads them
+//! its names 2.1 removes (#2263), and `api/surface-2.3-departures.txt` each
+//! name of 2.2's list 2.3 removes (#3127). It reads them
 //! from the code: the two usage texts, the settings crate's file structs,
 //! the routes of the servers' handlers, the consts that name labels,
 //! markers, secrets and feature words, the milestone name lists and the
@@ -48,6 +49,9 @@ pub const FILE_2_1: &str = "api/surface-2.1.txt";
 /// The surface list of the 2.2 line.
 pub const FILE_2_2: &str = "api/surface-2.2.txt";
 
+/// The surface list of the 2.3 line.
+pub const FILE_2_3: &str = "api/surface-2.3.txt";
+
 /// The manifest whose version names the line this tree releases: the
 /// version industry's releases carry.
 const INDUSTRY_MANIFEST: &str = "crates/industry/Cargo.toml";
@@ -86,6 +90,7 @@ pub fn file(minor: &str) -> Option<&'static str> {
     match minor {
         "2.1" => Some(FILE_2_1),
         "2.2" => Some(FILE_2_2),
+        "2.3" => Some(FILE_2_3),
         _ => None,
     }
 }
@@ -97,6 +102,13 @@ const OBEYA_SAYS: &str = "crates/workshop-sync/src/obeya/says.rs";
 /// line the file describes, the rest names the tool that writes the file
 /// and the law that checks it.
 fn header(minor: &str) -> String {
+    let law = match minor {
+        "2.1" | "2.2" => "from the code without its line in api/surface-2.1-departures.txt.",
+        _ => {
+            "from the code without its line in api/surface-2.1-departures.txt or in\n\
+             # api/surface-2.3-departures.txt."
+        }
+    };
     format!(
         "\
 # The public surface of industry {minor}: one name per line, its kind first.
@@ -104,7 +116,7 @@ fn header(minor: &str) -> String {
 # docs/contract.md says what each kind means, what is internal and what is
 # building. crates/xtask/tests/it/surface.rs fails when this file is not
 # what the generator writes, and when a name of api/surface-2.0.txt is gone
-# from the code without its line in api/surface-2.1-departures.txt.
+# {law}
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 "
@@ -123,7 +135,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 69] = [
+pub const NOT_PUBLIC: [(&str, Why); 82] = [
     // What industry-pull.service runs when git stopped its pull: the unit is
     // written by the same release, and nobody else calls it.
     ("command industry settings finish-pull", Why::Internal),
@@ -131,11 +143,18 @@ pub const NOT_PUBLIC: [(&str, Why); 69] = [
         "flag industry settings finish-pull --checkout",
         Why::Internal,
     ),
+    // What an upgrade asks of the release it puts in place.
+    ("command industry workshop lock", Why::Internal),
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
     ("command industry om intake", Why::Building),
     ("flag industry om intake *", Why::Building),
+    // Plugins (#3232): no factory gets one until a vendored kit reads them.
+    ("command industry plugin", Why::Building),
+    ("command industry plugin disable", Why::Building),
+    ("command industry plugin list", Why::Building),
+    ("flag industry plugin *", Why::Building),
     ("section factory.toml [om]", Why::Building),
     ("setting factory.toml [om] *", Why::Building),
     // tehas's `tehas plugin skills --json` (api/plugin-skills.schema.json)
@@ -167,6 +186,13 @@ pub const NOT_PUBLIC: [(&str, Why); 69] = [
     ("factory-api struct AdapterRow", Why::Building),
     ("factory-api field AdapterRow::*", Why::Building),
     ("factory-api method AdapterRow::*", Why::Building),
+    ("factory-api fn plugin_take_args", Why::Building),
+    ("factory-api struct RunningPlugin", Why::Building),
+    ("factory-api field RunningPlugin::*", Why::Building),
+    ("factory-api method RunningPlugin::*", Why::Building),
+    ("factory-api struct PluginStand", Why::Building),
+    ("factory-api field PluginStand::*", Why::Building),
+    ("factory-api method PluginStand::*", Why::Building),
     ("factory-api enum AdapterState", Why::Building),
     ("factory-api * AdapterState::*", Why::Building),
     (
@@ -186,6 +212,9 @@ pub const NOT_PUBLIC: [(&str, Why); 69] = [
     ("factory-api fn history_after", Why::Internal),
     ("factory-api fn history_all", Why::Internal),
     ("factory-api fn start_args", Why::Internal),
+    // The hop from 2.1 (xtask) runs the signed release's `status` on a
+    // made-up host: a host step, like the rest of this group.
+    ("factory-api fn status_args", Why::Internal),
     ("factory-api method OrderSet::args", Why::Internal),
     ("factory-api fn factory::update_args", Why::Internal),
     ("factory-api fn factory::update_check_args", Why::Internal),
@@ -1054,19 +1083,20 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     ));
     // The door's name header (#2261) is the annex module's const too, and
     // so is the header each of its answers says the served APIs in (#2226).
-    for name in ["ANNEX_HEADER", "APIS_HEADER"] {
+    // The header a page's press names its person in is there too (#3129).
+    for name in ["ANNEX_HEADER", "APIS_HEADER", "LOGIN_HEADER"] {
         all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
     }
     // The relay of an annex's framed views (#2586): the framed version and
     // the relay's word are the annex module's, as the door's other words
-    // are, and the method a write names is the relay route's own.
+    // are, and the method a write names and the factory an annex is told are
+    // the relay route's own.
     for name in ["FRAMED_HEADER", "RELAY_HEADER"] {
         all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
     }
-    all.insert(format!(
-        "header {}",
-        code.str_const(RELAY, "METHOD_HEADER")?
-    ));
+    for name in ["METHOD_HEADER", "FACTORY_HEADER"] {
+        all.insert(format!("header {}", code.str_const(RELAY, name)?));
+    }
     Ok(())
 }
 

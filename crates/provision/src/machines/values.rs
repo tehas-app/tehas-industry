@@ -53,6 +53,11 @@ pub struct GuestFile {
     pub path: GuestPath,
     pub owner: Option<Owner>,
     pub mode: Option<Mode>,
+    /// As [`Run::alone`], for a user's file.
+    pub alone: bool,
+    /// Not written while a `tehas setup` is at work
+    /// ([`OfSetup::After`]).
+    pub after_setup: bool,
 }
 
 /// Where a file put from a body goes, whose it is and its mode, both of
@@ -62,6 +67,8 @@ pub struct PutFile {
     pub path: GuestPath,
     pub owner: Owner,
     pub mode: Mode,
+    /// As [`Run::alone`].
+    pub alone: bool,
 }
 
 /// A machine's size: CPUs and memory, each at least 1.
@@ -242,6 +249,15 @@ pub enum RootUsage {
     NotKnown,
 }
 
+/// What one look at a machine's state says of its root disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootDisk {
+    pub used: RootUsage,
+    /// Whether the same state says that the machine is stopped. Any other
+    /// word, or none, is not that.
+    pub stopped: bool,
+}
+
 /// A machine's own network device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Nic {
@@ -325,7 +341,8 @@ pub enum Who {
 /// What of a run's output is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keep {
-    /// Its output, and the first line of its standard error.
+    /// Its output, and the first line of its standard error; of a factory's
+    /// `tehas`, the line that says why it ended.
     FirstLine,
     /// The same, with neither read further than one byte past so many: a run
     /// that prints more is ended there.
@@ -334,6 +351,16 @@ pub enum Keep {
     LastLine,
     /// Everything reaches the terminal, and nothing is kept.
     Stream,
+}
+
+/// How a run stands to a `tehas setup` in the same machine, which may outlive
+/// the command that began it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfSetup {
+    /// It is one: as long as it runs itself, no other one begins.
+    Is,
+    /// It is refused while one is at work, and does nothing then.
+    After,
 }
 
 /// One command in a machine.
@@ -349,12 +376,16 @@ pub struct Run {
     /// is sent a TERM, then killed [`GUEST_KILL_AFTER`] later, and reads as
     /// [`super::Ended::GuestLimit`].
     pub guest_limit: Option<Duration>,
+    /// It waits in the machine for the end of any other such step of the same
+    /// user, one whose caller on the host is gone among them.
+    pub alone: bool,
+    pub setup: Option<OfSetup>,
     pub keep: Keep,
 }
 
 impl Run {
-    /// `cmd` as `who`, kept as a question is: its output and the first line
-    /// of its standard error, within `within`.
+    /// `cmd` as `who`, kept as a question is ([`Keep::FirstLine`]), within
+    /// `within`.
     pub fn new(who: Who, cmd: GuestCommand, within: Duration) -> Run {
         Run {
             who,
@@ -364,6 +395,8 @@ impl Run {
             stdin: None,
             within: Bound::Within(within),
             guest_limit: None,
+            alone: false,
+            setup: None,
             keep: Keep::FirstLine,
         }
     }
@@ -413,13 +446,16 @@ impl Ran {
     }
 }
 
-/// A note industry keeps on a factory's machine, its own record of it.
+/// A note industry keeps on a machine, its own record of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Note {
     /// Held on purpose by a person, and why.
     Hold,
     /// The drain it holds is an upgrade's.
     Drain,
+    /// The machine is the container of the annex it names, given at its
+    /// launch and by nothing else ([`Kind::Annex`]).
+    Annex,
     /// Which release's install was begun on it, and whether it ended.
     Install,
 }
@@ -430,11 +466,14 @@ pub enum Force {
     Yes,
 }
 
-/// A factory's machine runs its own containers; a service container none.
+/// A factory's machine runs its own containers; a service container none. The
+/// container of an annex the settings register carries [`Note::Annex`], its
+/// name, from its launch on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Factory,
     Service,
+    Annex,
 }
 
 /// What a machine is launched with.

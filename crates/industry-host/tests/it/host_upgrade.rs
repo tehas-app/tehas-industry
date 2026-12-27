@@ -23,18 +23,7 @@ use tehas_ports::fake::{CodeHostOp, Fault, Op};
 /// fail these tests. industry's host::cli gives it `industry::version()`.
 const CURRENT: &str = "1.2.3";
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), t).unwrap();
-        }
-    }
-}
+use testing::copy_tree as copy;
 
 pub(crate) fn host() -> (testing::TestDir, Layout, Host) {
     let r = testing::TestDir::new("industry-upgrade");
@@ -143,7 +132,7 @@ pub(crate) fn release_package_bytes(h: &Host, tag: &str, tarball: &[u8]) {
 /// The members [`release_package`] carries for `tag`: the host's programs
 /// and the release's millwright skill, of the flat shape or the one-top-
 /// folder shape the tag's shape is.
-fn release_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
+pub(crate) fn release_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
     let top = provision::layout::release_is_new(tag).then(|| provision::layout::top_folder(tag));
     let at = |n: &str| match &top {
         Some(t) => format!("{t}/bin/{n}"),
@@ -466,6 +455,20 @@ fn settings_with_obeya_taken_out_upgrade_with_the_2_0_key_left() {
         !h.ran("systemd-creds encrypt"),
         "the secrets are not written: {:#?}",
         h.calls.borrow()
+    );
+}
+
+/// What the new release's check notes and passes, such as a plugin whose
+/// repository gave no answer, is said by the upgrade (#3232).
+#[test]
+fn an_upgrade_says_the_notes_of_the_check_that_passed() {
+    let (_r, l, h) = host();
+    h.answer_containing("settings check", 0, "industry: plugin notes: it stands\n");
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter().any(|s| s == "plugin notes: it stands"),
+        "{said:#?}"
     );
 }
 
@@ -997,8 +1000,14 @@ fn no_value_shown(h: &Host, said: &[String], e: Option<&str>) {
 fn the_way_back_to_the_old_names_writes_them_first() {
     let (_r, l, h) = host();
     h.answer("systemd-creds decrypt", 0, &new_names_only());
+    let had = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (at, to) = (l.clone(), had.clone());
+    h.does("encrypt --name=industry.env", move || {
+        to.set(locks_held(&at, "industry.env")[2]);
+    });
     let (done, said) = back_to(&h, &l, OLD_NAMES_ONLY);
     done.unwrap();
+    assert!(had.get(), "another change could come in between");
     let written = h
         .input_text("systemd-creds encrypt --name=industry.env")
         .expect("the shared layer was written");
@@ -1060,6 +1069,52 @@ fn the_way_back_stops_with_nothing_changed_when_the_old_names_cannot_be_written(
     );
     assert!(!said.iter().any(|s| s.starts_with("settings rewritten")));
     no_value_shown(&h, &said, Some(&e));
+}
+
+/// The secrets change while the way back waits for its turn on them: the old
+/// names are written beside what that change wrote.
+#[test]
+fn the_old_names_are_written_beside_a_change_that_came_first() {
+    let (_r, l, h) = host();
+    h.answer("systemd-creds decrypt", 0, &new_names_only());
+    released(&h, OLD_NAMES_ONLY);
+    table_as_two_one_reads_it(&l);
+    let at = l
+        .names_lock()
+        .with_file_name("industry-secrets-industry.env.lock");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let mut held = Some(files::Lock::new().take_as(&at, "industry").unwrap());
+    let mut waited = false;
+    let (done, _) = files::paused(|| {
+        run(
+            &h,
+            &l,
+            RUNNING_2_2,
+            Some(OLD_NAMES_ONLY),
+            true,
+            signed,
+            &mut |s: &str| {
+                if s.starts_with("waiting for the change at work on industry.env") {
+                    waited = true;
+                    let theirs = format!("{}THEIRS=t\n", new_names_only());
+                    h.answer("systemd-creds decrypt", 0, &theirs);
+                    held.take();
+                }
+            },
+        )
+    });
+    done.unwrap();
+    assert!(waited, "the way back did not wait");
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    let has = |name| settings::envfile::value_of(&written, name);
+    assert_eq!(
+        has("THEIRS").as_deref(),
+        Some("t"),
+        "the other change is lost"
+    );
+    assert!(has("INDUSTRY_GITHUB_CLIENT_ID").as_deref() == Some(CLIENT_ID));
 }
 
 /// An old name that holds another value than the new one is given the new
@@ -1681,7 +1736,7 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
     // waiting, and the host's wait is the bring-up's bound.
     assert!(
         line.starts_with(&format!(
-            "systemd-run --unit={BRING_UP_UNIT} -p RuntimeMaxSec=7110 --pipe --wait "
+            "systemd-run --unit={BRING_UP_UNIT} -p RuntimeMaxSec=8910 --pipe --wait "
         )),
         "{line}"
     );
@@ -1697,10 +1752,354 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
     );
 }
 
+/// The release now in place answers that its `workshop create` takes the lock
+/// of `at`, in place of the one that stands for the workshop's container.
+fn takes_the_lock(h: &Host, at: &Path) {
+    let said = format!("{}\n", at.display());
+    h.answer_containing("bin/industry workshop lock", 0, &said);
+}
+
+/// While a `workshop create` is at work an upgrade stops with the host as it
+/// was. One at work keeps the container from before the swap, or the way back.
+/// Where the release's own `create` takes the same lock, it has it from there
+/// on, and is told to wait for its turn. Where that release does not say so,
+/// the upgrade keeps it until that `create` has ended, since an unset in between
+/// would find no copy of a key that is written after it.
+#[test]
+fn an_upgrade_and_a_create_are_never_at_work_together() {
+    use service_containers::workshop::{Stop, WAITS, alone, lock_file};
+    let bring_up = "bring the workshop's container up to date";
+    for tag in ["v9.0.0", "v1.0.0"] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        let create = alone(&l, "workshop create");
+        assert!(create.is_ok());
+        let before = std::fs::read(l.bin().join("industry")).ok();
+        let e = run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap_err();
+        assert!(e.contains("at work on the workshop's container"), "{e}");
+        assert!(e.contains("industry workshop create, process "), "{e}");
+        assert_eq!(std::fs::read(l.bin().join("industry")).ok(), before);
+        assert!(workshop_create_line(&h).is_none());
+        assert_eq!(program_taken_down(&h), 0);
+        assert!(h.port().never(|c| matches!(c, Call::Exec(..))));
+        let calls = h.calls.borrow();
+        assert!(!calls.iter().any(|c| c.contains(".prev")), "{calls:#?}");
+        let another = Path::new("/run/another.lock");
+        for says in [None, Some(another), Some(Path::new(""))] {
+            // Its lines, each with who had the container.
+            let (_r, l, h) = host();
+            with_workshop_settings(&l);
+            containers(&h, &["workshop"]);
+            let ours = lock_file(&l);
+            let same = says == Some(Path::new(""));
+            if let Some(at) = says {
+                takes_the_lock(&h, if same { &ours } else { at });
+            }
+            let mut said = Vec::new();
+            run(&h, &l, CURRENT, Some(tag), true, signed, &mut |s: &str| {
+                let had = match alone(&l, "workshop create") {
+                    Ok(_) => false,
+                    Err(Stop::Failed(why)) => why.contains(": industry upgrade, process "),
+                    Err(Stop::Settings(why)) => panic!("{why}"),
+                };
+                said.push((s.to_owned(), had));
+            })
+            .unwrap();
+            let first = said.iter().position(|(_, had)| *had).unwrap();
+            let end = said.iter().position(|(s, _)| s == bring_up).unwrap();
+            assert!(said[first..end].iter().all(|(_, had)| *had), "{said:#?}");
+            assert!(
+                said[end..].iter().all(|(_, had)| *had != same),
+                "{says:?}: {said:#?}"
+            );
+            assert!(alone(&l, "workshop create").is_ok(), "it ended");
+            let line = workshop_create_line(&h).unwrap();
+            let waits = line.contains(&format!(" --setenv={WAITS}=1 "));
+            assert_eq!(waits, same, "{line}");
+            for held in ["keep", "upgraded to"] {
+                let at = said.iter().position(|(s, _)| s.starts_with(held));
+                assert!(at.is_some_and(|at| at >= first && at < end), "{said:#?}");
+            }
+        }
+    }
+}
+
+/// Another run that comes between the upgrade and the `workshop create` it starts
+/// is waited for: that create says so, and has the container after it.
+#[test]
+fn a_run_between_an_upgrade_and_its_create_is_waited_for() {
+    use service_containers::workshop::{Alone, alone, in_turn, lock_file};
+    use std::sync::{Arc, Mutex};
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    takes_the_lock(&h, &lock_file(&l));
+    let between: Arc<Mutex<Option<Alone>>> = Arc::default();
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (theirs, words, at) = (Arc::clone(&between), Arc::clone(&said), l.clone());
+    let waits = service_containers::workshop::WAITS;
+    h.does(&format!(" --setenv={waits}=1 "), move || {
+        let long = Duration::from_secs(120);
+        let held = in_turn(&at, "workshop create", long, &mut |line| {
+            words.lock().unwrap().push(line.to_owned());
+            assert!(theirs.lock().unwrap().take().is_some(), "nobody was there");
+        });
+        assert!(held.is_ok());
+    });
+    run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        true,
+        signed,
+        &mut |s: &str| {
+            if s == "bring the workshop's container up to date" {
+                *between.lock().unwrap() = Some(alone(&l, "secrets unset").unwrap());
+            }
+        },
+    )
+    .unwrap();
+    let said = said.lock().unwrap();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].contains("industry secrets unset, process "),
+        "{said:#?}"
+    );
+}
+
+/// Every file under `dir`, and every link, with what it holds, but for the locks
+/// of an upgrade.
+fn all_of(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let at = entry.unwrap().path();
+        if at.is_symlink() {
+            let to = std::fs::read_link(&at).unwrap();
+            all.insert(at, to.into_os_string().into_encoded_bytes());
+        } else if at.is_dir() {
+            all.insert(at.clone(), Vec::new());
+            all.extend(all_of(&at));
+        } else if !at.to_string_lossy().contains("/run/industry-upgrade") {
+            all.insert(at.clone(), std::fs::read(&at).unwrap());
+        }
+    }
+    all
+}
+
+/// An upgrade that a person starts while another is at work: refused, with
+/// nothing asked of anybody and nothing changed.
+fn a_second_is_refused(l: &Layout, holder: &str) {
+    let h = Host::default();
+    let before = all_of(&l.root);
+    let mut said = Vec::new();
+    let done = run(
+        &h,
+        l,
+        CURRENT,
+        Some("v9.0.0"),
+        true,
+        signed,
+        &mut |s: &str| {
+            said.push(s.to_owned());
+        },
+    );
+    let why = done.unwrap_err();
+    let named = format!("on this host: {holder}, process {}.", std::process::id());
+    assert!(why.starts_with("another upgrade is at work "), "{why}");
+    assert!(why.contains(&named), "{why}");
+    assert!(all_of(&l.root) == before, "it changed a file");
+    assert!(h.calls.borrow().is_empty(), "{:#?}", h.calls.borrow());
+    assert!(h.port().calls().is_empty() && h.2.asked().is_empty());
+    assert!(said.is_empty(), "{said:#?}");
+}
+
+/// The two locks of an upgrade are free.
+fn the_next_may_begin(l: &Layout) {
+    for name in ["industry-upgrade.lock", "industry-upgrade-folder.lock"] {
+        let at = l.names_lock().with_file_name(name);
+        assert!(files::Lock::new().take(&at).is_ok(), "{name}");
+    }
+}
+
+/// One upgrade at a time, from before its first change to its end, forward, on
+/// the way back and where it puts the release of before back.
+#[test]
+fn a_second_upgrade_changes_nothing() {
+    for (tag, fails) in [("v9.0.0", false), ("v1.0.0", false), ("v9.0.0", true)] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        if fails {
+            h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+        }
+        let mut lines = 0;
+        let done = run(&h, &l, CURRENT, Some(tag), true, signed, &mut |_: &str| {
+            lines += 1;
+            a_second_is_refused(&l, "industry upgrade");
+        });
+        assert_eq!(done.is_err(), fails, "{tag}: {done:?}");
+        assert!(lines > 10, "{tag}: {lines}");
+        the_next_may_begin(&l);
+    }
+}
+
+/// Where the new release's own program finishes the upgrade, it goes on beside
+/// the one that waits for it. A second upgrade is refused before the hand-over,
+/// all through it, and until the first has ended. A release that knows no lock
+/// may be the one it is handed to, and is as much alone.
+#[test]
+fn a_second_upgrade_beside_a_hand_over_changes_nothing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for knows in [true, false] {
+        let (_r, l, h) = host();
+        let toml = l.settings().join("industry.toml");
+        let readable = std::fs::read_to_string(&toml).unwrap();
+        with_an_unknown_table(&l);
+        h.answer_containing("settings check", 0, "");
+        let went = std::sync::Arc::new(AtomicUsize::new(0));
+        let (at, lines) = (l.clone(), std::sync::Arc::clone(&went));
+        h.does(" upgrade --continue ", move || {
+            a_second_is_refused(&at, "industry upgrade");
+            if !knows {
+                lines.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            std::fs::write(&toml, &readable).unwrap();
+            stand_unpack(&at, "v9.0.0");
+            let child = Host::default();
+            child.answer("systemd-creds decrypt", 0, &app_secrets());
+            let from = format!("v{CURRENT}");
+            carry_on(
+                &child,
+                &at,
+                &unpacked(&at),
+                "v9.0.0",
+                &from,
+                &mut |_: &str| {
+                    lines.fetch_add(1, Ordering::Relaxed);
+                    a_second_is_refused(&at, "industry upgrade");
+                },
+            )
+            .unwrap();
+            a_second_is_refused(&at, "industry upgrade");
+        });
+        let mut said = 0;
+        run(
+            &h,
+            &l,
+            CURRENT,
+            Some("v9.0.0"),
+            true,
+            signed,
+            &mut |_: &str| {
+                said += 1;
+                a_second_is_refused(&l, "industry upgrade");
+            },
+        )
+        .unwrap();
+        assert!(said > 3 && went.load(Ordering::Relaxed) > 0);
+        the_next_may_begin(&l);
+    }
+}
+
+/// The new release's program is as much alone where nobody holds a lock for it:
+/// the release that handed it the upgrade takes none, or was killed meanwhile.
+/// It takes nobody's word that it may go on beside an upgrade that has not
+/// handed it the folder.
+#[test]
+fn the_program_that_finishes_an_upgrade_is_alone_by_itself() {
+    let (_r, l, h) = host();
+    stand_unpack(&l, "v9.0.0");
+    let mut lines = 0;
+    carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut |_: &str| {
+        lines += 1;
+        a_second_is_refused(&l, "industry upgrade --continue");
+    })
+    .unwrap();
+    assert!(lines > 3, "{lines}");
+    the_next_may_begin(&l);
+
+    let (_r, l, h) = host();
+    let mut tried = false;
+    run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        true,
+        signed,
+        &mut |_: &str| {
+            if !tried && unpacked(&l).is_file() {
+                tried = true;
+                let before = all_of(&l.root);
+                let other = Host::default();
+                let done = carry_on(&other, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet());
+                let why = done.unwrap_err();
+                assert!(why.starts_with("another upgrade is at work "), "{why}");
+                assert!(all_of(&l.root) == before && other.calls.borrow().is_empty());
+            }
+        },
+    )
+    .unwrap();
+    assert!(tried);
+}
+
+/// Which locks some run has, in the order they are taken: an upgrade's, the
+/// container's, `layer`'s, the one of the proxy's names and the rows'.
+fn locks_held(l: &Layout, layer: &str) -> [bool; 5] {
+    let names = l.names_lock();
+    let rows = provision::rows_file(l).with_extension("lock");
+    std::fs::create_dir_all(rows.parent().unwrap()).unwrap();
+    [
+        names.with_file_name("industry-upgrade.lock"),
+        service_containers::workshop::lock_file(l),
+        names.with_file_name(format!("industry-secrets-{layer}.lock")),
+        names,
+        rows,
+    ]
+    .map(|at| matches!(files::Lock::new().take(&at), Err(files::Locked::Held(_))))
+}
+
+/// An upgrade that finds a secret no release reads any more takes it out of
+/// both layers the workshop reads while it has the container, and is not in its
+/// own way: it has its own lock, the container's and that layer's then, and not
+/// yet the ones of the proxy's names and of the rows, which come after them.
+#[test]
+fn an_upgrade_unsets_a_secret_while_it_has_the_container() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    let toml = l.settings().join("industry.toml");
+    std::fs::write(&toml, as_1_x(&std::fs::read_to_string(&toml).unwrap())).unwrap();
+    let held = format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets());
+    h.answer("systemd-creds decrypt", 0, &held);
+    let locks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    for layer in ID_LAYERS {
+        let (at, to) = (l.clone(), locks.clone());
+        h.does(&format!("encrypt --name={layer}"), move || {
+            to.borrow_mut().push(locks_held(&at, layer));
+        });
+    }
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert_eq!(
+        locks.take(),
+        [[true, true, true, false, false]; ID_LAYERS.len()]
+    );
+    for layer in ID_LAYERS {
+        let line = format!("INDUSTRY_GITHUB_APP_ID removed from {layer}");
+        assert!(said.contains(&line), "{layer}: {said:#?}");
+    }
+    assert!(workshop_create_line(&h).is_some());
+}
+
 /// The unit the upgrade's bring-up runs as.
 const BRING_UP_UNIT: &str = "industry-upgrade-workshop.service";
-/// How long the upgrade waits for the bring-up: two hours.
-const BRING_UP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+/// How long the upgrade waits for the bring-up: two hours, and the half hour
+/// that it may wait for its turn.
+const BRING_UP_BOUND: Duration = Duration::from_secs(150 * 60);
 
 /// A bring-up that runs out its bound may still be running or done: the
 /// unit is told to stop, the words name it to wait for or stop, and the
@@ -1716,7 +2115,7 @@ fn a_bring_up_past_its_bound_stops_its_unit_and_names_it() {
         e,
         format!(
             "upgraded to v9.0.0, but the workshop's container did not report taking it: \
-             bring the workshop's container up to date: systemd-run: no answer in 7200s: \
+             bring the workshop's container up to date: systemd-run: no answer in 9000s: \
              it may still be running or done; {BRING_UP_UNIT} was told to stop\n\
              if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
              then sudo industry workshop create brings it up to date again"
@@ -3066,6 +3465,43 @@ fn a_good_tar_stands_the_pinned_folder_and_a_refused_fetch_leaves_none_standing(
     );
 }
 
+/// Each adapter host runs its program as a user of its own, so the folders the
+/// program is put in are open to all whatever the umask of root's shell.
+#[test]
+fn the_pinned_folder_is_open_under_a_strict_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    if !testing::under_umask(
+        "077",
+        "host_upgrade::the_pinned_folder_is_open_under_a_strict_umask",
+    ) {
+        return;
+    }
+    let d = testing::TestDir::new("industry-placing-umask");
+    let l = Layout::under(&d);
+    let names = member_names();
+    let bodies: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|n| (n.as_str(), b"the member" as &[u8]))
+        .collect();
+    let mut pin_text = "tag v9.9.9\n".to_owned();
+    for (name, body) in &bodies {
+        pin_text.push_str(&format!("file {} libexec/{name}\n", sha(body)));
+    }
+    let pin = industry_host::adapter::parse_pin(&pin_text).unwrap();
+    let tar = d.join("adapter.tar");
+    std::fs::write(&tar, adapter_tar(&bodies)).unwrap();
+    industry_host::adapter::place_program(&l, &pin, Some(&tar), None, &mut |_| {}).unwrap();
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    let above = [dir.as_path(), dir.parent().unwrap()];
+    let members = names.iter().map(|n| dir.join(n));
+    let closed: Vec<_> = members
+        .flat_map(|m| [m.parent().unwrap().to_owned(), m])
+        .chain(above.map(Path::to_owned))
+        .filter(|at| std::fs::metadata(at).unwrap().permissions().mode() & 0o004 == 0)
+        .collect();
+    assert!(closed.is_empty(), "closed to others: {closed:?}");
+}
+
 /// What an upgrade to `tag` said, to the error or the end.
 fn said_by(h: &Host, l: &Layout, tag: &str) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
@@ -4351,6 +4787,7 @@ fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
     let dir = industry_host::adapter::program_dir(&l, &pin.tag);
     for name in pin.files.keys() {
         write_member(&dir, name, b"the member");
+        set_mode(&dir.join(name), 0o644);
     }
     assert!(
         industry_host::adapter::folder_holds(&dir, &pin),
@@ -4367,6 +4804,151 @@ fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
         } else {
             assert_ne!(mode & 0o111, 0, "{name} cannot run");
         }
+    }
+}
+
+/// The mode of the file at `at`, and its inode, which a file put again has
+/// anew.
+fn mode_and_inode(at: &Path) -> (u32, u64) {
+    let meta = std::fs::symlink_metadata(at).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+    (mode & 0o7777, std::os::unix::fs::MetadataExt::ino(&meta))
+}
+
+fn set_mode(at: &Path, mode: u32) {
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    std::fs::set_permissions(at, mode).unwrap();
+}
+
+/// Whether the member `name` is read and not run.
+fn is_data(name: &str) -> bool {
+    name.ends_with(".wasm") || name.ends_with(".json")
+}
+
+/// The adapter hosts run as users of their own, so everybody can read each
+/// pinned file and run the programs once a run has gone by the folder. The
+/// files are the ones that stood, no bit of who may read, write or run is taken
+/// from one, none runs as its owner after it, the run says which it changed,
+/// and the next run changes nothing. No other source is needed.
+#[test]
+fn a_pinned_file_shut_to_the_hosts_users_is_opened_where_it_stands() {
+    let d = testing::TestDir::new("industry-adapter-shut-members");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    // Each with the mode it stands with and the one it ends with.
+    let modes = |name: &str| match is_data(name) {
+        true => [
+            (0o600, 0o644),
+            (0o640, 0o644),
+            (0o666, 0o666),
+            (0o4600, 0o644),
+        ],
+        false => [
+            (0o500, 0o555),
+            (0o744, 0o755),
+            (0o775, 0o775),
+            (0o4755, 0o755),
+        ],
+    };
+    for n in 0..4 {
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut stood = Vec::new();
+        for name in pin.files.keys() {
+            write_member(&dir, name, b"the member");
+            set_mode(&dir.join(name), modes(name)[n].0);
+            stood.push(mode_and_inode(&dir.join(name)).1);
+        }
+        let opens = n != 2;
+        for again in [false, true] {
+            let mut said = Vec::new();
+            let mut say = |l: &str| said.push(l.to_owned());
+            let made =
+                industry_host::adapter::place_program(&l, &pin, None, None, &mut say).unwrap();
+            for (name, inode) in pin.files.keys().zip(&stood) {
+                let (mode, now) = mode_and_inode(&dir.join(name));
+                let (was, want) = modes(name)[n];
+                assert_eq!(mode, want, "{name} of mode {was:o} has {mode:o}");
+                assert_eq!(now, *inode, "{name} was put again");
+            }
+            let opened = |name: &String| {
+                format!(
+                    "{}: its mode is put right for the adapter hosts",
+                    dir.join(name).display()
+                )
+            };
+            let want: Vec<String> = match opens && !again {
+                true => pin.files.keys().map(opened).collect(),
+                false => Vec::new(),
+            };
+            assert_eq!(said, want);
+            assert_eq!(
+                made,
+                opens && !again,
+                "the hosts are told of a change alone"
+            );
+        }
+    }
+}
+
+/// No mode is changed in a folder that is not the pin's, nor through a link:
+/// a file with other bytes, a file beside the pinned ones, a link at a
+/// member's place, and a link at the folder's.
+#[test]
+fn no_mode_is_opened_on_what_is_not_the_pins() {
+    let d = testing::TestDir::new("industry-adapter-not-the-pins");
+    let pin = law_pin(b"the member");
+    let first = pin.files.keys().next().unwrap().clone();
+    for what in [
+        "other bytes",
+        "one more",
+        "a linked member",
+        "a linked folder",
+    ] {
+        let root = d.join(what.replace(' ', "-"));
+        let l = Layout::under(&root);
+        let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+        let elsewhere = root.join("elsewhere");
+        let stands = if what == "a linked folder" {
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+            &elsewhere
+        } else {
+            &dir
+        };
+        for name in pin.files.keys() {
+            write_member(stands, name, b"the member");
+        }
+        let mut files: Vec<_> = pin.files.keys().map(|n| stands.join(n)).collect();
+        match what {
+            "other bytes" => std::fs::write(dir.join(&first), "another").unwrap(),
+            "one more" => {
+                write_member(&dir, "libexec/more", b"more");
+                files.push(dir.join("libexec/more"));
+            }
+            "a linked member" => {
+                write_member(&elsewhere, "file", b"the member");
+                std::fs::remove_file(dir.join(&first)).unwrap();
+                std::os::unix::fs::symlink(elsewhere.join("file"), dir.join(&first)).unwrap();
+                files.retain(|f| *f != dir.join(&first));
+                files.push(elsewhere.join("file"));
+            }
+            _ => {}
+        }
+        files.iter().for_each(|f| set_mode(f, 0o500));
+        // With no source here, a folder that is not taken is not put again.
+        let mut said = Vec::new();
+        let mut say = |l: &str| said.push(l.to_owned());
+        let made = industry_host::adapter::place_program(&l, &pin, None, None, &mut say).unwrap();
+        assert!(!made, "{what}: {said:?}");
+        for f in &files {
+            let mode = mode_and_inode(f).0;
+            assert_eq!(mode, 0o500, "{what}: {} has {mode:o}", f.display());
+        }
+        assert!(
+            said.iter().all(|l| l.contains("no adapter files here yet")),
+            "{what}: {said:?}"
+        );
     }
 }
 
@@ -4695,7 +5277,19 @@ impl Release {
     /// Its package in the new shape: each program holds the tag, so the
     /// host says which release stands, and the adapter folder its files.
     fn package(&self) -> Vec<u8> {
+        self.package_of(release_members(self.tag))
+    }
+
+    /// [`Release::package`] of a release that has no `program`.
+    fn package_without(&self, program: &str) -> Vec<u8> {
         let mut made = release_members(self.tag);
+        let whole = made.len();
+        made.retain(|(name, _, _)| !name.ends_with(&format!("/bin/{program}")));
+        assert_eq!(made.len(), whole - 1, "{program} was not in the package");
+        self.package_of(made)
+    }
+
+    fn package_of(&self, mut made: Vec<(String, Vec<u8>, u32)>) -> Vec<u8> {
         for (name, bytes, _) in &mut made {
             if name.contains("/bin/") {
                 *bytes = self.tag.as_bytes().to_vec();
@@ -4746,9 +5340,13 @@ impl Standing<'_> {
     /// The upgrade from the release in place to `tag`, as `industry
     /// upgrade --force` runs it.
     fn upgrade(&self, tag: &str) -> Result<(), String> {
+        self.upgrade_saying(tag, &mut quiet())
+    }
+
+    fn upgrade_saying(&self, tag: &str, say: &mut impl FnMut(&str)) -> Result<(), String> {
         let from = in_place(self.l);
         let from = from.trim_start_matches('v');
-        run(self, self.l, from, Some(tag), true, signed, &mut quiet())
+        run(self, self.l, from, Some(tag), true, signed, say)
     }
 }
 
@@ -4908,6 +5506,705 @@ fn a_host_of_2_1_3_goes_two_releases_on_and_two_back_with_nothing_put_back() {
         s.upgrade("v2.1.3").unwrap();
         assert_eq!(in_place(&l), "v2.1.3");
         assert!(!tar.exists(), "2.1.3 reads no tar and is left none");
+    }
+}
+
+/// A program this release names and the older one does not have yet.
+const NOT_YET: &str = "industry-millwright";
+
+/// What a move of [`a_move_to_one_without_it`] left.
+struct Moved {
+    done: Result<(), String>,
+    said: Vec<String>,
+    /// The text of the host's [`NOT_YET`], and of its `.prev`.
+    program: Option<String>,
+    kept: Option<String>,
+    /// The text of each other program of a host.
+    others: Vec<(&'static str, Option<String>)>,
+    /// The host's folders, there while this is.
+    _root: testing::TestDir,
+}
+
+impl Moved {
+    /// Every other program of the host is `tag`'s.
+    fn others_are(&self, tag: &str) {
+        assert!(self.others.len() > 2, "{:?}", self.others);
+        for (name, text) in &self.others {
+            assert_eq!(text.as_deref(), Some(tag), "{name}");
+        }
+    }
+}
+
+/// A host on the second of [`two_releases`] goes to the first, which has no
+/// [`NOT_YET`]; or, with `forward`, one on the first to the second, which has
+/// none then. `first_do` is done to the host before that move.
+fn a_move_to_one_without_it(forward: bool, first_do: impl FnOnce(&Host, &Layout)) -> Moved {
+    let (root, l, h) = host();
+    let releases = two_releases(true);
+    let [first, next] = &releases;
+    let s = Standing {
+        h: &h,
+        l: &l,
+        releases: &releases,
+    };
+    upgraded_by_2_1_3(&s, first);
+    let to = if forward {
+        next
+    } else {
+        release_package_bytes(&h, next.tag, &next.package());
+        s.upgrade(next.tag).unwrap();
+        first
+    };
+    release_package_bytes(&h, to.tag, &to.package_without(NOT_YET));
+    first_do(&h, &l);
+    let mut said = Vec::new();
+    let done = s.upgrade_saying(to.tag, &mut |line: &str| said.push(line.to_owned()));
+    let text = |name: &str| std::fs::read_to_string(l.bin().join(name)).ok();
+    Moved {
+        done,
+        said,
+        program: text(NOT_YET),
+        kept: text(&format!("{NOT_YET}.prev")),
+        others: industry_host::host_programs()
+            .unwrap()
+            .into_iter()
+            .filter(|p| *p != NOT_YET)
+            .map(|p| (p, text(p)))
+            .collect(),
+        _root: root,
+    }
+}
+
+/// The host's check fails once the release is in place.
+fn check_fails(h: &Host, _: &Layout) {
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+}
+
+/// An older release has every program of its own and none that came later:
+/// the way back to it goes through, and the host is left none of those and
+/// each of its own.
+#[test]
+fn the_way_back_leaves_no_program_the_older_release_does_not_have() {
+    let moved = a_move_to_one_without_it(false, |_, _| ());
+    moved.done.as_ref().unwrap();
+    moved.others_are("v2.2.0-alpha.11");
+    assert_eq!((&moved.program, &moved.kept), (&None, &None));
+    let taken = format!("{NOT_YET}: taken away, since v2.2.0-alpha.11 does not have {NOT_YET}");
+    assert!(
+        moved.said.iter().any(|l| l.ends_with(&taken)),
+        "{:#?}",
+        moved.said
+    );
+}
+
+/// One that cannot be taken away stops nothing: the line names it, the
+/// command and what went wrong. A folder at the kept copy's place does it.
+#[test]
+fn a_program_that_cannot_be_taken_away_is_said() {
+    let moved = a_move_to_one_without_it(false, |_, l| {
+        let kept = l.bin().join(format!("{NOT_YET}.prev"));
+        let _ = std::fs::remove_file(&kept);
+        std::fs::create_dir(&kept).unwrap();
+    });
+    moved.done.as_ref().unwrap();
+    moved.others_are("v2.2.0-alpha.11");
+    let line = moved
+        .said
+        .iter()
+        .find(|l| l.contains("take it away with sudo rm -f "))
+        .unwrap_or_else(|| panic!("{:#?}", moved.said));
+    assert!(line.contains(&format!("does not have {NOT_YET}")), "{line}");
+    assert!(line.contains("directory"), "{line}");
+}
+
+/// A way back that was cut off goes through when it is run again, wherever
+/// it stood: it ends as a whole one does, and says of the program only what
+/// it did.
+#[test]
+fn a_way_back_that_was_cut_off_ends_like_a_whole_one() {
+    let taken = "taken away, since v2.2.0-alpha.11";
+    // What the cut left: which of the two files, and whether the other
+    // programs were in place already.
+    for (program, kept, swapped) in [
+        (true, false, true),
+        (true, true, true),
+        (false, true, true),
+        (false, false, true),
+        (false, true, false),
+    ] {
+        let case = format!("program {program}, kept {kept}, others in place {swapped}");
+        let moved = a_move_to_one_without_it(false, |_, l| {
+            let bin = l.bin();
+            for (name, there) in [
+                (NOT_YET.to_owned(), program),
+                (format!("{NOT_YET}.prev"), kept),
+            ] {
+                let _ = std::fs::remove_file(bin.join(&name));
+                if there {
+                    std::fs::write(bin.join(&name), "v2.2.0-alpha.12").unwrap();
+                }
+            }
+            for name in industry_host::host_programs().unwrap() {
+                if swapped && name != NOT_YET && name != "industry" {
+                    std::fs::write(bin.join(name), "v2.2.0-alpha.11").unwrap();
+                }
+            }
+        });
+        moved
+            .done
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        moved.others_are("v2.2.0-alpha.11");
+        assert_eq!((&moved.program, &moved.kept), (&None, &None), "{case}");
+        let said = moved.said.iter().any(|l| l.contains(taken));
+        assert_eq!(said, program || kept, "{case}: {:#?}", moved.said);
+    }
+}
+
+/// Where the program on the host is a link, the link goes and the file it
+/// names stays as it is.
+#[test]
+fn a_program_that_is_a_link_leaves_what_it_names() {
+    let mut names = None;
+    let moved = a_move_to_one_without_it(false, |_, l| {
+        let (at, file) = (l.bin().join(NOT_YET), l.home().join("somebody-s-file"));
+        std::fs::remove_file(&at).unwrap();
+        std::fs::write(&file, "somebody's").unwrap();
+        std::os::unix::fs::symlink(&file, &at).unwrap();
+        names = Some((at, file));
+    });
+    moved.done.as_ref().unwrap();
+    let (at, file) = names.unwrap();
+    assert!(at.symlink_metadata().is_err(), "the link is there");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "somebody's");
+    assert_eq!(moved.kept, None);
+}
+
+/// Such a program goes only once the check has passed: a way back whose
+/// check fails puts the release back with all its programs.
+#[test]
+fn a_way_back_whose_check_fails_keeps_the_program_the_older_release_lacks() {
+    let moved = a_move_to_one_without_it(false, check_fails);
+    let e = moved.done.as_ref().unwrap_err();
+    assert!(e.contains("industry-loop.service"), "{e}");
+    moved.others_are("v2.2.0-alpha.12");
+    assert_eq!(moved.program.as_deref(), Some("v2.2.0-alpha.12"));
+}
+
+/// On the way forward a release has every program this one names, so one
+/// that is missing stops the upgrade, and the release that ran is back.
+#[test]
+fn an_upgrade_to_a_release_that_lacks_a_program_stops() {
+    let moved = a_move_to_one_without_it(true, |_, _| ());
+    let e = moved.done.as_ref().unwrap_err();
+    assert!(e.contains(NOT_YET), "{e}");
+    assert!(e.contains("v2.2.0-alpha.11 is back in place"), "{e}");
+    moved.others_are("v2.2.0-alpha.11");
+    assert_eq!(moved.program.as_deref(), Some("v2.2.0-alpha.11"));
+}
+
+/// Offers `tag`'s release without the Interface's program.
+fn release_without_the_program(h: &Host, tag: &str) {
+    let mut members = release_members(tag);
+    let whole = members.len();
+    members.retain(|(n, _, _)| !n.ends_with(service_containers::workshop::PROGRAM));
+    assert_eq!(members.len(), whole - 1);
+    let members: Vec<(&str, &[u8], u32)> = members
+        .iter()
+        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+        .collect();
+    release_package_bytes(h, tag, &common::release_tar(&members));
+}
+
+/// How often the workshop's container was told to take the Interface's
+/// program away.
+fn program_taken_down(h: &Host) -> usize {
+    let calls = h.port().calls();
+    let told = calls.iter().filter(|c| {
+        matches!(c, Call::Exec(t, run, _) if *t == workshop()
+            && run.cmd.args().iter().any(|a| a == "take-down"))
+    });
+    told.count()
+}
+
+/// An older release's `workshop create` does not know all that this one makes
+/// for the Interface's program: on the way back it is taken out of the
+/// container first, whether that release has the program or not. Forward, and
+/// where there is no container, nothing is.
+#[test]
+fn the_way_back_takes_the_program_out_of_the_container() {
+    for (tag, has_it, there, times) in [
+        ("v1.0.0", false, &["workshop"][..], 1),
+        ("v1.0.0", true, &["workshop"][..], 1),
+        ("v1.0.0", false, &[][..], 0),
+        ("v9.0.0", true, &["workshop"][..], 0),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, there);
+        if !has_it {
+            release_without_the_program(&h, tag);
+        }
+        run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap();
+        assert_eq!(program_taken_down(&h), times, "{tag} {has_it} {there:?}");
+        let made = workshop_create_line(&h).is_some();
+        assert_eq!(made, !there.is_empty(), "{tag} {there:?}");
+    }
+}
+
+/// Before the way back takes anything out, the holds that stand on this release
+/// are said: the earlier one reads the memory of before and knows none that
+/// was set since. A memory that does not read is said and stops nothing.
+#[test]
+fn the_way_back_says_the_holds_that_stand_first() {
+    let holds = "hold 7 on all, set by kim, until \u{1b}[2JMonday: wait\n";
+    for (code, says) in [
+        (
+            0,
+            "acme-web: a hold stands: \"hold 7 on all, set by kim, until ",
+        ),
+        (1, "acme-web: its holds do not read: "),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        h.port().answer(
+            &workshop(),
+            &provision::Who::User {
+                name: provision::UserName::new("mill-96de3724").unwrap(),
+                session: None,
+            },
+            &provision::GuestCommand::new(
+                "/usr/local/bin/industry-millwright",
+                &[
+                    "memory-part",
+                    "holds",
+                    "/var/lib/industry-mills/96de3724/memory",
+                ],
+            )
+            .unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(code),
+                stdout: holds.into(),
+                said: String::new(),
+            }],
+        );
+        let mut said = Vec::new();
+        let mut say = |s: &str| said.push(s.to_owned());
+        run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut say).unwrap();
+        let at = |words: &str| said.iter().position(|l| l.contains(words));
+        let hold = at(says).unwrap_or_else(|| panic!("{says}: {said:#?}"));
+        assert!(!said[hold].contains('\u{1b}'), "{:?}", said[hold]);
+        assert!(hold < at("take away what hands").unwrap(), "{said:#?}");
+        let again = at("set those that are still needed again");
+        assert_eq!(again.is_some(), code == 0, "{said:#?}");
+        assert_eq!(program_taken_down(&h), 1);
+    }
+}
+
+/// Whether the check's last line has nothing but that it passed. Where it said
+/// something of the workshop, the line points to that.
+fn passes_bare(said: &[String]) -> bool {
+    let ends = said.iter().find(|l| l.starts_with("the check passed"));
+    match ends.expect("the check did not end").as_str() {
+        "the check passed" => true,
+        "the check passed, but for what it says of the workshop above" => false,
+        other => panic!("{other}"),
+    }
+}
+
+/// The host's check, `industry doctor`'s too, says that people's requests wait
+/// for nobody, which a `workshop create` that was cut off leaves.
+#[test]
+fn the_check_says_that_people_wait_for_nobody() {
+    for (code, waits) in [(0, true), (1, false)] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        let file = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
+        h.port().answer(
+            &workshop(),
+            &provision::Who::Root,
+            &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(code),
+                stdout: Vec::new(),
+                said: String::new(),
+            }],
+        );
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        let says = said
+            .iter()
+            .any(|l| l.contains("requests wait: ") && l.contains("sudo industry workshop create"));
+        assert_eq!(says, waits, "{said:#?}");
+        assert_eq!(passes_bare(&said), !waits, "{said:#?}");
+    }
+}
+
+/// The same check says that Caddy sends the annexes to a port that the workshop
+/// was not handed yet, and only then.
+#[test]
+fn the_check_says_that_nobody_hears_the_annexes() {
+    let to = |port: u16| format!("reverse_proxy {{\n name workshop.incus\n port {port}\n}}\n");
+    let others = to(811).replace("workshop", "acme-web");
+    for (names, handed, unheard) in [
+        (Some(to(811)), false, true),
+        (Some(to(811)), true, false),
+        (Some(to(8490)), false, false),
+        // The port of another machine.
+        (Some(others), false, false),
+        (None, false, false),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        if let Some(names) = &names {
+            let at = l.root.join("etc/caddy/Caddyfile");
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, names).unwrap();
+        }
+        for (file, there) in [
+            (
+                "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf",
+                false,
+            ),
+            (
+                "/etc/systemd/system/industry-workshop.service.d/interface.conf",
+                handed,
+            ),
+        ] {
+            h.port().answer(
+                &workshop(),
+                &provision::Who::Root,
+                &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
+                &[provision::Ran {
+                    ended: provision::Ended::Exit(i32::from(!there)),
+                    stdout: Vec::new(),
+                    said: String::new(),
+                }],
+            );
+        }
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        let says = said.iter().any(|l| {
+            l.starts_with("nobody hears the annexes")
+                && l.ends_with("sudo industry workshop create")
+        });
+        assert_eq!(says, unheard, "{names:?} {handed}: {said:#?}");
+        assert_eq!(passes_bare(&said), !unheard, "{said:#?}");
+    }
+}
+
+/// The same check says that Caddy's names lead the annexes past the sockets that
+/// the workshop has, and only on a host with names.
+#[test]
+fn the_check_says_that_the_names_lead_past_the_sockets() {
+    let to = |port: u16| format!("reverse_proxy {{\n name workshop.incus\n port {port}\n}}\n");
+    for (suffix, port, handed, past) in [
+        (Some("tehas"), 8490, true, true),
+        (Some("tehas"), 811, true, false),
+        (Some("tehas"), 8490, false, false),
+        (None, 8490, true, false),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        let mut answers = provision::layout::load(&l).unwrap().unwrap();
+        answers.names = suffix.map(str::to_owned);
+        save(&l, &answers).unwrap();
+        let at = l.root.join("etc/caddy/Caddyfile");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, to(port)).unwrap();
+        for (file, there) in [
+            (
+                "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf",
+                false,
+            ),
+            (
+                "/etc/systemd/system/industry-workshop.service.d/interface.conf",
+                handed,
+            ),
+        ] {
+            h.port().answer(
+                &workshop(),
+                &provision::Who::Root,
+                &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
+                &[provision::Ran {
+                    ended: provision::Ended::Exit(i32::from(!there)),
+                    stdout: Vec::new(),
+                    said: String::new(),
+                }],
+            );
+        }
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        let says = said.iter().any(|l| {
+            l.starts_with("the annexes and the senders get no answer: ")
+                && l.ends_with("sudo industry workshop create")
+        });
+        assert_eq!(says, past, "{suffix:?} {port} {handed}: {said:#?}");
+        assert_eq!(passes_bare(&said), !past, "{said:#?}");
+    }
+}
+
+/// The same check names a program that does not answer, with systemd's word
+/// for it.
+#[test]
+fn the_check_names_a_program_that_does_not_answer() {
+    use service_containers::workshop::AILS_SH;
+    for (code, says) in [(1, true), (0, false)] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        let answer = |cmd: &str, args: &[&str], code: i32, said: &str| {
+            h.port().answer(
+                &workshop(),
+                &provision::Who::Root,
+                &provision::GuestCommand::new(cmd, args).unwrap(),
+                &[provision::Ran {
+                    ended: provision::Ended::Exit(code),
+                    stdout: Vec::new(),
+                    said: said.to_owned(),
+                }],
+            );
+        };
+        let waits = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
+        answer("test", &["-e", waits], 1, "");
+        let port = provision::layout::load_settings(&l, &l.settings())
+            .unwrap()
+            .settings
+            .workshop
+            .as_ref()
+            .unwrap()
+            .listen
+            .port();
+        let url = format!("http://127.0.0.1:{port}/health");
+        let ask = ["-c", AILS_SH, "ails", &url];
+        answer("sh", &ask, code, "the Interface's program does not answer");
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        let named = said
+            .iter()
+            .any(|l| l.contains("program does not answer; it"));
+        assert_eq!(named, says, "{said:#?}");
+    }
+}
+
+/// The same check says that the workshop does not run, with the command that
+/// starts it, also where nothing of the program is there.
+#[test]
+fn the_check_says_that_the_workshop_does_not_run() {
+    use service_containers::workshop::{SERVED_BY, ServedBy};
+    let create = "this starts it: sudo industry workshop create";
+    // Where the program has the people's address, `create` alone starts all.
+    let applied = match SERVED_BY {
+        ServedBy::Workshop => "exec workshop -- systemctl start industry-workshop.service",
+        ServedBy::Program => create,
+    };
+    for (runs, marked, command) in [
+        (3, true, Some(applied)),
+        (3, false, Some(create)),
+        (0, true, None),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        for (cmd, args, code) in [
+            (
+                "test",
+                &[
+                    "-e",
+                    "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf",
+                ][..],
+                1,
+            ),
+            (
+                "test",
+                &[
+                    "-e",
+                    "/etc/systemd/system/industry-workshop.service.d/interface.conf",
+                ],
+                1,
+            ),
+            (
+                "test",
+                &["-e", "/var/lib/industry-workshop.applied"],
+                i32::from(!marked),
+            ),
+            (
+                "systemctl",
+                &["is-active", "--quiet", "industry-workshop.service"],
+                runs,
+            ),
+        ] {
+            h.port().answer(
+                &workshop(),
+                &provision::Who::Root,
+                &provision::GuestCommand::new(cmd, args).unwrap(),
+                &[provision::Ran {
+                    ended: provision::Ended::Exit(code),
+                    stdout: Vec::new(),
+                    said: String::new(),
+                }],
+            );
+        }
+        // systemd could not open the workshop's third socket, a run cut off.
+        if !marked {
+            h.port().answer(
+                &workshop(),
+                &provision::Who::Root,
+                &provision::GuestCommand::new(
+                    "systemctl",
+                    &[
+                        "list-units",
+                        "--state=failed",
+                        "--plain",
+                        "--no-legend",
+                        "industry-workshop-annex.socket",
+                    ],
+                )
+                .unwrap(),
+                &[provision::Ran {
+                    ended: provision::Ended::Exit(0),
+                    stdout: b"industry-workshop-annex.socket loaded failed failed x\n".to_vec(),
+                    said: String::new(),
+                }],
+            );
+        }
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        let line = said.iter().find(|l| l.contains("nobody answers people"));
+        match command {
+            Some(command) => assert!(line.unwrap().ends_with(command), "{line:?}"),
+            None => assert_eq!(line, None),
+        }
+        assert_eq!(passes_bare(&said), line.is_none(), "{said:#?}");
+        let not_open = line.is_some_and(|l| {
+            l.contains("; systemd could not open industry-workshop-annex.socket (its log: ")
+        });
+        assert_eq!(not_open, !marked, "{line:?}");
+    }
+}
+
+/// Where it cannot be taken out, the older release's create does not run,
+/// and the words give the command to run first.
+#[test]
+fn a_program_that_stays_in_the_container_stops_before_the_create() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    release_without_the_program(&h, "v1.0.0");
+    h.port().fail(
+        MachineOp::Exec,
+        Times::Always,
+        MachineFault::Unreachable(Said::new("cannot reach the machine host")),
+    );
+    let e = run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("cannot reach the machine host"), "{e}");
+    let first = "\nfirst see that the container runs, then, while no industry workshop create, upgrade, \
+                 annex apply or secrets unset runs, run sudo incus";
+    assert!(e.contains(first), "{e}");
+    // Nobody can tell whether the workshop runs, so the words do not.
+    assert!(!e.contains("the workshop is stopped"), "{e}");
+    assert!(e.contains(" exec workshop -- sh -c 'set -eu; "), "{e}");
+    assert!(
+        e.contains(
+            "' take-down /etc/systemd/system /usr/local/bin/industry-interface \
+             /var/lib/industry-workshop.applied /run/systemd/system /var/lib/tehas\n"
+        ),
+        "{e}"
+    );
+    assert!(workshop_create_line(&h).is_none());
+}
+
+/// A container that is stopped starts and has booted before the program is
+/// taken out of it, and the older create brings the workshop up.
+#[test]
+fn a_stopped_container_is_brought_up_on_the_way_back() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    h.port().machine(&workshop(), Presence::Stopped);
+    release_without_the_program(&h, "v1.0.0");
+    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
+    assert_eq!(program_taken_down(&h), 1);
+    assert!(workshop_create_line(&h).is_some());
+    let calls = h.port().calls();
+    let at = |what: &str, is: &dyn Fn(&Call) -> bool| {
+        calls
+            .iter()
+            .position(is)
+            .unwrap_or_else(|| panic!("no {what} in {calls:#?}"))
+    };
+    let start = at("start", &|c| matches!(c, Call::Start(..)));
+    let boot = at("boot", &|c| matches!(c, Call::WaitBooted(..)));
+    let out = at(
+        "take-away",
+        &|c| matches!(c, Call::Exec(_, run, _) if run.cmd.args().iter().any(|a| a == "take-down")),
+    );
+    assert!(start < boot && boot < out, "{calls:#?}");
+}
+
+/// The program is out and the older create fails: the words give the command
+/// that brings the workshop up, and say that it is stopped where it is.
+#[test]
+fn a_create_that_fails_after_the_program_is_out_says_the_workshop_is_stopped() {
+    for (active, stopped) in [(3, true), (0, false)] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        release_without_the_program(&h, "v1.0.0");
+        h.answer_containing(" workshop create --repo", 5, "");
+        let ask = ["is-active", "--quiet", "industry-workshop.service"];
+        h.port().answer(
+            &workshop(),
+            &provision::Who::Root,
+            &provision::GuestCommand::new("systemctl", &ask).unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(active),
+                stdout: Vec::new(),
+                said: String::new(),
+            }],
+        );
+        let e = run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap_err();
+        assert_eq!(program_taken_down(&h), 1);
+        let end = "then sudo industry workshop create brings it up to date again";
+        assert!(e.contains(end), "{e}");
+        let says = e.contains(&format!("{end}; the workshop is stopped until then"));
+        assert_eq!(says, stopped, "{e}");
+    }
+}
+
+/// To a release that has the program and takes it away by itself, forward and
+/// back: where its create fails, the words say that the workshop is stopped.
+#[test]
+fn a_failed_create_of_a_release_with_the_program_says_the_workshop_is_stopped() {
+    for (tag, active, says) in [
+        ("v1.0.0", 3, true),
+        ("v1.0.0", 0, false),
+        ("v9.0.0", 3, true),
+        ("v9.0.0", 0, false),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        h.answer_containing(" workshop create --repo", 5, "");
+        let ask = ["is-active", "--quiet", "industry-workshop.service"];
+        h.port().answer(
+            &workshop(),
+            &provision::Who::Root,
+            &provision::GuestCommand::new("systemctl", &ask).unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(active),
+                stdout: Vec::new(),
+                said: String::new(),
+            }],
+        );
+        let e = run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap_err();
+        let end = "then sudo industry workshop create brings it up to date again";
+        assert!(e.contains(end), "{tag}: {e}");
+        let said = e.contains(&format!("{end}; the workshop is stopped until then"));
+        assert_eq!(said, says, "{tag} {active}: {e}");
     }
 }
 
@@ -5084,6 +6381,39 @@ fn container_stops(e: &str) -> Vec<String> {
 const EVERY_CONTAINER_HOST: &str = " exec workshop -- sh -c 'for u in \
     /etc/systemd/system/industry-adapter@*.service; do [ -f \"$u\" ] && \
     systemctl disable --now \"$(basename \"$u\")\"; done'";
+
+/// Those words, pasted, reach the container's shell whole: each adapter host's
+/// unit is told to stop, and nothing else is.
+#[test]
+fn the_command_for_every_adapter_host_runs_as_it_is_pasted() {
+    let dir = testing::TestDir::new("every-host");
+    let at = |name: &str| dir.path().join(name);
+    std::fs::create_dir_all(at("units")).unwrap();
+    for unit in [
+        "industry-adapter@a.service",
+        "industry-adapter@b.service",
+        "other.service",
+    ] {
+        std::fs::write(at("units").join(unit), "").unwrap();
+    }
+    let rest = "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n";
+    testing::write_exe(&at("bin/sudo"), rest);
+    let says = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", at("log").display());
+    testing::write_exe(&at("bin/systemctl"), &says);
+    let line = format!("sudo incus{EVERY_CONTAINER_HOST}")
+        .replace("/etc/systemd/system", &at("units").display().to_string());
+    let did = std::process::Command::new("/bin/sh")
+        .args(["-c", &line])
+        .env("PATH", format!("{}:/usr/bin:/bin", at("bin").display()))
+        .status()
+        .unwrap();
+    assert!(did.success());
+    let told = std::fs::read_to_string(at("log")).unwrap();
+    assert_eq!(
+        told,
+        "disable --now industry-adapter@a.service\ndisable --now industry-adapter@b.service\n"
+    );
+}
 
 /// The units the container was told to stop and disable.
 fn container_disabled(h: &Host) -> Vec<String> {
@@ -5776,4 +7106,76 @@ fn a_move_within_2_2_that_cannot_tell_the_container_stays_upgraded() {
         &mut quiet(),
     )
     .unwrap();
+}
+
+/// A host from 2.1 with the old secret alone, its settings with no app's
+/// table: 2.1 loads such settings with a note, so a host can stand so. The
+/// upgrade writes the ID into the settings before it unsets the secret, so a
+/// run cut at the unset leaves the ID in both places, says how far it came,
+/// and the next run ends it. The ID is read then, also from the table under
+/// its old name, which 2.1's own program writes when it runs the upgrade.
+#[test]
+fn a_cut_at_the_unset_leaves_a_2_1_host_its_app_id() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    let toml = l.settings().join("industry.toml");
+    let id = || {
+        let s = settings::load(&l.settings()).unwrap();
+        settings::app_id(&s)
+    };
+    assert!(id().is_err(), "the host starts with no app");
+    let layer = format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets());
+    h.answer("systemd-creds decrypt", 0, &layer);
+    h.answer_containing("settings check", 0, "");
+    h.answer("systemd-creds encrypt", 1, "");
+    let mut said = Vec::new();
+    let e = run(
+        &h,
+        &l,
+        "2.1.9",
+        Some("v9.0.0"),
+        false,
+        signed,
+        &mut |s: &str| said.push(s.to_owned()),
+    )
+    .unwrap_err();
+    assert!(h.ran("systemd-creds encrypt"), "cut at the unset: {e}");
+    assert!(
+        e.contains("the rewrite stopped part way: done industry.toml; not done industry.env"),
+        "{e}"
+    );
+    assert!(
+        !said.iter().any(|s| s.contains("removed from")),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s.contains("industry.toml: [adapter] app_id = 123456 added")),
+        "{said:#?}"
+    );
+    assert_eq!(
+        id(),
+        Ok(123_456),
+        "the settings hold the ID before the unset"
+    );
+
+    // The next run finds the table and ends the unset. The run clears its
+    // work folder with rm, which the fake host only writes down.
+    std::fs::remove_dir_all(work(&l)).unwrap();
+    work_of_roots(&l);
+    h.answer("systemd-creds encrypt", 0, "");
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter()
+            .any(|s| s == "INDUSTRY_GITHUB_APP_ID removed from industry.env"),
+        "{said:#?}"
+    );
+    assert_eq!(id(), Ok(123_456));
+
+    // The file as 2.1's own program leaves it.
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, as_1_x(&text)).unwrap();
+    assert!(as_1_x(&text).contains("[github]\napp_id = 123456"));
+    assert_eq!(id(), Ok(123_456));
 }

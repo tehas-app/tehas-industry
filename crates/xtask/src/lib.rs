@@ -16,8 +16,9 @@
 //! The release tarball is checked against the release key already trusted
 //! (the vendored one, or `--key` for the first pull or a new key). `api/`,
 //! the ports crate ([`PORTS`]), the adapter's api crate ([`ADAPTER_API`],
-//! whose caller's half industry builds with the component feature off) and
-//! tehas's update module are not in the tarball, so they come from the
+//! whose caller's half industry builds with the component feature off), the
+//! reader of a plugin's manifest ([`PLUGIN_MANIFEST`]) and tehas's update
+//! module are not in the tarball, so they come from the
 //! source of the tag's commit, fetched from GitHub by that commit's hash.
 //!
 //! The front-end kit (`host/fun/kit/`) comes with the release from the tag
@@ -38,8 +39,6 @@ use std::process::Command;
 mod config_check;
 pub mod quick;
 pub mod surface;
-pub mod types;
-pub mod web;
 
 pub use config_check::{Checked, config_check};
 use minisign_verify::{PublicKey, Signature};
@@ -143,14 +142,15 @@ pub fn not_a_release_tag(tag: &str) -> String {
     format!("{tag:?} is not a release tag like v0.25.6 or v1.0.0-beta.7")
 }
 
-/// tehas's repository, as git fetches it and its releases live under it.
-fn repo_url() -> String {
-    format!("https://github.com/{REPO}")
+/// A repository by its `owner/name`, as git fetches it and its releases
+/// live under it.
+pub fn repo_url(repo: &str) -> String {
+    format!("https://github.com/{repo}")
 }
 
 /// A file of the tehas release `tag`.
 fn release_url(tag: &str, file: &str) -> String {
-    format!("{}/releases/download/{tag}/{file}", repo_url())
+    format!("{}/releases/download/{tag}/{file}", repo_url(REPO))
 }
 
 /// The source of a tehas commit, as a gzipped tarball.
@@ -211,6 +211,13 @@ pub const PORTS: &str = "console/ports/";
 /// of the runtime half are the factory's to run.
 pub const ADAPTER_API: &str = "console/adapter-api/";
 
+/// Where tehas's reader of a plugin's manifest is, in tehas's source and in
+/// [`VENDOR`], beside [`PORTS`] and below `api/`, where its relative paths
+/// find the ports crate and `api/plugins-hosts`. It is taken so that industry
+/// can build it as a path crate and read what a plugin asks for by the
+/// factory's own rules, in its own words (tehas-app/tehas-factory#5829).
+pub const PLUGIN_MANIFEST: &str = "console/plugin-manifest/";
+
 /// Where tehas's update module is, in tehas's source and in [`VENDOR`]:
 /// the code `tehas update` runs, whose unpack keeps a version that is
 /// already on the host, whose switch moves `current` and appends the
@@ -230,17 +237,18 @@ pub const LEGAL: [&str; 2] = ["LICENSE", "NOTICE"];
 /// A path inside the source archive, below its top folder, is one to take.
 pub fn from_source(path: &str) -> bool {
     LEGAL.contains(&path)
-        || ["api/", PORTS, ADAPTER_API, UPDATE]
+        || ["api/", PORTS, ADAPTER_API, PLUGIN_MANIFEST, UPDATE]
             .iter()
             .any(|dir| path.starts_with(dir) && path.len() > dir.len() && !path.ends_with('/'))
 }
 
-/// The source's files have tehas's ports crate and the adapter's api crate,
-/// each with its manifest and its lib, the update module's `release.rs`
-/// that the same-tag law reads, and tehas's [`LEGAL`] files: a later tag
-/// that moves one of them fails the pull by these words, not a law far away.
+/// The source's files have tehas's ports crate, the adapter's api crate and
+/// the reader of a plugin's manifest, each with its manifest and its lib, the
+/// update module's `release.rs` that the same-tag law reads, and tehas's
+/// [`LEGAL`] files: a later tag that moves one of them fails the pull by these
+/// words, not a law far away.
 fn check_source(files: &BTreeMap<String, Vec<u8>>, what: &str) -> Result<(), String> {
-    for dir in [PORTS, ADAPTER_API] {
+    for dir in [PORTS, ADAPTER_API, PLUGIN_MANIFEST] {
         for want in ["Cargo.toml", "src/lib.rs"] {
             if !files.contains_key(&format!("{dir}{want}")) {
                 return Err(format!("{what} has no {dir}{want}"));
@@ -612,7 +620,7 @@ pub fn adapter_pin_refused(pin: &Path, vendor_dir: &Path) -> Option<String> {
 pub const REDACT_SHAPES: &str = "crates/redact/src/shapes.rs";
 
 /// The vetted list, as the vendored folder names it.
-const VETTED_LIST: &str = "api/plugins-default";
+pub const VETTED_LIST: &str = "api/plugins-default";
 
 /// The bounds of the vetted list's own schema: how many shapes one entry may
 /// have, how long a prefix is, and how many characters must follow it.
@@ -1344,7 +1352,7 @@ pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>
     check_release_files(&files, &file, key)?;
 
     let refs = format!("refs/tags/{tag}");
-    let listed = git(&["ls-remote", &repo_url(), &refs, &format!("{refs}^{{}}")])?;
+    let listed = git(&["ls-remote", &repo_url(REPO), &refs, &format!("{refs}^{{}}")])?;
     let commit = tag_commit(&String::from_utf8_lossy(&listed), tag)?;
     let source = fetch(&source_url(&commit))?;
     let api = take_tag_source(&source, tag)?;
@@ -1398,7 +1406,7 @@ pub fn on_branch(
 
 /// An empty folder for one step's git work, under the build's target
 /// folder, removed after.
-fn with_scratch<T>(work: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+pub fn with_scratch<T>(work: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root().join("target"));
@@ -1437,7 +1445,7 @@ pub fn pull_commit(
     commit: &Commit,
     key: &str,
 ) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
-    with_scratch(|scratch| on_branch(&repo_url(), TEHAS_BRANCH, commit, scratch))?;
+    with_scratch(|scratch| on_branch(&repo_url(REPO), TEHAS_BRANCH, commit, scratch))?;
     take_commit(commit, &fetch(&source_url(commit))?, key)
 }
 
@@ -1613,8 +1621,8 @@ mod tests {
     }
 
     /// The files every complete source holds: `api/`, the ports crate, the
-    /// adapter's api crate, and the update module's `release.rs` that the
-    /// same-tag law reads.
+    /// adapter's api crate, the manifest reader, and the update module's
+    /// `release.rs` that the same-tag law reads.
     fn whole_source<'a>() -> Vec<(&'a str, &'a [u8])> {
         vec![
             ("api/status.busy.json", b"{}".as_slice()),
@@ -1624,6 +1632,14 @@ mod tests {
             (
                 "console/adapter-api/src/lib.rs",
                 b"//! the adapter's world".as_slice(),
+            ),
+            (
+                "console/plugin-manifest/Cargo.toml",
+                b"[package]".as_slice(),
+            ),
+            (
+                "console/plugin-manifest/src/lib.rs",
+                b"//! the reader".as_slice(),
             ),
             (
                 "console/ops/src/update/release.rs",
@@ -1678,6 +1694,21 @@ mod tests {
             err,
             format!("{REPO} at v9.9.9 has no console/adapter-api/src/lib.rs")
         );
+    }
+
+    /// The manifest reader is taken to be built, so a source that has no lib of
+    /// it stops the pull by that name, not a build far away.
+    #[test]
+    fn a_tag_source_with_no_manifest_reader_is_refused() {
+        for gone in ["Cargo.toml", "src/lib.rs"] {
+            let gone = format!("console/plugin-manifest/{gone}");
+            let mut files = whole_source();
+            files.retain(|(path, _)| *path != gone);
+            files.push(("LICENSE", b"tehas".as_slice()));
+            files.push(("NOTICE", b"tehas".as_slice()));
+            let err = take_tag_source(&gz_source(&files), "v9.9.9").unwrap_err();
+            assert_eq!(err, format!("{REPO} at v9.9.9 has no {gone}"));
+        }
     }
 
     /// The update module's `release.rs` is what the same-tag law reads: a

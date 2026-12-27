@@ -873,9 +873,12 @@ fn chat_send_prints_the_answer_to_its_message() {
         "hold #12 until the release\n",
     );
     assert_eq!(stdout(&out), "Noted: #12 waits for the release.\n");
+    let posted = chat.posted();
+    let key = posted[0]["key"].clone();
+    assert!(key.is_string(), "{posted:?}");
     assert_eq!(
-        chat.posted(),
-        [json!({"text": "hold #12 until the release\n"})]
+        posted,
+        [json!({"key": key, "message": "hold #12 until the release\n"})]
     );
     assert_eq!(chat.reads(), 3);
 }
@@ -901,7 +904,8 @@ fn chat_send_that_runs_out_says_the_message_was_delivered() {
     assert_eq!(out.status.code(), Some(75), "{out:?}");
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("message 412 was delivered to tehas"), "{err}");
-    assert!(err.contains("no answer in 1 seconds"), "{err}");
+    let end = "no answer in 1 seconds. Look in the chat before you send it again\n";
+    assert!(err.ends_with(end), "{err}");
     assert!(out.stdout.is_empty());
     assert_eq!(chat.posted().len(), 1);
 }
@@ -919,7 +923,8 @@ fn chat_send_without_its_settings_exits_78_and_sends_nothing() {
         let out = chat_send(url, key, &["tehas"], "hold #12");
         assert_eq!(out.status.code(), Some(78), "{url:?} {key:?}: {out:?}");
     }
-    assert!(chat.seen.lock().unwrap().is_empty());
+    let seen = chat.seen.lock().unwrap();
+    assert!(seen.is_empty(), "{seen:?}");
 }
 
 #[test]
@@ -944,6 +949,381 @@ fn chat_send_with_a_key_the_chat_refuses_exits_77_without_the_key() {
     assert!(!err.contains(&dir.display().to_string()), "{err}");
 }
 
+/// A chat that reads one whole post, writes `answer` as it stands and closes
+/// the connection. Without an answer it holds the connection open.
+fn chat_that_writes(answer: Option<String>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut seen = Vec::new();
+        let mut some = [0; 4096];
+        while !seen.ends_with(b"\"}") {
+            match stream.read(&mut some).unwrap() {
+                0 => return,
+                n => seen.extend_from_slice(&some[..n]),
+            }
+        }
+        match answer {
+            Some(answer) => stream.write_all(answer.as_bytes()).unwrap(),
+            // Until the sender gives up.
+            None => drop(stream.read(&mut some)),
+        }
+    });
+    url
+}
+
+fn http_answer(status: &str, body: &str) -> Option<String> {
+    let length = body.len();
+    Some(format!(
+        "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+    ))
+}
+
+/// A post that failed says "not delivered" where that is certain, and
+/// otherwise that nobody knows. The exit code is 1 in both.
+#[test]
+fn chat_send_says_not_delivered_only_where_that_is_certain() {
+    let dir = key_dir("chat-post-fails");
+    // A port of the system's range, where nothing listens.
+    let nobody = "http://127.0.0.1:1".to_owned();
+    let titled = |status: u16| json!({"title": "Wait.", "status": status}).to_string();
+    let page = "<html>no such page</html>";
+    let cut = "HTTP/1.1 202 Accepted\r\ncontent-length: 11\r\n\r\n{\"id\"";
+    for (what, url, certain) in [
+        ("nobody listens", nobody, true),
+        (
+            "refused for now",
+            chat_that_writes(http_answer("429 Too Many Requests", &titled(429))),
+            true,
+        ),
+        (
+            "no such factory",
+            chat_that_writes(http_answer("404 Not Found", &titled(404))),
+            true,
+        ),
+        (
+            "a page of another server",
+            chat_that_writes(http_answer("404 Not Found", page)),
+            false,
+        ),
+        (
+            "closed without an answer",
+            chat_that_writes(Some(String::new())),
+            false,
+        ),
+        (
+            "an answer that broke off",
+            chat_that_writes(Some(cut.into())),
+            false,
+        ),
+        ("no answer in time", chat_that_writes(None), false),
+        (
+            "a proxy's 502",
+            chat_that_writes(http_answer("502 Bad Gateway", "")),
+            false,
+        ),
+        (
+            "the chat's own 500",
+            chat_that_writes(http_answer("500 Internal Server Error", &titled(500))),
+            false,
+        ),
+        (
+            "sent elsewhere, with a title",
+            chat_that_writes(http_answer("307 Temporary Redirect", &titled(307))),
+            false,
+        ),
+        (
+            "a 503 with a title",
+            chat_that_writes(http_answer("503 Service Unavailable", &titled(503))),
+            false,
+        ),
+        (
+            "taken, with no id",
+            chat_that_writes(http_answer("202 Accepted", "{}")),
+            false,
+        ),
+        (
+            "taken, not JSON",
+            chat_that_writes(http_answer("202 Accepted", page)),
+            false,
+        ),
+    ] {
+        let once = ["tehas", "--retry", "0"];
+        let out = chat_send(Some(&url), Some(&dir.join("key")), &once, "hold #12");
+        assert_eq!(out.status.code(), Some(1), "{what}: {out:?}");
+        assert!(out.stdout.is_empty(), "{what}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let not = err.contains("the message was not delivered");
+        let unknown = err.contains(
+            "it is not known whether the message arrived: look in the chat before you send it again",
+        );
+        assert_eq!((not, unknown), (certain, !certain), "{what}: {err}");
+    }
+}
+
+/// Once the chat took the message, it is delivered: no connection while the
+/// answer is waited for does not make it "not delivered".
+#[test]
+fn chat_send_says_delivered_though_the_chat_is_gone_after_the_post() {
+    let dir = key_dir("chat-gone-after");
+    let url = chat_that_writes(http_answer("202 Accepted", "{\"id\": 412}"));
+    let out = chat_send(
+        Some(&url),
+        Some(&dir.join("key")),
+        &["tehas", "--wait", "1"],
+        "hold #12",
+    );
+    assert_eq!(out.status.code(), Some(75), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("message 412 was delivered to tehas"), "{err}");
+    assert!(err.contains("the last read failed"), "{err}");
+    assert!(
+        !err.contains("not delivered") && !err.contains("not known"),
+        "{err}"
+    );
+}
+
+/// A chat that answers one connection after the other with the next of
+/// `answers`, each after it read the request whole, and then is gone. An
+/// empty answer closes the connection. It keeps what was posted.
+struct ScriptedChat {
+    url: String,
+    posted: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+fn scripted_chat(answers: Vec<String>) -> ScriptedChat {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    scripted_at(listener, answers)
+}
+
+fn scripted_at(listener: std::net::TcpListener, answers: Vec<String>) -> ScriptedChat {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let posted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = posted.clone();
+    std::thread::spawn(move || {
+        for answer in answers {
+            let (stream, _) = listener.accept().unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                let line = line.trim_end().to_ascii_lowercase();
+                if let Some(n) = line.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                if line.is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).unwrap();
+            if length > 0 {
+                let body = serde_json::from_slice(&body).unwrap();
+                record.lock().unwrap().push(body);
+            }
+            stream.get_mut().write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    ScriptedChat { url, posted }
+}
+
+fn answers(them: &[(&str, Value)]) -> Vec<String> {
+    them.iter()
+        .map(|(status, body)| match *status {
+            "" => String::new(),
+            status => http_answer(status, &body.to_string()).unwrap(),
+        })
+        .collect()
+}
+
+const NOT_KNOWN: &str =
+    "it is not known whether the message arrived: look in the chat before you send it again";
+
+/// `chat-send` to `chat`: its exit code and what it said.
+fn sent_to(url: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    let dir = key_dir("chat-again");
+    let args = [&["tehas"], args].concat();
+    let out = chat_send(Some(url), Some(&dir.join("key")), &args, "hold #12");
+    let said = String::from_utf8(out.stderr).unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        said,
+    )
+}
+
+/// A message that gets no answer ends the wait at once, whichever word of a
+/// later release says it, and is posted once.
+#[test]
+fn chat_send_ends_at_a_message_that_gets_no_answer() {
+    let why = "the workshop started again before this message was answered";
+    for (body, why) in [
+        (json!({"state": "not-answered", "why": why}), why),
+        (json!({"state": "given-up"}), "given-up"),
+    ] {
+        let chat = scripted_chat(answers(&[
+            ("202 Accepted", json!({"id": 412, "repeated": false})),
+            ("200 OK", json!({"state": "waiting"})),
+            ("200 OK", body),
+        ]));
+        let (code, out, err) = sent_to(&chat.url, &["--wait", "10"]);
+        assert_eq!((code, out.as_str()), (Some(4), ""), "{err}");
+        assert_eq!(
+            err,
+            format!(
+                "industry-mcp: chat-send: message 412 was delivered to tehas, but it was not \
+                 answered: {why}. Look in the chat before you send it again: a part of it may \
+                 be done\n"
+            )
+        );
+        assert_eq!(chat.posted.lock().unwrap().len(), 1);
+    }
+}
+
+/// A try with no answer, and one that a server on the way failed: the next
+/// has the same key, and the message's number answers it.
+#[test]
+fn chat_send_tries_again_under_the_same_key() {
+    let chat = scripted_chat(answers(&[
+        ("", Value::Null),
+        ("502 Bad Gateway", Value::Null),
+        ("202 Accepted", json!({"id": 412, "repeated": true})),
+        ("200 OK", json!({"state": "answered", "answer": "Held."})),
+    ]));
+    let (code, out, err) = sent_to(&chat.url, &[]);
+    assert_eq!((code, out.as_str()), (Some(0), "Held.\n"), "{err}");
+    let posted = chat.posted.lock().unwrap();
+    assert_eq!(posted.len(), 3);
+    let key = posted[0]["key"].as_str().unwrap();
+    assert!(
+        key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{key}"
+    );
+    for body in posted.iter() {
+        assert_eq!(*body, json!({"key": key, "message": "hold #12"}));
+    }
+}
+
+#[test]
+fn chat_send_gives_each_message_a_key_of_its_own() {
+    let chat = fake_chat(0, Some(""));
+    for _ in 0..2 {
+        assert_eq!(sent_to(&chat.url, &[]).0, Some(0));
+    }
+    let posted = chat.posted();
+    assert_eq!(posted[0]["message"], posted[1]["message"]);
+    assert_ne!(posted[0]["key"], posted[1]["key"]);
+}
+
+/// The chat is not there at first, as while it restarts.
+#[test]
+fn chat_send_waits_for_a_chat_that_comes_up() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    drop(listener);
+    let later = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let script = answers(&[
+            ("202 Accepted", json!({"id": 412, "repeated": false})),
+            ("200 OK", json!({"state": "answered", "answer": "Held."})),
+        ]);
+        scripted_at(std::net::TcpListener::bind(at).unwrap(), script)
+    });
+    let (code, out, err) = sent_to(&format!("http://{at}"), &[]);
+    assert_eq!((code, out.as_str()), (Some(0), "Held.\n"), "{err}");
+    assert_eq!(later.join().unwrap().posted.lock().unwrap().len(), 1);
+}
+
+/// The time to try again runs out. "Not delivered" is said only when no try
+/// may have arrived, whatever the last one met.
+#[test]
+fn chat_send_ends_with_what_is_known_of_every_try() {
+    let start = std::time::Instant::now();
+    let (code, _, err) = sent_to("http://127.0.0.1:1", &["--retry", "2"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("the message was not delivered"), "{err}");
+    assert!(start.elapsed() >= std::time::Duration::from_secs(2));
+
+    // At once, a second later, and at the end of the three.
+    let chat = scripted_chat(vec![String::new(); 9]);
+    let (code, _, err) = sent_to(&chat.url, &["--retry", "3"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(chat.posted.lock().unwrap().len(), 3);
+
+    let refused = |status: u16| json!({"title": "Wait.", "status": status});
+    for (then, code) in [
+        (vec![], 1),
+        (vec![("429 Too Many Requests", refused(429))], 1),
+        (vec![("401 Unauthorized", refused(401))], 77),
+        // A chat of an older release answers now: the first try may have
+        // been taken by a newer one.
+        (vec![("400 Bad Request", no_text())], 1),
+    ] {
+        let script = [vec![("", Value::Null)], then].concat();
+        let chat = scripted_chat(answers(&script));
+        let (got, _, err) = sent_to(&chat.url, &["--retry", "1"]);
+        assert_eq!(got, Some(code), "{script:?}: {err}");
+        assert!(err.contains(NOT_KNOWN), "{script:?}: {err}");
+        assert!(!err.contains("not delivered"), "{script:?}: {err}");
+        assert_eq!(chat.posted.lock().unwrap().len(), script.len());
+    }
+}
+
+#[test]
+fn chat_send_does_not_try_again_after_a_refusal() {
+    for (status, code) in [
+        ("401 Unauthorized", 77),
+        ("404 Not Found", 1),
+        ("409 Conflict", 1),
+        ("413 Content Too Large", 1),
+        ("429 Too Many Requests", 1),
+    ] {
+        let refused = (status, json!({"title": "No."}));
+        let chat = scripted_chat(answers(&[refused.clone(), refused]));
+        let (got, _, err) = sent_to(&chat.url, &["--retry", "3"]);
+        assert_eq!(got, Some(code), "{status}: {err}");
+        assert!(
+            err.contains("the message was not delivered"),
+            "{status}: {err}"
+        );
+        assert_eq!(chat.posted.lock().unwrap().len(), 1, "{status}");
+    }
+}
+
+/// What a chat of a release that reads no keys says to a message with one.
+fn no_text() -> Value {
+    json!({"title": "the message has no text", "status": 400})
+}
+
+/// Such a chat gets the message in the form it knows, and once: a second try
+/// could put it in the chat twice.
+#[test]
+fn chat_send_posts_once_to_a_chat_that_reads_no_keys() {
+    let refusal = ("400 Bad Request", no_text());
+    let chat = scripted_chat(answers(&[
+        refusal.clone(),
+        ("202 Accepted", json!({"id": 412})),
+        ("200 OK", json!({"state": "answered", "answer": "Held."})),
+    ]));
+    let (code, out, err) = sent_to(&chat.url, &[]);
+    assert_eq!((code, out.as_str()), (Some(0), "Held.\n"), "{err}");
+    assert_eq!(
+        chat.posted.lock().unwrap()[1..],
+        [json!({"text": "hold #12"})]
+    );
+
+    let taken = ("202 Accepted", json!({"id": 412}));
+    let chat = scripted_chat(answers(&[refusal, ("", Value::Null), taken]));
+    let (code, _, err) = sent_to(&chat.url, &["--retry", "3"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains(NOT_KNOWN), "{err}");
+    assert_eq!(chat.posted.lock().unwrap().len(), 2);
+}
+
 #[test]
 fn chat_send_takes_a_name_text_and_a_bounded_wait() {
     let chat = fake_chat(0, Some("x"));
@@ -954,6 +1334,11 @@ fn chat_send_takes_a_name_text_and_a_bounded_wait() {
         (&["tehas", "--wait", "0"][..], "hold"),
         (&["tehas", "--wait", "3601"][..], "hold"),
         (&["tehas", "--wait"][..], "hold"),
+        (&["tehas", "--wait", "1", "--wait", "1"][..], "hold"),
+        (&["tehas", "--retry"][..], "hold"),
+        (&["tehas", "--retry", "601"][..], "hold"),
+        (&["tehas", "--retry", "-1"][..], "hold"),
+        (&["tehas", "--again", "1"][..], "hold"),
         (&["tehas"][..], " \n"),
     ] {
         let out = chat_send(Some(&chat.url), Some(&key), args, text);
@@ -963,6 +1348,79 @@ fn chat_send_takes_a_name_text_and_a_bounded_wait() {
     let out = chat_send(Some(&chat.url), Some(&key), &["tehas"], &long);
     assert_eq!(out.status.code(), Some(64), "{out:?}");
     assert!(chat.seen.lock().unwrap().is_empty());
+}
+
+/// Every command prints the usage for `--help` and `-h`, and the program for `help`, on standard output
+/// and with 0, and does nothing else: no setting is asked for. A word that is
+/// no command is refused as before, with the usage on standard error.
+#[test]
+fn help_is_the_usage_and_no_failure() {
+    let ask = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+            .args(args)
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    };
+    let (code, usage, err) = ask(&["--help"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert!(usage.starts_with("usage: industry-mcp call "), "{usage}");
+    let verbs = [
+        "call",
+        "status",
+        "status-sweep",
+        "refused",
+        "history",
+        "decisions",
+        "park-evidence",
+        "events",
+        "millwright-decisions",
+        "millwright-inbox",
+        "chat-send",
+    ];
+    for verb in verbs {
+        assert!(usage.contains(&format!("industry-mcp {verb}")), "{verb}");
+        for args in [vec![verb, "--help"], vec![verb, "x", "-h"]] {
+            let got = ask(&args);
+            assert_eq!(got, (Some(0), usage.clone(), String::new()), "{args:?}");
+        }
+    }
+    for args in [&["-h"][..], &["help"], &["help", "chat-send"]] {
+        assert_eq!(
+            ask(args),
+            (Some(0), usage.clone(), String::new()),
+            "{args:?}"
+        );
+    }
+    for args in [
+        &["chat-sent", "--help"][..],
+        &["helps"],
+        &["status", "--hepl"],
+        &[],
+    ] {
+        let (code, out, err) = ask(args);
+        assert_eq!((code, out.as_str()), (Some(64), ""), "{args:?}");
+        assert!(err.contains(usage.trim_end()), "{args:?}: {err}");
+    }
+}
+
+/// Whoever reads the usage may stop early.
+#[test]
+fn help_that_is_not_read_is_no_failure() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
 }
 
 /// How many times `tool` was called.

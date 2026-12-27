@@ -18,19 +18,16 @@ use factory_api::{ADAPTER_UPSTREAM, kit_words};
 
 use crate::common::ClientFiles;
 
-/// The client files every test here gives the example's factories, made
-/// once for the whole run.
-fn client() -> &'static ClientFiles {
-    static FILES: std::sync::OnceLock<ClientFiles> = std::sync::OnceLock::new();
-    FILES.get_or_init(ClientFiles::new)
-}
-
 /// The example tree's settings with `gateway`, each factory given the
 /// client files and their pin.
 fn with_gateway(gateway: Option<settings::Gateway>) -> settings::Settings {
     let mut s = crate::common::loaded();
     s.gateway = gateway;
-    s.factories.values_mut().for_each(|f| client().give(f));
+    // The settings name the files, and a test reads them after this returns.
+    let dir = testing::TestDir::new("upstream-client-files");
+    let files = ClientFiles::at(&dir);
+    s.factories.values_mut().for_each(|f| files.give(f));
+    testing::keep(dir);
     s
 }
 
@@ -80,7 +77,7 @@ fn closed() -> Vec<&'static str> {
 /// when the kit moves: a release pull pins a tag, bare or behind a `tag `
 /// word, and a commit pull of this line pins the factory commit, whose
 /// machine stands at the newest published release of the line.
-fn kit_tag() -> &'static str {
+pub fn kit_tag() -> &'static str {
     let pin = include_str!("../../../../vendor/tehas/PIN").trim();
     match pin.strip_prefix("commit ") {
         Some(_) => LINE_RELEASE,
@@ -208,6 +205,24 @@ fn with_the_word_a_client_the_settings_refuse_stops_the_push() {
     assert_eq!(push(&named, &closed()), Ok(None));
 }
 
+/// A client key whose file holds a byte that is no text stops the push, which
+/// names the file and shows nothing of it.
+#[test]
+fn a_client_key_that_is_no_text_stops_the_push() {
+    use std::io::Write as _;
+    let [named, ..] = every_gateway();
+    let f = named.factories.values().next().unwrap();
+    let key = f.adapter_client_key.as_deref().unwrap();
+    let mut file = std::fs::OpenOptions::new().append(true).open(key).unwrap();
+    file.write_all(b"# a caf\xe9\n").unwrap();
+    let why = format!(
+        "{}: adapter_client_key {} is not UTF-8 text",
+        f.name,
+        key.display()
+    );
+    assert_eq!(push(&named, &open()), Err(why));
+}
+
 /// The paths on the machine hold the backend's user, so a user the
 /// factory's path rule refuses stops the push before anything, naming the
 /// line it would be: never a path the factory refuses.
@@ -294,7 +309,6 @@ fn the_example_as_shipped_gives_no_upstream_for_a_create_and_for_an_upgrade_at_t
     let dir = testing::TestDir::new("upstream-example-as-shipped");
     copy_shipped(&root, &dir);
     let s = settings::load(&dir).expect("the example as shipped loads");
-    std::mem::forget(dir);
     let f = s
         .factories
         .get("acme-web")

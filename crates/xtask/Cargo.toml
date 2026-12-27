@@ -1,7 +1,7 @@
 [package]
 name = "xtask"
 version = "0.1.0"
-description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `web` names the pages' scripts and styles by hash and checks the scripts' types, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite, `hop` runs the signed 2.0 release on the settings of the guide from 2.0"
+description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite, `hop` runs the signed 2.0 release on the settings of the guide from 2.0 and the signed 2.1 and 2.2 releases before this tree on the same settings and state"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,6 +10,11 @@ publish.workspace = true
 [dependencies]
 # Git's words, from their owner (#1978).
 argv-owners = { path = "../argv-owners" }
+# The time limit of each git command of `pins`.
+bounded = { path = "../bounded" }
+# The hop runs the signed release's `tehas status`; its arguments are
+# factory-api's to build.
+factory-api = { path = "../factory-api" }
 flate2.workspace = true
 minisign-verify.workspace = true
 proc-macro2.workspace = true
@@ -22,7 +27,6 @@ tar.workspace = true
 # upgrade hold a factory's tag to, so config-check holds it to the same.
 provision = { path = "../provision" }
 settings = { path = "../settings" }
-site = { path = "../site" }
 # The oracle's built-pages fixture (`oracle-fixture`, #2095): the workshop's
 # own router, served in process and seeded with a sample world. Dev-only:
 # xtask ships nothing, and no route here is reachable outside the fixture.
@@ -30,8 +34,19 @@ bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+mcp = { path = "../mcp" }
+# The made-up adapter host the hops from 2.1 and 2.2 give the workshops.
+port-site = { path = "../port-site", features = ["testing"] }
 queue = { path = "../queue" }
+# The hop from 2.1 writes a row into the store 2.1 made, and the one from 2.2
+# reads the store and the memories.
+rusqlite.workspace = true
+tehas-adapter-api.workspace = true
 tehas-ports.workspace = true
+# The made-up GitHub of the hop from 2.1 encodes what it hands out.
+base64.workspace = true
+# The made-up factory the hops from 2.1 and 2.2 give the releases.
+testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true
 wire = { path = "../wire" }
 workshop = { path = "../workshop" }
@@ -40,14 +55,19 @@ workshop-sessions = { path = "../workshop-sessions" }
 workshop-sync = { path = "../workshop-sync" }
 
 [dev-dependencies]
+# The signed fixture releases of layout::release, so the hop's pinned-sum
+# refusal can be exercised under a fixture key of its own.
+provision = { path = "../provision", features = ["fakes"] }
 # The validator the a2ui tests run the fixtures through. No default
 # features: `resolve-http` would bring reqwest, and the tests fetch
 # nothing, the registry is built from the files on disk and `.offline()`
 # refuses any retrieval.
 jsonschema = { version = "0.64.0", default-features = false }
 testing = { path = "../testing", features = ["schema"] }
+# The pin of the Interface, read in Cargo.toml and Cargo.lock.
+toml.workspace = true
 # The reader's own parser, for the factory's catalog document (#2189).
-a2ui = { path = "../a2ui" }
+a2ui.workspace = true
 
 [lints]
 workspace = true

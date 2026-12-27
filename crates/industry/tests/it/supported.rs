@@ -20,18 +20,7 @@ fn copy_example(to: &Path) {
     testing::give_example_listener_cert(to, settings::adapter_cert_set);
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
+use testing::copy_tree;
 
 fn check(repo: &Path) -> (Option<i32>, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_industry"))
@@ -283,6 +272,29 @@ fn settings_check_refuses_a_key_sent_over_plain_http_off_the_network() {
     assert!(!said.contains("the settings are good"), "{said}");
 }
 
+/// A factory may run a newer tehas than industry carries: the check names it
+/// and passes.
+#[test]
+fn settings_check_names_a_factory_above_the_carried_release_and_passes() {
+    let d = TestDir::new("industry-above");
+    let repo = d.path().join("settings");
+    copy_example(&repo);
+    let toml = repo.join("factories/acme-web/factory.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let was = format!("tag = \"{}\"", factory_api::LOWEST);
+    assert!(text.contains(&was), "the example names the lowest release");
+    std::fs::write(&toml, text.replacen(&was, "tag = \"v99.0.0\"", 1)).unwrap();
+    let (code, said) = check(&repo);
+    let pin = include_str!("../../../../vendor/tehas/PIN");
+    let line = format!(
+        "factories/acme-web/factory.toml: factory acme-web's tehas v99.0.0 is newer than {pin}, \
+         the newest release this industry knows; no factory is moved to v99.0.0 before sudo \
+         industry upgrade, to a release that knows it"
+    );
+    assert!(said.contains(&line), "{said}");
+    assert_eq!(code, Some(0), "{said}");
+}
+
 /// `factory create` and `factory upgrade --tag` of a tag below the range exit
 /// 78 with the fix named. `PATH` is empty, so a command that reached for a
 /// machine would fail some other way.
@@ -498,6 +510,35 @@ fn settings_check_refuses_obeyas_vipune_memory() {
     assert!(said.contains(sentence), "{said}");
     assert_eq!(said.matches("vipune waits").count(), 1, "{said}");
     assert!(!said.contains("the settings are good"), "{said}");
+}
+
+/// An annex the settings register loads, and the check refuses it in plain
+/// words while industry cannot run it (#3223). A name with no entry in the
+/// code, and none of the two keys, is refused by the load.
+#[test]
+fn settings_check_refuses_an_annex_industry_cannot_run_yet() {
+    let d = TestDir::new("industry-check-annex");
+    let repo = d.path().join("settings");
+    copy_example(&repo);
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let with = |keys: &str| {
+        let entry = format!("\n[annex.sample]\nurl = \"https://sample.example.org\"\n{keys}");
+        std::fs::write(&toml, format!("{text}{entry}")).unwrap();
+        check(&repo)
+    };
+    let sentence = "industry.toml: [annex.sample] is registered, but this industry runs no annex \
+                    but obeya yet (tehas-app/tehas-industry#3182); take the entry out";
+    let (code, said) = with("repo = \"example-org/sample\"\nprogram = \"tehas-sample\"\n");
+    assert_eq!(code, Some(78), "{said}");
+    assert_eq!(said.matches(sentence).count(), 1, "{said}");
+    let (code, said) = with("");
+    assert_eq!(code, Some(78), "{said}");
+    assert!(
+        said.contains("annex sample is not an annex industry knows"),
+        "{said}"
+    );
+    assert!(!said.contains(sentence), "{said}");
 }
 
 /// `settings check` says the upstream a factory is given for the gateway's

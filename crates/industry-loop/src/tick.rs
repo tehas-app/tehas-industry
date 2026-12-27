@@ -1281,6 +1281,10 @@ fn fit(ceiling: u32, places: &[Place], hold: bool) -> Vec<u32> {
 /// [`API_EVERY`] for a cycle that started and ended between two turns. Its
 /// first read only sets where the next one starts: what ended before
 /// industry watched is not news.
+///
+/// The factory's store is asked for before that, and before a start is raised.
+/// Another store under the name numbers its cycles again, so it is watched as a
+/// new factory is, and the log says so.
 pub async fn raise_events<B: Backend + Sync>(
     backend: &B,
     memory: &mut Memory,
@@ -1292,23 +1296,33 @@ pub async fn raise_events<B: Backend + Sync>(
         return log;
     };
     let polled = std::mem::take(&mut memory.events.polled);
+    let stores = named_stores(backend, memory, &polled, now).await;
     // The starts first: a cycle gone since the last status makes its
     // history due now.
     let mut found: BTreeMap<&String, Vec<Event>> = BTreeMap::new();
     let mut due: Vec<(&String, Option<String>)> = Vec::new();
     for (name, p) in &polled {
         let w = memory.saved.witness.entry(name.clone()).or_default();
+        let another = match stores.get(name) {
+            Some(Some(store)) => w.store(store),
+            Some(None) => {
+                w.store_unnamed();
+                false
+            }
+            None => false,
+        };
+        if another {
+            log.push(format!(
+                "{name}: its state store is another one than before, so its cycles are watched from here on; none that ended in it before this is an event"
+            ));
+        }
         let started = p
             .running
             .as_deref()
             .map(|r| w.running(r))
             .unwrap_or_default();
-        let stale = memory
-            .events
-            .history_read
-            .get(name)
-            .is_none_or(|t| now - t >= API_EVERY);
-        if p.running.is_some() && (started.left || stale) {
+        let stale = history_stale(&memory.events, name, now);
+        if p.running.is_some() && (started.left || stale || another) {
             due.push((name, w.cursor().map(str::to_owned)));
         }
         found.insert(name, started.events);
@@ -1383,6 +1397,39 @@ pub async fn raise_events<B: Backend + Sync>(
         }
     }
     log
+}
+
+/// Whether `name`'s history was not read for its events for [`API_EVERY`].
+fn history_stale(events: &EventsState, name: &str, now: Seconds) -> bool {
+    let read = events.history_read.get(name);
+    read.is_none_or(|t| now - t >= API_EVERY)
+}
+
+/// The store each factory names now, of those whose status shows other cycles
+/// than the last or whose history is due: None for one that does not answer or
+/// names none, which is not another store.
+async fn named_stores<B: Backend + Sync>(
+    backend: &B,
+    memory: &Memory,
+    polled: &BTreeMap<String, Polled>,
+    now: Seconds,
+) -> BTreeMap<String, Option<String>> {
+    let ask = polled.iter().filter(|(name, p)| {
+        let Some(running) = &p.running else {
+            return false;
+        };
+        let moved = match memory.saved.witness.get(*name) {
+            Some(w) => w.moved(running),
+            None => true,
+        };
+        moved || history_stale(&memory.events, name, now)
+    });
+    let answers = ask.map(|(name, _)| async move {
+        let api = Factory::new(backend, name).api_read().await.ok();
+        let store = api.and_then(|api| api.store_id().map(str::to_owned));
+        (name.clone(), store)
+    });
+    join_all(answers).await.into_iter().collect()
 }
 
 /// The issues `status`'s start order lets start, or None when it holds no

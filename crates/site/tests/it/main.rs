@@ -4,5 +4,4 @@
 
 mod gzip;
 mod kit;
-mod markdown;
 mod modules;

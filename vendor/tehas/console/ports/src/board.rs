@@ -191,6 +191,39 @@ pub trait Board: Reports {
     /// One ticket whole, as the ask names: its parts and blockers whole at
     /// every depth, or the item `unread` of `cut`.
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem>;
+    /// Several tickets, each as `work-item` answers it for this ask, in one
+    /// question where the site allows. One answer for each key, in the order
+    /// asked, not in the list order; one that fails, or is past a bound,
+    /// fails alone. The ask's filter and its `control` are not applied: a
+    /// closed ticket is answered, as closed. A key that names nothing, or a
+    /// change where they share one number space, is `not-found`; a ticket
+    /// that moved to another project is `conflict` of `elsewhere` where the
+    /// site says so, else `not-found`. One part is not read here: each
+    /// ticket's `mentioned-by` stands empty, which does not say that no
+    /// change names it. A caller that needs it asks `work-item`. The keys
+    /// share the requests of the one call: a ticket they did not reach is
+    /// `unread` of `cut`, never one with a short list, and a caller asks for
+    /// it again with fewer keys, or alone. A ticket too large to read whole
+    /// is `unread` of `too-large`, alone; where all of them together are too
+    /// large to give, every key is, and a caller does the same. An ask the
+    /// adapter does not serve is `refused` of `unsupported` for every key,
+    /// with no request. The host asks for at most ten keys in one call and
+    /// splits a longer list. Added 2026-12-24.
+    fn work_items(
+        &mut self,
+        keys: &[TicketKey],
+        ask: &BoardAsk,
+    ) -> Vec<(TicketKey, Got<WorkItem>)> {
+        keys.iter()
+            .map(|key| {
+                let mut item = self.work_item(key, ask);
+                if let Ok(item) = &mut item {
+                    item.ticket.mentioned_by.clear();
+                }
+                (key.clone(), item)
+            })
+            .collect()
+    }
     /// The tickets closed since a time. Per item, as the `items` of open-work.
     /// The ask's filter is not applied: every ticket closed since then.
     fn closed_work(

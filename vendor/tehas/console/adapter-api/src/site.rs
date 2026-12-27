@@ -493,6 +493,7 @@ fn meter_port_word(port: p::PortName) -> &'static str {
         p::PortName::CodeHost => "code-host",
         p::PortName::Identity => "identity",
         p::PortName::Board => "board",
+        p::PortName::Runs => "runs",
         _ => "unknown",
     }
 }
@@ -505,6 +506,7 @@ fn meter_port_of(word: &str) -> Option<p::PortName> {
         "code-host" => p::PortName::CodeHost,
         "identity" => p::PortName::Identity,
         "board" => p::PortName::Board,
+        "runs" => p::PortName::Runs,
         "unknown" => p::PortName::Unknown,
         _ => return None,
     })
@@ -788,30 +790,30 @@ impl AdapterSite {
                     turned_away: false,
                 })
             }
-            Ok(End::Outcome(outcome, _)) => {
+            // The host took the connection and closed it before a byte
+            // of an answer: its refusal past a bound (10.9), or of a
+            // caller it does not admit, which read nothing and which this
+            // end cannot tell apart. Said in the words a caller tells
+            // apart, for nothing of its own work went out.
+            Err(p::Outcome::Unavailable { why, .. })
+                if why != p::Passing::Timeout && !conn.heard() =>
+            {
+                return Err(Down {
+                    why: format!(
+                        "the adapter host refused the realm question: {} ({})",
+                        crate::caller::CLOSED_UNREAD,
+                        socket.name()
+                    ),
+                    turned_away: true,
+                })
+            }
+            Ok(End::Outcome(outcome, _)) | Err(outcome) => {
                 return Err(Down {
                     why: format!(
                         "the adapter host refused the realm question: {}",
                         outcome.line()
                     ),
                     turned_away: false,
-                })
-            }
-            // No end frame came: the host closed the connection before it
-            // answered, as one that holds all its places does.
-            Err(outcome) => {
-                return Err(Down {
-                    why: format!(
-                        "the adapter host refused the realm question: {}",
-                        outcome.line()
-                    ),
-                    turned_away: matches!(
-                        outcome,
-                        p::Outcome::Unavailable {
-                            why: p::Passing::Broken,
-                            ..
-                        }
-                    ),
                 })
             }
         };
@@ -837,6 +839,16 @@ impl AdapterSite {
                 names: Names::default(),
             }),
         })
+    }
+
+    /// Let go of the host link the calls ride, where one stands: the
+    /// connection closes now and the host's place comes back, and the next
+    /// call connects anew and opens its handles again on the new link, as
+    /// after a link given up idle. A caller that starts a run of its own
+    /// on the same host lets go first, so it holds no place while the run
+    /// goes.
+    pub fn let_go_of_link(&self) {
+        self.view.link().conn = None;
     }
 
     /// One `open` call for a handle: the table of 10.5 is mirrored here
@@ -976,6 +988,10 @@ impl p::Site for AdapterSite {
 
     fn board(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
         Ok(self.open(Port::Board, by, caller)?)
+    }
+
+    fn runs(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::Runs + Send>> {
+        Ok(self.open(Port::Runs, by, caller)?)
     }
 
     fn meter(&self) -> Vec<p::MeterRow> {
@@ -1265,6 +1281,13 @@ impl Remote {
         self.asked::<A, p::Got<T>>(true, method, args)?
     }
 
+    /// What the handle's reads do not tell. A host that gave no answer did
+    /// not say, so all counts as untold.
+    fn untold_said(&self) -> Vec<p::Untold> {
+        self.ask("untold", &())
+            .unwrap_or_else(|_| p::Untold::unsaid())
+    }
+
     /// A method that answers each of `keys`: a call that failed whole
     /// fails each key with its outcome.
     fn each<A: Serialize, K: Clone + DeserializeOwned, T: DeserializeOwned>(
@@ -1509,6 +1532,12 @@ impl p::Tickets for Remote {
     fn kinds(&mut self) -> p::Got<p::Whole<p::Kind>> {
         self.got("kinds", &())
     }
+    fn parts_since(&mut self, keys: &[p::TicketKey]) -> Vec<(p::TicketKey, p::Got<p::PartSince>)> {
+        self.each("parts-since", &(keys,), keys)
+    }
+    fn label_names(&mut self, bound: p::Bound) -> p::Got<p::LabelNames> {
+        self.got("label-names", &(bound,))
+    }
     fn marks(&mut self, bound: p::Bound) -> p::Got<p::Whole<p::MarkHeld>> {
         self.got("marks", &(bound,))
     }
@@ -1619,6 +1648,9 @@ impl p::TicketWrites for Remote {
 }
 
 impl p::Blueprints for Remote {
+    fn untold(&self) -> Vec<p::Untold> {
+        self.untold_said()
+    }
     fn blueprint(&mut self, no: p::BlueprintNo, depth: p::Depth) -> p::Got<p::Blueprint> {
         self.got("blueprint", &(no, depth))
     }
@@ -1668,7 +1700,7 @@ impl p::Blueprints for Remote {
         self.got("attachments-in", &(text,))
     }
     fn fetch(&mut self, a: &p::AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
-        self.sink("fetch", &(a, limit), limit, into)
+        self.sink("fetch", &(a, crossed(limit)), limit, into)
     }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::BlueprintDelta> {
         self.got("delta", &(from, bound))
@@ -1711,7 +1743,17 @@ impl p::BlueprintWrites for Remote {
     }
 }
 
+/// A byte limit as the socket carries it: a frame's numbers end at the
+/// largest signed one, and no stream is as long as that, so a wider limit
+/// crosses as that number and bounds the same bytes.
+fn crossed(limit: u64) -> u64 {
+    limit.min(i64::MAX as u64)
+}
+
 impl p::CodeHost for Remote {
+    fn untold(&self) -> Vec<p::Untold> {
+        self.untold_said()
+    }
     fn facts(&mut self) -> p::Got<p::Facts> {
         self.got("facts", &())
     }
@@ -1722,8 +1764,8 @@ impl p::CodeHost for Remote {
         // The file is the ports' own value, not a sink's stream: it is
         // gathered, and a host that streams past the limit is answered
         // the ports' too large with nothing taken.
-        let args =
-            encode(&(path, at, limit)).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let args = encode(&(path, at, crossed(limit)))
+            .map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         let bound = StreamBound {
             max_bytes: limit,
             into: None,
@@ -1808,10 +1850,10 @@ impl p::CodeHost for Remote {
         limit: u64,
         into: &mut dyn std::io::Write,
     ) -> p::Did {
-        self.sink("download", &(tag, file, limit), limit, into)
+        self.sink("download", &(tag, file, crossed(limit)), limit, into)
     }
     fn archive(&mut self, at: &p::CommitId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
-        self.sink("archive", &(at, limit), limit, into)
+        self.sink("archive", &(at, crossed(limit)), limit, into)
     }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::ChangeDelta> {
         self.got("delta", &(from, bound))
@@ -1823,6 +1865,12 @@ impl p::CodeHost for Remote {
         let push = access == p::Access::Push;
         self.asked::<_, p::Got<p::GitRemote>>(push, "remote", &(access,))?
             .map(p::Remote::new)
+    }
+    fn diff(&mut self, no: p::ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
+        self.sink("diff", &(no, crossed(limit)), limit, into)
+    }
+    fn merge_ways(&mut self) -> p::Got<p::MergeWays> {
+        self.got("merge-ways", &())
     }
 }
 
@@ -1879,6 +1927,20 @@ impl p::CodeHostWrites for Remote {
     fn tag(&mut self, name: &p::TagName, at: &p::CommitId) -> p::Did {
         self.put("tag", &(name, at))
     }
+    fn set_draft(&mut self, no: p::ChangeNo, draft: bool) -> p::Did {
+        self.put("set-draft", &(no, draft))
+    }
+    fn merge_as(
+        &mut self,
+        no: p::ChangeNo,
+        head: &p::CommitId,
+        base: &p::Branch,
+        how: p::MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> p::Got<Option<p::Branch>> {
+        self.put("merge-as", &(no, head, base, how, subject, drop_head))
+    }
 }
 
 impl p::Identity for Remote {
@@ -1899,12 +1961,28 @@ impl p::Identity for Remote {
     }
 }
 
+impl p::Runs for Remote {
+    fn recent(&mut self, filter: &p::RunFilter, first: NonZeroU32) -> p::Got<p::Took<p::Run>> {
+        self.got("recent", &(filter, first))
+    }
+    fn run(&mut self, id: p::RunId) -> p::Got<p::Run> {
+        self.got("run", &(id,))
+    }
+}
+
 impl p::Board for Remote {
     fn open_work(&mut self, ask: &p::BoardAsk, bound: p::Bound) -> p::Got<p::OpenWork> {
         self.got("open-work", &(ask, bound))
     }
     fn work_item(&mut self, key: &p::TicketKey, ask: &p::BoardAsk) -> p::Got<p::WorkItem> {
         self.got("work-item", &(key, ask))
+    }
+    fn work_items(
+        &mut self,
+        keys: &[p::TicketKey],
+        ask: &p::BoardAsk,
+    ) -> Vec<(p::TicketKey, p::Got<p::WorkItem>)> {
+        self.each("work-items", &(keys, ask), keys)
     }
     fn closed_work(
         &mut self,
@@ -1938,6 +2016,27 @@ impl p::Board for Remote {
 mod tests {
     use super::*;
     use crate::sockets::Socket;
+
+    #[test]
+    fn each_port_of_the_meter_reads_back_the_runs_port_among_them() {
+        let ports = [
+            p::PortName::Tickets,
+            p::PortName::Blueprints,
+            p::PortName::CodeHost,
+            p::PortName::Identity,
+            p::PortName::Board,
+            p::PortName::Runs,
+            p::PortName::Unknown,
+        ];
+        let rows: Vec<p::MeterRow> = ports
+            .iter()
+            .map(|port| p::MeterRow::new(p::Caller::new("test.meter"), *port, p::Pool::Calls))
+            .collect();
+        let back = read_meter_rows(&meter_rows(&rows)).expect("the rows read back");
+        let read: Vec<p::PortName> = back.iter().map(|r| r.port).collect();
+        assert_eq!(read, ports);
+        assert_eq!(meter_port_word(p::PortName::Runs), "runs");
+    }
 
     /// A view with no connection: enough for a drop, which sends nothing
     /// where there is no connection.

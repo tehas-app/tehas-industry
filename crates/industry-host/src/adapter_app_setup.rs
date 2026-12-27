@@ -32,6 +32,7 @@ use tehas_ports::{
 };
 
 use super::creds;
+use super::handed::{self, GUIDE};
 use super::prompt::Prompt;
 use super::settings_phase;
 use provision::create::Runner;
@@ -339,21 +340,40 @@ fn open<R: Runner>(on: &On<R>, repo: &str, proof: &Proof) -> Result<Box<dyn Cred
         .map_err(|e| Stop::NoOne(format!("the site cannot be asked about {repo}: {e}")))
 }
 
-/// Set `pairs` in the layer, in one write.
+/// Set `pairs` in the layer, in one write, with what a person `typed` of the
+/// app's client. It waits for its turn without an end, since what it writes may
+/// be given once: `lost` says what goes when the wait is broken off. `marks`:
+/// see [`marks`].
 fn write_layer<R: Runner>(
     on: &On<R>,
     factory: Option<&str>,
-    pairs: &[(&str, &str)],
+    (pairs, marks): (&[(&str, &str)], bool),
+    typed: &SignIn,
+    lost: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let layer = creds::layer(factory);
-    let mut text = creds::read(on.r, on.l, &layer)?;
-    for (name, value) in pairs {
-        text = creds::set_value(&text, name, value)?;
-    }
-    creds::write(on.r, on.l, &layer, &text, say)?;
-    let names: Vec<&str> = pairs.iter().map(|(n, _)| *n).collect();
+    let mut names: Vec<&str> = pairs.iter().map(|(n, _)| *n).collect();
+    let mut kept = None;
+    creds::change(on.r, on.l, &layer, lost, say, |now| {
+        if marks {
+            // A mark that fails does not cost the key, which may be given once:
+            // the one after the write tells it.
+            let _ = settings_phase::mark_stale(on.l, true);
+        }
+        let set = |text: String, (name, value): &(&str, &str)| creds::set_value(&text, name, value);
+        let text = pairs.iter().try_fold(now.to_owned(), set)?;
+        let (text, why) = typed.written(text, &layer)?;
+        if why.is_none() {
+            names.extend(typed.names());
+        }
+        kept = why;
+        Ok(Some(text))
+    })?;
     say(&format!("{}: written to {layer}", names.join(", ")));
+    if let Some(why) = kept {
+        say(&why);
+    }
     Ok(())
 }
 
@@ -665,10 +685,7 @@ fn say_app_id<R>(
     say("[adapter]");
     say(&format!("app_id = {id}"));
     match factory {
-        None => say(
-            "the app's ID is kept nowhere else: industry acts as the app once the merge has \
-             reached this host (sudo systemctl start industry-pull)",
-        ),
+        None => {}
         Some(name) => {
             say(&format!("slug = \"{slug}\""));
             say(&format!(
@@ -708,10 +725,102 @@ pub fn waiting_for_app_id(factory: Option<&str>) -> String {
     )
 }
 
+/// Whether the key of the app `id` leaves the marks that have an init restart
+/// the units: for industry's own app, unless the settings name another. An init
+/// before the merge would give a gateway that works a key that is not its app's.
+fn marks<R>(on: &On<R>, factory: Option<&str>, id: u64) -> bool {
+    factory.is_none() && on.s.github.is_none_or(|g| g.app_id == id)
+}
+
+/// Starts a new key without an init.
+const BY_HAND: &str = "sudo systemctl restart industry-gateway industry-loop";
+
+/// What comes after the key of the app `id` is written: the units that read it
+/// start again where the settings name that app, and else once the merge has
+/// reached the host. The marks stay after a restart too: one more does no harm.
+/// The last line for the person, or what failed with what to run. `replaced`: a
+/// key stood before; `marked`: how the marks after the write went.
+fn at_work<R: Runner>(
+    on: &On<R>,
+    factory: Option<&str>,
+    (id, replaced): (u64, bool),
+    marked: Result<(), String>,
+    say: &mut impl FnMut(&str),
+) -> Result<Option<String>, String> {
+    let layer = creds::layer(factory);
+    handed::at_work(on.r, &layer, say);
+    if let Some(name) = factory {
+        return Ok(replaced.then(|| {
+            format!(
+                "a machine that {name} has keeps the app's key it was given: follow \"{GUIDE}\" in \
+                 deploy/README.md before the old key is deleted"
+            )
+        }));
+    }
+    let marked = marked.map_err(|e| {
+        format!("the file that has sudo industry init restart the gateway and the loop could not be made ({e})")
+    });
+    let merged = "once the merge has reached this host (sudo systemctl start industry-pull)";
+    match on.s.github {
+        Some(g) if g.app_id == id => {}
+        Some(_) => {
+            return Ok(Some(format!(
+                "the gateway and the loop are not restarted, as the settings name another app: \
+                 {merged}, run {BY_HAND}. Until then a restart of them, also one by sudo industry \
+                 init, leaves the gateway without its app, and the old app's key must not be deleted"
+            )));
+        }
+        None => {
+            let old = if replaced {
+                ". Until then do not delete the old app's key"
+            } else {
+                ""
+            };
+            return match marked {
+                Ok(()) => Ok(Some(format!(
+                    "the app's ID is kept nowhere else: {merged}, run sudo industry init, which \
+                     restarts the gateway and the loop with the app's key{old}"
+                ))),
+                Err(e) => Err(format!(
+                    "the app's key is written, but {e}: {merged}, run sudo industry init and then \
+                     {BY_HAND}{old}"
+                )),
+            };
+        }
+    }
+    let restarted = creds::restart_readers(on.r, &layer, say).map_err(|why| {
+        let run = match &marked {
+            Ok(()) => "Run sudo industry init, which restarts the gateway and the loop".to_owned(),
+            Err(e) => format!("Run {BY_HAND}, as {e}"),
+        };
+        format!(
+            "{why}. The app's key is written, and a unit may still go by the old one: do not delete \
+             the old key yet. {run}"
+        )
+    })?;
+    if let Err(e) = marked {
+        say(&format!(
+            "{e}: nothing is left to do for it, as no unit goes by the old key"
+        ));
+    }
+    Ok(Some(if restarted.is_empty() {
+        "the gateway and the loop are not installed yet: sudo industry init starts them with the \
+         app's key"
+            .to_owned()
+    } else {
+        format!(
+            "restarted with the app's key as it is now: {}. A factory may hold a copy of the old \
+             key: follow \"{GUIDE}\" in deploy/README.md before it is deleted",
+            restarted.join(" and ")
+        )
+    }))
+}
+
 /// The wizard: on a host that has its app, the check and nothing more; else
-/// make a new app or take an existing one, then check it. With `--factory`,
-/// the app of that factory's own, with no sign-in callback (sign-in stays on
-/// industry's app), its key in the factory's layer.
+/// make a new app or take an existing one, have its key at work
+/// ([`at_work`]), then check it. With `--factory`, the app of that factory's
+/// own, with no sign-in callback (sign-in stays on industry's app), its key in
+/// the factory's layer.
 pub fn setup<R: Runner, P: Prompt>(
     on: &On<R>,
     o: &Options,
@@ -722,7 +831,8 @@ pub fn setup<R: Runner, P: Prompt>(
     let factory = o.factory.as_deref();
     let f = factory.map(|name| factory_of(on.s, name)).transpose()?;
     let secrets = creds::read(on.r, on.l, &creds::layer(factory)).map_err(failed)?;
-    if key_in(&secrets, factory).is_ok() && o.existing.is_none() {
+    let stood = key_in(&secrets, factory).is_ok();
+    if stood && o.existing.is_none() {
         let its = f.map(|f| f.app.as_ref().map(|g| g.app_id));
         let id = its.unwrap_or(on.s.github.map(|g| g.app_id));
         let id = id.ok_or_else(|| failed(waiting_for_app_id(factory)))?;
@@ -756,6 +866,13 @@ pub fn setup<R: Runner, P: Prompt>(
             (Done::Made(id), id, slug, owner)
         }
     };
+    let marked = if marks(on, factory, id) {
+        settings_phase::mark_stale(on.l, true)
+    } else {
+        Ok(())
+    };
+    // The last line of all, however the rest ends.
+    let last = at_work(on, factory, (id, stood), marked, say);
     // The key is kept: no stop from here on says that nothing was begun.
     let begun = |e: Stop| failed(e.to_string());
     let layer = creds::layer(factory);
@@ -764,19 +881,50 @@ pub fn setup<R: Runner, P: Prompt>(
     // Said before the wait: the ID is kept nowhere else, and the wait may end
     // without an installation.
     say_app_id(on, factory, (id, &slug), say);
+    // Said here as well as at the end: the wait and the check take their time,
+    // and a person may break them off.
+    if let Ok(Some(line)) | Err(line) = &last {
+        say(line);
+    }
     if factory.is_some() || done == Done::Made(id) {
         let which = match factory {
             None => "All repositories, unless you pick them".to_owned(),
             Some(_) => format!("Only select repositories: {}", repos.join(", ")),
         };
-        let link = install_link(&slug).map_err(failed)?;
-        say(&format!("install it on {owner} ({which}): {link}"));
-        for account in poll(&app, repo, &slug, clock, say).map_err(begun)? {
-            say(&format!("installed on {}", account.as_str()));
+        let on_them = install_link(&slug).map_err(failed).and_then(|link| {
+            say(&format!("install it on {owner} ({which}): {link}"));
+            poll(&app, repo, &slug, clock, say).map_err(begun)
+        });
+        match on_them {
+            Ok(accounts) => accounts
+                .iter()
+                .for_each(|a| say(&format!("installed on {}", a.as_str()))),
+            Err(e) => return ended(Err(e), last, say),
         }
     }
-    say_report(&check_app(&app, &repos, &releases).map_err(begun)?, say);
-    Ok(done)
+    let end = check_app(&app, &repos, &releases).map_err(begun);
+    let end = end.map(|report| {
+        say_report(&report, say);
+        done
+    });
+    ended(end, last, say)
+}
+
+/// `end`, with the line that [`at_work`] left for the last.
+fn ended(
+    end: Result<Done, Stop>,
+    last: Result<Option<String>, String>,
+    say: &mut impl FnMut(&str),
+) -> Result<Done, Stop> {
+    match (end, last) {
+        (Ok(done), Ok(last)) => {
+            last.iter().for_each(|line| say(line));
+            Ok(done)
+        }
+        (Ok(_), Err(why)) => Err(failed(why)),
+        (Err(stop), Ok(None)) => Err(stop),
+        (Err(stop), Ok(Some(last)) | Err(last)) => Err(failed(format!("{stop}\n{last}"))),
+    }
 }
 
 fn owner_of(repo: &str) -> String {
@@ -826,19 +974,20 @@ fn take<R: Runner, P: Prompt>(
     let slug = slug_of(&App { on, id, key }.facts(repo)?)?;
     let layer = creds::layer(factory);
     let secrets = creds::read(on.r, on.l, &layer).map_err(failed)?;
-    let mut pairs = vec![(key_name(factory), b64)];
-    let signs_in = factory.is_none() && on.s.workshop.is_some();
-    for (name, which) in SIGN_IN {
-        if !signs_in || settings::app_secret(&secrets, which).is_some() {
-            continue;
-        }
-        match p.hidden(&format!("{name}, from the app's settings page")) {
-            Ok(v) => pairs.push((name, v)),
-            Err(_) => say(&needs_client(name)),
-        }
+    let mut typed = SignIn::default();
+    if factory.is_none() && on.s.workshop.is_some() {
+        typed = SignIn::ask(&secrets, |name| {
+            let answer = p.hidden(&format!("{name}, from the app's settings page"));
+            if answer.is_err() {
+                say(&needs_client(name));
+            }
+            answer.ok()
+        });
     }
-    let pairs: Vec<(&str, &str)> = pairs.iter().map(|(n, v)| (*n, v.as_str())).collect();
-    write_layer(on, factory, &pairs, say).map_err(failed)?;
+    let pairs = [(key_name(factory), b64.as_str())];
+    let marks = marks(on, factory, id);
+    let lost = "The app's key is written once that has ended: breaking this off leaves it out";
+    write_layer(on, factory, (&pairs, marks), &typed, Some(lost), say).map_err(failed)?;
     let whose = factory.map(|f| format!(", for {f}")).unwrap_or_default();
     say(&format!(
         "took the app {slug}[bot], ID {id}{whose}: its key is in {layer}"
@@ -847,10 +996,66 @@ fn take<R: Runner, P: Prompt>(
 }
 
 /// The names of the app's client, which the workshop's sign-in reads.
-const SIGN_IN: [(&str, AppSecret); 2] = [
+pub(crate) const SIGN_IN: [(&str, AppSecret); 2] = [
     (settings::ADAPTER_CLIENT_ID, AppSecret::ClientId),
     (settings::ADAPTER_CLIENT_SECRET, AppSecret::ClientSecret),
 ];
+
+/// What a person typed of the app's client. Its ID and its secret belong
+/// together, so it is good only while the pair is the one that stood when it
+/// was asked for. No `Debug`: it holds the secret.
+#[derive(Default)]
+pub(crate) struct SignIn {
+    stood: [Option<String>; 2],
+    typed: Vec<(&'static str, String)>,
+}
+
+impl SignIn {
+    /// The pair in a layer's text, each half under whichever name it has.
+    fn pair(text: &str) -> [Option<String>; 2] {
+        SIGN_IN.map(|(_, which)| settings::app_secret(text, which))
+    }
+
+    /// `ask` for each half that `text` does not have, by the name it is written
+    /// under.
+    pub(crate) fn ask(text: &str, mut ask: impl FnMut(&'static str) -> Option<String>) -> SignIn {
+        let stood = SignIn::pair(text);
+        let mut typed = Vec::new();
+        for ((name, _), had) in SIGN_IN.iter().zip(&stood) {
+            if had.is_none()
+                && let Some(value) = ask(name)
+            {
+                typed.push((*name, value));
+            }
+        }
+        SignIn { stood, typed }
+    }
+
+    fn names(&self) -> Vec<&'static str> {
+        self.typed.iter().map(|(name, _)| *name).collect()
+    }
+
+    /// `text`, what `layer` holds now, with what was typed; or, where the pair
+    /// is another one by now, as it is and with why.
+    pub(crate) fn written(
+        &self,
+        text: String,
+        layer: &str,
+    ) -> Result<(String, Option<String>), String> {
+        if !self.typed.is_empty() && SignIn::pair(&text) != self.stood {
+            let why = format!(
+                "the app's client ID or its secret changed in {layer} since they were asked for, \
+                 and the two belong together: what was typed for {} is not written. Set both with \
+                 sudo industry secrets set",
+                self.names().join(" and ")
+            );
+            return Ok((text, Some(why)));
+        }
+        let set =
+            |text: String, (name, value): &(&str, String)| creds::set_value(&text, name, value);
+        Ok((self.typed.iter().try_fold(text, set)?, None))
+    }
+}
 
 fn needs_client(name: &str) -> String {
     format!(
@@ -1043,7 +1248,18 @@ fn keep<R: Runner>(
             (settings::ADAPTER_CLIENT_SECRET, client.secret.expose()),
         ]),
     }
-    write_layer(on, factory, &pairs, say).map_err(|e| lost(&e))?;
+    let marks = marks(on, factory, id);
+    let goes = "The site gives the new app's key once, and it is not kept yet: breaking this off \
+                loses it";
+    write_layer(
+        on,
+        factory,
+        (&pairs, marks),
+        &SignIn::default(),
+        Some(goes),
+        say,
+    )
+    .map_err(|e| lost(&e))?;
     let whose = factory.map(|f| format!(", for {f}")).unwrap_or_default();
     say(&format!("made the app {login}[bot], ID {id}{whose}"));
     Ok((id, login))

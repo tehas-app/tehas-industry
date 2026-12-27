@@ -3,7 +3,7 @@
 # an industry keeps its own in a repository of its own.
 
 # The adapter's app, the one app industry acts as, for every factory, the
-# workshop and millwright. Its key is the secret INDUSTRY_GITHUB_APP_KEY,
+# workshop and millwright. Its key is the secret INDUSTRY_ADAPTER_APP_KEY,
 # the base64 of its .pem; the installation is looked up per repository.
 [adapter]
 app_id = 123456

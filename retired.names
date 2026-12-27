@@ -1705,6 +1705,43 @@ service_containers::wizard	#2745
 \bMINTS_PER_HOUR\b	#2745
 \bTOKEN_RENEW\b	#2745
 
+# tehas-app/tehas-interface#22 The workshop draws its pages with the
+# Interface's crates: the drawing of the panels, the ticket page's parts and
+# the theme. A name that comes back here is a second copy of them.
+\bpool_panel\b	tehas-app/tehas-interface#22
+\bfactory_row\b	tehas-app/tehas-interface#22
+\bdisk_panel\b	tehas-app/tehas-interface#22
+\bcut_to_words\b	tehas-app/tehas-interface#22
+\bannex_state\b	tehas-app/tehas-interface#22
+\bmark_class\b	tehas-app/tehas-interface#22
+\bsafe_link\b	tehas-app/tehas-interface#22
+\blog_button\b	tehas-app/tehas-interface#22
+\bstatus_box\b	tehas-app/tehas-interface#22
+\bflight_block\b	tehas-app/tehas-interface#22
+\bgraph_block\b	tehas-app/tehas-interface#22
+\bhour_block\b	tehas-app/tehas-interface#22
+\bbiggest_rows\b	tehas-app/tehas-interface#22
+\bfont_file\b	tehas-app/tehas-interface#22
+\btheme_at\b	tehas-app/tehas-interface#22
+\bachievements_section\b	tehas-app/tehas-interface#22
+\bactivity_section\b	tehas-app/tehas-interface#22
+\busage_section\b	tehas-app/tehas-interface#22
+\bRATE_WHOLE\b	tehas-app/tehas-interface#22
+
+# tehas-app/tehas-interface#23 The tools of the pages' files go after them:
+# the step that named the files by hash and typed the scripts, and the
+# runner of the pages in a browser. Their environment names, INDUSTRY_TSC
+# and INDUSTRY_TEST_BROWSER, join when verify.yml stops setting them.
+\bcheck_targets\b	tehas-app/tehas-interface#23
+\bfind_tsc\b	tehas-app/tehas-interface#23
+\bheld_errors\b	tehas-app/tehas-interface#23
+\bplain_graph\b	tehas-app/tehas-interface#23
+\bhashed_name\b	tehas-app/tehas-interface#23
+\btarget_files\b	tehas-app/tehas-interface#23
+\brun_page\b	tehas-app/tehas-interface#23
+\bopen_page\b	tehas-app/tehas-interface#23
+\bfind_browser\b	tehas-app/tehas-interface#23
+
 # The reads of App facts cut from provision (tehas-app/tehas-industry#2817):
 # the mint and its read, the whose-key-is-this login, the installation ask,
 # the app login method, the labels prepare, the bot login lookup of the
@@ -1754,6 +1791,9 @@ github_client::blocking	#2902
 github_client::remote_repo_path	#2902
 github_client::split_repo	#2902
 github_client::app	#2902
+# The fake's code stays as xtask's own module for the hop from 2.1,
+# crates/xtask/src/hop/fake_github.rs, for as long as that hop runs, and goes
+# with it (tehas-app/tehas-industry#3199); it names none of these names.
 github_client::fake	#2902
 github_client::limit	#2902
 github_client::ports	#2902
@@ -1905,6 +1945,92 @@ Reach::GitHub	#2932
 # The workshop's reader of the settings remote: the site reads a remote
 # back (Site::project_of).
 \brepo_of_remote\b	#2889
+
+# The achievements panel: its reads, their pass and its caller's name, what
+# the board kept, its drawing, and the gate's read of a factory's whole
+# history, which was made for it alone.
+\bkeep_achievements\b	#3128
+\bachievements_pass\b	#3128
+\bachievements_view\b	#3128
+\bachievements_kept\b	#3128
+\bachievements_read\b	#3128
+\bachievements_panel\b	#3128
+\bAchievementsKept\b	#3128
+\bAchievementsLines\b	#3128
+\bACHIEVEMENTS_EVERY\b	#3128
+\bWORKSHOP_ACHIEVEMENTS\b	#3128
+workshop.achievements	#3128
+\bhistory_off\b	#3128
+workshop_sync::read_tokens	#3128
+\bfactory_history\b	#3128
+\bGateHistory\b	#3128
+\bgate_history\b	#3128
+Gated::History	#3128
+\bhistory_answer_of\b	#3128
+\bhistory_lock\b	#3128
+provision::history_read	#3128
+\blines_cursor_path\b	#3128
+
+# The annex registry's two lists in the code: the settings carry it as a value.
+annex::KNOWN	#3223
+\bREGISTRY\b	#3223
+annex::name_refused	#3223
+
+# Remanufacture is removed: its crate, its two commands, its skill, its
+# setting's types and bound, its exit status and the form of git's words it
+# alone asked for. The command's first word, the setting's name and the
+# skill's stay off this list: 2.3 answers the first that it was removed, loads
+# the second ignored, with a note, and clears the third from the workshop's
+# container.
+remanufacture::	#3127
+remanufacture count	#3127
+remanufacture sent	#3127
+crates/remanufacture	#3127
+\bremanufacture_count\b	#3127
+\bremanufacture_sent\b	#3127
+struct Remanufacture	#3127
+Remanufacture::	#3127
+\bREMANUFACTURE_DEPTH_MAX\b	#3127
+\bEX_SENT\b	#3127
+\bgit_with_program\b	#3127
+
+# The step that only said where the pages are.
+cargo xtask web	#3276
+
+# The chat with the assistant on a ticket's page: its model's side, its
+# route, its files and what read them.
+\bkeep_assistant\b	#3129
+\bkeep_images\b	#3129
+\bwake_assistant\b	#3129
+\bticket_say\b	#3129
+\bSAY_MAX\b	#3129
+\bPageReads\b	#3129
+\bproposable\b	#3129
+\bchat_answer\b	#3129
+\bchat_turn\b	#3129
+\bchat_row\b	#3129
+\bthrough_relay\b	#3129
+\bsees_images\b	#3129
+\bread_document\b	#3129
+Change::Chat	#3129
+tesseract	#3129
+calamine	#3129
+pdf-extract	#3129
+quick-xml	#3129
+
+# The model client's chat with tools and images, which the ticket's chat
+# alone asked.
+\bUserContent\b	#3129
+\bUSAGE_MISSING\b	#3129
+\bCALLS_KEPT\b	#3129
+
+# A reader of a secret's file that nothing called.
+\bgroup_secret\b	#3129
+
+# The move of a factory's tag in a settings checkout, which only tests called.
+\bretag\b	#3232
+\bRetag\b	#3232
+\bgroup_mode_ok\b	#3232
 
 # The end of every session of a login: a sign-in ends by one rule,
 # Auth::end_sign_in, and a refusal goes by the number of the account.

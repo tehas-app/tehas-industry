@@ -1,6 +1,8 @@
 //! `industry factory upgrade` from the command line: what it refuses
 //! before it touches a machine, and the journal lines it leaves.
 
+mod back;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -84,6 +86,13 @@ impl Checkout {
             repo,
             secrets,
         }
+    }
+
+    /// The temporary folder of the command, made when it is not there.
+    fn tmp(&self) -> PathBuf {
+        let tmp = self.root.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        tmp
     }
 
     /// Where the test's `logger` writes, one line per call.
@@ -215,6 +224,26 @@ const MACHINES: &str = "incus";
 /// asked the machine another way fails the law that ran it rather than
 /// passing on a fake that guessed.
 fn run_as(d: &Checkout, tag: &str, industry_uid: u32) -> (i32, String) {
+    let machines = "echo 'Error: not allowed in this test' >&2\nexit 1\n";
+    typed(
+        d,
+        &["upgrade", "a"],
+        &["--tag", tag],
+        machines,
+        industry_uid,
+    )
+}
+
+/// `industry factory <verb>` over the settings of `d`, with `last` at its end
+/// and a client of the machines that is the shell script `machines`: see
+/// [`run_as`].
+fn typed(
+    d: &Checkout,
+    verb: &[&str],
+    last: &[&str],
+    machines: &str,
+    industry_uid: u32,
+) -> (i32, String) {
     let bin = d.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let id = real_id();
@@ -226,10 +255,7 @@ fn run_as(d: &Checkout, tag: &str, industry_uid: u32) -> (i32, String) {
                 d.journal_path().display()
             ),
         ),
-        (
-            MACHINES,
-            "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
-        ),
+        (MACHINES, format!("#!/bin/sh\n{machines}")),
         (
             "runuser",
             format!(
@@ -266,13 +292,15 @@ fn run_as(d: &Checkout, tag: &str, industry_uid: u32) -> (i32, String) {
     }
     let path = std::env::var("PATH").unwrap_or_default();
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .args(["factory", "upgrade", "a", "--repo"])
+        .arg("factory")
+        .args(verb)
+        .arg("--repo")
         .arg(&d.repo)
         .arg("--secrets")
         .arg(&d.secrets)
-        .arg("--tag")
-        .arg(tag)
+        .args(last)
         .env("PATH", format!("{}:{path}", bin.display()))
+        .env("TMPDIR", d.tmp())
         .output()
         .expect("the command runs");
     (
@@ -296,15 +324,82 @@ fn sh(dir: &Path, script: &str) {
     );
 }
 
+/// A create and an upgrade begin with the temporary folders that an earlier
+/// run left, before anything refuses them, and one that stays changes
+/// nothing of how they end.
+#[test]
+fn a_create_and_an_upgrade_remove_the_temporary_folders_an_earlier_run_left() {
+    // Above the most the kernel gives, so no process has it.
+    let pid = (1 << 22) + 1;
+    let shut_mode = std::fs::Permissions::from_mode;
+    for verb in ["create", "upgrade"] {
+        let d = Checkout::release("v2.2.30");
+        let machines = "echo 'Error: not allowed in this test' >&2\nexit 1\n";
+        let run = || typed(&d, &[verb, "a"], &[], machines, my_uid());
+        let (plain_code, plain) = run();
+        let left = d.tmp().join(format!("industry-create-a-{pid}-0"));
+        let shut = d.tmp().join(format!("industry-create-a-{pid}-1"));
+        for at in [&left, &shut] {
+            std::fs::create_dir(at).unwrap();
+            std::fs::write(at.join("file"), "text").unwrap();
+        }
+        std::fs::set_permissions(&shut, shut_mode(0o000)).unwrap();
+        let (code, err) = run();
+        std::fs::set_permissions(&shut, shut_mode(0o700)).unwrap();
+        let said = [
+            format!(
+                "a: {}: a temporary folder that an earlier run left stays: ",
+                shut.display()
+            ),
+            format!(
+                "a: removed from {} the temporary folders that an earlier run left: \
+                 industry-create-a-{pid}-0",
+                d.tmp().display()
+            ),
+        ];
+        for line in &said {
+            assert!(err.contains(line.as_str()), "{verb}: {line}: {err}");
+        }
+        assert!(!left.exists(), "{verb}: {err}");
+        assert_eq!(code, plain_code, "{verb}: {err}");
+        let last = |text: &str| text.lines().last().map(str::to_owned);
+        assert_eq!(last(&err), last(&plain), "{verb}");
+    }
+}
+
+/// Settings that do not read refuse the command early, and what an earlier
+/// run left is gone by then, and named.
+#[test]
+fn a_command_its_settings_refuse_still_removes_the_temporary_folders_left() {
+    // Above the most the kernel gives, so no process has it.
+    let name = format!("industry-create-a-{}-0", (1 << 22) + 1);
+    for verb in ["create", "upgrade"] {
+        let d = Checkout::release("v2.2.30");
+        std::fs::write(d.repo.join("industry.toml"), "[backend\n").unwrap();
+        let left = d.tmp().join(&name);
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("file"), "text").unwrap();
+        let (code, err) = typed(&d, &[verb, "a"], &[], "exit 1\n", my_uid());
+        let line = format!(
+            "a: removed from {} the temporary folders that an earlier run left: {name}",
+            d.tmp().display()
+        );
+        assert!(err.contains(&line), "{verb}: no line of the removal: {err}");
+        assert!(!left.exists(), "{verb}: the folder stays: {err}");
+        assert_eq!(code, 78, "{verb}: {err}");
+        assert!(err.contains("industry.toml"), "{verb}: {err}");
+    }
+}
+
 #[test]
 fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
-    let d = Checkout::release("v2.30.0");
+    let d = Checkout::release("v2.2.30");
     let (code, err) = command(&d, "0.9");
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("release tag"), "{err}");
     assert_eq!(
         d.factory(),
-        factory_toml(&d.client_dir(), "v2.30.0"),
+        factory_toml(&d.client_dir(), "v2.2.30"),
         "nothing was written"
     );
     let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
@@ -326,7 +421,7 @@ fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
 /// (tehas-app/tehas-industry#3264).
 #[test]
 fn a_2_1_tag_with_the_client_pair_named_exits_78_and_writes_nothing() {
-    let d = Checkout::release("v2.30.0");
+    let d = Checkout::release("v2.2.30");
     let (code, err) = command(&d, "v2.1.7");
     assert_eq!(code, 78, "{err}");
     assert!(
@@ -335,14 +430,38 @@ fn a_2_1_tag_with_the_client_pair_named_exits_78_and_writes_nothing() {
     );
     assert_eq!(
         d.factory(),
-        factory_toml(&d.client_dir(), "v2.30.0"),
+        factory_toml(&d.client_dir(), "v2.2.30"),
         "nothing was written"
     );
 }
 
+/// The program as built refuses by the tehas it carries: a made-up tag past it
+/// ends with the exit of a setting, and the machine is only read.
+#[test]
+fn a_tag_newer_than_industry_carries_exits_78_and_writes_nothing() {
+    let d = Checkout::release("v2.2.30");
+    let asked = d.root.join("asked");
+    let machines = format!("echo \"$*\" >> '{}'\nexit 1\n", asked.display());
+    let to = ["--tag", "v99.0.0"];
+    let (code, err) = typed(&d, &["upgrade", "a"], &to, &machines, my_uid());
+    assert_eq!(code, 78, "{err}");
+    let pin = include_str!("../../../../vendor/tehas/PIN");
+    let says = format!("a: tehas v99.0.0 is newer than {pin}, ");
+    assert!(err.contains(&says), "{err}");
+    assert!(
+        err.contains("run sudo industry upgrade, to a release that knows v99.0.0"),
+        "{err}"
+    );
+    assert_eq!(d.factory(), factory_toml(&d.client_dir(), "v2.2.30"));
+    let asked = std::fs::read_to_string(&asked).unwrap_or_default();
+    let reads = ["query ", "config get "];
+    let read = |l: &str| reads.iter().any(|r| l.contains(r));
+    assert!(asked.lines().all(read), "{asked}");
+}
+
 #[test]
 fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
-    let d = Checkout::release("v2.30.0");
+    let d = Checkout::release("v2.2.30");
     sh(
         &d.repo,
         "git init -q -b main . && git add factories/a/factory.toml industry.toml \
@@ -351,17 +470,122 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
     // A person's edit that is not committed yet.
     std::fs::write(
         d.repo.join("factories/a/factory.toml"),
-        factory_toml(&d.client_dir(), "v2.31.9"),
+        factory_toml(&d.client_dir(), "v2.2.39"),
     )
     .unwrap();
-    let (code, err) = command(&d, "v2.31.0");
+    let (code, err) = command(&d, "v2.2.31");
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("not committed"), "{err}");
     assert_eq!(
         d.factory(),
-        factory_toml(&d.client_dir(), "v2.31.9"),
+        factory_toml(&d.client_dir(), "v2.2.39"),
         "the edit is left to its author"
     );
+}
+
+/// The one change that is not committed is the tag that is asked for, in the
+/// file or in the index too: the check lets it through, and lets no other
+/// through beside it. Real git answers.
+#[test]
+fn an_uncommitted_tag_alone_does_not_stop_the_upgrade_to_it() {
+    for (then, passes) in [
+        (":", true),
+        ("git add factories", true),
+        ("echo '# mine' >> factories/a/factory.toml", false),
+        (
+            "git add factories && echo '# mine' >> factories/a/factory.toml",
+            false,
+        ),
+        // The file has the tag alone, and the next commit another change.
+        (
+            "cp factories/a/factory.toml t && echo '# mine' >> factories/a/factory.toml \
+             && git add factories && cp t factories/a/factory.toml && rm t",
+            false,
+        ),
+    ] {
+        let d = Checkout::release("v2.2.30");
+        sh(
+            &d.repo,
+            "git init -q -b main . && git add factories/a/factory.toml industry.toml \
+             && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
+        );
+        let toml = factory_toml(&d.client_dir(), "v2.2.31");
+        std::fs::write(d.repo.join("factories/a/factory.toml"), &toml).unwrap();
+        sh(&d.repo, then);
+        let (code, err) = command(&d, "v2.2.31");
+        assert_eq!(!err.contains("commit them or put"), passes, "{then}: {err}");
+        assert_eq!(code != 78, passes, "{then}: {err}");
+        assert!(d.factory().starts_with(&toml), "{then}");
+    }
+}
+
+/// However the committed file writes its tag, what `industry` itself writes
+/// there passes. Another line of the file that looks like the tag is another
+/// change.
+#[test]
+fn the_tag_that_industry_wrote_passes_in_every_spelling() {
+    const OLD: &str = "tag = \"v2.2.30\"";
+    let table = format!("[patrol]\nnote = \"\"\"\n{OLD}\n\"\"\"\n");
+    type Spelt<'a> = &'a dyn Fn(String) -> String;
+    let spelt: [(&str, Spelt); 9] = [
+        ("as add writes it", &|t| t),
+        ("close", &|t| t.replace(OLD, "tag=\"v2.2.30\"")),
+        ("aligned", &|t| t.replace(OLD, "tag      = \"v2.2.30\"")),
+        ("indented", &|t| t.replace(OLD, "  tag = \"v2.2.30\"")),
+        ("single quotes", &|t| t.replace(OLD, "tag = 'v2.2.30'")),
+        ("a quoted key", &|t| t.replace(OLD, "\"tag\" = \"v2.2.30\"")),
+        ("a comment", &|t| t.replace(OLD, &format!("{OLD} # ours"))),
+        ("CRLF", &|t| t.replace('\n', "\r\n")),
+        ("no line end", &|t| t.trim_end().to_owned()),
+    ];
+    let change = settings::FactoryChange {
+        tag: Some("v2.2.31".to_owned()),
+        ..settings::FactoryChange::default()
+    };
+    let passes = |is: &str, last: &str, write: &dyn Fn(&Checkout)| {
+        let d = Checkout::release("v2.2.30");
+        std::fs::write(d.repo.join("factories/a/factory.toml"), last).unwrap();
+        sh(
+            &d.repo,
+            "git init -q -b main . && git add factories/a/factory.toml industry.toml \
+             && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
+        );
+        write(&d);
+        let now = d.factory();
+        assert_ne!(now, last, "{is}");
+        let (code, err) = command(&d, "v2.2.31");
+        assert_eq!(d.factory(), now, "{is}: {err}");
+        assert_eq!(
+            code == 78,
+            err.contains("commit them or put"),
+            "{is}: {err}"
+        );
+        code != 78
+    };
+    let plain = |d: &Checkout| factory_toml(&d.client_dir(), "v2.2.30");
+    let any = Checkout::release("v2.2.30");
+    for (is, spell) in spelt {
+        let last = spell(plain(&any));
+        let own = |d: &Checkout| {
+            settings::set(&d.repo, "a", &change).unwrap();
+        };
+        assert!(passes(is, &last, &own), "{is}");
+    }
+    // The second such line is changed, and the tag itself is as it was.
+    for first in [OLD, "tag=\"v2.2.30\""] {
+        let text = plain(&any).replace(OLD, "");
+        let last = format!("{first}\n{text}{table}");
+        let at = last.rfind(OLD).unwrap();
+        let now = format!(
+            "{}{}",
+            &last[..at],
+            last[at..].replace("v2.2.30", "v2.2.31")
+        );
+        let other = |d: &Checkout| {
+            std::fs::write(d.repo.join("factories/a/factory.toml"), &now).unwrap();
+        };
+        assert!(!passes(first, &last, &other), "{first}");
+    }
 }
 
 /// The check of the settings checkout runs git itself when the process
@@ -374,7 +598,7 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
 #[test]
 fn a_caller_that_is_the_industry_user_checks_the_checkout_with_git_itself() {
     let me = my_uid();
-    let d = Checkout::release("v2.30.0");
+    let d = Checkout::release("v2.2.30");
     sh(
         &d.repo,
         "git init -q -b main . && git add factories/a/factory.toml industry.toml \
@@ -384,15 +608,15 @@ fn a_caller_that_is_the_industry_user_checks_the_checkout_with_git_itself() {
     // it, and the bump is refused as it is on root's line.
     std::fs::write(
         d.repo.join("factories/a/factory.toml"),
-        factory_toml(&d.client_dir(), "v2.31.9"),
+        factory_toml(&d.client_dir(), "v2.2.39"),
     )
     .unwrap();
-    let (code, err) = run_as(&d, "v2.31.0", me);
+    let (code, err) = run_as(&d, "v2.2.31", me);
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("not committed"), "{err}");
     assert_eq!(
         d.factory(),
-        factory_toml(&d.client_dir(), "v2.31.9"),
+        factory_toml(&d.client_dir(), "v2.2.39"),
         "the edit is left to its author"
     );
     assert_eq!(
@@ -406,10 +630,10 @@ fn a_caller_that_is_the_industry_user_checks_the_checkout_with_git_itself() {
     // answers it, far from the check.
     std::fs::write(
         d.repo.join("factories/a/factory.toml"),
-        factory_toml(&d.client_dir(), "v2.30.0"),
+        factory_toml(&d.client_dir(), "v2.2.30"),
     )
     .unwrap();
-    let (code, err) = run_as(&d, "v2.31.0", me);
+    let (code, err) = run_as(&d, "v2.2.31", me);
     assert_eq!(code, 1, "{err}");
     assert!(!err.contains("cannot check"), "{err}");
     assert!(!err.contains("git status"), "{err}");
@@ -437,21 +661,21 @@ fn a_caller_that_is_the_industry_user_checks_the_checkout_with_git_itself() {
 #[test]
 fn a_caller_that_is_neither_root_nor_the_industry_user_is_refused_by_name() {
     let me = my_uid();
-    let d = Checkout::release("v2.30.0");
+    let d = Checkout::release("v2.2.30");
     sh(
         &d.repo,
         "git init -q -b main . && git add factories/a/factory.toml industry.toml \
          && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
     );
-    let committed = factory_toml(&d.client_dir(), "v2.30.0");
+    let committed = factory_toml(&d.client_dir(), "v2.2.30");
     // A dirty checkout first: the refusal may not depend on the
     // checkout, because it comes before the checkout is read.
     std::fs::write(
         d.repo.join("factories/a/factory.toml"),
-        factory_toml(&d.client_dir(), "v2.31.9"),
+        factory_toml(&d.client_dir(), "v2.2.39"),
     )
     .unwrap();
-    let (code, err) = run_as(&d, "v2.31.0", me + 1);
+    let (code, err) = run_as(&d, "v2.2.31", me + 1);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains(&me.to_string()), "names who it runs as: {err}");
     assert!(
@@ -467,7 +691,7 @@ fn a_caller_that_is_neither_root_nor_the_industry_user_is_refused_by_name() {
     // The same file put back as it was committed: the same refusal, so
     // nothing of the checkout was read either way.
     std::fs::write(d.repo.join("factories/a/factory.toml"), committed.as_str()).unwrap();
-    let (code, err2) = run_as(&d, "v2.31.0", me + 1);
+    let (code, err2) = run_as(&d, "v2.2.31", me + 1);
     assert_eq!(code, 1, "{err2}");
     assert_eq!(err2, err, "dirty and clean give the same refusal");
     assert_eq!(
@@ -487,7 +711,7 @@ fn a_caller_that_is_neither_root_nor_the_industry_user_is_refused_by_name() {
 #[test]
 fn a_command_whose_terminal_is_gone_runs_to_its_end() {
     for op in ["create", "upgrade"] {
-        let d = Checkout::release("v2.30.0");
+        let d = Checkout::release("v2.2.30");
         // Makes the test's own programs.
         command(&d, "0.9");
         std::fs::remove_file(d.journal_path()).unwrap();
@@ -524,7 +748,7 @@ fn the_work_outlives_the_terminal_it_is_shown_on() {
         .chain([factory_api::STORE_CHECK])
         .collect();
     let api =
-        serde_json::json!({"api": 1, "tehas": "v2.30.0", "repo": "acme/a", "features": features});
+        serde_json::json!({"api": 1, "tehas": "v2.2.30", "repo": "acme/a", "features": features});
     let prints = "i=0; while [ $i -lt 9000 ]; do i=$((i+1)); echo out $i || exit 9; echo err $i >&2 || exit 9; done; echo done >> done";
     let gone = "touch asked; until [ -e gone ]; do sleep 0.05; done";
     let store =
@@ -533,7 +757,7 @@ fn the_work_outlives_the_terminal_it_is_shown_on() {
         ("undrain", &[][..], 0),
         ("adopt", &["--from", "boss@192.0.2.7", "--rehearse"][..], 2),
     ] {
-        let d = Checkout::release("v2.30.0");
+        let d = Checkout::release("v2.2.30");
         // Makes the test's own programs.
         command(&d, "0.9");
         std::fs::remove_file(d.journal_path()).unwrap();

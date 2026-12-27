@@ -13,26 +13,41 @@ use crate::machines::GUEST_KILL_AFTER;
 
 /// tehas's installer, `install.sh`, its check and `tehas update`: they build
 /// tehas's programs and its sandbox image, on a host that may be busy.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const INSTALL_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// `bootstrap.sh`, which builds the pinned tools.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const BOOTSTRAP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// `tehas setup`, which builds the sandbox image.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const SETUP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// `apt-get`: a refresh of the index, or the factory's packages from a slow
 /// mirror.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const APT_BOUND: Duration = Duration::from_secs(30 * 60);
 
 /// Any other run of the install: a few files, units or containers changed,
 /// with room for a loaded host and the edge router's image.
-/// Provisional: IND-B1 re-measures it on teddy at Incus 7.6.
+/// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const STEP_BOUND: Duration = Duration::from_secs(30 * 60);
+
+/// Each run that puts a factory's previous files back: a few renames. The
+/// machine ends it 90 seconds before ([`guest_limit`]).
+pub const PUT_BACK_BOUND: Duration = Duration::from_secs(4 * 60);
+
+/// How long the unit of a create or upgrade that is asked to end may take
+/// before systemd kills it.
+pub const END_FOR: Duration = Duration::from_secs(15 * 60);
+
+/// What of [`END_FOR`] all calls of the machine port share, from the interrupt
+/// on, one that was at work then among them. The rest is for the words, the
+/// lock and the last kill.
+pub const AFTER_INTERRUPT: Duration = Duration::from_secs(12 * 60);
+
+const _: () = assert!(AFTER_INTERRUPT.as_secs() < END_FOR.as_secs());
 
 /// What a run's limit in the machine leaves under its bound past the
 /// machine's own kill: time for the answer to come back.

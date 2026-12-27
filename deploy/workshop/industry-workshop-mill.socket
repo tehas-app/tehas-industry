@@ -1,0 +1,19 @@
+# Made by industry workshop create in the workshop's container, one for each
+# factory. An edit here is lost.
+# Not enabled at boot: the workshop's drop-in mills.conf pulls it in.
+[Unit]
+Description=industry-workshop: the queue of @FACTORY@, for its sessions
+PartOf=industry-workshop.service
+
+[Socket]
+ListenStream=/run/industry/@MILL@.sock
+FileDescriptorName=@MILL@
+Service=industry-workshop.service
+SocketUser=root
+SocketGroup=@MILL@
+SocketMode=0660
+DirectoryMode=0755
+Accept=no
+# As many as the kernel lets wait (net.core.somaxconn).
+Backlog=4096
+RemoveOnStop=yes

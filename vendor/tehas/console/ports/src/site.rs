@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::{
     Account, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
     GitRemote, Got, Identity, Join, Links, Mark, Marker, Named, Outcome, Pool, PortName,
-    ProjectName, Realm, Refusal, SitePage, TicketWrites, Tickets, WebLink,
+    ProjectName, Realm, Refusal, Runs, SitePage, TicketWrites, Tickets, WebLink,
 };
 
 /// One realm's supplier for one project. A port it does not serve answers
@@ -49,6 +49,13 @@ pub trait Site: Send + Sync {
     /// one question and owns its cost; a site that does not answers
     /// `refused` of `unsupported`.
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>>;
+    /// A runs read handle: the runs of the code host's automation. There
+    /// is no runs write handle. A site that does not serve runs answers
+    /// `refused` of `unsupported`, before any request.
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        let _ = (by, caller);
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
     /// Calls and points by caller, port and pool, since the site was made.
     fn meter(&self) -> Vec<MeterRow>;
     /// A mark as this site spells it, for terminal, log and MCP text: no
@@ -97,8 +104,10 @@ pub trait Site: Send + Sync {
         let _ = remote;
         None
     }
-    /// The address of a page; None for a page the site has not, or a
-    /// filter its page cannot say.
+    /// The address of a page; None for a page the site has not, or a filter
+    /// its page cannot say. Made from what the adapter is set to, never from
+    /// an answer of the site or from a text. None where it cannot be made
+    /// without a request: the adapter never sends one.
     fn page(&self, page: &SitePage) -> Option<WebLink> {
         self.read_page(page).unwrap_or(None)
     }
@@ -161,6 +170,9 @@ impl<T: Site + ?Sized> Site for Arc<T> {
     }
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         (**self).board(by, caller)
+    }
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        (**self).runs(by, caller)
     }
     fn meter(&self) -> Vec<MeterRow> {
         (**self).meter()
@@ -307,6 +319,11 @@ impl Setup {
         caller: Caller,
     ) -> Got<Box<dyn CodeHostWrites + Send>> {
         self.site_of(Realm::CodeHost).code_host_writes(by, caller)
+    }
+
+    /// A runs read handle, from the code host's site.
+    pub fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        self.site_of(Realm::CodeHost).runs(by, caller)
     }
 
     /// The identity of a realm, from that realm's site. A realm the site

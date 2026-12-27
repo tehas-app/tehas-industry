@@ -122,6 +122,8 @@ fn push_tree(what: &str, on: Service, from: &Path, to: &str, owner: Option<Owner
                 path: GuestPath::new(to).map_err(bad(what))?,
                 owner,
                 mode: None,
+                alone: false,
+                after_setup: false,
             },
             tree: true,
         },
@@ -157,7 +159,7 @@ pub(crate) fn put_in(on: Service, p: &Put) -> Built<Step> {
     let owner = if p.owner == "root" {
         Owner::Root
     } else {
-        Owner::User(UserName::new(p.owner).map_err(bad(&p.path))?)
+        Owner::User(UserName::new(&p.owner).map_err(bad(&p.path))?)
     };
     put_as(on, p, owner)
 }
@@ -181,6 +183,7 @@ fn put_as(on: Service, p: &Put, owner: Owner) -> Built<Step> {
         path: GuestPath::new(&p.path).map_err(bad(&p.path))?,
         owner,
         mode: Mode::new(mode).map_err(bad(&p.path))?,
+        alone: false,
     };
     Ok(Step::machine(
         &format!("write {}", p.path),
@@ -192,37 +195,45 @@ fn put_as(on: Service, p: &Put, owner: Owner) -> Built<Step> {
     ))
 }
 
-/// `program` from `bin` as `/usr/local/bin/<program>` in `on`, put in place
+/// `program` from `bin` as `/usr/local/bin/<installed>` in `on`, put in place
 /// by a rename: the service may be running it, and a rename leaves either
 /// the old program or the new one.
-pub(crate) fn install(on: Service, bin: &Path, program: &str) -> Built<Step> {
+pub(crate) fn install(on: Service, bin: &Path, program: &str, installed: &str) -> Built<Step> {
     let what = format!("push {program}");
     Ok(Step::machine(
         &what,
         on.name(),
         MachineAct::InstallProgram {
             from: HostPath::new(&bin.join(program)).map_err(bad(&what))?,
-            name: ProgramName::new(program).map_err(bad(&what))?,
+            name: ProgramName::new(installed).map_err(bad(&what))?,
         },
     ))
+}
+
+/// `on`, which is there, running and booted as [`boot_step`] tells it.
+pub(crate) fn started_steps(on: Service, what: &str) -> Built<Vec<Step>> {
+    let n = on.name();
+    Ok(vec![
+        unless(
+            Step::machine(what, n, MachineAct::Start),
+            on,
+            root(&["true"])?,
+        ),
+        boot_step(n),
+    ])
 }
 
 /// `on` launched as `spec`, running, booted as [`boot_step`] tells it, with
 /// its own network device, port isolated.
 pub(crate) fn isolated_steps(on: Service, spec: MachineSpec) -> Built<Vec<Step>> {
     let n = on.name();
-    Ok(vec![
-        Step::machine(
-            &format!("make the container {n}"),
-            n,
-            MachineAct::Launch(spec),
-        ),
-        unless(
-            Step::machine("start it", n, MachineAct::Start),
-            on,
-            root(&["true"])?,
-        ),
-        boot_step(n),
+    let mut steps = vec![Step::machine(
+        &format!("make the container {n}"),
+        n,
+        MachineAct::Launch(spec),
+    )];
+    steps.extend(started_steps(on, "start it")?);
+    steps.extend([
         // A container made by hand, or before isolation, gets it too.
         Step::machine(
             "give the container its own network device",
@@ -236,7 +247,8 @@ pub(crate) fn isolated_steps(on: Service, spec: MachineSpec) -> Built<Vec<Step>>
             MachineAct::SetNic(ISOLATED),
         )
         .unless_nic(n, Some(ISOLATED)),
-    ])
+    ]);
+    Ok(steps)
 }
 
 /// The device `on` keeps: isolated, at `address` and filtered there.

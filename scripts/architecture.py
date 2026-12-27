@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # Copyright 2026 Jani Tarvainen
 # SPDX-License-Identifier: Apache-2.0
-"""The architecture test: the mechanical checks of tehas-standard v2, v3 and std4.
+"""The architecture test: the mechanical checks of tehas-standard v2, v3, std4 and std5.
 
     scripts/architecture.py [--config FILE] [--base REF] [--summary FILE] [--root DIR] [--force]
 
 The rules are tehas-standard's coding standard
 (https://github.com/tehas-app/tehas-standard: `v2/coding.md` sections 4
-and 5, `v3/coding.md` and `std4/coding.md` sections 4 and 5,
-`std4/architecture-script.md`). This
+and 5, `v3/coding.md`, `std4/coding.md` and `std5/coding.md` sections 4
+and 5, `std5/architecture-script.md`). This
 script is one file, the same in every repository that follows v2 or later:
 tehas-standard's `tools/architecture.py`, copied byte for byte to
 `scripts/architecture.py`, its sha256 the one in
@@ -81,30 +81,34 @@ pointer was the one line of `.tehas/coding-standard`; it is read only for
 `v1`, and the two files are never kept at once. `v1`, or no file, is the
 code as it was before its first refactoring runs: the test says it is
 skipped and passes; `--force` runs v2's checks anyway, to see the counts.
-Any other value, a file with no `[standard]` table, an unknown key in it,
+A value of another form, a file with no `[standard]` table, an unknown key in it,
 and a symlink are refused. `[platform]` names the toolchains, each at a
 major the standard allows; the other tables of `tehas.toml` have other
 owners. Both files are read once.
 
-The versions this script knows are the majors `v1`, `v2`, `v3` and
-`std4`, and every minor of v2, v3 and std4: `vN.M` or `stdN.M`, M a whole
-number with no leading zero, from 1 for v2 (`v2.1`) and from 0 for the
-living lines v3 and std4, whose first stamps are `v3.0` and `std4.0`
+The versions this script knows are the majors `v1`, `v2`, `v3`, `std4`
+and `std5`, and every minor of v2, v3, std4 and std5: `vN.M` or `stdN.M`, M
+a whole number with no leading zero, from 1 for v2 (`v2.1`) and from 0 for
+the living lines v3, std4 and std5, whose first stamps are `v3.0`, `std4.0`
+and `std5.0`
 (`v3.12`; not `v2.0`, `v3.01` or `v3.1.2`). v1 has no minors. From std4
 a major is named `stdN`, never `vN`, so a version of the standard is not
 read as a product's release: `v4` is refused, naming `std4`. `std2` and
 `std3` are read as `v2` and `v3`, the same lines, and `AGENTS.md` may
 name either spelling. They are ordered by number (`v2.9` < `v2.10` <
-`v3` < `std4`). A later major (`std5`, `std5.1`) is refused by name:
-this script is tehas-standard std4, and std5 brings its own. std4 adds
-no mechanical check: its rules run in the release gate and in review, so
-a repository at std4 is checked as one at v3. A minor is enforced as its major, with what each
+`v3` < `std4` < `std5`). A later major (`std6`, `std6.1`) is refused by
+name: this script is tehas-standard std5, and std6 brings its own. std4
+adds no mechanical check: its rules run in the release gate and in
+review, so a repository at std4 is checked as one at v3. std5 requires
+three more checks where they apply (std5/coding.md R11, R13):
+`kit-dom-outside-render`, `model-imports` and `model-property-test`. A minor is enforced as its major, with what each
 version up to it adds (`REQUIRED`); a minor that adds a check comes with
 the script of its tag, which the `architecture` job holds by its sha256.
 The checks run at `v2` and every later version, in order:
 
 - from v2, a check's `rule` is one of its version's rules: R1 to R10 at
-  v2 and its minors, R1 to R14 at v3, std4 and their minors. A rule the version
+  v2 and its minors, R1 to R14 at v3 and std4, R1 to R16 at std5, and their
+  minors. A rule the version
   does not have is refused by name.
 - from v3, `architecture.toml` holds R11 to R14's checks where they apply
   (`REQUIRED`), each a `[[check]]` under its rule, at any `max` with a
@@ -176,7 +180,10 @@ named, and the scripts the repository copies from the standard, this one
 among them) to its sha256. Each must be tracked, a regular file, and
 match its hash as git holds it (the index blob, unchanged in the work
 tree), each library named must be listed, and each must be used by a
-check; otherwise the run stops. The base's checks are read with the base's
+check; otherwise the run stops. For a follower `[checks] synced` names the
+stamp the files were synced from, and each run compares them with the files
+of that stamp: one that differs is a warning, and so is what could not be
+compared. A run that compares none says so in the same place. The base's checks are read with the base's
 own libraries, held to the base's own pin, so a new library version that
 changes a pattern is a changed scope, with its why. A library the base
 names that is missing, off its pin or unreadable stops the run; the head's
@@ -189,7 +196,7 @@ Exit codes: 0 every check holds or the test is skipped, 1 a check fails, 2 the c
 the repository cannot be read. Needs python3 (3.11 or later) and git. No
 network.
 """
-# tehas-standard std4
+# tehas-standard std5
 
 import argparse
 import datetime
@@ -236,11 +243,11 @@ PROFILE = re.compile(r"[a-z][a-z0-9-]*")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 STANDARD_KEYS = {"url", "version", "stamp"}
 STANDARD_URL = "https://github.com/tehas-app/tehas-standard"  # the standard this script checks
-PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2 to std4
-SCRIPT = "std4"  # this script's tag: the highest major it knows
-STANDARDS = ("v1", "v2", "v3", "std4")  # the majors it knows, in order
-MINORED = ("v2", "v3", "std4")  # the majors whose minors (v2.1, v3.1, std4.1, ...) it knows
-RULES = {"v2": 10, "v3": 14, "std4": 14}  # the last rule of each major: R1 to R10, R1 to R14 (std4 changes R13, adds no rule)
+PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2 to std5
+SCRIPT = "std5"  # this script's tag: the highest major it knows
+STANDARDS = ("v1", "v2", "v3", "std4", "std5")  # the majors it knows, in order
+MINORED = ("v2", "v3", "std4", "std5")  # the majors whose minors (v2.1, v3.1, std4.1, std5.1, ...) it knows
+RULES = {"v2": 10, "v3": 14, "std4": 14, "std5": 16}  # the last rule of each major: R1 to R10, R1 to R14 (std4 changes R13, adds no rule), R1 to R16 (std5 files R15 and R16's checks under them)
 ENFORCED = "v2"  # the lowest standard whose checks run; every later one runs them too
 VERSION = re.compile(r"(v|std)([1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?")  # vN before std4, stdN from it
 STD_FROM = 4  # majors from here are named stdN, never vN, so a version of the
@@ -277,6 +284,13 @@ REQUIRED = {
         ("sh-escape", "R12", "shell"),
         ("model-pure", "R13", "web or plugin"),
         ("plugin-provider", "R14", "plugin"),
+    ),
+    # std5/coding.md: a model pure through every import, its property test,
+    # and a view drawn only in render files (tehas-app/tehas-standard#128)
+    "std5": (
+        ("kit-dom-outside-render", "R11", "web"),
+        ("model-imports", "R13", "web or plugin"),
+        ("model-property-test", "R13", "web or plugin"),
     ),
 }
 # Where a requirement applies, by the tracked files' extensions. Files under
@@ -968,6 +982,25 @@ def cargo_deps(path, text, entry, read=None):
     return hits
 
 
+def js_property_test(path, text, entry, read=None, files=()):
+    """A model or pure module that no test names (std5 R13,
+    `model-property-test`): one place, at its first line, unless a file
+    matching the check's `only` globs (the test files) names the module's
+    file name and imports the pinned property-based testing library,
+    fast-check: by its package name, or by a specifier naming a vendored
+    copy or a wrapper of it (`./fast_check.mjs`)."""
+    tests = [glob_re(g) for g in entry["only"]]
+    name = posixpath.basename(path)
+    stem = name.split(".")[0]
+    for f in files:
+        if f == path or not matches_any(f, tests):
+            continue
+        t = read(f) if read else None
+        if t and re.search(r"""(from|import|require\s*\()\s*\(?\s*["'][^"']*fast[-_]check[^"']*["']""", t) and (name in t or re.search(rf"\b{re.escape(stem)}\.(model|pure)\b", t)):
+            return []
+    return [(1, text.split("\n", 1)[0])]
+
+
 STANDARD_PATTERNS = {
     "rust-untyped-signature": {"count": rust_untyped_signature},
     "rust-untyped-field": {"count": rust_untyped_field},
@@ -975,6 +1008,7 @@ STANDARD_PATTERNS = {
     "rust-inward": {"count": rust_inward, "only": True},
     "js-inward": {"count": js_inward, "only": True},
     "cargo-deps": {"count": cargo_deps, "only": True},
+    "js-property-test": {"count": js_property_test, "only": True, "files": True},
 }
 
 
@@ -995,8 +1029,9 @@ def count(entry, files, read):
         if by_list:
             # shown as written, not as the standard read it
             lines = text.split("\n")
+            found = by_list(path, text, entry, read, files) if std.get("files") else by_list(path, text, entry, read)
             hits += [(path, n, shown((lines[n - 1] if 0 < n <= len(lines) else line).strip()))
-                     for n, line in by_list(path, text, entry, read)]
+                     for n, line in found]
             continue
         for n, line in units(text, entry):
             if pattern.search(line):
@@ -1507,7 +1542,7 @@ def pin_of(doc, name, found, line=None):
     checks, sums = doc.get("checks", {}), doc.get("sha256", {})
     if not isinstance(checks, dict) or not isinstance(sums, dict):
         raise ConfigError(f"{name}: [checks] and [sha256] must be tables")
-    extra = sorted(set(checks) - {"profiles"})
+    extra = sorted(set(checks) - {"profiles", "synced"})
     if extra:
         raise ConfigError(f"{name}: [checks] has keys this script does not know: {', '.join(extra)}")
     profiles = checks.get("profiles", [])
@@ -1515,6 +1550,10 @@ def pin_of(doc, name, found, line=None):
         raise ConfigError(f"{name}: [checks] profiles must be a list of names such as \"rust\"")
     if len(set(profiles)) != len(profiles):
         raise ConfigError(f"{name}: [checks] profiles names a profile twice")
+    synced = checks.get("synced", "2026-01-01")
+    if not (isinstance(synced, str) and DATE_STAMP.fullmatch(synced)):
+        raise ConfigError(f"{name}: [checks] synced must be the stamp that the pinned files were synced from, "
+                          f"a date tag such as 2026-12-05; dot_tehas.py sync writes it")
     for path, digest in sums.items():
         if not safe_path(path):
             raise ConfigError(f"{name}: [sha256] {path!r}: a path in the repository, relative, with no . or .. part")
@@ -1708,6 +1747,21 @@ class Line:
                               f"\"tehas-standard {line} head at <stamp>\"")
         self.stamp = m.group(1)
 
+    def stamped(self, tag):
+        """The commit of a stamp of this line, or None. The standard is asked
+        each time; the one read before stands in only when it can't be, and
+        not for a tag that the standard doesn't have."""
+        ref = f"refs/tehas/stamps/{tag}"
+        if quiet_git("fetch", "--quiet", "--depth=1", "--no-tags", self.source, f"+refs/tags/{tag}:{ref}", cwd=self.repo)[0] != 0:
+            code, listed = quiet_git("ls-remote", self.source, f"refs/tags/{tag}", cwd=self.repo)
+            if code == 0 and not listed.strip():
+                return None
+        subject = quiet_git("for-each-ref", "--format=%(objecttype) %(contents:subject)", ref, cwd=self.repo)[1].strip()
+        if not re.fullmatch(rf"tag tehas-standard {re.escape(self.line)}(\.[0-9]+)?", subject):
+            return None
+        code, commit = quiet_git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=self.repo)
+        return commit.strip() if code == 0 and quiet_git("cat-file", "-e", f"{commit.strip()}^{{tree}}", cwd=self.repo)[0] == 0 else None
+
     def show(self, path):
         code, out = quiet_git("show", f"{self.commit}:{path}", cwd=self.repo)
         return out if code == 0 else None
@@ -1738,6 +1792,56 @@ def script_behind(root, sums, line):
                 notes.append(f"Note: {path} is not the script of {line.line}'s latest stamp ({line.stamp}); "
                              f"take it with dot_tehas.py sync --version {line.line}.")
     return notes
+
+
+PINNED_FROM_TOOLS = re.compile(r"scripts/([\w-]+\.py)|prototype/(oracle/kit/[\w.-]+)")
+# what a sync gives; another script of the standard's name may be the repository's own
+GIVEN = re.compile(r"scripts/(architecture|api_changes)(_test)?\.py|prototype/oracle/kit(/[\w.-]+|\.sha256)")
+
+
+def in_tools(path):
+    """The path under the standard's tools/ of a file that it gives, or None."""
+    m = PINNED_FROM_TOOLS.fullmatch(path)
+    return "oracle.sha256" if path == "prototype/oracle/kit.sha256" else m and (m.group(1) or m.group(2))
+
+
+def not_pinned(root, sums, commit, line):
+    """Notes naming the files of the standard's that are here and not pinned."""
+    here = [p for p in sorted(tracked(root)) if p not in sums and GIVEN.fullmatch(p)]
+    return [f"Note: {p} has the name of a file of the standard's and is not pinned, so it was not compared."
+            for p in here if quiet_git("cat-file", "-e", f"{commit}:tools/{in_tools(p)}", cwd=line.repo)[0] == 0]
+
+
+def pinned_against_stamp(root, sums, synced, line):
+    """Notes on whether each pinned file is the standard's own at the stamp
+    `synced`, which the pointer says it was synced from. The hash alone
+    stands in the same repository as the file, so a change to both would
+    pass. A follower's only: a frozen repository runs without a network."""
+    if not sums:
+        return ["Note: no file is pinned, so none was compared with the standard's."] + not_pinned(root, sums, line.commit, line)
+    not_compared = "Warning: the pinned files were not compared: "
+    if synced is None:
+        return [f"{not_compared}the pointer doesn't say which stamp they are from. "
+                f"Take them with dot_tehas.py sync --version {line.line}."]
+    commit = line.commit if synced == line.stamp else line.stamped(synced)
+    if commit is None:
+        return [f"{not_compared}{synced} can't be read as a stamp of {line.line} from {line.source}."]
+    notes = []
+    for path in sorted(sums):
+        theirs = in_tools(path)
+        if not theirs:
+            notes.append(f"Warning: {path} is pinned, and not a file that the standard gives; it was not compared.")
+            continue
+        try:
+            data = git_bytes("show", f"{commit}:tools/{theirs}", cwd=line.repo)
+        except ConfigError:
+            notes.append(f"Warning: {path} is not in {synced}, the stamp that the pointer says it is from.")
+            continue
+        if hashlib.sha256(data).hexdigest() != sums[path]:
+            notes.append(f"Warning: {path} is not the file of {synced}, the stamp that the pointer says it is from. "
+                         f"Take it with dot_tehas.py sync --version {line.line}; what must differ here "
+                         f"isn't vendored, and leaves [sha256].")
+    return (notes or [f"Note: the {len(sums)} pinned files are those of {synced}."]) + not_pinned(root, sums, commit, line)
 
 
 def parse_toml(text, name):
@@ -2061,6 +2165,11 @@ def main(argv=None):
         notes, base_config, base_defs = [], None, None
         if line is not None:
             notes += live[line].notes + script_behind(a.root, sums, live[line])
+            notes += pinned_against_stamp(a.root, sums, doc.get("checks", {}).get("synced"), live[line])
+        elif sums:
+            notes.append(f"Note: the pinned files were not compared: frozen at {stamp or named}, and a frozen run fetches nothing.")
+        elif found is not None and rank(found) >= rank(ENFORCED):
+            notes.append("Note: no file is pinned, so none was compared with the standard's.")
         if a.base:
             verify_base(a.root, a.base)
             base = Commit(a.root, a.base)

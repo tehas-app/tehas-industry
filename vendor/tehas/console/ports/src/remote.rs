@@ -304,7 +304,8 @@ pub struct RemoteLimits {
     pub work_timeout_ms: u64,
     /// The longest it may go without progress.
     pub work_stall_ms: u64,
-    /// How long it is given to end once told to stop.
+    /// How much longer than `work_timeout_ms` it may take to end by itself
+    /// before it is stopped. The same time is given after a stop signal.
     pub work_grace_ms: u64,
     /// The most scratch space it may use.
     pub scratch_max_bytes: u64,

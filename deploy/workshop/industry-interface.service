@@ -1,0 +1,53 @@
+# Made by industry workshop create in the workshop's container, and only by a
+# release whose Interface's program has the people's address. An edit here is lost.
+# PartOf= alone and no Requires=: a workshop that fails to start does not leave
+# the program down for good.
+[Unit]
+Description=industry-interface: the pages people meet
+PartOf=industry-workshop.service
+After=industry-workshop.service
+StartLimitIntervalSec=0
+
+[Service]
+User=@PROGRAM_USER@
+Group=@PROGRAM_USER@
+ExecStart=/usr/local/bin/industry-interface
+Restart=always
+# With its socket up, the pause and no limit on starts: at a limit, and at a
+# RestartPreventExitStatus=, systemd gives the socket up too, and with it the
+# people's address.
+RestartSec=5
+UMask=0077
+LimitCORE=0
+# Open files: two for each person's connection, and 908 beside. This rests on the
+# program's own limits, 1536 connections at once, by which the workshop's number
+# is reckoned too (interface.conf): the two change together.
+LimitNOFILE=4096
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/industry -/var/lib/industry -@STATE@ -@KEYS@ -@AGENT_ROOT@ -@MILLS_ROOT@ -@RELAY_HOME@
+# No network does not shut these: the resolver, which asks names of the outside,
+# and the system bus answer on sockets in the file system.
+InaccessiblePaths=-/run/systemd/resolve -/run/dbus
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# It opens no connection but to the workshop's socket, and takes people's on the
+# listener systemd hands it, which was made outside. So it has no network of its
+# own, and can make no socket for one.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX

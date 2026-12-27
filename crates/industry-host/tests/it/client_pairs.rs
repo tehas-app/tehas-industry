@@ -90,6 +90,7 @@ impl World {
         let named = settings::view::Named {
             settings: "acme/settings",
             backlog: None,
+            code_host: Some("https://github.com/"),
             components: &[],
         };
         let mut hosts = industry_host::adapter::sync(

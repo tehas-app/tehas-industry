@@ -1,0 +1,19 @@
+# Made by industry workshop create in the workshop's container, and only by a
+# release whose Interface's program has the people's address. An edit here is lost.
+# Not enabled at boot: the workshop's drop-in interface.conf pulls it in.
+[Unit]
+Description=industry-workshop: the port of the annexes and the senders
+PartOf=industry-workshop.service
+
+[Socket]
+# Only root opens a port as low as this one, while the kernel's limit stands.
+ExecStartPre=/usr/bin/grep -qx 1024 /proc/sys/net/ipv4/ip_unprivileged_port_start
+ListenStream=0.0.0.0:@ANNEXES_PORT@
+FileDescriptorName=annex
+Service=industry-workshop.service
+Accept=no
+# As many as the kernel lets wait (net.core.somaxconn): a workshop that comes
+# back is met by several hundred event streams at once, and at 128 some were
+# refused. The price: behind a flood of connections that say nothing a call may
+# wait up to about 12 seconds.
+Backlog=4096

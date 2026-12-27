@@ -155,12 +155,13 @@ fn a_fact_seen_twice_is_raised_once() {
 #[test]
 fn another_store_empties_what_was_seen() {
     let mut w = Witness::default();
-    w.store(None);
     let s = w.running(&[running(12, "2025-10-17T11:20:00Z")]);
     assert_eq!(s.events.len(), 1);
     w.history(&history(&[1]));
-    // The same store keeps it all.
-    w.store(None);
+    // The first store named keeps what was seen before it, and so does the
+    // same one.
+    assert!(!w.store("8f14e45fceea167a5a36dedd4bea2543"));
+    assert!(!w.store("8f14e45fceea167a5a36dedd4bea2543"));
     assert!(
         w.running(&[running(12, "2025-10-17T11:20:00Z")])
             .events
@@ -169,7 +170,7 @@ fn another_store_empties_what_was_seen() {
     assert_eq!(w.cursor(), Some("1760700000-12-1"));
     // Another store numbers its cycles again: the cursor goes, and what was
     // seen may be another cycle.
-    w.store(Some("0123456789abcdef0123456789abcdef"));
+    assert!(w.store("0123456789abcdef0123456789abcdef"));
     assert_eq!(w.cursor(), None);
     assert_eq!(
         w.running(&[running(12, "2025-10-17T11:20:00Z")])

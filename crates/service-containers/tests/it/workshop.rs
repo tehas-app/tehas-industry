@@ -12,7 +12,9 @@ use base64::Engine;
 use provision::layout::Layout;
 use provision::{BootStep, Fault, Op, Presence, Refusal, Said, Service, Target, Times, times_out};
 use service_containers::toolchain;
-use service_containers::workshop::{self, Stop};
+use service_containers::workshop::{
+    self, AGENT_USER, PROGRAM, PROGRAM_USER, SERVED_BY, ServedBy, Stop, USERS_APART_SH,
+};
 
 const APP_KEY: &str = include_str!("../../fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
@@ -114,7 +116,7 @@ const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustr
 
 /// A host of the example's shape: no container yet, its answers each test
 /// completes.
-fn fake() -> Fake {
+pub(crate) fn fake() -> Fake {
     Fake::new(None)
 }
 
@@ -122,28 +124,17 @@ const ON: Service = Service::Workshop;
 
 /// The workshop's container as a first run leaves it: running, on its own
 /// isolated device.
-fn made(f: &Fake) {
+pub(crate) fn made(f: &Fake) {
     f.made(ON, provision::create::ISOLATED);
 }
 
 /// The digest the container says it has applied, as a whole run leaves it.
-fn applied_is(f: &Fake, digest: &str) {
+pub(crate) fn applied_is(f: &Fake, digest: &str) {
     f.seed(ON, APPLIED, digest);
     f.seed(ON, APPLIED_BEFORE, MOVED);
 }
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), t).unwrap();
-        }
-    }
-}
+use testing::copy_tree as copy;
 
 fn write_mode(path: &Path, text: &str, mode: u32) {
     std::fs::write(path, text).unwrap();
@@ -152,15 +143,17 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
 
 /// A host under a directory of its own: the example settings with a
 /// `[workshop]`, the programs, the skills, its host key and industry's secrets.
-struct World {
+pub(crate) struct World {
     root: testing::TestDir,
-    l: Layout,
-    repo: PathBuf,
-    secrets: PathBuf,
-    skills: PathBuf,
+    pub(crate) l: Layout,
+    pub(crate) repo: PathBuf,
+    pub(crate) secrets: PathBuf,
+    pub(crate) skills: PathBuf,
     /// The skills repositories main.rs would pass in, read from the host's
     /// record; none until [`with_repo_skill`] puts one there.
-    installed: std::cell::RefCell<Vec<settings::InstalledSkillRepo>>,
+    pub(crate) installed: std::cell::RefCell<Vec<settings::InstalledSkillRepo>>,
+    /// Whether the run is asked for a new key pair of the gate.
+    new_gate_key: std::cell::Cell<bool>,
 }
 
 const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
@@ -190,7 +183,8 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(factory.join("millwright.env"), "MW_FACTORY=acme-web\n").unwrap();
     }
     std::fs::create_dir_all(l.bin()).unwrap();
-    for p in service_containers::workshop::PROGRAMS {
+    let programs = service_containers::workshop::PROGRAMS;
+    for p in programs.into_iter().chain([PROGRAM]) {
         std::fs::write(l.bin().join(p), format!("the {p} program")).unwrap();
     }
     let skills = root.join("skills");
@@ -212,6 +206,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         secrets: dir,
         skills,
         installed: std::cell::RefCell::default(),
+        new_gate_key: std::cell::Cell::new(false),
     }
 }
 
@@ -228,14 +223,14 @@ fn all_secrets() -> Vec<(&'static str, String)> {
     ]
 }
 
-fn full_world() -> World {
+pub(crate) fn full_world() -> World {
     let s = all_secrets();
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     world(true, &pairs)
 }
 
 /// What a container made from scratch answers: nothing is there yet.
-fn fresh(f: &Fake) {
+pub(crate) fn fresh(f: &Fake) {
     f.answer(&["exec workshop"], 1, "");
     f.answer(&["sh -c test"], 1, "");
     f.answer(&["test -d"], 1, "");
@@ -247,11 +242,12 @@ fn fresh(f: &Fake) {
     );
     f.answer_after(&clone_in_place(), &[&checkout_head()], "aaaa\n");
     f.answer(&["for f; do if [ -e"], 0, "");
+    f.answer(&["for d; do if [ -d"], 0, "");
     host_answers(f);
 }
 
 /// What the host and the container answer on every run.
-fn host_answers(f: &Fake) {
+pub(crate) fn host_answers(f: &Fake) {
     f.answer(
         &["getent passwd industry-gate"],
         0,
@@ -263,6 +259,17 @@ fn host_answers(f: &Fake) {
         0,
         "workshop-agent:x:991:991::/var/lib/industry-workshop-agent/home:/usr/sbin/nologin\n",
     );
+    let mut all = "root:x:0:0:root:/root:/bin/bash\n\
+                   workshop-agent:x:991:991::/nonexistent:/usr/sbin/nologin\n"
+        .to_owned();
+    for (id, uid) in [("96de3724", 3001), ("e3ac557f", 3002)] {
+        let row = format!(
+            "mill-{id}:x:{uid}:{uid}::/var/lib/industry-mills/{id}/home:/usr/sbin/nologin\n"
+        );
+        f.answer(&[&format!("getent passwd mill-{id}")], 0, &row);
+        all.push_str(&row);
+    }
+    f.answer(&["getent passwd"], 0, &all);
     f.answer(
         &["exec workshop: getent ahostsv4"],
         0,
@@ -281,7 +288,7 @@ fn host_answers(f: &Fake) {
     f.answer(&[RUKAS_TAGS_ASK], 0, RUKAS_TAGS);
 }
 
-fn fix_repo_answers(f: &Fake, w: &World) {
+pub(crate) fn fix_repo_answers(f: &Fake, w: &World) {
     let r = w.repo.display().to_string();
     f.answer(
         &[&format!(
@@ -348,10 +355,20 @@ fn create(
         dir: &w.skills,
         installed: &installed,
     };
-    workshop::create(f, &w.l, s, &w.repo, &w.secrets, skills, say)
+    let alone = workshop::alone(&w.l, "workshop create")?;
+    let read = || provision::create::tokens(&w.secrets, &w.repo, settings::MILLWRIGHT);
+    let host = workshop::FromHost {
+        l: &w.l,
+        loaded: s,
+        repo: &w.repo,
+        keys: workshop::Keys::under(&alone, &read),
+        skills,
+        new_gate_key: w.new_gate_key.get(),
+    };
+    workshop::create(f, &host, say)
 }
 
-fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+pub(crate) fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     let mut said = Vec::new();
     let s = provision::layout::load_settings(&w.l, &w.repo);
     let s = match s {
@@ -361,35 +378,38 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     create(f, w, &s, &mut |l: &str| said.push(l.to_owned())).map(|()| said)
 }
 
-fn position(lines: &[String], contains: &str) -> usize {
+/// The run made and changed nothing. Where the program has the people's
+/// address it asked, once, whether the users are apart, which writes nothing.
+fn changed_nothing(ran: &[String]) {
+    let asks = format!(
+        "exec workshop: sh -c {USERS_APART_SH} apart {PROGRAM_USER} {AGENT_USER} millwright"
+    );
+    let looks = match SERVED_BY {
+        ServedBy::Workshop => vec![],
+        ServedBy::Program => vec![asks],
+    };
+    assert_eq!(ran, looks, "a run made or changed");
+}
+
+pub(crate) fn position(lines: &[String], contains: &str) -> usize {
     lines
         .iter()
         .position(|l| l.contains(contains))
         .unwrap_or_else(|| panic!("no line with {contains:?} in {lines:#?}"))
 }
 
-/// The settings pull's verb as the carry table carries it: the new
-/// spelling, the one this release's steps and units name. The laws of the
-/// pull read the verb from the table they prove, never from a copy of the
-/// words; the row's old verb is what a unit of an older release calls, and
-/// the carry answers it with this new one.
-fn pull_verb() -> &'static str {
-    settings::carry::CARRY
-        .iter()
-        .find(|(kind, _, _)| *kind == "state")
-        .map(|(_, _, new)| *new)
-        .expect("the carry table carries the workshop pull's verb row")
-}
+/// The settings pull's own folder and the word its unit is called with.
+const PULL: &str = "pull-adapter";
 
 /// The words of [`settings::bridge::CALLER_WORD`] in these laws: the file
 /// Caddy reads it from, and the workshop's.
-const CADDYS: &str = "etc/caddy/industry-workshop.word";
-const WORKSHOPS: &str = "/var/lib/industry-workshop/secrets/x-industry-caller-word";
+pub(crate) const CADDYS: &str = "etc/caddy/industry-workshop.word";
+pub(crate) const WORKSHOPS: &str = "/var/lib/industry-workshop/secrets/x-industry-caller-word";
 const WORKSHOPS_PUT: &str =
     "put workshop:/var/lib/industry-workshop/secrets/x-industry-caller-word";
 
 /// A host with names and a Caddyfile of an older release, and its machines.
-fn older_names() -> (World, Fake) {
+pub(crate) fn older_names() -> (World, Fake) {
     let w = full_world();
     let answers = provision::layout::Answers {
         settings_url: "git@github.com:acme/settings.git".to_owned(),
@@ -408,8 +428,9 @@ fn older_names() -> (World, Fake) {
 }
 
 /// The word in a line of Caddy's file.
-fn word_in(line: &str) -> &str {
-    let word = line.strip_prefix("header_up x-industry-caller-word ");
+fn word_in(text: &str) -> &str {
+    let word = text.strip_prefix(NEVER_LOGGED).expect("the word is new");
+    let word = word.strip_prefix("header_up x-industry-caller-word ");
     word.expect("the header's line").trim_end()
 }
 
@@ -430,7 +451,7 @@ fn create_writes_an_older_caddyfile_again() {
     assert!(text.contains(&told), "{text}");
     let ran = f.ran();
     let put = position(&ran, CADDYS);
-    assert!(ran[put].ends_with("root:caddy 0640"), "{}", ran[put]);
+    assert!(ran[put].contains(" root:caddy 0640 "), "{}", ran[put]);
     let order = [
         put,
         position(&ran, "systemctl restart caddy"),
@@ -452,32 +473,177 @@ fn create_writes_an_older_caddyfile_again() {
     );
 }
 
-/// The word is the workshop's own for as long as it has one, whatever became
-/// of Caddy's file, so the two agree at every moment.
+/// Both keep a word that no Caddy ever sent without the log that leaves it out,
+/// as its file says. Any other is made new, by the upgrade's own create, and the
+/// old one stands nowhere after it: one of a release before, one that is not
+/// what the workshop goes by, one that somebody wrote, and one whose file is
+/// gone.
 #[test]
-fn the_word_stays_while_the_workshop_has_it() {
-    let kept = "ab".repeat(32);
-    let line = |word: &str| format!("header_up x-industry-caller-word {word}\n");
-    for (caddys, wrote) in [
-        (line(&kept), false),
-        (String::new(), true),
-        (line(&"cd".repeat(32)), true),
-        (line("5ecre7 {"), true),
+fn a_word_that_a_log_may_have_is_made_new() {
+    let older = |word: &str| format!("header_up x-industry-caller-word {word}\n");
+    for (caddys, gets) in [
+        (Some(line_of(KEPT)), Some(KEPT)),
+        (Some(line_of(OTHER)), Some(OTHER)),
+        (Some(older(KEPT)), None),
+        (Some(older(OTHER)), None),
+        (Some(older("5ecre7 {")), None),
+        (Some(line_of("5ecre7 {")), None),
+        (None, None),
     ] {
         let (w, f) = older_names();
-        std::fs::write(w.l.root.join(CADDYS), &caddys).unwrap();
+        let caddy = w.l.root.join("etc/caddy/Caddyfile");
+        std::fs::write(caddy, "import industry-workshop.word\n").unwrap();
+        if let Some(text) = &caddys {
+            std::fs::write(w.l.root.join(CADDYS), text).unwrap();
+        }
         f.made(ON, provision::create::ISOLATED);
-        f.seed(ON, WORKSHOPS, &format!("{kept}\n"));
-        run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-        assert_eq!(f.input_of(CADDYS), wrote.then(|| line(&kept)), "{caddys}");
+        f.seed(ON, WORKSHOPS, &format!("{KEPT}\n"));
+        let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+        let file = f.input_of(CADDYS).or_else(|| caddys.clone()).unwrap();
+        let word = word_in(&file);
         let given = f.input_of(WORKSHOPS_PUT);
-        assert!(given.is_none_or(|w| w.trim_end() == kept), "{caddys}");
+        let given = given.as_deref().map_or(KEPT, str::trim_end);
+        assert_eq!(given, word, "{caddys:?}");
+        match gets {
+            Some(gets) => assert_eq!(word, gets, "{caddys:?}"),
+            None => assert!(word.len() == 64 && ![KEPT, OTHER].contains(&word), "{word}"),
+        }
+        let ran = f.ran();
+        for out in [&said, &ran, &f.asked()] {
+            assert!(out.iter().all(|l| !l.contains(word) && !l.contains(KEPT)));
+        }
     }
+}
+
+/// Caddy may start between two writes of a run. So the file whose log leaves
+/// the word out comes before a new word, and the word's file before a file that
+/// first sends it, as Caddy does not start without it.
+#[test]
+fn the_log_comes_before_a_new_word_and_a_first_word_before_its_line() {
+    for (names, word) in [
+        ("import industry-workshop.word\n", Some(KEPT)),
+        ("# of an older release\n", None),
+    ] {
+        let (w, f) = with_words(None, word);
+        let caddy = w.l.root.join("etc/caddy/Caddyfile");
+        std::fs::write(&caddy, names).unwrap();
+        if let Some(word) = word {
+            let older = format!("header_up x-industry-caller-word {word}\n");
+            std::fs::write(w.l.root.join(CADDYS), older).unwrap();
+        }
+        f.made(ON, provision::create::ISOLATED);
+        f.fail(CADDYS);
+        run(&f, &w).unwrap_err();
+        let names = std::fs::read_to_string(caddy).unwrap();
+        let logs_none = has_all_of_now(&names);
+        assert_eq!(logs_none, word.is_some(), "{names}");
+        assert!(!f.ran().iter().any(|l| l.contains("restart caddy")));
+    }
+}
+
+/// The word's file goes into Caddy's folder. Where that is not there the run
+/// makes it first, open to Caddy, and Caddy's own file only after the word.
+#[test]
+fn a_first_word_finds_caddys_folder() {
+    let (w, f) = with_words(None, None);
+    let etc = w.l.root.join("etc/caddy");
+    std::fs::remove_dir_all(&etc).unwrap();
+    f.fail(CADDYS);
+    run(&f, &w).unwrap_err();
+    position(&f.ran(), CADDYS);
+    let folder = std::fs::metadata(&etc).expect("no folder for the word");
+    assert_eq!(folder.permissions().mode() & 0o777, 0o755);
+    assert!(
+        !etc.join("Caddyfile").exists(),
+        "Caddy's file has no word yet"
+    );
+}
+
+/// Where the word's file is lost and the workshop still has the word, the run
+/// that puts it back starts Caddy too, though the Caddyfile and the word are
+/// those it started with. The next run starts nothing.
+#[test]
+fn a_lost_word_comes_back_and_caddy_starts_in_the_same_run() {
+    let (w, f) = with_words(Some(KEPT), Some(KEPT));
+    f.made(ON, provision::create::ISOLATED);
+    apply(&f, &w).unwrap();
+    let record = std::fs::read_to_string(w.l.caddy_started()).unwrap();
+    std::fs::remove_file(w.l.root.join(CADDYS)).unwrap();
+    for lost in [true, false] {
+        let f = fake();
+        f.made(ON, provision::create::ISOLATED);
+        f.seed(ON, WORKSHOPS, &format!("{KEPT}\n"));
+        assert_eq!(apply(&f, &w).unwrap(), lost, "lost: {lost}");
+        let back = f.input_of(CADDYS);
+        assert_eq!(back.is_some(), lost, "lost: {lost}: the word's file");
+        let starts = f.ran().iter().any(|l| l == "systemctl restart caddy");
+        assert_eq!(starts, lost, "lost: {lost}: Caddy's start");
+        if let Some(line) = back {
+            assert!(line.ends_with(&format!(" {KEPT}\n")), "another word");
+            std::fs::write(w.l.root.join(CADDYS), line).unwrap();
+        }
+        let now = std::fs::read_to_string(w.l.caddy_started()).unwrap();
+        assert_eq!(now, record, "lost: {lost}: the record of the start");
+    }
+}
+
+/// A Caddyfile that is not there is whole and open to Caddy from the first
+/// moment, under a strict umask too: so it is where the run ends right after
+/// it, at the word.
+#[test]
+fn a_missing_caddyfile_is_whole_and_open_where_the_run_ends_after_it() {
+    let name = "workshop::a_missing_caddyfile_is_whole_and_open_where_the_run_ends_after_it";
+    if !testing::under_umask("077", name) {
+        return;
+    }
+    let (w, f) = with_words(None, None);
+    let older = format!("header_up x-industry-caller-word {KEPT}\n");
+    std::fs::write(w.l.root.join(CADDYS), older).unwrap();
+    let caddyfile = w.l.root.join("etc/caddy/Caddyfile");
+    std::fs::remove_file(&caddyfile).unwrap();
+    f.fail(CADDYS);
+    run(&f, &w).unwrap_err();
+    position(&f.ran(), CADDYS);
+    let cut = std::fs::read_to_string(&caddyfile).expect("no Caddyfile before the word");
+    let mode = std::fs::metadata(&caddyfile).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        format!("{mode:o}"),
+        "644",
+        "the mode before anything opens it"
+    );
+    assert!(cut.contains("import industry-workshop.word"), "{cut}");
+    assert!(cut.ends_with("\n}\n"), "the file has no end: {cut}");
+}
+
+/// A run that gives the workshop no word, such as the init of an upgrade,
+/// leaves the word of a release before as it is. Its file still says that it is
+/// to be made new, though Caddy's log leaves it out from here on, and `doctor`
+/// says so too. The create after it makes it.
+#[test]
+fn an_init_between_does_not_hide_a_word_that_is_to_be_made_new() {
+    let (w, f) = with_words(None, None);
+    let older = format!("header_up x-industry-caller-word {KEPT}\n");
+    std::fs::write(w.l.root.join(CADDYS), &older).unwrap();
+    f.made(ON, provision::create::ISOLATED);
+    f.seed(ON, WORKSHOPS, &format!("{KEPT}\n"));
+    apply(&f, &w).unwrap();
+    assert_eq!(f.input_of(CADDYS), None);
+    let names = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
+    assert!(has_all_of_now(&names), "{names}");
+    let s = provision::layout::load_settings(&w.l, &w.repo).unwrap_or_else(|p| panic!("{p}"));
+    let said = service_containers::names::word_off(&f, &w.l, &s.settings).unwrap();
+    assert!(said.contains("is to be made new"), "{said}");
+
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let file = f.input_of(CADDYS).unwrap();
+    let word = word_in(&file);
+    assert_ne!(word, KEPT);
+    assert_eq!(f.input_of(WORKSHOPS_PUT).unwrap().trim_end(), word);
 }
 
 /// A host that ran this release already: its Caddyfile sends a word. With
 /// `word` in Caddy's file and `theirs` in the workshop's.
-fn with_words(word: Option<&str>, theirs: Option<&str>) -> (World, Fake) {
+pub(crate) fn with_words(word: Option<&str>, theirs: Option<&str>) -> (World, Fake) {
     let (w, f) = older_names();
     let caddy = w.l.root.join("etc/caddy/Caddyfile");
     std::fs::write(caddy, "import industry-workshop.word\n").unwrap();
@@ -491,8 +657,120 @@ fn with_words(word: Option<&str>, theirs: Option<&str>) -> (World, Fake) {
 }
 
 /// Caddy's file with `word`.
-fn line_of(word: &str) -> String {
-    format!("header_up x-industry-caller-word {word}\n")
+pub(crate) fn line_of(word: &str) -> String {
+    format!("{NEVER_LOGGED}header_up x-industry-caller-word {word}\n")
+}
+
+/// What Caddy's file begins with where no log ever had its word.
+pub(crate) const NEVER_LOGGED: &str = "# Caddy's log leaves this word out.\n";
+
+/// The lines by which Caddy's log leaves out every header and the address
+/// behind the host.
+pub(crate) const LEFT_OUT: [&str; 5] = [
+    "request>headers delete",
+    "request>uri delete",
+    "uri delete",
+    "headers delete",
+    "resp_headers delete",
+];
+
+/// The line that leaves out the word and no other header.
+pub(crate) const WORD_LEFT_OUT: &str = "request>headers>X-Industry-Caller-Word delete";
+
+/// Whether Caddy's file `text` has all that this release writes for [`LEFT_OUT`].
+pub(crate) fn has_all_of_now(text: &str) -> bool {
+    LEFT_OUT
+        .iter()
+        .all(|line| text.lines().any(|l| l.trim() == *line))
+}
+
+/// Caddy's file `names` with a log that leaves out the word alone.
+pub(crate) fn the_word_alone(names: &str) -> String {
+    let fields = LEFT_OUT.join("\n                ");
+    assert!(names.contains(&fields), "{names}");
+    names.replacen(&fields, WORD_LEFT_OUT, 1)
+}
+
+/// The names written as `init` writes them, which gives the workshop nothing.
+pub(crate) fn apply(f: &Fake, w: &World) -> Result<bool, String> {
+    let sites = settings::view::Sites {
+        chat: Some(settings::view::WorkshopNames {
+            port: 8490,
+            factories: vec!["acme-web".into()],
+            host_sites: false,
+        }),
+        ..settings::view::Sites::default()
+    };
+    let bridge = (std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
+    service_containers::names::apply(f, &w.l, "tehas", bridge, &sites, &mut |_| {})
+}
+
+/// A host whose Caddy's log leaves out the word and nothing else gets the log
+/// that leaves out all, from an `init` and from a `create`. Its word is one that
+/// no log had, so both keep it and the workshop goes on with it.
+#[test]
+fn a_log_that_leaves_out_the_word_alone_is_written_again_and_the_word_stays() {
+    for creates in [false, true] {
+        let (w, f) = with_words(Some(KEPT), Some(KEPT));
+        f.made(ON, provision::create::ISOLATED);
+        apply(&f, &w).unwrap();
+        let caddy = w.l.root.join("etc/caddy/Caddyfile");
+        let whole = std::fs::read_to_string(&caddy).unwrap();
+        std::fs::write(&caddy, the_word_alone(&whole)).unwrap();
+
+        match creates {
+            false => assert_eq!(apply(&f, &w), Ok(true)),
+            true => drop(run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"))),
+        }
+        let names = std::fs::read_to_string(&caddy).unwrap();
+        assert!(has_all_of_now(&names), "create {creates}: {names}");
+        assert!(!names.contains(WORD_LEFT_OUT), "create {creates}: {names}");
+        assert_eq!(f.input_of(CADDYS), None, "create {creates}: a new word");
+        let given = f.input_of(WORKSHOPS_PUT);
+        let given = given.as_deref().map_or(KEPT, str::trim_end);
+        assert_eq!(given, KEPT, "create {creates}");
+        let word = std::fs::read_to_string(w.l.root.join(CADDYS)).unwrap();
+        assert_eq!(word, line_of(KEPT), "create {creates}");
+    }
+}
+
+/// A way back to a release whose Caddy logs the word, and this release again.
+/// The earlier one keeps the word and writes its file and Caddy's its own way,
+/// without the line and without the log: the word is made new by the next
+/// `create`, as a log may have it, and by none after that.
+#[test]
+fn a_word_is_made_new_again_after_a_way_back() {
+    let (w, f) = older_names();
+    f.made(ON, provision::create::ISOLATED);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let first = f.input_of(CADDYS).unwrap();
+    let first = word_in(&first).to_owned();
+
+    let caddy = w.l.root.join("etc/caddy/Caddyfile");
+    let names = std::fs::read_to_string(&caddy).unwrap();
+    let log = names.find("    log {\n").unwrap();
+    let end = log + names[log..].find("\n}\n").unwrap() + 1;
+    let names = format!("{}{}", &names[..log], &names[end..]);
+    assert!(!names.contains(LEFT_OUT[0]), "{names}");
+    std::fs::write(&caddy, names).unwrap();
+    let theirs = format!("header_up x-industry-caller-word {first}\n");
+    std::fs::write(w.l.root.join(CADDYS), theirs).unwrap();
+
+    let again = |has: &str| {
+        let f = fake();
+        host_answers(&f);
+        fix_repo_answers(&f, &w);
+        made(&f);
+        f.made(ON, provision::create::ISOLATED);
+        f.seed(ON, WORKSHOPS, &format!("{has}\n"));
+        run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+        the_two_agree(&f, [Some(has); 2], [Some(has); 2]);
+        f.input_of(CADDYS)
+    };
+    let second = again(&first).expect("a new word");
+    let second = word_in(&second);
+    assert_ne!(second, first);
+    assert_eq!(again(second), None, "and that one is kept");
 }
 
 /// The same host at its next run, with nothing else to do: `f` applied all.
@@ -508,21 +786,21 @@ fn next_run(w: &World, f: &Fake, theirs: Option<&str>) -> Vec<String> {
         again.seed(ON, WORKSHOPS, &format!("{theirs}\n"));
     }
     run(&again, w).unwrap_or_else(|e| panic!("{e:?}"));
-    the_two_agree(&again, Some(KEPT), [Some(KEPT), theirs]);
+    the_two_agree(&again, [Some(KEPT); 2], [Some(KEPT), theirs]);
     again.ran()
 }
 
 /// The word these hosts keep, and another.
-const KEPT: &str = "abababababababababababababababababababababababababababababababab";
-const OTHER: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+pub(crate) const KEPT: &str = "abababababababababababababababababababababababababababababababab";
+pub(crate) const OTHER: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 
-/// Walks a run's steps. `caddy` is the word Caddy sends before it, and
+/// Walks a run's steps. `caddy` is the word Caddy sends before it and the one
+/// in its file, and
 /// `workshop` the one the program asks for and the one in its file. At every
 /// step the workshop asks for the word that Caddy sends, or for none, and at
 /// the end the two have one. A start of a container that runs changes nothing.
-fn the_two_agree(f: &Fake, caddy: Option<&str>, workshop: [Option<&str>; 2]) {
-    let mut sends = caddy.map(str::to_owned);
-    let mut sent_file = sends.clone();
+fn the_two_agree(f: &Fake, caddy: [Option<&str>; 2], workshop: [Option<&str>; 2]) {
+    let [mut sends, mut sent_file] = caddy.map(|w| w.map(str::to_owned));
     let [mut asks, mut asked_file] = workshop.map(|w| w.map(str::to_owned));
     let last = |text: String| text.split_whitespace().last().map(str::to_owned);
     for line in f.ran() {
@@ -557,7 +835,7 @@ fn at_every_step_the_workshop_asks_for_what_caddy_sends() {
     let (w, f) = older_names();
     f.made(ON, provision::create::ISOLATED);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    the_two_agree(&f, None, [None, None]);
+    the_two_agree(&f, [None; 2], [None; 2]);
 
     // What Caddy's file holds, whether the container runs, and what the
     // workshop's holds. Both programs still go by the kept word.
@@ -578,31 +856,25 @@ fn at_every_step_the_workshop_asks_for_what_caddy_sends() {
             f.there(ON, Presence::Stopped);
         }
         run(&f, &w).unwrap_or_else(|e| panic!("{caddys:?} {runs} {theirs:?}: {e:?}"));
-        the_two_agree(&f, Some(KEPT), [runs.then_some(KEPT), theirs]);
+        the_two_agree(&f, [Some(KEPT), caddys], [runs.then_some(KEPT), theirs]);
     }
 }
 
-/// With nothing else to do: where only Caddy's file is lost the workshop does
-/// not start again, which would sign everyone out. Where only the workshop's
-/// is lost it is given it again, though the record says all is applied. Then
-/// a run changes nothing.
+/// With nothing else to do: where the workshop's file is lost it is given the
+/// word again, though the record says all is applied. Then a run changes
+/// nothing.
+/// With the program in the people's address the run also asks, each time, whether
+/// the users are apart, which writes nothing: that one line and no other.
 #[test]
 fn a_file_that_is_lost_is_put_back_and_then_nothing_changes() {
     let (w, f) = with_words(Some(KEPT), Some(KEPT));
     f.made(ON, provision::create::ISOLATED);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
 
-    std::fs::remove_file(w.l.root.join(CADDYS)).unwrap();
-    let ran = next_run(&w, &f, Some(KEPT));
-    position(&ran, "systemctl restart caddy");
-    assert!(!ran.iter().any(|l| l.contains("industry-workshop.service")));
-
-    // The fake host writes no file: it is put there as the run asked.
-    std::fs::write(w.l.root.join(CADDYS), line_of(KEPT)).unwrap();
     let ran = next_run(&w, &f, None);
     position(&ran, WORKSHOPS_PUT);
     let ran = next_run(&w, &f, Some(KEPT));
-    assert!(ran.is_empty(), "{ran:#?}");
+    changed_nothing(&ran);
 }
 
 /// A workshop that cannot say its word stops the run before Caddy changes,
@@ -627,27 +899,15 @@ fn a_workshop_that_does_not_say_its_word_leaves_caddy_as_it_is() {
 /// workshop answers or not.
 #[test]
 fn a_run_without_the_workshops_files_makes_no_new_word_beside_it() {
-    let apply = |w: &World, f: &Fake| {
-        let sites = settings::view::Sites {
-            chat: Some(settings::view::WorkshopNames {
-                port: 8490,
-                factories: vec!["acme-web".into()],
-                host_sites: false,
-            }),
-            ..settings::view::Sites::default()
-        };
-        let bridge = (std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
-        service_containers::names::apply(f, &w.l, "tehas", bridge, &sites, &mut |_| {})
-    };
     let (w, f) = with_words(None, None);
     f.made(ON, provision::create::ISOLATED);
-    let e = apply(&w, &f).unwrap_err();
+    let e = apply(&f, &w).unwrap_err();
     assert!(e.contains("sudo industry workshop create"), "{e}");
     assert!(!f.ran().iter().any(|l| l.contains("restart caddy")));
 
     let (w, f) = with_words(None, Some(KEPT));
     f.there(ON, Presence::Stopped);
-    let e = apply(&w, &f).unwrap_err();
+    let e = apply(&f, &w).unwrap_err();
     assert!(
         e.contains("stays as it is") && e.contains("Start it with"),
         "{e}"
@@ -656,12 +916,12 @@ fn a_run_without_the_workshops_files_makes_no_new_word_beside_it() {
 
     let (w, f) = with_words(Some(KEPT), Some(KEPT));
     f.there(ON, Presence::Stopped);
-    apply(&w, &f).unwrap();
+    apply(&f, &w).unwrap();
     assert_eq!(f.input_of(CADDYS), None);
 
     // No container yet, as at a host's first init.
     let (w, f) = with_words(None, None);
-    apply(&w, &f).unwrap();
+    apply(&f, &w).unwrap();
     assert_eq!(word_in(&f.input_of(CADDYS).unwrap()).len(), 64);
 }
 
@@ -776,12 +1036,8 @@ fn steps_in_order() {
         vendored().rukas_needs_tags(),
         "only a line asks upstream for tags"
     );
-    // The pull's own directory, named by the verb the carry table
-    // carries: the step makes the directory the units name.
-    let pull_dir = format!(
-        "install -d -m 0700 -- /var/lib/industry-workshop/{}",
-        pull_verb()
-    );
+    // The pull's own directory: the step makes the one the units name.
+    let pull_dir = format!("install -d -m 0700 -- /var/lib/industry-workshop/{}", PULL);
     let order = [
         "launch workshop",
         "apt-get install",
@@ -815,7 +1071,7 @@ fn steps_in_order() {
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID",
         "as workshop:/usr/local/bin/industry-workshop",
-        "/etc/systemd/system/industry-workshop.service",
+        "put workshop:/etc/systemd/system/industry-workshop.service root:root 0644",
         "systemctl daemon-reload",
         "systemctl enable industry-fence.service",
         "systemctl restart industry-fence.service",
@@ -828,7 +1084,12 @@ fn steps_in_order() {
         "systemctl restart industry-workshop.service",
         "put workshop:/var/lib/industry-workshop.applied",
     ];
-    let at: Vec<usize> = order.iter().map(|o| position(&ran, o)).collect();
+    let mut at: Vec<usize> = order.iter().map(|o| position(&ran, o)).collect();
+    // The mark is out before the secrets are written, whatever took it out
+    // earlier in the run.
+    let mark = "rm -f -- /var/lib/industry-workshop.applied";
+    let there = order.iter().position(|o| *o == mark).unwrap();
+    at[there] = ran.iter().rposition(|l| l.contains(mark)).unwrap();
     for (i, pair) in at.windows(2).enumerate() {
         assert!(
             pair[0] < pair[1],
@@ -926,7 +1187,7 @@ fn a_changed_url_restarts_the_chat() {
     let hosts = again.input_of("put workshop:/etc/hosts").unwrap();
     third.seed(ON, "/etc/hosts", &hosts);
     run(&third, &w).unwrap();
-    assert!(third.ran().is_empty(), "{:#?}", third.ran());
+    changed_nothing(&third.ran());
 }
 
 #[test]
@@ -951,8 +1212,107 @@ fn second_run_changes_nothing() {
         said.iter().any(|l| l.contains("already applied")),
         "{said:#?}"
     );
-    let ran = again.ran();
-    assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
+    changed_nothing(&again.ran());
+}
+
+/// `--new-gate-key`, where nothing else changed: the pair goes in the
+/// container, then the old key's line on the host, and the pair made anew is
+/// let in alone. Stopped at any place, the run says so where the old key still
+/// opens the gate. Once the old pair is gone every later run, without the word
+/// too, makes what is missing and lets the new key in, and never the old one.
+#[test]
+fn a_new_gate_key_ends_the_old_one_wherever_the_run_stops() {
+    const NEW: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAnotherKeyMadeAfterIt";
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-workshop.applied")
+        .unwrap();
+    written_on_the_host(&first, &w);
+    let line = w.l.gate_home().join(".ssh/authorized_keys");
+    let old = std::fs::read_to_string(&line).unwrap();
+    let at = line.display().to_string();
+    let key = "/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY";
+    let new_pair = |f: &Fake| {
+        let public = format!("ssh-ed25519 {NEW} industry-workshop-gate\n");
+        f.seed(ON, &format!("{key}.pub"), &public);
+    };
+    // The host at the next run: the old pair in the container, none, so that
+    // this run makes one, or the new one.
+    let next = |pair: &str| {
+        let f = fake();
+        host_answers(&f);
+        fix_repo_answers(&f, &w);
+        made(&f);
+        applied_is(&f, &applied);
+        if pair != "old" {
+            new_pair(&f);
+        }
+        if pair == "none" {
+            f.answer(&["test -s", "INDUSTRY_WORKSHOP_GATE_KEY"], 1, "");
+        }
+        f
+    };
+    let let_in = |f: &Fake| f.input_of(&format!("put {at} "));
+    let is_new = |f: &Fake| {
+        let text = let_in(f).unwrap();
+        assert!(text.contains(NEW) && text.lines().count() == 1, "{text}");
+    };
+    let pair_goes = format!("rm -f -- {key} {key}.pub");
+    let line_goes = format!("rm -f -- {at}");
+
+    w.new_gate_key.set(true);
+    let f = next("none");
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let steps = [&pair_goes, &line_goes, "ssh-keygen", &format!("put {at} ")];
+    let places = steps.map(|step| position(&ran, step));
+    assert!(places.is_sorted(), "{places:?}: {ran:#?}");
+    is_new(&f);
+    assert!(!ran.iter().any(|l| l.contains("systemctl")), "{ran:#?}");
+
+    // Each step the run may stop at; whether the old key opens the gate then,
+    // and the pair and whether the line stand after it.
+    for (stops_at, opens, pair, line_there) in [
+        (pair_goes.as_str(), true, "old", true),
+        (&line_goes, true, "none", true),
+        ("ssh-keygen", false, "none", false),
+        (&format!("put {at} "), false, "new", false),
+    ] {
+        std::fs::write(&line, &old).unwrap();
+        w.new_gate_key.set(true);
+        let f = next("none");
+        f.fail(stops_at);
+        let Err(Stop::Failed(why)) = run(&f, &w) else {
+            panic!("{stops_at}: the run did not stop");
+        };
+        for word in ["old key still opens the gate", "create --new-gate-key"] {
+            assert_eq!(why.contains(word), opens, "{stops_at}: {why}");
+        }
+        let gone = f.ran().iter().any(|l| l.contains(&line_goes));
+        assert_eq!(gone, stops_at != pair_goes, "{stops_at}");
+
+        for word in [false, true] {
+            w.new_gate_key.set(word);
+            std::fs::write(&line, &old).unwrap();
+            if !line_there {
+                std::fs::remove_file(&line).unwrap();
+            }
+            // With the word the pair that stands goes, whichever it is.
+            let f = next(if word { "none" } else { pair });
+            run(&f, &w).unwrap();
+            if pair == "old" && !word {
+                assert_eq!(let_in(&f), None, "{stops_at}: nothing was changed");
+                continue;
+            }
+            is_new(&f);
+            let makes = f.ran().iter().any(|l| l.contains("ssh-keygen"));
+            assert_eq!(makes, word || pair == "none", "{stops_at}");
+        }
+    }
 }
 
 /// The service does not start beside a sign-in file in the secrets, so the
@@ -1027,7 +1387,7 @@ fn secrets_that_do_not_answer_stop_the_run() {
         panic!("the run went on");
     };
     assert!(e.contains("/var/lib/industry-workshop/secrets"), "{e}");
-    assert!(again.ran().is_empty(), "{:#?}", again.ran());
+    changed_nothing(&again.ran());
 }
 
 #[test]
@@ -1249,7 +1609,7 @@ fn unreadable(f: &Fake, w: &World, fault: provision::Fault) -> String {
         panic!("the run must stop");
     };
     assert!(e.contains("/var/lib/industry-workshop.applied"), "{e}");
-    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    changed_nothing(&f.ran());
     assert!(f.input_of("/var/lib/industry-workshop.applied").is_none());
     e
 }
@@ -1531,7 +1891,7 @@ fn only_the_relays_user_gets_the_gateway_key() {
 
 /// pi runs as a user of its own, in a unit of its own: the workshop asks
 /// the agent's socket, which its user alone may open, and systemd starts
-/// `industry-workshop agent` on the connection as `workshop-agent`, which
+/// `industry-workshop agent` on the connection as `mill-96de3724`, which
 /// is in no group of the workshop's. The unit's fences are said again in a
 /// drop-in that sorts after the image's, and pi's key is a copy of its own.
 #[test]
@@ -1545,19 +1905,19 @@ fn pi_runs_as_its_own_user() {
     let has = |part: &str| ran.iter().any(|l| l.contains(part));
     assert!(
         has("useradd --system --user-group --no-create-home \
-             --home-dir /var/lib/industry-workshop-agent/home --shell /usr/sbin/nologin workshop-agent"),
+             --home-dir /var/lib/industry-mills/96de3724/home --shell /usr/sbin/nologin mill-96de3724"),
         "{ran:#?}"
     );
     assert!(
-        !ran.iter().any(|l| l.contains("workshop-agent")
+        !ran.iter().any(|l| l.contains("mill-96de3724")
             && (l.contains("usermod") || l.contains(" -G ") || l.contains("--groups"))),
         "{ran:#?}"
     );
     for dir in [
-        "install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent",
-        "install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/home",
-        "install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/tmp",
-        "install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/keys",
+        "install -d -m 0755 -o root -g root /var/lib/industry-mills/96de3724",
+        "install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/home",
+        "install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/tmp",
+        "install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/keys",
     ] {
         assert!(has(dir), "{dir}: {ran:#?}");
     }
@@ -1568,9 +1928,9 @@ fn pi_runs_as_its_own_user() {
             .map(str::to_owned)
             .collect()
     };
-    let socket = lines("/etc/systemd/system/industry-agent.socket");
+    let socket = lines("/etc/systemd/system/industry-agent-96de3724.socket");
     for line in [
-        "ListenStream=/run/industry-agent.sock",
+        "ListenStream=/run/industry-agent-96de3724.sock",
         "SocketUser=millwright",
         "SocketGroup=millwright",
         "SocketMode=0600",
@@ -1578,19 +1938,19 @@ fn pi_runs_as_its_own_user() {
     ] {
         assert!(socket.iter().any(|l| l == line), "{line}: {socket:#?}");
     }
-    let unit = lines("/etc/systemd/system/industry-agent@.service");
+    let unit = lines("/etc/systemd/system/industry-agent-96de3724@.service");
     for line in [
-        "User=workshop-agent",
-        "Group=workshop-agent",
+        "User=mill-96de3724",
+        "Group=mill-96de3724",
         "StandardInput=socket",
         "StandardOutput=socket",
         "NoNewPrivileges=yes",
         "ProtectProc=invisible",
         "KillMode=control-group",
-        "ExecStart=/usr/local/bin/industry-workshop agent --pi /usr/local/bin/pi \
-         --home /var/lib/industry-workshop-agent/home --scratch /var/lib/industry-workshop-agent/tmp \
-         --keys /var/lib/industry-workshop-agent/keys --shared /home/millwright/.pi/agent \
-         --memory /var/lib/industry-workshop-agent/memory/memory.db --refused 192.0.2.1",
+        "ExecStart=/usr/local/bin/industry-workshop agent --factory acme-web --pi /usr/local/bin/pi \
+         --home /var/lib/industry-mills/96de3724/home --scratch /var/lib/industry-mills/96de3724/tmp \
+         --keys /var/lib/industry-mills/96de3724/keys --shared /home/millwright/.pi/agent \
+         --memory /var/lib/industry-mills/96de3724/memory/memory.db --refused 192.0.2.1",
     ] {
         assert!(unit.iter().any(|l| l == line), "{line}: {unit:#?}");
     }
@@ -1606,7 +1966,7 @@ fn pi_runs_as_its_own_user() {
         "{hidden}"
     );
     assert!(!hidden.contains("/etc/industry"), "{hidden}");
-    let again = lines("/etc/systemd/system/industry-agent@.service.d/zzzz-agent.conf");
+    let again = lines("/etc/systemd/system/industry-agent-96de3724@.service.d/zzzz-agent.conf");
     for line in ["NoNewPrivileges=yes", "ProtectProc=invisible"] {
         assert!(again.iter().any(|l| l == line), "{line}: {again:#?}");
     }
@@ -1614,26 +1974,50 @@ fn pi_runs_as_its_own_user() {
         .input_of("/etc/systemd/system/industry-workshop.service")
         .unwrap();
     assert!(
-        serve.contains(" --agent /run/industry-agent.sock"),
+        serve.contains(" --agent /run/industry-agent-{mill}.sock"),
         "{serve}"
     );
     for put in [
-        "put workshop:/var/lib/industry-workshop-agent/keys/INDUSTRY_MCP_KEY_ACME_WEB \
-         workshop-agent:workshop-agent 0600",
-        "put workshop:/var/lib/industry-workshop-agent/home/.pi/agent/models.json \
-         workshop-agent:workshop-agent 0600",
+        "put workshop:/var/lib/industry-mills/96de3724/keys/INDUSTRY_MCP_KEY_ACME_WEB \
+         mill-96de3724:mill-96de3724 0600",
+        "put workshop:/var/lib/industry-mills/96de3724/home/.pi/agent/models.json \
+         mill-96de3724:mill-96de3724 0600",
     ] {
         assert!(has(put), "{put}: {ran:#?}");
     }
     let listen = ran
         .iter()
-        .position(|l| l.contains("systemctl restart industry-agent.socket"))
+        .position(|l| l.contains("systemctl restart industry-agent-96de3724.socket"))
         .expect("the agent's socket listens");
     let serves = ran
         .iter()
         .position(|l| l.contains("systemctl restart industry-workshop.service"))
         .expect("the workshop starts");
     assert!(listen < serves, "{ran:#?}");
+}
+
+/// The agent's unit refuses new user namespaces, and its drop-in says it
+/// again, so that no drop-in of the image's takes the line back. In each the
+/// last such line counts, as systemd reads it (tehas-app/tehas-industry#3151).
+#[test]
+fn the_agents_unit_lets_no_session_make_a_user_namespace() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    for name in [
+        "industry-agent-96de3724@.service",
+        "industry-agent-96de3724@.service.d/zzzz-agent.conf",
+    ] {
+        let text = f.input_of(&format!("/etc/systemd/system/{name}")).unwrap();
+        let last = text
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .rfind(|(key, _)| key.trim() == "RestrictNamespaces");
+        let value = last.map(|(_, value)| value.trim());
+        assert_eq!(value, Some("yes"), "{name}: {text}");
+    }
 }
 
 /// The agent's sessions get the settings their verbs need and nothing of
@@ -1652,46 +2036,50 @@ fn the_agents_settings_are_its_own_and_hold_no_gate() {
     run(&f, &w).unwrap();
     let ran = f.ran();
     let has = |part: &str| ran.iter().any(|l| l.contains(part));
-    let path = "/var/lib/industry-workshop-agent/home/.config/millwright/acme-web.env";
+    let path = "/var/lib/industry-mills/96de3724/home/.config/millwright/acme-web.env";
     assert!(
         has(&format!(
-            "put workshop:{path} workshop-agent:workshop-agent 0600"
+            "put workshop:{path} mill-96de3724:mill-96de3724 0600"
         )),
         "{ran:#?}"
     );
     let text = f.input_of(&format!("put workshop:{path} ")).unwrap();
     assert_eq!(
         text,
-        workshop::agent_factory_env("acme-web", workshop::AGENT_SETTINGS, workshop::AGENT_KEYS)
+        workshop::agent_factory_env(
+            "acme-web",
+            "/var/lib/industry-mills/96de3724/settings",
+            "/var/lib/industry-mills/96de3724/keys"
+        )
     );
     let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(
         lines,
         [
-            "MW_SETTINGS_DIR=/var/lib/industry-workshop-agent/settings/acme-web",
+            "MW_SETTINGS_DIR=/var/lib/industry-mills/96de3724/settings/acme-web",
             "MW_REACH=mcp",
-            "MW_MCP_KEY_FILE=/var/lib/industry-workshop-agent/keys/INDUSTRY_MCP_KEY_ACME_WEB",
+            "MW_MCP_KEY_FILE=/var/lib/industry-mills/96de3724/keys/INDUSTRY_MCP_KEY_ACME_WEB",
             "MW_GATE=",
         ]
     );
     let ends = |tail: &str| ran.iter().any(|l| l.ends_with(tail));
     for folder in [".config", ".config/millwright"] {
         let made = format!(
-            "with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/{folder}"
+            "with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/{folder}"
         );
         assert!(ends(&made), "{made}: {ran:#?}");
     }
     assert!(
-        ends(": install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent/settings"),
+        ends(": install -d -m 0755 -o root -g root /var/lib/industry-mills/96de3724/settings"),
         "{ran:#?}"
     );
     let unit = f
-        .input_of("/etc/systemd/system/industry-agent@.service.d/settings.conf")
+        .input_of("/etc/systemd/system/industry-agent-96de3724@.service.d/settings.conf")
         .unwrap();
     assert!(
         unit.lines().any(|l| l
             == "BindReadOnlyPaths=-/var/lib/industry-workshop/settings/factories/acme-web:\
-                /var/lib/industry-workshop-agent/settings/acme-web"),
+                /var/lib/industry-mills/96de3724/settings/acme-web"),
         "{unit}"
     );
 }
@@ -1713,7 +2101,7 @@ fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
         "{ran:#?}"
     );
     let unit = f
-        .input_of("/etc/systemd/system/industry-agent@.service")
+        .input_of("/etc/systemd/system/industry-agent-96de3724@.service")
         .unwrap();
     let said = |key: &str| -> Vec<String> {
         unit.lines()
@@ -1728,6 +2116,8 @@ fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
             "/home/millwright/.pi/agent/skills",
             "-/home/millwright/.pi/agent/extensions",
             "-/home/millwright/pi-rukas",
+            "-/etc/industry-mills/96de3724/rows.json:/etc/industry/adapter/rows.json",
+            "/etc/industry-mills/96de3724/hosts:/etc/hosts",
         ],
         "{unit}"
     );
@@ -1737,14 +2127,17 @@ fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
             "-/var/lib/industry-workshop",
             "-/var/lib/industry-workshop-keys",
             "-/var/lib/industry-workshop-relay",
+            "-/var/lib/industry-workshop-agent",
             "-/run/systemd/resolve",
             "-/run/dbus",
+            "-/etc/systemd/system",
+            "-/run/systemd/io.systemd.Manager",
         ],
         "{unit}"
     );
     assert_eq!(
         said("ReadWritePaths="),
-        ["/var/lib/industry-workshop-agent"]
+        ["/var/lib/industry-mills/96de3724"]
     );
 }
 
@@ -1812,7 +2205,9 @@ fn the_millwrights_memory_is_the_agents_and_the_workshop_reads_it() {
         .filter(|(_, l)| l.contains(&carried))
         .map(|(i, _)| i)
         .collect();
-    assert_eq!(probes.len(), 4, "each step of the carry asks it: {ran:#?}");
+    // The run asks it once before its steps, for the keys that are to be renewed.
+    assert_eq!(probes.len(), 5, "each step of the carry asks it: {ran:#?}");
+    let (_, probes) = probes.split_first().unwrap();
     let stop = at("systemctl stop industry-workshop.service");
     let hand = at(&format!(
         "with USER=millwright: sh -c {} hand {} {} {}",
@@ -1851,16 +2246,16 @@ fn the_millwrights_memory_is_the_agents_and_the_workshop_reads_it() {
         "{ran:#?}"
     );
     assert!(
-        marked < at("systemctl restart industry-agent.socket"),
+        marked < at("systemctl restart industry-agent-96de3724.socket"),
         "{ran:#?}"
     );
-    let memory = "--memory /var/lib/industry-workshop-agent/memory/memory.db";
-    for unit in ["industry-agent@.service", "industry-workshop.service"] {
-        let text = f.input_of(&format!("/etc/systemd/system/{unit}")).unwrap();
-        assert!(text.contains(memory), "{unit}: {text}");
-    }
+    let serve = f
+        .input_of("/etc/systemd/system/industry-workshop.service")
+        .unwrap();
+    let memory = "--memory /var/lib/industry-mills/{mill}/memory/memory.db";
+    assert!(serve.contains(memory), "{serve}");
     let unit = f
-        .input_of("/etc/systemd/system/industry-agent@.service")
+        .input_of("/etc/systemd/system/industry-agent-96de3724@.service")
         .unwrap();
     assert!(unit.lines().any(|l| l == "UMask=0027"), "{unit}");
 }
@@ -2087,7 +2482,7 @@ fn gate_key_is_forced_command() {
     let install = &ran[position(&ran, &keys.display().to_string())];
     assert!(
         install.starts_with("sh -c ")
-            && install.ends_with(&format!("put {} root:root 0644", keys.display())),
+            && install.contains(&format!("put {} root:root 0644 ", keys.display())),
         "root's, so the gate's user cannot change its own key: {install}"
     );
     let dir = &ran[position(&ran, &w.l.gate_home().join(".ssh").display().to_string())];
@@ -2180,8 +2575,8 @@ fn sudo_lets_the_gate_user_run_the_gate_as_industry_and_nothing_else() {
     )];
     assert!(
         install.starts_with("sh -c ")
-            && install.ends_with(&format!(
-                "put {} root:root 0440",
+            && install.contains(&format!(
+                "put {} root:root 0440 ",
                 w.root.join(&new[1..]).display()
             )),
         "{install}"
@@ -2389,12 +2784,12 @@ fn the_settings_directory_follows_the_checkout_prefix() {
     // The agent's sessions are shown the same settings, from the settings
     // folder in the clone, not from the clone's root.
     let agent = f
-        .input_of("/etc/systemd/system/industry-agent@.service.d/settings.conf")
+        .input_of("/etc/systemd/system/industry-agent-96de3724@.service.d/settings.conf")
         .unwrap();
     assert!(
         agent.lines().any(|l| l
             == "BindReadOnlyPaths=-/var/lib/industry-workshop/settings/industry/factories/acme-web:\
-                /var/lib/industry-workshop-agent/settings/acme-web"),
+                /var/lib/industry-mills/96de3724/settings/acme-web"),
         "{agent}"
     );
 }
@@ -2461,8 +2856,8 @@ fn a_missing_secret_is_78_before_any_step() {
         match got {
             Err(Stop::Settings(e)) => {
                 // A host with neither spelling of an owner-held pair is a
-                // fresh one: the refusal names the new spelling alone, the
-                // one 2.3 keeps reading. The rest name their own variable.
+                // fresh one: the refusal names the new spelling alone.
+                // The rest name their own variable.
                 let named = match missing {
                     "INDUSTRY_GITHUB_APP_KEY" => settings::ADAPTER_APP_KEY,
                     "INDUSTRY_GITHUB_CLIENT_ID" => settings::ADAPTER_CLIENT_ID,
@@ -2542,7 +2937,7 @@ fn a_senders_key_travels_on_stdin_to_workshops_secrets() {
     }
 }
 
-fn with_obeya(w: &World) {
+pub(crate) fn with_obeya(w: &World) {
     let toml = w.repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap().replace(
         "url = \"http://industry.lan\"\n",
@@ -2687,6 +3082,7 @@ fn the_unit_runs_serve_as_millwright() {
         "http://192.0.2.1:8480",
         "https://code.example",
         [192, 0, 2, 1].into(),
+        &[workshop::Mill::of("acme-web")],
     );
     let (_, serve) = units
         .iter()
@@ -2702,14 +3098,16 @@ fn the_unit_runs_serve_as_millwright() {
         "{serve}"
     );
     assert!(serve.contains("\nRestart=always\n"), "{serve}");
+    // The pause keeps a workshop that ends at once from starting in a loop.
+    assert!(serve.contains("\nRestartSec=30\n"), "{serve}");
     assert!(
         serve.contains(
             "ExecStart=/usr/local/bin/industry-workshop serve --repo /var/lib/industry-workshop/settings \
              --state /var/lib/industry-workshop --secrets /var/lib/industry-workshop/secrets \
              --keys /var/lib/industry-workshop-keys --user millwright \
-             --pi /usr/local/bin/pi --gate gate --relay http://127.0.0.1:47810 \
-             --agent /run/industry-agent.sock \
-             --memory /var/lib/industry-workshop-agent/memory/memory.db\n"
+             --pi /usr/local/bin/pi --gate gate \
+             --agent /run/industry-agent-{mill}.sock \
+             --memory /var/lib/industry-mills/{mill}/memory/memory.db\n"
         ),
         "{serve}"
     );
@@ -2733,15 +3131,12 @@ fn the_unit_runs_serve_as_millwright() {
         ),
         "{pull}"
     );
-    // Its own folder, which no session of pi is pointed at. The folder is
-    // named by the verb the carry table carries, the new spelling:
-    // a unit of an older release calls the old verb and the carry answers it
-    // with this one.
+    // Its own folder, which no session of pi is pointed at.
     assert!(
         pull.contains(&format!(
             "\nEnvironment=TEHAS_CREDENTIAL_DIR=/var/lib/industry-workshop/{} \
              GIT_TERMINAL_PROMPT=0\n",
-            pull_verb()
+            PULL
         )),
         "{pull}"
     );
@@ -3368,6 +3763,41 @@ fn a_skill_a_repository_dropped_is_cleared_from_the_container() {
     );
 }
 
+/// 2.3 ships no remanufacture skill (#3127): the one an earlier release put
+/// in the container goes, and none is pushed. A repository's skill of that
+/// name is put there after the clear.
+#[test]
+fn the_remanufacture_skill_of_an_earlier_release_is_cleared() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    position(
+        &ran,
+        "clear /home/millwright/.pi/agent/skills millwright-remanufacture",
+    );
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains("skills/millwright-remanufacture")),
+        "{ran:#?}"
+    );
+
+    with_repo_skill(&w, "millwright-remanufacture");
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let cleared = position(&ran, "agent/skills millwright-remanufacture");
+    let named = position(
+        &ran,
+        "ln -s -T -- /var/lib/industry-workshop-skills/millwright-remanufacture",
+    );
+    assert!(cleared < named, "{ran:#?}");
+}
+
 #[test]
 fn a_recorded_repository_skill_without_its_skill_md_stops_before_the_container() {
     let w = full_world();
@@ -3500,7 +3930,7 @@ fn a_factory_file_that_cannot_be_read_stops_the_verb() {
 
 /// What the first run wrote on the host, as the host would have it: the
 /// fake runs nothing, so a second run would find nothing.
-fn written_on_the_host(first: &Fake, w: &World) {
+pub(crate) fn written_on_the_host(first: &Fake, w: &World) {
     let keys = w.l.gate_home().join(".ssh/authorized_keys");
     let text = first
         .input_of(&format!("put {} root:root", keys.display()))
@@ -3553,7 +3983,7 @@ fn put_writes_its_standard_input() {
         let mut child = Command::new("sh")
             .args(["-c", workshop::PUT_SH, "put"])
             .arg(&at)
-            .args([me.as_str(), "0640"])
+            .args([me.as_str(), "0640", "10"])
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
@@ -3709,9 +4139,8 @@ fn the_sign_in_under_the_new_spellings_wins_and_names_the_new_one() {
 }
 
 /// A host with neither spelling of an owner-held pair is a fresh one: the
-/// refusal names the new spellings alone, the ones 2.3 keeps reading. The
-/// old names are said nowhere; they answer only where a host already set
-/// them, and stand until 2.3.
+/// refusal names the new spellings alone. The old names are said nowhere; they
+/// answer only where a host already set them.
 #[test]
 fn a_fresh_host_is_refused_under_the_new_names_alone() {
     let mut s = all_secrets();
@@ -3799,10 +4228,15 @@ fn with_github_the_workshop_gets_no_old_app_id() {
 }
 
 /// A host whose machines cannot be reached: the run stops at the first
-/// step on the container, in its words, and nothing is written there or
+/// question about the container, in its words, and nothing is written there or
 /// on the host's gate.
+///
+/// Where the workshop has the people's address, that is whether the container
+/// may hold the program, which would be taken out. Where the program has it
+/// there is nothing to take out, so nothing asks that, and the first question is
+/// the launch's own: whether the container is there already.
 #[test]
-fn a_workshop_that_cannot_be_reached_stops_at_its_first_step() {
+fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let w = full_world();
     let f = fake();
     fresh(&f);
@@ -3811,12 +4245,28 @@ fn a_workshop_that_cannot_be_reached_stops_at_its_first_step() {
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("the run must stop");
     };
-    assert!(e.starts_with("make the container workshop: "), "{e}");
+    let (says, ran): (_, &[&str]) = match SERVED_BY {
+        ServedBy::Workshop => (
+            "cannot tell whether the workshop's container is there: ",
+            &[],
+        ),
+        ServedBy::Program => (
+            "make the container workshop: cannot reach the machine host",
+            &["launch workshop"],
+        ),
+    };
+    assert!(e.starts_with(says), "{e}");
     assert!(f.port().bodies().is_empty());
     assert!(
         !f.ran().iter().any(|l| l.contains("sudoers")),
         "{:#?}",
         f.ran()
+    );
+    let all = f.ran();
+    assert_eq!(all.len(), ran.len(), "{all:#?}");
+    assert!(
+        all.iter().zip(ran).all(|(l, r)| l.starts_with(r)),
+        "{all:#?}"
     );
 }
 
@@ -4382,7 +4832,7 @@ fn a_container_with_the_mark_of_before_is_applied_once_more() {
     made(&third);
     applied_is(&third, &digest);
     run(&third, &w).unwrap();
-    assert!(third.ran().is_empty(), "{:#?}", third.ran());
+    changed_nothing(&third.ran());
 }
 
 /// A run with the same settings over a container that a whole run left, and
@@ -4450,7 +4900,7 @@ fn the_mark_counts_while_the_word_stands() {
         said.iter().any(|l| l.contains("already applied")),
         "{said:#?}"
     );
-    assert!(ran.is_empty(), "{ran:#?}");
+    changed_nothing(&ran);
     let w = full_world();
     let f = fake();
     host_answers(&f);
@@ -4462,10 +4912,11 @@ fn the_mark_counts_while_the_word_stands() {
         panic!("the run went on");
     };
     assert!(e.contains(APPLIED_BEFORE), "{e}");
-    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    changed_nothing(&f.ran());
 }
 
 mod fence;
+mod mills;
 
 /// What the workshop's container writes into the machine's rows file, where
 /// the gateway reads whom it takes (tehas-app/tehas-industry#3113).
@@ -4592,11 +5043,19 @@ mod rows {
 
     /// The same, where an earlier run wrote the host's own files.
     pub(super) fn after(before: &Fake, w: &World) -> Fake {
+        after_without(before, w, "")
+    }
+
+    /// The same, without the container's file `gone`.
+    pub(super) fn after_without(before: &Fake, w: &World, gone: &str) -> Fake {
         let f = fake();
         host_answers(&f);
         rows_answers(&f, w);
         made(&f);
         for (_, path, bytes) in before.port().bodies() {
+            if path.as_str() == gone {
+                continue;
+            }
             f.seed(ON, path.as_str(), &String::from_utf8(bytes).unwrap());
         }
         f
@@ -4755,10 +5214,10 @@ mod rows {
         }
     }
 
-    /// The host of each project's row is told the uid of the agent, and finds
-    /// the folder it binds the agent's socket in when it starts: its own, that
-    /// others pass through and can not list. The settings repository's row has
-    /// neither.
+    /// The host of each project's row is told the uid of that factory's
+    /// sessions, and finds the folder it binds their socket in when it starts:
+    /// its own, that their group alone passes through and can not list. The
+    /// settings repository's row has neither.
     #[test]
     fn the_rows_of_the_projects_bind_the_agents_socket_and_the_settings_row_does_not() {
         let w = rows_world();
@@ -4767,7 +5226,12 @@ mod rows {
         origin_is(&f, &w, "https://github.com/Acme/Settings.git");
         run(&f, &w).unwrap();
         let ran = f.ran();
-        for (repository, agent) in [(WEB, true), (API, true), (SETTINGS, false)] {
+        for (repository, uid, mill) in [
+            (WEB, 3001, "mill-96de3724"),
+            (API, 3002, "mill-e3ac557f"),
+            (SETTINGS, 0, ""),
+        ] {
+            let agent = !mill.is_empty();
             let id = id(repository);
             let unit = format!("industry-adapter@{id}.service");
             let text = f
@@ -4775,13 +5239,13 @@ mod rows {
                 .unwrap();
             for line in [
                 format!("\nReadWritePaths=/var/lib/tehas/{id}/agent\n"),
-                "\nEnvironment=TEHAS_ADAPTER_AGENT_UID=991\n".to_owned(),
+                format!("\nEnvironment=TEHAS_ADAPTER_AGENT_UID={uid}\n"),
             ] {
                 assert_eq!(text.contains(&line), agent, "{repository}: {text}");
             }
             let user = format!("tehas-ad-{id}");
             let make = format!(
-                "exec workshop: install -d -m 0711 -o {user} -g {user} /var/lib/tehas/{id}/agent"
+                "exec workshop: install -d -m 0710 -o {user} -g {mill} /var/lib/tehas/{id}/agent"
             );
             let made = ran.iter().position(|l| *l == make);
             assert_eq!(made.is_some(), agent, "{repository}: {ran:#?}");
@@ -4794,22 +5258,22 @@ mod rows {
         }
     }
 
-    /// The hosts of the project rows admit the agent's own user on the
-    /// agent's socket, never the workshop's: the login stays the workshop's
-    /// user, whose sockets the agent's user can not open.
+    /// The hosts of the project rows admit the user of that factory's sessions
+    /// on the agent's socket, never the workshop's: the login stays the
+    /// workshop's user, whose sockets no session's user can open.
     #[test]
     fn the_agents_uid_opens_no_other_socket() {
         let w = rows_world();
         let f = first(&w);
         origin_is(&f, &w, "https://github.com/Acme/Settings.git");
         run(&f, &w).unwrap();
-        for repository in [WEB, API] {
+        for (repository, uid) in [(WEB, 3001), (API, 3002)] {
             let unit = format!("industry-adapter@{}.service", id(repository));
             let text = f
                 .input_of(&format!("put workshop:/etc/systemd/system/{unit} "))
                 .unwrap();
             assert!(
-                text.contains("\nEnvironment=TEHAS_ADAPTER_AGENT_UID=991\n"),
+                text.contains(&format!("\nEnvironment=TEHAS_ADAPTER_AGENT_UID={uid}\n")),
                 "{text}"
             );
             assert!(
@@ -4846,29 +5310,36 @@ mod rows {
         }
     }
 
-    /// The agent's unit shows a session the settings of the factories that
-    /// `[workshop] factories` names, read only, each folder by itself, and
-    /// nothing else of the settings. The folder they are shown in is empty
-    /// otherwise. A factory taken off the list goes with the next create, and
-    /// one put on it comes with it.
+    /// The unit of each factory that `[workshop] factories` names shows a
+    /// session that factory's settings, read only, and nothing else of the
+    /// settings. The folder they are shown in is empty otherwise. The units of
+    /// a factory taken off the list go with the next create, and come with it
+    /// for one put on it.
     #[test]
     fn a_session_is_shown_the_settings_of_its_workshops_own_factories() {
-        const SHOWN: &str = "/var/lib/industry-workshop-agent/settings";
         const CLONE: &str = "/var/lib/industry-workshop/settings/factories";
         let shows = |f: &Fake| -> Vec<String> {
-            let dir = "put workshop:/etc/systemd/system/industry-agent@.service";
-            let unit = f.input_of(&format!("{dir} ")).unwrap();
-            let own = f.input_of(&format!("{dir}.d/settings.conf "));
-            let text = format!("{unit}{}", own.unwrap_or_default());
-            let empty = format!("TemporaryFileSystem={SHOWN}:ro");
-            assert!(text.lines().any(|l| l == empty), "{text}");
-            let of_settings = |l: &&str| !l.starts_with('#') && l.contains(CLONE);
-            text.lines()
-                .filter(of_settings)
-                .map(str::to_owned)
-                .collect()
+            let of = |id: &str| {
+                let unit = format!("put workshop:/etc/systemd/system/industry-agent-{id}@.service");
+                let text = f.input_of(&format!("{unit} "))?;
+                let own = f.input_of(&format!("{unit}.d/settings.conf "));
+                let text = format!("{text}{}", own.unwrap_or_default());
+                let empty = format!("TemporaryFileSystem=/var/lib/industry-mills/{id}/settings:ro");
+                assert!(text.lines().any(|l| l == empty), "{text}");
+                let of_settings = |l: &&str| !l.starts_with('#') && l.contains(CLONE);
+                let lines = text.lines().filter(of_settings);
+                Some(lines.map(str::to_owned).collect::<Vec<_>>())
+            };
+            let both = ["96de3724", "e3ac557f"].into_iter();
+            both.filter_map(of).flatten().collect()
         };
-        let line = |f: &str| format!("BindReadOnlyPaths=-{CLONE}/{f}:{SHOWN}/{f}");
+        let line = |f: &str| {
+            let shown = format!(
+                "/var/lib/industry-mills/{}/settings",
+                port_site::sites::mill_id(f)
+            );
+            format!("BindReadOnlyPaths=-{CLONE}/{f}:{shown}/{f}")
+        };
         let w = rows_world();
         let before = first(&w);
         run(&before, &w).unwrap();
@@ -4912,7 +5383,8 @@ mod rows {
         let down = format!("systemctl disable --now industry-adapter@{gone}.service");
         assert_eq!(told(&f), [down]);
         let ran = f.ran();
-        let clear = ran.iter().find(|l| l.contains("rm -rf -- /etc/systemd"));
+        let rows = "rm -rf -- /etc/systemd/system/industry-adapter@";
+        let clear = ran.iter().find(|l| l.contains(rows));
         for path in [
             format!("/etc/systemd/system/industry-adapter@{gone}.service"),
             format!("/etc/industry/adapter/{gone}"),
@@ -4960,7 +5432,10 @@ mod rows {
                 .input_of(&format!("put workshop:/etc/systemd/system/{unit} "))
                 .unwrap();
             assert!(text.contains(&format!("\nEnvironment=TEHAS_REPO={repository}\n")));
-            assert!(text.contains("\nEnvironment=TEHAS_ADAPTER_AGENT_UID=991\n"));
+            // The backlog is both factories', so its host lets in no session.
+            let lets_in = text.contains("\nEnvironment=TEHAS_ADAPTER_AGENT_UID=3001\n");
+            assert_eq!(lets_in, repository == PARTS, "{repository}: {text}");
+            assert_eq!(text.contains("AGENT_UID"), lets_in, "{repository}: {text}");
             assert!(!text.contains("TEHAS_ADAPTER_FOR"), "{repository}: {text}");
             assert!(told(&f).contains(&format!("systemctl enable --now {unit}")));
         }
@@ -4993,7 +5468,8 @@ mod rows {
         let down = format!("systemctl disable --now industry-adapter@{gone}.service");
         assert_eq!(told(&f), [down]);
         let ran = f.ran();
-        let clear = ran.iter().find(|l| l.contains("rm -rf -- /etc/systemd"));
+        let rows = "rm -rf -- /etc/systemd/system/industry-adapter@";
+        let clear = ran.iter().find(|l| l.contains(rows));
         for path in [
             format!("/etc/systemd/system/industry-adapter@{gone}.service"),
             format!("/etc/industry/adapter/{gone}"),
@@ -5221,7 +5697,7 @@ mod rows {
         run(&again, &w).unwrap();
         assert_eq!(pair.pin(), new);
         assert_eq!(bytes(&w), stood);
-        assert!(again.ran().is_empty(), "{:#?}", again.ran());
+        changed_nothing(&again.ran());
     }
 
     /// A making cut between its two files is made again, and a run cut
@@ -5575,10 +6051,13 @@ mod rows {
             "/var/lib/industry-workshop-relay".to_owned(),
             "/var/lib/industry-workshop-agent/home".to_owned(),
             "/var/lib/industry-workshop-agent/tmp".to_owned(),
-            "/var/lib/industry-workshop-agent/keys".to_owned(),
             "/var/lib/industry-workshop-agent/memory".to_owned(),
             "/var/lib/industry-workshop-agent/carry".to_owned(),
         ];
+        for id in ["96de3724", "e3ac557f"] {
+            let own = |name| format!("/var/lib/industry-mills/{id}/{name}");
+            want.extend(["home", "tmp", "keys", "memory"].map(own));
+        }
         want.extend(socks);
         want.extend(agents);
         owned.sort();
@@ -5658,6 +6137,64 @@ mod rows {
         );
     }
 
+    /// Whatever modes the host's folder has, the rows' own users can read the
+    /// container's copy and run its programs, nobody can write in it, and none
+    /// runs as its owner.
+    #[test]
+    fn the_rows_programs_can_be_run_whatever_modes_they_came_with() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let w = rows_world();
+        let f = first(&w);
+        run(&f, &w).unwrap();
+        let d = testing::TestDir::new("workshop-row-programs");
+        let folder = d.join("v1");
+        std::fs::create_dir(&folder).unwrap();
+        let set = |at: &Path, mode| {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let files = [
+            ("shut", 0o500, 0o555),
+            ("no-program", 0o600, 0o555),
+            ("read-alone", 0o644, 0o555),
+            ("as-its-owner", 0o4755, 0o555),
+            ("data.wasm", 0o600, 0o444),
+            ("data.json", 0o644, 0o444),
+        ];
+        for (name, mode, _) in files {
+            std::fs::write(folder.join(name), "").unwrap();
+            set(&folder.join(name), mode);
+        }
+        set(&folder, 0o700);
+        // The run's own steps, on this folder.
+        let at = "/usr/local/lib/industry/adapter/";
+        let ran = f.ran();
+        let steps = ran
+            .iter()
+            .filter(|l| l.contains("chmod ") && l.contains(at));
+        for line in steps {
+            let begins = ["chmod ", "find "].iter().filter_map(|c| line.find(c));
+            let step = &line[begins.min().unwrap()..];
+            let words = step.split(' ').map(|word| match word.starts_with(at) {
+                true => folder.as_os_str(),
+                false => word.as_ref(),
+            });
+            let words: Vec<_> = words.collect();
+            let done = std::process::Command::new(words[0])
+                .args(&words[1..])
+                .status()
+                .unwrap();
+            assert!(done.success(), "{line}");
+        }
+        let mode = |at: &Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o7777;
+        let got = files
+            .map(|(name, was, _)| format!("{name} of {was:o}: {:o}", mode(&folder.join(name))));
+        let folders = mode(&folder);
+        set(&folder, 0o700);
+        let want = files.map(|(name, was, ends)| format!("{name} of {was:o}: {ends:o}"));
+        assert_eq!(got, want);
+        assert_eq!(folders, 0o555);
+    }
+
     /// The container's hosts dial the bridge's address, and the host's own
     /// dial the one the settings write, so it is the bridge's address alone.
     /// Any other is a setting to mend, said before a step runs.
@@ -5722,9 +6259,10 @@ fn an_unset_leaves_no_file_with_a_secret_that_a_create_wrote() {
             .map(|(at, _)| at.as_str().to_owned())
             .collect()
     };
+    let alone = workshop::alone(&w.l, "secrets unset").unwrap();
     for (name, value) in &s {
         assert!(!holding(value).is_empty(), "{name} was not written");
-        workshop::forget_copies(&f, &[*name], &mut |_| {}).unwrap();
+        workshop::forget_copies(&f, &alone, &[*name], &mut |_| {}).unwrap();
         assert_eq!(holding(value), Vec::<String>::new(), "{name}");
     }
 }
@@ -5908,7 +6446,9 @@ fn a_create_after_an_unset_writes_everything_again() {
     let file = format!("{}/{key}", workshop::KEYS);
     let text = stands(&f, &file).expect("the create wrote it");
 
-    workshop::forget_copies(&f, &[key], &mut |_| {}).unwrap();
+    let alone = workshop::alone(&w.l, "secrets unset").unwrap();
+    workshop::forget_copies(&f, &alone, &[key], &mut |_| {}).unwrap();
+    drop(alone);
     assert_eq!(stands(&f, &file), None);
     assert_eq!(stands(&f, APPLIED).as_deref(), Some("unset\n"));
 

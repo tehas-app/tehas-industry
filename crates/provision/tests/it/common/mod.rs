@@ -3,8 +3,7 @@
 //! one. A test that reads GitHub gives its runner tehas's fake site over a
 //! `World` (`Runner::code_host_site`).
 
-#![allow(dead_code)]
-
+use std::cell::RefCell;
 use std::io;
 use std::ops::Deref;
 use std::time::Duration;
@@ -16,19 +15,40 @@ use testing::fake_host::{self, Reply};
 /// The example tree, loaded from a copy of its own whose gateway names a
 /// listener certificate that reads ([`testing::give_example_listener_cert`]):
 /// the example names it at a host path no test host has. The folder outlives
-/// this value on purpose: a loaded `Settings` names the copied files, and a
-/// test reads a factory's files from it. It has no `[fleet]` or `[obeya]`,
+/// this value: a loaded `Settings` names the copied files, and a test reads a
+/// factory's files from it. It goes with the test's thread, or in
+/// [`drop_loaded`]. It has no `[fleet]` or `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 pub fn loaded() -> settings::Settings {
+    loaded_with("")
+}
+
+/// [`loaded`], with `more` at the end of the example's `industry.toml`: for
+/// what only the loader sets, such as the plugins.
+pub fn loaded_with(more: &str) -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let dir = testing::TestDir::new("provision-example");
     testing::copy_example(&root, &dir, settings::adapter_cert_set);
+    let industry = dir.join("industry.toml");
+    let text = std::fs::read_to_string(&industry).unwrap();
+    std::fs::write(&industry, format!("{text}{more}")).unwrap();
     let s = settings::load(&dir).unwrap();
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());
-    std::mem::forget(dir);
+    LOADED.with_borrow_mut(|all| all.push(dir));
     s
+}
+
+thread_local! {
+    /// The folders [`loaded_with`] made for the test on this thread.
+    static LOADED: RefCell<Vec<testing::TestDir>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Removes the folders of all that this thread has [`loaded`], for a test that
+/// loads them by the hundred and is done with those it has.
+pub fn drop_loaded() {
+    LOADED.with_borrow_mut(Vec::clear);
 }
 
 /// The fake host.
@@ -124,14 +144,13 @@ impl provision::Transport for Lines {
 pub fn guest_lines(port: &provision::FakeMachines) -> Vec<Vec<String>> {
     use provision::{Call, Machines as _};
     let adapter = provision::IncusMachines::new(Lines::default());
-    let body = provision::Secret::new("");
     for c in port.calls() {
         // What a call answers is no matter here: only its lines are.
         let _ = match &c {
             Call::Exec(t, run, _) => adapter.exec(t, run).map(|_| ()),
             Call::RunFed(feed, t, run, _) => adapter.run_fed(feed, t, run).map(|_| ()),
             Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
-            Call::Put(t, to, _) => adapter.put(t, to, &body),
+            Call::Put(t, to, len) => adapter.put(t, to, &provision::Secret::new("x".repeat(*len))),
             Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
             Call::Remove(t, at) => adapter.remove(t, at),
             Call::RemoveFile(t, at) => adapter.remove_file(t, at).map(|_| ()),
@@ -150,22 +169,92 @@ pub fn roots_at_home(port: &provision::FakeMachines) -> Vec<String> {
     )
 }
 
+/// Runs the test `name` of this program again in a process of its own, whose
+/// temporary folder holds nothing else, and says whether this is that run,
+/// which goes on with the test.
+pub fn alone(name: &str) -> bool {
+    const ALONE: &str = "PROVISION_TEST_ALONE";
+    if std::env::var(ALONE).is_ok_and(|n| n == name) {
+        return true;
+    }
+    let tmp = testing::TestDir::new("alone");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(ALONE, name)
+        .env("TMPDIR", tmp.path())
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "no test {name}: {said}");
+    false
+}
+
+/// The key of [`ClientFiles`].
+pub const CLIENT_KEY_PEM: &str =
+    include_str!("../../../../settings/tests/fixtures/adapter-upstream/keys/p256.key");
+
+/// A token of a factory's own, long enough for [`holds_key`].
+pub const TOKEN: &str = "tk-0b4c1d7e52f94a68b3c05d1e7f8a2946c0b4e1d7a52f94b68b3c05d1e7f8a2947d1c5e2f8b63a05c79d4e16f8b03a5c";
+
+/// Whether `bytes` hold a part of the key `pem`: a line of it, or the start
+/// of its base64.
+pub fn holds_key(bytes: &[u8], pem: &str) -> bool {
+    use base64::Engine as _;
+    let whole = base64::engine::general_purpose::STANDARD.encode(pem);
+    let text = String::from_utf8_lossy(bytes);
+    let mut parts = pem.lines().filter(|l| !l.starts_with("-----"));
+    text.contains(&whole[whole.len() / 2..][..48]) || parts.any(|l| text.contains(l))
+}
+
+/// The files under `dir`, whatever their names, that hold a part of the key
+/// `pem`. What is under `but`, the test's own settings, is left out.
+pub fn files_with_key(dir: &std::path::Path, but: &std::path::Path, pem: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let (at, kind) = (entry.path(), entry.file_type().unwrap());
+        if at == but {
+            continue;
+        }
+        if kind.is_dir() {
+            found.extend(files_with_key(&at, but, pem));
+        } else if kind.is_file() && holds_key(&std::fs::read(&at).unwrap(), pem) {
+            found.push(at.display().to_string());
+        }
+    }
+    found
+}
+
+/// Looks through the whole temporary folder for the key `pem` at each run that
+/// `port`'s machine is asked, and counts the looks: all of them, and those
+/// made while the machine holds the key.
+pub fn look_for_key(
+    port: &provision::FakeMachines,
+    but: &std::path::Path,
+    pem: &'static str,
+) -> std::sync::Arc<std::sync::Mutex<(usize, usize, Vec<String>)>> {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new((0, 0, Vec::new())));
+    let (looks, but) = (std::sync::Arc::clone(&seen), but.to_owned());
+    port.guest(move |_, run, stdin, files| {
+        let mut looks = looks.lock().unwrap();
+        looks.0 += 1;
+        looks.1 += usize::from(files.values().any(|b| holds_key(b, pem)));
+        let line = format!("{} {}", run.cmd.program(), run.cmd.args().join(" "));
+        for at in files_with_key(&std::env::temp_dir(), &but, pem) {
+            looks.2.push(format!("{at}, at {line}"));
+        }
+        if holds_key(line.as_bytes(), pem) || holds_key(stdin, pem) {
+            looks.2.push(format!("a run: {}", run.cmd.program()));
+        }
+        None
+    });
+    seen
+}
+
 /// The host command a step runs.
 pub fn step_line(s: &provision::create::Step) -> &provision::create::HostLine {
     s.line().expect("a step on the host")
-}
-
-/// The command line a step runs, as its runner is asked it: a step on the
-/// host as it is, a step on a machine as the machine port writes it. Its
-/// `unless` is not asked.
-pub fn line_of(s: &provision::create::Step) -> String {
-    let host = Host::default();
-    let step = provision::create::Step {
-        unless: None,
-        ..s.clone()
-    };
-    provision::create::run_steps(&host, &[step], &mut |_: &str| {}).expect("the step runs");
-    host.calls.borrow().last().cloned().expect("a call")
 }
 
 /// The fake host for the host's commands, and the machine port's fake for
@@ -477,12 +566,6 @@ impl Default for LabelsSeen {
 }
 
 impl Labels {
-    /// A fresh log that answers `prepare` Ok and the marks read with every
-    /// mark of the factory: what a site holds once it is prepared.
-    pub fn new() -> Labels {
-        Labels::default()
-    }
-
     /// The marks the read answers, each with an id of its own.
     pub fn hold(&self, marks: Vec<Mark>) {
         let mut seen = self.0.lock().unwrap();
@@ -1012,4 +1095,14 @@ pub fn labels_runs(port: &provision::FakeMachines) -> Vec<provision::Who> {
             _ => None,
         })
         .collect()
+}
+
+/// What a run ended with, as a test writes it.
+pub fn ended(status: i32, stdout: &str, stderr: &str) -> provision::Output {
+    provision::Output {
+        status: Some(status),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.to_owned(),
+        stderr_bytes: 0,
+    }
 }

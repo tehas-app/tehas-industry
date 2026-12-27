@@ -20,10 +20,14 @@ pub mod preflight;
 pub mod upgrade;
 
 mod adapter_app_setup;
+mod archives;
 mod bootstrap;
 mod check;
 mod front;
+mod given;
+mod handed;
 mod machine;
+mod one_upgrade;
 /// The factory commands, as `industry factory <op>` names them: the
 /// binary's main.rs parses them and its `host::cli` takes its host command
 /// set from the same list (`host::cli::factory_ops`).
@@ -41,10 +45,14 @@ pub use adapter_app_setup::{
     setup as adapter_app_setup, waiting_for_app_id,
 };
 pub use bootstrap::{
-    download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
+    download, init_command, install_steps as bootstrap_install_steps,
+    programs_of as bootstrap_programs, remote_preseed,
 };
+#[doc(hidden)]
+pub use check::doctor_served_by;
 pub use check::{doctor, extra_milestones, fits, run as check_run, sizes, workshop_held};
 pub use front::{Pin, dir, install, install_from, parse, pinned, refused};
+pub use handed::Before as KeysBefore;
 pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 pub use ops::Op;
 pub use prompt::{Never, Prompt, Terminal};
@@ -57,7 +65,7 @@ use std::io;
 use std::path::Path;
 
 use provision::Output;
-use provision::create::{Runner, System};
+use provision::create::{OnProject, Runner, System};
 use provision::layout::Layout;
 use provision::{
     BridgeProbe, GuestPath, IncusMachines, Local, MachineHost, Machines, Service, Target,
@@ -90,6 +98,16 @@ pub trait HostRunner: Runner {
         adapter::parse_pin(adapter::ADAPTER_PIN)
     }
 
+    /// The runner for the machines of the settings `s`, where it is not this
+    /// one: `init`'s own names no Incus project, since it starts before there
+    /// are settings.
+    fn on_project_of(&self, _: &Settings) -> Option<impl Runner + '_>
+    where
+        Self: Sized,
+    {
+        None::<OnProject>
+    }
+
     /// Put the `tehas` command in place, read through the adapter files
     /// that stand on `l`. A test gives its own release in place of the
     /// child host and the network.
@@ -99,12 +117,17 @@ pub trait HostRunner: Runner {
 }
 
 impl HostRunner for System {
+    fn on_project_of(&self, s: &Settings) -> Option<impl Runner + '_> {
+        let settings::Backend::Incus { project, .. } = &s.backend;
+        Some(OnProject::new(project.clone()))
+    }
+
     fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
         IncusMachines::new(Local)
     }
 }
 
-impl HostRunner for provision::create::OnProject {
+impl HostRunner for OnProject {
     fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
         IncusMachines::new(Local).with_project(self.project.clone())
     }
@@ -146,6 +169,43 @@ pub fn load_view_lists<R: Runner>(r: &R, s: Option<&Settings>) -> Vec<wire::view
     }
 }
 
+/// `annexes` with what the running workshop wrote of the doors it keeps
+/// shut (#3225), read as [`load_view_lists`] reads its file. No file says
+/// nothing: a workshop that never started, or one from before the file. One
+/// that does not read is said for every annex whose door can be shut, which
+/// is each but Obeya: without its key the workshop does not start. Settings
+/// that name no workshop ask nothing, as there.
+pub fn with_doors<R: Runner>(
+    r: &R,
+    s: Option<&Settings>,
+    mut annexes: Vec<wire::Annex>,
+) -> Vec<wire::Annex> {
+    let other = |a: &wire::Annex| a.name != settings::view::annex::NAME;
+    if s.is_none_or(|s| s.workshop.is_none()) || !annexes.iter().any(other) {
+        return annexes;
+    }
+    let dir = service_containers::workshop::STATE;
+    let read = GuestPath::new(&format!("{dir}/{}", wire::SHUT_DOORS_FILE))
+        .ok()
+        .and_then(|at| {
+            r.machines()
+                .read(&Target::Service(Service::Workshop), &at)
+                .ok()
+        });
+    let shut = match read {
+        Some(None) => return annexes,
+        Some(Some(bytes)) => wire::shut_doors(&bytes),
+        None => None,
+    };
+    for a in annexes.iter_mut().filter(|a| other(a)) {
+        a.door_fault = match &shut {
+            Some(shut) => shut.get(&a.name).cloned(),
+            None => Some("not known, the workshop's file on it can't be read".to_owned()),
+        };
+    }
+    annexes
+}
+
 /// Each registered annex as `industry status` lists it (#2272, epic
 /// #2155 item 9): the factories it is on for and the release industry
 /// runs of it, from the settings, its embedded plugins as the command
@@ -163,9 +223,9 @@ pub fn annexes(
     let Some(s) = s else {
         return Vec::new();
     };
-    settings::view::annex::KNOWN
+    s.registry
         .iter()
-        .filter_map(|name| Some((*name, settings::view::annex::registered(s, name)?)))
+        .filter_map(|spec| Some((spec.name, settings::view::annex::registered(s, spec.name)?)))
         .map(|(name, annex)| {
             let entry = lists.iter().find(|e| e.part == name);
             let (plugins, plugins_fault) = match kept.iter().find(|(at, _)| *at == name) {
@@ -182,6 +242,7 @@ pub fn annexes(
                 fault: entry.and_then(|e| e.fault.clone()),
                 plugins,
                 plugins_fault,
+                door_fault: None,
             }
         })
         .collect()
@@ -229,7 +290,7 @@ pub fn plugin_list_refused(
         return Vec::new();
     }
     let mut out = Vec::new();
-    for spec in settings::view::annex::REGISTRY {
+    for spec in s.registry.iter() {
         let Some(annex) = settings::view::annex::registered(s, spec.name) else {
             continue;
         };

@@ -1,7 +1,7 @@
 # AGENTS.md
 
-This repository follows tehas-standard std4 (`.tehas/tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/std4/std4
+This repository follows tehas-standard std5 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/std5/std5
 
 Rules for agents working in this repository.
 
@@ -30,8 +30,12 @@ priority between them. tehas is a separate product in its own repository.
 
 ## Releasing industry
 
-A release of industry is a tag `vX.Y.Z` on a commit of main. Pushing the tag
-runs `.github/workflows/release.yml`: its job `gate` runs the checks, `build`
+A release of industry is a tag `vX.Y.Z` on a commit of main. An alpha or a beta
+may be on a commit of its minor's branch, `vX.Y`, and so may the candidate and
+the final of a patch, once main holds a tag of a later minor, an alpha too, and
+the patch holds the last published final of its own. Keep the branch until
+the release is out: without it the tag is refused. An admin of the repository
+pushes the tag, which runs `.github/workflows/release.yml`: its job `gate` runs the checks, `build`
 builds the programs and packs them, and `release` signs the packs and publishes
 them. The release is built on one machine and signed and published on another.
 `millwright-release` is about a factory's product, not this. The steps, in
@@ -45,7 +49,10 @@ order:
    'v*'` and `gh run list --workflow release.yml --limit 3`. Other sessions
    release too: if a tag or a release run appeared since the bump pull
    request was opened, stop and ask the owner. Tag only the bump's merge
-   commit, once main is green on it, with an annotated tag. A release run
+   commit, once main is green on it, with an annotated tag. On that commit
+   run `cargo xtask pins` first: it fails when something industry pins lacks
+   the newest published patch of the line before it, or when it cannot find
+   that out. Then no tag is made. A release run
    that fails with `cargo: command not found`, or a job with no steps, is
    the runner, not the code: rerun it once. The tag of a candidate or a
    final runs the Kani proofs first, and nothing is published without them.
@@ -53,7 +60,32 @@ order:
    never moved. When the job waits or runs out of time, look at its runner,
    then rerun the failed job. Rerun `release` by itself: it takes the packs of
    the same build, which are kept for seven days. Once files of a tag stand in
-   the storage, the packs of a new build are refused there.
+   the storage, the packs of a new build are refused there: after the seven
+   days a person takes the files of a tag that was never published out of the
+   storage, or the next version is tagged. A publication that failed can
+   leave a draft on GitHub's page: delete it, then rerun `release`. Each job
+   checks that it works on the tagged commit, and `release` asks GitHub for the
+   tag's commit again before it publishes. When the tag names another commit by
+   then, files in the storage or a draft can be left, and the run says so. For a
+   final, `latest` in the storage names the tag before GitHub's page does, so
+   finish such a release and do not leave it.
+   **Before you tag a beta, a candidate or a final**, run
+   `scripts/ignored-tests.sh` on the commit to be tagged. It runs the tests
+   marked `#[ignore]` that need neither the network, nor root, nor a host, and
+   no other run does. When it is red, no tag is made. Then read the lines
+   `hand` of `scripts/ignored-tests.tsv`: each says who runs that test, when,
+   and what it needs. See that each one due for this release was run.
+   **Before you approve a release run**, look yourself; green jobs do not show this:
+   the run is of the workflow `release`; its commit is the one meant to be tagged;
+   in your own clone, after a fetch, that commit is on `origin/main`, or on
+   `origin/vX.Y` for an alpha, a beta or a patch of an older minor;
+   `.github/workflows/release.yml` of that commit is the one you know; you read
+   `git log <last final>..<commit>`, and every commit in it came by a pull request
+   you know; the attempt is 1, or you know why not.
+
+   Before you approve a patch from `vX.Y`: the branch and the `v*` tags are
+   protected, and you read `git log <last final>..<commit>`; every commit in it
+   came by a pull request you know.
 4. **Host upgrades are the owner's.** An agent never runs `industry upgrade`
    or `industry factory upgrade` on a host.
 5. **Re-read the pull request before every push.** After any long local step
@@ -228,25 +260,10 @@ timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
 says so in its pull request.
 
-The scripts and styles of the workshop are served by names that hold a
-hash of their bytes, from the generated `src/assets.rs` of the crate.
-After changing a file in its `assets/` folder, run `cargo xtask web`; the
-gate fails while the generated file is stale. Pages name a script or
-style by its constant there, never by a fixed path. The server sends
-those files gzip,
-compressed once, through `site::gzip`.
-
-Those scripts carry JSDoc types, and TypeScript's native `tsc` 7.0.2 checks
-them (`--checkJs --noEmit`, not strict yet). `cargo xtask web` runs the check
-when that `tsc` is named in `INDUSTRY_TSC` or is on `PATH`, and so do the
-tests in `crates/xtask/tests/it/types.rs`; CI installs it, so a type error fails
-the run.
-
-The scripts are JavaScript modules. A script imports another by its relative
-path in the repository (`import { Kit } from "../../workshop/assets/kit.js"`),
-never through a global, so `tsc`, Node and the test pages read the files as
-they are. `cargo xtask web` reads those imports and writes the import map
-(`IMPORTS`) and, for each script, what its page preloads (`CHAT_JS_IMPORTS`
-and so on). A page holds the map in its head, from `site::modules`, and
-its policy allows that one inline script by its hash. A script that imports
-a file its site does not serve stops the step.
+The pages, their scripts and their styles are the Interface's
+(tehas-app/tehas-interface), pinned by one tag in `Cargo.toml`. Change and
+test them there, try them here, then move the pin: `docs/pages.md` has the
+steps. In what industry ships, only `crates/workshop/src/ui.rs`,
+`crates/site` and `crates/interface`, the Interface's program, name its
+crates; xtask's tests read A2UI with one more, which nothing ships. The
+server sends the files gzip, compressed once, through `site::gzip`.

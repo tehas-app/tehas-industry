@@ -43,17 +43,36 @@ impl Install {
 /// last install an industry before v2.2.2 made, or when it is not there. A
 /// record that does not read is an error, never no record.
 pub fn read<R: Runner>(runner: &R, name: &str) -> Result<Option<Install>, String> {
-    let text = match runner.machines().note(&machine(name)?, Note::Install) {
+    tell(runner, name).map_err(|e| match e {
+        Untold::Fault(why) => why,
+        Untold::Unread(why) => format!(
+            "{why}; a create of the drained factory writes it anew (sudo industry factory create \
+             {name}; one that refuses the tag names the way)"
+        ),
+    })
+}
+
+/// Why the record does not tell of the install, naming no command.
+pub(crate) enum Untold {
+    /// The machine did not give it.
+    Fault(String),
+    /// Its text is no record.
+    Unread(String),
+}
+
+/// [`read`], for a caller that says by itself what to do about a record that
+/// tells nothing.
+pub(crate) fn tell<R: Runner>(runner: &R, name: &str) -> Result<Option<Install>, Untold> {
+    let on = machine(name).map_err(Untold::Fault)?;
+    let text = match runner.machines().note(&on, Note::Install) {
         Ok(Some(text)) => text,
         Ok(None) | Err(Fault::NotFound(_)) => return Ok(None),
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(Untold::Fault(e.to_string())),
     };
-    Install::parse(&text).map(Some).ok_or_else(|| {
-        format!(
-            "the record of the install on {name} does not read: {text:?}; a create of the \
-             drained factory writes it anew (sudo industry factory create {name})"
-        )
-    })
+    let unread = || format!("the record of the install on {name} does not read: {text:?}");
+    Install::parse(&text)
+        .map(Some)
+        .ok_or_else(|| Untold::Unread(unread()))
 }
 
 /// Keep `install` as `name`'s record.

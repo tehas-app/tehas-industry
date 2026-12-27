@@ -4,6 +4,10 @@
 # the line stays here until 3.0 takes the name out. These names do nothing
 # from 2.0, or from 2.1 where the line says so, and a leftover one grants
 # nothing. console/tests/surface.rs holds each line to the surface list.
+# A line here is not reworded within 2.x: the release compares it whole, and a
+# new word counts as a name removed. Four lines, on `github`, say that 2.3 ends
+# the notice and 3.0 the name. That is no longer so: 2.3 reads the four on, with
+# the notice, and a later release ends them and says so one release ahead.
 label tehas:pause	the control issue's pause label: tehas labels makes it no more and it does nothing from 2.0; the name goes in 3.0
 setting TEHAS_CONTROL_ISSUE	it named the issue the pause label sat on; the load warns once and drops a line of it; ignored from 2.0, the name goes in 3.0
 flag setup --control-issue	told setup which control issue to use; setup makes none from 2.0, the flag is parsed, warned of once and ignored, and it goes in 3.0

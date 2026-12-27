@@ -20,11 +20,11 @@
 # release never mix the shapes; the pack writes both, for every tag, and
 # says nothing about which one a tag has.
 #
-#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS [FRONT]
+#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET INTERFACE TEHAS [FRONT]
 #   scripts/pack-release.sh --check TOP OLD NEW [PIN [FRONT-PIN]]
 #
 # TAG is vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N, DIST the directory the assets go to, ARCH x86_64 or
-# aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT and FLEET the
+# aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT, FLEET and INTERFACE the
 # built programs. FLEET, industry-fleet, is the laptop's: a host does
 # not install it. industry-wizard is packed beside them from deploy/gone: a
 # stub, since the upgrade of industry 2.0 installs it by name and stops
@@ -316,29 +316,19 @@ if [ "${1:-}" = "--check" ]; then
   exit 64
 fi
 
-[ $# -eq 10 ] || [ $# -eq 11 ] || {
-  echo "usage: scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS [FRONT]" >&2
+[ $# -eq 11 ] || [ $# -eq 12 ] || {
+  echo "usage: scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET INTERFACE TEHAS [FRONT]" >&2
   exit 64
 }
 tag=$1 dist=$2 arch=$3
 # A release or a pre-release, the shape release.yml takes.
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $tag" >&2; exit 64; }
 case $arch in x86_64 | aarch64) ;; *) echo "not an architecture: $arch" >&2; exit 64 ;; esac
-# std4's R13, as the written departure of tehas-app/tehas-industry#2438
-# says: a release candidate and a final ride the property tests of the
-# page models run at their larger numbers, a step of the gate. A step that
-# fails stops the release run at the gate itself; a step taken out of the
-# gate is refused here, before a byte of a pack is made. An alpha and a
-# beta ride the written departure and are held to nothing here.
-case $tag in
-  *-alpha.[0-9]* | *-beta.[0-9]*) ;;
-  *)
-    grep -q 'the property tests at their larger numbers' "$root/scripts/verify.sh" || {
-      echo "refusing $tag: scripts/verify.sh has no step running the property tests at their larger numbers" >&2
-      exit 1
-    }
-    ;;
-esac
+# No step of the gate is asked for by name here. The page models' property
+# tests at their larger numbers, which a release candidate and a final ride,
+# are the Interface's: its own gate runs them on every run from
+# v2.3.0-alpha.5 on, and industry takes it by tag only
+# (tehas-app/tehas-interface#22).
 LC_ALL=C
 
 stage=$(mktemp -d)
@@ -349,6 +339,7 @@ install -m 0755 "$6" "$stage/industry-workshop"
 install -m 0755 "$7" "$stage/industry-mcp"
 install -m 0755 "$8" "$stage/industry-millwright"
 install -m 0755 "$9" "$stage/industry-fleet"
+install -m 0755 "${10}" "$stage/industry-interface"
 install -m 0755 "$root/deploy/gone/industry-wizard" "$stage/industry-wizard"
 programs=$(grep -v '^#' "$root/crates/industry/src/release-programs" | while read -r p _; do [ -z "$p" ] || echo "$p"; done)
 for p in $programs; do
@@ -373,20 +364,20 @@ gone_rows=$(sed -n 's/^\([^ ]*\) gone$/\1/p' "$root/crates/industry/src/release-
 # them without a tar. Each member is compared with the pin here, so
 # a tarball that is not the pinned one stops the pack.
 pin=
-if [ "${10}" != "-" ]; then
+if [ "${11}" != "-" ]; then
   members=$(sed -n 's#^file [0-9a-f]* libexec/##p' "$root/vendor/tehas-adapter.pin")
   [ -n "$members" ] || { echo "vendor/tehas-adapter.pin names no files" >&2; exit 1; }
   release=$(sed -n 's/^release [^ ]* //p' "$root/vendor/tehas-adapter.pin")
   [ -n "$release" ] || { echo "vendor/tehas-adapter.pin names no release" >&2; exit 1; }
-  [ "$(basename "${10}")" = "$release" ] || {
-    echo "$(basename "${10}") is not the pinned factory tarball $release" >&2; exit 1;
+  [ "$(basename "${11}")" = "$release" ] || {
+    echo "$(basename "${11}") is not the pinned factory tarball $release" >&2; exit 1;
   }
   want=$(sed -n 's/^release \([^ ]*\) .*/\1/p' "$root/vendor/tehas-adapter.pin")
-  got=$(sha256sum "${10}" | cut -d' ' -f1)
+  got=$(sha256sum "${11}" | cut -d' ' -f1)
   [ "$got" = "$want" ] || { echo "$release: sha256 $got is not the pin's $want" >&2; exit 1; }
   unpack=$(mktemp -d)
   cleanup+=("$unpack")
-  tar -xzf "${10}" -C "$unpack"
+  tar -xzf "${11}" -C "$unpack"
   # The factory names the package's one top folder after the release,
   # without the file's architecture ending, so the pack reads the folder
   # from the package itself, the way the vendoring pull reads these
@@ -429,19 +420,19 @@ fi
 # the pin here, and carried in the new package so the release holds the
 # front its pin names. The host compares the member with the pin again
 # before the link stands.
-if [ "${11:-}" != "" ] && [ "${11}" != "-" ]; then
+if [ "${12:-}" != "" ] && [ "${12}" != "-" ]; then
   fpin=$root/vendor/tehas-front.pin
   ftag=$(sed -n 's/^tag //p' "$fpin")
   [ -n "$ftag" ] || { echo "$fpin names no tag" >&2; exit 1; }
   fhash=$(sed -n "s#^file \([0-9a-f]*\) libexec/front/tehas-front\$#\1#p" "$fpin")
   [ -n "$fhash" ] || { echo "$fpin names no file line for libexec/front/tehas-front" >&2; exit 1; }
   ftar=tehas-$ftag-linux-x86_64.tar.gz
-  [ "$(basename "${11}")" = "$ftar" ] || {
-    echo "$(basename "${11}") is not the pinned front tarball $ftar" >&2; exit 1;
+  [ "$(basename "${12}")" = "$ftar" ] || {
+    echo "$(basename "${12}") is not the pinned front tarball $ftar" >&2; exit 1;
   }
   funpack=$(mktemp -d)
   cleanup+=("$funpack")
-  tar -xzf "${11}" -C "$funpack"
+  tar -xzf "${12}" -C "$funpack"
   ftop=$(ls -A "$funpack")
   [ -n "$ftop" ] && [ "$(printf '%s\n' "$ftop" | wc -l)" -eq 1 ] &&
     [ -d "$funpack/$ftop" ] ||

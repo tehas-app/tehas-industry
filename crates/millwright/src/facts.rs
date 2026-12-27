@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 
 use queue::login::same_login;
+use queue::ticket;
 use serde::Serialize;
 use tehas_ports::{
     Account, AccountId, AccountKind, Act, At, Comment, Happened, Mark, Marker, State, TicketEvent,
@@ -309,9 +310,93 @@ fn at(e: &TicketEvent) -> Option<At> {
     e.at
 }
 
-/// The comment authors whose answer may count: allowed labellers, not the
-/// bot, not millwright, after millwright's last question on the issue. The
-/// caller asks the site which of them can write to the repository. An
+/// Whether `c` was edited and the site names no editor: it gives a time of
+/// the edit alone, or its word for nobody. A site may give an unedited
+/// comment the time it was written.
+fn edited_by_nobody_named(c: &Comment) -> bool {
+    match &c.editor {
+        Some(e) => e.names_nobody(),
+        None => c.edited.is_some_and(|t| t != c.created),
+    }
+}
+
+/// Whether the words of `c` may be another's than its writer's: nobody is
+/// named for its edit, or its last editor is neither its writer, by the
+/// account's id, nor an allowed labeller.
+pub(crate) fn words_of_another(c: &Comment, f: &Factory) -> bool {
+    let its_writer = |e: &Account| {
+        let same = |a: &Account| a.realm == e.realm && a.id == e.id;
+        e.id.is_some() && c.author.as_ref().is_some_and(same)
+    };
+    edited_by_nobody_named(c)
+        || c.editor
+            .as_ref()
+            .is_some_and(|e| !its_writer(e) && !f.allows(Some(e)))
+}
+
+/// Whether anyone but millwright's own account edited `c`, a comment of its
+/// own, or may have: nobody is named for the edit.
+fn edited_past_millwright(c: &Comment, f: &Factory) -> bool {
+    edited_by_nobody_named(c) || c.editor.as_ref().is_some_and(|e| !f.is_me(Some(e)))
+}
+
+/// Millwright's last question on `issue`, where a reply may answer it. One
+/// that another account edited is no question, and no older one stands in its
+/// place. An edit may take the marker out of a question too, so a later
+/// comment of millwright's account that another edited, with neither a
+/// decision nor a park in it, may have been one and leaves none to answer.
+fn open_question<'a>(item: &'a WorkItem, f: &Factory, issue: u64) -> Option<&'a Comment> {
+    let all = comments(item);
+    let mine = |c: &Comment| f.is_me(c.author.as_ref());
+    let last = all
+        .iter()
+        .rposition(|c| mine(c) && decision(c, issue) == Some(Action::Ask))?;
+    let lost = all[last + 1..].iter().any(|c| {
+        mine(c)
+            && edited_past_millwright(c, f)
+            && decision(c, issue).is_none()
+            && park_of(c, issue).is_none()
+    });
+    (!lost && !edited_past_millwright(&all[last], f)).then_some(&all[last])
+}
+
+/// Whether `c` is a press in the workshop: a hold by its marker, or a
+/// sentence the workshop writes for its author.
+fn is_press(c: &Comment) -> bool {
+    ticket::is_hold(&c.markers) || ticket::is_press(&login(c.author.as_ref()), &c.body)
+}
+
+/// The replies to a question asked at `asked` that may answer it, oldest
+/// first, each with the folded logins of its writer and its last editor. It
+/// is an answer when every one of them can write to the repository. Each is
+/// an allowed labeller, not the bot, not millwright. A reply of such a writer
+/// that nobody named edited may hold anyone's words: it does not count, and
+/// no older reply does in its place. One a named account outside the list
+/// edited is passed over. A press in the workshop, which writes a comment as
+/// the person, is no reply at all.
+fn replies<'a>(item: &'a WorkItem, f: &Factory, asked: At) -> Vec<(&'a Comment, Vec<String>)> {
+    let may = |a: Option<&Account>| f.allows(a) && !f.is_own(a);
+    let after: Vec<&Comment> = comments(item)
+        .iter()
+        .filter(|c| c.created > asked && may(c.author.as_ref()) && !is_press(c))
+        .collect();
+    let from = after
+        .iter()
+        .rposition(|c| edited_by_nobody_named(c))
+        .map_or(0, |i| i + 1);
+    after[from..]
+        .iter()
+        .filter(|c| c.editor.is_none() || may(c.editor.as_ref()))
+        .map(|c| {
+            let whose = [&c.author, &c.editor].into_iter().flatten();
+            (*c, whose.map(|a| login(Some(a))).collect())
+        })
+        .collect()
+}
+
+/// The accounts whose answer may count: the writers and the last editors of
+/// the replies ([`replies`]) to millwright's question ([`open_question`]).
+/// The caller asks the site which of them can write to the repository. An
 /// answer steers work as an approval does, so it takes the approval's
 /// list: write access alone does not let an account start or steer work
 /// (tehas-industry#1299). Each is the account's folded login.
@@ -319,26 +404,19 @@ pub fn answer_candidates(item: &WorkItem, f: &Factory) -> BTreeSet<String> {
     let Some(n) = number_of(item) else {
         return BTreeSet::new();
     };
-    let all = comments(item);
-    let last_ask = all
-        .iter()
-        .filter(|c| {
-            f.is_me(c.author.as_ref()) && is_millwrights(c) && decision(c, n) == Some(Action::Ask)
-        })
-        .map(|c| c.created)
-        .next_back();
-    let Some(at) = last_ask else {
+    let Some(question) = open_question(item, f, n) else {
         return BTreeSet::new();
     };
-    all.iter()
-        .filter(|c| c.created > at && !f.is_own(c.author.as_ref()) && f.allows(c.author.as_ref()))
-        .map(|c| login(c.author.as_ref()))
+    replies(item, f, question.created)
+        .into_iter()
+        .flat_map(|(_, whose)| whose)
         .collect()
 }
 
 /// The facts of `item`, or why it is not millwright's now. `writers` are
 /// the folded logins with write access among [`answer_candidates`]; an
-/// answer counts only from one that is also an allowed labeller.
+/// answer counts only where its writer and its last editor are among them
+/// ([`replies`]).
 pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
     let Some(number) = number_of(item) else {
         return Read::Skip(Skip::NotParked);
@@ -451,15 +529,13 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
             Action::Retry => return Read::Skip(Skip::Decided),
             Action::Person if escalated => return Read::Skip(Skip::Waiting),
             Action::Ask => {
-                answer = all
-                    .iter()
-                    .find(|c| {
-                        c.created > m.at
-                            && writers.contains(&login(c.author.as_ref()))
-                            && f.allows(c.author.as_ref())
-                            && !f.is_own(c.author.as_ref())
-                    })
-                    .map(|c| Answer {
+                // `m` is the last question of all, the one asked about here.
+                answer = open_question(item, f, number)
+                    .map(|q| replies(item, f, q.created))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|(_, whose)| whose.iter().all(|l| writers.contains(l)))
+                    .map(|(c, _)| Answer {
                         question: comment::question_of(&m.comment.body).unwrap_or_default(),
                         by: login(c.author.as_ref()),
                         at: iso(c.created),
@@ -506,7 +582,7 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
 
     let asked: Vec<String> = mine
         .iter()
-        .filter(|m| m.action == Action::Ask)
+        .filter(|m| m.action == Action::Ask && !edited_past_millwright(m.comment, f))
         .filter_map(|m| comment::question_of(&m.comment.body))
         .collect();
     let no_park = if refine {
@@ -515,13 +591,15 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
         NO_PARK_QUESTION
     };
     // Known by the question's mark; a comment from before that mark by the
-    // words it was asked in.
-    let asked_no_park = mine.iter().any(|m| {
-        m.action == Action::Ask && marker::asked(&m.comment.markers).as_deref() == Some(NO_PARK_KEY)
-    }) || asked.iter().any(|q| {
-        [NO_PARK_QUESTION, NO_PARK_REFINE_QUESTION_BEFORE]
-            .iter()
-            .any(|old| comment::norm(q) == comment::norm(old))
+    // words it was asked in. An edited one was asked too: it is not asked
+    // again.
+    let asked_no_park = mine.iter().filter(|m| m.action == Action::Ask).any(|m| {
+        marker::asked(&m.comment.markers).as_deref() == Some(NO_PARK_KEY)
+            || comment::question_of(&m.comment.body).is_some_and(|q| {
+                [NO_PARK_QUESTION, NO_PARK_REFINE_QUESTION_BEFORE]
+                    .iter()
+                    .any(|old| comment::norm(&q) == comment::norm(old))
+            })
     });
     let script_question =
         (parks.is_empty() && answer.is_none() && !asked_no_park).then(|| no_park.to_owned());

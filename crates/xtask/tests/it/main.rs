@@ -4,13 +4,16 @@
 
 mod a2ui;
 mod config_check;
+mod file_modes;
+mod from_2_1;
 mod guides;
+mod ignored;
+mod interface;
 mod openapi;
+mod pins;
 mod quick;
 mod renamed;
 mod retired;
 mod surface;
 mod texts;
-mod types;
 mod vendored;
-mod web;

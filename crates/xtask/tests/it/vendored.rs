@@ -44,6 +44,9 @@ fn the_vendored_folder_matches_its_manifest() {
         "console/adapter-api/src/lib.rs",
         "console/adapter-api/src/caller.rs",
         "console/adapter-api/src/words.rs",
+        "console/plugin-manifest/Cargo.toml",
+        "console/plugin-manifest/src/lib.rs",
+        "api/plugins-hosts",
     ] {
         assert!(manifest.files.contains_key(want), "{want}");
     }
@@ -221,6 +224,10 @@ fn the_step_takes_only_the_files_it_names() {
     assert!(!from_source("console/adapter-api/"));
     assert!(!from_source("console/adapter-api-x/src/lib.rs"));
     assert!(!from_source("console/adapter/src/host.rs"));
+    assert!(from_source("console/plugin-manifest/Cargo.toml"));
+    assert!(from_source("console/plugin-manifest/src/face.rs"));
+    assert!(!from_source("console/plugin-manifest/"));
+    assert!(!from_source("console/plugin-manifest-x/src/lib.rs"));
     assert!(!from_source("console/core/src/lib.rs"));
     assert!(from_source("console/ops/src/update/release.rs"));
     assert!(from_source("console/ops/src/update/mod.rs"));
@@ -787,6 +794,10 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
         "console/adapter-api/src/caller.rs".into(),
         b"// caller".to_vec(),
     );
+    for file in ["Cargo.toml", "src/lib.rs"] {
+        let path = format!("console/plugin-manifest/{file}");
+        source.insert(path, b"the reader".to_vec());
+    }
     source.insert(
         "console/ops/src/update/release.rs".into(),
         b"//! release".to_vec(),
@@ -870,6 +881,46 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
         err.contains("a release key other than the trusted one"),
         "{err}"
     );
+}
+
+/// The names the vendored theme gives its tokens: `--good`, `--font` and so on.
+fn theme_tokens(css: &str) -> std::collections::BTreeSet<String> {
+    css.lines()
+        .filter_map(|l| l.trim_start().strip_prefix("--"))
+        .filter_map(|l| l.split_once(':'))
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+#[test]
+fn no_theme_token_or_font_file_is_a_copy() {
+    let fun = read_folder(&root().join("vendor/tehas/host/fun")).unwrap();
+    let theme = String::from_utf8(fun["theme-beesknees26.css"].clone()).unwrap();
+    let tokens = theme_tokens(&theme);
+    assert!(
+        tokens.contains("good") && tokens.contains("font"),
+        "{tokens:?}"
+    );
+    let crates = read_folder(&root().join("crates")).unwrap();
+    for (path, bytes) in &crates {
+        for (name, original) in &fun {
+            assert!(bytes != original, "crates/{path} is a copy of {name}");
+        }
+        for ext in [".woff2", ".woff", ".ttf", ".otf"] {
+            assert!(
+                !path.ends_with(ext),
+                "crates/{path}: fonts come from the pull step"
+            );
+        }
+        if path.ends_with(".css") || path.ends_with(".html") {
+            let text = String::from_utf8_lossy(bytes);
+            let own: Vec<String> = theme_tokens(&text)
+                .into_iter()
+                .filter(|t| tokens.contains(t))
+                .collect();
+            assert!(own.is_empty(), "crates/{path} sets the theme's {own:?}");
+        }
+    }
 }
 
 /// The four members of a release's adapter package, as bytes named by path.

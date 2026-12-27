@@ -3,7 +3,7 @@
 //! sets it) a Node that is not there fails the test: a pass there means the
 //! scripts ran. Elsewhere, such as a laptop without Node, the test is
 //! skipped and says so on stderr past cargo's capture and in the GitHub
-//! Actions job summary, as the browser pages do.
+//! Actions job summary.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -32,9 +32,14 @@ pub fn under_ci() -> bool {
 }
 
 fn skipped(what: &str) {
-    let line = format!(
+    tell(&format!(
         "SKIPPED {what}: node is not installed, so they did not run and the gate is not whole.\n"
-    );
+    ));
+}
+
+/// Says `line`, which ends in a newline, on stderr past cargo's capture and
+/// in the GitHub Actions job summary: what a test could not check.
+pub fn tell(line: &str) {
     let _ = std::io::stderr().write_all(line.as_bytes());
     if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY").filter(|v| !v.is_empty()) {
         let _ = std::fs::OpenOptions::new()

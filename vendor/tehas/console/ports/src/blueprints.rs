@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Account, At, AttachmentId, BlueprintNo, Body, Bound, Cites, CommentId, Cursor, Depth, Did, Got,
-    Marker, MarkerEdit, Posted, Relation, Reports, Revision, Took, WebLink, Whole, Within,
+    Marker, MarkerEdit, Posted, Relation, Reports, Revision, Took, Untold, WebLink, Whole, Within,
 };
 
 /// A blueprint, read to the depth asked.
@@ -38,7 +38,8 @@ pub struct Blueprint {
     /// the item; None where the site does not say.
     #[serde(default)]
     pub author_relation: Option<Relation>,
-    /// The last account to edit the body; None when unedited.
+    /// The last account to edit the body; None when unedited. Where the site
+    /// names nobody any more: ghost, with no id.
     pub editor: Option<Account>,
     /// When it was opened.
     pub created: At,
@@ -83,7 +84,9 @@ pub struct Comment {
     pub id: CommentId,
     /// Who wrote it; None where the site names nobody.
     pub author: Option<Account>,
-    /// None when unedited. An answer or a marker counts from this account.
+    /// None when unedited. Where the site names nobody any more: ghost, with
+    /// no id. None with a time in `edited` where no version of the edit shows
+    /// this text. An answer or a marker counts from this account.
     pub editor: Option<Account>,
     /// When it was written.
     pub created: At,
@@ -224,10 +227,12 @@ pub struct BlueprintDelta {
     pub blueprints: Vec<BlueprintChange>,
     /// The comments that changed, each with its blueprint.
     pub comments: Vec<(BlueprintNo, Comment)>,
-    /// Where the next delta starts: after the last change it holds.
+    /// Where the next delta starts: after the last change read. It carries a
+    /// change held back that the list went on past.
     pub next: Cursor,
-    /// More changes wait past `next`: the bound cut this delta. A component
-    /// answers false when none wait.
+    /// More is still to be read: the bound cut this delta, one is held back
+    /// for a later read, or the lists were not read to their end. A component
+    /// answers false when nothing is.
     #[serde(default)]
     pub more: bool,
 }
@@ -237,6 +242,21 @@ new!(BlueprintDelta { next: Cursor }, blueprints, comments, more);
 /// The blueprints port's reads. A handle is bound to one project, one
 /// actor and one caller name.
 pub trait Blueprints: Reports + Cites {
+    /// What the reads of this handle do not tell, for the actor it was
+    /// opened by, with no request: the same answer as long as the handle
+    /// lives. A field named here says nothing where it stands empty: a
+    /// caller tells it as not known, never as none, and takes no text for
+    /// unedited by it. Empty when the reads tell all their records hold. A
+    /// handle of the factory's own account, `ours` or `given`, answers
+    /// empty: a site whose reads cannot tell such a handle all of it has no
+    /// reads for it. Where one names anything, the host refuses its reads,
+    /// `refused` of `unsupported`, so no decision stands on a field that is
+    /// not told. For a component without this function, the host takes a
+    /// person's handle as one that names both `text-edits` and `closes`.
+    /// Added 2026-12-24.
+    fn untold(&self) -> Vec<Untold> {
+        Untold::unsaid()
+    }
     /// One blueprint, to the depth asked. A number that names a change,
     /// where they share one number space, is `not-found`, never a
     /// blueprint: a caller that must tell the two apart asks the
@@ -302,7 +322,18 @@ pub trait Blueprints: Reports + Cites {
     /// first. `bound` counts both lists together. Past it, a page of the
     /// first changes with `more`, and a `next` that resumes after the last
     /// change of either list: never `unread` of `cut`. A page with `more` holds
-    /// at most `bound` changes and never none; it may hold fewer.
+    /// at most `bound` changes. It may hold fewer, or none: where the next
+    /// change is held back, or where all that was read is passed over. Its
+    /// `next` may then be where the read began or another. A change held back
+    /// comes with a later read, also after newer ones. A change is held back
+    /// for less than a minute after it was last touched, by the site's clock.
+    /// A caller that asks again at once may get the same answer until then;
+    /// it leaves it to its next run. A change that the site does not answer
+    /// for in full waits by reads and not by time. The later ones are given
+    /// meanwhile where they can be, and a page given while it waits says
+    /// `more`; where nothing can be given, the read may fail instead. It may
+    /// be left out, at once or after a few reads. While the sign-in is over
+    /// or a limit is spent it waits as long as that lasts.
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta>;
 }
 
@@ -311,7 +342,10 @@ pub trait BlueprintWrites: Blueprints {
     /// Open a new blueprint.
     fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>>;
     /// The title and body. `conflict` of `changed` if no longer at `since`.
-    /// Markers not named in `markers` are kept.
+    /// The adapter reads and compares just before it writes. Where the site
+    /// has no conditional write, a change made between the two is replaced,
+    /// and the answer says the edit was made. Markers not named in `markers`
+    /// are kept.
     fn edit(
         &mut self,
         no: BlueprintNo,

@@ -2107,23 +2107,53 @@ fn a_change_records_its_base_commit_and_what_its_text_closes() {
 #[test]
 fn code_host_recent_tags_and_releases_are_newest_first() {
     for w in both() {
-        let at = w.head("main").unwrap();
-        let w = w.tag("v1.0.0", &at).release("v1.0.0", &[]);
-        w.advance(60);
-        let w = w.tag("v1.1.0", &at).release("v1.1.0", &[]);
+        // The last tag is made on the oldest commit.
+        let old = w.head("main").unwrap();
+        let mid = w.push("main", "more", "alice");
+        let at = w.push("main", "and more", "alice");
+        let w = w.tag("v1.1.0", &mid).release("v1.1.0", &[]);
         w.advance(60);
         let w = w.tag("v2.0.0", &at).release("v2.0.0", &[]);
+        w.advance(60);
+        let w = w.tag("v1.0.0", &old).release("v1.0.0", &[]);
         let site = FakeSite::new(&w);
         let mut h = site.code_host(&full(), C).unwrap();
-        ok(laws::code_host::recent_tags_and_releases_are_newest_first(
+        ok(laws::code_host::recent_tags_are_newest_first(
             h.as_mut(),
             n32(2),
             b(50),
-            &TagName::new("v2.0.0").unwrap(),
+            &["v2.0.0", "v1.1.0"].map(|t| TagName::new(t).unwrap()),
+        ));
+        ok(laws::code_host::recent_releases_are_newest_first(
+            h.as_mut(),
+            n32(2),
+            b(50),
+            &TagName::new("v1.0.0").unwrap(),
         ));
         let one = h.recent_tags(n32(1)).unwrap();
         assert_eq!(one.items[0].name.as_str(), "v2.0.0");
         assert!(one.more);
+    }
+}
+
+/// A tag made last on an older commit comes after those of newer ones.
+#[test]
+fn code_host_recent_tags_go_by_the_commit_and_not_by_the_tag() {
+    for w in both() {
+        let old = w.head("main").unwrap();
+        let new = w.push("main", "more", "alice");
+        let w = w.tag("v2.0.0", &new);
+        w.advance(60);
+        let w = w.tag("v1.0.1", &old);
+        let site = FakeSite::new(&w);
+        let mut h = site.code_host(&full(), C).unwrap();
+        let took = h.recent_tags(n32(2)).unwrap();
+        let names: Vec<_> = took.items.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["v2.0.0", "v1.0.1"]);
+        assert!(
+            took.items[0].at < took.items[1].at,
+            "made in the other order"
+        );
     }
 }
 
@@ -2702,7 +2732,7 @@ fn deltas_page_oldest_first_past_the_bound() {
         for page in [1, 2] {
             ok(laws::delta::tickets_page_on(t.as_mut(), None, b(page)));
             ok(laws::delta::blueprints_page_on(bl.as_mut(), None, b(page)));
-            ok(laws::delta::changes_page_on(c.as_mut(), None, b(page)));
+            ok(laws::delta::changes_page_on(c.as_mut(), None, b(page), &[]));
         }
         let first = t.delta(None, b(1)).unwrap();
         assert!(first.more);
@@ -2711,6 +2741,75 @@ fn deltas_page_oldest_first_past_the_bound() {
             Some(&first.next),
             b(1),
         ));
+    }
+}
+
+#[test]
+fn what_was_just_touched_waits_a_minute() {
+    for w in both() {
+        let (no, ch) = (first_blueprint(&w), first_change(&w));
+        let w = w
+            .ticket(1, |t| t.title("one"))
+            .blueprint(no, |b| b)
+            .change(ch, "work-1", |c| c);
+        w.hold_touched();
+        let w = w
+            .ticket(2, |t| t.title("two"))
+            .blueprint(no + 2, |b| b)
+            .change(ch + 1, "work-2", |c| c);
+        let site = FakeSite::new(&w);
+        let mut t = site.tickets(&full(), C).unwrap();
+        ok(laws::delta::a_touched_ticket_waits_a_minute(
+            t.as_mut(),
+            &w.key(2),
+            &mut || w.minute_over(),
+        ));
+        w.hold_touched();
+        let w = w.blueprint(no + 3, |b| b);
+        let mut bl = site.blueprints(&full(), C).unwrap();
+        ok(laws::delta::a_touched_blueprint_waits_a_minute(
+            bl.as_mut(),
+            bp(no + 3),
+            &mut || w.minute_over(),
+        ));
+        w.hold_touched();
+        let w = w.change(ch + 2, "work-3", |c| c);
+        let mut c = site.code_host(&full(), C).unwrap();
+        ok(laws::delta::a_touched_change_waits_a_minute(
+            c.as_mut(),
+            cn(ch + 2),
+            &mut || w.minute_over(),
+        ));
+    }
+}
+
+/// A change that the list goes on past comes with a later page: the first,
+/// one in the middle or the last of the list.
+#[test]
+fn a_change_given_late_is_in_the_pages_once() {
+    for (late, reads) in [(1, 1), (0, 2), (2, 3)] {
+        for w in both() {
+            let ch = first_change(&w);
+            let w = (0..3).fold(w, |w, n| {
+                w.change(ch + n, &format!("work-{n}"), |c| c.comment("alice", "c"))
+            });
+            w.give_change_late(ch + late, reads);
+            let mut h = FakeSite::new(&w).code_host(&full(), C).unwrap();
+            for page in [1, 2] {
+                let late = [cn(ch + late)];
+                ok(laws::delta::changes_page_on(
+                    h.as_mut(),
+                    None,
+                    b(page),
+                    &late,
+                ));
+            }
+            let first = h.delta(None, b(50)).unwrap();
+            assert_eq!((first.changes.len(), first.comments.len()), (2, 3));
+            let none = h.delta(Some(&first.next), b(50)).unwrap();
+            assert_eq!(none.changes.is_empty() && none.more, reads > 1);
+            assert_ne!(none.next, first.next);
+        }
     }
 }
 
@@ -3690,8 +3789,10 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
         .ticket(3, |t| t.title("three").closed(CloseReason::Done))
         .target("target-a", "1.0", None)
         .with_account("alice", AccountKind::Person, Standing::Write)
-        .change(50, "work", |c| c.title("work").closes(2));
+        .change(50, "work", |c| c.title("work").closes(2))
+        .change(52, "more", |c| c.title("more"));
     let head = w.head("work").unwrap();
+    let more = w.head("more").unwrap();
     let w = w
         .tag("v1.0.0", &head)
         // The factory's own comment: `edit_comment` edits no other.
@@ -3976,6 +4077,28 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
         },
         done,
     );
+    send(
+        &mut writer,
+        Write::SetDraft {
+            no: cn(52),
+            draft: false,
+        },
+        done,
+    );
+    send(
+        &mut writer,
+        Write::MergeAs {
+            no: cn(52),
+            head: more,
+            base: Branch::new("main").unwrap(),
+            how: MergeHow::Merge,
+            subject: Some("Merge more".into()),
+            drop_head: true,
+        },
+        // Its branch is gone, so the receipt names none.
+        |r| *r == Receipt::Merged(None),
+    );
+    assert_eq!(w.head("more"), None, "merge-as dropped its branch");
     let opened = site
         .code_host(&full(), C)
         .unwrap()
@@ -4008,7 +4131,7 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
     kinds.sort_by_key(|k| format!("{k:?}"));
     kinds.dedup();
     assert_eq!(kinds.len(), sent.len());
-    assert_eq!(sent.len(), 29);
+    assert_eq!(sent.len(), 31);
     assert!(!sent.contains(&WriteKind::Unknown));
 }
 

@@ -234,7 +234,7 @@ async fn what_cannot_be_told_changes_nothing() {
         assert_eq!(epics.unknown.contains(&7), labelled);
         assert!(epics.said.is_empty() && epics.left_out.is_empty());
         assert_eq!(
-            ticket_chat::whole(&item)[0]["text"],
+            ticket_chat::logbook(&item)[0]["text"],
             "- #8\n- #9",
             "no sentence"
         );

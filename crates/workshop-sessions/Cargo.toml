@@ -29,7 +29,7 @@ tokio.workspace = true
 wire = { path = "../wire" }
 
 [dev-dependencies]
-testing = { path = "../testing" }
+testing = { path = "../testing", features = ["fakes"] }
 # A paused clock for the relay's times.
 tokio = { workspace = true, features = ["test-util"] }
 

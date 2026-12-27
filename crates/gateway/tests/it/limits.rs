@@ -17,7 +17,7 @@ use gateway::config::Config;
 use gateway::live::InFlight;
 use gateway::proxy::Gateway;
 use net::{CONNECTIONS_LEAST, HEAD_TIME, MODEL_EACH, MODEL_MOST};
-use testing::{TestDir, free_port, standing};
+use testing::{Port, TestDir, standing};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::mpsc;
@@ -44,6 +44,7 @@ struct Running {
     model: SocketAddr,
     adapter: SocketAddr,
     _dir: TestDir,
+    _ports: [Port; 2],
 }
 
 impl Drop for Running {
@@ -57,8 +58,8 @@ impl Drop for Running {
 fn start(name: &str) -> Running {
     for _ in 0..5 {
         let dir = TestDir::new(&format!("gateway-limits-{name}"));
-        let model = SocketAddr::from(([127, 0, 0, 1], free_port()));
-        let adapter = SocketAddr::from(([127, 0, 0, 1], free_port()));
+        let ports = [Port::hold(), Port::hold()];
+        let [model, adapter] = [ports[0].at(), ports[1].at()];
         let repo = dir.join("settings");
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
         testing::copy_example(&example, &repo, settings::adapter_cert_set);
@@ -114,6 +115,7 @@ fn start(name: &str) -> Running {
             model,
             adapter,
             _dir: dir,
+            _ports: ports,
         };
         let end = Instant::now() + PATIENCE;
         while Instant::now() < end && run.child.try_wait().unwrap().is_none() {

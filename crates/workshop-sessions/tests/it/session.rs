@@ -688,13 +688,17 @@ async fn system_prompt_has_rules_and_voice() {
     assert!(text.contains("\n## Rules\n"), "{text}");
     assert!(text.contains("\n## How you talk\n"), "{text}");
     assert!(text.contains("Never stop a running cycle"), "{text}");
-    // Sessions of other factories share the memory (#301).
+    // Each factory has its own session, and its own memory.
     assert!(text.contains("\n## The other factories\n"), "{text}");
     assert!(
         text.contains("one millwright session per factory"),
         "{text}"
     );
-    assert!(text.contains("All of you write the same memory"), "{text}");
+    assert!(
+        text.contains("Your memory is this factory's own: no other session reads or\nwrites it."),
+        "{text}"
+    );
+    assert!(!text.contains("write the same memory"), "{text}");
     assert!(text.contains("Work your own factory"), "{text}");
     // A sender approves nothing (spec 2026-11-01-chat-messages.md).
     assert!(

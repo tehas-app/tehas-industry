@@ -69,6 +69,8 @@ tar = { workspace = true, optional = true }
 # The caller's starter of the child host a release is read through, and
 # the sockets it binds (I-P17b).
 tehas-adapter-api.workspace = true
+# What a plugin asks for, read as the factory reads it.
+tehas-plugin-manifest.workspace = true
 # The code host's site a release is read through (I4 slice 22b).
 tehas-ports.workspace = true
 tokio.workspace = true

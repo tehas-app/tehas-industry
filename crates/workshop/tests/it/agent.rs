@@ -9,9 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use testing::TestDir;
+use nix::errno::Errno;
+use testing::{TestDir, unique_mark};
 
-use super::program::{workshop, workshop_answered, workshop_fenced, workshop_unfenced};
+use super::program::{
+    workshop, workshop_answered, workshop_fenced, workshop_seeing, workshop_unfenced,
+};
 
 /// A stand-in for pi: it says its arguments, its working folder and the
 /// environment it was given, one a line, starts a sleeper that carries its
@@ -35,6 +38,8 @@ struct Ground {
     keys: PathBuf,
     shared: PathBuf,
     memory: PathBuf,
+    /// What the unit gives the agent beside the folders.
+    more: Vec<&'static str>,
 }
 
 fn ground(tag: &str) -> Ground {
@@ -60,12 +65,14 @@ fn ground(tag: &str) -> Ground {
         keys: at("keys"),
         shared: at("shared"),
         memory: at("memory/memory.db"),
+        more: Vec::new(),
         _dir: dir,
     }
 }
 
 /// The agent on one end of a socket pair, as its unit starts it, with no
-/// new privileges to be had; the other end is the workshop's.
+/// new privileges to be had, no user namespace to be made and its network
+/// fenced; the other end is the workshop's.
 fn agent(g: &Ground) -> (Child, UnixStream) {
     started(g, workshop_fenced(&g.home), Stdio::inherit())
 }
@@ -81,7 +88,7 @@ fn started_at(g: &Ground, mut program: Command, stderr: Stdio, front: &str) -> (
     let input: OwnedFd = theirs.into();
     let output = input.try_clone().unwrap();
     let child = program
-        .args(["agent", "--pi"])
+        .args(["agent", "--factory", "acme-web", "--pi"])
         .arg(&g.pi)
         .arg("--home")
         .arg(&g.home)
@@ -94,6 +101,7 @@ fn started_at(g: &Ground, mut program: Command, stderr: Stdio, front: &str) -> (
         .arg("--memory")
         .arg(&g.memory)
         .args(["--refused", front])
+        .args(&g.more)
         .env_clear()
         .env("HOME", &g.home)
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -150,13 +158,15 @@ fn the_agent_starts_pi_on_its_stream_in_its_own_folders() {
     let g = ground("starts");
     std::fs::create_dir_all(g.scratch.join("acme-web")).unwrap();
     std::fs::write(g.scratch.join("acme-web").join("left"), "x").unwrap();
+    // The agent ends every process that carries its mark, so a mark that another
+    // run of this test has too would end that run's pi.
+    let mark = unique_mark("agent");
     let (mut child, mut stream) = agent(&g);
-    stream
-        .write_all(
-            b"{\"model\":\"example-model\",\"env\":{\"MW_FACTORY\":\"acme-web\",\
-              \"MW_REPO\":\"acme/web\",\"INDUSTRY_WORKSHOP_PI\":\"9.acme-web.0\"}}\n",
-        )
-        .unwrap();
+    let line = format!(
+        "{{\"model\":\"example-model\",\"env\":{{\"MW_FACTORY\":\"acme-web\",\
+         \"MW_REPO\":\"acme/web\",\"INDUSTRY_WORKSHOP_PI\":\"{mark}\"}}}}\n"
+    );
+    stream.write_all(line.as_bytes()).unwrap();
     let lines = said(&mut stream);
     let has = |l: &str| lines.iter().any(|x| x == l);
     let at = |p: &Path| p.display().to_string();
@@ -179,7 +189,7 @@ fn the_agent_starts_pi_on_its_stream_in_its_own_folders() {
         format!("env MW_MEMORY={}", at(&g.memory)),
         "env MW_FACTORY=acme-web".to_owned(),
         "env MW_REPO=acme/web".to_owned(),
-        "env INDUSTRY_WORKSHOP_PI=9.acme-web.0".to_owned(),
+        format!("env INDUSTRY_WORKSHOP_PI={mark}"),
     ] {
         assert!(has(&line), "{line}: {lines:#?}");
     }
@@ -232,6 +242,190 @@ fn a_line_the_agent_does_not_read_starts_no_pi() {
     }
 }
 
+/// A session is of the factory its unit names: a line for another starts no
+/// pi, and the agent ends with 64.
+#[test]
+fn a_line_for_another_factory_starts_no_pi() {
+    let g = ground("another");
+    std::fs::write(&g.pi, MARKING_PI).unwrap();
+    let (mut child, mut stream) = started(&g, workshop_fenced(&g.home), Stdio::piped());
+    stream
+        .write_all(b"{\"model\":\"m\",\"env\":{\"MW_FACTORY\":\"acme-api\"}}\n")
+        .unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let lines = said(&mut stream);
+    let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+    let why = errors(&mut child);
+    assert_eq!(status.code(), Some(64), "{why}");
+    assert!(!g.home.join("pi-started").exists(), "pi was started: {why}");
+    assert!(lines.is_empty(), "{lines:#?}");
+    assert!(
+        why.contains("acme-web") && why.contains("acme-api"),
+        "{why}"
+    );
+}
+
+/// Where a session would see the processes of other users, or cannot tell, the
+/// agent says so and ends with a number of its own, before it was sent a byte:
+/// pi is not started, no folder is touched and the key is not read. The chat
+/// and the journal have one line each, with what a person does. This machine
+/// shows them, and nothing around the agent talks it out of the look: no
+/// variable of its environment, and no flag.
+#[test]
+fn an_agent_that_sees_other_users_processes_starts_nothing() {
+    let first = first_process();
+    let cannot_tell = [Errno::EACCES, Errno::EIO].map(|e| vec![("openat", e as i32)]);
+    let answers = std::iter::once(Vec::new()).chain(cannot_tell);
+    for answers in answers {
+        let g = ground("sees");
+        std::fs::write(&g.pi, MARKING_PI).unwrap();
+        std::fs::create_dir_all(g.scratch.join("acme-web")).unwrap();
+        std::fs::write(g.scratch.join("acme-web/left"), "x").unwrap();
+        // One that cannot be read: an agent that opened it would say so.
+        std::fs::create_dir(g.keys.join("INDUSTRY_MCP_KEY_ACME_WEB")).unwrap();
+        let mut program = Command::new("env");
+        let seeing = workshop_seeing(
+            &g.home,
+            &[&[("sendto", Errno::EPERM as i32)], &answers[..]].concat(),
+        );
+        // `env` stands between, since the test clears what is set before it.
+        for name in [
+            "PROC",
+            "PROC_ROOT",
+            "INDUSTRY_PROC",
+            "INDUSTRY_WORKSHOP_PROC",
+            "PROTECT_PROC",
+        ] {
+            program.arg(format!("{name}=/nowhere"));
+        }
+        program.arg(seeing.get_program()).args(seeing.get_args());
+        let (mut child, mut stream) = started(&g, program, Stdio::piped());
+        let mut told = String::new();
+        let mut byte = [0u8; 1];
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        while !told.ends_with('\n') {
+            assert_eq!(stream.read(&mut byte).unwrap(), 1, "{told}");
+            told.push(byte[0] as char);
+        }
+        // Whoever asks can still write its line, and loses no word by it.
+        stream
+            .write_all(b"{\"model\":\"m\",\"env\":{\"MW_FACTORY\":\"acme-web\"}}\n")
+            .unwrap();
+        assert!(said(&mut stream).is_empty(), "more than one line");
+        let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+        let why = errors(&mut child);
+        assert_eq!(status.code(), Some(77), "{first}: {why}");
+        let left = std::fs::read_dir(&g.home).unwrap().count();
+        assert_eq!(left, 0, "the home was touched, or pi was started: {why}");
+        assert!(g.scratch.join("acme-web/left").exists(), "{why}");
+        let told: serde_json::Value = serde_json::from_str(&told).expect("one line of JSON");
+        let told = told["industry-workshop"].as_str().unwrap();
+        for word in [
+            "ProtectProc=",
+            "sudo industry workshop create",
+            "systemd 247",
+        ] {
+            assert!(told.contains(word), "{word}: {told}");
+        }
+        assert_eq!(why.lines().count(), 1, "{why}");
+        assert!(why.trim_end().ends_with(told), "{why}");
+    }
+    let mut g = ground("flag");
+    for flag in ["--proc", "--no-look", "--look"] {
+        g.more = vec![flag, "/nowhere"];
+        let (mut child, _stream) = started(&g, workshop_fenced(&g.home), Stdio::null());
+        let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+        assert_eq!(status.code(), Some(64), "{flag}");
+    }
+}
+
+/// The look alone, asked on the agent's socket as the doctor asks it: 0 where
+/// others are hidden from the agent, 77 with its words where they are not, and
+/// 75 where no agent answers, one that ended before the look among them. pi is
+/// started by none.
+#[test]
+fn the_look_is_asked_of_the_agent_on_its_socket() {
+    let first = first_process();
+    let g = ground("look");
+    std::fs::write(&g.pi, MARKING_PI).unwrap();
+    let at = g.home.with_file_name("agent.sock");
+    let asked = || {
+        let mut c = workshop(&g.home);
+        let out = c.args(["look", "--socket"]).arg(&at).output().unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    };
+    let (code, _, why) = asked();
+    assert_eq!(code, Some(75), "no socket: {why}");
+
+    let listens = std::os::unix::net::UnixListener::bind(&at).unwrap();
+    for (program, ends, agent_ends) in [
+        (workshop_fenced(&g.home), 0, 0),
+        (workshop_seeing(&g.home, &[]), 77, 77),
+        (workshop(&g.home), 75, 78),
+    ] {
+        let mut program = program;
+        let (code, out, why) = std::thread::scope(|threads| {
+            let asked = threads.spawn(asked);
+            let input: OwnedFd = listens.accept().unwrap().0.into();
+            let output = input.try_clone().unwrap();
+            program
+                .args(["agent", "--factory", "acme-web", "--pi"])
+                .arg(&g.pi);
+            for (flag, folder) in [
+                ("--home", &g.home),
+                ("--scratch", &g.scratch),
+                ("--keys", &g.keys),
+                ("--shared", &g.shared),
+                ("--memory", &g.memory),
+            ] {
+                program.arg(flag).arg(folder);
+            }
+            let mut agent = program.stdin(input).stdout(output).spawn().unwrap();
+            // Its own ends of the stream go with it.
+            drop(program);
+            let status = waited(&mut agent, Duration::from_secs(30)).expect("the agent ended");
+            assert_eq!(status.code(), Some(agent_ends), "{first}");
+            asked.join().unwrap()
+        });
+        assert_eq!(code, Some(ends), "{first}: {out}{why}");
+        assert_eq!(
+            out.contains("sudo industry workshop create"),
+            ends == 77,
+            "{out}"
+        );
+        assert!(!g.home.join("pi-started").exists());
+    }
+    for args in [&[][..], &["--socket"], &["--socket", ""], &["/a"]] {
+        let status = workshop(&g.home)
+            .arg("look")
+            .args(args)
+            .output()
+            .unwrap()
+            .status;
+        assert_eq!(status.code(), Some(64), "{args:?}");
+    }
+}
+
+/// Whose the first process of this machine is, and who runs the test, for a law
+/// that needs the first to be there.
+fn first_process() -> String {
+    use std::os::unix::fs::MetadataExt as _;
+    let first = std::fs::metadata("/proc/1").expect("this law needs a visible /proc/1");
+    let me = nix::unistd::geteuid();
+    format!("/proc/1 is of user {}, the test of user {me}", first.uid())
+}
+
+/// All that the agent wrote for the journal.
+fn errors(child: &mut Child) -> String {
+    let mut why = String::new();
+    let mut stderr = child.stderr.take().unwrap();
+    stderr.read_to_string(&mut why).unwrap();
+    why
+}
+
 /// A stand-in for pi that leaves a mark in its home when it starts.
 const MARKING_PI: &str = r#"#!/usr/bin/env bash
 touch "$HOME/pi-started"
@@ -243,8 +437,7 @@ cat > /dev/null
 /// from its unit's text (DS2 3.5): a unit that is up proves nothing, and a
 /// drop-in of an image's may undo `NoNewPrivileges`. Started with new
 /// privileges to be had, the agent says which fence is missing, ends with
-/// 78 and starts no pi; the same program under `setpriv --no-new-privs`
-/// starts it.
+/// 78 and starts no pi; the same program as the unit fences it starts it.
 #[test]
 fn an_agent_with_new_privileges_fails_the_check() {
     let own = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -285,6 +478,48 @@ fn an_agent_with_new_privileges_fails_the_check() {
     assert!(status.success(), "{status}");
 }
 
+/// A program that can make a user namespace holds every capability inside it.
+/// The agent asks its own process, not its unit's text: where one can be made
+/// it says which fence is missing, in the journal and in the one line the
+/// session shows in the chat, ends with 78 and starts no pi
+/// (tehas-app/tehas-industry#3151). That pi starts where none can be made,
+/// each law with a started pi says.
+///
+/// It asks before the network's fence, which is open here, and before it has a
+/// thread, for a process with threads can make no user namespace: a thread
+/// would be refused here, and the agent would fail with other words.
+#[test]
+fn an_agent_that_can_make_a_user_namespace_starts_no_pi() {
+    let line = "{\"model\":\"m\",\"env\":{\"MW_FACTORY\":\"acme-web\"}}\n";
+    let no = Errno::EPERM as i32;
+    // One was made; no room for one, which a changed limit gives back.
+    for errno in [0, Errno::ENOSPC as i32] {
+        let g = ground("namespaces");
+        std::fs::write(&g.pi, MARKING_PI).unwrap();
+        let answers = [("unshare", errno), ("clone", no), ("clone3", no)];
+        let program = workshop_answered(&g.home, &answers);
+        let (mut child, mut stream) = started(&g, program, Stdio::piped());
+        stream.write_all(line.as_bytes()).unwrap();
+        let lines = said(&mut stream);
+        let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+        let mut why = String::new();
+        let mut stderr = child.stderr.take().unwrap();
+        stderr.read_to_string(&mut why).unwrap();
+        assert!(!g.home.join("pi-started").exists(), "pi was started: {why}");
+        assert_eq!(status.code(), Some(78), "{why}");
+        assert_eq!(why.lines().count(), 1, "{why}");
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        let told: serde_json::Value = serde_json::from_str(&lines[0]).expect("one line of JSON");
+        let told = told["industry-workshop"].as_str().unwrap();
+        assert!(told.contains("RestrictNamespaces"), "which fence: {told}");
+        assert!(
+            told.contains("systemctl cat industry-agent-96de3724@.service"),
+            "{told}"
+        );
+        assert!(why.trim_end().ends_with(told), "{why}");
+    }
+}
+
 /// Where the container's network fence is not there the agent starts no pi:
 /// it says so on its stream, in the one line the session shows in the chat,
 /// with the command that brings the fence, and ends with 78.
@@ -313,7 +548,7 @@ fn an_agent_that_cannot_ask_its_fence_starts_no_pi() {
     let line = "{\"model\":\"m\",\"env\":{\"MW_FACTORY\":\"acme-web\"}}\n";
     let g = ground("cut");
     std::fs::write(&g.pi, MARKING_PI).unwrap();
-    let cut = workshop_answered(&g.home, "sendto", nix::errno::Errno::ENETUNREACH);
+    let cut = workshop_answered(&g.home, &[("sendto", Errno::ENETUNREACH as i32)]);
     let (mut child, mut stream) = started(&g, cut, Stdio::piped());
     stream.write_all(line.as_bytes()).unwrap();
     let lines = said(&mut stream);
@@ -360,6 +595,30 @@ fn an_agent_whose_records_are_elsewhere_says_so_and_starts_pi() {
     }
 }
 
+/// A repository of the factory's that has no socket for this session: the
+/// agent names each on the stream, first, and pi starts.
+#[test]
+fn an_agent_names_the_repositories_it_does_not_reach_and_starts_pi() {
+    let line = "{\"model\":\"m\",\"env\":{\"MW_FACTORY\":\"acme-web\"}}\n";
+    let mut g = ground("unreached");
+    g.more = vec!["--unreached", "acme/backlog", "--unreached", "acme/parts"];
+    std::fs::write(&g.pi, MARKING_PI).unwrap();
+    let (mut child, mut stream) = started(&g, workshop_fenced(&g.home), Stdio::piped());
+    stream.write_all(line.as_bytes()).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let lines = said(&mut stream);
+    waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+    assert!(g.home.join("pi-started").exists(), "pi was not started");
+    for (line, repository) in lines.iter().zip(["acme/backlog", "acme/parts"]) {
+        let told: serde_json::Value = serde_json::from_str(line).expect("its lines first");
+        let why = told["industry-workshop"].as_str().unwrap();
+        assert!(
+            why.contains(&format!("does not reach {repository}:")),
+            "{why}"
+        );
+    }
+}
+
 /// The fence asked by itself, as `create`, the doctor and an adapter host's
 /// unit ask it: 0 where it holds, 78 with the command that brings it where
 /// it does not, and 75 where it was not asked. A socket that cannot be made
@@ -380,9 +639,11 @@ fn the_fence_is_asked_by_a_verb_of_its_own() {
     let (code, said) = asked(workshop_unfenced(&g.home), &refused);
     assert_eq!(code, Some(78), "{said}");
     assert!(said.contains("sudo industry workshop create"), "{said}");
-    use nix::errno::Errno;
     for (call, errno) in [("sendto", Errno::ENETUNREACH), ("bind", Errno::EPERM)] {
-        let (code, said) = asked(workshop_answered(&g.home, call, errno), &refused);
+        let (code, said) = asked(
+            workshop_answered(&g.home, &[(call, errno as i32)]),
+            &refused,
+        );
         assert_eq!(code, Some(75), "{call}: {said}");
         assert!(said.contains("cannot be asked"), "{said}");
     }

@@ -2,20 +2,21 @@
 # packed, signed with industry's own key, checked, and published as the
 # tag's GitHub Release. Written by a person: CI files are protected.
 #
-# What the gate asks of a tag, before anything is built or published: the
-# tag is the program's version; for a candidate and a final, every Kani
-# proof passed on its commit (the job `proofs`) and the count of lines that
-# still name GitHub holds (scripts/riphub-count.py --gate on that commit:
-# the ceiling .tehas/riphub-count.max equals the measurement and every
-# package counted has its row in .tehas/riphub-exceptions.tsv); then
-# scripts/verify.sh, without its larger runs for an alpha, and the
-# release's own checks.
+# What the gate asks of a tag, before anything is published: the tag is the
+# program's version; for a candidate and a final, every Kani proof passed on
+# its commit (the job `proofs`) and the count of lines that still name
+# GitHub holds (scripts/riphub-count.py --gate on that commit: the ceiling
+# .tehas/riphub-count.max equals the measurement and every package counted
+# has its row in .tehas/riphub-exceptions.tsv); then scripts/verify.sh,
+# without its larger runs for an alpha, and the release's own checks.
 #
 # The job `gate` runs these checks but the count, which stands in `build`
 # before anything is built. `build` builds and packs the programs, and
 # `release` checks the packs against the sums `build` gave, signs them and
 # publishes: the release is built on one machine and signed and published on
-# another.
+# another. Each job works on the run's commit. `gate` and `release` look
+# where the tag stands and who pushed it, and `release` asks GitHub for the
+# tag's commit again before it copies, moves `latest` and publishes.
 #
 # A tag is vX.Y.Z, or a pre-release vX.Y.Z-alpha.N, vX.Y.Z-beta.N or
 # vX.Y.Z-rc.N. A
@@ -29,6 +30,9 @@
 #                                               industry-workshop,
 #                                               industry-mcp,
 #                                               industry-millwright,
+#                                               industry-interface (the
+#                                               Interface's, built from the
+#                                               tag Cargo.toml pins),
 #                                               industry-fleet (the
 #                                               laptop's) and the
 #                                               workshop's
@@ -116,6 +120,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - name: the commit is the one the run is of
+        run: |
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA" >&2; exit 1; }
       - name: Kani at the pinned version
         run: |
           # Kept on the runner; installed again only when the pin moves.
@@ -124,7 +131,7 @@ jobs:
             # The bundle is large and a dropped download is common, so it
             # is fetched with retries and checked before setup takes it.
             bundle=$RUNNER_TEMP/kani-$KANI_VERSION.tar.gz
-            curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 5 -o "$bundle" \
+            curl -q -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 5 -o "$bundle" \
               "https://github.com/model-checking/kani/releases/download/kani-$KANI_VERSION/kani-$KANI_VERSION-x86_64-unknown-linux-gnu.tar.gz"
             echo "$KANI_BUNDLE_SHA256  $bundle" | sha256sum -c -
             rm -rf "$HOME/.kani"
@@ -163,12 +170,107 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # The whole history, so origin/main is here for the next step.
+          fetch-depth: 0
+      - name: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository
+        env:
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # An rc and a final stand on main. A patch of an older minor, once
+          # main is on a later one, stands on its minor's branch: main holds
+          # a tag of a higher minor by then, an alpha or a beta too, and the
+          # patch holds the last published final of its own. An alpha or a
+          # beta may stand on the branch where its minor is made. The branch
+          # is named vX.Y after the minor. A branch that is not there refuses
+          # the tag.
+          # show-ref takes the full name alone: without it a tag that is itself
+          # named refs/remotes/origin/vX.Y, or refs/tags/vX.Y.Z, would be taken
+          # for the branch or the tag that is missing.
+          # On main and on a branch alike, the commit of a tag holds no tag
+          # of a higher minor than the tag's own.
+          line=${TAG%%-*}
+          line=${line%.*}
+          refuse() {
+            echo "$TAG is not on main, nor an alpha, a beta or a patch of an older minor on $line: $(git rev-parse HEAD)" >&2
+            exit 1
+          }
+          plain() { # git that reads the commits themselves, and nothing kept beside them
+            GIT_GRAFT_FILE=/dev/null git --no-replace-objects -c core.commitGraph=false -c advice.graftFileDeprecated=false "$@"
+          }
+          github() { # curl with the token, which it reads from standard input
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -q -sS -K - "$@"
+          }
+          finals() { # the published finals of the repository, one a line
+            local got n=1 page=0
+            while [ "$n" != 0 ]; do
+              page=$((page + 1))
+              got=$(github -f --retry 3 --max-time 60 -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/$REPO/releases?per_page=100&page=$page") || return 1
+              jq -e 'type == "array" and all(.[]; (.draft | type) == "boolean" and (.prerelease | type) == "boolean" and (.tag_name | type) == "string")' \
+                <<<"$got" >/dev/null || return 1
+              jq -r '.[] | select((.draft or .prerelease) | not) | .tag_name' <<<"$got" || return 1
+              n=$(jq length <<<"$got") || return 1
+            done
+          }
+          later() { # REF: a tag of a higher minor that REF holds, at whatever stage, or nothing
+            local tag tags
+            tags=$(plain tag --merged "$1") || return 1
+            while read -r tag; do
+              if [[ $tag =~ ^v$n\.$n\.$n(-.+)?$ ]] &&
+                ((BASH_REMATCH[1] > major || (BASH_REMATCH[1] == major && BASH_REMATCH[2] > minor))); then
+                echo "$tag"
+                return
+              fi
+            done <<<"$tags"
+          }
+          n='(0|[1-9][0-9]{0,8})'
+          [[ $TAG =~ ^v$n\.$n\.$n(-(alpha|beta|rc)\.[0-9]+)?$ ]] || refuse
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]} stage=${BASH_REMATCH[5]}
+          over=$(later HEAD) || { echo "cannot read the tags that the commit of $TAG holds; nothing was published" >&2; exit 1; }
+          [ -z "$over" ] || {
+            echo "$TAG is of an older minor than $over, which its commit holds; tag a patch of v$major.$minor on a commit of $line that holds no tag of a later minor: $(git rev-parse HEAD)" >&2
+            exit 1
+          }
+          if ! plain merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            plain show-ref --verify --quiet "refs/remotes/origin/$line" || refuse
+            plain merge-base --is-ancestor HEAD "refs/remotes/origin/$line" || refuse
+            if [ "$stage" != alpha ] && [ "$stage" != beta ]; then
+              [ "$patch" != 0 ] && [ -n "$(later refs/remotes/origin/main)" ] || refuse
+              all=$(finals) || { echo "cannot read the published releases; nothing was published" >&2; exit 1; }
+              last=$(grep -E "^v$major\.$minor\.[0-9]+$" <<<"$all" | grep -vxF -- "$TAG" | sort -V | tail -n 1) || last=
+              [ -n "$last" ] && plain show-ref --verify --quiet "refs/tags/$last" &&
+                plain merge-base --is-ancestor "refs/tags/$last^{commit}" HEAD || {
+                echo "$TAG does not hold the last published final of v$major.$minor (${last:-there is none}): $(git rev-parse HEAD)" >&2
+                [ -z "$last" ] || echo "merge the tag $last into $line, not main, and tag the next version" >&2
+                plain tag --list "v$major.$minor.*" | grep -E "^v$major\.$minor\.[0-9]+$" | grep -vxF -- "$TAG" |
+                  grep -vxF -- "$all" | sed 's/$/ is not published/' >&2 || true
+                exit 1
+              }
+            fi
+          fi
+          case $ACTOR in '' | *'[bot]') echo "$TAG was pushed by '$ACTOR', not by a person" >&2; exit 1 ;; esac
+          role=$(github -f --max-time 60 -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/collaborators/$ACTOR/permission" | jq -r .permission) || role=
+          [ "$role" = admin ] || { echo "$TAG was pushed by $ACTOR, who is not an admin of $REPO" >&2; exit 1; }
+      - name: the commit is the one the run is of
+        run: |
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA" >&2; exit 1; }
       - name: the tag is the program's version
         run: |
           # The same shape as scripts/pack-release.sh takes.
           [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/industry/Cargo.toml | head -1)
           [ "v$version" = "$TAG" ] || { echo "crates/industry is $version, the tag is $TAG" >&2; exit 1; }
+      - name: the tag of the Interface that Cargo.lock is held to
+        run: |
+          # A --locked build fetches the commit Cargo.lock names and not the
+          # tag, so crates/xtask/tests/it/interface.rs could not compare the
+          # two. This fetches the tag and changes no file. With the variable
+          # set, not knowing the tag's commit fails the gate.
+          cargo update -p tehas-interface-pages --dry-run
+          echo "INDUSTRY_TEST_PIN=1" >> "$GITHUB_ENV"
       - name: node at the pinned version
         env:
           # The version and sha256 that vendor/tehas/host/versions.env
@@ -176,8 +278,9 @@ jobs:
           NODE_VERSION: 26.15.0
           NODE_SHA256: 8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
         run: |
-          # Kept between runs, like the browser. On the PATH, so the page
-          # scripts' Node tests run: under CI a missing node fails them.
+          # Kept between runs, like the cargo build. On the PATH, so the
+          # test that runs a script in Node runs: under CI a missing node
+          # fails it.
           # The host's runners share the cache: a node is unpacked in a
           # folder of its own, run, and only then moved into place, so a
           # cancelled run leaves no half a node there and two first runs
@@ -190,7 +293,7 @@ jobs:
             mkdir -p "$root"
             find "$root" -maxdepth 1 -name '.new.*' -mmin +120 -exec rm -rf {} +
             new=$(mktemp -d "$root/.new.XXXXXX")
-            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
               -o "$new/node.tar.xz" \
               "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
             echo "$NODE_SHA256  $new/node.tar.xz" | sha256sum -c -
@@ -217,7 +320,7 @@ jobs:
           # is checked before anything is unpacked, and only the program is.
           dir=$RUNNER_TEMP/nextest
           rm -rf "$dir" && mkdir -p "$dir"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
             -o "$dir/nextest.tar.gz" \
             "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
           echo "$NEXTEST_SHA256  $dir/nextest.tar.gz" | sha256sum -c -
@@ -237,7 +340,7 @@ jobs:
           esac
       - name: minisign at the pinned version
         run: |
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
             https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
           echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
@@ -268,7 +371,7 @@ jobs:
           persist-credentials: false
       - name: the commit is the one the run is of
         run: |
-          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA: $TAG has moved" >&2; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA" >&2; exit 1; }
       - name: the tag is the program's version
         run: |
           # The same shape as scripts/pack-release.sh takes.
@@ -298,12 +401,12 @@ jobs:
       - name: minisign and zig at pinned versions
         run: |
           # minisign 0.12 and zig 0.14.1, checked against their hashes.
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
             https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
           echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
           echo "$RUNNER_TEMP/minisign-linux/x86_64" >>"$GITHUB_PATH"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
           echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.14.1" >>"$GITHUB_PATH"
@@ -315,7 +418,7 @@ jobs:
           . vendor/tehas/host/versions.env
           rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/rustup-init" \
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/rustup-init" \
             "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
           echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
           chmod 755 "$RUNNER_TEMP/rustup-init"
@@ -346,7 +449,7 @@ jobs:
           target=$RUNNER_TEMP/target
           for arch in x86_64 aarch64; do
             cargo zigbuild --release --locked --target-dir "$target" \
-              --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p fleet
+              --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p fleet -p interface
             bin=$target/$arch-unknown-linux-musl/release
             # The factory's tarball is x86_64's: the pin names one file, and
             # aarch64 hosts are built without the adapter files.
@@ -356,7 +459,7 @@ jobs:
             esac
             scripts/pack-release.sh "$TAG" "$DIST" "$arch" "$bin/industry" "$bin/industry-gateway" \
               "$bin/industry-workshop" "$bin/industry-mcp" "$bin/industry-millwright" \
-              "$bin/industry-fleet" "$tehas" "$front"
+              "$bin/industry-fleet" "$bin/industry-interface" "$tehas" "$front"
           done
       - name: the packs go to the job that signs them
         # For seven days, in which `release` can be approved or run again.
@@ -420,9 +523,93 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # The whole history, so origin/main is here for the next step.
+          fetch-depth: 0
+      - name: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository
+        env:
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # An rc and a final stand on main. A patch of an older minor, once
+          # main is on a later one, stands on its minor's branch: main holds
+          # a tag of a higher minor by then, an alpha or a beta too, and the
+          # patch holds the last published final of its own. An alpha or a
+          # beta may stand on the branch where its minor is made. The branch
+          # is named vX.Y after the minor. A branch that is not there refuses
+          # the tag.
+          # show-ref takes the full name alone: without it a tag that is itself
+          # named refs/remotes/origin/vX.Y, or refs/tags/vX.Y.Z, would be taken
+          # for the branch or the tag that is missing.
+          # On main and on a branch alike, the commit of a tag holds no tag
+          # of a higher minor than the tag's own.
+          line=${TAG%%-*}
+          line=${line%.*}
+          refuse() {
+            echo "$TAG is not on main, nor an alpha, a beta or a patch of an older minor on $line: $(git rev-parse HEAD)" >&2
+            exit 1
+          }
+          plain() { # git that reads the commits themselves, and nothing kept beside them
+            GIT_GRAFT_FILE=/dev/null git --no-replace-objects -c core.commitGraph=false -c advice.graftFileDeprecated=false "$@"
+          }
+          github() { # curl with the token, which it reads from standard input
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -q -sS -K - "$@"
+          }
+          finals() { # the published finals of the repository, one a line
+            local got n=1 page=0
+            while [ "$n" != 0 ]; do
+              page=$((page + 1))
+              got=$(github -f --retry 3 --max-time 60 -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/$REPO/releases?per_page=100&page=$page") || return 1
+              jq -e 'type == "array" and all(.[]; (.draft | type) == "boolean" and (.prerelease | type) == "boolean" and (.tag_name | type) == "string")' \
+                <<<"$got" >/dev/null || return 1
+              jq -r '.[] | select((.draft or .prerelease) | not) | .tag_name' <<<"$got" || return 1
+              n=$(jq length <<<"$got") || return 1
+            done
+          }
+          later() { # REF: a tag of a higher minor that REF holds, at whatever stage, or nothing
+            local tag tags
+            tags=$(plain tag --merged "$1") || return 1
+            while read -r tag; do
+              if [[ $tag =~ ^v$n\.$n\.$n(-.+)?$ ]] &&
+                ((BASH_REMATCH[1] > major || (BASH_REMATCH[1] == major && BASH_REMATCH[2] > minor))); then
+                echo "$tag"
+                return
+              fi
+            done <<<"$tags"
+          }
+          n='(0|[1-9][0-9]{0,8})'
+          [[ $TAG =~ ^v$n\.$n\.$n(-(alpha|beta|rc)\.[0-9]+)?$ ]] || refuse
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]} stage=${BASH_REMATCH[5]}
+          over=$(later HEAD) || { echo "cannot read the tags that the commit of $TAG holds; nothing was published" >&2; exit 1; }
+          [ -z "$over" ] || {
+            echo "$TAG is of an older minor than $over, which its commit holds; tag a patch of v$major.$minor on a commit of $line that holds no tag of a later minor: $(git rev-parse HEAD)" >&2
+            exit 1
+          }
+          if ! plain merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            plain show-ref --verify --quiet "refs/remotes/origin/$line" || refuse
+            plain merge-base --is-ancestor HEAD "refs/remotes/origin/$line" || refuse
+            if [ "$stage" != alpha ] && [ "$stage" != beta ]; then
+              [ "$patch" != 0 ] && [ -n "$(later refs/remotes/origin/main)" ] || refuse
+              all=$(finals) || { echo "cannot read the published releases; nothing was published" >&2; exit 1; }
+              last=$(grep -E "^v$major\.$minor\.[0-9]+$" <<<"$all" | grep -vxF -- "$TAG" | sort -V | tail -n 1) || last=
+              [ -n "$last" ] && plain show-ref --verify --quiet "refs/tags/$last" &&
+                plain merge-base --is-ancestor "refs/tags/$last^{commit}" HEAD || {
+                echo "$TAG does not hold the last published final of v$major.$minor (${last:-there is none}): $(git rev-parse HEAD)" >&2
+                [ -z "$last" ] || echo "merge the tag $last into $line, not main, and tag the next version" >&2
+                plain tag --list "v$major.$minor.*" | grep -E "^v$major\.$minor\.[0-9]+$" | grep -vxF -- "$TAG" |
+                  grep -vxF -- "$all" | sed 's/$/ is not published/' >&2 || true
+                exit 1
+              }
+            fi
+          fi
+          case $ACTOR in '' | *'[bot]') echo "$TAG was pushed by '$ACTOR', not by a person" >&2; exit 1 ;; esac
+          role=$(github -f --max-time 60 -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/collaborators/$ACTOR/permission" | jq -r .permission) || role=
+          [ "$role" = admin ] || { echo "$TAG was pushed by $ACTOR, who is not an admin of $REPO" >&2; exit 1; }
       - name: the commit is the one the run is of
         run: |
-          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA: $TAG has moved" >&2; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA" >&2; exit 1; }
       - name: the tag is the program's version
         run: |
           # The same shape as scripts/pack-release.sh takes.
@@ -470,7 +657,7 @@ jobs:
             { echo "the published installer does not name $TAG; nothing was published" >&2; exit 1; }
       - name: minisign at the pinned version
         run: |
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
             https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
           echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
@@ -505,8 +692,8 @@ jobs:
             esac
             # A key with a password reads it from standard input; one without
             # reads nothing.
-            printf '%s\n' "$INDUSTRY_MINISIGN_PASSWORD" |
-              minisign -S -s "$key" -m "$f" -t "$word $TAG $name" >/dev/null
+            minisign -S -s "$key" -m "$f" -t "$word $TAG $name" \
+              <<<"$INDUSTRY_MINISIGN_PASSWORD" >/dev/null
             # The check stands apart from the match and its own failure is
             # refused outright: piped into the match, a check that dies
             # reads only as no trusted comment, and a file it never
@@ -514,7 +701,7 @@ jobs:
             # trusted comment gates whole and fixed as before.
             said=$(minisign -V -p deploy/minisign.pub -m "$f") ||
               { echo "minisign does not vouch for $name with the key in the tree" >&2; exit 1; }
-            printf '%s\n' "$said" | grep -Fqx "Trusted comment: $word $TAG $name"
+            grep -Fqx "Trusted comment: $word $TAG $name" <<<"$said"
           done
           holds "${files[@]}" "${packs[@]/%/.minisig}" install.minisig
       - name: nothing of this release stands yet, or the same bytes
@@ -526,8 +713,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          code=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
-            curl -sS --retry 3 -K - -o "$RUNNER_TEMP/there" -w '%{http_code}' "https://api.github.com/repos/$REPO/releases/tags/$TAG")
+          github() { # curl with the token, which it reads from standard input
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -q -sS -K - "$@"
+          }
+          code=$(github --retry 3 --max-time 60 -o "$RUNNER_TEMP/there" -w '%{http_code}' "https://api.github.com/repos/$REPO/releases/tags/$TAG")
           case $code in
             404) ;;
             200) echo "$TAG is published already" >&2; exit 1 ;;
@@ -536,7 +725,7 @@ jobs:
           for f in "$DIST"/*; do
             name=$(basename "$f")
             rm -f "$RUNNER_TEMP/there"
-            code=$(curl -sS --retry 3 -o "$RUNNER_TEMP/there" -w '%{http_code}' "$RELEASES_ROOT/$TAG/$name")
+            code=$(curl -q -sS --retry 3 -o "$RUNNER_TEMP/there" -w '%{http_code}' "$RELEASES_ROOT/$TAG/$name")
             case $code in
               404) ;;
               200) cmp "$RUNNER_TEMP/there" "$f" || { echo "the storage holds another $name of $TAG" >&2; exit 1; } ;;
@@ -558,7 +747,21 @@ jobs:
           RELEASES_REGION: europe-1
           INDUSTRY_RELEASES_S3_ACCESS_KEY: ${{ secrets.INDUSTRY_RELEASES_S3_ACCESS_KEY }}
           INDUSTRY_RELEASES_S3_SECRET_KEY: ${{ secrets.INDUSTRY_RELEASES_S3_SECRET_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
+          github() { # curl with the token, which it reads from standard input
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -q -sS -K - "$@"
+          }
+          # The tag names the commit of this run, asked of GitHub before the
+          # first file is copied and again before `latest` names the tag.
+          same() { # WORDS: what to say when it does not
+            local at
+            at=$(github -f --retry 3 --max-time 60 -H "Accept: application/vnd.github.sha" \
+              "https://api.github.com/repos/$REPO/commits/refs/tags/$TAG") || at=unknown
+            [[ $at =~ ^[0-9a-f]{40}$ ]] || at=unknown
+            [ "$at" = "$GITHUB_SHA" ] || { echo "the commit of $TAG is $at, the run is of $GITHUB_SHA; $1" >&2; exit 1; }
+          }
           [ -n "$INDUSTRY_RELEASES_S3_ACCESS_KEY" ] && [ -n "$INDUSTRY_RELEASES_S3_SECRET_KEY" ] ||
             { echo "the secrets INDUSTRY_RELEASES_S3_ACCESS_KEY and _SECRET_KEY are not set" >&2; exit 1; }
           # The key goes to curl in its config on standard input, never on
@@ -567,9 +770,10 @@ jobs:
           quoted() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }
           put() {
             printf 'user = "%s:%s"\n' "$(quoted "$INDUSTRY_RELEASES_S3_ACCESS_KEY")" "$(quoted "$INDUSTRY_RELEASES_S3_SECRET_KEY")" |
-              curl -fsS --retry 3 --retry-all-errors -K - \
+              curl -q -fsS --retry 3 --retry-all-errors -K - \
                 --aws-sigv4 "aws:amz:$RELEASES_REGION:s3" -T "$1" "$RELEASES_ROOT/$2" >/dev/null
           }
+          same "this run copied and published nothing; what an earlier run left still stands"
           for f in "$DIST"/*; do
             put "$f" "$TAG/$(basename "$f")"
             echo "copied $(basename "$f")"
@@ -581,11 +785,11 @@ jobs:
           # a read that fails can never leave an earlier one to compare.
           for f in "$DIST"/*; do
             rm -f "$RUNNER_TEMP/readback"
-            curl -fsS --retry 3 --retry-all-errors -o "$RUNNER_TEMP/readback" "$RELEASES_ROOT/$TAG/$(basename "$f")"
+            curl -q -fsS --retry 3 --retry-all-errors -o "$RUNNER_TEMP/readback" "$RELEASES_ROOT/$TAG/$(basename "$f")"
             cmp "$RUNNER_TEMP/readback" "$f"
           done
           if [ "$MAKE_LATEST" = true ]; then
-            code=$(curl -sS -o "$RUNNER_TEMP/latest.now" -w '%{http_code}' "$RELEASES_ROOT/latest")
+            code=$(curl -q -sS -o "$RUNNER_TEMP/latest.now" -w '%{http_code}' "$RELEASES_ROOT/latest")
             case $code in
               200) now=$(cat "$RUNNER_TEMP/latest.now")
                 [[ $now =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "latest names $now, not a stable tag" >&2; exit 1; }
@@ -601,9 +805,10 @@ jobs:
           fi
           if [ "$MAKE_LATEST" = true ]; then
             printf '%s\n' "$TAG" >"$RUNNER_TEMP/latest"
+            same "the files of $TAG stand in the storage, latest does not name it, and the page of releases has nothing of it"
             put "$RUNNER_TEMP/latest" latest
             rm -f "$RUNNER_TEMP/latest.back"
-            curl -fsS --retry 3 --retry-all-errors -o "$RUNNER_TEMP/latest.back" "$RELEASES_ROOT/latest"
+            curl -q -fsS --retry 3 --retry-all-errors -o "$RUNNER_TEMP/latest.back" "$RELEASES_ROOT/latest"
             cmp "$RUNNER_TEMP/latest.back" "$RUNNER_TEMP/latest"
             echo "latest is $TAG"
           fi
@@ -612,23 +817,48 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          github() { # curl with the token, which it reads from standard input
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -q -sS -K - "$@"
+          }
+          # The tag names the commit of this run, asked of GitHub right before
+          # the draft is published.
+          same() { # WORDS: what to say when it does not
+            local at
+            at=$(github -f --retry 3 --max-time 60 -H "Accept: application/vnd.github.sha" \
+              "https://api.github.com/repos/$REPO/commits/refs/tags/$TAG") || at=unknown
+            [[ $at =~ ^[0-9a-f]{40}$ ]] || at=unknown
+            [ "$at" = "$GITHUB_SHA" ] || { echo "the commit of $TAG is $at, the run is of $GITHUB_SHA; $1" >&2; exit 1; }
+          }
           api=https://api.github.com/repos/$REPO
-          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+          json=(-H "Accept: application/vnd.github+json")
           body=$(jq -n --arg tag "$TAG" --argjson pre "$PRERELEASE" --arg latest "$MAKE_LATEST" \
             '{tag_name: $tag, name: $tag, draft: true, prerelease: $pre, make_latest: $latest, generate_release_notes: true}')
           # A draft until every asset is on it, so no one downloads a
           # release that is missing its signature.
-          release=$(curl -fsS "${auth[@]}" -X POST "$api/releases" -d "$body") || {
+          release=$(github -f "${json[@]}" -X POST "$api/releases" -d "$body") || {
             echo "cannot create the release $TAG; is there one already?" >&2
             exit 1
           }
           id=$(jq -r .id <<<"$release")
           for f in "$DIST"/*; do
-            curl -fsS "${auth[@]}" -H "Content-Type: application/octet-stream" --data-binary "@$f" \
+            github -f "${json[@]}" -H "Content-Type: application/octet-stream" --data-binary "@$f" \
               "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$(basename "$f")" >/dev/null
             echo "uploaded $(basename "$f")"
           done
+          # The latest release is the final of the highest version. Another
+          # final may have come while the files went up, so the storage is
+          # asked for `latest` again before the draft is published.
+          if [ "$MAKE_LATEST" = true ]; then
+            now=$(curl -q -fsS --retry 3 --retry-all-errors --max-time 60 "$RELEASES_ROOT/latest") || now=
+            [[ $now =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo "cannot read latest in the storage; the files of $TAG stand there, and the draft of $TAG stays unpublished: delete it on the page of releases, then run this job again" >&2
+              exit 1
+            }
+            newest=$(printf '%s\n' "$now" "$TAG" | sort -V | tail -n 1)
+            [ "$newest" = "$TAG" ] || { echo "latest stays $now, newer than $TAG"; MAKE_LATEST=false; }
+          fi
           # make_latest again as the draft is published: a draft is never
           # latest, so GitHub decides it then.
-          curl -fsS "${auth[@]}" -X PATCH "$api/releases/$id" -d "{\"draft\": false, \"make_latest\": \"$MAKE_LATEST\"}" >/dev/null
+          same "the files of $TAG stand in the storage, where latest may name it, and the draft of $TAG stays unpublished: delete it on the page of releases, then run this job again when the tag names that commit, or tag the next version"
+          github -f "${json[@]}" -X PATCH "$api/releases/$id" -d "{\"draft\": false, \"make_latest\": \"$MAKE_LATEST\"}" >/dev/null
           echo "published $TAG"

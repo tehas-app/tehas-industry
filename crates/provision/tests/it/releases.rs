@@ -14,7 +14,7 @@ use provision::layout::Layout;
 use provision::releases::{
     Proof, ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, child_credentials,
     child_credentials_of, code_hosts, commit_of, download_release, download_release_as,
-    files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any,
+    files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any_as,
     release_rows, resolve_ref, shown_to_stranger, stranger_site,
 };
 use sha2::Digest;
@@ -154,7 +154,10 @@ fn a_draft_release_is_no_release() {
         &[("tehas.tar.gz", b"the tarball")],
     );
     let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
-    assert_eq!(release_files_if_any(&site, "acme/w", "v1.0.0"), Ok(None));
+    assert_eq!(
+        release_files_if_any_as(&site, Actor::Anonymous, "acme/w", "v1.0.0"),
+        Ok(None)
+    );
     let dir = TestDir::new("provision-draft");
     let e = download_release(&site, "acme/w", "v1.0.0", &[], &dir)
         .unwrap_err()
@@ -769,7 +772,7 @@ fn told_by(git: &str, env: &[(&str, &str)]) -> (String, Vec<String>) {
     let (at, saw) = (d.path().join("git"), d.path().join("saw"));
     std::fs::write(
         &at,
-        format!("#!/bin/sh\nenv | grep '^GIT_' | sort > \"${SAW}\"\n{git}\n"),
+        format!("#!/bin/sh\nenv > \"${SAW}\" || exit 1\n{git}\n"),
     )
     .unwrap();
     std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -788,8 +791,13 @@ fn told_by(git: &str, env: &[(&str, &str)]) -> (String, Vec<String>) {
         .lines()
         .find_map(|l| l.strip_prefix("answer: "))
         .unwrap_or_else(|| panic!("{said}"));
+    // Chosen and put in order here: what the script starts has git's bound on
+    // memory, and a tool with a thread for each core may not start under it.
     let saw = std::fs::read_to_string(saw).unwrap();
-    (answer.to_owned(), saw.lines().map(str::to_owned).collect())
+    let its = saw.lines().filter(|l| l.starts_with("GIT_"));
+    let mut its: Vec<String> = its.map(str::to_owned).collect();
+    its.sort();
+    (answer.to_owned(), its)
 }
 
 /// The git that tells a stranger a tag has the `GIT_` variables industry
@@ -810,7 +818,7 @@ fn no_git_variable_of_the_caller_reaches_a_strangers_git() {
     assert_eq!(
         saw,
         [
-            "GIT_ASKPASS=/bin/false",
+            "GIT_ASKPASS=",
             "GIT_CONFIG_GLOBAL=/dev/null",
             "GIT_CONFIG_NOSYSTEM=1",
             "GIT_TERMINAL_PROMPT=0",
@@ -829,7 +837,7 @@ fn a_long_answer_of_a_strangers_git_is_refused() {
         &[],
     );
     assert!(
-        answer.contains("git: its answer was longer than the 65536 bytes"),
+        answer.contains(": its answer was longer than the 65536 bytes"),
         "{answer}"
     );
 }

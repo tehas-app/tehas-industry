@@ -19,6 +19,7 @@
 //! What a factory prints is `factory-api`'s.
 
 pub mod alerts;
+mod annex_doors;
 pub mod disk;
 pub mod events;
 mod hold;
@@ -34,11 +35,12 @@ mod who;
 /// from `api/versions.toml` at build time: the one table of what industry
 /// serves (docs/specs/2026-12-01-ui-layer.md, section 11). Industry says
 /// it in `industry status --json` under `apis` and in the `x-industry-apis`
-/// header of each `/annex/obeya/*` answer. Within a major an API only adds;
+/// header of each `/annex/<name>/*` answer. Within a major an API only adds;
 /// `cargo xtask api-versions` keeps a record per version under
 /// `api/versions/`, and the xtask's tests hold the code to them.
 pub const SERVED_APIS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/served_apis.rs"));
 
+pub use annex_doors::{SHUT_DOORS_FILE, ShutDoors, shut_doors};
 pub use hold::Hold;
 pub use line::Line;
 pub use liveness::{Alert, Beat, Part};

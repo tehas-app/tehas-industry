@@ -30,12 +30,12 @@ use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force,
     GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
-    Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run,
-    Said, Secret, Sent, Size, Status, Target, UserName, Version,
+    Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, Run,
+    Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
 };
 use crate::machines::{
-    LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND, PROGRAM_PUSH_BOUND,
-    PUSH_BOUND, RESIZE_BOUND, WriteBound,
+    DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND,
+    PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, WriteBound, put_bound,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -93,6 +93,10 @@ impl What {
 /// The hold note's words, as `hold` says them.
 fn note_what(m: &MachineName, n: Note, verb: &str) -> What {
     match n {
+        Note::Annex => What::both(format!(
+            "whose container {} is: {PROGRAM} config {verb}",
+            m.as_str()
+        )),
         Note::Hold => What::both(format!("the hold note: {PROGRAM} config {verb}")),
         Note::Drain if verb == "get" => What::none(),
         Note::Drain => What::both(format!(
@@ -107,6 +111,29 @@ fn note_what(m: &MachineName, n: Note, verb: &str) -> What {
 
 fn invalid(text: &str) -> Fault {
     Fault::Refused(Refusal::Invalid, Said::new(text))
+}
+
+/// A step on a factory's files in `t` that waited for another one until its
+/// own time was nearly over.
+fn held(t: &Target) -> Fault {
+    Fault::Refused(
+        Refusal::Held,
+        Said::new(&format!(
+            "another step on these files has not ended on {}",
+            t.name()
+        )),
+    )
+}
+
+/// A run that was refused in `t` while a `tehas setup` is at work there.
+fn setup_at_work(t: &Target) -> Fault {
+    Fault::Refused(
+        Refusal::Setup,
+        Said::new(&format!(
+            "a `tehas setup` that an earlier run began is still at work in {}",
+            t.name()
+        )),
+    )
 }
 
 /// A write's lack of an answer names the bound it was carried within by the
@@ -129,7 +156,7 @@ fn named(f: Fault, b: WriteBound) -> Fault {
 }
 
 /// How a run is carried, from what it keeps, its input and its bound.
-fn how(run: &Run) -> Result<How, Fault> {
+fn how(run: &Run, fed: bool) -> Result<How, Fault> {
     let ask = |d: Duration, within: How, plain: How| {
         if d == crate::create::ASK_BOUND {
             plain
@@ -138,7 +165,7 @@ fn how(run: &Run) -> Result<How, Fault> {
         }
     };
     let Bound::Within(d) = run.within;
-    match (run.stdin.is_some(), run.keep) {
+    match (fed, run.keep) {
         (true, Keep::FirstLine) => Ok(ask(d, How::InputWithin(d), How::Input)),
         (false, Keep::FirstLine) => Ok(ask(d, How::AskWithin(d), How::Ask)),
         (false, Keep::UpTo(cap)) => Ok(How::AskUpTo(d, cap)),
@@ -195,11 +222,11 @@ impl<T: Transport> IncusMachines<T> {
         op: Op,
         what: &What,
         line: &Line,
-        stdin: Option<&Secret>,
+        stdin: Option<&[u8]>,
         how: How,
     ) -> Got<Output> {
         self.t
-            .call(line, stdin.map(|s| s.expose().as_bytes()), how)
+            .call(line, stdin, how)
             .map_err(|e| classify::io(op, &e, how.bound(), what.io.as_deref()))
     }
 
@@ -216,7 +243,7 @@ impl<T: Transport> IncusMachines<T> {
         stdin: Option<&Secret>,
         how: How,
     ) -> Got<Output> {
-        let out = self.answer(op, what, line, stdin, how)?;
+        let out = self.answer(op, what, line, stdin.map(|s| s.expose().as_bytes()), how)?;
         if out.ok() {
             Ok(out)
         } else {
@@ -228,6 +255,20 @@ impl<T: Transport> IncusMachines<T> {
         self.must(op, what, line, None, how).map(|_| ())
     }
 
+    /// A write that may wait in `t` for another step on the same files.
+    fn write_alone(&self, t: &Target, alone: bool, out: Got<Output>) -> Did {
+        let out = out?;
+        match out.status {
+            Some(0) => Ok(()),
+            Some(argv::HELD) if alone => Err(held(t)),
+            Some(c) if alone && TIMED_OUT.contains(&c) => Err(Fault::Refused(
+                Refusal::Invalid,
+                Said::new("ended by its limit"),
+            )),
+            _ => Err(What::none().failed(&out)),
+        }
+    }
+
     /// A write that streams, within a bound of its own.
     fn write(&self, op: Op, line: &Line, b: WriteBound) -> Did {
         let how = How::RunWithin(b.within);
@@ -237,13 +278,26 @@ impl<T: Transport> IncusMachines<T> {
 
     /// A run in a machine: a guest that exits non-zero is an answer, Incus
     /// refusing the exec is not.
-    fn ran(&self, op: Op, line: Option<Line>, run: &Run) -> Got<Ran> {
+    fn ran(
+        &self,
+        op: Op,
+        t: &Target,
+        line: Option<Line>,
+        run: &Run,
+        input: Option<&[u8]>,
+    ) -> Got<Ran> {
         let line = line.ok_or_else(|| invalid("a limit in the machine is at least one second"))?;
-        let how = how(run)?;
+        let how = how(run, input.is_some())?;
         let what = What::none();
-        let out = self.answer(op, &what, &line, run.stdin.as_ref(), how)?;
+        let out = self.answer(op, &what, &line, input, how)?;
         if let Some(fault) = classify::exec_refused(&out, None) {
             return Err(fault);
+        }
+        if run.alone && out.status == Some(argv::HELD) {
+            return Err(held(t));
+        }
+        if run.setup.is_some() && out.status == Some(argv::SETUP_HELD) {
+            return Err(setup_at_work(t));
         }
         let ended = match out.status {
             Some(c) if run.guest_limit.is_some() && TIMED_OUT.contains(&c) => Ended::GuestLimit,
@@ -414,8 +468,9 @@ impl<T: Transport> Machines for IncusMachines<T> {
             Op::Delete,
             &what,
             &argv::delete(&self.project, t.name(), force),
-            How::Ask,
+            How::AskWithin(DELETE_BOUND.within),
         )
+        .map_err(|f| named(f, DELETE_BOUND))
     }
 
     fn wait_booted(&self, t: &Target, limit: Duration, seen: &mut dyn FnMut(&str)) -> Got<Boot> {
@@ -528,6 +583,62 @@ impl<T: Transport> Machines for IncusMachines<T> {
         Ok(was)
     }
 
+    fn stop_hard(&self, t: &Target) -> Did {
+        let n = t.name();
+        let clean = argv::stop_within(&self.project, n, SHUTDOWN.as_secs());
+        if self.write(Op::Stop, &clean, STOP_BOUND).is_ok() {
+            return Ok(());
+        }
+        let line = argv::stop_forced(&self.project, n);
+        // Asked, as what it says is read: it may have stopped by itself since.
+        let how = How::AskWithin(STOP_BOUND.within);
+        let what = What::exit(format!("{PROGRAM} stop --force"));
+        let out = self.answer(Op::Stop, &what, &line, None, how)?;
+        if out.ok() || classify::already(&out) {
+            return Ok(());
+        }
+        Err(what.failed(&out))
+    }
+
+    fn unplug(&self, t: &Target) -> Got<bool> {
+        let n = t.name();
+        let kind = self.device(n, argv::DEVICE_KIND)?;
+        if kind.as_deref() == Some(argv::NO_DEVICE) {
+            return Ok(false);
+        }
+        // With its own card out it has the profile's, until the next line. One
+        // that was cut off here is finished by the next call.
+        if kind.is_some() {
+            let line = argv::device_remove(&self.project, n);
+            self.write(Op::SetNic, &line, NIC_BOUND)?;
+        }
+        let line = argv::device_none(&self.project, n);
+        self.write(Op::SetNic, &line, NIC_BOUND)?;
+        Ok(true)
+    }
+
+    fn plug_in(&self, t: &Target) -> Got<bool> {
+        let n = t.name();
+        if self.device(n, argv::DEVICE_KIND)?.as_deref() != Some(argv::NO_DEVICE) {
+            return Ok(false);
+        }
+        let line = argv::device_remove(&self.project, n);
+        self.write(Op::SetNic, &line, NIC_BOUND)?;
+        Ok(true)
+    }
+
+    fn annexes(&self) -> Got<Vec<Service>> {
+        let out = self.ask(Op::State, &What::none(), &argv::annexes(&self.project))?;
+        if !out.ok() {
+            return Err(classify::list_failed(&out));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().split_once(','))
+            .filter_map(|(name, mark)| Service::launched_for(name, mark))
+            .collect())
+    }
+
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {
         let what = note_what(m, n, "get");
         let line = argv::note_get(&self.project, m.as_str(), n);
@@ -555,7 +666,27 @@ impl<T: Transport> Machines for IncusMachines<T> {
     }
 
     fn exec(&self, t: &Target, run: &Run) -> Got<Ran> {
-        self.ran(Op::Exec, argv::exec(&self.project, t.name(), run), run)
+        let input = run.stdin.as_ref().map(|s| s.expose().as_bytes());
+        self.ran(
+            Op::Exec,
+            t,
+            argv::exec(&self.project, t.name(), run),
+            run,
+            input,
+        )
+    }
+
+    fn exec_with(&self, t: &Target, run: &Run, input: &[u8]) -> Got<Ran> {
+        if run.stdin.is_some() {
+            return Err(invalid("a run is given one input"));
+        }
+        self.ran(
+            Op::Exec,
+            t,
+            argv::exec(&self.project, t.name(), run),
+            run,
+            Some(input),
+        )
     }
 
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
@@ -564,21 +695,38 @@ impl<T: Transport> Machines for IncusMachines<T> {
         }
         self.ran(
             Op::RunFed,
+            t,
             argv::run_fed(&self.project, feed, t.name(), run),
             run,
+            None,
         )
     }
 
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
         let line = argv::push(&self.project, t.name(), from, to, tree)
             .ok_or_else(|| invalid("a push is root's, or a user's with a mode"))?;
-        self.write(Op::Push, &line, PUSH_BOUND)
+        let how = How::RunWithin(PUSH_BOUND.within);
+        let out = self.answer(Op::Push, &What::none(), &line, None, how);
+        let out = out.map_err(|f| named(f, PUSH_BOUND))?;
+        if to.after_setup && out.status == Some(argv::SETUP_HELD) {
+            return Err(setup_at_work(t));
+        }
+        self.write_alone(t, to.alone, Ok(out))
     }
 
     fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did {
-        let line = argv::put(&self.project, t.name(), to);
-        self.must(Op::Put, &What::none(), &line, Some(body), How::Input)
-            .map(|_| ())
+        let line = argv::put(&self.project, t.name(), to, body.expose().len());
+        let what = What::none();
+        let body = Some(body.expose().as_bytes());
+        let out = match put_bound(t, &to.owner) {
+            Some(b) => {
+                let how = How::InputWithin(b.within);
+                self.answer(Op::Put, &what, &line, body, how)
+                    .map_err(|f| named(f, b))
+            }
+            None => self.answer(Op::Put, &what, &line, body, How::Input),
+        };
+        self.write_alone(t, to.alone, out)
     }
 
     fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {
@@ -686,7 +834,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         })
     }
 
-    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
+    fn root_disk(&self, m: &MachineName) -> Got<RootDisk> {
         // As the disk guard words it: the program in front of an error that
         // kept it from answering, and a failed answer as it is.
         let what = What {
@@ -704,7 +852,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
                 said: Said::new("not UTF-8"),
             });
         }
-        classify::root_usage(&out.stdout).map_err(|e| what.unread(Op::RootDiskUsed, &e))
+        classify::root_disk(&out.stdout).map_err(|e| what.unread(Op::RootDiskUsed, &e))
     }
 }
 

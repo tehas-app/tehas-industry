@@ -505,16 +505,17 @@ const WHOLE_TEXT: Depth = Depth::Last {
 /// Whether `bp`'s body is ours to trust, by the rule `find_marked` keeps
 /// (the lead's ruling on I4 slice 21): written by the factory's own account
 /// and unedited, or last edited by it or by an account whose standing on
-/// the project is Triage or higher. Anyone else's edit, or one GitHub
-/// names no standing of, makes it not ours; any other failure to read a
-/// standing is the answer.
+/// the project is Triage or higher. Unedited is a body with neither an
+/// editor nor a time of its last edit: an edit whose editor nobody names
+/// makes it not ours. So does anyone else's edit, or one GitHub names no
+/// standing of; any other failure to read a standing is the answer.
 fn vouched(bp: &Blueprint, who: &mut dyn Identity) -> Got<bool> {
     let ours = |a: &tehas_ports::Account| a.kind == AccountKind::Ours;
     if !bp.author.as_ref().is_some_and(ours) {
         return Ok(false);
     }
     match &bp.editor {
-        None => Ok(true),
+        None => Ok(bp.edited.is_none()),
         Some(e) if ours(e) => Ok(true),
         Some(e) => match &e.id {
             None => Ok(false),
@@ -953,6 +954,36 @@ mod tests {
     }
 
     const FP: &str = "55e9e1dd33558317";
+
+    /// A body of ours with a time of its last edit and no editor was edited
+    /// by somebody nobody names: not ours. With neither it is unedited, and
+    /// with an editor of Triage standing it stays ours.
+    #[test]
+    fn an_edit_by_nobody_named_is_not_ours() {
+        use tehas_ports::Caller;
+        use tehas_ports::fake::{FakeSite, World};
+        let key = TicketKey::Number(NonZeroU64::new(7).unwrap());
+        let w = World::new()
+            .named("o/shop")
+            .with_account("triager", AccountKind::Person, Standing::Triage)
+            .ticket(7, |t| t.title("filed").text("the text"));
+        let site = FakeSite::new(&w);
+        let read = || {
+            let no = BlueprintNo::new(7).unwrap();
+            let mut b = site.blueprints(&by(), Caller::new("test")).unwrap();
+            b.blueprint(no, WHOLE_TEXT).unwrap()
+        };
+        let mut who = site.identity(&by(), Caller::new("test")).unwrap();
+        let unedited = read();
+        assert!(unedited.editor.is_none() && unedited.edited.is_none());
+        assert_eq!(vouched(&unedited, &mut *who), Ok(true), "unedited");
+        w.edit_elsewhere(&key, "the text", "triager");
+        let mut edited = read();
+        assert!(edited.editor.is_some() && edited.edited.is_some());
+        assert_eq!(vouched(&edited, &mut *who), Ok(true), "by a triager");
+        edited.editor = None;
+        assert_eq!(vouched(&edited, &mut *who), Ok(false), "by nobody named");
+    }
 
     #[test]
     fn the_marker_is_oms_found_by_its_fingerprint() {

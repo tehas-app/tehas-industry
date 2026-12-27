@@ -39,7 +39,10 @@ use tehas_ports as p;
 
 use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Frame, Item, Kind};
-use crate::lend::{handle_of, links_of, person_of, serves_person, Desk, RENEW};
+use crate::lend::{
+    handle_of, links_of, opens_person, person_of, serves_person, Desk, PERSON_OPEN, RENEW,
+    SESSION_CALLER,
+};
 use crate::operator;
 use crate::record;
 use crate::room;
@@ -49,9 +52,9 @@ use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 use crate::words::{dns_name, unservable, Cause, Fault, Keys, Stamp};
 
-/// The host's wall clock, seconds since the epoch: the component keeps no
-/// clock of its own, so the call's deadline is read here and in the shim.
-fn now_secs() -> i64 {
+/// The host's wall clock, seconds since the epoch, for the whole crate: the
+/// component keeps none (10.2, "time is call input"), so the host reads it.
+pub(crate) fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
@@ -116,12 +119,13 @@ fn stamp_of(body: &Body, serve: sockets::Serve) -> Result<Stamp, p::Outcome> {
                 .ok_or_else(invalid)?,
         ),
     };
+    let port = body.text("port").and_then(Port::parse);
     let resolved = match body.get("resolved") {
         None => Vec::new(),
         Some(item) => resolved_of(&item).ok_or_else(invalid)?,
     };
-    match serve {
-        sockets::Serve::Caller(socket) => {
+    match serve.caller() {
+        Some(socket) => {
             let writes = sockets::serves(socket, Port::TicketWrites);
             if !writes
                 && scope.is_some_and(|scope| !matches!(scope, p::Scope::Read | p::Scope::Files))
@@ -132,7 +136,7 @@ fn stamp_of(body: &Body, serve: sockets::Serve) -> Result<Stamp, p::Outcome> {
         // The agent's two words are held at the reading of the frame,
         // before any credential of it is read; the stamp keeps what
         // passed, and nothing else ever becomes one.
-        sockets::Serve::Agent => {
+        None => {
             if scope.is_some_and(|scope| !matches!(scope, p::Scope::Agent | p::Scope::Read)) {
                 return Err(p::Outcome::Forbidden);
             }
@@ -141,6 +145,7 @@ fn stamp_of(body: &Body, serve: sockets::Serve) -> Result<Stamp, p::Outcome> {
     Ok(Stamp {
         request,
         scope,
+        port,
         resolved,
     })
 }
@@ -190,6 +195,7 @@ enum Open {
     CodeHostWrites(Box<dyn p::CodeHostWrites + Send>),
     Identity(Box<dyn p::Identity + Send>),
     Board(Box<dyn p::Board + Send>),
+    Runs(Box<dyn p::Runs + Send>),
 }
 
 impl Open {
@@ -203,6 +209,7 @@ impl Open {
             Open::CodeHostWrites(_) => Port::CodeHostWrites,
             Open::Identity(_) => Port::Identity,
             Open::Board(_) => Port::Board,
+            Open::Runs(_) => Port::Runs,
         }
     }
 }
@@ -225,7 +232,14 @@ fn held_to(by: &p::Actor, on: &mut Open, method: &str, a: &Item) -> Result<(), p
             let (access,): (p::Access,) = arg(a)?;
             access != p::Access::Push || scopes::pushes(by)
         }
-        (Port::CodeHostWrites, "merge") if scopes::merges_its_own_alone(by) => its_own(on, a)?,
+        (Port::CodeHostWrites, "merge") if scopes::merges_its_own_alone(by) => {
+            let (no, _, _): (p::ChangeNo, p::CommitId, p::MergeHow) = arg(a)?;
+            its_own(on, no)?
+        }
+        (Port::CodeHostWrites, "merge-as") if scopes::merges_its_own_alone(by) => {
+            let (no, ..): MergeAs = arg(a)?;
+            its_own_as(on, no)?
+        }
         _ if !scopes::text_alone(by) => true,
         (Port::TicketWrites, "file") => {
             let (new,): (p::NewTicket,) = arg(a)?;
@@ -272,15 +286,37 @@ fn held_to(by: &p::Actor, on: &mut Open, method: &str, a: &Item) -> Result<(), p
     }
 }
 
-/// Whether a merge is of a change the factory's own account opened: the
-/// change is read first, and one whose reading fails is not merged.
-fn its_own(on: &mut Open, a: &Item) -> Result<bool, p::Outcome> {
+/// The arguments of `merge-as`: the change, the head pin, the base
+/// it was checked against, the way, the subject where one is given, and whether the head is dropped.
+type MergeAs = (
+    p::ChangeNo,
+    p::CommitId,
+    p::Branch,
+    p::MergeHow,
+    Option<String>,
+    bool,
+);
+
+/// Whether a merge of change `no` is of a change the factory's own account
+/// opened: the change is read first, and one whose reading fails is not
+/// merged.
+fn its_own(on: &mut Open, no: p::ChangeNo) -> Result<bool, p::Outcome> {
     let Open::CodeHostWrites(h) = on else {
         return Ok(false);
     };
-    let (no, _, _): (p::ChangeNo, p::CommitId, p::MergeHow) = arg(a)?;
     let author = h.change(no, p::ALL_MAX)?.digest.author;
     Ok(author.is_some_and(|who| who.kind == p::AccountKind::Ours))
+}
+
+/// `its_own` of a merge-as: the handle is asked first whether it can
+/// merge so at all, and one that cannot, as a component of the older
+/// minor, answers its refusal before the change is read, so nothing
+/// reaches the site.
+fn its_own_as(on: &mut Open, no: p::ChangeNo) -> Result<bool, p::Outcome> {
+    if let Open::CodeHostWrites(h) = on {
+        h.merges_as()?;
+    }
+    its_own(on, no)
 }
 
 /// A call's answer: the end's item, and the bytes of a stream sent before
@@ -301,7 +337,7 @@ fn fitting(call: u64, item: Item, cause: Option<Cause>) -> Result<Body, p::Outco
     let mut entries = vec![("ok".to_string(), item)];
     // What a part of the answer could not be read for, where the cure is the
     // upstream's: a caller that does not know it passes it over.
-    if let Some(cause) = cause.filter(|c| *c == Cause::Query) {
+    if let Some(cause) = cause.filter(|c| c.of_a_query()) {
         entries.push(("cause".to_string(), Item::Text(cause.to_string())));
     }
     let frame = Frame {
@@ -316,6 +352,30 @@ fn fitting(call: u64, item: Item, cause: Option<Cause>) -> Result<Body, p::Outco
         return Err(p::Outcome::Unread(p::Unread::Cut));
     }
     Ok(frame.body)
+}
+
+/// `answer`, or the forbidden end where it is a failure and the upstream
+/// does not know the call's scope word: the cause rides on such an end
+/// alone, and tells the caller that no grant is missing. The end says that
+/// nothing was sent, so a failure that may have been sent stays what it is.
+fn unserved(answer: Answer, cause: Option<Cause>) -> Answer {
+    let unsent = |item: &Item| {
+        failed(item).is_some_and(|why| {
+            !matches!(
+                why,
+                p::Outcome::Unavailable {
+                    sent: p::Sent::Maybe,
+                    ..
+                } | p::Outcome::Unread(_)
+            )
+        })
+    };
+    match answer {
+        Ok((item, _)) if cause == Some(Cause::ScopeNotServed) && unsent(&item) => {
+            Err(p::Outcome::Forbidden)
+        }
+        answer => answer,
+    }
 }
 
 /// A method's own return, whole, as the end's item, or `Unread(Cut)` where
@@ -589,6 +649,14 @@ fn tickets(h: &mut dyn p::Tickets, method: &str, a: &Item) -> Answer {
             out(&h.find_marked(&mark, &kind, &key, open))
         }
         "kinds" => out(&h.kinds()),
+        "parts-since" => {
+            let (keys,): (Vec<p::TicketKey>,) = arg(a)?;
+            out(&h.parts_since(&keys))
+        }
+        "label-names" => {
+            let (bound,): (p::Bound,) = arg(a)?;
+            out(&h.label_names(bound))
+        }
         "marks" => {
             let (bound,) = arg(a)?;
             out(&h.marks(bound))
@@ -704,6 +772,7 @@ fn blueprints(
     stream: Option<&mut StreamOut<'_, '_>>,
 ) -> Answer {
     match method {
+        "untold" => out(&h.untold()),
         "blueprint" => {
             let (no, depth): (p::BlueprintNo, p::Depth) = arg(a)?;
             out(&h.blueprint(no, depth))
@@ -800,6 +869,7 @@ fn code_host(
     stream: Option<&mut StreamOut<'_, '_>>,
 ) -> Answer {
     match method {
+        "untold" => out(&h.untold()),
         "facts" => out(&h.facts()),
         "branch" => {
             let (name,): (p::Branch,) = arg(a)?;
@@ -897,6 +967,11 @@ fn code_host(
             // (10.2), and no secret crosses the socket.
             out(&h.remote(access).map(|remote| remote.url))
         }
+        "diff" => {
+            let (no, limit): (p::ChangeNo, u64) = arg(a)?;
+            streamed(stream, |into| h.diff(no, limit, into))
+        }
+        "merge-ways" => out(&h.merge_ways()),
         _ => cites(h, method, a),
     }
 }
@@ -950,6 +1025,14 @@ fn code_host_writes(
             let (name, at): (p::TagName, p::CommitId) = arg(a)?;
             out(&h.tag(&name, &at))
         }
+        "set-draft" => {
+            let (no, draft): (p::ChangeNo, bool) = arg(a)?;
+            out(&h.set_draft(no, draft))
+        }
+        "merge-as" => {
+            let (no, head, base, how, subject, drop_head): MergeAs = arg(a)?;
+            out(&h.merge_as(no, &head, &base, how, subject.as_deref(), drop_head))
+        }
         _ => code_host(h, method, a, stream),
     }
 }
@@ -978,6 +1061,22 @@ fn identity(h: &mut dyn p::Identity, method: &str, a: &Item) -> Answer {
     }
 }
 
+/// The runs handle's reads: a page of the newest runs a filter takes, of
+/// at least one, and one run by its number. Nothing here writes.
+fn runs(h: &mut dyn p::Runs, method: &str, a: &Item) -> Answer {
+    match method {
+        "recent" => {
+            let (filter, first): (p::RunFilter, std::num::NonZeroU32) = arg(a)?;
+            out(&h.recent(&filter, first))
+        }
+        "run" => {
+            let (id,): (p::RunId,) = arg(a)?;
+            out(&h.run(id))
+        }
+        _ => reports(h, method),
+    }
+}
+
 fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
     match method {
         "open-work" => {
@@ -987,6 +1086,10 @@ fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
         "work-item" => {
             let (key, ask): (p::TicketKey, p::BoardAsk) = arg(a)?;
             out(&h.work_item(&key, &ask))
+        }
+        "work-items" => {
+            let (keys, ask): (Vec<p::TicketKey>, p::BoardAsk) = arg(a)?;
+            out(&h.work_items(&keys, &ask))
         }
         "closed-work" => {
             let (ask, since, bound): (p::BoardAsk, p::At, p::Bound) = arg(a)?;
@@ -1044,6 +1147,8 @@ struct Peer<'a> {
     /// a person's credential on one of these alone, so the socket can
     /// refuse a borrowed credential before anything runs.
     persons: BTreeSet<u64>,
+    /// Those of them a dev session's supervisor opened ([`SESSION_CALLER`]).
+    sessions: BTreeSet<u64>,
     /// The handle the call in flight runs on, and its port: it stands
     /// out of `open` for the length of the call, so that a stream's line
     /// can reach the peer, and a drop of it read mid call must still be
@@ -1189,12 +1294,29 @@ impl Peer<'_> {
         self.stream_broke = false;
         let answer = self.answer(body, call);
         let cause = self.desk.close();
-        (answer, cause)
+        (self.said_to_a_session(body, answer), cause)
+    }
+
+    /// A failed call that the host's rule of a person's call refused whole,
+    /// as the container of a person's session hears it: not served, where
+    /// the component can only say that its input was not valid. Every
+    /// other caller of a person's call hears the component's own word.
+    fn said_to_a_session(&self, body: &Body, answer: Answer) -> Answer {
+        let handle = body.int("handle").and_then(|n| u64::try_from(n).ok());
+        let session = handle.is_some_and(|n| self.sessions.contains(&n));
+        let no = match &answer {
+            Ok((item, _)) => failed(item).is_some(),
+            Err(_) => true,
+        };
+        if session && no && self.desk.person_refused() {
+            return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+        }
+        answer
     }
 
     /// A frame that carries a person's credential is judged whole before
     /// anything of the call runs: it comes on the console socket alone,
-    /// and it asks one of the thirteen methods a person serves, or the
+    /// and it asks one of the methods a person serves, or the
     /// open of a handle on a port of that list. An open names no handle yet; a
     /// call names one this connection opened as a person, and no other:
     /// a handle that is not one is not what was agreed. Another socket,
@@ -1206,13 +1328,17 @@ impl Peer<'_> {
             .and_then(Port::parse)
             .ok_or_else(invalid)?;
         let method = body.text("method").unwrap_or_default();
-        if self.socket != sockets::Serve::Caller(Socket::Console) {
+        if self.socket.caller() != Some(Socket::Console) {
             return Err(p::Outcome::Forbidden);
         }
-        if !serves_person(port.name(), method) {
-            return Err(p::Outcome::Forbidden);
-        }
-        if method != crate::lend::PERSON_OPEN {
+        if method == PERSON_OPEN {
+            if !opens_person(port.name()) {
+                return Err(p::Outcome::Forbidden);
+            }
+        } else {
+            if !serves_person(port.name(), method) {
+                return Err(p::Outcome::Forbidden);
+            }
             let handle = body
                 .int("handle")
                 .and_then(|n| u64::try_from(n).ok())
@@ -1270,6 +1396,7 @@ impl Peer<'_> {
         if let Some(handle) = self.held(body) {
             self.open.remove(&handle);
             self.persons.remove(&handle);
+            self.sessions.remove(&handle);
         }
     }
 
@@ -1278,6 +1405,7 @@ impl Peer<'_> {
         for handle in std::mem::take(&mut self.later) {
             self.open.remove(&handle);
             self.persons.remove(&handle);
+            self.sessions.remove(&handle);
         }
     }
 
@@ -1403,6 +1531,7 @@ impl Peer<'_> {
                 }
                 Open::Identity(h) => identity(h.as_mut(), &method, &args),
                 Open::Board(h) => board(h.as_mut(), &method, &args),
+                Open::Runs(h) => runs(h.as_mut(), &method, &args),
             }
         }));
         self.in_call = None;
@@ -1426,7 +1555,7 @@ impl Peer<'_> {
         let refused = |r| Err(p::Outcome::Refused(r));
         // The agent's socket holds no answer to the credential port: the
         // port is not its table's, and the host gives this peer no desk.
-        let sockets::Serve::Caller(socket) = self.socket else {
+        let Some(socket) = self.socket.caller() else {
             return Err(p::Outcome::Forbidden);
         };
         let Some(host) = self.credential else {
@@ -1588,6 +1717,7 @@ impl Peer<'_> {
             Port::CodeHostWrites => Open::CodeHostWrites(site.code_host_writes(&by, caller)?),
             Port::Identity => Open::Identity(site.identity(&by, caller)?),
             Port::Board => Open::Board(site.board(&by, caller)?),
+            Port::Runs => Open::Runs(site.runs(&by, caller)?),
             Port::Site | Port::Mint | Port::Credential => {
                 return Err(p::Outcome::Refused(p::Refusal::Unsupported))
             }
@@ -1596,6 +1726,9 @@ impl Peer<'_> {
         self.next += 1;
         if matches!(by, p::Actor::Person(_)) {
             self.persons.insert(handle);
+            if caller == p::Caller::new(SESSION_CALLER) {
+                self.sessions.insert(handle);
+            }
         }
         self.open.insert(handle, Opened { by, on: open });
         Ok((Item::Int(handle as i64), Vec::new()))
@@ -1646,9 +1779,31 @@ pub fn answer_credentials(
     );
 }
 
+/// As [`answer_credentials`], on the one socket of a child host: its
+/// caller is the command that started it, which reads whole lists on
+/// whichever socket the child bound ([`sockets::Serve::Child`]). The
+/// service never answers by this.
+pub fn answer_child(
+    stream: UnixStream,
+    socket: Socket,
+    site: &dyn p::Site,
+    desk: &Desk,
+    mint: Option<&dyn crate::credential::Minter>,
+    credential: Option<&dyn crate::credential::CredentialHost>,
+) {
+    answer_at(
+        stream,
+        sockets::Serve::Child(socket),
+        site,
+        desk,
+        mint,
+        credential,
+    );
+}
+
 /// Answer one agent connection: the socket the host binds in the folder
-/// of the agent's own where the unit names the agent's uid, and whose
-/// peer check admits that uid and root alone. The connection is given no
+/// of the agent's own where the unit names the agent's uids, and whose
+/// peer check admits those and root alone. The connection is given no
 /// minter and no credential answer: the agent's socket serves neither
 /// port, on any frame, and holds no mint or credential material of its
 /// own. The scope words it knows are the agent's two, held before any
@@ -1678,6 +1833,7 @@ fn answer_at(
         stamp: None,
         open: HashMap::new(),
         persons: BTreeSet::new(),
+        sessions: BTreeSet::new(),
         in_call: None,
         next: 0,
         later: BTreeSet::new(),
@@ -1710,6 +1866,7 @@ impl Peer<'_> {
             let metered = self.record.as_ref().map(|_| meter_sum(self.site));
             let room = room::Open::on(self.socket);
             let (answer, cause) = self.lent(call, &frame.body);
+            let answer = unserved(answer, cause);
             // What the record says of an answer is read before its item goes
             // into the frame.
             let answer = answer.and_then(|(item, bytes)| {
@@ -1746,14 +1903,14 @@ impl Peer<'_> {
                     // had yet, and the cause names the industry beside
                     // the host as the thing to upgrade. A reader that
                     // does not know the cause passes over it. A
-                    // forbidden end carries the two causes that refuse
+                    // forbidden end carries the causes that refuse
                     // the ask, which say what a person has to change.
                     let cause = cause
                         .filter(|c| match &outcome {
                             p::Outcome::Unavailable { .. } => true,
                             p::Outcome::Forbidden => c.refuses(),
                             p::Outcome::Refused(p::Refusal::Unsupported) => *c == Cause::NotServed,
-                            p::Outcome::Unread(_) => *c == Cause::Query,
+                            p::Outcome::Unread(_) => c.of_a_query(),
                             _ => false,
                         })
                         .map(|c| c.to_string());
@@ -1983,6 +2140,9 @@ impl p::Site for ServedSite {
     fn board(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
         self.site.board(by, c)
     }
+    fn runs(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Runs + Send>> {
+        self.site.runs(by, c)
+    }
     fn meter(&self) -> Vec<p::MeterRow> {
         self.site.meter()
     }
@@ -2039,6 +2199,8 @@ fn accept(
                 std::thread::spawn(move || {
                     let desk = Desk::new(RENEW);
                     let site = make(&desk);
+                    #[cfg(any(feature = "test-ports", test))]
+                    SERVING.with(|s| *s.borrow_mut() = Some(desk.clone()));
                     // A served socket answers what its table promises, so
                     // the builds that read their sockets' port sets wire
                     // the laws' credential host; the others answer the
@@ -2069,6 +2231,30 @@ fn accept(
             Err(_) => return,
         }
     }
+}
+
+#[cfg(any(feature = "test-ports", test))]
+thread_local! {
+    /// The desk of the connection this thread serves.
+    static SERVING: std::cell::RefCell<Option<Desk>> = const { std::cell::RefCell::new(None) };
+}
+
+/// For a law: `site` behind an industry that does not know the query of `op`,
+/// each call of it ended as the gate ends it, with the cause beside it.
+#[cfg(any(feature = "test-ports", test))]
+pub fn not_knowing(
+    site: p::fake::Faulty<p::fake::FakeSite>,
+    op: p::fake::Op,
+) -> p::fake::Faulty<p::fake::FakeSite> {
+    let met = |_: &p::fake::World| {
+        SERVING.with(|desk| {
+            if let Some(mut desk) = desk.borrow().clone() {
+                crate::words::Keys::failed(&mut desk, Cause::UnknownQuery);
+            }
+        })
+    };
+    let site = site.on(op, p::fake::Fault::UnreachableMaybe);
+    (1..=20).fold(site, |site, n| site.when(op, n, met))
 }
 
 /// For a law: `served` behind a host that takes every call and answers all
@@ -2199,6 +2385,72 @@ mod tests {
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{Credentials as _, Site as _};
 
+    /// A failure that may have been sent stays what it is, whatever the
+    /// cause: the forbidden end of an upstream that does not know the word
+    /// says that nothing was.
+    #[test]
+    fn a_failure_that_may_have_been_sent_is_not_made_forbidden() {
+        let cause = Some(Cause::ScopeNotServed);
+        let unavailable = |sent| p::Outcome::Unavailable {
+            why: p::Passing::Broken,
+            sent,
+        };
+        for (why, stays) in [
+            (p::Outcome::Forbidden, false),
+            (unavailable(p::Sent::No), false),
+            (unavailable(p::Sent::Maybe), true),
+            (p::Outcome::Unread(p::Unread::Malformed), true),
+        ] {
+            let item = encode(&Err::<(), _>(why.clone())).expect("encodes");
+            let got = unserved(Ok((item.clone(), Vec::new())), cause);
+            let want = if stays {
+                Ok((item, Vec::new()))
+            } else {
+                Err(p::Outcome::Forbidden)
+            };
+            assert_eq!(got, want, "{why:?}");
+        }
+    }
+
+    /// The write words `scopes::may` reads are the words each write
+    /// port's dispatch answers as writes: none of them is a read of the
+    /// port, and each is a word its write dispatch knows. A word dropped
+    /// from a list, or one the dispatch stops knowing, fails here.
+    #[test]
+    fn the_write_words_of_the_scopes_are_the_dispatchs_writes() {
+        let site = FakeSite::new(&World::same_item());
+        let by = p::Actor::Ours(p::Scope::Full);
+        let caller = p::Caller::new("serve");
+        let unsupported = Err(p::Outcome::Refused(p::Refusal::Unsupported));
+        let knows = |answer: &Answer| *answer != unsupported;
+        let mut tickets_w = site.ticket_writes(&by, caller).expect("open");
+        for word in scopes::TICKET_WRITE_WORDS {
+            assert_eq!(
+                tickets(tickets_w.as_mut(), word, &Item::Null),
+                unsupported,
+                "{word}"
+            );
+            assert!(
+                knows(&ticket_writes(tickets_w.as_mut(), word, &Item::Null)),
+                "{word}"
+            );
+        }
+        let mut blueprints_w = site.blueprint_writes(&by, caller).expect("open");
+        for word in scopes::BLUEPRINT_WRITE_WORDS {
+            let read = blueprints(blueprints_w.as_mut(), word, &Item::Null, None);
+            assert_eq!(read, unsupported, "{word}");
+            let write = blueprint_writes(blueprints_w.as_mut(), word, &Item::Null, None);
+            assert!(knows(&write), "{word}");
+        }
+        let mut changes_w = site.code_host_writes(&by, caller).expect("open");
+        for word in scopes::CODE_HOST_WRITE_WORDS {
+            let read = code_host(changes_w.as_mut(), word, &Item::Null, None);
+            assert_eq!(read, unsupported, "{word}");
+            let write = code_host_writes(changes_w.as_mut(), word, &Item::Null, None, None);
+            assert!(knows(&write), "{word}");
+        }
+    }
+
     /// A handle as `open` keeps it, for a law that makes its peer itself.
     fn opened(by: &p::Actor, on: Open) -> Opened {
         Opened { by: by.clone(), on }
@@ -2283,6 +2535,7 @@ mod tests {
             stamp: None,
             open: HashMap::new(),
             persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: Default::default(),
@@ -2379,6 +2632,7 @@ mod tests {
             stamp: None,
             open: HashMap::new(),
             persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: Default::default(),
@@ -2458,6 +2712,7 @@ mod tests {
             stamp: None,
             open: HashMap::new(),
             persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: Default::default(),
@@ -2519,6 +2774,7 @@ mod tests {
             stamp: None,
             open: HashMap::new(),
             persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: Default::default(),
@@ -2545,6 +2801,118 @@ mod tests {
         METHOD_PANIC.with(|switch| switch.set(false));
         assert!(panicked.is_err(), "the law's panic was swallowed");
         assert_eq!(peer.answer(&body, 3).expect("good again"), before);
+    }
+
+    /// A merge that sets its subject or drops its head under the merge
+    /// grant is held to a change the cycle's own account opened, as `merge`
+    /// is: one of another account's is `Forbidden` and writes nothing, and one whose five
+    /// arguments do not read is refused as invalid before anything is
+    /// read or written.
+    #[test]
+    fn a_merge_as_under_the_merge_grant_is_held_to_the_cycles_own_change() {
+        let world =
+            World::new()
+                .change(50, "work", |c| c.title("work"))
+                .change(51, "theirs", |c| c.title("theirs").author("alice"));
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let mut peer = Peer {
+            desk: &desk,
+            socket: sockets::Serve::Caller(Socket::Console),
+            site: &site,
+            minter: None,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: Default::default(),
+            stream_broke: false,
+            record: None,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+        };
+        let actor = p::Actor::Ours(p::Scope::CycleMerge);
+        let handle = site.code_host_writes(&actor, p::Caller::new("serve"));
+        peer.open.insert(
+            0,
+            opened(&actor, Open::CodeHostWrites(handle.expect("open"))),
+        );
+        let call = |args: Item| {
+            Body::map(vec![
+                (
+                    "port".to_string(),
+                    Item::Text("code-host-writes".to_string()),
+                ),
+                ("method".to_string(), Item::Text("merge-as".to_string())),
+                ("handle".to_string(), Item::Int(0)),
+                ("args".to_string(), args),
+            ])
+        };
+        let no = p::ChangeNo::new(51).expect("a number");
+        let head = world.head("theirs").expect("a head");
+        let theirs = encode(&(no, &head, "main", p::MergeHow::Squash, None::<String>, true))
+            .expect("the arguments cross");
+        let (wrote, sent) = (world.wrote().len(), world.sent());
+        assert_eq!(
+            peer.answer(&call(theirs), 1).map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "another's change is not merged under the grant"
+        );
+        assert_eq!(world.wrote().len(), wrote, "nothing was written");
+        assert_eq!(world.head("theirs"), Some(head.clone()), "its branch stays");
+        let three = encode(&(no, &head, p::MergeHow::Squash)).expect("the arguments cross");
+        let baseless = encode(&(no, &head, p::MergeHow::Squash, None::<String>, true))
+            .expect("the arguments cross");
+        let sent_before = world.sent();
+        for (args, what) in [(three, "three arguments"), (baseless, "one with no base")] {
+            assert_eq!(
+                peer.answer(&call(args), 2).map(|(item, _)| item),
+                Err(p::Outcome::Refused(p::Refusal::Invalid)),
+                "{what} is no merge-as"
+            );
+        }
+        assert_eq!(world.sent(), sent_before, "nothing was read");
+        assert!(sent_before > sent, "the change was read to judge it");
+    }
+
+    /// A merge that names the change's branch, still standing, is the answer of its
+    /// call, and no failure in the record's eyes: the branch crosses as
+    /// the handle gave it, the first time and asked again.
+    #[test]
+    fn a_merge_as_that_names_the_changes_branch_is_an_answer_and_no_failure() {
+        let world = World::new().change(50, "work", |c| c.title("work"));
+        let site = FakeSite::new(&world);
+        let actor = p::Actor::Ours(p::Scope::CycleMerge);
+        let mut h = site
+            .code_host_writes(&actor, p::Caller::new("serve"))
+            .expect("open");
+        let no = p::ChangeNo::new(50).expect("a number");
+        let head = world.head("work").expect("a head");
+        let mut asked = |drop_head: bool| {
+            let args = encode(&(
+                no,
+                &head,
+                "main",
+                p::MergeHow::Squash,
+                None::<String>,
+                drop_head,
+            ))
+            .expect("the arguments cross");
+            let (item, bytes) =
+                code_host_writes(h.as_mut(), "merge-as", &args, None, None).expect("an answer");
+            assert!(bytes.is_empty(), "the answer carries no bytes of its own");
+            assert_eq!(failed(&item), None, "a merge done is no failure");
+            decode::<p::Got<Option<p::Branch>>>(&item).expect("the method's answer")
+        };
+        assert_eq!(asked(false), Ok(None));
+        world.push("work", "more work", tehas_ports::fake::OPERATOR);
+        let work = p::Branch::new("work").expect("a branch");
+        assert_eq!(asked(true), Ok(Some(work.clone())));
+        assert_eq!(asked(true), Ok(Some(work)));
     }
 
     /// The caller's lender for these laws: a credential call asks the
@@ -3004,6 +3372,7 @@ mod tests {
             stamp: None,
             open: HashMap::new(),
             persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: BTreeSet::new(),
@@ -3079,6 +3448,17 @@ mod tests {
         socket: Socket,
         port: Port,
     ) -> (Peer<'a>, u64) {
+        person_peer_of(site, desk, socket, port, "test.serve")
+    }
+
+    /// [`person_peer`], its handle opened by the caller name `caller`.
+    fn person_peer_of<'a>(
+        site: &'a dyn p::Site,
+        desk: &'a Desk,
+        socket: Socket,
+        port: Port,
+        caller: &str,
+    ) -> (Peer<'a>, u64) {
         let mut peer = Peer {
             desk,
             socket: sockets::Serve::Caller(socket),
@@ -3091,6 +3471,7 @@ mod tests {
             stamp: None,
             open: HashMap::new(),
             persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: BTreeSet::new(),
@@ -3101,7 +3482,7 @@ mod tests {
             .expect("the actor crosses");
         let body = Body::map(vec![
             ("by".to_string(), by),
-            ("caller".to_string(), Item::Text("test.serve".to_string())),
+            ("caller".to_string(), Item::Text(caller.to_string())),
         ]);
         let number = match peer.open(port, &body, None) {
             Ok((Item::Int(n), _)) if n >= 0 => n as u64,
@@ -3130,6 +3511,47 @@ mod tests {
         ];
         body.append(&mut members);
         Body::map(body)
+    }
+
+    /// A call the host's rule of a person's call refused whole is told as
+    /// not served to a dev session, whose supervisor opens its handles by
+    /// its own caller name, and to nobody else: any other caller of a
+    /// person's call hears the component's own word, as does the session
+    /// where the rule refused nothing.
+    #[test]
+    fn a_call_the_host_refused_a_person_is_not_served_to_a_session_alone() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let word = || Err(p::Outcome::Refused(p::Refusal::Invalid));
+        let typed = || {
+            let got: p::Got<()> = Err(p::Outcome::Refused(p::Refusal::Invalid));
+            Ok((encode(&got).expect("encodes"), Vec::new()))
+        };
+        let not_served = Err(p::Outcome::Refused(p::Refusal::Unsupported));
+        for (caller, session) in [(SESSION_CALLER, true), ("console", false)] {
+            let (mut peer, handle) =
+                person_peer_of(&site, &desk, Socket::Console, Port::Identity, caller);
+            let frame = call_body("identity", "me", handle, Vec::new());
+            // The rule refused nothing of this call.
+            desk.open(1, None, None, None, Stamp::default(), None);
+            assert_eq!(peer.said_to_a_session(&frame, word()), word(), "{caller}");
+            assert_eq!(peer.said_to_a_session(&frame, typed()), typed());
+            desk.refused_person();
+            for failed in [word(), typed()] {
+                let want = if session {
+                    not_served.clone()
+                } else {
+                    failed.clone()
+                };
+                assert_eq!(peer.said_to_a_session(&frame, failed), want, "{caller}");
+            }
+            // An answer that is no failure stands.
+            let fine = Ok((Item::Int(1), Vec::new()));
+            assert_eq!(peer.said_to_a_session(&frame, fine.clone()), fine);
+            peer.let_go(&frame);
+            assert!(peer.sessions.is_empty(), "a handle that is gone stays");
+        }
     }
 
     #[test]
@@ -3190,32 +3612,171 @@ mod tests {
         assert_eq!(site.meter().len(), before, "the call was never made");
     }
 
+    /// The very same frame off the console's socket: the method is on the
+    /// list, every one of them in turn, and the socket is not the
+    /// console's. The agent's socket has a law of its own below.
     #[test]
     fn a_persons_credential_off_the_console_socket_is_forbidden() {
         let world = person_world();
         let site = FakeSite::new(&world);
         let desk = Desk::new(RENEW);
-        // The very same frame on the cycle's socket: the method is on the
-        // list, and the socket is not the console's.
-        let (mut peer, handle) = person_peer(&site, &desk, Socket::Cycle, Port::Identity);
-        let before = site.meter().len();
-        let frame = call_body(
-            "identity",
-            "me",
-            handle,
-            vec![("person".to_string(), person_member("wrong-socket"))],
-        );
-        let (answer, _) = peer.lent(1, &frame);
-        assert_eq!(
-            answer.map(|(item, _)| item),
-            Err(p::Outcome::Forbidden),
-            "a person's calls are served on the console socket alone"
-        );
-        assert_eq!(site.meter().len(), before, "the call was never made");
+        for socket in [
+            Socket::Cycle,
+            Socket::Dispatch,
+            Socket::Mcp,
+            Socket::PluginGate,
+        ] {
+            for (port, method) in crate::lend::PERSON_METHODS {
+                let on = Port::parse(port).expect("a port of the list");
+                let (mut peer, handle) = person_peer(&site, &desk, Socket::Console, on);
+                peer.socket = sockets::Serve::Caller(socket);
+                let before = site.meter().len();
+                for method in [method, crate::lend::PERSON_OPEN] {
+                    let person = ("person".to_string(), person_member("wrong-socket"));
+                    let frame = call_body(port, method, handle, vec![person]);
+                    let (answer, _) = peer.lent(1, &frame);
+                    assert_eq!(
+                        answer.map(|(item, _)| item),
+                        Err(p::Outcome::Forbidden),
+                        "{}: {port}.{method}",
+                        socket.name()
+                    );
+                }
+                assert_eq!(site.meter().len(), before, "the call was never made");
+            }
+        }
+    }
+
+    /// Every method word this file answers, on any port, read from its own
+    /// match arms, so a method added later is in the law below unasked.
+    fn world_words() -> BTreeSet<&'static str> {
+        let source = include_str!("serve.rs");
+        let (host, _) = source
+            .split_once("\n#[cfg(test)]\nmod tests {")
+            .expect("the tests stand last");
+        let mut words: BTreeSet<&str> = host
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix('"')?.split_once("\" =>"))
+            .map(|(word, _)| word)
+            .collect();
+        for known in ["me", "ensure-mark", "comment-change", "run", "work-item"] {
+            assert!(words.contains(known), "the arms no longer read: {known}");
+        }
+        assert!(words.len() > 100, "only {} words read", words.len());
+        words.extend(["cycle", "is-group", "app", "", "Me"]);
+        words
+    }
+
+    /// Every word of the world on every port: under a person's credential
+    /// it is served exactly when the pair is on the list, or opens a
+    /// port of it, and anything else is refused before the site is asked:
+    /// the mint, the credentials, the site and the board among them.
+    #[test]
+    fn every_port_and_method_is_served_to_a_person_exactly_when_listed() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let words = world_words();
+        let mut served = 0;
+        for port in [
+            Port::Site,
+            Port::Tickets,
+            Port::TicketWrites,
+            Port::Blueprints,
+            Port::BlueprintWrites,
+            Port::CodeHost,
+            Port::CodeHostWrites,
+            Port::Identity,
+            Port::Board,
+            Port::Runs,
+            Port::Mint,
+            Port::Credential,
+        ] {
+            // The four a person has no handle of are asked on another's.
+            let on = match port {
+                Port::Site | Port::Board | Port::Mint | Port::Credential => Port::Identity,
+                port => port,
+            };
+            for &method in &words {
+                let (mut peer, handle) = person_peer(&site, &desk, Socket::Console, on);
+                let before = site.meter().len();
+                let person = ("person".to_string(), person_member("of-the-world"));
+                let frame = call_body(port.name(), method, handle, vec![person]);
+                let (answer, _) = peer.lent(1, &frame);
+                let listed = crate::lend::PERSON_METHODS.contains(&(port.name(), method));
+                let at = format!("{}.{method}: {answer:?}", port.name());
+                if listed {
+                    served += 1;
+                    assert!(!matches!(answer, Err(p::Outcome::Forbidden)), "{at}");
+                } else {
+                    assert!(matches!(answer, Err(p::Outcome::Forbidden)), "{at}");
+                    assert_eq!(site.meter().len(), before, "{at}: the site was asked");
+                }
+                assert!(desk.person().is_none(), "{at}: the token stayed");
+            }
+        }
+        assert_eq!(served, crate::lend::PERSON_METHODS.len());
+    }
+
+    /// No read of the board is a person's: the open and the read of one item
+    /// are forbidden, with their credential on the frame and without it, and
+    /// the site is never asked, so it is the same where the component
+    /// leaves the board to the host. The operator reads the board on the
+    /// same socket.
+    #[test]
+    fn a_person_reads_no_board_and_the_operator_does() {
+        let world = person_world().ticket(1, |t| t.title("one"));
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let (mut peer, own) = person_peer(&site, &desk, Socket::Console, Port::Tickets);
+        let open = |by: p::Actor, person: bool| {
+            let mut members = vec![
+                ("port".to_string(), Item::Text("board".to_string())),
+                ("method".to_string(), Item::Text("open".to_string())),
+                (
+                    "by".to_string(),
+                    crate::typed::encode(&by).expect("the actor crosses"),
+                ),
+                ("caller".to_string(), Item::Text("test.serve".to_string())),
+            ];
+            if person {
+                members.push(("person".to_string(), person_member("no-board")));
+            }
+            Body::map(members)
+        };
+        let ask = p::BoardAsk::new(p::Depth::All);
+        let args = crate::typed::encode(&(world.key(1), ask)).expect("the ask crosses");
+        let read = |handle: u64, person: bool| {
+            let mut members = vec![("args".to_string(), args.clone())];
+            if person {
+                members.push(("person".to_string(), person_member("no-board")));
+            }
+            call_body("board", "work-item", handle, members)
+        };
+        let person = p::Actor::Person(p::PersonKey::new("law-person"));
+        let (asked, sent) = (site.meter().len(), world.sent());
+        for frame in [
+            open(person.clone(), true),
+            open(person, false),
+            read(own, true),
+            read(own, false),
+        ] {
+            let (answer, _) = peer.lent(1, &frame);
+            assert_eq!(answer.map(|(i, _)| i), Err(p::Outcome::Forbidden));
+        }
+        assert_eq!((site.meter().len(), world.sent()), (asked, sent));
+        let handle = match peer.lent(2, &open(p::Actor::Operator, false)).0 {
+            Ok((Item::Int(n), _)) => u64::try_from(n).expect("a handle's number"),
+            other => panic!("the operator's open answered {other:?}"),
+        };
+        let (answer, _) = peer.lent(3, &read(handle, false));
+        let (item, _) = answer.expect("the operator reads the item");
+        assert!(failed(&item).is_none(), "{item:?}");
+        assert!(world.sent() > sent, "the site was asked");
     }
 
     #[test]
-    fn a_method_off_the_thirteen_is_forbidden_before_anything_is_sent() {
+    fn a_method_off_the_list_is_forbidden_before_anything_is_sent() {
         let world = person_world();
         let site = FakeSite::new(&world);
         let desk = Desk::new(RENEW);
@@ -3231,13 +3792,13 @@ mod tests {
         assert_eq!(
             answer.map(|(item, _)| item),
             Err(p::Outcome::Forbidden),
-            "the thirteen are served and nothing else"
+            "the list is served and nothing else"
         );
         assert_eq!(site.meter().len(), before, "the call was never made");
     }
 
     #[test]
-    fn the_thirteen_are_answered_under_a_persons_credential() {
+    fn the_listed_methods_are_answered_under_a_persons_credential() {
         let world = person_world();
         let site = FakeSite::new(&world);
         let desk = Desk::new(RENEW);
@@ -3257,7 +3818,7 @@ mod tests {
             let (answer, _) = peer.lent(n as u64 + 1, &frame);
             assert!(
                 !matches!(answer, Err(p::Outcome::Forbidden)),
-                "{port}.{method} is one of the thirteen: {answer:?}"
+                "{port}.{method} is on the list: {answer:?}"
             );
             assert!(
                 desk.person().is_none(),
@@ -3266,7 +3827,7 @@ mod tests {
         }
         assert!(
             site.meter().len() > before,
-            "the thirteen reached the site their call names"
+            "the listed methods reached the site their call names"
         );
     }
 
@@ -3310,6 +3871,7 @@ mod tests {
             stamp: None,
             open: HashMap::new(),
             persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: BTreeSet::new(),
@@ -3644,6 +4206,7 @@ mod tests {
             stamp: None,
             open: HashMap::new(),
             persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: Default::default(),
@@ -3749,6 +4312,7 @@ mod tests {
             stamp: None,
             open,
             persons: BTreeSet::new(),
+            sessions: BTreeSet::new(),
             in_call: None,
             next: 5,
             later: Default::default(),

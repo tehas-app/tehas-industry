@@ -1,6 +1,6 @@
 use queue::ticket::{
-    Action, HOLD, Hold, REASON_MAX, Said, Ticket, act, hold_live, is_hold, locked, read,
-    resolution, says, words,
+    Action, HOLD, Hold, REASON_MAX, Reason, Said, Ticket, act, hold_live, is_hold, is_press,
+    locked, read, resolution, says, words,
 };
 use tehas_ports::{Act, Mark, MarkName, Marker, MarkerKind, State};
 
@@ -521,6 +521,81 @@ fn start_retry_plan_and_refine_write_their_one_label() {
     assert!(act(&Ticket::Held(hold(&[])), &Action::Start, "jules").is_err());
 }
 
+/// The action after `a`, so that a walk from `Start` meets every one; a new
+/// action does not compile until it has its place here.
+fn next(a: &Action) -> Option<Action> {
+    let text = || "words".to_owned();
+    Some(match a {
+        Action::Start => Action::Release,
+        Action::Release => Action::Top,
+        Action::Top => Action::Retry,
+        Action::Retry => Action::Plan,
+        Action::Plan => Action::Refine,
+        Action::Refine => Action::Hold { reason: text() },
+        Action::Hold { .. } => Action::Reply { text: text() },
+        Action::Reply { .. } => Action::Log { text: text() },
+        Action::Log { .. } => Action::Answer { choice: text() },
+        Action::Answer { .. } => Action::Close {
+            reason: Reason::Completed,
+            of: None,
+            note: Some(text()),
+        },
+        Action::Close { .. } => return None,
+    })
+}
+
+/// Every comment a press writes is known for a press, by its marker or by its
+/// sentence, but for the person's own words.
+#[test]
+fn what_a_press_writes_is_known_for_a_press() {
+    let states = [
+        Ticket::NotReady,
+        Ticket::Queued,
+        Ticket::NeedsPerson,
+        Ticket::Question,
+        Ticket::Held(hold(&[])),
+    ];
+    let mut known = 0;
+    for a in std::iter::successors(Some(Action::Start), next) {
+        let theirs = matches!(
+            a,
+            Action::Reply { .. } | Action::Log { .. } | Action::Close { .. }
+        );
+        let written: Vec<_> = states
+            .iter()
+            .filter_map(|s| act(s, &a, "Jules").ok())
+            .collect();
+        // An answer's press is written nowhere.
+        assert_eq!(
+            written.is_empty(),
+            matches!(a, Action::Answer { .. }),
+            "{a:?}"
+        );
+        for s in written {
+            let press = is_hold(&s.markers) || is_press("jules", &s.comment);
+            assert_eq!(press, !theirs, "{a:?}: {}", s.comment);
+            known += usize::from(press);
+        }
+    }
+    assert!(known >= 7, "{known}");
+}
+
+#[test]
+fn a_press_is_the_whole_sentence_with_the_authors_own_login() {
+    assert!(is_press("jules", " Jules released the hold.\n"));
+    for words in [
+        "alice released the hold.",
+        "jules released the hold",
+        "jules Released the hold.",
+        "jules released the hold. Start it.",
+        "I saw that jules released the hold.",
+        "released the hold.",
+        "",
+    ] {
+        assert!(!is_press("jules", words), "{words:?}");
+    }
+}
+
 #[test]
 fn every_press_posts_one_comment_as_the_person() {
     let s = act(&Ticket::NotReady, &Action::Start, "jules").unwrap();
@@ -741,7 +816,7 @@ fn how_a_ticket_ended_is_the_index_s_words() {
 
 // --- close --------------------------------------------------------------------
 
-use queue::ticket::{CLOSE_REMOVES, Closing, NOTE_MAX, Reason, close};
+use queue::ticket::{CLOSE_REMOVES, Closing, NOTE_MAX, close};
 
 fn closing(number: u64) -> Closing {
     Closing {

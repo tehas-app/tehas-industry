@@ -4,6 +4,13 @@
 
 use crate::common;
 
+mod cut_back;
+mod keys;
+mod known;
+mod put_back;
+mod ways;
+mod words;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -39,14 +46,7 @@ const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.js
 const OWN_APP_ID: u64 = 77;
 const OWN_APP_LOGIN: &str = "acme-a-app[bot]";
 
-fn out(status: i32, stdout: &str, stderr: &str) -> Output {
-    Output {
-        status: Some(status),
-        stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.to_owned(),
-        stderr_bytes: 0,
-    }
-}
+use crate::common::ended as out;
 
 /// Answers by the start of the command line. Several answers for one start
 /// are given in turn, the last one again once the rest are used. A
@@ -93,12 +93,23 @@ struct Fake {
     labels: common::Labels,
     /// What the site says of the key of a factory's own app.
     own_app: common::OwnApp,
+    /// The folder of [`Runner::plugin_records`], made when first asked for.
+    records: std::sync::OnceLock<testing::TestDir>,
     /// A line that tehas refuses: while the machine's `instance.env` holds
     /// it, every question of the factory's own program ends 78.
     refuses: Mutex<Option<&'static str>>,
+    /// What [`Runner::kit_tag`] says, when a law names it.
+    kit: std::sync::OnceLock<String>,
     /// A line at which the command is interrupted.
     cut: Mutex<Option<&'static str>>,
-    interrupted: AtomicBool,
+    /// So many calls end well, of the host's and of the machine port's; it is
+    /// interrupted at the last of them.
+    cut_after: Mutex<Option<usize>>,
+    interrupted: Arc<AtomicBool>,
+    /// What is left after an interrupt, where a test says it.
+    left: Mutex<Option<Duration>>,
+    /// The factory's own state, which answers before the scripted answers.
+    state: Mutex<Option<ways::State>>,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site, public as the release
@@ -135,9 +146,14 @@ impl Default for Fake {
             cred_calls: Arc::new(Mutex::new(Vec::new())),
             labels: common::Labels::default(),
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
+            records: std::sync::OnceLock::new(),
             refuses: Mutex::new(None),
+            kit: std::sync::OnceLock::new(),
             cut: Mutex::new(None),
-            interrupted: AtomicBool::new(false),
+            cut_after: Mutex::new(None),
+            interrupted: Arc::default(),
+            left: Mutex::new(None),
+            state: Mutex::new(None),
         }
     }
 }
@@ -179,6 +195,10 @@ impl Fake {
             && machine_env(self).contains(refused)
         {
             return out(78, "", &format!("tehas: {refused} is refused"));
+        }
+        let state = self.state.lock().unwrap().clone();
+        if let Some(answer) = state.and_then(|s| s.answers(&line, &machine_env(self))) {
+            return answer;
         }
         let mut answers = self.answers.lock().unwrap();
         let Some((_, queue)) = answers
@@ -282,8 +302,22 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    /// A folder of this fake's own.
+    fn plugin_records(&self) -> std::path::PathBuf {
+        self.records
+            .get_or_init(|| testing::TestDir::new("plugin-records"))
+            .join("records")
+    }
+
     fn interrupted(&self) -> bool {
-        self.interrupted.load(Ordering::Relaxed)
+        let cut = |after| self.calls.lock().unwrap().len() + self.port.0.calls().len() >= after;
+        self.interrupted.load(Ordering::Relaxed) || self.cut_after.lock().unwrap().is_some_and(cut)
+    }
+
+    fn left(&self) -> Option<Duration> {
+        let left = self.left.lock().unwrap();
+        self.interrupted()
+            .then(|| left.unwrap_or(provision::AFTER_INTERRUPT))
     }
 
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
@@ -304,6 +338,12 @@ impl Runner for Fake {
 
     fn input(&self, program: &str, args: &[String], _: &[u8]) -> io::Result<Output> {
         Ok(self.reply(format!("input: {program} {}", args.join(" "))))
+    }
+
+    /// The tehas this fake's industry carries: past every tag made up here,
+    /// but for a law of the upper end, which sets it.
+    fn kit_tag(&self) -> &str {
+        self.kit.get().map_or("v99.0.0", String::as_str)
     }
 
     fn kit_words(&self) -> Vec<&'static str> {
@@ -580,6 +620,19 @@ fn told(c: &Call) -> String {
                 from.as_str(),
                 t.name(),
                 to.path.as_str()
+            )
+        }
+        Call::Put(t, to, _) => {
+            let owner = match &to.owner {
+                Owner::Root => "root",
+                Owner::User(u) => u.as_str(),
+                Owner::Group(_) => panic!("a put of a group's file: {to:?}"),
+            };
+            format!(
+                "port put {}{} as {owner}:{owner} mode {:04o}",
+                t.name(),
+                to.path.as_str(),
+                to.mode.bits()
             )
         }
         other => format!("port {other:?}"),
@@ -937,7 +990,7 @@ async fn a_limit_in_an_unknown_state_is_neither_drained_nor_undrained() {
 
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[unknown()]);
-    let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
     assert!(e.contains("does not know"), "{e}");
     assert!(!f.ran("tehas@a limit clear"));
 }
@@ -955,7 +1008,7 @@ async fn undrain_clears_only_a_drain() {
             "",
         )],
     );
-    undrain(&f, "a", &mut quiet()).await.unwrap();
+    undrain(&f, &f, "a", &mut quiet()).await.unwrap();
     assert!(f.ran("tehas@a limit clear"));
 
     let f = Fake::default();
@@ -967,7 +1020,7 @@ async fn undrain_clears_only_a_drain() {
             "",
         )],
     );
-    let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
     assert!(e.contains("a person set it"), "{e}");
     assert!(!f.ran("tehas@a limit clear"));
 }
@@ -983,7 +1036,7 @@ async fn undrain_leaves_an_expiring_limit_to_the_loop() {
             "",
         )],
     );
-    undrain(&f, "a", &mut quiet()).await.unwrap();
+    undrain(&f, &f, "a", &mut quiet()).await.unwrap();
     assert!(!f.ran("tehas@a limit clear"));
 }
 
@@ -992,7 +1045,7 @@ async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     let mut said = Vec::new();
-    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert_eq!(said, ["not drained, nothing to clear; its limit: none"]);
@@ -1005,7 +1058,7 @@ async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
         )],
     );
     let mut said = Vec::new();
-    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert_eq!(
@@ -1016,7 +1069,7 @@ async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[a_drain()]);
     let mut said = Vec::new();
-    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert_eq!(
@@ -1091,7 +1144,7 @@ async fn an_undrain_of_a_factory_not_drained_asks_a_wake_and_exits_as_before() {
         f.answer("tehas@a wake", &[wake]);
         f.answer("tehas@a status --json", &[status]);
         let mut said = Vec::new();
-        undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
             .await
             .unwrap();
         assert_eq!(f.calls(), ["tehas@a limit --json", "tehas@a wake"]);
@@ -1119,7 +1172,7 @@ async fn an_undrain_ends_on_a_status_newer_than_its_clear_that_shows_no_limit() 
         ],
     );
     let mut said = Vec::new();
-    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert_eq!(
@@ -1167,7 +1220,7 @@ async fn an_undrain_with_no_poll_after_its_clear_fails_naming_the_timer() {
         f.answer("tehas@a status --json", &[status]);
         let began = tokio::time::Instant::now();
         let mut said = Vec::new();
-        let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        let e = undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
             .await
             .unwrap_err();
         assert!(tokio::time::Instant::now() - began >= Duration::from_secs(4 * 60));
@@ -1211,7 +1264,7 @@ async fn a_hold_placed_while_the_undrain_waits_is_kept() {
             &[before_the_clear(draining()), status(draining())],
         );
         let mut said = Vec::new();
-        let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        let e = undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
             .await
             .unwrap_err();
         assert!(e.contains("nothing is cleared"), "{e}");
@@ -1229,7 +1282,7 @@ async fn a_hold_placed_while_the_undrain_waits_is_kept() {
             ..Fake::default()
         };
         f.answer("tehas@a limit --json", &[a_drain(), no_limit(), placed]);
-        let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+        let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
         assert!(e.contains("nothing is cleared"), "{e}");
         assert!(!f.ran("tehas@a status --json"), "{:#?}", f.calls());
         let clears = f
@@ -1247,7 +1300,7 @@ async fn an_undrain_keeps_a_persons_hold_while_the_status_holds() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
     f.answer("tehas@a status --json", &[status(draining())]);
-    let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
     assert!(e.contains("a person set it"), "{e}");
     assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
 }
@@ -1260,7 +1313,7 @@ async fn an_undrain_whose_clear_did_not_take_fails() {
     };
     f.answer("tehas@a limit --json", &[a_drain()]);
     let mut said = Vec::new();
-    let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    let e = undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap_err();
     assert!(e.contains("still holds its drain"), "{e}");
@@ -1281,7 +1334,7 @@ async fn an_undrain_that_cannot_read_the_limit_after_the_clear_fails() {
             ..Fake::default()
         };
         f.answer("tehas@a limit --json", &[a_drain(), after]);
-        let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+        let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
         assert!(e.starts_with("tehas limit clear ran, but"), "{e}");
     }
 }
@@ -1955,6 +2008,34 @@ async fn a_real_read_failure_of_an_instance_that_is_there_still_stops_a_drain() 
     assert!(!f.ran("tehas@a drain"));
 }
 
+/// The runner may keep two lines of a factory's `tehas`. The words for a
+/// machine with no instance count in the first alone: spread over both they
+/// are another failure, and the drain stops.
+#[tokio::test]
+async fn the_words_for_no_instance_are_read_in_one_line() {
+    let first = String::from("tehas: /home/tehas/.config/tehas/instance.env: line 3 does not read");
+    let f = Fake::default();
+    let spread = format!("{first} / cat: /tmp/x: No such file or directory");
+    f.answer("tehas@a limit --json", &[out(78, "", &spread)]);
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    assert!(e.contains(&format!("exit 78: {spread}")), "{e}");
+    assert!(!f.ran("tehas@a drain"));
+
+    let f = Fake::default();
+    let mut words = no_instance_limit();
+    words.stderr += " / tehas: run install.sh";
+    f.answer("tehas@a limit --json", &[words]);
+    drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap();
+    assert!(!f.ran("tehas@a drain"));
+
+    let f = Fake::default();
+    let mut words = no_program();
+    words.stderr += " / more";
+    f.answer("tehas@a limit --json", &[words]);
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    assert!(e.contains("failed to execute"), "{e}");
+}
+
 /// The stop of a half-created machine is idempotent: the status read's
 /// own words for a machine whose dispatcher never ran stop it through
 /// the port and exit as done.
@@ -2242,8 +2323,8 @@ async fn a_machine_whose_create_was_cut_before_setup_is_destroyed() {
             .await
             .unwrap();
         assert_eq!(f.port().presence(&a()), Presence::Missing);
-        assert!(said[0].starts_with("destroyed"), "{said:?}");
-        assert!(said[0].contains("no tehas program"), "{said:?}");
+        assert!(said[1].starts_with("destroyed"), "{said:?}");
+        assert!(said[1].contains("no tehas program"), "{said:?}");
     }
 }
 
@@ -2453,6 +2534,16 @@ struct Dirs {
 }
 
 impl Dirs {
+    /// The factory's own settings let it run plugins.
+    fn runs_plugins(&mut self) {
+        let f = self.settings.factories.get_mut("a").unwrap();
+        f.domain = Some("a.example.org".to_owned());
+        let file = f.dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        let on = "TEHAS_PLUGIN=on\nTEHAS_DOMAIN=a.example.org\nTEHAS_PLUGIN_ACCESS=read\n";
+        std::fs::write(file, env + on).unwrap();
+    }
+
     /// A factory made from a checkout, as the first ones were.
     fn new(tag: &str) -> Dirs {
         Dirs::with(
@@ -2566,7 +2657,6 @@ impl Dirs {
                 alerts: settings::Alerts::default(),
                 repo: "acme/a".to_owned(),
                 domain: None,
-                remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),
@@ -2736,7 +2826,22 @@ async fn run_clocked_as(
     clock: impl FnOnce() -> i64,
 ) -> (Result<(), Stop>, Vec<String>) {
     let mut said = Vec::new();
-    let r = upgrade(
+    let r = run_saying(f, d, (no_drain, tag, me), clock, &mut |l: &str| {
+        said.push(l.to_owned());
+    })
+    .await;
+    (r, said)
+}
+
+/// The run of [`run_clocked_as`] that gives each line to `say` as it is said.
+async fn run_saying(
+    f: &Fake,
+    d: &Dirs,
+    (no_drain, tag, me): (bool, Option<&str>, Option<u32>),
+    clock: impl FnOnce() -> i64,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    upgrade(
         f,
         f,
         &d.settings,
@@ -2755,11 +2860,10 @@ async fn run_clocked_as(
             if *f.mark_check.lock().unwrap() && l.starts_with("check the tarball of tehas") {
                 f.keep(format!("said: {l}"));
             }
-            said.push(l.to_owned());
+            say(l);
         },
     )
-    .await;
-    (r, said)
+    .await
 }
 
 /// The command with `--tag`, with the process given as `me`.
@@ -3091,6 +3195,31 @@ async fn upgrade_at_the_tag_already_does_nothing() {
     }
 }
 
+/// Once its install is begun again, as for a new key, an upgrade to the tag the
+/// factory runs installs, and the record says that it is done.
+#[tokio::test]
+async fn upgrade_at_the_tag_installs_what_was_begun_again() {
+    for note in [Some("done v2.31.0"), None] {
+        let d = Dirs::release("v2.31.0");
+        let f = upgradable("v2.31.0", "v2.31.0");
+        if let Some(text) = note {
+            f.install_note(text);
+        }
+        let l = provision::layout::Layout::under(&d.root);
+        let (held, there) =
+            provision::lifecycle::begin_again(&f, &l, "a", "v2.31.0").expect("the record is kept");
+        assert!(held.is_some() && there);
+        drop(held);
+        let (r, said) = run_upgrade(&f, &d).await;
+        r.unwrap();
+        assert_eq!(installs(&f.calls()), 1, "{said:?} {:#?}", f.calls());
+        assert_eq!(
+            provision::install_read(&f, "a"),
+            Ok(Some(provision::Install::Done("v2.31.0".to_owned())))
+        );
+    }
+}
+
 /// A factory at work at its tag that no record of its install tells of, or
 /// one of another release, is left alone too, and the command says how to do
 /// the install where an upgrade had stopped on the way. A person's limit is
@@ -3242,20 +3371,29 @@ async fn an_upgrade_whose_timers_did_not_start_is_finished_by_the_next() {
 
 /// An undrain says that the upgrade it leaves behind did not finish, also
 /// when only its wait for a poll fails; after one that did, it says nothing
-/// of it.
+/// of it. Of the plugins it says something once the factory is undrained, and
+/// only where an install has begun.
 #[tokio::test(start_paused = true)]
 async fn an_undrain_says_that_the_install_did_not_finish() {
     for (note, waits, says) in [
         ("begun v2.31.0", true, true),
         ("begun v2.31.0", false, true),
         ("done v2.31.0", true, false),
+        ("", true, false),
     ] {
         let f = Fake::default();
         f.answer("tehas@a limit --json", &[a_drain()]);
+        f.answer("tehas@a api --json", &[api("v2.31.0")]);
         if !waits {
             f.answer("tehas@a status --json", &[stale(no_status_limit())]);
         }
-        f.install_note(note);
+        if !note.is_empty() {
+            f.install_note(note);
+        }
+        f.drain_note("upgrade");
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
         let mut said = Vec::new();
         let done = undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned())).await;
         assert_eq!(done.is_ok(), waits, "{done:?}");
@@ -3264,6 +3402,13 @@ async fn an_undrain_says_that_the_install_did_not_finish() {
                 && l.contains("sudo industry factory upgrade a --tag v2.31.0 finishes it")
         });
         assert_eq!(told, says, "{said:?}");
+        let plugins = "the plugins of a may be switched off";
+        let of_them = said.iter().any(|l| l.contains(plugins));
+        assert_eq!(of_them, waits && says, "{said:?}");
+        assert!(
+            !said.iter().any(|l| l.contains("factory create")),
+            "{said:?}"
+        );
     }
 }
 
@@ -3973,6 +4118,48 @@ async fn a_stopped_upgrade_is_remembered_over_a_persons_drain_and_undrain() {
     }
 }
 
+/// The way back that a refused create names: an upgrade to the older tag that
+/// stops at its `tehas update` is finished by the same command. The older
+/// release's lines are on the machine then and the newer release is still in
+/// use, and no upgrade asks which one that is, as a create does.
+#[tokio::test]
+async fn an_upgrade_back_that_stopped_at_the_update_is_finished_by_the_same_command() {
+    let (newer, older) = ("v2.31.0", "v2.30.0");
+    let d = Dirs::release(older);
+    let f = upgradable(newer, older);
+    user_exits(&f, &["bash", "-c", &update_script(older)], &[1, 0]);
+    let (r, _) = run_tag(&f, &d, older).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("stays drained"), "{e}");
+    assert!(
+        f.ran("port set note a Install begun v2.30.0"),
+        "{:#?}",
+        f.calls()
+    );
+    let first = f.calls().len();
+
+    f.answer("tehas@a api --json", &[api(newer), api(older)]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.drain_note("upgrade");
+    let (r, said) = run_tag(&f, &d, older).await;
+    assert_eq!(outcome(r), (0, String::new()), "{said:?}");
+    let calls = f.calls();
+    in_order(
+        &calls[first..],
+        &[
+            "tehas@a drain --wait",
+            "instance.env",
+            &update_cmd(older),
+            "/home/tehas/tehas/current/bin/tehas setup",
+            "port clear note a Drain",
+            "tehas@a limit clear",
+        ],
+    );
+    assert!(f.ran("port set note a Install done v2.30.0"), "{calls:#?}");
+    assert!(!calls.iter().any(|c| c.contains("readlink")), "{calls:#?}");
+}
+
 /// The retry's setup fails again: the factory stays drained and marked.
 #[tokio::test]
 async fn a_retry_whose_setup_fails_again_keeps_the_drain() {
@@ -4296,12 +4483,12 @@ async fn upgrade_from_a_release_pushes_the_tokens_before_tehas_update() {
     assert!(
         calls[..update]
             .iter()
-            .any(|c| c.starts_with("port push ") && c.contains(&format!(" {to} "))),
+            .any(|c| c.starts_with(&format!("port put {to} "))),
         "the tokens are pushed before tehas update: {calls:#?}"
     );
     let pushed: Vec<(String, String)> = f
         .port()
-        .pushed()
+        .bodies()
         .into_iter()
         .map(|(t, p, text)| {
             (
@@ -4381,7 +4568,7 @@ async fn no_drain_upgrade_pushes_no_instance_file() {
     assert!(
         !calls
             .iter()
-            .any(|c| c.starts_with("port push ") && c.contains(".config/tehas/")),
+            .any(|c| c.starts_with("port pu") && c.contains(".config/tehas/")),
         "--no-drain writes nothing to the machine: {calls:#?}"
     );
     assert!(calls.iter().any(|c| c.contains(&update_cmd("v2.31.0"))));
@@ -5150,7 +5337,6 @@ fn with_workshop(d: &mut Dirs) {
         shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
         model: "m".to_owned(),
         pool: "main".to_owned(),
-        vision_model: None,
         public_text: false,
         url: None,
         tickets: settings::Tickets::Labels,
@@ -5266,11 +5452,15 @@ fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     d.settings.archive = Some(settings::view::ArchiveSection { dir: dir.clone() });
     on_incus(f, Some((7, 7)));
-    user_says(f, "mktemp -d", 0, "/tmp/industry-archive.up\n", "");
+    user_says(f, "mktemp -d", 0, "/var/tmp/industry-archive.up\n", "");
+    user_says(f, "du -lsk", 0, "4\tx\n4\tx\n", "");
+    let free = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+                /dev/sda2 104857600 1 104857599 1% /\n";
+    f.answer("df -Pk", &[out(0, free, "")]);
     f.port().guest(|_, run, _, files| {
         let line = run.cmd.args().join(" ");
         line.contains("tehas export --json").then(|| {
-            let cycles = GuestPath::new("/tmp/industry-archive.up/cycles").unwrap();
+            let cycles = GuestPath::new("/var/tmp/industry-archive.up/cycles").unwrap();
             files.insert(cycles, Vec::new());
             ran(0, export_answer("5-1-1").as_bytes())
         })
@@ -5299,9 +5489,9 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
             "port set note a Drain upgrade",
             "tehas@a drain --wait",
             "mktemp -d",
-            "tehas export --json --after '0-1-1' '/tmp/industry-archive.up'",
+            "tehas export --json --after '0-1' '/var/tmp/industry-archive.up'",
             "port Pull(",
-            "rm -rf -- /tmp/industry-archive.up",
+            "rm -rf -- /var/tmp/industry-archive.up",
             up.as_str(),
             "tehas@a limit clear",
         ],
@@ -5365,8 +5555,9 @@ async fn the_clock_s_time_names_the_analytics_copy_and_is_kept_as_its_fetch() {
     let wrote = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&wrote);
     f.port().guest(move |_, run, _, files| {
-        let copy = "/tmp/industry-archive.up/analytics.db";
-        run.cmd.args().join(" ").contains(copy).then(|| {
+        let copy = "/var/tmp/industry-archive.up/analytics.db";
+        let to = format!("analytics copy --to '{copy}'");
+        run.cmd.args().join(" ").contains(&to).then(|| {
             seen.fetch_add(1, Ordering::SeqCst);
             let copy = GuestPath::new(copy).unwrap();
             files.insert(copy, b"SQLite format 3\0".to_vec());
@@ -5418,30 +5609,43 @@ async fn the_clock_is_not_read_without_an_archive_job() {
 
 #[tokio::test]
 async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain() {
-    let mut d = Dirs::release("v2.31.0");
-    let f = upgradable("v2.30.0", "v2.31.0");
-    archived(&mut d, &f);
-    user_says(&f, "tehas export --json", 1, "", "export: disk full");
-    let (r, _) = run_upgrade(&f, &d).await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 1, "{e}");
-    assert!(e.starts_with("the archive before the upgrade: "), "{e}");
-    assert!(
-        e.contains("disk full") && e.contains("stays drained"),
-        "{e}"
-    );
-    let calls = f.calls();
-    assert!(
-        !calls
-            .iter()
-            .any(|c| c.contains(&update_head()) || c.starts_with("port push")),
-        "the factory is not touched after a failed archive: {calls:#?}"
-    );
-    assert!(!f.ran("tehas@a limit clear"));
-    assert!(
-        f.port()
-            .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
-    );
+    for warehouse in [false, true] {
+        let mut d = Dirs::release("v2.31.0");
+        let f = upgradable("v2.30.0", "v2.31.0");
+        archived(&mut d, &f);
+        if warehouse {
+            with_warehouse(&mut d);
+        }
+        user_says(&f, "tehas export --json", 1, "", "export: disk full");
+        let (r, _) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{e}");
+        assert!(e.starts_with("the archive before the upgrade: "), "{e}");
+        assert!(
+            e.contains("disk full") && e.contains("stays drained"),
+            "{e}"
+        );
+        // Settings with [warehouse] and no [archive] do not load.
+        let out = match warehouse {
+            true => "take [archive] and [warehouse] out of industry.toml, both",
+            false => "take [archive] out of industry.toml, and put it back",
+        };
+        assert!(e.contains(out), "{e}");
+        assert!(e.contains("no factory of this host is archived"), "{e}");
+        assert_eq!(e.contains("[warehouse]"), warehouse, "{e}");
+        let calls = f.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains(&update_head()) || c.starts_with("port push")),
+            "the factory is not touched after a failed archive: {calls:#?}"
+        );
+        assert!(!f.ran("tehas@a limit clear"));
+        assert!(
+            f.port()
+                .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
+        );
+    }
 }
 
 #[tokio::test]
@@ -5463,17 +5667,22 @@ async fn a_fetch_of_the_analytics_that_fails_stops_the_upgrade() {
     assert!(!f.calls().iter().any(|c| c.contains(&update_head())));
 }
 
-#[tokio::test]
-async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
-    let mut d = Dirs::release("v2.31.0");
-    let f = upgradable("v2.30.0", "v2.31.0");
-    let dir = archived(&mut d, &f);
+/// Settings with `[warehouse]`, and its key.
+fn with_warehouse(d: &mut Dirs) {
     d.settings.warehouse = Some(settings::view::Warehouse {
         url: "http://192.0.2.1:7480".to_owned(),
     });
     let env = d.secrets.join("industry.env");
     std::fs::write(&env, "INDUSTRY_WAREHOUSE_ARCHIVE_KEY=k\n").unwrap();
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[tokio::test]
+async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
+    let mut d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let dir = archived(&mut d, &f);
+    with_warehouse(&mut d);
     // A copy an earlier run left: this fake gives no standard input, so its
     // post does not reach the warehouse.
     let pending = provision::pending_dir(&dir);
@@ -5911,25 +6120,7 @@ async fn with_the_upstream_word_closed_an_upgrade_keeps_the_app_key_path() {
 /// it, so the laws below open and close it by its spelled out name.
 const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 
-/// The vendored kit's words with the adapter upstream's word opened and
-/// the login's word held closed: at the kit's pin the kit lists the
-/// login's word too, and these laws hold the four-line path with it shut.
-fn upstream_open() -> Vec<&'static str> {
-    let mut words = factory_api::kit_words();
-    words.push(factory_api::ADAPTER_UPSTREAM);
-    words.retain(|w| *w != ADAPTER_UPSTREAM_LOGIN);
-    words
-}
-
-/// The vendored kit's words with the adapter upstream's word taken out:
-/// the fixture of a kit that keeps the upstream closed, as the vendored
-/// kit's own words stood before the tag its PIN names.
-fn closed_words() -> Vec<&'static str> {
-    factory_api::kit_words()
-        .into_iter()
-        .filter(|w| *w != factory_api::ADAPTER_UPSTREAM)
-        .collect()
-}
+use crate::create::{closed_words, upstream_open};
 
 /// The block the push writes beside [`beside_a_listener`], and the size's
 /// line after it.
@@ -6027,6 +6218,728 @@ async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
     upgrade_held(from, to, Some(upstream_open())).await
 }
 
+/// A line for plugins, or a plugin that is on, stops the upgrade of a factory
+/// before 2.1 before the drain, where it runs such a release and where it
+/// would (#3372). The release is named first: nobody is told to write a line
+/// that the release then refuses.
+#[tokio::test]
+async fn an_upgrade_from_or_to_a_release_before_plugins_is_refused_before_the_drain() {
+    let opened = |from: &str, to: &str, fleet: bool| {
+        let f = upgradable(from, to);
+        let mut words = closed_words();
+        if fleet {
+            words.push(factory_api::PLUGIN_FLEET);
+        }
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, to);
+        f
+    };
+    let own = |d: &Dirs, lines: &str| {
+        let file = d.settings.factories["a"].dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, format!("{env}{lines}\n")).unwrap();
+    };
+    let refuses = |f: &Fake, release: &str, says: &str, (code, e): (u8, String)| {
+        assert_eq!(code, 78, "{e}");
+        assert!(
+            e.contains(&format!("a: tehas {release} runs no plugins")),
+            "{e}"
+        );
+        assert!(e.contains(says), "{says}: {e}");
+        assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+        assert!(pushed_envs(f).is_empty());
+    };
+
+    // Its own lines, on a kit with the word and without.
+    let access = "TEHAS_PLUGIN=off\nTEHAS_PLUGIN_ACCESS=read";
+    for (from, to, lines, refused) in [
+        (
+            "v2.0.1",
+            "v2.31.0",
+            "TEHAS_PLUGIN=on",
+            Some(("v2.0.1", ": TEHAS_PLUGIN. ")),
+        ),
+        (
+            "v2.0.1",
+            "v2.31.0",
+            access,
+            Some(("v2.0.1", ": TEHAS_PLUGIN_ACCESS. ")),
+        ),
+        (
+            "v2.0.0",
+            "v2.0.1",
+            "TEHAS_PLUGIN=on",
+            Some(("v2.0.0", ": TEHAS_PLUGIN. ")),
+        ),
+        (
+            "v2.1.0",
+            "v2.0.1",
+            "TEHAS_PLUGINS=x=y",
+            Some(("v2.0.1", ": TEHAS_PLUGINS. ")),
+        ),
+        (
+            "v2.1.0-beta.4",
+            "v2.31.0",
+            "TEHAS_PLUGIN=on",
+            Some(("v2.1.0-beta.4", ": TEHAS_PLUGIN. ")),
+        ),
+        ("v2.1.0-beta.5", "v2.31.0", "TEHAS_PLUGIN=on", None),
+        (
+            "v2.0.1",
+            "v2.31.0",
+            "TEHAS_PLUGIN=off\nTEHAS_PLUGIN_ACCESS=",
+            None,
+        ),
+        ("v2.0.1", "v2.31.0", "TEHAS_PLUGIN=0", None),
+        ("v2.0.1", "v2.31.0", "# TEHAS_PLUGIN=on", None),
+    ] {
+        for fleet in [true, false] {
+            let d = Dirs::release(to);
+            own(&d, lines);
+            let f = opened(from, to, fleet);
+            let got = run_upgrade(&f, &d).await.0;
+            match refused {
+                Some((release, says)) => refuses(&f, release, says, outcome(got)),
+                None => assert!(f.ran("tehas@a drain"), "{from} to {to}, {lines}: {got:?}"),
+            }
+        }
+    }
+
+    // A plugin that is on, with none of its lines there yet: only a kit that
+    // writes them is refused.
+    for fleet in [true, false] {
+        let mut d = Dirs::release("v2.31.0");
+        let mut listed = common::loaded_with(&entry("acme-web")).plugins;
+        listed[0].factories = vec!["a".to_owned()];
+        d.settings.plugins = listed;
+        let f = opened("v2.0.1", "v2.31.0", fleet);
+        let got = run_upgrade(&f, &d).await.0;
+        if fleet {
+            refuses(&f, "v2.0.1", "industry.toml: notes. ", outcome(got));
+        } else {
+            assert!(f.ran("tehas@a drain"), "{got:?}");
+        }
+    }
+
+    // From a checkout the release it runs reads nothing of the push.
+    let d = Dirs::new("v2.31.0");
+    own(&d, "TEHAS_PLUGIN=on");
+    let f = opened("v2.0.1", "v2.31.0", true);
+    let got = run_upgrade(&f, &d).await.0;
+    assert!(f.ran("tehas@a drain"), "{got:?}");
+
+    // With `--tag` too, and the tag is not written.
+    let d = Dirs::release("v2.0.1");
+    own(&d, "TEHAS_PLUGIN=on");
+    let f = opened("v2.0.1", "v2.31.0", true);
+    let got = run_tag(&f, &d, "v2.31.0").await.0;
+    refuses(&f, "v2.0.1", ": TEHAS_PLUGIN. ", outcome(got));
+    assert_eq!(d.factory(), factory_toml("v2.0.1"));
+
+    // A plugin that is turned on while the command runs is asked the same,
+    // when the tag is written.
+    let d = Dirs::release("v2.0.1");
+    let file = d.repo.join("industry.toml");
+    let was = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, was + &entry("a")).unwrap();
+    let f = opened("v2.0.1", "v2.31.0", true);
+    let got = run_tag(&f, &d, "v2.31.0").await.0;
+    refuses(&f, "v2.0.1", "industry.toml: notes. ", outcome(got));
+    assert_eq!(d.factory(), factory_toml("v2.31.0"));
+
+    // One that a failed upgrade left drained is told how to take that back.
+    let d = Dirs::release("v2.31.0");
+    own(&d, "TEHAS_PLUGIN=on");
+    let f = opened("v2.0.1", "v2.31.0", true);
+    f.drain_note("upgrade");
+    let (_, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert!(e.contains("sudo industry factory undrain a"), "{e}");
+}
+
+/// A word that the release a factory runs, or the one it goes to, does not
+/// take stops the upgrade before the drain (#3382).
+#[tokio::test]
+async fn an_upgrade_at_a_release_that_does_not_take_a_grant_is_refused_before_the_drain() {
+    for (on, from, to, refused) in [
+        ("a", "v2.2.1", "v2.31.0", Some("v2.2.1")),
+        ("a", "v2.3.0", "v2.2.1", Some("v2.2.1")),
+        ("a", "v2.3.0", "v2.31.0", None),
+        // One that is given none goes on as before, however old it is.
+        ("other", "v2.0.0-rc.1", "v2.0.1", None),
+        ("other", "v2.0.1", "v2.2.1", None),
+    ] {
+        let mut d = Dirs::release(to);
+        let mut listed = common::loaded_with(&entry("acme-web")).plugins;
+        listed[0].factories = vec![on.to_owned()];
+        listed[0].grants = Some("skill:greet2".to_owned());
+        d.settings.plugins = listed;
+        let f = upgradable(from, to);
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, to);
+        let file = d.settings.factories["a"].dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        if on == "a" {
+            std::fs::write(file, format!("{env}TEHAS_PLUGIN=on\n")).unwrap();
+        }
+        let got = run_upgrade(&f, &d).await.0;
+        let Some(release) = refused else {
+            assert!(f.ran("tehas@a drain"), "{from} to {to}: {got:?}");
+            continue;
+        };
+        let (code, e) = outcome(got);
+        assert_eq!(code, 78, "{e}");
+        assert!(
+            e.contains(&format!("a: tehas {release} does not take these grants"))
+                && e.contains("skill:greet2 (from tehas 2.3.0-alpha.3 on)"),
+            "{e}"
+        );
+        assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+        assert!(pushed_envs(&f).is_empty());
+    }
+}
+
+/// A `[[plugin]]` entry in `industry.toml`, on for factory `on`.
+fn entry(on: &str) -> String {
+    format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\ncommit = \"{}\"\nceiling = \"\"\ngrants = \"\"\nfactories = [\"{on}\"]\n",
+        "1".repeat(40)
+    )
+}
+
+/// A cap that industry doesn't hand on stops the upgrade before the drain,
+/// and not in the factory's own install after it (#3380).
+#[tokio::test]
+async fn a_cap_of_the_factorys_own_is_refused_before_the_drain() {
+    for (to, line, refused) in [
+        ("v2.3.0-alpha.3", "TEHAS_PLUGIN_COMPONENT_MAX=1048576", true),
+        ("v2.31.0", "TEHAS_PLUGIN_COMPONENT_MAX='1048576'", true),
+        ("v2.31.0", "TEHAS_PLUGIN_COMPONENT_MAX=33554432", false),
+        ("v2.31.0", "TEHAS_PLUGIN_COMPONENT_MAX=", false),
+        ("v2.31.0", "# no cap", false),
+        ("v2.2.1", "TEHAS_PLUGIN_COMPONENT_MAX=1048576", false),
+    ] {
+        let d = Dirs::release(to);
+        let file = d.settings.factories["a"].dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, format!("{env}{line}\n")).unwrap();
+        let f = upgradable("v2.2.0", to);
+        publish(&f, to);
+        let got = run_upgrade(&f, &d).await.0;
+        if refused {
+            let (code, e) = outcome(got);
+            assert_eq!(code, 78, "{e}");
+            for says in [
+                "sets TEHAS_PLUGIN_COMPONENT_MAX to another number than 33554432",
+                &format!("tehas {to} installs nothing"),
+                "`--component-max 33554432`",
+            ] {
+                assert!(e.contains(says), "{says}: {e}");
+            }
+            assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+            assert!(pushed_envs(&f).is_empty());
+        } else {
+            assert!(f.ran("tehas@a drain"), "{to} {line}: {got:?}");
+        }
+    }
+
+    // With `--tag` the tag is not written. Without a drain nothing is pushed
+    // or installed, so nobody is stopped.
+    for no_drain in [false, true] {
+        let d = Dirs::release("v2.2.0");
+        let file = d.settings.factories["a"].dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, format!("{env}TEHAS_PLUGIN_COMPONENT_MAX=1048576\n")).unwrap();
+        let f = upgradable("v2.2.0", "v2.31.0");
+        publish(&f, "v2.31.0");
+        let got = run_at(&f, &d, no_drain, Some("v2.31.0")).await.0;
+        if no_drain {
+            assert!(!format!("{got:?}").contains("COMPONENT_MAX"), "{got:?}");
+            assert_eq!(d.factory(), factory_toml("v2.31.0"), "{got:?}");
+        } else {
+            assert_eq!(outcome(got).0, 78);
+            assert_eq!(d.factory(), factory_toml("v2.2.0"));
+        }
+    }
+}
+
+/// A plugin's version is held to its commit before the drain. A host that
+/// is down stops an upgrade before the drain, or not at all: nothing is asked
+/// after it, whatever the repository would say then (#3232).
+#[tokio::test]
+async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
+    let commit = "1".repeat(40);
+    let mut d = Dirs::release("v2.31.0");
+    let entry = |on: &str| {
+        format!(
+            "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\nversion = \"1.2.0\"\ncommit = \"{commit}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"{on}\"]\n"
+        )
+    };
+    let mut listed = common::loaded_with(&entry("acme-web")).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    d.settings.plugins = listed;
+    d.runs_plugins();
+    let open = || {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, "v2.31.0");
+        f
+    };
+    let at = |c: &str| out(0, &format!("{c}\tHEAD\n{c}\trefs/tags/v1.2.0\n"), "");
+    let down = || out(128, "", "could not resolve host");
+
+    let f = open();
+    f.answer("sh -c ulimit ", &[at(&"2".repeat(40))]);
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("plugin notes: its version 1.2.0 is at"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+    assert!(pushed_envs(&f).is_empty());
+
+    let f = open();
+    f.answer("sh -c ulimit ", &[down()]);
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("never confirmed to this host"), "{e}");
+    assert!(!e.contains("undrain"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+
+    // The same on a factory an upgrade that failed left drained: the
+    // refusal has both ways out, as commands to run.
+    let f = open();
+    f.answer("sh -c ulimit ", &[down()]);
+    f.drain_note("upgrade");
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 78, "{e}");
+    let repo = d.repo.display();
+    for way in [
+        format!("`sudo industry settings check --repo {repo}`"),
+        format!(
+            "if the factory is right as it is, `sudo industry factory undrain a --repo {repo}`"
+        ),
+    ] {
+        assert!(e.contains(&way), "{way}: {e}");
+    }
+
+    // The repository's tag moves right after its one answer.
+    let f = open();
+    f.answer("sh -c ulimit ", &[at(&commit), at(&"2".repeat(40))]);
+    plugin_stands(
+        &f,
+        vec![
+            (commit.clone(), "unbuilt", None),
+            (commit.clone(), "unbuilt", None),
+            (commit.clone(), "ready", None),
+        ],
+    );
+    run_upgrade(&f, &d).await.0.unwrap();
+    let asked = f
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("sh -c ulimit "))
+        .count();
+    assert_eq!(asked, 1);
+    let envs = pushed_envs(&f);
+    // It ran none before, and gets it once it is at its tag.
+    let named: Vec<bool> = envs
+        .iter()
+        .map(|env| env.contains("TEHAS_PLUGIN_GRANTS_NOTES="))
+        .collect();
+    assert_eq!(named, [false, false, true]);
+
+    // The settings read again after the bump list no plugin any more, which
+    // is nothing to refuse.
+    let f = open();
+    f.answer("sh -c ulimit ", &[at(&commit)]);
+    plugin_stands(&f, vec![(commit.clone(), "unbuilt", None)]);
+    run_tag(&f, &d, "v2.31.0").await.0.unwrap();
+    assert!(f.ran("tehas@a drain"), "{:#?}", f.calls());
+
+    // They list one that was not there before: it is held as well, before
+    // the drain, and the bump is said to be uncommitted.
+    d.settings.plugins = Vec::new();
+    let file = d.repo.join("industry.toml");
+    let was = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, was + &entry("a")).unwrap();
+    let of_a = d.repo.join("factories/a/factory.toml");
+    std::fs::write(of_a, factory_toml("v2.30.0")).unwrap();
+    let f = open();
+    f.answer("sh -c ulimit ", &[at(&"2".repeat(40))]);
+    let (done, said) = run_tag(&f, &d, "v2.31.0").await;
+    let (code, e) = outcome(done);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("plugin notes: its version 1.2.0 is at"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+    assert!(
+        said.iter().any(|l| l.contains("is not committed")),
+        "{said:#?}"
+    );
+}
+
+/// The factory of `f` answers `tehas plugin --json` with its plugin notes at
+/// each of `rows` in turn, the last again and again: the commit, the state
+/// and the refusal.
+fn plugin_stands(f: &Fake, rows: Vec<(String, &'static str, Option<&'static str>)>) {
+    let at = AtomicUsize::new(0);
+    plugin_rows(f, move |_| {
+        rows[at.fetch_add(1, Ordering::Relaxed).min(rows.len() - 1)].clone()
+    });
+}
+
+/// The same, with the row that `row` makes of the machine's `instance.env`.
+fn plugin_rows(
+    f: &Fake,
+    row: impl Fn(&str) -> (String, &'static str, Option<&'static str>) + Send + 'static,
+) {
+    let env = GuestPath::new(INSTANCE_ENV).unwrap();
+    f.port().guest(move |_, run, _, files| {
+        let asked = factory_api::plugin_args().join(" ");
+        if !run.cmd.args().last()?.ends_with(&asked) {
+            return None;
+        }
+        let env = files.get(&env).map_or(&[][..], Vec::as_slice);
+        let (commit, state, refusal) = row(&String::from_utf8_lossy(env));
+        let said = serde_json::json!({"api": 1, "plugins": [{
+            "name": "notes", "kind": "plugin", "url": "https://example.org/acme/notes",
+            "commit": commit, "grants": ["view"], "state": state, "refusal": refusal,
+        }]});
+        Some(ran(0, said.to_string().as_bytes()))
+    });
+}
+
+/// A release that will not run a plugin, as one a factory moves back to and
+/// the plugin is too new for, is moved to all the same: the factory is
+/// undrained, and the command ends badly with the factory's reason (#3309).
+#[tokio::test]
+async fn a_plugin_the_new_release_refuses_does_not_stop_the_move() {
+    let commit = "1".repeat(40);
+    let mut d = Dirs::release("v2.30.0");
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{commit}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n"
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    d.settings.plugins = listed;
+    d.runs_plugins();
+    let f = upgradable("v2.31.0", "v2.30.0");
+    let mut words = closed_words();
+    words.push(factory_api::PLUGIN_FLEET);
+    *f.words.lock().unwrap() = Some(words);
+    publish(&f, "v2.30.0");
+    plugin_stands(
+        &f,
+        vec![
+            (commit.clone(), "ready", None),
+            (commit.clone(), "off", None),
+            (
+                commit,
+                "refused",
+                Some("it requires tehas 2.31, and this tehas is 2.30"),
+            ),
+        ],
+    );
+    let (done, said) = run_upgrade(&f, &d).await;
+    let (_, e) = outcome(done);
+    assert!(
+        e.contains("plugin notes on a: not in force: it requires tehas 2.31"),
+        "{e}"
+    );
+    assert!(said.iter().any(|l| l == "at v2.30.0"), "{said:#?}");
+    assert!(!e.contains("drained"), "{e}");
+    let envs = pushed_envs(&f);
+    let off: Vec<bool> = envs
+        .iter()
+        .map(|env| env.contains("TEHAS_PLUGINS_OFF=\"notes\""))
+        .collect();
+    assert_eq!(off, [true, true, false], "{envs:#?}");
+}
+
+/// An upgrade that is cut in the middle leaves the plugins switched off, and
+/// says so, as does the undrain after it. What ran stands on the factory, so
+/// the next run switches it on: the same upgrade again, or the move back
+/// (#3309).
+#[tokio::test]
+async fn after_a_cut_the_next_run_or_the_way_back_switches_the_plugins_on() {
+    const WAIT: &str = "the plugins of a may be switched off";
+    let commit = "1".repeat(40);
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{commit}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n"
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    let at = |from: &str, to: &str, rows: &[&'static str]| {
+        let f = upgradable(from, to);
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, to);
+        plugin_stands(
+            &f,
+            rows.iter().map(|s| (commit.clone(), *s, None)).collect(),
+        );
+        let mut d = Dirs::release(to);
+        d.settings.plugins = listed.clone();
+        d.runs_plugins();
+        (f, d)
+    };
+    let is_off = |env: &String| {
+        assert!(env.contains(&format!("notes@{commit}")), "{env}");
+        env.contains("TEHAS_PLUGINS_OFF=\"notes\"")
+    };
+
+    let (f, d) = at("v2.30.0", "v2.31.0", &["ready"]);
+    user_exits(&f, &["bash", "-c", &update_script("v2.31.0")], &[1]);
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains(WAIT), "{e}");
+    assert_eq!(
+        pushed_envs(&f).iter().map(is_off).collect::<Vec<_>>(),
+        [true]
+    );
+
+    // Its mark is on the drain, and this factory's undrain starts nothing.
+    let mut said = Vec::new();
+    f.answer("tehas@a limit --json", &[a_drain(), no_limit()]);
+    undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert!(said.iter().any(|l| l.contains(WAIT)), "{said:#?}");
+
+    for (from, to) in [("v2.31.0", "v2.31.0"), ("v2.31.0", "v2.30.0")] {
+        let (f, d) = at(from, to, &["off", "off", "ready"]);
+        f.answer("tehas@a limit --json", &[a_drain()]);
+        f.drain_note("upgrade");
+        run_upgrade(&f, &d).await.0.unwrap();
+        let off: Vec<bool> = pushed_envs(&f).iter().map(is_off).collect();
+        assert_eq!(off, [true, true, false], "{to}");
+    }
+
+    // Undrained by a person, the factory has its tag and no mark: that its
+    // plugins are off is what says that the upgrade did not finish.
+    let (f, d) = at("v2.31.0", "v2.31.0", &["off", "off", "off", "ready"]);
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert_eq!(pushed_envs(&f).iter().map(is_off).next_back(), Some(false));
+    // They say it too where the record has the install of that tag as done.
+    let (f, d) = at("v2.31.0", "v2.31.0", &["off", "off", "off", "ready"]);
+    f.install_note("done v2.31.0");
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert_eq!(pushed_envs(&f).iter().map(is_off).next_back(), Some(false));
+    let (f, d) = at("v2.31.0", "v2.31.0", &["ready"]);
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert!(pushed_envs(&f).is_empty());
+}
+
+/// What the exits of `tehas plugin --json` say of a factory: 78 is one that
+/// was never set up only where its machine has no settings, and one whose
+/// settings are broken elsewhere; 64 is a release without the command only
+/// where its `tehas api` does not name it.
+#[tokio::test]
+async fn an_exit_that_may_hide_plugins_moves_no_factory() {
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+        "1".repeat(40)
+    );
+    let mut on = common::loaded_with(&entry).plugins;
+    on[0].factories = vec!["a".to_owned()];
+    let mut elsewhere = on.clone();
+    elsewhere[0].factories = vec!["b".to_owned()];
+    for (exit, there, listed, plugins, moves) in [
+        (78, true, true, &on, false),
+        (78, false, true, &on, true),
+        (64, true, true, &on, false),
+        (64, true, false, &on, true),
+        (0, true, true, &on, true),
+        // One that fails says nothing of what it runs.
+        (1, true, true, &on, false),
+        // With none on for it there is none to lose.
+        (78, true, true, &elsewhere, true),
+        (1, true, true, &elsewhere, true),
+    ] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, "v2.31.0");
+        f.port().guest(move |_, run, _, _| {
+            let args = run.cmd.args();
+            let line = args.last()?;
+            if line.ends_with(&factory_api::plugin_args().join(" ")) {
+                // One that runs none lists its adapter all the same.
+                let row =
+                    br#"{"api":1,"plugins":[{"name":"github","kind":"adapter","state":"ready"}]}"#;
+                return Some(if exit == 0 {
+                    ran(0, row)
+                } else {
+                    ran(exit, b"")
+                });
+            }
+            if run.cmd.program() == "test" && line.ends_with("/instance.env") {
+                return Some(ran(i32::from(!there), b""));
+            }
+            if line.ends_with(&factory_api::factory::api_args().join(" ")) {
+                let sample = include_str!("../../../../vendor/tehas/api/api.sample.json");
+                let mut api: serde_json::Value = serde_json::from_str(sample).unwrap();
+                api["project"]["recorded"] = true.into();
+                let words = api["features"].as_array_mut().unwrap();
+                words.retain(|w| listed || w != "plugins");
+                return Some(ran(0, api.to_string().as_bytes()));
+            }
+            None
+        });
+        let mut d = Dirs::release("v2.31.0");
+        d.settings.plugins.clone_from(plugins);
+        d.runs_plugins();
+        let done = run_upgrade(&f, &d).await.0;
+        if moves {
+            // The answer stays what it was, so the end says that the plugin
+            // is not in force; the factory was moved all the same.
+            assert!(
+                !pushed_envs(&f).is_empty(),
+                "{exit} {there} {listed}: {done:?}"
+            );
+            assert!(plugins == &on || done.is_ok(), "{done:?}");
+            continue;
+        }
+        let (code, e) = outcome(done);
+        assert_eq!(code, 1, "{exit}: {e}");
+        assert!(e.contains("ask the factory which plugins it runs"), "{e}");
+        assert_eq!(e.contains("Put that file right"), exit == 78, "{e}");
+        assert!(pushed_envs(&f).is_empty());
+    }
+}
+
+/// A factory whose own settings do not let it run plugins is refused before
+/// its drain, with what is missing: it would say of each plugin that it is
+/// off, whatever is pushed, or could refuse every command.
+#[tokio::test]
+async fn a_factory_without_its_own_switch_is_not_moved() {
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+        "1".repeat(40)
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    let (domain, access) = ("TEHAS_DOMAIN=a.example.org\n", "TEHAS_PLUGIN_ACCESS=read\n");
+    for (line, grants, lacks) in [
+        (format!("{domain}{access}"), "view", Some("TEHAS_PLUGIN=on")),
+        (
+            format!("TEHAS_PLUGIN=off\n{domain}{access}"),
+            "view",
+            Some("TEHAS_PLUGIN=on"),
+        ),
+        (
+            "TEHAS_PLUGIN=on\n".to_owned(),
+            "view",
+            Some("sets TEHAS_DOMAIN=<its name> and TEHAS_PLUGIN_ACCESS=<"),
+        ),
+        (
+            format!("TEHAS_PLUGIN=on\n{domain}"),
+            "view",
+            Some("sets TEHAS_PLUGIN_ACCESS=<"),
+        ),
+        // An empty one is none, as the factory's own load has it.
+        (
+            format!("TEHAS_PLUGIN=on\nTEHAS_DOMAIN=\"\"\n{access}"),
+            "view",
+            Some("sets TEHAS_DOMAIN=<its name>"),
+        ),
+        (
+            format!("TEHAS_PLUGIN=on\n{domain}TEHAS_PLUGIN_ACCESS=\n"),
+            "view",
+            Some("sets TEHAS_PLUGIN_ACCESS=<"),
+        ),
+        (format!("TEHAS_PLUGIN=1\n{domain}{access}"), "view", None),
+        // Nothing of it is served, so it needs neither.
+        ("TEHAS_PLUGIN=on\n".to_owned(), "menu product", None),
+    ] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, "v2.31.0");
+        plugin_stands(&f, vec![("1".repeat(40), "ready", None)]);
+        let mut d = Dirs::release("v2.31.0");
+        let file = d.repo.join("factories/a/instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        let env = format!("{env}{line}");
+        d.settings.factories.get_mut("a").unwrap().domain =
+            settings::env_value(&env, "TEHAS_DOMAIN").filter(|v| !v.is_empty());
+        std::fs::write(&file, env).unwrap();
+        // The plugin list alone, with the switch as `line` has it.
+        d.settings.plugins.clone_from(&listed);
+        d.settings.plugins[0].ceiling = grants.to_owned();
+        d.settings.plugins[0].grants = Some(grants.to_owned());
+        let done = run_upgrade(&f, &d).await.0;
+        let Some(lacks) = lacks else {
+            done.unwrap();
+            continue;
+        };
+        let (code, e) = outcome(done);
+        assert_eq!(code, 78, "{e}");
+        assert!(
+            e.contains(lacks) && e.contains(&file.display().to_string()),
+            "{e}"
+        );
+        // What the file has is not repeated.
+        assert!(!e.contains("a.example.org"), "{e}");
+        assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+        assert!(pushed_envs(&f).is_empty());
+    }
+}
+
+/// An upgrade moves a factory with the plugin it runs, and puts the version
+/// the settings name in once the factory is at its tag, by the factory's own
+/// update: the lines are there before it runs (#3309, #3315).
+#[tokio::test]
+async fn an_upgrade_moves_with_the_plugin_that_runs_and_then_puts_in_the_new_one() {
+    let (old, new) = ("1".repeat(40), "2".repeat(40));
+    let mut d = Dirs::release("v2.31.0");
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{new}\"\nceiling = \"view menu\"\ngrants = \"view menu\"\nfactories = [\"acme-web\"]\n"
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    d.settings.plugins = listed;
+    d.runs_plugins();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let mut words = closed_words();
+    words.push(factory_api::PLUGIN_FLEET);
+    *f.words.lock().unwrap() = Some(words);
+    publish(&f, "v2.31.0");
+    plugin_stands(
+        &f,
+        vec![
+            (old.clone(), "ready", None),
+            (old.clone(), "off", None),
+            (new.clone(), "ready", None),
+        ],
+    );
+    run_upgrade(&f, &d).await.0.unwrap();
+    let envs = pushed_envs(&f);
+    let [before, during, after] = &envs[..] else {
+        panic!("{envs:#?}");
+    };
+    for env in [before, during] {
+        assert!(env.contains(&format!("notes@{old}")), "{env}");
+        assert!(env.contains(&format!("NOTES=\"{old} view\"")), "{env}");
+        assert!(!env.contains(&new), "{env}");
+        assert!(env.contains("TEHAS_PLUGINS_OFF=\"notes\""), "{env}");
+    }
+    assert!(!after.contains("TEHAS_PLUGINS_OFF"), "{after}");
+    assert!(after.contains(&format!("notes@{new}")), "{after}");
+    assert!(!after.contains(&old), "{after}");
+    // Two updates to the tag: the move, and the one after the last write.
+    let calls = f.calls();
+    let at = |what: &str| calls.iter().rposition(|c| c.contains(what)).unwrap();
+    let update = factory_api::factory::update_args("v2.31.0").join(" ");
+    let updates = calls.iter().filter(|c| c.contains(&update)).count();
+    assert_eq!(updates, 2, "{calls:#?}");
+    assert!(at("/instance/instance.env") < at(&update));
+}
+
 /// The line that ran `tehas setup`.
 fn setup_of(calls: &[String]) -> &str {
     calls
@@ -6110,7 +7023,7 @@ async fn to_a_release_before_the_kit_no_push_writes_the_pair() {
 }
 
 /// The step that removes both App key files on the upstream path.
-const KEY_REMOVAL: &str = "rm -f -- /home/tehas/.config/tehas/github-app.pem /home/tehas/.config/tehas/github-app.pem.setup";
+const KEY_REMOVAL: &str = "rm -f -- /home/tehas/.config/tehas/github-app.pem /home/tehas/.config/tehas/github-app.pem.setup /home/tehas/.config/tehas/.github-app.pem.new /home/tehas/.config/tehas/.github-app.pem.setup.new";
 
 /// With the word open, from a release that takes the upstream: the push
 /// before `tehas update` writes the pair, so it removes the App key with
@@ -6204,6 +7117,7 @@ async fn upgraded_with_the_pair_taken_out(
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         calls: f.calls(),
@@ -6401,7 +7315,7 @@ async fn own_app_stops(f: &Fake, d: &Dirs, tag: Option<&str>) -> String {
     assert_eq!(code, 1, "{e}");
     assert_eq!(std::fs::read(&file).unwrap(), before, "no bump");
     let calls = f.calls();
-    let changes = ["drain", "archive", "update", "port push"];
+    let changes = ["drain", "archive", "update", "port push", "port put"];
     assert!(
         !calls.iter().any(|c| changes.iter().any(|w| c.contains(w))),
         "nothing is changed: {calls:#?}"
@@ -6545,9 +7459,9 @@ async fn the_upgrade_before_the_kit_pushes_no_app_key() {
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert!(
-        !u.calls.iter().any(|c| {
-            c.starts_with("port push") && c.contains(APP_KEY) && !c.contains(".setup")
-        }),
+        !u.calls
+            .iter()
+            .any(|c| { c.starts_with("port pu") && c.contains(APP_KEY) && !c.contains(".setup") }),
         "no App key of the upgrade reaches the machine: {:#?}",
         u.calls
     );
@@ -6562,9 +7476,9 @@ async fn the_upgrade_of_a_factory_that_names_the_pair_gets_no_app_key_before_the
     let up = update_cmd("v2.31.0");
     let at = calls.iter().position(|c| c.contains(&up)).unwrap();
     assert!(
-        !calls[..at].iter().any(|c| {
-            c.starts_with("port push") && c.contains(APP_KEY) && !c.contains(".setup")
-        }),
+        !calls[..at]
+            .iter()
+            .any(|c| { c.starts_with("port pu") && c.contains(APP_KEY) && !c.contains(".setup") }),
         "the factory that names its pair is given no key: {calls:#?}"
     );
     assert!(
@@ -6728,7 +7642,7 @@ async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_five_lines_and_
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            c.starts_with("port push ")
+            c.starts_with("port pu")
                 && (c.contains("/etc/tehas/upstream/tehas/client.pem")
                     || c.contains("/etc/tehas/upstream/tehas/client.key"))
         })
@@ -7180,7 +8094,7 @@ async fn an_upgrade_pushes_the_client_files_only_after_the_update() {
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                c.starts_with("port push ")
+                c.starts_with("port pu")
                     && (c.contains("/etc/tehas/upstream/a/client.")
                         || c.contains("/etc/tehas/upstream/tehas/client."))
             })
@@ -7202,8 +8116,9 @@ async fn an_upgrade_pushes_the_client_files_only_after_the_update() {
 /// upgrade that stays on the path removes nothing.
 #[tokio::test]
 async fn an_upgrade_off_the_path_removes_the_client_files() {
-    let removal =
-        |c: &String| c.contains(": rm -f -- /etc/tehas/upstream/") && c.ends_with("/client.key");
+    let removal = |c: &String| {
+        c.contains(": rm -f -- /etc/tehas/upstream/") && c.ends_with("/.client.key.new")
+    };
     let block = upstream_block();
     let u =
         upgraded_with_the_pair_taken_out("v2.30.0", "v2.0.0", Some(&block), |_| {}, |_| {}).await;
@@ -7375,6 +8290,7 @@ async fn upgraded_on(f: Fake, to: &str, current: Option<&str>) -> Upgraded {
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         calls: f.calls(),
@@ -7675,26 +8591,7 @@ async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options(
     );
 }
 
-/// The release of the vendored world, read from its PIN and never as a
-/// literal. A release pull pins the kit by tag, bare or behind a `tag `
-/// word; a commit pull of this line pins the factory commit and the
-/// folder is no release, so the machine of these laws stands at the
-/// newest published release of the line ([`LINE_RELEASE`]), the plain
-/// final the pinned files are moving past. It is also the release the
-/// update module under `vendor/tehas/console/ops/src/update/` is read
-/// beside, whose bytes the same-tag laws keep in `UPDATE_PINS` at the
-/// pinned world's own bytes.
-fn kit_tag() -> &'static str {
-    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
-    match pin.strip_prefix("commit ") {
-        Some(_) => LINE_RELEASE,
-        None => pin.strip_prefix("tag ").unwrap_or(pin),
-    }
-}
-
-/// The newest published tehas release of this line: what a machine runs
-/// while the pinned commit of the line works toward its next final.
-const LINE_RELEASE: &str = "v2.1.0";
+use crate::upstream_push::kit_tag;
 
 /// At the kit's tag the plugins call is given the four options.
 #[tokio::test]
@@ -7746,6 +8643,7 @@ async fn upgraded_no_pair_on(f: Fake, to: &str, current: Option<&str>) -> Upgrad
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         calls: f.calls(),
@@ -7973,7 +8871,7 @@ async fn a_factory_whose_settings_dropped_the_pair_comes_back_whole_on_its_upgra
     );
     assert!(
         u.calls.iter().any(|c| {
-            c.ends_with(": rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key")
+            c.ends_with(": rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key /etc/tehas/upstream/tehas/.client.key.new")
         }),
         "the client's files are removed: {:#?}",
         u.calls
@@ -8227,6 +9125,11 @@ async fn the_two_point_two_line_gives_the_app_key_back_before_the_update() {
             "{from} to {to}: the App key goes up before tehas update: {:#?}",
             u.calls
         );
+        // Again after the update only on the way back below 2.2: the other
+        // releases read the key where that update left it.
+        let again = u.calls[at..].iter().any(|c| c.ends_with(&key));
+        let back = !provision::create::at_or_past(to, "v2.2.0-alpha.1");
+        assert_eq!(again, back, "{from} to {to}: {:#?}", &u.calls[at..]);
         assert!(
             !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
             "{from} to {to}: {}",
@@ -8334,7 +9237,7 @@ async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
                 update_takes_the_key_away(f, BACK_TO_TWO_ONE);
                 if let Some(n) = fails_after {
                     f.port().fail(
-                        Op::Push,
+                        Op::Put,
                         Times::Nth(n),
                         Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
                     );
@@ -8344,12 +9247,12 @@ async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
         )
         .await
     };
-    // The pushes before the update, as a run that works makes them: the next
+    // The puts before the update, as a run that works makes them: the next
     // one is the key's.
     let works = way_back(None).await;
     assert_eq!(works.code, 0, "{}", works.e);
     let update = at_each(&works.calls, &update_cmd(BACK_TO_TWO_ONE))[0];
-    let before = at_each(&works.calls[..update], "port push ").len();
+    let before = at_each(&works.calls[..update], "port put ").len();
 
     let u = way_back(Some(before)).await;
     assert_eq!(u.code, 1, "{}", u.e);
@@ -8367,6 +9270,236 @@ async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
     stopped_at_the_key(&u.calls, BACK_TO_TWO_ONE);
     assert!(u.marked);
     assert_eq!(u.key, None);
+}
+
+/// The upgrade of a way back gives the key three times, before the update,
+/// after it and to the setup, each time whole and byte for byte. In all that
+/// time no file of the host's temporary folder holds a part of it, nor does
+/// one once the run is over, and no file that holds it is pushed.
+#[tokio::test]
+async fn an_upgrade_keeps_the_app_key_out_of_every_file_here() {
+    if !common::alone("lifecycle::an_upgrade_keeps_the_app_key_out_of_every_file_here") {
+        return;
+    }
+    const PEM: &str = include_str!("../../fixtures/test-app-key.pem");
+    let (f, d) = before_the_way_back(&upstream_block(), BACK_TO_TWO_ONE);
+    update_takes_the_key_away(&f, BACK_TO_TWO_ONE);
+    let own = d.repo.parent().unwrap();
+    let looks = common::look_for_key(f.port(), own, PEM);
+    // Each step is said before it runs, the pushes before the update too.
+    let (mut said, mut staged) = (Vec::new(), Vec::new());
+    let how = (false, Some(BACK_TO_TWO_ONE), Some(0));
+    let r = run_saying(&f, &d, how, || NOW, &mut |l: &str| {
+        let found = common::files_with_key(&std::env::temp_dir(), own, PEM);
+        staged.extend(found.into_iter().map(|at| format!("{at}, at {l}")));
+        said.push(l.to_owned());
+    })
+    .await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 0, "{e}");
+    let said_at = |what: &str| said.iter().position(|l| l == what);
+    let first = said_at("push the app's key");
+    let after = said_at("push the app's key under the name the older release reads");
+    assert!(first.is_some() && first < after, "{said:#?}");
+    assert!(staged.is_empty(), "the key is in {staged:#?}");
+    let (all, with_key, found) = looks.lock().unwrap().clone();
+    assert!(found.is_empty(), "the key is in {found:#?}");
+    let left = common::files_with_key(&std::env::temp_dir(), own, PEM);
+    assert!(left.is_empty(), "the key is left in {left:#?}");
+    for (_, to, body) in f.port().pushed() {
+        let to = to.as_str();
+        assert!(!common::holds_key(&body, PEM), "pushed from a file: {to}");
+    }
+    let put: Vec<_> = f
+        .port()
+        .bodies()
+        .into_iter()
+        .map(|(_, to, body)| (to.as_str().to_owned(), body))
+        .filter(|(to, _)| to.starts_with(APP_KEY))
+        .collect();
+    let whole = |to: &str| (to.to_owned(), PEM.as_bytes().to_vec());
+    let want = [
+        whole(APP_KEY),
+        whole(APP_KEY),
+        whole(&format!("{APP_KEY}.setup")),
+    ];
+    assert!(put == want, "each put is the whole key and nothing more");
+    assert!(all > with_key && with_key > 0, "{all} looks, {with_key}");
+    let shown = format!("{said:?} {:?} {:?}", f.calls(), f.port().calls());
+    assert!(
+        !common::holds_key(shown.as_bytes(), PEM),
+        "the key is shown"
+    );
+}
+
+/// An upgrade on the adapter upstream's path gives the machine the factory's
+/// tokens twice, before the update and in the install after it, and the
+/// client's key in that install, each whole. In all that time no file of the
+/// host's temporary folder holds a part of either, nor does one once the run
+/// is over, no file that holds one is pushed, and nothing shows one.
+#[tokio::test]
+async fn an_upgrade_keeps_the_tokens_and_the_client_key_out_of_every_file_here() {
+    if !common::alone(
+        "lifecycle::an_upgrade_keeps_the_tokens_and_the_client_key_out_of_every_file_here",
+    ) {
+        return;
+    }
+    let f = upgradable("v2.30.0", "v2.31.0");
+    publish(&f, "v2.31.0");
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    *f.words.lock().unwrap() = Some(upstream_open());
+    runs_on(&f, &upstream_block());
+    let layer = d.secrets.join("a.env");
+    let token = format!("TEHAS_MODEL_KEY_MAIN={}\n", common::TOKEN);
+    let held = std::fs::read_to_string(&layer).unwrap();
+    std::fs::write(&layer, format!("{held}{token}")).unwrap();
+    let own = d.repo.parent().unwrap();
+    let keys = [common::TOKEN, common::CLIENT_KEY_PEM];
+    let looks = keys.map(|key| common::look_for_key(f.port(), own, key));
+    // Each step is said before it runs, the pushes before the update too.
+    let (mut said, mut staged) = (Vec::new(), Vec::new());
+    let how = (false, None, Some(0));
+    let r = run_saying(&f, &d, how, || NOW, &mut |l: &str| {
+        for key in keys {
+            let found = common::files_with_key(&std::env::temp_dir(), own, key);
+            staged.extend(found.into_iter().map(|at| format!("{at}, at {l}")));
+        }
+        said.push(l.to_owned());
+    })
+    .await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 0, "{e}");
+    assert!(staged.is_empty(), "one is in {staged:#?}");
+    let shown = format!("{said:?} {:?} {:?}", f.calls(), f.port().calls());
+    for ((key, looks), (to, times)) in keys
+        .into_iter()
+        .zip(looks)
+        .zip([("/home/tehas/.config/tehas/env", 2), (KEY, 1)])
+    {
+        let (all, with_key, found) = looks.lock().unwrap().clone();
+        assert!(found.is_empty(), "{to} is in {found:#?}");
+        assert!(all > with_key && with_key > 0, "{to}: {all}, {with_key}");
+        let left = common::files_with_key(&std::env::temp_dir(), own, key);
+        assert!(left.is_empty(), "{to} is left in {left:#?}");
+        for (_, at, body) in f.port().pushed() {
+            assert!(!common::holds_key(&body, key), "pushed from a file: {at:?}");
+        }
+        let put: Vec<_> = f
+            .port()
+            .bodies()
+            .into_iter()
+            .filter(|(_, at, _)| at.as_str() == to)
+            .map(|(_, _, body)| String::from_utf8(body).unwrap())
+            .collect();
+        assert_eq!(put.len(), times, "{to}");
+        let line = if key == common::TOKEN { &token } else { key };
+        assert!(put.iter().all(|b| b.contains(line)), "{to} is not whole");
+        assert!(!common::holds_key(shown.as_bytes(), key), "{to} is shown");
+    }
+}
+
+/// A runner that takes each step of a machine and looks meanwhile, through the
+/// whole temporary folder, for the key it is given.
+#[derive(Default)]
+struct Looks(Mutex<Vec<Look>>);
+
+/// A line asked, what it was given, and the files that held the key then.
+type Look = (String, Vec<u8>, Vec<String>);
+
+impl Runner for Looks {
+    fn machines(&self) -> impl Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let pem = std::str::from_utf8(stdin).unwrap();
+        // The real temporary folder: a file with the key would be made there.
+        let found = common::files_with_key(&std::env::temp_dir(), Path::new(""), pem);
+        let line = format!("{program} {}", args.join(" "));
+        self.0.lock().unwrap().push((line, stdin.to_vec(), found));
+        Ok(out(0, "", ""))
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        panic!("only the key is put: {program} {args:?}")
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        panic!("only the key is put: {program} {args:?}")
+    }
+}
+
+/// While the machine takes a key that is put back, no file here holds it: it
+/// is on the standard input of the one line that is asked, and nowhere else in
+/// it.
+#[test]
+fn a_key_put_back_is_in_no_file_here_while_the_machine_takes_it() {
+    if !common::alone("lifecycle::a_key_put_back_is_in_no_file_here_while_the_machine_takes_it") {
+        return;
+    }
+    const PEM: &str = include_str!("../../fixtures/test-app-key.pem");
+    let m = provision::create::Machine {
+        name: "a",
+        user: "tehas",
+        image: "images:ubuntu/24.04",
+        cpus: 4,
+        memory_gib: 8,
+    };
+    let (looks, mut said) = (Looks::default(), Vec::new());
+    provision::create::put_app_key_back(&looks, &m, PEM, &mut |l: &str| said.push(l.to_owned()))
+        .unwrap();
+    let asked = looks.0.lock().unwrap();
+    let [(line, stdin, found)] = asked.as_slice() else {
+        panic!("one line is asked, not {}", asked.len());
+    };
+    assert!(found.is_empty(), "the key is in {found:#?}");
+    assert!(stdin == PEM.as_bytes(), "it is given whole");
+    let shown = format!("{line} {said:?}");
+    assert!(
+        !common::holds_key(shown.as_bytes(), PEM),
+        "the key is shown"
+    );
+    let end = format!(" put {APP_KEY} 0600 {}", PEM.len());
+    assert!(line.ends_with(&end), "{line}");
+}
+
+/// A machine that refuses the key keeps the one it had, whole, before the
+/// update of a way back and after it, and no word of the run holds the key.
+#[tokio::test]
+async fn a_machine_that_refuses_the_app_key_keeps_the_one_it_had() {
+    const PEM: &str = include_str!("../../fixtures/test-app-key.pem");
+    // The tokens are the first put of the run.
+    for nth in [0, 1] {
+        let (f, d) = before_the_way_back(&upstream_block(), BACK_TO_TWO_ONE);
+        let key = GuestPath::new(APP_KEY).unwrap();
+        f.port().file(&a(), &key, b"the key it had\n");
+        // The machine carries out a removal.
+        f.port().guest(|_, run, _, files| {
+            if run.cmd.program() == "rm" {
+                files.retain(|p, _| !run.cmd.args().iter().any(|a| a == p.as_str()));
+            }
+            None
+        });
+        f.port().fail(
+            Op::Put,
+            Times::Nth(nth + 1),
+            Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
+        );
+        let (r, said) = run_tag(&f, &d, BACK_TO_TWO_ONE).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{nth}: {e}");
+        assert!(e.contains("push the app's key"), "{nth}: {e}");
+        assert!(e.contains("the disk is full"), "{nth}: {e}");
+        let had: &[u8] = [b"the key it had\n", PEM.as_bytes()][nth];
+        assert!(key_at_end(&f).as_deref() == Some(had), "{nth}: {e}");
+        let shown = format!("{e} {said:?} {:?}", f.port().calls());
+        assert!(!common::holds_key(shown.as_bytes(), PEM), "{nth}: shown");
+    }
 }
 
 /// A run that holds no key of the adapter's app pushes no empty one after the
@@ -8436,6 +9569,7 @@ fn as_it_was(f: &Fake, d: &Dirs, toml: &[u8], env: &str, case: &str) {
         "tehas@a drain",
         "limit clear",
         "port push",
+        "port put",
         "set note",
         "clear note",
     ] {
@@ -8531,6 +9665,548 @@ async fn a_way_back_reads_before_its_drain_and_its_first_push() {
     in_order(&f.calls(), &steps);
     let at = |part: &str| said.iter().position(|l| l.contains(part)).unwrap();
     assert!(at("ask the code host") < at("now says"), "{said:#?}");
+}
+
+/// A factory with a plugin, ready to go back from 2.2 to 2.1. The code host
+/// tells `told` of the plugin's version.
+fn plugin_on_the_way_back(told: Output) -> (Fake, Dirs) {
+    let commit = "1".repeat(40);
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\nversion = \"1.2.0\"\ncommit = \"{commit}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n"
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    let (f, mut d) = before_the_way_back(&upstream_block(), BACK_TO_TWO_ONE);
+    d.settings.plugins = listed;
+    let file = d.repo.join("industry.toml");
+    let was = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, was + &entry.replace("acme-web", "a")).unwrap();
+    d.runs_plugins();
+    let mut words = upstream_open();
+    words.push(factory_api::PLUGIN_FLEET);
+    *f.words.lock().unwrap() = Some(words);
+    f.answer("sh -c ulimit ", &[told]);
+    plugin_stands(&f, vec![(commit, "ready", None)]);
+    (f, d)
+}
+
+/// What the code host says of that plugin's version while all is well.
+fn its_version_is_there() -> Output {
+    let commit = "1".repeat(40);
+    out(
+        0,
+        &format!("{commit}\tHEAD\n{commit}\trefs/tags/v1.2.0\n"),
+        "",
+    )
+}
+
+/// A way back with a plugin whose version the code host does not tell stops
+/// before the drain, with nothing changed.
+#[tokio::test]
+async fn a_way_back_whose_plugin_cannot_be_asked_for_stops_before_the_drain() {
+    let (f, d) = plugin_on_the_way_back(out(128, "", "could not resolve host"));
+    let toml = d.factory();
+    let (code, e) = outcome(run_tag(&f, &d, BACK_TO_TWO_ONE).await.0);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("never confirmed to this host"), "{e}");
+    as_it_was(&f, &d, toml.as_bytes(), &upstream_block(), "no code host");
+}
+
+/// A run that one failure cut, or that met none: the case, the machine and the
+/// settings as it left them, its exit and all its words.
+struct Cut {
+    case: String,
+    f: Fake,
+    d: Dirs,
+    code: u8,
+    all: String,
+}
+
+impl Cut {
+    /// Whether the factory is drained: by the run, and not let go.
+    fn drained(&self) -> bool {
+        self.f.ran("tehas@a drain") && !self.f.ran("tehas@a limit clear")
+    }
+
+    /// Whether an install of `tag` has begun and not ended, by its record.
+    fn begun(&self, tag: &str) -> bool {
+        let read = provision::install_read(&self.f, "a");
+        read == Ok(Some(provision::Install::Begun(tag.to_owned())))
+    }
+
+    /// The machine answers from now on as the cut left it: drained, at
+    /// `runs`, and at `then` after another update.
+    fn stays(&self, runs: &str, then: &str) {
+        self.f.answer("tehas@a limit --json", &[a_drain()]);
+        self.f.answer("tehas@a api --json", &[api(runs), api(then)]);
+    }
+
+    /// Upgrades it once more: the exit and all that was said.
+    async fn again(&self, tag: &str) -> (u8, String) {
+        let (r, said) = run_tag(&self.f, &self.d, tag).await;
+        let (code, e) = outcome(r);
+        (code, format!("{}\n{e}", said.join("\n")))
+    }
+
+    /// Undrains it as a person: all that was said.
+    async fn undrain(&self) -> String {
+        self.f
+            .answer("tehas@a limit --json", &[a_drain(), no_limit()]);
+        let mut said = Vec::new();
+        undrain_asked(&self.f, &self.f, "a", &mut |l: &str| {
+            said.push(l.to_owned())
+        })
+        .await
+        .unwrap();
+        said.join("\n")
+    }
+}
+
+/// Each call to the machine fails once, in runs of their own. The last run of
+/// each kind meets no failure, so none is left out.
+async fn cut_everywhere(tag: &str, ready: impl Fn() -> (Fake, Dirs)) -> Vec<Cut> {
+    let mut cuts = Vec::new();
+    let ops = [
+        (Op::Exec, 45),
+        (Op::Push, 20),
+        (Op::Put, 5),
+        (Op::SetNote, 5),
+        (Op::ClearNote, 3),
+        (Op::Note, 12),
+        (Op::Ids, 4),
+    ];
+    for (op, calls) in ops {
+        for n in 0..=calls {
+            let (f, d) = ready();
+            f.port().fail(
+                op,
+                Times::Nth(n),
+                Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
+            );
+            let (r, said) = run_tag(&f, &d, tag).await;
+            let (code, e) = outcome(r);
+            let case = format!("{op:?} {n}: {e}");
+            assert!(n < calls || code == 0, "more calls than cuts: {case}");
+            let all = format!("{}\n{e}", said.join("\n"));
+            cuts.push(Cut {
+                case,
+                f,
+                d,
+                code,
+                all,
+            });
+        }
+    }
+    cuts
+}
+
+/// Wherever a way back is cut, the person is told one way out: while the
+/// factory is drained and its install has not ended, to leave it so and run the
+/// command again, and no undrain; with the install done, one of the two; and
+/// with no drain, never to leave it. So too under a drain of the person's own.
+#[tokio::test]
+async fn a_cut_way_back_tells_one_way_out() {
+    for persons in [false, true] {
+        let ready = || {
+            let (f, d) = plugin_on_the_way_back(its_version_is_there());
+            if persons {
+                f.answer("tehas@a limit --json", &[a_drain()]);
+            }
+            (f, d)
+        };
+        for cut in cut_everywhere(BACK_TO_TWO_ONE, ready).await {
+            if cut.code == 0 {
+                continue;
+            }
+            let (case, all, drained) = (&cut.case, &cut.all, cut.drained());
+            // The push that switches the plugins on is the install's end.
+            let ended = pushed_envs(&cut.f).len() == 3 || all.contains("a is up, but");
+            let (leave, undrain) = (all.contains(LEAVE_IT), all.contains("undrain a"));
+            if drained {
+                assert_ne!(leave, undrain, "one way out, {persons}: {case}");
+            }
+            assert!(leave || !drained || ended, "{persons}: {case}");
+            assert!(drained || !leave, "{persons}: {case}");
+        }
+    }
+}
+
+/// So too on a factory that a way back cut before left drained, with its
+/// install begun: a second run that is refused before it changes anything
+/// says to leave it and to run the command again, and an undrain names the
+/// upgrade that ends the install, and nothing beside it. Before the install
+/// has begun an undrain names no command and no plugin.
+#[tokio::test]
+async fn after_a_cut_way_back_the_refusal_and_the_undrain_tell_one_way_out() {
+    let plugins = plugin_on_the_way_back(its_version_is_there())
+        .1
+        .settings
+        .plugins;
+    for (to, plugin) in [(BACK_TO_TWO_ONE, true), (BACK_TO_TWO_ZERO, false)] {
+        let mut begun = 0;
+        let ready = || match plugin {
+            true => plugin_on_the_way_back(its_version_is_there()),
+            false => before_the_way_back(&upstream_block(), to),
+        };
+        for mut cut in cut_everywhere(to, ready).await {
+            if !cut.drained() || upgrade_marked(&cut.f, "a") != Ok(true) {
+                continue;
+            }
+            let case = format!("{to}: {}", cut.case);
+            let was_begun = cut.begun(to);
+            begun += usize::from(was_begun);
+            // A plugin that the factory does not take is refused before the
+            // drain: here its own switch is off, there 2.0 knows none.
+            let own = cut.d.repo.join("factories/a/instance.env");
+            let env = std::fs::read_to_string(&own).unwrap();
+            let words = cut.f.words.lock().unwrap().clone();
+            std::fs::write(&own, format!("{env}TEHAS_PLUGIN=off\n")).unwrap();
+            let listed = std::mem::replace(&mut cut.d.settings.plugins, plugins.clone());
+            let mut fleet = words.clone().unwrap();
+            fleet.push(factory_api::PLUGIN_FLEET);
+            *cut.f.words.lock().unwrap() = Some(fleet);
+            for runs in [ON_TWO_TWO, to] {
+                cut.stays(runs, to);
+                let (code, all) = cut.again(to).await;
+                assert_eq!(code, 78, "{runs}: {case}: {all}");
+                let (leave, undrain) = (all.contains(LEAVE_IT), all.contains("undrain a"));
+                assert_ne!(leave, undrain, "one way out, {runs}: {case}: {all}");
+                assert!(leave || !was_begun, "{runs}: {case}: {all}");
+            }
+            std::fs::write(&own, &env).unwrap();
+            cut.d.settings.plugins = listed;
+            *cut.f.words.lock().unwrap() = words;
+            let all = cut.undrain().await;
+            let upgrade = format!("upgrade a --tag {to} finishes it");
+            let off = "the plugins of a may be switched off";
+            assert_eq!(all.contains(&upgrade), was_begun, "{case}: {all}");
+            assert_eq!(all.contains(off), plugin && was_begun, "{case}: {all}");
+            assert!(!all.contains("factory create"), "{case}: {all}");
+            assert!(!all.contains("factory drain"), "{case}: {all}");
+        }
+        assert!(begun > 10, "{to}: {begun}");
+    }
+}
+
+/// The way back of a factory that ran behind the gateway, whose `tehas update`
+/// wants the App key, takes it away when it switches the machine, and fails
+/// for as long as `shut` says; and whether it switched.
+///
+/// Made up for the laws: no released tehas takes the key away in its update.
+/// A machine without the key is rare, as when the setup of the older release
+/// fails and putting the files back fails as well.
+fn update_moves_once(f: &Fake, to: &str) -> [Arc<AtomicBool>; 2] {
+    let up = update_cmd(to);
+    let key = GuestPath::new(APP_KEY).unwrap();
+    let [shut, moved] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+    let (is_shut, moves) = (Arc::clone(&shut), Arc::clone(&moved));
+    f.port().guest(move |_, run, _, files| {
+        let update = run.cmd.program() == "bash" && run.cmd.args().join(" ").contains(&up);
+        update.then(|| {
+            if is_shut.load(Ordering::Relaxed) {
+                return ran(1, b"");
+            }
+            if !files.contains_key(&key) {
+                return ran(78, b"");
+            }
+            if !moves.swap(true, Ordering::Relaxed) {
+                files.remove(&key);
+            }
+            ran(0, b"")
+        })
+    });
+    [shut, moved]
+}
+
+/// Wherever a way back was cut with its install begun, the second run is no
+/// way forward: when it fails too, it says to leave the factory drained and to
+/// run the command again, and names no undrain, also where the factory runs
+/// the older release by then. When it meets no failure it ends the way back:
+/// the drain goes, and the key stands where the older release reads it.
+#[tokio::test]
+async fn the_same_command_ends_a_cut_way_back_and_says_so_until_then() {
+    let mut wrong = Vec::new();
+    for (to, plugin) in [
+        (BACK_TO_TWO_ONE, true),
+        (BACK_TO_TWO_ONE, false),
+        (BACK_TO_TWO_ZERO, false),
+    ] {
+        let last = std::cell::RefCell::new(Vec::new());
+        let ready = || {
+            let (f, d) = match plugin {
+                true => plugin_on_the_way_back(its_version_is_there()),
+                false => before_the_way_back(&upstream_block(), to),
+            };
+            last.borrow_mut().push(update_moves_once(&f, to));
+            (f, d)
+        };
+        let cuts = cut_everywhere(to, ready).await;
+        let mut after_the_update = 0;
+        for (cut, [shut, moved]) in cuts.iter().zip(last.take()) {
+            if !cut.drained() || !cut.begun(to) {
+                continue;
+            }
+            let moved = moved.load(Ordering::Relaxed);
+            after_the_update += usize::from(moved);
+            let runs = if moved { to } else { ON_TWO_TWO };
+            let first = cut.case.lines().next().unwrap_or_default();
+            let mut law = |holds: bool, what: &str, all: &str| {
+                if !holds {
+                    let end = all.lines().last().unwrap_or_default();
+                    wrong.push(format!(
+                        "{to}, a plugin {plugin}, it runs {runs}: {first}\n  {what}: {end}"
+                    ));
+                }
+            };
+            cut.stays(runs, to);
+            shut.store(true, Ordering::Relaxed);
+            let (code, all) = cut.again(to).await;
+            law(code != 0, "it does not fail", &all);
+            law(all.contains(LEAVE_IT), "it does not say to leave it", &all);
+            law(!all.contains("undrain a"), "it names an undrain", &all);
+            cut.stays(runs, to);
+            shut.store(false, Ordering::Relaxed);
+            let (code, all) = cut.again(to).await;
+            law(code == 0, "the same command does not end it", &all);
+            law(cut.f.ran("tehas@a limit clear"), "it stays drained", &all);
+            let key = key_at_end(&cut.f).is_some_and(|k| !k.is_empty());
+            law(key, "no key stands where it is read", &all);
+        }
+        assert!(after_the_update > 3, "{to}: {after_the_update}");
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Wherever an upgrade that is no way back is cut, the person is told one way
+/// out as well: while the factory is drained, the upgrade or an undrain, and
+/// never to leave it drained.
+#[tokio::test]
+async fn a_cut_upgrade_tells_one_way_out() {
+    for cut in cut_everywhere("v2.31.0", upgradable_with_a_plugin).await {
+        if cut.code == 0 {
+            continue;
+        }
+        let case = &cut.case;
+        assert!(!cut.all.contains("leave it drained"), "{case}");
+        let way_out = "undrain a";
+        let drained = cut.drained();
+        assert!(!drained || cut.all.contains(way_out), "{case}");
+        // An undrain on what the cut left, and one after a second run that
+        // fails.
+        if !drained || upgrade_marked(&cut.f, "a") != Ok(true) {
+            continue;
+        }
+        let undrained = async || {
+            let begun = cut.begun("v2.31.0");
+            let all = cut.undrain().await;
+            let upgrade = "upgrade a --tag v2.31.0 finishes it";
+            assert_eq!(all.contains(upgrade), begun, "{case}: {all}");
+            let off = "the plugins of a may be switched off";
+            assert_eq!(all.contains(off), begun, "{case}: {all}");
+            assert!(!all.contains("factory create"), "{case}: {all}");
+            assert!(!all.contains("factory drain"), "{case}: {all}");
+        };
+        undrained().await;
+        cut.f.drain_note("upgrade");
+        user_exits(&cut.f, &["bash", "-c", &update_script("v2.31.0")], &[1]);
+        cut.stays("v2.30.0", "v2.31.0");
+        let (code, all) = cut.again("v2.31.0").await;
+        assert_ne!(code, 0, "{case}");
+        assert!(!all.contains("leave it drained"), "{case}: {all}");
+        assert!(all.contains(way_out), "{case}: {all}");
+        undrained().await;
+    }
+}
+
+/// A factory with a plugin, ready to go from v2.30.0 to v2.31.0.
+fn upgradable_with_a_plugin() -> (Fake, Dirs) {
+    let commit = "1".repeat(40);
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{commit}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n"
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let mut words = closed_words();
+    words.push(factory_api::PLUGIN_FLEET);
+    *f.words.lock().unwrap() = Some(words);
+    publish(&f, "v2.31.0");
+    plugin_rows(&f, move |env| {
+        let off = env.contains("TEHAS_PLUGINS_OFF=");
+        (commit.clone(), if off { "off" } else { "ready" }, None)
+    });
+    let mut d = Dirs::release("v2.30.0");
+    d.settings.plugins = listed;
+    let file = d.repo.join("industry.toml");
+    let was = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, was + &entry.replace("acme-web", "a")).unwrap();
+    d.runs_plugins();
+    (f, d)
+}
+
+/// An upgrade moves the factory with its plugins off. Whichever call the
+/// interrupt meets: while they are off the factory stays drained under the
+/// upgrade's mark, the words say so, and the same command ends the upgrade
+/// with the plugins on.
+#[tokio::test]
+async fn an_upgrade_interrupted_anywhere_never_runs_the_factory_without_its_plugins() {
+    let off = |f: &Fake| machine_env(f).contains("TEHAS_PLUGINS_OFF=");
+    // The interrupt meets the end of a call, or ends one that runs in the
+    // machine.
+    for ends in [false, true] {
+        let mut while_off = 0;
+        for at in 1.. {
+            let (f, d) = upgradable_with_a_plugin();
+            match ends {
+                false => *f.cut_after.lock().unwrap() = Some(at),
+                true => {
+                    let (cut, ran_so_far) = (Arc::clone(&f.interrupted), AtomicUsize::new(0));
+                    f.port().guest(move |_, _, _, _| {
+                        let now = ran_so_far.fetch_add(1, Ordering::Relaxed) + 1 == at;
+                        now.then(|| {
+                            cut.store(true, Ordering::Relaxed);
+                            ran(130, b"")
+                        })
+                    });
+                }
+            }
+            let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+            let (code, e) = outcome(r);
+            let cut = f.interrupted();
+            *f.cut_after.lock().unwrap() = None;
+            f.interrupted.store(false, Ordering::Relaxed);
+            if !cut {
+                assert_eq!((code, off(&f)), (0, false), "{e}");
+                break;
+            }
+            let all = format!("{}\n{e}", said.join("\n"));
+            let case = format!("cut at {at}, ended {ends}: {:?}: {all}", f.calls().last());
+            let cut = Cut {
+                case,
+                f,
+                d,
+                code,
+                all,
+            };
+            let (case, drained) = (&cut.case, cut.drained());
+            if off(&cut.f) {
+                while_off += 1;
+                assert!(drained, "it runs: {case}");
+                assert_eq!(upgrade_marked(&cut.f, "a"), Ok(true), "{case}");
+                assert!(
+                    code != 0 && cut.all.contains("the plugins of a may be"),
+                    "{case}"
+                );
+            }
+            if drained {
+                cut.stays("v2.30.0", "v2.31.0");
+            }
+            if code != 0 {
+                let (code, again) = cut.again("v2.31.0").await;
+                assert_eq!((code, off(&cut.f)), (0, false), "{case}\nthen: {again}");
+            }
+        }
+        assert!(while_off > 10, "{while_off}");
+    }
+}
+
+/// An upgrade that a person stops while it waits for its drain has begun no
+/// install and switched no plugin off. The undrain after it takes the mark and
+/// the drain away and says nothing of plugins, of an install or of a create:
+/// on a way back and on a way up, with a plugin and with none, whatever the
+/// record says of the installs before.
+#[tokio::test(start_paused = true)]
+async fn an_undrain_of_an_upgrade_stopped_in_its_drain_names_no_other_command() {
+    let mut wrong = Vec::new();
+    for (from, to, plugin) in [
+        (ON_TWO_TWO, BACK_TO_TWO_ONE, true),
+        (ON_TWO_TWO, BACK_TO_TWO_ONE, false),
+        // 2.0 takes no plugin.
+        (ON_TWO_TWO, BACK_TO_TWO_ZERO, false),
+        (BACK_TO_TWO_ONE, ON_TWO_TWO, true),
+        (BACK_TO_TWO_ONE, ON_TWO_TWO, false),
+        (ON_TWO_TWO, "v2.2.1", true),
+    ] {
+        for record in [None, Some(from)] {
+            let (f, mut d) = match plugin {
+                true => plugin_on_the_way_back(its_version_is_there()),
+                false => before_the_way_back(&upstream_block(), to),
+            };
+            // The kit of this industry takes them, with one on or with none.
+            let mut words = upstream_open();
+            words.push(factory_api::PLUGIN_FLEET);
+            *f.words.lock().unwrap() = Some(words);
+            publish(&f, to);
+            f.answer("tehas@a api --json", &[api(from), api(to)]);
+            f.answer(
+                "tehas@a status --json",
+                &[versions(from, from, Some(false))],
+            );
+            d.settings.factories.get_mut("a").unwrap().tag = from.to_owned();
+            let file = d.repo.join("factories/a/factory.toml");
+            std::fs::write(&file, d.factory().replace(ON_TWO_TWO, from)).unwrap();
+            f.answer("tehas@a drain", &[drain_answer(&[12])]);
+            if let Some(tag) = record {
+                f.install_note(&format!("done {tag}"));
+            }
+            let case = format!("{from} to {to}, a plugin {plugin}, record {record:?}");
+            let mut said = Vec::new();
+            let run = async {
+                upgrade(
+                    &f,
+                    &Slow(&f),
+                    &d.settings,
+                    Upgrade {
+                        host: &provision::layout::Layout::under(&d.root),
+                        repo: &d.repo,
+                        secrets: &d.secrets,
+                        name: "a",
+                        no_drain: false,
+                        tag: Some(to),
+                        industry_version: INDUSTRY_VERSION,
+                        me: Some(0),
+                    },
+                    || NOW,
+                    &mut |l: &str| said.push(l.to_owned()),
+                )
+                .await
+            };
+            let stopped = tokio::time::timeout(Duration::from_secs(60), run).await;
+            assert!(stopped.is_err(), "{case}: {:?}", stopped.map(outcome));
+            assert!(d.factory().contains(to), "{case}: {}", d.factory());
+            assert_eq!(upgrade_marked(&f, "a"), Ok(true), "{case}: {said:#?}");
+            assert!(f.ran("tehas@a drain"), "{case}");
+            assert!(pushed_envs(&f).is_empty(), "{case}");
+            f.answer("tehas@a limit --json", &[a_drain(), no_limit()]);
+            let mut told = Vec::new();
+            undrain_asked(&f, &f, "a", &mut |l: &str| told.push(l.to_owned()))
+                .await
+                .unwrap();
+            assert_eq!(upgrade_marked(&f, "a"), Ok(false), "{case}");
+            if told
+                .iter()
+                .any(|l| l.contains("plugin") || l.contains("install") || l.contains("sudo "))
+            {
+                wrong.push(format!("{case}: {told:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A way back whose update fails after the push that switched its plugins off
+/// says that they are, and that the same command switches them on.
+#[tokio::test]
+async fn a_way_back_cut_with_its_plugins_off_names_no_undrain() {
+    let (f, d) = plugin_on_the_way_back(its_version_is_there());
+    user_exits(&f, &["bash", "-c", &update_script(BACK_TO_TWO_ONE)], &[1]);
+    let (code, e) = outcome(run_tag(&f, &d, BACK_TO_TWO_ONE).await.0);
+    assert_eq!(code, 1, "{e}");
+    assert!(pushed_envs(&f)[0].contains("TEHAS_PLUGINS_OFF=\"notes\""));
+    let says = "leave it drained, and run the same command again once the cause is gone; the \
+                plugins of a may be switched off until that has gone through";
+    assert!(e.ends_with(says), "{e}");
+    assert!(!e.contains("undrain"), "{e}");
 }
 
 /// A factory with an app of its own is asked for with that app's key, the one
@@ -8863,6 +10539,7 @@ async fn the_second_run_of_a_cut_way_back_names_no_undrain() {
     let cuts = [
         (Op::Exec, 45),
         (Op::Push, 20),
+        (Op::Put, 5),
         (Op::SetNote, 5),
         (Op::ClearNote, 3),
         (Op::Note, 12),
@@ -9010,7 +10687,7 @@ fn putting_back_fails(f: &Fake, to: &str) {
             files.retain(|p, _| !args[2..].iter().any(|a| of(p, a)));
             return Some(ran(0, b""));
         }
-        if line.starts_with(&format!("mv -t {CONFIG} ")) {
+        if line.contains(&format!(" back {CONFIG}/industry-kept ")) {
             assert!(!failed.1, "the previous files are put back once");
             failed.1 = true;
             return Some(ran(1, b""));
@@ -9072,7 +10749,9 @@ async fn the_second_run_of_a_way_back_to_two_zero_brings_the_key() {
         assert_eq!(keys_before_the_update(&f.calls()[before..], to), 1, "{e}");
         assert_eq!(code, 1, "{e}");
         let kept = "/home/tehas/.config/tehas/industry-kept";
-        assert!(e.contains(&format!("or remove {kept}")), "{e}");
+        let next = format!("Then remove {kept}, and run the same command again; ");
+        assert!(e.contains(&next), "{e}");
+        assert!(!e.contains("create again"), "{e}");
         assert!(e.contains(LEAVE_IT), "{e}");
         assert!(key_at_end(&f).is_some_and(|k| !k.is_empty()));
 
@@ -9104,7 +10783,7 @@ async fn the_second_run_brings_a_key_that_the_first_could_not_put_back() {
         let (code, e) = outcome(run_tag(&f, &d, to).await.0);
         assert_eq!(code, 0, "{to}: {e}");
         let update = at(&f.calls(), &update_cmd(to));
-        let pushes = at_each(&f.calls()[..update], "port push ").len();
+        let puts = at_each(&f.calls()[..update], "port put ").len();
 
         let (f, d) = before_the_way_back(&upstream_block(), to);
         let taken = Mutex::new(false);
@@ -9120,8 +10799,8 @@ async fn the_second_run_brings_a_key_that_the_first_could_not_put_back() {
             })
         });
         f.port().fail(
-            Op::Push,
-            Times::Nth(pushes),
+            Op::Put,
+            Times::Nth(puts),
             Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
         );
         let (code, e) = outcome(run_tag(&f, &d, to).await.0);
@@ -9247,7 +10926,7 @@ async fn an_update_that_fails_after_the_reads_says_to_leave_the_factory_drained(
     );
     assert!(!e.contains("undrain"), "{e}");
     let again = format!(
-        "commit that change and run sudo industry factory upgrade a --tag {BACK_TO_TWO_ONE}"
+        "to go on with {BACK_TO_TWO_ONE}, run sudo industry factory upgrade a --tag {BACK_TO_TWO_ONE}"
     );
     assert!(said.iter().any(|l| l.contains(&again)), "{said:#?}");
     assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
@@ -9652,10 +11331,14 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
     notes(&target, &installed, &from_note, &list);
 
     let current = host.current();
+    let tree = host.home.join("versions").join(&target);
     plan.tree = host.checkout().display().to_string();
     if check {
         if target != installed {
             say(&format!("release: would switch to {target}"));
+            if let Some(words) = super::ahead::warning(&from_note, &target, &tree) {
+                say(&words);
+            }
             plan.found = true;
         }
         // What is installed is checked by the install.sh it came from.
@@ -9689,7 +11372,6 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
         tell(&words);
         return 78;
     }
-    let tree = host.home.join("versions").join(&target);
     if first_line(&tree.join("VERSION")) == target {
         say(&format!(
             "release: {target} is on this host from before; it is not downloaded again"
@@ -9699,6 +11381,10 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
         if rc != 0 {
             return rc;
         }
+    }
+    if let Some(words) = super::ahead::refusal(&from_note, &target, &tree) {
+        tell(&words);
+        return 78;
     }
     match settings_hold(&tree, SETTINGS_LIMIT) {
         Held::Yes => {}
@@ -9715,8 +11401,10 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
             return 1;
         }
     }
-    let (unknown, unread) =
-        unknown_keys(&tree, &PathBuf::from(instance_dir()).join("instance.env"));
+    let (unknown, unread) = unknown_keys(
+        &tree,
+        &kept::INSTANCE_ENV.within(Path::new(&instance_dir())),
+    );
     for key in unknown {
         tell(&format!(
             "WARN: {}/instance.env sets {key}, which {target} does not know",
@@ -9833,7 +11521,9 @@ fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
 /// `prepare` runs `leftover`, which reads through steps.rs, before it
 /// calls `go`, and whose `pass` refuses a named `--to` below v2.2 while
 /// instance.env names an upstream, which way.rs answers and a tag at or
-/// past v2.2 never meets, and goes on after the answer through run.rs, which runs
+/// past v2.2 never meets, asks through ahead.rs whether the industry before the
+/// host serves the version, which a same-tag update never does, and goes on
+/// after the answer through run.rs, which runs
 /// the release's install.sh over the tree `go` names, and finish.rs,
 /// whose finisher prunes the history the answer leaves. One changed byte
 /// in any file of the folder, most of them outside the pinned `go`, can
@@ -9846,12 +11536,16 @@ const UPDATE_PINS: &[(&str, &str)] = &[
         "a73f3f4165abe3bf764ecd2e83bcebe534fbb8e1275696102f1f1853a01d9c7a",
     ),
     (
+        "ahead.rs",
+        "20433f98f03067b60230a48b5f10975fc5992c4ab047bf306a8d5df640515afe",
+    ),
+    (
         "assets.rs",
         "310427f955ecef2dd41d21655e1bc3ca2f7bf7aeb7894291827d3650d3963f9a",
     ),
     (
         "carry.rs",
-        "0da47524395d720e21b07ad4046e4debd0a1b1f84f798675c24d4841efe52184",
+        "29c07d3ab6412bfc8141d0f4124e92bd1e8a8d55121913e592a24cf79e8a4f57",
     ),
     (
         "checkout.rs",
@@ -9867,11 +11561,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "87600a8e478298c1410d9ea2ba2cfdc9c71778cdeef7f4385931bc70d47a8cca",
+        "0111a5124f95332a39434b2d077af37d63397099ba34f27ea5fd590692dbae50",
     ),
     (
         "finish.rs",
-        "ed0374d21ba0b607e4ee1937ef9f53436292787828c6bac38a2d6cadf3951fec",
+        "abfa32bba6bf18961e1a693f021f46416015831639be81a039bc0d0fcceaacb1",
     ),
     (
         "host.rs",
@@ -9879,7 +11573,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "judge.rs",
-        "372069c3d8e7fe5c814c2678fa0b85d0a6348296ba2ac19b6cae57c98a76b99a",
+        "39c68038a6c9b475d79d68e0c36ac6b53ffbbb9ba33ab9b80e6cca551ba085fb",
     ),
     (
         "kit.rs",
@@ -9891,11 +11585,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "lock.rs",
-        "ef8aaba474dc72512b26cac7edab6ec3c7b117049912add8a827e0587a9170f5",
+        "91cecd7108f12069ad15d45f86f201c44fce7e0be584f1c083a638c05e4b6515",
     ),
     (
         "mod.rs",
-        "d9fbde4126fe711d510b9310c3b1466f640ae81e841a088f01db9df5248608ed",
+        "ff71eba9c196ef33570f02a711c80afef960659257b7d4220579dad4e22cca9a",
     ),
     (
         "pages.rs",
@@ -9903,7 +11597,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "pi.rs",
-        "afd0e17c48149fbbbb0c3574d742debde8c2d1829f7d5c14f3821bf0062dd50d",
+        "4d8e7e46a2a85984f6fb6e42a58819c2ee492e757af89887fb244d974579e72d",
     ),
     (
         "programs.rs",
@@ -9919,7 +11613,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "release.rs",
-        "b4c4bef5b7f2c3df4212c2cb86f2f3341b89d44331463a4ef4d26508d9b12bba",
+        "bb3a5f7b15b779c99869dc3490af45ab0e9af9721af6af278b113c3fdda45219",
     ),
     (
         "report.rs",
@@ -9931,7 +11625,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "root.rs",
-        "1c481781fda28f5a282a24822ec45df3f35e61d188e3ca57d491ccc36069420b",
+        "3773ff87fc5a3883091fcb87cb6c660e8993895c9c8fbb1672bc6a19591ea317",
     ),
     (
         "run.rs",
@@ -9939,15 +11633,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "sandbox.rs",
-        "6887a99aac19ac0241610d2587bb0736cd63c810f3549f69905adcd5bb27d2ea",
+        "466b883a5fa7ffdeefaa27471a5a0333ba6eaf205fdad4aabba8a455e7085712",
     ),
     (
         "sources.rs",
-        "2bf4a40ea062f550e1fadda5d44f0e57107c308856a07c729e465998c67c4ff1",
+        "ee637a0e1da4969de03425ec5f0217c951eab07850449a3bb5ff028d25b88cee",
     ),
     (
         "steps.rs",
-        "c0f9dc0c1c7ad53bf64905f1dc3487153b92fdc55061e67c1f6d4e46461bef6a",
+        "2b5e0631ddc7fcf6260717ab7166414d5769107dc8143180627ab59197cccdf2",
     ),
     (
         "tree.rs",
@@ -9963,7 +11657,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "way.rs",
-        "121814b85c4ff78ae82841d7ca286c2999a419f2104fd822760064d99d9dca7c",
+        "0e1fffa106fe23a44bc470876ea649e61185c11439d9ff90e4da6175200b8ff0",
     ),
 ];
 
@@ -10188,7 +11882,7 @@ fn put_back_after(u: &Upgraded, step: &str) {
     let removed = at(&u.calls, &format!("rm -rf -- {WORK}"));
     let back = at(
         &u.calls,
-        "mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas",
+        " back /etc/tehas/upstream-kept /etc/tehas/upstream tehas",
     );
     assert!(failed < removed && removed < back, "{:#?}", u.calls);
     assert_eq!(u.envs.len(), 1, "{:#?}", u.envs);
@@ -11218,6 +12912,7 @@ async fn crossing(file: Option<&str>) -> Crossing {
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         cred_calls: f.cred_calls.lock().unwrap().clone(),
@@ -11254,6 +12949,7 @@ async fn crossing_at(file: Option<&str>) -> Crossing {
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         cred_calls: f.cred_calls.lock().unwrap().clone(),
@@ -11563,6 +13259,7 @@ async fn asked_for(
             .port()
             .pushed()
             .into_iter()
+            .chain(f.port().bodies())
             .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
             .collect(),
         cred_calls: f.cred_calls.lock().unwrap().clone(),

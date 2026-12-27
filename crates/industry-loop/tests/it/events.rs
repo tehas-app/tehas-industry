@@ -447,3 +447,189 @@ fn time(text: &str) -> chrono::DateTime<chrono::Utc> {
         .unwrap()
         .with_timezone(&chrono::Utc)
 }
+
+/// What `tehas api --json` prints with `store` as the factory's store.
+fn api_of(store: Value) -> factory_api::factory::Output {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../../vendor/tehas/api/api.sample.json")).unwrap();
+    v["store"] = store;
+    ok(&v)
+}
+
+const FIRST: &str = "8f14e45fceea167a5a36dedd4bea2543";
+const ANOTHER: &str = "0123456789abcdef0123456789abcdef";
+
+fn says_another(log: &[String]) -> usize {
+    let line = |l: &&String| l.starts_with("a: its state store is another one than before");
+    log.iter().filter(line).count()
+}
+
+#[tokio::test]
+async fn a_store_replaced_under_the_name_is_watched_from_its_own_place() {
+    let first = Machine {
+        api: api_of(json!(FIRST)),
+        history: ok(&history(&[1, 2, 3])),
+        ..machine()
+    };
+    let fake = Fake::default().with("a", first);
+    let (events, heard) = recording();
+    let mut m = Memory::default();
+    let log = turn(&fake, &mut m, T, &events).await;
+    assert_eq!(says_another(&log), 0, "the first store named: {log:?}");
+    cycles(&heard);
+
+    // The next read of the new store sets the place alone, below the old one.
+    fake.set("a", |mm| {
+        mm.api = api_of(json!(ANOTHER));
+        mm.history = ok(&history(&[1]));
+    });
+    let log = turn(&fake, &mut m, T + 300, &events).await;
+    assert_eq!(says_another(&log), 1, "{log:?}");
+    assert!(cycles(&heard).is_empty());
+
+    // A cycle that ends in it then is raised, once.
+    fake.set("a", |mm| mm.history = ok(&history(&[1, 2])));
+    let log = turn(&fake, &mut m, T + 600, &events).await;
+    assert_eq!(says_another(&log), 0, "{log:?}");
+    assert_eq!(
+        cycles(&heard),
+        [
+            "a cycle.started 12-2",
+            "a cycle.parked 12-2",
+            "a cycle.ended 12-2"
+        ]
+    );
+    turn(&fake, &mut m, T + 900, &events).await;
+    assert!(cycles(&heard).is_empty());
+}
+
+/// The cycle of the new store has the id of one of the old store, and starts
+/// and ends before the history is due by time.
+#[tokio::test]
+async fn a_cycle_of_a_replaced_store_is_raised_though_its_id_was_seen() {
+    let first = Machine {
+        api: api_of(json!(FIRST)),
+        status: running_12(),
+        ..machine()
+    };
+    let fake = Fake::default().with("a", first);
+    let (events, heard) = recording();
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, &events).await;
+    fake.set("a", |mm| mm.status = status(|_| {}));
+    turn(&fake, &mut m, T + 30, &events).await;
+    assert_eq!(cycles(&heard), ["a cycle.started 12-2"]);
+
+    fake.set("a", |mm| {
+        mm.api = api_of(json!(ANOTHER));
+        mm.status = running_12();
+        mm.history = ok(&history(&[1]));
+    });
+    let log = turn(&fake, &mut m, T + 60, &events).await;
+    assert_eq!(says_another(&log), 1, "{log:?}");
+    assert_eq!(cycles(&heard), ["a cycle.started 12-2"]);
+    fake.set("a", |mm| {
+        mm.status = status(|_| {});
+        mm.history = ok(&history(&[1, 2]));
+    });
+    turn(&fake, &mut m, T + 90, &events).await;
+    assert_eq!(
+        cycles(&heard),
+        ["a cycle.parked 12-2", "a cycle.ended 12-2"]
+    );
+}
+
+#[tokio::test]
+async fn a_factory_that_names_no_store_this_time_has_no_other_one() {
+    for api in [
+        api_of(json!(null)),
+        api_of(json!("not an id")),
+        failed_output(1, "store busy"),
+    ] {
+        let first = Machine {
+            api: api_of(json!(FIRST)),
+            history: ok(&history(&[1, 2])),
+            ..machine()
+        };
+        let fake = Fake::default().with("a", first);
+        let (events, heard) = recording();
+        let mut m = Memory::default();
+        turn(&fake, &mut m, T, &events).await;
+        cycles(&heard);
+        let named = api_of(json!(FIRST));
+        for (at, api, seqs) in [(300, api, &[1, 2, 3][..]), (600, named, &[1, 2, 3])] {
+            fake.set("a", |mm| {
+                mm.api = api;
+                mm.history = ok(&history(seqs));
+            });
+            let log = turn(&fake, &mut m, T + at, &events).await;
+            assert_eq!(says_another(&log), 0, "{log:?}");
+        }
+        // The line after the kept place was raised in one of the two, once.
+        assert_eq!(
+            cycles(&heard),
+            [
+                "a cycle.started 9-1",
+                "a cycle.parked 9-1",
+                "a cycle.ended 9-1"
+            ]
+        );
+    }
+}
+
+/// The factory was made again, and `tehas api` fails in the turn that first
+/// shows a cycle of its new store: the start is raised then, and not once more
+/// when the other store is named. Its end is raised once too. A cycle that the
+/// old store ran under the same id hides neither once the store was named, and
+/// neither hides the same start of a third store. What is raised from then on is
+/// of the store named, and hides no start of a fourth.
+#[tokio::test]
+async fn a_start_raised_before_the_other_store_is_named_is_raised_once() {
+    for unnamed in [failed_output(1, "store busy"), api_of(json!(null))] {
+        let first = Machine {
+            api: api_of(json!(FIRST)),
+            history: ok(&history(&[1, 2, 3])),
+            ..machine()
+        };
+        let fake = Fake::default().with("a", first);
+        let (events, heard) = recording();
+        let mut m = Memory::default();
+        turn(&fake, &mut m, T, &events).await;
+        cycles(&heard);
+
+        fake.set("a", |mm| {
+            mm.api = unnamed;
+            mm.status = running_12();
+            mm.history = ok(&history(&[1]));
+        });
+        let log = turn(&fake, &mut m, T + 30, &events).await;
+        assert_eq!(says_another(&log), 0, "{log:?}");
+        assert_eq!(cycles(&heard), ["a cycle.started 12-2"]);
+
+        fake.set("a", |mm| mm.api = api_of(json!(ANOTHER)));
+        let log = turn(&fake, &mut m, T + 330, &events).await;
+        assert_eq!(says_another(&log), 1, "{log:?}");
+        assert!(cycles(&heard).is_empty(), "the same start twice");
+
+        fake.set("a", |mm| {
+            mm.status = status(|_| {});
+            mm.history = ok(&history(&[1, 2]));
+        });
+        turn(&fake, &mut m, T + 360, &events).await;
+        assert_eq!(
+            cycles(&heard),
+            ["a cycle.parked 12-2", "a cycle.ended 12-2"]
+        );
+
+        for (at, store) in [(660, "fedcba9876543210fedcba9876543210"), (990, FIRST)] {
+            fake.set("a", |mm| {
+                mm.api = api_of(json!(store));
+                mm.status = running_12();
+                mm.history = ok(&history(&[1]));
+            });
+            let log = turn(&fake, &mut m, T + at, &events).await;
+            assert_eq!(says_another(&log), 1, "{log:?}");
+            assert_eq!(cycles(&heard), ["a cycle.started 12-2"]);
+        }
+    }
+}

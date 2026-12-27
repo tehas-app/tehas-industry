@@ -619,7 +619,7 @@ fn a_factory_may_run_a_release_candidate() {
     assert_eq!(s.factories["acme-web"].tag, "v0.22.0-rc.1");
 }
 
-const SSH_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample millwright@teddy";
+const SSH_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample millwright@host";
 
 /// A token budget (spec, "Limits, later"): a factory or a pool spends at
 /// most this many tokens of industry's models in one UTC day, or in one
@@ -3605,7 +3605,6 @@ fn workshop_loads() {
             shift_context_tokens: 56000,
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
-            vision_model: None,
             public_text: false,
             url: None,
             tickets: settings::Tickets::Labels,
@@ -4032,33 +4031,45 @@ fn workshop_keys_are_still_exact() {
 /// models.json with a model that sees images beside the workshop's.
 const VISION_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144},{"id":"seer","input":["text","image"]},{"id":"blind","input":["text"]}]}}}"#;
 
+/// The `input` of each model of `text`, a models.json, by its id.
+fn inputs(text: &str) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    v["providers"]["fleet"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["id"].as_str().unwrap().to_owned(), m["input"].clone()))
+        .collect()
+}
+
+/// A model of models.json that reads images says so in its `input`: the
+/// settings take it, and the copy a factory gets and the copy pi gets in the
+/// workshop both still say it. An `input` that is no list of words is
+/// refused.
 #[test]
-fn a_vision_model_must_see_images() {
+fn a_model_that_reads_images_says_so_wherever_models_json_goes() {
     let repo = workshop_repo();
     repo.write("models.json", VISION_MODELS);
-    rewrite_industry(
-        &repo,
-        "pool = \"main\"",
-        "pool = \"main\"\nvision_model = \"seer\"",
-    );
-    let w = repo.load().unwrap().workshop.unwrap();
-    assert_eq!(w.vision_model.as_deref(), Some("seer"));
-
-    rewrite_industry(&repo, "vision_model = \"seer\"", "vision_model = \"blind\"");
+    repo.factory("acme-api");
+    repo.remove("factories/acme-api/models.json");
+    let s = repo.load().unwrap();
+    for copy in [
+        settings::view::relay_models(VISION_MODELS, "http://127.0.0.1:9", "main").unwrap(),
+        settings::view::models(&s, &s.factories["acme-api"])
+            .unwrap()
+            .expect("industry's copy"),
+    ] {
+        let got = inputs(&copy);
+        assert_eq!(got["seer"], serde_json::json!(["text", "image"]), "{copy}");
+        assert_eq!(got["blind"], serde_json::json!(["text"]), "{copy}");
+    }
+    let wrong = VISION_MODELS.replace(r#"["text","image"]"#, r#""image""#);
+    assert_ne!(wrong, VISION_MODELS);
+    repo.write("models.json", &wrong);
     let problems = repo.load().unwrap_err();
-    assert_eq!(
-        problems,
-        vec!["industry.toml: workshop vision_model \"blind\" has no \"image\" in its input in models.json".to_owned()]
-    );
-
-    rewrite_industry(&repo, "vision_model = \"blind\"", "vision_model = \"gone\"");
-    let problems = repo.load().unwrap_err();
-    assert_eq!(
-        problems,
-        vec![
-            "industry.toml: workshop vision_model \"gone\" is not a model in models.json"
-                .to_owned()
-        ]
+    assert!(
+        problems.iter().any(|p| p.starts_with("models.json: ")),
+        "{problems:#?}"
     );
 }
 
@@ -4078,17 +4089,56 @@ fn public_text_is_true_or_false() {
     }
 }
 
+/// A host of 2.2 or before keeps its settings repository as it was: a
+/// `vision_model` loads with one note, whatever it holds. A model 2.2
+/// refused is no error any more, since nothing of the key is read.
+/// Deprecated: this tolerance is for removal in v3.0, when the key is
+/// refused as unknown.
 #[test]
-fn a_vision_model_is_optional() {
-    assert_eq!(
-        workshop_repo()
-            .load()
-            .unwrap()
-            .workshop
-            .unwrap()
-            .vision_model,
-        None
-    );
+fn a_2_2_vision_model_loads_ignored_with_a_note_whatever_it_holds() {
+    let note = "industry.toml: [workshop] vision_model is ignored, since 2.3 has no chat about a \
+                ticket; take it out of the settings repository once no host that shares it runs \
+                industry 2.2.x";
+    let without = workshop_repo().load().unwrap().workshop;
+    for held in ["\"seer\"", "\"gone\"", "\"\"", "7"] {
+        let repo = workshop_repo();
+        rewrite_industry(
+            &repo,
+            "pool = \"main\"",
+            &format!("pool = \"main\"\nvision_model = {held}"),
+        );
+        let s = repo.load().unwrap_or_else(|p| panic!("{held}: {p:#?}"));
+        assert_eq!(s.notes, [note], "{held}");
+        assert_eq!(s.workshop, without, "{held}: nothing of it is read");
+    }
+}
+
+/// The port kept for the annexes and the senders is not the people's.
+#[test]
+fn the_people_s_address_is_not_the_annexes_port() {
+    let port = settings::bridge::ANNEXES_PORT;
+    let repo = workshop_repo();
+    let mut was = "0.0.0.0:8490".to_owned();
+    for (now, good) in [
+        (format!("0.0.0.0:{port}"), false),
+        (format!("192.0.2.7:{port}"), false),
+        (format!("[::]:{port}"), false),
+        (format!("0.0.0.0:{}", port + 1), true),
+    ] {
+        let listen = |at: &str| format!("listen = \"{at}\"");
+        rewrite_industry(&repo, &listen(&was), &listen(&now));
+        was = now;
+        match repo.load() {
+            Ok(_) => assert!(good, "{was} is taken"),
+            Err(problems) => {
+                assert!(!good, "{was}: {problems:#?}");
+                let says =
+                    format!("workshop listen \"{was}\": port {port} is kept for the annexes");
+                assert_eq!(problems.len(), 1, "{problems:#?}");
+                assert!(problems[0].contains(&says), "{problems:#?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -4618,6 +4668,39 @@ fn a_2_0_wizard_loads_ignored_with_a_note() {
         s.notes
     );
     assert!(!s.features().contains(&"wizard"), "{:?}", s.features());
+}
+
+// --- 2.2's remanufacture, which 2.3 ignores (#3127) ---------------------------
+
+/// A host of 2.2 or before keeps its settings repository as it was: a
+/// `[remanufacture]` loads with one note, whatever it holds. A depth 2.2
+/// refused is no error any more, since nothing of the table is read.
+/// Deprecated: this tolerance is for removal in v3.0, when the key is
+/// refused as unknown.
+#[test]
+fn a_2_2_remanufacture_loads_ignored_with_a_note_whatever_it_holds() {
+    let note = "factories/acme-web/factory.toml: [remanufacture] is ignored, since 2.3 has no \
+                remanufacture; take it out of the settings repository once no host that shares \
+                it runs industry 2.2.x";
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let without = repo.load().unwrap();
+    for held in [
+        "depth = 2\n",
+        "depth = 9\n",
+        "depth = \"x\"\n",
+        "other = 1\n",
+        "",
+    ] {
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[remanufacture]\n{held}"),
+        );
+        let mut s = repo.load().unwrap_or_else(|p| panic!("{held:?}: {p:#?}"));
+        assert_eq!(s.notes, [note], "{held:?}");
+        s.notes.clear();
+        assert_eq!(s, without, "{held:?}: nothing of it is read");
+    }
 }
 
 #[test]
@@ -5202,9 +5285,9 @@ fn a_clash_the_developer_check_refuses_is_said_once() {
 /// refused with, and the load refuses such a factory alike.
 #[test]
 fn no_factory_may_take_an_annex_view_name() {
-    use settings::view::annex::{REGISTRY, VIEW_LABEL};
+    use settings::view::annex::{Registry, VIEW_LABEL};
     assert_eq!(VIEW_LABEL, "-view");
-    for entry in REGISTRY {
+    for entry in Registry::default().iter() {
         let name = format!("{}{VIEW_LABEL}", entry.name);
         assert_eq!(
             settings::reserved_factory_name(&name),
@@ -5676,8 +5759,6 @@ fn obeyas_view_holds_what_its_container_reads() {
     let Backend::Incus { image, .. } = &s.backend;
     assert_eq!(&o.image, image);
     assert_eq!(o.bridge(), Ok(settings::bridge::bridge(&s).unwrap().0));
-    assert_eq!(o.app_id(), Ok(1));
-    assert_eq!(o.app_id(), settings::app_id(&s));
 }
 
 /// The workshop and Obeya each run in a port-isolated container, and
@@ -6692,6 +6773,23 @@ fn warehouse_needs_the_archive() {
     );
 }
 
+/// The way out of an upgrade whose archive fails takes both sections out: the
+/// settings load with both and with neither, and not with the warehouse alone
+/// ([`warehouse_needs_the_archive`]).
+#[test]
+fn the_archive_and_the_warehouse_can_go_together() {
+    for (sections, both) in [
+        (format!("{ARCHIVE}{WAREHOUSE}"), true),
+        (String::new(), false),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}{sections}"));
+        let s = repo.load().unwrap();
+        assert_eq!((s.archive.is_some(), s.warehouse.is_some()), (both, both));
+    }
+}
+
 /// The key is a secret and never a setting: a `key` here is refused.
 #[test]
 fn warehouse_refuses_a_key_or_any_other_field() {
@@ -6756,7 +6854,8 @@ fn fleet_repo(fleet: &str) -> Repo {
 #[test]
 fn fleet_is_optional() {
     let s = fleet_repo("").load().unwrap();
-    assert_eq!(Fleet::of(&s), Err(settings::view::NO_FLEET.to_owned()));
+    let why = "industry.toml: no [fleet]; name the industries industry-fleet drives";
+    assert_eq!(Fleet::of(&s), Err(why.to_owned()));
 }
 
 #[test]
@@ -7412,7 +7511,7 @@ fn app_key_reads_the_apps_name_alone() {
         "new"
     );
     // A host with neither spelling is a fresh one: the refusal names the
-    // new spelling alone, the one 2.3 keeps reading.
+    // new spelling alone.
     let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
         e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
@@ -7420,12 +7519,12 @@ fn app_key_reads_the_apps_name_alone() {
     );
 }
 
-// --- The carry of old public names (2.2 reads, 2.3 stops) --------------------
+// --- The carry of old public names -------------------------------------------
 
 /// The settings file's table row of the carry table, `(kind, old, new)`.
 /// The laws of the carry read their names from the table they prove, never
 /// from a copy of them.
-fn carried_table_row() -> (&'static str, &'static str, &'static str) {
+pub fn carried_table_row() -> (&'static str, &'static str, &'static str) {
     *settings::carry::CARRY
         .iter()
         .find(|(kind, _, _)| *kind == "setting")
@@ -7456,9 +7555,8 @@ fn every_carried_name_answers_with_its_new_one_and_its_notice() {
         assert_eq!(
             n,
             format!(
-                "{kind} `{old}` is deprecated since {} and is not read from {}: use `{new}`",
-                settings::carry::DEPRECATED_IN,
-                settings::carry::REMOVED_IN
+                "{kind} `{old}` is deprecated since 2.2: use `{new}`. The old name is still \
+                 read; a later release ends that and says so one release ahead."
             ),
             "{old}"
         );
@@ -7591,52 +7689,48 @@ fn a_factory_holding_both_tables_reads_the_new_one_and_says_the_old() {
     );
 }
 
-/// The workshop pull's verb row of the carry table, `(kind, old, new)`,
-/// read the way every law of the carry reads its names: from the table it
-/// proves, never from a copy of them.
-fn carried_verb_row() -> (&'static str, &'static str, &'static str) {
-    *settings::carry::CARRY
-        .iter()
-        .find(|(kind, _, _)| *kind == "state")
-        .expect("the carry table carries the workshop pull's verb row")
+/// An old name that nothing reads has no row and no notice: a notice says
+/// "still read", and it would not be true of these. The folder of the
+/// settings pull is taken away by the next `workshop create`, and the two
+/// secrets are unset by the upgrade.
+#[test]
+fn a_name_that_nothing_reads_is_not_carried() {
+    assert_eq!(settings::carry::current("state", "pull-gh"), None);
+    assert_eq!(settings::carry::notice("state", "pull-gh"), None);
+    for (old, new) in settings::UNREAD_SECRETS {
+        assert_eq!(settings::carry::notice("variable", old), None);
+        assert!(
+            !settings::APP_SECRET_PAIRS
+                .iter()
+                .any(|pair| pair.0 == old || pair.1 == new),
+            "{old} stands among the secrets that are read"
+        );
+    }
 }
 
-/// A unit of an older release still calls the settings pull by its old
-/// verb: the carry answers that verb with the new one, and the notice it
-/// answers with names the old verb, the new one and the release the old
-/// one leaves in. The unit of this release calls the new verb alone: the
-/// service containers' unit laws hold that.
+/// The two flags of the workshop that did something once: the line says
+/// that they do nothing, and not that they are read or will be.
 #[test]
-fn the_old_pull_verb_is_answered_through_the_carry() {
-    let (kind, old, new) = carried_verb_row();
-    assert_eq!(
-        settings::carry::current(kind, old),
-        Some(new),
-        "the old verb answers with the new one"
-    );
-    let n = settings::carry::notice(kind, old).expect("the verb row has its notice");
-    assert!(n.contains(old), "{n}: the notice names the old verb");
-    assert!(n.contains(new), "{n}: and the new one it became");
-    assert!(
-        n.contains(settings::carry::REMOVED_IN),
-        "{n}: and the release it leaves in"
-    );
+fn a_flag_that_does_nothing_says_so_and_may_come_out() {
+    for flag in ["--github-api", "--github-web"] {
+        assert_eq!(
+            settings::gone_notice("flag", flag).as_deref(),
+            Some(&*format!(
+                "flag `{flag}` does nothing any more, and may come out"
+            ))
+        );
+    }
+    assert_eq!(settings::gone_notice("flag", "--relay"), None);
 }
 
-/// The owner-held App secrets stand in one place: the five pairs, each old
-/// spelling beside its new one. A pair nothing reads today still stands
-/// there, so its reader finds the pair, the notice and the removal date.
+/// The owner-held App secrets stand in one place: each old spelling that is
+/// read beside its new one.
 #[test]
-fn the_five_secret_pairs_stand_in_one_place() {
+fn the_secret_pairs_stand_in_one_place() {
     assert_eq!(
-        settings::APP_SECRET_PAIRS,
+        settings::APP_SECRET_PAIRS.to_vec(),
         [
-            ("INDUSTRY_GITHUB_APP_ID", settings::ADAPTER_APP_ID),
             (settings::GITHUB_APP_KEY, settings::ADAPTER_APP_KEY),
-            (
-                "INDUSTRY_GITHUB_APP_INSTALLATION",
-                settings::ADAPTER_APP_INSTALLATION
-            ),
             (settings::GITHUB_CLIENT_ID, settings::ADAPTER_CLIENT_ID),
             (
                 settings::GITHUB_CLIENT_SECRET,
@@ -7646,9 +7740,7 @@ fn the_five_secret_pairs_stand_in_one_place() {
         "every pair old-then-new, in the one table"
     );
     for which in [
-        settings::AppSecret::Id,
         settings::AppSecret::Key,
-        settings::AppSecret::Installation,
         settings::AppSecret::ClientId,
         settings::AppSecret::ClientSecret,
     ] {
@@ -7660,12 +7752,12 @@ fn the_five_secret_pairs_stand_in_one_place() {
     }
 }
 
-/// The contract's block of the names that leave in 2.3 and the tables of
-/// the code cannot part: every old name the carry and the secret pairs hold
-/// stands in the block with its backticks, and every backticked name of the
-/// block is an old name of the tables, a new name they give, or the ending
-/// the secrets' new names share. The block also says the rule that holds for
-/// every other name.
+/// The contract's block of the names 2.2 renamed and the tables of the code
+/// cannot part. Its first half holds the names that are still read, those of
+/// the carry and of the secret pairs, and its second half those that are
+/// not: the unread secrets, the pull's old folder and the flags. Every name of the
+/// tables stands in its half with its backticks, every backticked name of a
+/// half is one of that half's, and no release is named as the end.
 #[test]
 fn the_contract_and_the_carry_tables_cannot_part() {
     let page = std::fs::read_to_string(concat!(
@@ -7675,40 +7767,69 @@ fn the_contract_and_the_carry_tables_cannot_part() {
     .expect("the contract stands in the repository");
     let block = page
         .split_once("**What 2.2 renames.**")
-        .map(|(_, rest)| rest)
-        .and_then(|rest| rest.split_once("\n## ").map(|(b, _)| b))
-        .expect("the contract holds the block of the names that leave in 2.3");
-    let olds: Vec<&str> = settings::carry::CARRY
-        .iter()
-        .map(|(_, old, _)| *old)
-        .chain(settings::APP_SECRET_PAIRS.iter().map(|(old, _)| *old))
-        .chain(settings::GONE.iter().map(|(_, old)| *old))
-        .collect();
-    for old in &olds {
-        assert!(
-            block.contains(&format!("`{old}`")),
-            "the block does not name `{old}`"
-        );
-    }
-    let news: Vec<&str> = settings::carry::CARRY
-        .iter()
-        .map(|(_, _, new)| *new)
-        .chain(settings::APP_SECRET_PAIRS.iter().map(|(_, new)| *new))
-        .chain(std::iter::once("INDUSTRY_ADAPTER_"))
-        .collect();
-    let mut rest = block;
-    while let Some(a) = rest.find('`') {
-        let after = &rest[a + 1..];
-        let Some(b) = after.find('`') else { break };
-        let name = &after[..b];
-        assert!(
-            olds.contains(&name) || news.contains(&name),
-            "the block names `{name}`, which no table of the code holds"
-        );
-        rest = &after[b + 1..];
+        .and_then(|(_, rest)| rest.split_once("\n## "))
+        .map(|(b, _)| b)
+        .expect("the contract holds the block of the names 2.2 renamed");
+    let (read, not_read) = block
+        .split_once("Old names that are not read")
+        .expect("the block parts the names that are read from those that are not");
+    let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = "The old names are still read, each with a notice. Rename them now: a later \
+               release ends them and says so one release ahead.";
+    assert!(words(read).contains(end), "the block does not say: {end}");
+    assert!(
+        !words(block).contains("2.3"),
+        "the block names a release as the end"
+    );
+    let named = |half: &str| -> Vec<String> {
+        half.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    };
+    let tables: [(&str, Vec<&str>, Vec<&str>); 2] = [
+        (
+            read,
+            settings::carry::CARRY
+                .iter()
+                .map(|(_, old, _)| *old)
+                .chain(settings::APP_SECRET_PAIRS.iter().map(|(old, _)| *old))
+                .collect(),
+            settings::carry::CARRY
+                .iter()
+                .map(|(_, _, new)| *new)
+                .chain(["INDUSTRY_ADAPTER_"])
+                .collect(),
+        ),
+        (
+            not_read,
+            settings::UNREAD_SECRETS
+                .iter()
+                .flat_map(|(old, new)| [*old, *new])
+                .chain(["pull-gh"])
+                .chain(settings::GONE.iter().map(|(_, old)| *old))
+                .collect(),
+            vec!["[adapter] app_id", "pull-adapter", "workshop create"],
+        ),
+    ];
+    for (half, olds, beside) in tables {
+        let named = named(half);
+        for old in &olds {
+            assert!(
+                named.iter().any(|n| n.as_str() == *old),
+                "{old} is not in its half"
+            );
+        }
+        for n in &named {
+            assert!(
+                olds.contains(&n.as_str()) || beside.contains(&n.as_str()),
+                "`{n}` stands in the wrong half, or in no table of the code"
+            );
+        }
     }
     assert!(
-        block.contains("within 2.x a name is only added"),
+        words(block).contains("within 2.x a name is only added"),
         "the block keeps the rule for every other name"
     );
 }
@@ -7719,9 +7840,7 @@ fn the_contract_and_the_carry_tables_cannot_part() {
 #[test]
 fn app_secrets_read_both_spellings_and_the_new_name_wins() {
     for which in [
-        settings::AppSecret::Id,
         settings::AppSecret::Key,
-        settings::AppSecret::Installation,
         settings::AppSecret::ClientId,
         settings::AppSecret::ClientSecret,
     ] {
@@ -7734,7 +7853,7 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
         assert_eq!(
             settings::app_secret(&format!("{old}=old\n"), which).as_deref(),
             Some("old"),
-            "the old spelling still speaks until 2.3"
+            "the old spelling still speaks"
         );
         assert_eq!(
             settings::app_secret(&format!("{new}=new\n"), which).as_deref(),
@@ -7753,7 +7872,7 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
     }
     // The key's pair is what `app_key` reads; where the old spelling speaks
     // it goes on with its notice, and a host with neither is refused under
-    // the new spelling alone, the one 2.3 keeps reading.
+    // the new spelling alone.
     assert_eq!(
         settings::app_key("INDUSTRY_GITHUB_APP_KEY=old\nINDUSTRY_ADAPTER_APP_KEY=new\n").unwrap(),
         "new"
@@ -8782,7 +8901,7 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     s.github = None;
     assert_eq!(
         settings::view::acting_app_id(&s, &f),
-        Err(settings::NO_ADAPTER.to_owned())
+        Err("industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host".to_owned())
     );
 }
 
@@ -8964,6 +9083,679 @@ fn the_word_annex_is_reserved_as_an_annex_name() {
         &repo,
         "annex \"annex\" is reserved: a plugin manifest names its annex in requires.annex",
     );
+}
+
+// --- An annex registered by settings: `repo` and `program` (#3223) ----------
+
+/// The entry of an annex that is not Obeya, as a person writes it.
+const SAMPLE: &str = "\n[annex.sample]\nrepo = \"acme/sample-annex\"\nprogram = \"tehas-sample\"\n\
+                      url = \"https://sample.acme.test\"\n";
+
+/// A repository whose `industry.toml` ends with `entry`.
+fn entry_repo(entry: &str) -> Repo {
+    let repo = Repo::new();
+    repo.write("industry.toml", &format!("{INDUSTRY}{entry}"));
+    repo
+}
+
+/// An annex industry's code does not name is registered by its entry: the
+/// settings' registry holds it after Obeya, with the repository and program
+/// written, and every other name and path follows from its own name.
+#[test]
+fn an_annex_is_registered_by_its_repo_and_program() {
+    let s = entry_repo(SAMPLE).load().expect("the entry is well formed");
+    let names: Vec<&str> = s.registry.iter().map(|a| a.name).collect();
+    assert_eq!(names, ["obeya", "sample"]);
+    let a = s.registry.spec("sample").expect("the entry registers it");
+    assert_eq!(a.repo, "acme/sample-annex");
+    assert_eq!(a.program, "tehas-sample");
+    assert_eq!(a.plant, annex::Plant::Own);
+    assert_eq!(a.key_env, "INDUSTRY_ANNEX_SAMPLE_KEY");
+    for (what, is, want) in [
+        ("user", a.user, "tehas-sample"),
+        ("state", a.state, "/var/lib/tehas-sample"),
+        ("settings_dir", a.settings_dir, "/etc/tehas-sample"),
+        ("config", a.config, "/etc/tehas-sample/config.json"),
+        ("secrets", a.secrets, "/etc/tehas-sample/secrets"),
+        ("key_file", a.key_file, "/etc/tehas-sample/key.env"),
+        ("unit", a.unit, "tehas-sample.service"),
+        (
+            "drop_ins",
+            a.drop_ins,
+            "/etc/systemd/system/tehas-sample.service.d",
+        ),
+        ("served_route", a.served_route, "/annex/sample/serves"),
+    ] {
+        assert_eq!(is, want, "{what}");
+    }
+    assert_eq!(
+        annex::registered(&s, "sample").map(|a| a.url.as_str()),
+        Some("https://sample.acme.test")
+    );
+}
+
+/// The folders, the unit and the user come from the annex's name, never from
+/// `program`, so a program named without `tehas-` moves none of them.
+#[test]
+fn an_annexs_program_may_be_its_bare_name() {
+    let s = entry_repo(&SAMPLE.replace("\"tehas-sample\"", "\"sample\""))
+        .load()
+        .expect("the bare name is the annex's own");
+    let a = s.registry.spec("sample").unwrap();
+    assert_eq!(a.program, "sample");
+    assert_eq!(a.unit, "tehas-sample.service");
+    assert_eq!(a.user, "tehas-sample");
+}
+
+/// Left out, the program is the annex's own name; it may also be the name
+/// and one word.
+#[test]
+fn an_annexs_program_defaults_to_its_name_and_may_add_a_word() {
+    let line = "program = \"tehas-sample\"\n";
+    for (written, want) in [
+        ("", "sample"),
+        ("program = \"sample-admin\"\n", "sample-admin"),
+        ("program = \"sample-node2\"\n", "sample-node2"),
+    ] {
+        let s = entry_repo(&SAMPLE.replace(line, written))
+            .load()
+            .unwrap_or_else(|p| panic!("{written:?}: {p:#?}"));
+        let a = s.registry.spec("sample").unwrap();
+        assert_eq!(a.program, want);
+        assert_eq!(a.unit, "tehas-sample.service");
+    }
+}
+
+/// A program that is another annex's name or program, the built-in ones'
+/// too, is refused: each names files on the host.
+#[test]
+fn no_two_annexes_share_a_program() {
+    let entry = |name: &str, program: &str| {
+        format!(
+            "\n[annex.{name}]\nrepo = \"acme/{name}\"\nprogram = {program:?}\n\
+             url = \"https://{name}.acme.test\"\n"
+        )
+    };
+    for (one, two, says) in [
+        // Another's program, and another's name.
+        (
+            entry("a", "a-b"),
+            entry("a-b", "a-b"),
+            "annex \"a\" program \"a-b\" is annex a-b's name or program",
+        ),
+        (
+            entry("a", "a-b"),
+            entry("a-b", "tehas-a-b"),
+            "annex \"a\" program \"a-b\" is annex a-b's name or program",
+        ),
+        // Obeya's, which no settings write.
+        (
+            entry("tehas", "tehas-obeya"),
+            String::new(),
+            "annex \"tehas\" program \"tehas-obeya\" is annex obeya's name or program",
+        ),
+    ] {
+        refused(&entry_repo(&format!("{one}{two}")), says);
+    }
+    entry_repo(&format!("{}{}", entry("a", "a"), entry("a-b", "a-b")))
+        .load()
+        .expect("each is its own");
+}
+
+/// `program` names a file industry installs, so it is the annex's own name,
+/// with `tehas-` before it or one word after it, and nothing else; the word
+/// is not the view site's.
+#[test]
+fn an_annexs_program_is_named_for_the_annex() {
+    for bad in [
+        "",
+        "bash",
+        "tehas-obeya",
+        "industry",
+        "../sample",
+        "sample/x",
+        "/bin/sample",
+        "tehas-sample.service",
+        "Sample",
+        "sample ",
+        "-sample",
+        "tehas-sample-2",
+        "sample-view",
+        "sample-",
+        "sample-two-words",
+        "sample-Admin",
+        "samples",
+    ] {
+        let repo = entry_repo(&SAMPLE.replace("\"tehas-sample\"", &format!("{bad:?}")));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: annex \"sample\" program {bad:?} is not the annex's own: \
+                 sample, tehas-sample or sample-<word>, never sample-view"
+            ),
+        );
+    }
+}
+
+#[test]
+fn an_annexs_repo_is_an_owner_and_a_name() {
+    for bad in [
+        "",
+        "sample",
+        "acme/",
+        "/sample",
+        "acme/sample/x",
+        "../sample",
+        "acme/..",
+        "-acme/sample",
+        "https://github.com/acme/sample",
+        "acme/sam ple",
+    ] {
+        let repo = entry_repo(&SAMPLE.replace("\"acme/sample-annex\"", &format!("{bad:?}")));
+        refused(
+            &repo,
+            &format!("industry.toml: annex \"sample\" repo {bad:?} is not owner/repo"),
+        );
+    }
+}
+
+/// The repository registers an annex: an entry with a program alone is
+/// refused for it. An entry with neither names an annex industry does not
+/// know, as before, and is told what would register it.
+#[test]
+fn an_annex_needs_its_repo() {
+    let without = |line: &str| {
+        let text: String = SAMPLE
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with(line))
+            .collect();
+        entry_repo(&text)
+    };
+    let needs = "industry.toml: [annex.sample] needs repo: owner/repo, where its releases are";
+    refused(&without("repo"), needs);
+    // That is the whole of it: it is not called unknown beside it.
+    let said = format!("{:?}", without("repo").load().unwrap_err());
+    assert!(!said.contains("is not an annex industry knows"), "{said}");
+    let neither = entry_repo("\n[annex.sample]\nurl = \"https://sample.acme.test\"\n");
+    refused(
+        &neither,
+        "annex sample is not an annex industry knows; the registry holds obeya",
+    );
+    refused(
+        &neither,
+        "industry.toml: [annex.sample] with its repo, owner/repo, registers it",
+    );
+}
+
+/// Obeya is the code's own entry: settings that say where it comes from are
+/// refused, not ignored.
+#[test]
+fn obeyas_entry_takes_no_repo_and_no_program() {
+    for (key, value) in [("repo", "acme/obeya"), ("program", "obeya")] {
+        refused(
+            &annex_repo("https://obeya.acme.test", &format!("{key} = {value:?}\n")),
+            &format!(
+                "industry.toml: [annex.obeya] takes no {key}: industry has its own entry for obeya"
+            ),
+        );
+    }
+}
+
+/// A registered annex's container and view site are names on the same host
+/// as the factories': no project may hold either one.
+#[test]
+fn a_project_may_not_share_a_name_with_an_annex() {
+    for name in ["sample", "sample-view"] {
+        let repo = entry_repo(SAMPLE);
+        repo.factory(name);
+        refused(
+            &repo,
+            &format!("factories/{name}: {name}.<domain> is annex sample's name"),
+        );
+        // Without the entry the name is a project's to take.
+        let repo = Repo::new();
+        repo.factory(name);
+        repo.load().expect("no annex holds the name");
+    }
+}
+
+/// A project refused for another fault still holds its name.
+#[test]
+fn a_refused_projects_name_is_still_taken() {
+    let repo = entry_repo(SAMPLE);
+    repo.factory("sample");
+    repo.write("factories/sample/factory.toml", "nonsense = 1\n");
+    refused(
+        &repo,
+        "factories/sample: sample.<domain> is annex sample's name",
+    );
+}
+
+/// One annex may not be named as another's view site, nor as a container of
+/// industry's own, and a name leaves room for `tehas-` in a user's 32
+/// characters.
+#[test]
+fn an_annexs_name_is_its_own_on_the_host() {
+    let named = |name: &str| SAMPLE.replace("sample", name);
+    refused(
+        &entry_repo(&format!("{SAMPLE}{}", named("sample-view"))),
+        "industry.toml: annex \"sample-view\" is named as annex sample's view site",
+    );
+    refused(
+        &entry_repo(&named("obeya-view")),
+        "obeya-view.<domain> is industry's own name",
+    );
+    refused(
+        &entry_repo(&named("workshop")),
+        "industry.toml: annex \"workshop\" is named as industry's own container",
+    );
+    let longest = "a".repeat(26);
+    entry_repo(&named(&longest))
+        .load()
+        .expect("26 characters fit");
+    refused(
+        &entry_repo(&named(&"a".repeat(27))),
+        "is longer than 26 characters: its user on the host is tehas- and the name, and a user name \
+         holds 32",
+    );
+}
+
+/// A name that can be no container's, and a program longer than industry
+/// installs, are refused at the load and not when the annex is applied.
+#[test]
+fn an_annexs_name_and_program_can_be_installed() {
+    refused(
+        &entry_repo(&SAMPLE.replace("sample", "9sample")),
+        "industry.toml: annex \"9sample\" starts with no letter, as its container's name must",
+    );
+    let program = |n: usize| {
+        SAMPLE.replace(
+            "\"tehas-sample\"",
+            &format!("{:?}", format!("sample-{}", "a".repeat(n - 7))),
+        )
+    };
+    entry_repo(&program(64)).load().expect("64 characters fit");
+    refused(
+        &entry_repo(&program(65)),
+        "industry.toml: annex \"sample\" program is longer than 64 characters",
+    );
+}
+
+/// `<factory>-host` is a factory's own site, so no annex may be named so.
+#[test]
+fn an_annex_may_not_be_named_as_a_factorys_host_site() {
+    let repo = entry_repo(&SAMPLE.replace("sample", "acme-web-host"));
+    repo.factory("acme-web");
+    refused(
+        &repo,
+        "industry.toml: annex \"acme-web-host\" is named as factory acme-web's host site",
+    );
+}
+
+/// An annex answers on a host of its own: not another annex's, nor the
+/// landing site's, and under industry's domain on its own name alone.
+#[test]
+fn an_annexs_url_is_on_a_host_of_its_own() {
+    let sample_at = |url: &str| SAMPLE.replace("https://sample.acme.test", url);
+    let with = |url: &str| {
+        let repo = annex_repo("https://obeya.acme.test", "");
+        let path = repo.path().join("industry.toml");
+        let text = std::fs::read_to_string(path).unwrap().replacen(
+            "[workshop]\n",
+            "[workshop]\nurl = \"https://industry.acme.test\"\n",
+            1,
+        );
+        repo.write("industry.toml", &format!("{text}{}", sample_at(url)));
+        repo
+    };
+    let s = with("https://sample.acme.test")
+        .load()
+        .expect("its own host");
+    assert_eq!(
+        s.workshop.as_ref().and_then(|w| w.url.as_deref()),
+        Some("https://industry.acme.test"),
+        "the landing site has a host to share"
+    );
+    for url in [
+        // Another port of the same host shares its cookies.
+        "https://obeya.acme.test:8443",
+        "https://industry.acme.test",
+    ] {
+        refused(
+            &with(url),
+            &format!("industry.toml: annex \"sample\" url {url:?} is on the host of"),
+        );
+    }
+    let under = |url: &str, domain: &str| {
+        format!(
+            "industry.toml: annex \"sample\" url {url:?} is not on sample.{domain}, its own name under {domain}: the others there are industry's and its factories'"
+        )
+    };
+    for host in [
+        "acme-web",
+        "chat",
+        "gateway",
+        "sandbox",
+        "workshop",
+        "acme-web-host",
+        "obeya-view",
+        "sample-view",
+        // A name nobody has goes to the machine of that name, one day.
+        "other",
+        // A preview of the factory's.
+        "docs.acme-web",
+        "docs.sample",
+    ] {
+        let url = format!("https://{host}.acme.test");
+        refused(&with(&url), &under(&url, "acme.test"));
+    }
+    refused(
+        &with("https://acme.test"),
+        &under("https://acme.test", "acme.test"),
+    );
+    // The front's domain in the landing site's: its names are the front's,
+    // and its own name is the parent of each of its sites.
+    let nested = |name: &str, url: &str| {
+        let repo = with("https://sample.acme.test");
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        let front = FRONT.replace("example.org", "pub.acme.test");
+        let sample = sample_at("https://sample.acme.test");
+        let named = sample_at(url).replace("sample", name);
+        repo.write(
+            "industry.toml",
+            &format!("{}{front}", text.replace(&sample, &named)),
+        );
+        repo
+    };
+    nested("sample", "https://sample.pub.acme.test")
+        .load()
+        .expect("its own name under the front's");
+    refused(
+        &nested("pub", "https://pub.acme.test"),
+        "is not on pub.pub.acme.test, its own name under pub.acme.test",
+    );
+    // Another domain that only ends in the same letters is not industry's.
+    for url in ["https://sample.acme.test:8443", "https://an-acme.test"] {
+        with(url).load().unwrap_or_else(|p| panic!("{url}: {p:#?}"));
+    }
+}
+
+/// The front has a domain of its own, with a site for each factory and the
+/// sign-in's.
+#[test]
+fn an_annexs_url_under_the_fronts_domain_is_on_its_own_name() {
+    let named = |name: &str, url: &str| {
+        let entry = SAMPLE
+            .replace("https://sample.acme.test", url)
+            .replace("sample", name);
+        entry_repo(&format!("{FRONT}{entry}"))
+    };
+    named("sample", "https://sample.example.org")
+        .load()
+        .expect("its own name");
+    refused(
+        &named("sample", "https://acme-web.example.org"),
+        "is not on sample.example.org, its own name under example.org",
+    );
+    refused(
+        &named("login", "https://login.example.org"),
+        "is on the host of \"https://login.example.org\"",
+    );
+}
+
+/// One IPv4 address has many spellings, which two annexes could share.
+#[test]
+fn an_annexs_url_is_on_a_name_and_no_address() {
+    for url in [
+        "https://192.0.2.7",
+        "https://192.519",
+        "http://0xc0000207:8493",
+    ] {
+        refused(
+            &entry_repo(&SAMPLE.replace("https://sample.acme.test", url)),
+            &format!(
+                "industry.toml: annex \"sample\" url {url:?} is on an address; an annex needs a name"
+            ),
+        );
+    }
+}
+
+/// The plant's own table of an annex industry has no reader for is handed on
+/// as written, and is refused over its size.
+#[test]
+fn an_annexs_plant_table_is_handed_on_and_bounded() {
+    let with = |plant: &str| entry_repo(&format!("{SAMPLE}\n[annex.sample.plant]\n{plant}"));
+    let s = with("depth = 3\nwords = [\"a\", \"b\"]\n[annex.sample.plant.deep]\non = true\n")
+        .load()
+        .expect("industry reads none of it");
+    let plant = annex::registered(&s, "sample")
+        .and_then(|a| a.plant.clone())
+        .expect("the table is kept");
+    let want: toml::Table = "depth = 3\nwords = [\"a\", \"b\"]\n[deep]\non = true\n"
+        .parse()
+        .unwrap();
+    assert_eq!(plant, want);
+    let s = entry_repo(SAMPLE).load().unwrap();
+    assert_eq!(annex::registered(&s, "sample").unwrap().plant, None);
+    with(&format!("text = \"{}\"\n", "x".repeat(16_000)))
+        .load()
+        .expect("under 16 KiB");
+    refused(
+        &with(&format!("text = \"{}\"\n", "x".repeat(16 * 1024))),
+        "industry.toml: [annex.sample.plant] is over 16 KiB, the most industry hands on",
+    );
+}
+
+/// A factory's list may name an annex the settings register, and the text
+/// alone gives its pin.
+#[test]
+fn a_registered_annex_is_listed_and_pinned_like_obeya() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let text = format!(
+        "{}{SAMPLE}slot = 1\nlisten = \"0.0.0.0:8501\"\n[annex.sample.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n",
+        text.replace(
+            "pool = \"main\"\n",
+            "pool = \"main\"\nannexes = [\"sample\"]\n",
+        )
+    );
+    repo.write("industry.toml", &text);
+    repo.write(
+        "sample.pub",
+        "a placeholder; settings only see the file is there\n",
+    );
+    let s = repo.load().expect("the list names a registered annex");
+    assert_eq!(annex::listed(&s, "acme-web"), ["sample"]);
+    assert_eq!(
+        annex::pins(&text).unwrap().into_iter().collect::<Vec<_>>(),
+        [("sample".to_owned(), "v0.1.0".to_owned())]
+    );
+}
+
+/// `sample` and `other`, each run by industry, with the lines `sample` and
+/// `other` in its entry.
+fn two_annexes(sample: &str, other: &str) -> Repo {
+    let release = |name: &str| {
+        format!(
+            "listen = \"0.0.0.0:8501\"\n[annex.{name}.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n"
+        )
+    };
+    let second = SAMPLE.replace("sample", "other");
+    let repo = entry_repo(&format!(
+        "{SAMPLE}{sample}{}{second}{other}{}",
+        release("sample"),
+        release("other")
+    ));
+    repo.write("sample.pub", "a placeholder\n");
+    repo
+}
+
+/// The number of an annex's address is a person's to give, and stays its own
+/// whatever other annex comes or goes (#3224).
+#[test]
+fn an_annexs_slot_is_the_number_written() {
+    let slots = |r: &Repo| {
+        let s = r.load().unwrap_or_else(|p| panic!("{p:#?}"));
+        ["other", "sample"].map(|a| annex::registered(&s, a).and_then(|a| a.slot))
+    };
+    assert_eq!(
+        slots(&two_annexes("slot = 16\n", "slot = 1\n")),
+        [Some(1), Some(16)]
+    );
+    // One that runs elsewhere needs none.
+    assert_eq!(slots(&entry_repo(SAMPLE)), [None, None]);
+}
+
+#[test]
+fn a_slot_that_is_none_or_taken_is_refused_and_a_free_one_named() {
+    for (sample, other, why) in [
+        (
+            "",
+            "slot = 1\n",
+            "[annex.sample] needs slot, a number from 1 to 16 that no other annex has, for its address on the bridge: 2 is free",
+        ),
+        (
+            "slot = 1\n",
+            "slot = 1\n",
+            "[annex.other] and [annex.sample] both have slot 1: give the one you added another, 2 is free",
+        ),
+        (
+            "slot = 0\n",
+            "slot = 2\n",
+            "[annex.sample] slot 0 is not a number from 1 to 16: 1 is free",
+        ),
+        (
+            "slot = 17\n",
+            "slot = 1\n",
+            "[annex.sample] slot 17 is not a number from 1 to 16: 2 is free",
+        ),
+        (
+            "slot = 257\n",
+            "slot = 1\n",
+            "[annex.sample] slot 257 is not a number from 1 to 16: 2 is free",
+        ),
+        (
+            "slot = -1\n",
+            "slot = 1\n",
+            "[annex.sample] slot -1 is not a number from 1 to 16: 2 is free",
+        ),
+    ] {
+        let found = two_annexes(sample, other).load().unwrap_err();
+        assert_eq!(found, [format!("industry.toml: {why}")]);
+    }
+}
+
+/// The free number named is free for good: not one that an entry with another
+/// fault has written, nor one that another annex is told too.
+#[test]
+fn no_free_slot_is_named_that_somebody_has_or_is_told() {
+    let needs = |annex: &str, n: u8| {
+        format!(
+            "industry.toml: [annex.{annex}] needs slot, a number from 1 to 16 that no other annex has, for its address on the bridge: {n} is free"
+        )
+    };
+    let found = two_annexes("", "").load().unwrap_err();
+    assert_eq!(found, [needs("other", 1), needs("sample", 2)]);
+
+    let repo = two_annexes("", "slot = 1\n");
+    rewrite_industry(&repo, "acme/other-annex", "no repository");
+    let found = repo.load().unwrap_err();
+    assert!(found.contains(&needs("sample", 2)), "{found:#?}");
+}
+
+/// Seventeen annexes have sixteen numbers.
+#[test]
+fn where_no_slot_is_free_that_is_said() {
+    let annexes: String = (1..=17)
+        .map(|n| {
+            let slot = if n < 17 { format!("slot = {n}\n") } else { String::new() };
+            format!(
+                "\n[annex.a{n}]\nrepo = \"acme/a{n}\"\nurl = \"https://a{n}.acme.test\"\n{slot}[annex.a{n}.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n"
+            )
+        })
+        .collect();
+    let repo = entry_repo(&annexes);
+    repo.write("sample.pub", "a placeholder\n");
+    refused(
+        &repo,
+        "[annex.a17] needs slot, a number from 1 to 16 that no other annex has, for its address on the bridge: none of the 16 is free; take an annex out first",
+    );
+}
+
+/// Industry runs an annex with a release in a container of its own and asks
+/// it there, so its entry says where it listens. One that runs elsewhere, or
+/// writes one that does not read, is not told to add it.
+#[test]
+fn an_annex_with_a_release_needs_listen() {
+    let without = |r: &Repo| {
+        let text = std::fs::read_to_string(r.path().join("industry.toml")).unwrap();
+        text.replacen("listen = \"0.0.0.0:8501\"\n", "", 1)
+    };
+    let repo = two_annexes("slot = 1\n", "slot = 2\n");
+    repo.write("industry.toml", &without(&repo));
+    assert_eq!(
+        repo.load().unwrap_err(),
+        [
+            "industry.toml: [annex.sample] needs listen, such as listen = \"0.0.0.0:8500\": where sample listens in the container industry runs"
+        ]
+    );
+    two_annexes("slot = 1\n", "slot = 2\n").load().unwrap();
+    entry_repo(SAMPLE).load().unwrap();
+    let text = without(&two_annexes(
+        "listen = \"sample\"\nslot = 1\n",
+        "slot = 2\n",
+    ));
+    repo.write("industry.toml", &text);
+    assert_eq!(
+        repo.load().unwrap_err(),
+        ["industry.toml: annex \"sample\" listen \"sample\" is not an address and port"]
+    );
+}
+
+/// An address is given only to an annex industry runs, and Obeya's is its
+/// own.
+#[test]
+fn a_slot_where_none_belongs_is_refused() {
+    refused(
+        &entry_repo(&format!("{SAMPLE}slot = 1\n")),
+        "industry.toml: [annex.sample] has a slot and no release: only an annex industry runs has an address on the bridge",
+    );
+    refused(
+        &annex_repo("https://obeya.acme.test", "slot = 1\n"),
+        "industry.toml: [annex.obeya] takes no slot: its address on the bridge is its own",
+    );
+}
+
+/// A browser leaves its scheme's own port out of an origin, so an url that
+/// names it would match no page (#3281).
+#[test]
+fn an_annexs_url_names_no_default_port() {
+    let at = |url: &str| entry_repo(&SAMPLE.replace("https://sample.acme.test", url));
+    for url in ["https://sample.acme.test:443", "http://sample.acme.test:80"] {
+        assert_eq!(
+            at(url).load().unwrap_err(),
+            [format!(
+                "industry.toml: annex \"sample\" url {url:?} names its scheme's default port: leave the port out"
+            )]
+        );
+    }
+    for url in ["https://sample.acme.test:80", "http://sample.acme.test:443"] {
+        at(url).load().unwrap_or_else(|p| panic!("{url}: {p:#?}"));
+    }
+}
+
+/// The text alone refuses an entry the load refuses, with the same
+/// sentence: a reader of the pins takes no entry that registers nothing.
+#[test]
+fn the_pins_refuse_an_entry_the_load_refuses() {
+    let text = |r: &Repo| std::fs::read_to_string(r.path().join("industry.toml")).unwrap();
+    let no_repo =
+        entry_repo("\n[annex.sample]\nurl = \"https://sample.acme.test\"\nprogram = \"sample\"\n");
+    let own_repo = annex_repo("https://obeya.acme.test", "repo = \"acme/obeya\"\n");
+    for repo in [no_repo, own_repo] {
+        let why = annex::pins(&text(&repo)).expect_err("the load refuses it");
+        refused(&repo, &why);
+    }
 }
 
 #[test]
@@ -9248,6 +10040,43 @@ fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
             "repo is not an https:// address",
         ),
         ("repo", "https:///a/b", "repo is not an https:// address"),
+        (
+            "repo",
+            "https://github.com/a/../b/c",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com/a/./b",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com/a//b",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b//",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b/..",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com",
+            "repo has an empty, `.` or `..` part",
+        ),
+        ("repo", "https://git.example.org/a.b/..c/d..git", ""),
+        ("repo", "https://github.com/a/b/", ""),
+        (
+            "repo",
+            "https://github.com/",
+            "repo has an empty, `.` or `..` part",
+        ),
         ("commit", "v1.0.0", "commit is not a full commit"),
         (
             "commit",
@@ -9255,7 +10084,7 @@ fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
             "commit is not a full commit",
         ),
         ("commit", "0123456789abcdef", "commit is not a full commit"),
-        ("ceiling", "", "ceiling is not grant words"),
+        ("ceiling", "", ""),
         ("ceiling", "view  menu", "ceiling is not grant words"),
         ("ceiling", "view menu view", "ceiling is not grant words"),
         ("ceiling", "view\tmenu", "ceiling is not grant words"),
@@ -9428,9 +10257,9 @@ fn a_plugin_entry_with_an_unknown_key_is_refused() {
     repo.factory("acme-web");
     repo.write(
         "industry.toml",
-        &format!("{INDUSTRY}{}grants = \"view\"\n", plugin_entry("", "")),
+        &format!("{INDUSTRY}{}branch = \"main\"\n", plugin_entry("", "")),
     );
-    refused(&repo, "grants");
+    refused(&repo, "branch");
 }
 
 /// A factory's plugin lines are industry's to write from its list and
@@ -9445,28 +10274,57 @@ fn a_hand_written_plugin_line_is_refused() {
         "TEHAS_PLUGIN_ORIGINS_REVIEW=https://example.com",
         "TEHAS_PLUGINS_OFF=review",
         "export TEHAS_PLUGINS_OFF=\"review floorplan\"",
+        "export \"TEHAS_PLUGINS=review\"",
+        "export 'TEHAS_PLUGINS=review'",
+        "export TEHAS_PLUGINS\"=review\"",
+        ": \"${TEHAS_PLUGINS:=review}\"",
+        "eval 'TEHAS_PLUGINS=review'",
+        "printf -v TEHAS_PLUGINS review",
+        "export \"TEHAS_PLUGIN_GRANTS_REVIEW=view\"",
+        "TEHAS_PLUGINS_MAX=4 # how many TEHAS_PLUGINS may hold",
+        "printf -vTEHAS_PLUGINS review",
+        // What stands before it hides nothing.
+        "FOO='C:\\dir\\'\nTEHAS_PLUGINS=review",
+        "FOO=bar\\\n# why\nTEHAS_PLUGINS=review",
+        "NOTE=\"one\n# two\"; export TEHAS_PLUGINS=review",
+        // Read as text, as the adapter's names are, a here document's too.
+        "cat >/dev/null <<'EOF'\nTEHAS_PLUGINS=\nEOF",
     ] {
         let repo = Repo::new();
         repo.factory("acme-web");
         repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
         let name = line
-            .trim_start_matches("export ")
-            .split('=')
-            .next()
+            .split(|c: char| !c.is_ascii_uppercase() && c != '_')
+            .filter_map(|w| w.find("TEHAS_").map(|at| &w[at..]))
+            .find(|w| !w.ends_with("_MAX"))
             .unwrap_or_default();
         refused_in(
             &repo,
             "factories/acme-web/instance.env: ",
             &format!(
-                "{name} is industry's to write from industry.toml's [[plugin]] list and the plugin record; take it out"
+                "{name} is not a factory's to set: industry.toml's [[plugin]] entries say what is on; take it out"
             ),
         );
     }
+    // Quotes within the name change nothing of it.
     let repo = Repo::new();
     repo.factory("acme-web");
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}TEHAS_PLUGIN=on\nTEHAS_PLUGIN_LIMITS=\"memory=2 cpus=2 disk=4\"\n"),
+        &format!("{ENV}export \"TEHAS_PLU\"GINS=review\n"),
+    );
+    refused_in(
+        &repo,
+        "factories/acme-web/instance.env: ",
+        "TEHAS_PLUGINS is not a factory's to set",
+    );
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!(
+            "{ENV}# TEHAS_PLUGINS=review is industry's\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS_MAX=4\nTEHAS_PLUGIN_LIMITS=\"memory=2 cpus=2 disk=4\"\n"
+        ),
     );
     repo.load().unwrap();
 }
@@ -9953,10 +10811,9 @@ fn a_line_the_push_would_join_to_another_is_refused() {
     }
 }
 
-/// The file is read as the shell reads it (#2029): a name set twice is
-/// said once, and a line of a here document sets nothing.
+/// A name set twice is said once.
 #[test]
-fn a_plugin_line_is_read_by_the_shell_grammar() {
+fn a_plugin_line_set_twice_is_said_once() {
     let repo = Repo::new();
     repo.factory("acme-web");
     repo.write(
@@ -9966,17 +10823,9 @@ fn a_plugin_line_is_read_by_the_shell_grammar() {
     let problems = repo.load().err().unwrap_or_default();
     let said = problems
         .iter()
-        .filter(|p| p.contains("TEHAS_PLUGINS is industry's to write"))
+        .filter(|p| p.contains("TEHAS_PLUGINS is not a factory's to set"))
         .count();
     assert_eq!(said, 1, "{problems:#?}");
-
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}cat >/dev/null <<'EOF'\nTEHAS_PLUGINS=\nEOF\n"),
-    );
-    repo.load().unwrap();
 }
 
 // --- The plugin lines industry pushes (#1760) --------------------------------
@@ -10030,12 +10879,12 @@ fn state(
     }
 }
 
-/// The whole available list is the first line: every `<name>=<url>@<commit>`
-/// entry, one space apart (tehas's `plugins` rule), then the names this
-/// factory leaves off, then the grants and the origins the record holds at
-/// each pin (spec `2026-12-07-plugin-page.md`, "What each factory runs").
+/// The factory's own plugins are the first line, each entry
+/// `<name>=<url>@<commit>` (tehas's `plugins` rule), then the grants and the
+/// origins of each pin (spec `2026-12-07-plugin-page.md`, "What each factory
+/// runs"). What the state holds of a plugin that is off is not written.
 #[test]
-fn the_push_writes_the_plugin_lines_of_the_list_and_the_record() {
+fn the_push_writes_the_plugin_lines_of_the_list_and_what_is_on() {
     let repo = Repo::new();
     repo.factory("acme-web");
     two_plugins(&repo);
@@ -10043,17 +10892,19 @@ fn the_push_writes_the_plugin_lines_of_the_list_and_the_record() {
     let f = &s.factories["acme-web"];
     let st = state(
         &["review"],
-        &[("review", &["view", "model:2000000"])],
-        &[("review", &["https://api.example", "https://cdn.example"])],
+        &[
+            ("review", &["view", "model:2000000"]),
+            ("floorplan", &["view"]),
+        ],
+        &[
+            ("review", &["https://api.example", "https://cdn.example"]),
+            ("floorplan", &["https://api.example"]),
+        ],
     );
     assert_eq!(
         s.plugin_lines(f, &st).unwrap(),
         vec![
-            (
-                "TEHAS_PLUGINS".to_owned(),
-                format!("review={REVIEW}@{C1} floorplan={FLOOR}@{C2}"),
-            ),
-            ("TEHAS_PLUGINS_OFF".to_owned(), "floorplan".to_owned()),
+            ("TEHAS_PLUGINS".to_owned(), format!("review={REVIEW}@{C1}")),
             (
                 "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
                 format!("{C1} view model:2000000"),
@@ -10066,28 +10917,244 @@ fn the_push_writes_the_plugin_lines_of_the_list_and_the_record() {
     );
 }
 
-/// A listed plugin reaches every factory off and ungranted: the default
-/// state names the whole list off and writes no grants or origins line.
+/// A factory's settings name its own plugins (#3224): of two factories each
+/// gets the lines of what is on for it, and one with none on gets no line.
 #[test]
-fn a_listed_plugin_reaches_every_factory_off_and_ungranted() {
+fn a_factory_s_settings_name_its_own_plugins() {
+    let repo = Repo::new();
+    for f in ["blog", "docs", "shop"] {
+        repo.factory(f);
+    }
+    let entry = |name: &str, url: &str, commit: &str, on: &str| {
+        format!(
+            "{}grants = \"view\"\nfactories = [{on}]\n",
+            plugin(name, url, commit, "view")
+        )
+    };
+    let load = |review: &str, floorplan: &str| {
+        repo.write(
+            "industry.toml",
+            &format!(
+                "{INDUSTRY}{}{}",
+                entry("review", REVIEW, C1, review),
+                entry("floorplan", FLOOR, C2, floorplan)
+            ),
+        );
+        repo.load().unwrap()
+    };
+    let lines = |s: &settings::Settings, f: &str| {
+        s.plugin_lines(&s.factories[f], &s.plugin_state(f)).unwrap()
+    };
+    let review = [
+        ("TEHAS_PLUGINS".to_owned(), format!("review={REVIEW}@{C1}")),
+        (
+            "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
+            format!("{C1} view"),
+        ),
+    ];
+    let floorplan = [
+        (
+            "TEHAS_PLUGINS".to_owned(),
+            format!("floorplan={FLOOR}@{C2}"),
+        ),
+        (
+            "TEHAS_PLUGIN_GRANTS_FLOORPLAN".to_owned(),
+            format!("{C2} view"),
+        ),
+    ];
+    let s = load("\"shop\"", "\"blog\"");
+    assert_eq!(lines(&s, "shop"), review);
+    assert_eq!(lines(&s, "blog"), floorplan);
+    assert_eq!(lines(&s, "docs"), []);
+    // Turned off for the one, it is out of its lines, and the other keeps its.
+    let s = load("", "\"blog\"");
+    assert_eq!(lines(&s, "shop"), []);
+    assert_eq!(lines(&s, "blog"), floorplan);
+}
+
+/// A listed plugin that is on for nobody reaches no factory.
+#[test]
+fn a_listed_plugin_that_is_on_nowhere_reaches_no_factory() {
     let repo = Repo::new();
     repo.factory("acme-web");
     two_plugins(&repo);
     let s = repo.load().unwrap();
     let f = &s.factories["acme-web"];
-    assert_eq!(
-        s.plugin_lines(f, &Default::default()).unwrap(),
-        vec![
-            (
-                "TEHAS_PLUGINS".to_owned(),
-                format!("review={REVIEW}@{C1} floorplan={FLOOR}@{C2}"),
-            ),
-            (
-                "TEHAS_PLUGINS_OFF".to_owned(),
-                "review floorplan".to_owned()
-            ),
-        ]
+    let state = s.plugin_state("acme-web");
+    assert_eq!(s.plugin_lines(f, &state).unwrap(), Vec::new());
+}
+
+/// A `[[plugin]]` entry for review at C1 with `more` keys after it.
+fn granted_plugin(more: &str) -> String {
+    format!(
+        "{INDUSTRY}{}{more}",
+        plugin("review", REVIEW, C1, "view menu model:2000000")
+    )
+}
+
+/// The settings hold the yes (#3232): a plugin on for two of three
+/// factories reaches those two with its grants at the entry's commit, and
+/// the third not at all.
+#[test]
+fn a_plugin_reaches_the_factories_its_entry_names_and_no_other() {
+    let repo = Repo::new();
+    for f in ["blog", "docs", "shop"] {
+        repo.factory(f);
+    }
+    repo.write(
+        "industry.toml",
+        &granted_plugin(
+            "version = \"1.2.3\"\ngrants = \"view model:1000\"\nfactories = [\"shop\", \"blog\"]\n",
+        ),
     );
+    let s = repo.load().unwrap();
+    let pin = ("TEHAS_PLUGINS".to_owned(), format!("review={REVIEW}@{C1}"));
+    let granted = (
+        "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
+        format!("{C1} view model:1000"),
+    );
+    for (name, want) in [
+        ("blog", vec![pin.clone(), granted.clone()]),
+        ("docs", vec![]),
+        ("shop", vec![pin, granted]),
+    ] {
+        let f = &s.factories[name];
+        assert_eq!(
+            s.plugin_lines(f, &s.plugin_state(name)).unwrap(),
+            want,
+            "{name}"
+        );
+    }
+}
+
+/// An entry that names no factory is on nowhere, with grants or without: a
+/// factory made after the yes has the plugin off until it is named.
+#[test]
+fn a_plugin_that_names_no_factory_is_on_nowhere() {
+    let repo = Repo::new();
+    repo.factory("shop");
+    for more in [
+        "",
+        "grants = \"view\"\n",
+        "grants = \"view\"\nfactories = []\n",
+    ] {
+        repo.write("industry.toml", &granted_plugin(more));
+        let s = repo.load().unwrap();
+        assert_eq!(s.plugin_state("shop"), Default::default(), "{more:?}");
+    }
+}
+
+/// A plugin that names a factory whose own settings are refused stops no
+/// other factory: the name is a factory's, and its refusal says why.
+#[test]
+fn a_plugin_may_name_a_factory_whose_settings_are_refused() {
+    let repo = Repo::new();
+    repo.factory("blog");
+    repo.factory("shop");
+    repo.write("factories/shop/factory.toml", "nonsense = true\n");
+    repo.write(
+        "industry.toml",
+        &granted_plugin("grants = \"view\"\nfactories = [\"blog\", \"shop\"]\n"),
+    );
+    let s = settings::load_each(repo.path()).unwrap();
+    assert!(s.refused.contains_key("shop"));
+    assert!(s.plugin_state("blog").on.contains("review"));
+}
+
+/// A plugin that asks for nothing is approved with empty grants: its grants
+/// line holds the commit alone.
+#[test]
+fn a_plugin_that_asks_for_nothing_is_on_with_empty_grants() {
+    let repo = Repo::new();
+    repo.factory("shop");
+    repo.write(
+        "industry.toml",
+        &granted_plugin("grants = \"\"\nfactories = [\"shop\"]\n"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.plugin_lines(&s.factories["shop"], &s.plugin_state("shop"))
+            .unwrap()[1..],
+        [("TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(), C1.to_owned())]
+    );
+}
+
+/// An empty ceiling lets a plugin be granted nothing.
+#[test]
+fn a_plugin_with_an_empty_ceiling_can_be_granted_nothing() {
+    let repo = Repo::new();
+    repo.factory("shop");
+    for (grants, says) in [
+        ("", None),
+        ("view", Some("grants asks more than the ceiling allows")),
+    ] {
+        let entry = plugin_entry("ceiling", "");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{}\ngrants = \"{grants}\"\n", entry.trim_end()),
+        );
+        let said = repo.load().err().unwrap_or_default();
+        assert_eq!(said.len(), usize::from(says.is_some()), "{said:?}");
+        assert!(said.iter().all(|s| s.ends_with(says.unwrap())), "{said:?}");
+    }
+}
+
+/// What the new keys refuse, by the entry's place and the key and never a
+/// value.
+#[test]
+fn a_plugin_s_yes_is_refused_by_place_and_key() {
+    let repo = Repo::new();
+    repo.factory("shop");
+    let version = "version is not a version: three numbers with dots between them, such as 1.2.3, and a pre-release part if any; write no v";
+    let words = "grants is not grant words separated by single spaces, each once, with at most one model: number, of 1 to 9 digits and no leading zero";
+    let over = "grants asks more than the ceiling allows";
+    let unsaid = "factories names a factory and the entry has no grants; write the words a person agreed to, or grants = \"\" where the plugin asks for none";
+    for (more, says) in [
+        ("version = \"v1.2.3\"", version),
+        ("version = \"1.2\"", version),
+        ("version = \"1.2.3.4\"", version),
+        ("version = \"01.2.3\"", version),
+        ("version = \"1.2.3-\"", version),
+        ("version = \"1.2.3-rc_1\"", version),
+        ("version = \"main\"", version),
+        ("grants = \" \"", words),
+        ("grants = \"view  menu\"", words),
+        ("grants = \"view view\"", words),
+        ("grants = \"$HOME\"", words),
+        ("grants = \"model:0\"", words),
+        ("grants = \"model:0005\"", words),
+        ("grants = \"model:5x\"", words),
+        ("grants = \"model:1000000000\"", words),
+        ("grants = \"model:5 model:6\"", words),
+        ("grants = \"view history\"", over),
+        ("grants = \"model:2000001\"", over),
+        ("grants = \"model:x\"", over),
+        ("factories = [\"shop\"]", unsaid),
+        (
+            "grants = \"view\"\nfactories = [\"shop\", \"nowhere\"]",
+            "factories entry 2 is not a factory of factories/",
+        ),
+        (
+            "grants = \"view\"\nfactories = [\"shop\", \"shop\"]",
+            "factories entry 2 is an earlier one's too; name each factory once",
+        ),
+    ] {
+        repo.write("industry.toml", &granted_plugin(&format!("{more}\n")));
+        let said = repo.load().unwrap_err();
+        assert_eq!(
+            said,
+            [format!("industry.toml: [[plugin]] entry 1: {says}")],
+            "{more}"
+        );
+    }
+    for good in [
+        "version = \"1.2.3\"",
+        "version = \"0.10.0-rc.1\"",
+        "grants = \"view menu model:2000000\"",
+    ] {
+        repo.write("industry.toml", &granted_plugin(&format!("{good}\n")));
+        repo.load().unwrap_or_else(|p| panic!("{good}: {p:?}"));
+    }
 }
 
 /// An industry with no list pushes no plugin lines at all.
@@ -10112,7 +11179,7 @@ fn a_grant_record_with_no_words_names_only_the_commit() {
     let s = repo.load().unwrap();
     let f = &s.factories["acme-web"];
     let st = state(
-        &["review"],
+        &["review", "floorplan"],
         &[("review", &[]), ("floorplan", &[])],
         &[("floorplan", &[])],
     );
@@ -10127,7 +11194,6 @@ fn a_grant_record_with_no_words_names_only_the_commit() {
                 "TEHAS_PLUGINS",
                 &format!("review={REVIEW}@{C1} floorplan={FLOOR}@{C2}")[..]
             ),
-            ("TEHAS_PLUGINS_OFF", "floorplan"),
             ("TEHAS_PLUGIN_GRANTS_REVIEW", C1),
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", C2),
         ]
@@ -10136,10 +11202,9 @@ fn a_grant_record_with_no_words_names_only_the_commit() {
 
 /// A word or origin that could run or quote something in the sourced
 /// `instance.env` is refused before it is written, as the ceiling's words
-/// are at the load (#1760's build note): the record is written by a page
-/// industry must not trust for this.
+/// are at the load (#1760's build note), whoever made the state.
 #[test]
-fn a_record_word_that_could_run_in_the_sourced_file_is_refused() {
+fn a_granted_word_that_could_run_in_the_sourced_file_is_refused() {
     let repo = Repo::new();
     repo.factory("acme-web");
     two_plugins(&repo);
@@ -10156,13 +11221,16 @@ fn a_record_word_that_could_run_in_the_sourced_file_is_refused() {
         ),
         (
             "origin",
-            state(&[], &[], &[("review", &["https://a.example; rm"])]),
+            state(&["review"], &[], &[("review", &["https://a.example; rm"])]),
         ),
         (
             "origin",
-            state(&[], &[], &[("review", &["https://a.example $(x)"])]),
+            state(&["review"], &[], &[("review", &["https://a.example $(x)"])]),
         ),
-        ("origin", state(&[], &[], &[("review", &["two words"])])),
+        (
+            "origin",
+            state(&["review"], &[], &[("review", &["two words"])]),
+        ),
     ] {
         let e = s.plugin_lines(f, &st).err().unwrap_or_default();
         assert!(
@@ -10200,7 +11268,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
     .unwrap();
     assert!(
         out.contains(
-            "# Set by industry from its plugin list and the record.\n\
+            "# Set by industry from its plugin list.\n\
              TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
              TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n"
         ),
@@ -10233,7 +11301,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
     .unwrap();
     assert!(
         both.ends_with(&format!(
-            "# Set by industry from its plugin list and the record.\n\
+            "# Set by industry from its plugin list.\n\
              TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
              TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n\
              # Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
@@ -10454,9 +11522,9 @@ fn the_upstream_names_a_port_other_than_443_and_leaves_443_out() {
     }
 }
 
-/// The list is industry's, but its size is the factory's bound: tehas
-/// loads the list only up to its own `TEHAS_PLUGINS_MAX` (tehas-factory#4436),
-/// so `settings check` refuses a longer one before anything is pushed, and
+/// How many plugins are on for a factory is the factory's bound: tehas
+/// loads them only up to its own `TEHAS_PLUGINS_MAX` (tehas-factory#4436),
+/// so `settings check` refuses more before anything is pushed, and
 /// refuses a value the factory's own load would refuse rather than let the
 /// factory stop there (spec, "What each factory runs": the cap comes as no
 /// surprise). The bound is the whole number of the factory's `count` rule,
@@ -10532,7 +11600,14 @@ fn a_list_the_factorys_tehas_plugins_max_cannot_hold_is_refused() {
     ] {
         let repo = Repo::new();
         repo.factory("acme-web");
-        repo.write("industry.toml", &format!("{INDUSTRY}{}", many_plugins(n)));
+        repo.factory("blog");
+        // What is off here is not the factory's, so it doesn't count.
+        let on = many_plugins(n).replace(
+            "ceiling = ",
+            "grants = \"\"\nfactories = [\"acme-web\"]\nceiling = ",
+        );
+        let off = plugin("off", REVIEW, C1, "view") + "grants = \"\"\nfactories = [\"blog\"]\n";
+        repo.write("industry.toml", &format!("{INDUSTRY}{on}{off}"));
         if let Some(max) = max {
             repo.write(
                 "factories/acme-web/instance.env",
@@ -10589,8 +11664,8 @@ fn is_full_commit(s: &str) -> bool {
 
 /// The lines the push writes hold the shapes the factory's own rules
 /// check at load (tehas-factory#4436, plugin spec v2 parts 1 and 4): each
-/// `TEHAS_PLUGINS` entry is `<name>=<url>@<commit>`, the off list names
-/// plugins, the grants line is the commit then the words, and the
+/// `TEHAS_PLUGINS` entry is `<name>=<url>@<commit>`, the grants line is the
+/// commit then the words, and the
 /// `TEHAS_PLUGINS_MAX` the refusal test assumes is the rule's default.
 #[test]
 fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
@@ -10603,7 +11678,6 @@ fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
             .unwrap_or_else(|| panic!("the kit lost {name}"))
     };
     assert_eq!(rule("TEHAS_PLUGINS").0, "plugins");
-    assert_eq!(rule("TEHAS_PLUGINS_OFF").0, "plugin-off");
     assert_eq!(rule("TEHAS_PLUGIN_GRANTS_<NAME>").0, "plugin-grants");
     // The origins row is still the kit's placeholder: rule `one-word`,
     // marked building in the signed beta.3 kit, which settles nothing
@@ -10651,12 +11725,6 @@ fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
         assert!(is_plugin_word(name), "{name}");
         assert!(url.starts_with("https://"), "{url}");
         assert!(is_full_commit(commit), "{commit}");
-    }
-    for name in get("TEHAS_PLUGINS_OFF")
-        .split(' ')
-        .filter(|s| !s.is_empty())
-    {
-        assert!(is_plugin_word(name), "{name}");
     }
     let grants = get("TEHAS_PLUGIN_GRANTS_REVIEW");
     let mut words = grants.split(' ');

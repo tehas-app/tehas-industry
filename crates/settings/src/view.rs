@@ -27,7 +27,7 @@ mod workshop;
 
 pub use archive::{Section as ArchiveSection, WAREHOUSE_ARCHIVE_KEY, Warehouse};
 pub use disk::{Line, Section as DiskSection};
-pub use fleet::{Fleet, Industry, NO_FLEET};
+pub use fleet::{Fleet, Industry};
 pub use listener::{
     LISTENER_CERT_KEY_PATH, LISTENER_CERT_PATH, LISTENER_LOOPBACK, LISTENER_NAME, LISTENER_PORT,
     listener_of,
@@ -39,7 +39,7 @@ pub use push::{
     MAX_CYCLES, MCP_KEYS, Pushed, acting_app_id, files, instance_env, mcp_readers, model_key_env,
     models, providers, redacted, relay_models, secret_names, with_lines,
 };
-pub use reach::{Named, Place, Row, RowId, credential_row, row_id, rows};
+pub use reach::{Named, Place, Purpose, Row, RowId, credential_row, row_id, rows};
 pub use sandbox::Sandbox;
 pub(crate) use sandbox::{IDLE_DEFAULT as SANDBOX_IDLE_DEFAULT, Section as SandboxSection};
 pub(crate) use upstream::is_host_name;
@@ -47,7 +47,7 @@ pub(crate) use upstream::is_host_name;
 pub(crate) use upstream::{
     ClientReader, Owners, client_files, open_client_file, open_client_under, open_under,
 };
-pub(crate) use upstream::{Names as ServerNames, server_cert, upstream_in_env};
+pub(crate) use upstream::{Names as ServerNames, plain_text, server_cert, upstream_in_env};
 pub use upstream::{adapter_upstream, spki_sha256};
 #[cfg(test)]
 use upstream::{is_path, is_pins, is_upstream, pins_value, upstream_value};

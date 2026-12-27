@@ -62,6 +62,30 @@ fn a_component_of_the_worlds_imports_passes() {
 }
 
 #[test]
+fn a_component_of_the_older_minor_passes() {
+    let world = include_str!("../imports/of-the-world.wat");
+    let old = world.replace(
+        &format!("@{}\"", imports::VERSION),
+        &format!("@{}\"", tehas_adapter_api::minor::BASE),
+    );
+    assert!(old.contains(&imports::import_at("blobs", "3.0.0")), "{old}");
+    checked(&old).expect("the world of 3.0.0 passes");
+    let (engine, component) = of(&old);
+    assert_eq!(imports::version_of(&component, engine), Some("3.0.0"));
+    let (engine, component) = of(world);
+    assert_eq!(imports::version_of(&component, engine), Some("3.1.0"));
+}
+
+#[test]
+fn a_component_of_two_versions_of_the_world_is_refused() {
+    let world = include_str!("../imports/of-the-world.wat");
+    let log = imports::import_of("log");
+    let mixed = world.replace(&log, &imports::import_at("log", "3.0.0"));
+    assert_ne!(mixed, world);
+    refused_naming(&mixed, &["imports the world at 3.0.0 and 3.1.0"]);
+}
+
+#[test]
 fn http_alone_passes() {
     checked(include_str!("../imports/http-alone.wat"))
         .expect("the type owner and the log are never owed");

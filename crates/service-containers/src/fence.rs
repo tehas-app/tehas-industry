@@ -6,6 +6,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
+use port_site::sites::is_mill_user;
 use provision::create::{Runner, Step, run_steps};
 use provision::{Ended, MachineState, Machines, Presence, Run, Service, Target};
 
@@ -16,7 +17,7 @@ const ON: Service = Service::Workshop;
 /// The unit that loads the fence.
 pub(crate) const UNIT: &str = "industry-fence.service";
 const FILE: &str = "/etc/industry-fence.nft";
-const HOSTS: &str = "/etc/hosts";
+pub(crate) const HOSTS: &str = "/etc/hosts";
 const PROGRAM: &str = "/usr/local/bin/industry-workshop";
 
 /// A user behind the fence, and all it reaches over a network.
@@ -63,7 +64,7 @@ pub(crate) fn rules(users: &[Fenced]) -> String {
 pub(crate) fn file(users: &[Fenced]) -> Put {
     Put {
         path: FILE.to_owned(),
-        owner: "root",
+        owner: "root".to_owned(),
         mode: "0644",
         text: rules(users),
     }
@@ -211,9 +212,11 @@ pub fn fence_problem<R: Runner>(r: &R, users: &[String], refused: IpAddr) -> Vec
             Err(e) => open.push(format!("{user} (not asked: {e})")),
         }
     }
-    // The agent alone answers for the chat: a host's user is not there before
+    // The factories' users alone answer for the chat: a host's user is not there before
     // `create` makes it.
-    let unset_is = if unset.iter().any(|u| u == AGENT_USER) {
+    // Until then an earlier release's chat runs on, behind that one's fence.
+    let of_before = || question(AGENT_USER, refused).is_ok_and(|run| machine::holds(r, ON, &run));
+    let unset_is = if unset.iter().any(|u| is_mill_user(u)) && !of_before() {
         "is not set up yet, so the chat is not fenced and runs without it, for"
     } else {
         "is not set up yet for"
@@ -254,8 +257,8 @@ pub(crate) fn uid<R: Runner>(r: &R, user: &str) -> Built<u32> {
         .ok_or_else(|| format!("the container did not answer the number of its user {user}"))
 }
 
-/// The names a session reads the records of the workshop's factories by, all
-/// of them the host's front, and a line for each factory whose records are
+/// The name a session of each of the workshop's factories reads its records
+/// by, beside that factory's, all of them the host's front, and a line for each factory whose records are
 /// elsewhere: its session does not reach them. A name in industry's own block
 /// of the container's hosts file is one of the front's, whatever address the
 /// bridge had when it was written: asked for, it would answer from there.
@@ -263,7 +266,7 @@ pub(crate) fn records<R: Runner>(
     r: &R,
     s: &settings::Settings,
     bridge: IpAddr,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<(String, String)>, Vec<String>) {
     let (mut names, mut shut) = (Vec::new(), Vec::new());
     let have = machine::read(r, ON, HOSTS).ok().flatten();
     let ours = split(have.as_deref().unwrap_or_default()).1;
@@ -284,7 +287,7 @@ pub(crate) fn records<R: Runner>(
             first.filter_map(|a| a.parse().ok()).collect()
         });
         match found {
-            Ok(found) => names.push(found),
+            Ok(found) => names.push((name.clone(), found)),
             Err(why) => shut.push(format!(
                 "factory {name}: its session in the chat does not read the factory's records: \
                  {why}. Set MW_MCP_URL in factories/{name}/millwright.env to the factory's name \
@@ -294,8 +297,6 @@ pub(crate) fn records<R: Runner>(
             )),
         }
     }
-    names.sort();
-    names.dedup();
     (names, shut)
 }
 
@@ -322,6 +323,7 @@ fn split(have: &str) -> (Vec<&str>, Vec<&str>) {
 /// the one that was there.
 fn with_names(have: &str, bridge: IpAddr, names: &[String]) -> String {
     let own = split(have).0;
+    let names: std::collections::BTreeSet<&String> = names.iter().collect();
     let mut out: String = own.iter().map(|l| format!("{l}\n")).collect();
     if !names.is_empty() {
         let names: String = names.iter().map(|n| format!("{bridge} {n}\n")).collect();
@@ -330,13 +332,22 @@ fn with_names(have: &str, bridge: IpAddr, names: &[String]) -> String {
     out
 }
 
+fn hosts_there<R: Runner>(r: &R) -> Built<String> {
+    Ok(machine::read(r, ON, HOSTS)?.unwrap_or_else(|| "127.0.0.1 localhost".to_owned()))
+}
+
+/// The container's hosts file as it stands, with `names` for industry's.
+pub(crate) fn hosts_with<R: Runner>(r: &R, bridge: IpAddr, names: &[String]) -> Built<String> {
+    Ok(with_names(&hosts_there(r)?, bridge, names))
+}
+
 /// The container's hosts file with `names`, where it is not so already.
 pub(crate) fn hosts<R: Runner>(r: &R, bridge: IpAddr, names: &[String]) -> Built<Option<Put>> {
-    let have = machine::read(r, ON, HOSTS)?.unwrap_or_else(|| "127.0.0.1 localhost".to_owned());
+    let have = hosts_there(r)?;
     let text = with_names(&have, bridge, names);
     Ok((text.trim() != have).then(|| Put {
         path: HOSTS.to_owned(),
-        owner: "root",
+        owner: "root".to_owned(),
         mode: "0644",
         text,
     }))

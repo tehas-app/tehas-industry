@@ -1,0 +1,126 @@
+# The settings of a host on 2.1, for `cargo xtask hop`: every setting that
+# api/surface-2.1.txt names and one host can hold at once. Made up, as the
+# example settings are. The three ports of 127.0.0.1 are changed to free ones
+# in the copy a run makes.
+
+[github]
+app_id = 123456
+
+[backend]
+kind = "incus"
+user = "tehas"
+
+[pool.main]
+ceiling = 2
+max_wait = 43200
+stuck_after = 10800
+servers = [
+  { url = "https://models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
+  { url = "https://backup.models.example.org/v1", models = ["qwen3.8-flash-next"] },
+]
+
+[pool.main.budget]
+tokens_per_day = 50000000
+
+[pool.spare]
+ceiling = 1
+servers = [{ url = "https://models.example.org/v1" }]
+
+[pool.spare.budget]
+tokens_per_month = 900000000
+
+[size.small]
+cpus = 4
+memory_gib = 16
+concurrency = 1
+
+[models]
+default = "qwen3.8-flash-next"
+developer = "qwen3.8-flash-next"
+adversarial_developer = "qwen3.8-flash-next"
+code_review_specialist = "qwen3.8-flash-next"
+explore = "qwen3.8-flash-next"
+ops = "qwen3.8-flash-next"
+
+[alerts]
+pause_after = "2h"
+freeze_after = "90m"
+
+[gateway]
+listen = "127.0.0.1:8480"
+url = "http://127.0.0.1:8480"
+records = "/hop/gateway/records.jsonl"
+
+[front]
+domain = "example.org"
+listen = "127.0.0.1:8470"
+
+[archive]
+dir = "/hop/archive"
+
+[disk]
+pool = "default"
+prune_above = 75
+prune_undo = 70
+prune_free_bytes = 34359738368
+hold_above = 85
+hold_undo = 80
+hold_free_bytes = 17179869184
+
+[warehouse]
+url = "http://127.0.0.1:7480"
+
+[[developer]]
+name = "alice"
+project = "acme-web"
+pool = "main"
+
+[[skills]]
+repo = "acme/skills"
+ref = "v1.0.0"
+path = "skills"
+
+[fleet.acme]
+factories = ["acme-web"]
+tag = "v2.0.0"
+
+[millwright]
+factories = ["acme-api"]
+model = "qwen3.8-flash-next"
+pool = "main"
+tickets = "/hop/tickets"
+
+[workshop]
+listen = "127.0.0.1:8490"
+url = "https://industry.example.org"
+factories = ["acme-web"]
+model = "qwen3.8-flash-next"
+vision_model = "qwen3.8-flash-next"
+pool = "main"
+pass_minutes = 60
+shift_hours = 24
+shift_context_tokens = 120000
+tickets = "managed"
+annexes = ["obeya"]
+
+[workshop.senders.work-session]
+factories = ["acme-web"]
+
+[annex.obeya]
+url = "https://obeya.example.org"
+listen = "127.0.0.1:8493"
+grants = ["person", "tickets.read", "tickets.write", "releases.read", "releases.write", "events"]
+
+[annex.obeya.plant]
+model = "qwen3.8-flash-next"
+pool = "main"
+attachments = true
+memory = "local"
+
+[annex.obeya.limits]
+messages_per_10_minutes = 12
+tokens_per_person_per_day = 90000
+
+[annex.obeya.release]
+tag = "v2.0.0"
+key = "obeya-minisign.pub"

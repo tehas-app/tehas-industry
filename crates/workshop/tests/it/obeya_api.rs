@@ -274,7 +274,13 @@ async fn obeya_routes_without_its_key_are_401() {
     let r = rig().await;
     let session = r.session().await;
     let (status, v) = r.obeya("GET", "/annex/obeya/who", &session).await;
-    assert_eq!((status, v), (200, json!({"login": "jules"})));
+    assert_eq!(
+        (status, v),
+        (
+            200,
+            json!({"account": "1", "code_host": "github.com", "login": "jules"})
+        )
+    );
     let wrong = [
         vec![("x-industry-session", session.as_str())],
         vec![
@@ -616,7 +622,13 @@ async fn the_2_0_routes_are_not_found_with_the_right_name_and_key() {
     let (status, body) = r.send("GET", "/annex/obeya/serves", &right, None).await;
     assert_eq!(status, 200, "{body}");
     let (status, v) = r.obeya("GET", "/annex/obeya/who", &session).await;
-    assert_eq!((status, v), (200, json!({"login": "jules"})));
+    assert_eq!(
+        (status, v),
+        (
+            200,
+            json!({"account": "1", "code_host": "github.com", "login": "jules"})
+        )
+    );
 }
 
 #[tokio::test]

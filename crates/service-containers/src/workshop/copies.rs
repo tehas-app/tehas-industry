@@ -17,7 +17,7 @@ use provision::{Fault, GuestPath, MachineState as _, Machines as _, Presence, Ta
 
 use argv_owners::systemd_argv;
 
-use super::{AGENT_KEYS, AGENT_USER, APPLIED, KEYS, ON, RELAY_KEY, RELAY_USER, SECRETS, USER};
+use super::{AGENT_KEYS, APPLIED, Alone, KEYS, ON, RELAY_KEY, RELAY_USER, SECRETS, USER};
 use super::{Put, UNSET, exec, is_sign_in, put, standing};
 use crate::machine::{self, root};
 
@@ -109,13 +109,11 @@ impl Given {
             // becomes the user before anything else runs.
             Given::SignIn => vec![(format!("{KEYS}/{name}"), "root")],
             Given::Gateway => vec![(RELAY_KEY.to_owned(), RELAY_USER)],
-            // pi's own copy of each factory's MCP key is the one secret it
-            // is given.
-            Given::Mcp => vec![
-                (format!("{SECRETS}/{name}"), USER),
-                (format!("{AGENT_KEYS}/{name}"), AGENT_USER),
-            ],
-            Given::Annex | Given::Sender => vec![(format!("{SECRETS}/{name}"), USER)],
+            // A factory's own user gets a copy of its MCP key beside this one
+            // ([`super::mills::puts`]).
+            Given::Mcp | Given::Annex | Given::Sender => {
+                vec![(format!("{SECRETS}/{name}"), USER)]
+            }
             Given::Earlier => Vec::new(),
         }
     }
@@ -136,8 +134,14 @@ impl Given {
     fn places(self, name: &str) -> Vec<String> {
         let mut out: Vec<String> = self.written(name).into_iter().map(|(p, _)| p).collect();
         let mut earlier = vec![format!("{SECRETS}/{name}")];
-        if self == Given::Earlier {
-            earlier.push(format!("{KEYS}/{name}"));
+        match self {
+            Given::Earlier => earlier.push(format!("{KEYS}/{name}")),
+            Given::Mcp => {
+                let own = super::Mill::of_key(name).map(|m| format!("{}/{name}", m.keys()));
+                earlier.extend(own);
+                earlier.push(format!("{AGENT_KEYS}/{name}"));
+            }
+            _ => {}
         }
         for path in earlier {
             if !out.contains(&path) {
@@ -387,9 +391,47 @@ pub struct Held<'a> {
 /// there must lead root nowhere.
 ///
 /// One failure does not end it: what can be taken away is.
+///
+/// A `workshop create` that was killed lets go of the lock, and a file it was
+/// putting may be renamed into its place in the container a moment later. Such
+/// a run took the record away first. So where the record was gone the files are
+/// looked at once more at the end, and one that came is taken.
 pub fn forget_copies<'a, R: Runner>(
     r: &R,
+    _alone: &Alone,
     names: &[&'a str],
+    say: &mut impl FnMut(&str),
+) -> Result<Forgotten<'a>, Held<'a>> {
+    let mut cut_short = false;
+    let mut done = forget(r, names, &mut cut_short, say)?;
+    if !cut_short || !came_late(r, names) {
+        return Ok(done);
+    }
+    let late = forget(r, names, &mut cut_short, say)?;
+    for name in late.found {
+        if !done.found.contains(&name) {
+            done.found.push(name);
+        }
+    }
+    Ok(done)
+}
+
+/// Whether a copy of one of `names` stands in the running container, or it does
+/// not say.
+fn came_late<R: Runner>(r: &R, names: &[&str]) -> bool {
+    let given = given(names).into_iter();
+    let copies = given.filter_map(|n| Given::of(n).map(|g| g.copies(n)));
+    let paths: Vec<String> = copies.flatten().collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    !matches!(standing(r, &paths), Ok(Some(seen)) if seen.is_empty())
+}
+
+/// [`forget_copies`], once. `cut_short` says whether the record of what a run
+/// applied was gone in a container that runs.
+fn forget<'a, R: Runner>(
+    r: &R,
+    names: &[&'a str],
+    cut_short: &mut bool,
     say: &mut impl FnMut(&str),
 ) -> Result<Forgotten<'a>, Held<'a>> {
     let gone: Vec<(&'a str, Given)> = given(names)
@@ -439,7 +481,8 @@ pub fn forget_copies<'a, R: Runner>(
         None
     };
     let stands = |path: &str| seen.as_ref().is_none_or(|s| s.iter().any(|p| p == path));
-    let cut_short = seen.is_some() && !stands(APPLIED);
+    *cut_short = seen.is_some() && !stands(APPLIED);
+    let cut_short = *cut_short;
     let copies: Vec<(&'a str, Given, Vec<String>)> = gone
         .iter()
         .map(|(n, g)| {
@@ -563,7 +606,7 @@ pub fn forget_copies<'a, R: Runner>(
 fn say_unset<R: Runner>(r: &R) -> Result<(), String> {
     let word = put(&Put {
         path: APPLIED.to_owned(),
-        owner: "root",
+        owner: "root".to_owned(),
         mode: "0600",
         text: format!("{UNSET}\n"),
     })?;

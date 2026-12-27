@@ -83,6 +83,23 @@ impl Unanswered {
     }
 }
 
+impl Unanswered {
+    /// Whether the gateway was busy, as it is for a minute after it gave a
+    /// token of the same scope for the same repository.
+    pub(crate) fn is_busy(&self) -> bool {
+        let busy = Cause::Busy.to_string();
+        self.passing.as_ref().is_some_and(|(_, why)| *why == busy)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn busy() -> Unanswered {
+        Unanswered {
+            said: "busy".to_owned(),
+            passing: Some((String::new(), Cause::Busy.to_string())),
+        }
+    }
+}
+
 impl From<String> for Unanswered {
     /// A failure that asking again does not cure.
     fn from(said: String) -> Unanswered {
@@ -171,7 +188,8 @@ impl<'r, R: Runner + ?Sized> FirstReads<'r, R> {
 
     /// What `read` answers, asked again after a wait while its failure is
     /// one that passes and a try is left. Each wait is said on a line of its
-    /// own before it begins. The failure of the last try names its cause.
+    /// own before it begins, and an interrupt ends it: nothing is asked again
+    /// then. The failure of the last try names its cause.
     pub(crate) fn ask<T>(
         &mut self,
         say: &mut dyn FnMut(&str),
@@ -193,12 +211,19 @@ impl<'r, R: Runner + ?Sized> FirstReads<'r, R> {
                 ));
             };
             self.used += 1;
-            say(&format!(
-                "{what}: {cause}; trying again in {}s ({} of {tries})",
-                wait.as_secs(),
-                self.used + 1
-            ));
-            self.runner.pause(*wait);
+            if !self.runner.interrupted() {
+                say(&format!(
+                    "{what}: {cause}; trying again in {}s ({} of {tries})",
+                    wait.as_secs(),
+                    self.used + 1
+                ));
+                self.runner.pause_or_stop(*wait);
+            }
+            if self.runner.interrupted() {
+                return Err(format!(
+                    "interrupted before: another try of {what}: {cause}"
+                ));
+            }
         }
     }
 }
@@ -527,6 +552,14 @@ fn mint_failed(repo: &str, o: &Outcome, cause: Option<&str>) -> Unanswered {
     road_failed(format!("a token of the adapter's app for {repo}"), o, cause)
 }
 
+/// What a person does where the App `login` is not on `repo`.
+fn not_installed(login: &str, repo: &str) -> String {
+    let slug = login.strip_suffix("[bot]").unwrap_or(login);
+    format!(
+        "the adapter's app {login} is not installed on {repo}: install it at https://github.com/settings/apps/{slug}/installations, then run the command again"
+    )
+}
+
 /// The road's two calls, asked before the first write anywhere and
 /// before any drain: the App's facts, then one token as the proof. Ok:
 /// the App's login, the fifth line. Err says why nothing was made. The
@@ -536,11 +569,7 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, Unansw
     let facts = app_facts(r, repo)?;
     let login = facts.account.login.as_str();
     if !facts.here {
-        let slug = login.strip_suffix("[bot]").unwrap_or(login);
-        return Err(format!(
-            "the adapter's app {login} is not installed on {repo}: install it at https://github.com/settings/apps/{slug}/installations, then run the command again"
-        )
-        .into());
+        return Err(not_installed(login, repo).into());
     }
     let need = ROAD_GRANTS
         .iter()
@@ -570,8 +599,18 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, Unansw
     // The mint is asked here, not through `mint_of`: the create reads
     // the port's `units: ` prefix, so this way out keeps it whole.
     let mut port = r.road_port(repo)?;
-    port.mint(ROAD_SCOPE)
-        .map_err(|o| mint_failed(repo, &o, port.cause()))?;
+    if let Err(o) = port.mint(ROAD_SCOPE) {
+        let mut failed = mint_failed(repo, &o, port.cause());
+        // The gateway refuses by this cause too where the settings it has
+        // read give the host no work in `repo`.
+        if port.cause() == Some(Cause::NotAllowed.to_string().as_str()) {
+            failed.said += &format!(
+                ". If {repo} was only just added to the settings, run the command again in ten seconds; \
+                 if it ends so again, journalctl -u industry-gateway says whether the gateway can read the settings"
+            );
+        }
+        return Err(failed);
+    }
     Ok(login.to_owned())
 }
 
@@ -802,12 +841,35 @@ pub fn files_site_eyes<R: Runner + ?Sized>(
     )
 }
 
+/// The token that reads the files of `repo`, when a stranger is not shown
+/// them; None for a repository that anybody may read, where nothing is
+/// minted.
+pub(crate) fn hidden_files<R: Runner + ?Sized>(
+    r: &R,
+    l: &Layout,
+    repo: &str,
+) -> Result<Option<Token>, Unanswered> {
+    if shown_to_stranger(&stranger_site(l, repo)?, repo)? {
+        Ok(None)
+    } else {
+        files_token(r, repo).map(Some)
+    }
+}
+
 /// The token that reads the files of `repo` and of no other, minted over the
 /// host's row of it. An answer for another project or another scope is not
 /// used: the child would carry it to a repository it is not for.
 fn files_token<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<Token, Unanswered> {
     let minted =
         mint_of(r, repo, Scope::Files).map_err(|e| {
+            // The gateway's word for a failed mint does not say why. Its
+            // App's facts do, where the App is not on the repository.
+            if !e.is_busy()
+                && let Ok(facts) = app_facts(r, repo)
+                && !facts.here
+            {
+                return not_installed(facts.account.login.as_str(), repo).into();
+            }
             e.reworded(|e| format!(
             "{e}. A repository that is not public is read as the adapter's app of industry, \
              which must be installed on it, and the gateway gives its token while the settings \
@@ -1319,19 +1381,9 @@ fn published(code: &mut dyn CodeHost, tag: &TagName) -> Got<Release> {
     Ok(release)
 }
 
-/// The names of the files `repo`'s release at `tag` carries, read as a
-/// stranger. None when there is no published release at `tag`, for a
-/// caller that words that its own way.
-pub fn release_files_if_any(
-    site: &Arc<dyn Site>,
-    repo: &str,
-    tag: &str,
-) -> Result<Option<Vec<String>>, Unanswered> {
-    release_files_if_any_as(site, Actor::Anonymous, repo, tag)
-}
-
-/// [`release_files_if_any`] read as `by`: the eye the asking answered,
-/// and no other.
+/// The names of the files `repo`'s release at `tag` carries, read as `by`:
+/// the eye the asking answered, and no other. None when there is no
+/// published release at `tag`, for a caller that words that its own way.
 pub fn release_files_if_any_as(
     site: &Arc<dyn Site>,
     by: Actor,
@@ -1355,18 +1407,8 @@ pub fn release_files_if_any_as(
     })
 }
 
-/// The names of the files `repo`'s release at `tag` carries, read as a
-/// stranger.
-pub fn release_files(
-    site: &Arc<dyn Site>,
-    repo: &str,
-    tag: &str,
-) -> Result<Vec<String>, Unanswered> {
-    release_files_as(site, Actor::Anonymous, repo, tag)
-}
-
-/// [`release_files`] read as `by`: the eye the asking answered, and no
-/// other ([`files_actor`]).
+/// The names of the files `repo`'s release at `tag` carries, read as `by`:
+/// the eye the asking answered, and no other ([`files_actor`]).
 pub fn release_files_as(
     site: &Arc<dyn Site>,
     by: Actor,
@@ -1603,45 +1645,294 @@ fn stranger_tag<R: Runner + ?Sized>(r: &R, repo: &str, tag: &str) -> Result<Stri
         .git_origin()
         .ok_or_else(|| format!("{what}: the vetted entry names no address for git"))?;
     let url = format!("{origin}/{}.git", repo.as_str());
-    let full = format!("refs/tags/{}", name.as_str());
-    let peeled = format!("{full}^{{}}");
-    let words = argv_owners::git_argv(&[
-        // No folder of a repository, so none lends its configuration.
-        "-C",
-        "/",
+    let q = Question::new(what.clone(), &url, name.as_str(), &[]);
+    let bound = crate::create::ASK_BOUND;
+    let (program, args) = q.held(bound);
+    let out = r.ask_git(program, &args, &git_env(), TOLD_MAX, ends_itself(bound));
+    q.told(out, bound)?
+        .ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
+}
+
+/// For each repository of `asked`, the commit its tag names, told as
+/// [`stranger_tag`]'s is; all are asked at once, within `bound`. None: git
+/// answered, and there is no such tag. A server that sends git on to another
+/// address has not answered, as the address asked is the one a person said
+/// yes to; a factory fetches a plugin by the same rule. The HEAD is asked for
+/// beside it, which a repository tells when its default branch has a commit:
+/// a server that answers 200 with nothing makes git end well with nothing
+/// told, and that is no answer.
+pub(crate) fn told_tags<R: Runner + ?Sized>(
+    r: &R,
+    asked: &[(&str, String)],
+    bound: Duration,
+) -> Vec<Result<Option<String>, String>> {
+    told_tags_to(r, asked, &[], bound)
+}
+
+/// [`told_tags`] of a git that is given `lent` in its environment too.
+pub(crate) fn told_tags_to<R: Runner + ?Sized>(
+    r: &R,
+    asked: &[(&str, String)],
+    lent: &[(String, String)],
+    bound: Duration,
+) -> Vec<Result<Option<String>, String>> {
+    let mut env = git_env().to_vec();
+    env.extend_from_slice(lent);
+    let questions: Vec<Result<Question, String>> = asked
+        .iter()
+        .map(|(url, tag)| {
+            let what = format!("the tag {tag:?} of {url}");
+            let mut q = Question::new(what, url, tag_of(tag)?.as_str(), &["HEAD"]);
+            q.stay_at_its_address();
+            Ok(q)
+        })
+        .collect();
+    let argvs: Vec<Vec<String>> = questions
+        .iter()
+        .flatten()
+        .map(|q| q.held(bound).1)
+        .collect();
+    let mut told = r
+        .ask_gits("sh", &argvs, &env, TOLD_MAX, ends_itself(bound))
+        .into_iter();
+    questions
+        .into_iter()
+        .map(|q| {
+            let q = q?;
+            let none = || Err(std::io::Error::other("it was not asked"));
+            q.told(told.next().unwrap_or_else(none), bound)
+        })
+        .collect()
+}
+
+/// Whether `line`, the first git wrote, is its own on a redirect it did not
+/// follow. What a server wrote stands under `remote: ` and may say anything,
+/// so none of it counts.
+fn is_redirect(line: &str) -> bool {
+    line.starts_with(UNREACHED)
+        && ["301", "302", "303", "307", "308"]
+            .iter()
+            .any(|code| line.ends_with(&format!(" returned error: {code}")))
+}
+
+/// The most a git that asks a stranger may write to one file, in the 512
+/// bytes a shell counts by: 256 MB.
+pub(crate) const FILE_BLOCKS: &str = "524288";
+/// The most memory it may take, in kB: 1 GB. A server chooses what git reads.
+const MEMORY: &str = "1048576";
+
+/// The program and the arguments that run the git command `line` within
+/// `bound`, [`FILE_BLOCKS`] and [`MEMORY`], with no core file, which could hold
+/// the token git was lent. `timeout` ends git and what git
+/// started, also at a terminal, where the bound of [`Runner::ask_git`] ends
+/// one process alone; so that one has to be the one of [`ends_itself`]. It
+/// has a process group of its own, so an interrupt at the terminal ends
+/// industry and leaves git to its bound.
+pub(crate) fn held(line: &[&str], bound: Duration) -> (&'static str, Vec<String>) {
+    let mut args = [
         "-c",
-        "credential.helper=",
-        "-c",
-        "protocol.allow=never",
-        "-c",
-        "protocol.https.allow=always",
-        "ls-remote",
-        "--",
-        &url,
-        &full,
-        &peeled,
-    ]);
-    let args: Vec<String> = words[1..].iter().map(|w| (*w).to_owned()).collect();
-    let env = [
+        r#"ulimit -c 0 && ulimit -f "$1" && ulimit -v "$2" && shift 2 && exec timeout --kill-after=2s "$@""#,
+        "sh",
+        FILE_BLOCKS,
+        MEMORY,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.push(format!("{}s", bound.as_secs()));
+    args.extend(argv_owners::git_argv(line).iter().map(|w| (*w).to_owned()));
+    ("sh", args)
+}
+
+/// The bound that ends `timeout` itself, when it did not end by `bound`.
+pub(crate) fn ends_itself(bound: Duration) -> Duration {
+    bound + Duration::from_secs(5)
+}
+
+/// How git's line begins where a repository is not shown to a stranger, or is
+/// not there: a code host answers the same for both.
+const NEEDS_ACCOUNT: &str = "fatal: could not read Username for '";
+
+/// Whether `why`, which [`why`] gave, says that git was asked for an account.
+/// No word of a server's is in it, and no repository's address has a space.
+pub(crate) fn needs_account(why: &str) -> bool {
+    why.contains(NEEDS_ACCOUNT)
+}
+
+/// How the lines begin that hold nothing a server wrote: git's, with the
+/// address as it was asked and what this machine found, and those of the
+/// shell and of `timeout`, when git did not start.
+const GITS_OWN: [&str; 8] = [
+    "sh: ",
+    "timeout: ",
+    NEEDS_ACCOUNT,
+    "fatal: could not read Password for '",
+    "fatal: Authentication failed for '",
+    "fatal: repository '",
+    "fatal: transport '",
+    "fatal: Out of memory",
+];
+
+/// The line of git's on an address it did not reach. What follows the address
+/// are curl's words, and some of them copy a header of the server's.
+const UNREACHED: &str = "fatal: unable to access '";
+/// How those of curl's begin that copy none.
+const CURLS_OWN: [&str; 16] = [
+    "The requested URL returned error: ",
+    "Could not resolve host: ",
+    "Failed to connect to ",
+    "Connection timed out",
+    "Operation timed out",
+    "Connection refused",
+    "SSL certificate problem: ",
+    "SSL: no alternative certificate subject name matches ",
+    "server certificate verification failed",
+    "SSL certificate verification failed",
+    "Problem with the SSL CA cert",
+    "Could not resolve proxy: ",
+    "CONNECT tunnel failed, response ",
+    "Proxy CONNECT aborted",
+    "Recv failure: ",
+    "Resolving timed out",
+];
+
+/// Why a git that [`held`] ran failed. git hands on a server's words in many
+/// lines, not only under `remote: `, and they may read as advice of
+/// industry's: so a line is passed on only when it is one of [`GITS_OWN`], or
+/// [`UNREACHED`] with one of [`CURLS_OWN`].
+pub(crate) fn why(out: &crate::Output, bound: Duration) -> String {
+    if out
+        .status
+        .is_some_and(|s| crate::create::TIMED_OUT.contains(&s))
+    {
+        return format!("no answer in {bound:?}");
+    }
+    let begins = |line: &str, with: &[&str]| with.iter().any(|own| line.starts_with(own));
+    let reached = out
+        .stderr
+        .strip_prefix(UNREACHED)
+        .and_then(|line| line.split_once("': "));
+    let own = begins(&out.stderr, &GITS_OWN)
+        || reached.is_some_and(|(_, words)| begins(words, &CURLS_OWN));
+    if out.stderr.is_empty() || own {
+        return plain(&out.failure());
+    }
+    let ended = out
+        .status
+        .map_or_else(|| "a signal".to_owned(), |s| format!("exit {s}"));
+    format!("git ended with {ended}; its words are not shown, as the server may have written them")
+}
+
+/// `text` as one line of plain characters: none that a terminal acts on,
+/// turns around, hides or shows as another.
+pub(crate) fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match c == ' ' || c.is_ascii_graphic() {
+            true => c.to_string(),
+            false => c.escape_unicode().to_string(),
+        })
+        .collect()
+}
+
+/// The question to git of [`stranger_tag`] and [`told_tags`].
+struct Question {
+    /// Names it in a failure.
+    what: String,
+    full: String,
+    peeled: String,
+    args: Vec<String>,
+    /// Other refs are asked for too, of which one at least has to be told.
+    beside: bool,
+}
+
+impl Question {
+    /// `url` is asked for the tag `name`, and for the refs `beside` it.
+    fn new(what: String, url: &str, name: &str, beside: &[&str]) -> Question {
+        let full = format!("refs/tags/{name}");
+        let peeled = format!("{full}^{{}}");
+        let mut asked = vec![
+            // No folder of a repository, so none lends its configuration.
+            "-C",
+            "/",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.https.allow=always",
+            "ls-remote",
+            "--",
+            url,
+            &full,
+            &peeled,
+        ];
+        asked.extend(beside);
+        let args = argv_owners::git_argv(&asked)[1..]
+            .iter()
+            .map(|w| (*w).to_owned())
+            .collect();
+        Question {
+            what,
+            full,
+            peeled,
+            args,
+            beside: !beside.is_empty(),
+        }
+    }
+
+    /// What runs it.
+    fn held(&self, bound: Duration) -> (&'static str, Vec<String>) {
+        let line: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        held(&line, bound)
+    }
+
+    /// Has git follow no redirect.
+    fn stay_at_its_address(&mut self) {
+        let config = ["-c", "http.followRedirects=false"].map(str::to_owned);
+        self.args.splice(0..0, config);
+    }
+
+    /// What git's answer says of the tag.
+    fn told(
+        &self,
+        out: std::io::Result<crate::Output>,
+        bound: Duration,
+    ) -> Result<Option<String>, String> {
+        let what = &self.what;
+        let out = out.map_err(|e| format!("{what}: {e}"))?;
+        if !out.ok() {
+            let why = why(&out, bound);
+            let advice = if is_redirect(&out.stderr) {
+                "; this address leads to another one, which git does not follow: \
+                 write the repository's own, which on GitLab ends in .git"
+            } else {
+                ""
+            };
+            return Err(format!("{what}: git could not ask it: {why}{advice}"));
+        }
+        let said = std::str::from_utf8(&out.stdout)
+            .map_err(|_| format!("{what}: git's answer is not text"))?;
+        if self.beside && said.trim().is_empty() {
+            return Err(format!("{what}: the server told git nothing"));
+        }
+        told_of_tag(said, &self.full, &self.peeled).map_err(|e| format!("{what}: {e}"))
+    }
+}
+
+/// What git is given of its surroundings: nothing of the host's.
+pub(crate) fn git_env() -> [(String, String); 6] {
+    [
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_TERMINAL_PROMPT", "0"),
-        ("GIT_ASKPASS", "/bin/false"),
+        // Empty: no program is asked, SSH_ASKPASS's neither, and git's first
+        // line says that it was asked for a name.
+        ("GIT_ASKPASS", ""),
         // Where a .netrc would stand.
         ("HOME", "/nonexistent"),
+        // What git says of a failure is read ([`is_redirect`]).
+        ("LC_ALL", "C"),
     ]
-    .map(|(k, v)| (k.to_owned(), v.to_owned()));
-    let out = r
-        .ask_git(words[0], &args, &env, TOLD_MAX)
-        .map_err(|e| format!("{what}: {e}"))?;
-    if !out.ok() {
-        return Err(format!("{what}: git could not ask it: {}", out.failure()));
-    }
-    let said = std::str::from_utf8(&out.stdout)
-        .map_err(|_| format!("{what}: git's answer is not text"))?;
-    told_of_tag(said, &full, &peeled)
-        .map_err(|e| format!("{what}: {e}"))?
-        .ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
 }
 
 /// What the lines `said` of `git ls-remote` say the tag `full` names: the
@@ -1749,7 +2040,7 @@ fn holds_pinned(dir: &Path, pin: &crate::adapter::Pin) -> Result<(), String> {
 }
 
 /// The lowercase hex SHA-256 of `bytes`.
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes)
         .iter()
@@ -2718,6 +3009,109 @@ mod tests {
         }
     }
 
+    /// A credential port that mints nothing, over an App that is on the
+    /// repository or not.
+    struct Unminted {
+        here: bool,
+        cause: String,
+    }
+
+    impl crate::create::Runner for Unminted {
+        fn machines(&self) -> impl crate::Machines + '_ {
+            crate::over_runner(self)
+        }
+        fn machine_host(&self) -> impl crate::MachineHost + '_ {
+            crate::over_runner(self)
+        }
+        fn ask(&self, _: &str, _: &[String]) -> std::io::Result<crate::Output> {
+            panic!("a credential call starts no program");
+        }
+
+        fn run(&self, _: &str, _: &[String]) -> std::io::Result<crate::Output> {
+            panic!("a credential call starts no program");
+        }
+
+        fn road_port(&self, _: &str) -> Result<Box<dyn super::RoadPort>, String> {
+            Ok(Box::new(Unminted {
+                here: self.here,
+                cause: self.cause.clone(),
+            }))
+        }
+    }
+
+    impl super::RoadPort for Unminted {
+        fn cause(&self) -> Option<&str> {
+            Some(&self.cause)
+        }
+    }
+
+    impl tehas_ports::Reports for Unminted {
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl tehas_ports::Credentials for Unminted {
+        fn app(&mut self) -> tehas_ports::Got<tehas_ports::AppFacts> {
+            let app = World::new().account("acme-app[bot]", tehas_ports::Realm::CodeHost);
+            let mut facts = tehas_ports::AppFacts::new(app, Vec::new(), Vec::new());
+            facts.here = self.here;
+            Ok(facts)
+        }
+
+        fn is_group(&mut self, _: &tehas_ports::Login) -> tehas_ports::Got<bool> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+
+        fn mint(&mut self, _: Scope) -> tehas_ports::Got<tehas_ports::Minted> {
+            Err(super::Outcome::Unavailable {
+                why: super::Passing::Server,
+                sent: tehas_ports::Sent::Maybe,
+            })
+        }
+
+        fn signed_in(
+            &mut self,
+            _: &tehas_ports::SignInCode,
+            _: &tehas_ports::WebLink,
+        ) -> tehas_ports::Got<tehas_ports::SignedIn> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+
+        fn app_made(
+            &mut self,
+            _: &tehas_ports::SetupCode,
+        ) -> tehas_ports::Got<tehas_ports::AppMade> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+    }
+
+    /// Where the App is not on the repository the refusal says that, and not
+    /// that the site is down. A gateway that is busy says nothing of the App,
+    /// and only its refusal is worth a minute's wait.
+    #[test]
+    fn a_files_token_refused_for_a_missing_app_says_so() {
+        let refused = |here, cause: super::Cause| {
+            let cause = cause.to_string();
+            let e = super::files_token(&Unminted { here, cause }, "acme/w").unwrap_err();
+            (e.is_busy(), e.to_string())
+        };
+        let (busy, said) = refused(false, super::Cause::Other);
+        assert!(
+            !busy && said.contains("is not installed on acme/w: install it"),
+            "{said}"
+        );
+        assert!(!said.contains("the site is down"), "{said}");
+        for (here, cause, waits) in [
+            (true, super::Cause::Other, false),
+            (false, super::Cause::Busy, true),
+        ] {
+            let (busy, said) = refused(here, cause);
+            assert_eq!(busy, waits, "{said}");
+            assert!(!said.contains("is not installed on"), "{said}");
+        }
+    }
+
     /// One call of a program: its name, its arguments and the environment it
     /// was given.
     type Ran = (String, Vec<String>, Vec<(String, String)>);
@@ -2805,7 +3199,15 @@ mod tests {
         let [(program, args, env)] = ran.as_slice() else {
             panic!("git is asked once: {ran:?}");
         };
-        assert_eq!(program, argv_owners::GIT_PROGRAM);
+        // The shell sets the bounds and becomes git, under its time limit.
+        assert_eq!(program, "sh");
+        assert_eq!(
+            args.iter()
+                .filter(|a| *a == argv_owners::GIT_PROGRAM)
+                .count(),
+            1,
+            "{args:?}"
+        );
         let entry = super::vetted_entry().unwrap();
         let url = format!("{}/acme/w.git", entry.git_origin().unwrap().1);
         assert!(
@@ -2825,11 +3227,13 @@ mod tests {
         ] {
             assert!(args.iter().any(|a| a == config), "{config}: {args:?}");
         }
+        // Another repository of the code host may have a new name.
+        assert!(!args.iter().any(|a| a.contains("Redirect")), "{args:?}");
         for (name, value) in [
             ("GIT_CONFIG_NOSYSTEM", "1"),
             ("GIT_CONFIG_GLOBAL", "/dev/null"),
             ("GIT_TERMINAL_PROMPT", "0"),
-            ("GIT_ASKPASS", "/bin/false"),
+            ("GIT_ASKPASS", ""),
             ("HOME", "/nonexistent"),
         ] {
             assert!(
@@ -2884,8 +3288,15 @@ mod tests {
             assert!(e.contains(why), "{said:?}: {e}");
             assert!(e.contains("\"v1.0.0\" of acme/w"), "{e}");
         }
-        let e = strangers_tag(&Git::says(Err((128, "fatal: no answer")))).unwrap_err();
-        assert!(e.contains("fatal: no answer"), "{e}");
+        let e = strangers_tag(&Git::says(Err((
+            128,
+            "fatal: unable to access 'x': Connection refused",
+        ))))
+        .unwrap_err();
+        assert!(
+            e.contains("fatal: unable to access 'x': Connection refused"),
+            "{e}"
+        );
     }
 
     /// A full commit asks nobody, and the lent eye asks the port as before:
@@ -3025,6 +3436,36 @@ mod tests {
             )
         );
         assert_eq!(said.len(), 3, "nothing said for the read asked once");
+    }
+
+    /// The runner of a host's command ends a wait once it is interrupted, and
+    /// one that is not interrupted lasts its time.
+    #[test]
+    fn a_wait_between_tries_hears_the_interrupt() {
+        use std::time::{Duration, Instant};
+        let r = crate::create::OnProject::new(None);
+        let short = Duration::from_millis(300);
+        let began = Instant::now();
+        crate::create::Runner::pause_or_stop(&r, short);
+        assert!(began.elapsed() >= short, "a wait is waited to its end");
+
+        let stop = r.interrupted.clone();
+        let (began, mut tries) = (Instant::now(), 0);
+        let presses = std::thread::spawn(move || {
+            std::thread::sleep(short);
+            stop.set(Instant::now()).unwrap();
+        });
+        let e = super::FirstReads::of_a_create(&r)
+            .ask(&mut |_: &str| {}, || -> Result<(), _> {
+                tries += 1;
+                Err(super::Unanswered::busy())
+            })
+            .unwrap_err();
+        let took = began.elapsed();
+        presses.join().unwrap();
+        assert!(took >= short && took < Duration::from_secs(2), "{took:?}");
+        assert!(e.starts_with("interrupted before: another try of "), "{e}");
+        assert_eq!(tries, 1);
     }
 
     /// A row's host that knows the App and fails every other call for the

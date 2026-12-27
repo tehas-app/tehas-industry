@@ -5,6 +5,7 @@
 
 mod bounds;
 mod contract;
+mod deletes;
 mod laws;
 mod parity;
 mod parity_archive;

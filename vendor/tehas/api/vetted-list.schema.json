@@ -24,7 +24,7 @@
     }
   },
   "title": "The signed vetted list of our own plugins",
-  "description": "plugins.json of tehas-app/tehas-plugins, the list the reader trusts only through its Sigstore signature, never through where it fetched it from (plugin spec 2.0.0 parts 4 and 4.1; tehas-app/tehas-factory#3302). The shape ships in 2.1: it is frozen at 2.1.0 and only added to after it. Every object is closed, so a field the reader does not know refuses the list, and a field tehas adds is added here first. serial increases with every signing, and the reader's accept rule discards a list below the one accepted; once past expires, the reader approves no new commit and holds nothing that runs. Each plugin row names its state; a vetted or revoked row carries its entry, a building or refused row none. An entry names its version beside its commit, and the reader keeps a memory of the entries of the lists it accepts, with these rules (tehas-app/tehas-factory#4145). Seen: every entry of a vetted or revoked row is seen, refused by these rules or not; a row whose own state is refused carries no entry. Repositories and revocations compare ASCII case folded. One commit per version: the first commit seen for a repository's version is its commit for good, and a list that names one version at two commits binds neither. One repository per plugin: the first repository seen for a plugin is its repository for good. Taken: a release is taken once an accepted list has it vetted, not revoked and passing these rules, with the grants it asked when first taken. Same binding, no more grants: the same plugin, repository, version and commit may ask no grant beyond those it was taken with. Minor bump: the rules measure an entry when it is first taken, in the order the reader takes releases, not in version order. An entry may not ask a grant that the highest taken release of the same plugin below it on the same <major>.<minor> did not ask, nor a grant that the lowest taken release above it on that line did not ask; where no taken release lies below or above it on that line, there is no limit, and each refusal names the release it measured against. A grant dropped in a patch comes back only with a minor bump. A release taken once is not measured again; refused and revoked rows never measure a neighbour and never freeze a release. The reader approves a pin only when its plugin's own entry passes these rules and the entry's version is the manifest's at the pin. The reader in console/core/src/plugin/vetted.rs is held to this schema and to its samples by that module's tests; the reader is the stricter: an adapter's entry carries routes_sha256 and origins and an ordinary plugin's carries neither.",
+  "description": "plugins-v2.json of tehas-app/tehas-plugins, the list the reader trusts only through its Sigstore signature, never through where it fetched it from (plugin spec 2.0.0 parts 4 and 4.1; tehas-app/tehas-factory#3302). Hosts before 2.3 read plugins.json of the same release, in the form of 2.1 with the same serial (host/docs/contract.md). The shape ships in 2.1: it is frozen at 2.1.0 and only added to after it. Every object is closed, so a field the reader does not know refuses the list, and a field tehas adds is added here first. serial increases with every signing, and the reader's accept rule discards a list below the one accepted; once past expires, the reader approves no new commit and holds nothing that runs. Each plugin row names its state; a vetted or revoked row carries its entry, a building or refused row none. An entry names its version beside its commit, and the reader keeps a memory of the entries of the lists it accepts, with these rules (tehas-app/tehas-factory#4145). Seen: every entry of a vetted or revoked row is seen, refused by these rules or not; a row whose own state is refused carries no entry. Repositories and revocations compare ASCII case folded. One commit per version: the first commit seen for a repository's version is its commit for good, and a list that names one version at two commits binds neither. One repository per plugin: the first repository seen for a plugin is its repository for good. Taken: a release is taken once an accepted list has it vetted, not revoked and passing these rules, with the grants it asked when first taken. Same binding, no more grants: the same plugin, repository, version and commit may ask no grant beyond those it was taken with. Minor bump: the rules measure an entry when it is first taken, in the order the reader takes releases, not in version order. An entry may not ask a grant that the highest taken release of the same plugin below it on the same <major>.<minor> did not ask, nor a grant that the lowest taken release above it on that line did not ask; where no taken release lies below or above it on that line, there is no limit, and each refusal names the release it measured against. A grant dropped in a patch comes back only with a minor bump. A release taken once is not measured again; refused and revoked rows never measure a neighbour and never freeze a release. The reader approves a pin only when its plugin's own entry passes these rules and the entry's version is the manifest's at the pin. The reader in console/core/src/plugin/vetted.rs is held to this schema and to its samples by that module's tests; the reader is the stricter: an adapter's entry carries routes_sha256 and origins and an ordinary plugin's carries neither.",
   "type": "object",
   "required": [
     "api",
@@ -218,6 +218,39 @@
                     "rebuilt": {
                       "const": true
                     }
+                  }
+                }
+              },
+              "external": {
+                "type": "object",
+                "description": "The modules and the source of a package built outside tehas, whose build cannot be repeated byte for byte: its modules are hashed, never rebuilt, and an entry carrying this field is never blessed (the decision of 2026-12-16). A module named here is never also named in wasm; an older reader refuses a list that carries this field, the schema's own fail-closed rule for additions.",
+                "required": [
+                  "wasm",
+                  "source"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "wasm": {
+                    "type": "object",
+                    "description": "Each WebAssembly module by name, hashed: rebuild is not asked of an external package.",
+                    "additionalProperties": {
+                      "type": "object",
+                      "required": [
+                        "sha256"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        }
+                      }
+                    }
+                  },
+                  "source": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$",
+                    "description": "The source the package was built from: the repository, owner and name, at the commit, as the release names a pinned source."
                   }
                 }
               },
@@ -556,12 +589,13 @@
                         "grants": {
                           "description": "Each scope the row can ask, with the permissions of that scope and their levels, in the site's words. With no grants a mint is unsupported; full holds every other scope (H20) and needs is within it (H23).",
                           "type": "object",
-                          "maxProperties": 7,
+                          "maxProperties": 8,
                           "propertyNames": {
                             "enum": [
                               "full",
                               "cycle",
                               "cycle-merge",
+                              "cycle-lend",
                               "session",
                               "read",
                               "files",
@@ -1308,6 +1342,15 @@
                     }
                   }
                 }
+              },
+              "settle_seconds": {
+                "description": "The adapter's settle time in whole seconds, copied from the manifest. A reader takes 600 where it is absent or null.",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1,
+                "maximum": 600
               },
               "grants": {
                 "type": "array",

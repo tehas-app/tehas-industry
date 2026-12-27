@@ -10,6 +10,8 @@
 use crate::common;
 
 use std::net::Ipv4Addr;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
 
 use common::Host;
 use provision::layout::Layout;
@@ -502,6 +504,199 @@ fn a_start_of_caddy_that_failed_is_made_again() {
     }
 }
 
+fn mode(at: &Path) -> u32 {
+    std::fs::metadata(at).unwrap().mode() & 0o777
+}
+
+fn set_mode(at: &Path, mode: u32) {
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Caddy runs as a user of its own and reads its file, whatever the umask of
+/// the shell that `init` runs in.
+#[test]
+fn a_new_file_of_caddys_is_open_under_a_strict_umask() {
+    let name = "names::a_new_file_of_caddys_is_open_under_a_strict_umask";
+    if !testing::under_umask("077", name) {
+        return;
+    }
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let etc = l.root.join("etc/caddy");
+    let modes = [mode(&etc), mode(&etc.join("Caddyfile"))].map(|m| format!("{m:o}"));
+    assert_eq!(modes, ["755", "644"], "the folder and the file");
+}
+
+/// The folder or the file, closed to Caddy with the right text, is opened, and
+/// Caddy is started again for it, once. So it is where a run was cut between
+/// the text and the mode, which leaves no record of a start.
+#[test]
+fn a_closed_file_or_folder_of_caddys_is_opened_and_caddy_started_again() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let etc = l.root.join("etc/caddy");
+    let file = etc.join("Caddyfile");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let above = etc.parent().unwrap();
+    set_mode(above, 0o711);
+    for (at, closed, open) in [
+        (&file, 0o600, 0o644),
+        (&file, 0o640, 0o644),
+        (&etc, 0o700, 0o755),
+        (&etc, 0o750, 0o755),
+    ] {
+        for cut in [false, true] {
+            let of = format!("{} {closed:o}, cut: {cut}", at.display());
+            set_mode(at, closed);
+            if cut {
+                std::fs::remove_file(l.caddy_started()).unwrap();
+            }
+            let h = Host::default();
+            let changed = names_written(&h, &l).unwrap();
+            assert_eq!(mode(at), open, "{of}: left at {:o}", mode(at));
+            assert!(h.ran("systemctl restart caddy"), "{of}: not started");
+            assert!(changed, "{of}: nothing changed");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            let h = Host::default();
+            assert!(!names_written(&h, &l).unwrap(), "{of}: changed again");
+            assert!(!h.ran("systemctl restart caddy"), "{of}: started twice");
+        }
+    }
+    assert_eq!(mode(above), 0o711, "the folder above");
+}
+
+/// The text in a closed file may be somebody's own: while it is not industry's
+/// the file stays closed, and the next run finishes both.
+#[test]
+fn a_file_of_caddys_is_opened_after_its_text_is_written() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let file = l.root.join("etc/caddy/Caddyfile");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, "somebody's own").unwrap();
+    set_mode(&file, 0o400);
+    if std::fs::OpenOptions::new().write(true).open(&file).is_ok() {
+        eprintln!("NOT RUN: the user running this test writes a file closed to it");
+        return;
+    }
+    names_written(&Host::default(), &l).expect_err("the text is not written");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "somebody's own");
+    assert_eq!(
+        mode(&file),
+        0o400,
+        "open with the old text: {:o}",
+        mode(&file)
+    );
+    set_mode(&file, 0o600);
+    let h = Host::default();
+    names_written(&h, &l).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(mode(&file), 0o644);
+    assert!(h.ran("systemctl restart caddy"));
+}
+
+/// A file that stands is written in place: another name of it follows.
+#[test]
+fn a_hard_link_beside_caddys_file_follows_it() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let file = l.root.join("etc/caddy/Caddyfile");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let beside = l.root.join("beside");
+    std::fs::hard_link(&file, &beside).unwrap();
+    std::fs::write(&file, "other").unwrap();
+    names_written(&Host::default(), &l).unwrap();
+    let now = std::fs::read_to_string(&beside).unwrap();
+    assert!(now == text, "the hard link holds {now:?}");
+}
+
+/// What was given to a group stays closed to all others, the file with the
+/// right text and with a new one, and the folder. Caddy's own group gets in.
+#[test]
+fn a_file_or_folder_given_to_a_group_is_not_opened_to_all() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let etc = l.root.join("etc/caddy");
+    let file = etc.join("Caddyfile");
+    let mine = std::fs::metadata(&file).unwrap().gid();
+    let Some(group) = testing::second_group(mine) else {
+        return;
+    };
+    for at in [&etc, &file] {
+        std::os::unix::fs::chown(at, None, Some(group)).unwrap();
+    }
+    let text = std::fs::read_to_string(&file).unwrap();
+    for (caddy, had, want) in [
+        (group, (0o750, 0o640), (0o750, 0o640)),
+        (group, (0o700, 0o600), (0o750, 0o640)),
+        (group + 1, (0o700, 0o600), (0o700, 0o600)),
+    ] {
+        let line = format!("root:x:0:\ncaddy:x:{caddy}:\n");
+        std::fs::write(l.root.join("etc/group"), line).unwrap();
+        for before in [text.as_str(), "other"] {
+            std::fs::write(&file, before).unwrap();
+            set_mode(&etc, had.0);
+            set_mode(&file, had.1);
+            let h = Host::default();
+            names_written(&h, &l).unwrap();
+            let octal = |(d, f): (u32, u32)| format!("{d:o} {f:o}");
+            let of = format!("{}, new text: {}", octal(had), before != text);
+            assert_eq!(octal((mode(&etc), mode(&file))), octal(want), "{of}");
+            assert_eq!(std::fs::metadata(&file).unwrap().gid(), group);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            let starts = before != text || want != had;
+            assert_eq!(h.ran("systemctl restart caddy"), starts, "{of}: starts");
+        }
+    }
+}
+
+/// A link in the place of Caddy's folder is left alone, and so is the folder it
+/// leads to.
+#[test]
+fn a_link_to_caddys_folder_is_left_alone() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let (etc, to) = (l.root.join("etc/caddy"), l.root.join("elsewhere"));
+    std::fs::rename(&etc, &to).unwrap();
+    std::os::unix::fs::symlink("../elsewhere", &etc).unwrap();
+    set_mode(&to, 0o700);
+    names_written(&Host::default(), &l).unwrap();
+    assert!(std::fs::symlink_metadata(&etc).unwrap().is_symlink());
+    assert_eq!(mode(&to), 0o700, "{:o}", mode(&to));
+}
+
+/// Where Caddy's file is a link, the link stays, and the file it leads to is
+/// written and opened, also where it was not there.
+#[test]
+fn a_link_to_caddys_file_stays_a_link() {
+    // The mode of the file that a run makes anew is what this umask leaves of it.
+    let name = "names::a_link_to_caddys_file_stays_a_link";
+    if !testing::under_umask("022", name) {
+        return;
+    }
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let link = l.root.join("etc/caddy/Caddyfile");
+    let file = l.root.join("kept");
+    let text = std::fs::read_to_string(&link).unwrap();
+    std::fs::rename(&link, &file).unwrap();
+    std::os::unix::fs::symlink("../../kept", &link).unwrap();
+    for before in [Some(text.as_str()), Some("other"), None] {
+        match before {
+            Some(before) => std::fs::write(&file, before).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        if before.is_some() {
+            set_mode(&file, 0o600);
+        }
+        names_written(&Host::default(), &l).unwrap();
+        let is_link = std::fs::symlink_metadata(&link).unwrap().is_symlink();
+        assert!(is_link, "the link is a file now");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(mode(&file), 0o644, "the file behind the link");
+    }
+}
+
 /// A Caddy that somebody stopped stays stopped: its files are what it last
 /// started with, so a run has nothing to start.
 #[test]
@@ -586,6 +781,42 @@ fn a_changed_drop_in_alone_starts_caddy() {
     assert!(h.ran("systemctl restart caddy"));
 }
 
+/// What systemd goes by for `key` of `[Service]`: the last word on it, over the
+/// texts in the order in which it reads them.
+fn service_says(texts: &[&str], key: &str) -> Option<String> {
+    let mut last = None;
+    for text in texts {
+        let mut section = "";
+        for line in text.lines() {
+            if line.starts_with('[') {
+                section = line;
+            }
+            let value = line.strip_prefix(key).and_then(|v| v.strip_prefix('='));
+            if let Some(value) = value.filter(|_| section == "[Service]") {
+                last = Some(value.to_owned());
+            }
+        }
+    }
+    last
+}
+
+/// A Caddy that is told to end takes nobody new, and waits for each open stream.
+/// So the time it has is industry's, over a longer one of the package's unit and
+/// where that names none, which is 90 seconds.
+#[test]
+fn caddy_has_five_seconds_to_end_whatever_its_package_says() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let ours = std::fs::read_to_string(l.units().join("caddy.service.d/industry.conf")).unwrap();
+    for package in [
+        "[Service]\nType=notify\nTimeoutStopSec=90s\n",
+        "[Service]\nType=notify\n",
+    ] {
+        let time = service_says(&[package, &ours], "TimeoutStopSec");
+        assert_eq!(time.as_deref(), Some("5s"), "{ours}");
+    }
+}
+
 /// Caddy has started with the files when the record is written: what fails
 /// after that does not start it again at each run.
 #[test]
@@ -647,10 +878,6 @@ fn the_gateway_has_a_name_only_when_someone_is_to_call_it() {
     assert!(g.contains("reverse_proxy 192.0.2.1:8480"), "{g}");
     // The door is the chat's alone: people on the tailnet call the gateway.
     assert!(!refuses(g), "{g}");
-    assert!(
-        g.contains("flush_interval -1"),
-        "streams go on as they come: {g}"
-    );
     assert!(
         with.contains("default_bind 192.0.2.1"),
         "the bridge's address only"
@@ -868,7 +1095,7 @@ fn without_optional_sites_the_wildcards_still_compress() {
 /// with its label, and the site stands behind the same door as a host site.
 #[test]
 fn each_annex_with_a_release_gets_its_view_site_on_the_workshop() {
-    let annex = settings::view::annex::REGISTRY[0].name;
+    let annex = settings::view::annex::Registry::default()[0].name;
     let view = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
     let sites = Sites {
         chat: Some(chat()),
@@ -888,7 +1115,7 @@ fn each_annex_with_a_release_gets_its_view_site_on_the_workshop() {
 /// annex with no release has none to serve: no view site either way.
 #[test]
 fn no_view_site_without_the_workshop_or_a_release() {
-    let annex = settings::view::annex::REGISTRY[0].name;
+    let annex = settings::view::annex::Registry::default()[0].name;
     let view = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
     let no_workshop = Sites {
         annex_views: vec![annex.to_owned()],

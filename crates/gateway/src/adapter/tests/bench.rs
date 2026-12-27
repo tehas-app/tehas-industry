@@ -116,6 +116,7 @@ fn rows_of(place: Place) -> Vec<Row> {
             settings: SETTINGS,
             backlog: None,
             components: &[],
+            code_host: None,
         },
     )
     .expect("the rows of the example settings")

@@ -7,9 +7,10 @@ use std::process::Command;
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 
-/// How long a unit asked to end may take before systemd kills it: time to put
-/// back what was pushed, drop the kept copies and start the timers.
-pub const END_FOR: &str = "15min";
+/// [`provision::END_FOR`] as systemd and a person read it.
+pub fn end_for() -> String {
+    format!("{}min", provision::END_FOR.as_secs() / 60)
+}
 
 /// How often the end is asked for: a unit that is not begun yet, or has just
 /// ended by itself, cannot be stopped.
@@ -54,7 +55,10 @@ pub fn told(how: io::Result<Attended>, unit: &str, rest: &[String]) -> (u8, Opti
     let cut = matches!(how, Ok(Attended::Cut(_)));
     let line = match how {
         Ok(Attended::Ending) => {
-            format!("its work is still ending in {unit}: sudo systemctl status {unit} shows it")
+            // Its unit is gone from `status` once it has ended.
+            format!(
+                "its work is still ending in {unit}: what it says comes to this terminal, and sudo journalctl -u {unit} says whether it has ended, and how"
+            )
         }
         // A client that a signal ended says nothing of the unit.
         Ok(Attended::GoesOn | Attended::Ended(None) | Attended::Cut(None)) => format!(
@@ -111,7 +115,8 @@ async fn watch(
         () = lost => return Ok(Attended::GoesOn),
     }
     say(&format!(
-        "interrupted: its work is asked to end, which may take up to {END_FOR}; Ctrl-C again ends only this wait"
+        "interrupted: its work is asked to end, which may take up to {}; Ctrl-C again ends only this wait",
+        end_for()
     ));
     let end = async {
         for _ in 0..TRIES {

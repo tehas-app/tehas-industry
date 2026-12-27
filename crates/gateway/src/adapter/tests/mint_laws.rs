@@ -127,6 +127,18 @@ pub(super) enum Goes {
     BotType(&'static str),
     /// The App's own answer names no slug.
     NoSlug,
+    /// The installation grants these alone, in place of [`GRANTED`].
+    Grants(&'static [(&'static str, &'static str)]),
+}
+
+impl Goes {
+    /// What the fake's installation grants.
+    fn granted(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Goes::Grants(these) => these,
+            _ => &GRANTED,
+        }
+    }
 }
 
 /// The test App: the one test key testing keeps for the whole tree.
@@ -367,7 +379,8 @@ pub(super) fn github(goes: Goes) -> Script {
             let body = if sample {
                 sample_installation(id, goes)
             } else {
-                let granted: serde_json::Map<String, serde_json::Value> = GRANTED
+                let granted: serde_json::Map<String, serde_json::Value> = goes
+                    .granted()
                     .iter()
                     .map(|(n, l)| ((*n).to_owned(), json!(l)))
                     .collect();
@@ -387,7 +400,7 @@ pub(super) fn github(goes: Goes) -> Script {
             let asked: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
             let within = asked["permissions"].as_object().is_some_and(|p| {
                 p.iter().all(|(name, level)| {
-                    GRANTED.iter().any(|(n, l)| {
+                    goes.granted().iter().any(|(n, l)| {
                         n == name && (level == *l || (level == "read" && *l == "write"))
                     })
                 })
@@ -651,8 +664,9 @@ async fn start_reaching(
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(addr));
@@ -1325,8 +1339,9 @@ async fn an_unknown_pin_mints_nothing() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(sup.addr));
@@ -2840,6 +2855,13 @@ pub(super) async fn start_shipped(addr: SocketAddr) -> Running {
     start_shipped_held(addr, true, None).await
 }
 
+/// [`start_shipped`] with the fake behind it, which answers by `goes`.
+pub(super) async fn shipped_over(goes: Goes) -> (Fake, Running) {
+    let sup = fake("supplier", github(goes)).await;
+    let run = start_shipped(sup.addr).await;
+    (sup, run)
+}
+
 /// The same listener, with the api host held in the factory's own list
 /// as a plain host: a none ask then comes through the destination and
 /// stands before the gateway's class check.
@@ -2925,6 +2947,19 @@ pub(super) fn shipped_settings(conf: &Path) -> settings::Settings {
     )
     .expect("the millwright env stands");
     settings::load(conf).expect("the shipped example settings read for the laws")
+}
+
+/// Where the code host of the shipped entry has its repositories.
+pub(super) fn code_host_root() -> String {
+    use port_site::entry;
+    entry::adapter(
+        entry::SHIPPED_LIST,
+        entry::SHIPPED_PIN,
+        entry::SHIPPED_WORLD,
+    )
+    .unwrap()
+    .git_root
+    .unwrap()
 }
 
 /// Industry's own file of the settings in `conf`, the one toml at their top.
@@ -3084,7 +3119,7 @@ pub(super) async fn start_shipped_shown(
     let client = setup.client.take();
     // The minter is the one the plan makes, of the settings it is given.
     let mut ready = setup
-        .with_settings(&conf, Some(SETTINGS_REPO.to_owned()))
+        .with_settings(&settings, &conf, Some(SETTINGS_REPO.to_owned()))
         .ready(&dir.path().join("records.jsonl"))
         .expect("the listener is ready");
     ready.supplier = Arc::new(supplier_at(addr));

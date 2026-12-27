@@ -1,8 +1,9 @@
 //! One module owns what industry knows about annexes: the names, the key,
 //! the header and the pins (#2259, epic #2155 item 1).
 //!
-//! An annex is one of our plants that industry includes: Obeya today, and
-//! only Obeya until a second one comes (#2260). Every other crate asks
+//! An annex is one of our plants that industry includes: Obeya, whose entry
+//! is written here (#2260), and those the settings register (#3223), which
+//! industry does not run yet (#3182). Every other crate asks
 //! this module rather than naming an annex itself: the architecture check
 //! `annex-names` counts the names outside this file, at a floor with a
 //! written owner each, and the count can only fall.
@@ -13,10 +14,11 @@
 //! is service-containers' own; both read their names from here. Obeya's
 //! routes are under `/annex/obeya/` since #2263, the prefix built from
 //! [NAME] at the door; the `tehas-obeya` project name is not an annex name
-//! in the sense of this module. The registry is this file's list: [KNOWN] names what industry
-//! knows, [REGISTRY] holds each entry with the data its recipe reads
-//! ([Spec], #2527 A2), [GRANTS] is the grant words a `[annex.<name>]` entry may hold,
-//! and [name_refused] is the word on a name. 2.0's names for Obeya's
+//! in the sense of this module. The registry is a value the loaded
+//! settings carry, [Registry] in `Settings::registry`: each annex industry
+//! knows, with the data its recipe reads ([Spec], #2527 A2). [GRANTS] is
+//! the grant words a `[annex.<name>]` entry may hold. The word on a name is
+//! the registry's own, [Registry::refused]. 2.0's names for Obeya's
 //! settings are read no more since 2.1 (#2263): [retired] says what to
 //! write in their place.
 
@@ -32,13 +34,6 @@ pub fn sha256sum_of(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-
-/// The annexes industry knows: every `[annex.<name>]` must name one of
-/// these, and every `[workshop] annexes` entry must be registered under
-/// one. Fail closed: a name outside this list is refused, not guessed. The
-/// names are the registry's: [REGISTRY] holds each with the data its recipe
-/// reads, and this is their list (#2527 A2).
-pub const KNOWN: [&str; REGISTRY.len()] = [OBEYA.name];
 
 /// The grant words an `[annex.<name>]` entry may hold (epic #2155 item
 /// 5): what the annex may ask of a person's factory. An entry's `grants`
@@ -60,34 +55,6 @@ pub const GRANTS: [&str; 9] = [
 /// `requires.annex`, so a manifest could not tell an annex of that name
 /// from the field itself (plugin standard std4, section 11).
 const RESERVED: &str = "annex";
-
-/// Why `name` may not be an annex's name, or None when it may. A name is
-/// kebab-case, is not the reserved word, is not one of industry's own
-/// names, and names an annex in [KNOWN]. Sentences for the load build on
-/// this.
-pub fn name_refused(name: &str) -> Option<String> {
-    if !crate::is_name(name) {
-        return Some(format!(
-            "annex {name:?} is not a name (lowercase letters, digits and -)"
-        ));
-    }
-    if name == RESERVED {
-        return Some(format!(
-            "annex {name:?} is reserved: a plugin manifest names its annex in \
-             requires.annex, so the word annex can never be an annex name"
-        ));
-    }
-    if KNOWN.contains(&name) {
-        return None;
-    }
-    if let Some(why) = crate::reserved_factory_name(name) {
-        return Some(why);
-    }
-    Some(format!(
-        "annex {name} is not an annex industry knows; the registry holds {}",
-        KNOWN.join(", ")
-    ))
-}
 
 /// The registered annex `name`, as its `[annex.<name>]` entry says
 /// (epic #2155 item 2). None when nothing registers it; being on a list
@@ -111,9 +78,13 @@ pub fn pins(text: &str) -> Result<std::collections::BTreeMap<String, String>, St
     }
     let file: crate::IndustryFile =
         toml::from_str(text).map_err(|e| crate::parse_error("industry.toml", e))?;
+    let (registry, problems) = Registry::of(&file.annex);
+    if let Some(why) = problems.into_iter().next() {
+        return Err(why);
+    }
     let mut out = std::collections::BTreeMap::new();
     for (name, a) in file.annex {
-        if let Some(why) = name_refused(&name) {
+        if let Some(why) = registry.refused(&name) {
             return Err(format!("industry.toml: {why}"));
         }
         let Some(r) = a.release else { continue };
@@ -142,7 +113,7 @@ pub fn listed(s: &crate::Settings, factory: &str) -> Vec<String> {
 /// What one `[annex.<name>]` entry says: where the plant is, what it may
 /// ask of a factory, the release industry runs of it when it runs one,
 /// and what one person may use.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Annex {
     /// `[annex.<name>] url`: the origin the workshop reaches the plant at.
     pub url: String,
@@ -156,6 +127,14 @@ pub struct Annex {
     pub release: Option<Release>,
     /// What one person may use.
     pub limits: Limits,
+    /// `[annex.<name>] slot`: which of the [SLOTS] addresses on the bridge
+    /// is the annex's (#3224). One the settings register has it when industry
+    /// runs it; Obeya's address is its own and has none.
+    pub slot: Option<u8>,
+    /// `[annex.<name>.plant]` of an annex the settings register: the plant's
+    /// own settings, which industry hands on and does not read. None for
+    /// Obeya, whose table has a reader.
+    pub plant: Option<toml::Table>,
 }
 
 /// `[annex.<name>.release]`: the tag of the plant's release industry runs,
@@ -187,6 +166,91 @@ impl Default for Limits {
     }
 }
 
+/// How many annexes beside Obeya have an address on the bridge: a `slot` is
+/// a number from 1 to this.
+pub(crate) const SLOTS: u8 = 16;
+
+/// The slot `n` as it is kept, None for a number that is none.
+pub(crate) fn slot(n: i64) -> Option<u8> {
+    u8::try_from(n).ok().filter(|n| (1..=SLOTS).contains(n))
+}
+
+/// What refuses the slots of `annexes`: by name, the `slot` written and
+/// whether industry runs the annex. A person gives each its number, and it
+/// moves for no other annex, so nothing here picks one: each sentence names
+/// one that is free, and no two the same.
+pub(crate) fn slots_refused(
+    annexes: &std::collections::BTreeMap<&str, (Option<i64>, bool)>,
+) -> Vec<String> {
+    let own = || annexes.iter().filter(|(name, _)| spec(name).is_none());
+    let taken: std::collections::BTreeSet<u8> = own()
+        .filter_map(|(_, (written, _))| written.and_then(slot))
+        .collect();
+    let mut left = (1..=SLOTS).filter(|n| !taken.contains(n));
+    let mut free = || {
+        left.next().map_or_else(
+            || format!("none of the {SLOTS} is free; take an annex out first"),
+            |n| format!("{n} is free"),
+        )
+    };
+    let mut refused = |(name, (written, runs)): (&&str, &(Option<i64>, bool))| {
+        let entry = section(name, None);
+        let why = match (written, runs) {
+            (Some(_), _) if spec(name).is_some() => {
+                format!("{entry} takes no slot: its address on the bridge is its own")
+            }
+            (Some(_), false) => format!(
+                "{entry} has a slot and no release: only an annex industry runs has an address on the bridge"
+            ),
+            (None, true) if spec(name).is_none() => format!(
+                "{entry} needs slot, a number from 1 to {SLOTS} that no other annex has, for its address on the bridge: {}",
+                free()
+            ),
+            (&Some(n), true) => {
+                let Some(kept) = slot(n) else {
+                    return Some(format!(
+                        "{entry} slot {n} is not a number from 1 to {SLOTS}: {}",
+                        free()
+                    ));
+                };
+                let (first, _) =
+                    own().find(|(_, (other, _))| other.and_then(slot) == Some(kept))?;
+                if first == name {
+                    return None;
+                }
+                // Which of them came first is not known here, and the one
+                // that runs already must keep its number.
+                format!(
+                    "{} and {entry} both have slot {n}: give the one you added another, {}",
+                    section(first, None),
+                    free()
+                )
+            }
+            (None, _) => return None,
+        };
+        Some(why)
+    };
+    annexes
+        .iter()
+        .filter_map(&mut refused)
+        .map(|why| format!("industry.toml: {why}"))
+        .collect()
+}
+
+/// The word an own plant's folders, unit and user carry before the annex's
+/// name, so that no annex name is a system folder or user in its container.
+const DRESS: &str = "tehas-";
+
+/// The longest name an annex registered by settings may have: a Linux user
+/// name holds 32 characters, and its user is [DRESS] and the name.
+const NAME_MAX: usize = 32 - DRESS.len();
+
+/// The longest name a program industry installs may have.
+const PROGRAM_MAX: usize = 64;
+
+/// The most a plant table industry only hands on may hold, in bytes of TOML.
+const PLANT_MAX: usize = 16 * 1024;
+
 /// Obeya's name: the annex name, the container's name and the user that
 /// runs its service. No project may take it. `industry annex apply obeya`
 /// runs its recipe (#2263).
@@ -209,14 +273,16 @@ pub enum Plant {
     /// `[annex.obeya]` and its `[annex.obeya.plant]` table, written into
     /// Obeya's `config.json` as 2.0's `[obeya]` was.
     Obeya,
+    /// An annex the settings register (#3223): its plant table is its own,
+    /// kept as written and read by no code here.
+    Own,
 }
 
 /// One annex of the registry, as data: what industry needs to run its
 /// plant, and the names, paths and words its container is built with
 /// (#2527 A2, epic #2155 item 3). The recipe of `industry annex apply`
-/// reads the entry: a second annex of the same dress needs its entry here,
-/// its plant's settings arm and its service name on the host's port, not a
-/// second recipe. Every path follows the
+/// reads the entry: a second annex of the same dress needs its entry here
+/// and its plant's settings arm, not a second recipe. Every path follows the
 /// dress of a plant industry runs: its state under `/var/lib`, its
 /// settings, config and secrets under `/etc`, its unit under
 /// `/etc/systemd/system`; each is written out rather than built from
@@ -227,9 +293,9 @@ pub struct Spec {
     pub name: &'static str,
     /// `owner/repo`: where the annex's releases are.
     pub repo: &'static str,
-    /// The program its package's tarball holds: the one file beside
-    /// `plugin/`, the front of every release file's name, and the word each
-    /// of its files is signed under.
+    /// The program its package's tarball holds. In the older form of a
+    /// release, which Obeya's alone may have, also the front of each file's
+    /// name and the word each is signed under; else the repository's name is.
     pub program: &'static str,
     /// The plant whose settings and config this entry reads.
     pub plant: Plant,
@@ -291,7 +357,8 @@ pub struct Spec {
 /// Obeya's entry: tehas-obeya from its own repository, run as it has been
 /// since 2.1, with every name, path and word the recipe reads said here
 /// (#2527 A2). A reader that needs one of its facts at compile time, a
-/// `const` of its own, asks this; every other reader asks [spec].
+/// `const` of its own, asks this; one with the settings asks their
+/// [Registry], and one with none asks [spec].
 pub const OBEYA: Spec = Spec {
     name: NAME,
     repo: "tehas-app/tehas-annex-obeya",
@@ -326,15 +393,281 @@ pub const OBEYA: Spec = Spec {
     workshop_needed_words: "Obeya",
 };
 
-/// The registry: every annex industry knows, each with the data its recipe
-/// reads (#2527 A2). The recipe reads every word from the entry. The
-/// settings' load and `annex apply` both ask this list.
-pub const REGISTRY: [&Spec; 1] = [&OBEYA];
+/// The annexes written in the code, the one list of them: what a registry
+/// holds with no settings read.
+const BUILT_IN: [&Spec; 1] = [&OBEYA];
 
-/// The annex `name`'s entry, or None when the registry holds none: fail
-/// closed, a name outside the registry is refused, not guessed.
+/// The registry: every annex industry knows, each with the data its recipe
+/// reads (#2527 A2), in the order they are applied and shown. Every
+/// `[annex.<name>]` is one of these, by its name or by its `repo`, and every `[workshop] annexes`
+/// entry must be registered under one. A value the load gives the settings
+/// (`Settings::registry`), so a reader that has the settings asks theirs:
+/// the built-in ones, then each the settings register (#3223). Read as a slice of
+/// its entries; only this module can make one that differs from the default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registry(Vec<Spec>);
+
+impl Default for Registry {
+    /// The annexes known with no settings read.
+    fn default() -> Registry {
+        Registry(BUILT_IN.into_iter().copied().collect())
+    }
+}
+
+impl std::ops::Deref for Registry {
+    type Target = [Spec];
+
+    fn deref(&self) -> &[Spec] {
+        &self.0
+    }
+}
+
+impl Registry {
+    /// The annex `name`'s entry, or None when the registry holds none: fail
+    /// closed, a name outside the registry is refused, not guessed.
+    pub fn spec(&self, name: &str) -> Option<&Spec> {
+        self.iter().find(|s| s.name == name)
+    }
+
+    /// The built-in annexes, and each `[annex.<name>]` of `file` whose `repo`
+    /// registers it, in name order; and what refuses the rest
+    /// (#3223). An entry with neither key registers nothing: the word on its
+    /// name is [Registry::refused]'s.
+    pub(crate) fn of(
+        file: &std::collections::BTreeMap<String, crate::AnnexFile>,
+    ) -> (Registry, Vec<String>) {
+        let mut registry = Registry::default();
+        let mut problems = Vec::new();
+        for (name, a) in file {
+            if spec(name).is_some() {
+                for (key, written) in [("repo", &a.repo), ("program", &a.program)] {
+                    if written.is_some() {
+                        problems.push(format!(
+                            "industry.toml: {} takes no {key}: industry has its own entry for {name}",
+                            section(name, None)
+                        ));
+                    }
+                }
+                continue;
+            }
+            if a.repo.is_none() && a.program.is_none() {
+                continue;
+            }
+            if let Some(why) = refused_name(name) {
+                problems.push(format!("industry.toml: {why}"));
+                continue;
+            }
+            match own(name, a.repo.as_deref(), a.program.as_deref()) {
+                Ok(spec) => registry.0.push(spec),
+                Err(why) => problems.extend(why),
+            }
+        }
+        for a in registry.iter() {
+            let site = format!("{}{VIEW_LABEL}", a.name);
+            if registry.spec(&site).is_some() {
+                problems.push(format!(
+                    "industry.toml: annex {site:?} is named as annex {}'s view site; pick another",
+                    a.name
+                ));
+            }
+            // The code's own entries come first and are never at fault.
+            let shares =
+                |b: &&Spec| b.name != a.name && (b.name == a.program || b.program == a.program);
+            if a.plant == Plant::Own
+                && let Some(b) = registry.iter().find(shares)
+            {
+                problems.push(format!(
+                    "industry.toml: annex {:?} program {:?} is annex {}'s name or program; pick another",
+                    a.name, a.program, b.name
+                ));
+            }
+        }
+        (registry, problems)
+    }
+
+    /// The annex a project named `name` would share a name with: its
+    /// container's, or its view site's. The built-in ones are held by
+    /// [`crate::reserved_factory_name`], settings or none.
+    pub(crate) fn holds(&self, name: &str) -> Option<&Spec> {
+        self.iter()
+            .find(|a| matches!(name.strip_prefix(a.name), Some("" | VIEW_LABEL)))
+    }
+
+    /// Why `name` may not be an annex's name, or None when it may. A name is
+    /// kebab-case, is not the reserved word, is not one of industry's own
+    /// names, and names an annex of this registry. Sentences for the load
+    /// build on this.
+    pub fn refused(&self, name: &str) -> Option<String> {
+        if self.spec(name).is_some() {
+            return None;
+        }
+        refused_name(name).or_else(|| {
+            Some(format!(
+                "annex {name} is not an annex industry knows; the registry holds {}",
+                self.iter().map(|a| a.name).collect::<Vec<_>>().join(", ")
+            ))
+        })
+    }
+}
+
+/// Why no annex may ever be named `name`, whatever registers it.
+fn refused_name(name: &str) -> Option<String> {
+    if !crate::is_name(name) {
+        return Some(format!(
+            "annex {name:?} is not a name (lowercase letters, digits and -)"
+        ));
+    }
+    if name == RESERVED {
+        return Some(format!(
+            "annex {name:?} is reserved: a plugin manifest names its annex in \
+             requires.annex, so the word annex can never be an annex name"
+        ));
+    }
+    crate::reserved_factory_name(name)
+}
+
+/// [Registry::spec] of the registry with no settings read: for the command
+/// line and the recipe, which are asked with none at hand.
 pub fn spec(name: &str) -> Option<&'static Spec> {
-    REGISTRY.into_iter().find(|s| s.name == name)
+    BUILT_IN.into_iter().find(|s| s.name == name)
+}
+
+/// The entry of annex `name` the settings register with `repo`, and
+/// `program` where it is not the name: every name, path and word else
+/// follows from its name, in the dress of a plant industry runs (#3223).
+fn own(name: &str, repo: Option<&str>, program: Option<&str>) -> Result<Spec, Vec<String>> {
+    let entry = section(name, None);
+    let dressed = format!("{DRESS}{name}");
+    let mut problems = Vec::new();
+    if !name.starts_with(|c: char| c.is_ascii_lowercase()) {
+        problems.push(format!(
+            "industry.toml: annex {name:?} starts with no letter, as its container's name must"
+        ));
+    }
+    if name.len() > NAME_MAX {
+        problems.push(format!(
+            "industry.toml: annex {name:?} is longer than {NAME_MAX} characters: its user on the host \
+             is {DRESS} and the name, and a user name holds 32"
+        ));
+    }
+    if name == crate::WORKSHOP_CONTAINER {
+        problems.push(format!(
+            "industry.toml: annex {name:?} is named as industry's own container; pick another"
+        ));
+    }
+    match repo {
+        None => problems.push(format!(
+            "industry.toml: {entry} needs repo: owner/repo, where its releases are"
+        )),
+        Some(r) if !is_owner_repo(r) => problems.push(format!(
+            "industry.toml: annex {name:?} repo {r:?} is not owner/repo"
+        )),
+        Some(_) => {}
+    }
+    let program = program.unwrap_or(name);
+    if !is_program_of(name, program) {
+        problems.push(format!(
+            "industry.toml: annex {name:?} program {program:?} is not the annex's own: \
+             {name}, {dressed} or {name}-<word>, never {name}{VIEW_LABEL}"
+        ));
+    }
+    if program.len() > PROGRAM_MAX {
+        problems.push(format!(
+            "industry.toml: annex {name:?} program is longer than {PROGRAM_MAX} characters"
+        ));
+    }
+    let (Some(repo), true) = (repo, problems.is_empty()) else {
+        return Err(problems);
+    };
+    let settings_dir = format!("/etc/{dressed}");
+    let unit = format!("{dressed}.service");
+    Ok(Spec {
+        name: kept(name),
+        repo: kept(repo),
+        program: kept(program),
+        plant: Plant::Own,
+        guide: kept(name),
+        release_words: kept(&format!("a release of {name}")),
+        key_words: kept(&format!("{name}'s key")),
+        key_env: kept(&key_env(name)),
+        key_env_2_0: None,
+        user: kept(&dressed),
+        state: kept(&format!("/var/lib/{dressed}")),
+        state_mode: OBEYA.state_mode,
+        settings_dir: kept(&settings_dir),
+        config: kept(&format!("{settings_dir}/config.json")),
+        secrets: kept(&format!("{settings_dir}/secrets")),
+        key_file: kept(&format!("{settings_dir}/key.env")),
+        unit: kept(&unit),
+        drop_ins: kept(&format!("/etc/systemd/system/{unit}.d")),
+        status_sh: kept(&format!(
+            "cat /proc/$(systemctl show -p MainPID --value {unit})/status"
+        )),
+        install_words: OBEYA.install_words,
+        user_words: kept(&format!("make {name}'s user")),
+        enable_words: kept(&format!("start {name} at boot")),
+        restart_words: kept(&format!("start {name} with what was written")),
+        answer_words: kept(&format!("see {name} answer")),
+        turn_off_words: kept(&format!("turn {name} off")),
+        container_words: kept(&format!("{name}'s container")),
+        no_sandbox_words: kept(&format!(
+            "{name} did not run under its sandbox (NoNewPrivs and no capabilities), so it is \
+             stopped, will not start at boot, and nothing is recorded as applied"
+        )),
+        applied_words: kept(&format!("{name}'s files and program: already applied")),
+        served_route: kept(&format!("/annex/{name}/serves")),
+        workshop_calls_words: kept(&format!("{name}'s calls would not reach it")),
+        workshop_needed_words: kept(name),
+    })
+}
+
+/// Whether annex `name` may call its program `program`, which names files
+/// industry installs: the name, the name after [DRESS], or the name and one
+/// word, which is not its view site's.
+fn is_program_of(name: &str, program: &str) -> bool {
+    if program == name || program.strip_prefix(DRESS) == Some(name) {
+        return true;
+    }
+    program
+        .strip_prefix(name)
+        .filter(|rest| *rest != VIEW_LABEL)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|word| crate::is_name(word) && !word.contains('-'))
+}
+
+/// Whether `r` is `owner/repo` and nothing else.
+fn is_owner_repo(r: &str) -> bool {
+    r.split('/').count() == 2 && crate::is_repo_path(r) && !r.split('/').any(|p| p.starts_with('-'))
+}
+
+/// `s` for the life of the process, each distinct text kept once. An entry
+/// is read as the code's own is, `&'static str` throughout, and a program
+/// that loads the settings again and again keeps no second copy: what is
+/// kept grows only with the entries a person writes.
+fn kept(s: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut all = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(had) = all.get(s) {
+        return had;
+    }
+    let new: &'static str = Box::leak(s.to_owned().into_boxed_str());
+    all.insert(new);
+    new
+}
+
+/// The plant table of annex `name` industry only hands on: refused over
+/// [PLANT_MAX], measured as TOML.
+pub(crate) fn plant_too_large(name: &str, plant: &toml::Table) -> Option<String> {
+    (plant.to_string().len() > PLANT_MAX).then(|| {
+        format!(
+            "industry.toml: {} is over {} KiB, the most industry hands on",
+            section(name, Some(PLANT)),
+            PLANT_MAX / 1024
+        )
+    })
 }
 
 /// The header of annex `name`'s entry in `industry.toml`, as a person
@@ -447,6 +780,11 @@ pub const RELAY_HEADER: &str = "x-industry-relay";
 /// reads what the industry it calls serves.
 pub const APIS_HEADER: &str = "x-industry-apis";
 
+/// The header in which a press of one of industry's own pages names the
+/// person the page was drawn for. It is here beside the others since the
+/// names of these headers are constants of one module; no annex sends it.
+pub const LOGIN_HEADER: &str = "x-industry-login";
+
 /// The variable in industry's secrets holding the key of the annex named
 /// [NAME]: what [key_env] gives for it. It is the one variable of Obeya's
 /// key, read by the workshop and written for the plant (#2263).
@@ -454,7 +792,7 @@ pub const ANNEX_OBEYA_KEY: &str = "INDUSTRY_ANNEX_OBEYA_KEY";
 
 /// The variable in industry's secrets holding annex `name`'s key: the
 /// epic's one key per annex (item 4), the name in its caps. A name
-/// outside [KNOWN] has no key to read: the door asks the registry first.
+/// outside the [Registry] has no key to read: the door asks the registry first.
 pub fn key_env(name: &str) -> String {
     format!(
         "INDUSTRY_ANNEX_{}_KEY",
@@ -465,27 +803,26 @@ pub fn key_env(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ANNEX_HEADER, ANNEX_KEY_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, Plant, REGISTRY, key_env,
-        name_refused, retired, section, spec,
+        ANNEX_HEADER, ANNEX_KEY_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, OBEYA, Plant, Registry,
+        Spec, key_env, retired, section, spec,
     };
 
-    /// The registry is the one place an annex is named: every entry is on
-    /// [KNOWN] and asks for itself, and Obeya's entry holds the data its
+    /// The registry is the one place an annex is named: every entry is known
+    /// and asks for itself, with settings and without, and Obeya's entry holds the data its
     /// recipe reads, so the recipe can hold none of it (#2527 A2).
     #[test]
     fn the_registry_holds_every_known_annex_with_the_data_its_recipe_reads() {
-        for entry in REGISTRY {
-            assert!(
-                super::KNOWN.contains(&entry.name),
+        let registry = Registry::default();
+        for entry in registry.iter() {
+            assert_eq!(
+                registry.refused(entry.name),
+                None,
                 "{} is not known",
                 entry.name
             );
-            assert_eq!(
-                spec(entry.name),
-                Some(entry),
-                "{} asks another entry",
-                entry.name
-            );
+            for asked in [registry.spec(entry.name), spec(entry.name)] {
+                assert_eq!(asked, Some(entry), "{} asks another entry", entry.name);
+            }
         }
         let obeya = spec(NAME).expect("Obeya is registered");
         // The repository: the annex's own, under the organisation, named
@@ -509,6 +846,34 @@ mod tests {
         assert_eq!(obeya.served_route, format!("/annex/{}/serves", obeya.name));
         // A name the registry holds no entry for has no entry: fail closed.
         assert_eq!(spec("yokoten"), None);
+    }
+
+    /// A registry answers for the entries it holds, not for a list written in
+    /// the code: one of two annexes knows both, finds each one's own entry,
+    /// and names both to a name it does not know (#3223).
+    #[test]
+    fn a_registry_of_two_annexes_answers_for_both() {
+        let second = Spec {
+            name: "sample",
+            repo: "acme/sample",
+            ..OBEYA
+        };
+        let two = Registry(vec![OBEYA, second]);
+        assert_eq!(two.spec("sample"), Some(&second));
+        assert_eq!(two.spec(NAME), Some(&OBEYA));
+        assert_eq!(two.refused("sample"), None);
+        assert_eq!(
+            two.refused("other").as_deref(),
+            Some(
+                format!(
+                    "annex other is not an annex industry knows; the registry holds {NAME}, sample"
+                )
+                .as_str()
+            )
+        );
+        // The one the settings give today knows no such annex.
+        assert_eq!(Registry::default().spec("sample"), None);
+        assert!(Registry::default().refused("sample").is_some());
     }
 
     #[test]
@@ -589,17 +954,23 @@ mod tests {
 
     #[test]
     fn the_name_word_takes_known_names_and_refuses_the_rest() {
-        assert_eq!(name_refused(NAME), None);
+        let registry = Registry::default();
+        assert_eq!(registry.refused(NAME), None);
         assert!(
-            name_refused("Obeya").is_some_and(|why| why.contains("is not a name")),
+            registry
+                .refused("Obeya")
+                .is_some_and(|why| why.contains("is not a name")),
             "uppercase is no name"
         );
         assert!(
-            name_refused("gateway").is_some_and(|why| why.contains("industry's own name")),
+            registry
+                .refused("gateway")
+                .is_some_and(|why| why.contains("industry's own name")),
             "a name industry runs itself is refused before the registry is asked"
         );
         assert!(
-            name_refused("yokoten")
+            registry
+                .refused("yokoten")
                 .is_some_and(|why| why.contains("is not an annex industry knows")),
             "an unknown annex is refused, not guessed"
         );

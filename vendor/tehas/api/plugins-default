@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "d348e98f0225ff226fe9831bb995bf70f855e119",
-        "version": "2.0.3",
-        "dist_sha256": "fc66bcba340a86e7ab0890fee556a97271a7f2ade669508a3ddf1a1071b518cc",
-        "manifest_sha256": "b2f4d1359b32620d94e0a13dd89c78d1fff7a7851a8d69da3b8ff62a71a86921",
-        "routes_sha256": "57bfbfb13942643f9d4ee3b3120a987d43a39de16775fae78ce9ddf654749104",
+        "commit": "069d9c4817cb0c310f58c3e8784f62fb93cdb575",
+        "version": "2.1.0-rc.1",
+        "dist_sha256": "558ada3bd2b73f9698fe27a8955b620b3467c13c63d5e66f46b5f9578ff5b513",
+        "manifest_sha256": "114abfc042a18de6dfe99654a3b2060578ab496e5aa407f1bdb6bdcee69eb207",
+        "routes_sha256": "c06564a66e0182dd6fb4e4cb894776e376956125ae504f28d35cb423c94401f3",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "c402d3d673ab9716148f17cbf73c66bfecf34e38486a2a5ebdc3cb2d54488ccc",
+            "sha256": "5af62be5e3aeff1486dc000803c44b2244c95fb682684698f1b2818a988593c0",
             "rebuilt": true
           }
         },
@@ -60,6 +60,8 @@
         "operations": {
           "BoardClosed": "8eac5a9af0ba743c185a4a4c5f756ab9b66444dafc16cc6b90d6a17a46c6292b",
           "BoardClosedClosers": "bf405de84d9b332eac1990f2a65464a0b9fcafa1b6d8aa4e9fe4cea3ba6d704e",
+          "BoardClosedClosersCounted": "d4e7aa0530d8766f3e4c7bfbdc5d08c82bc5118398b105822eca7b4330a6fc8b",
+          "BoardClosedCounted": "14719a1b0b143c0f49d85902b9b3bd131b3e4fd28dd2993bfbff8d931aca119b",
           "BoardMoreFiles": "f004ad4777d8ca8acaad8d19c7a6a4c87b61a3f4579f5a911d8b25a74d09dc36",
           "BoardOnePull": "5e4928a224de3f23cb2a63100704b7dec71869725beafc34234dd2bf22b8ed4b",
           "BoardOnePullClosers": "61fcd161d2f4608fe1035ded41093ad2bca14812ec70565ab1a6c98750a4144c",
@@ -67,6 +69,8 @@
           "BoardPullsFiles": "c4440fc4358cf0bdcbc0d03eadd5fc77a659b063811d5eae65d96eb3650e77b8",
           "BoardTarget": "a77b42be5e9bcfe6e62fbca1912e2c703ca240f361bab1e0577eb872b2205628",
           "BoardTargetClosers": "6de878ee8a7e93f4797687dced68d8def6f13b6e8b1b9bec50c4b2f672ba1715",
+          "BoardTargetClosersCounted": "b38f2bf9de238b7428808b94eab947874374b6f7a9d149fd71d1193a035d675e",
+          "BoardTargetCounted": "0f421057cabdf636270de111fe54b9a6206b5cf808c4783b7395645caa0aeff6",
           "BodiesHistory": "99383047f3c091bc3c554dd0696c9d86e0d180a35b5a4d275e2ec8468d82c1ec",
           "BodyEdit": "9f5d3234aeb49890d13c47b71c4ffa4dab17e8797aa1d9c124ffcb1ec4c3a9e4",
           "BodyHistory": "6a7fd338cd20ccce128f4770e9e7fb7d072b124a68b4f0a929790cf18b1309a8",
@@ -80,22 +84,34 @@
           "ClosedSince": "f50d8dc485b7c68eb475179b97f58d7df9e27988af7a398e61aa127bb62113ca",
           "ClosedSinceMarked": "428b31bb32d3982c100f95d92f671550728d79cd731ba6f3d1f2ece7989c9464",
           "DeltaIssues": "afa16225d8a91b232468e86b83e1ce0d1928679c14ef9d8d3cb8c642815be565",
+          "DeltaIssuesCounted": "bfb15f4b978c454d53c58c54ecccf48fe96058223c95c88ba92c503b51611ced",
+          "DeltaIssuesPage": "9fc77a8e81f99e49d204779215e3b56461306c7ff58efce9fdc3a6545d846dc9",
+          "DeltaIssuesPageCounted": "3b966199cfbcccb96d1ad4f67d72d6c8bfbea63510283815323f0d2ee18d007e",
           "DeltaPullsOldest": "bce2c97b7466aca7cb9a10600131c25b241bb4977f590817a0168e9e332f433a",
+          "DeltaPullsOldestPage": "3033c3b1d64d20cc8d9f3c02d64eb65a6e51dd991e624b1e0b7da88c4dbf5cc5",
           "ForgeIssueTypes": "cc3504c80a39cf5a6fff0707de089ed0dc509e7cb82ced82e3bffe1d1eafcdf3",
           "ForgeTypeEvents": "0ad9d17913e5b40341cfde78d3707391b52b5e254a8edf56d8bb4faaa3330cfd",
           "IssueBlockers": "a1b51ee96a871f2fd8628c55ed1e76c1addfe37540471cbc1c5b4011b99205de",
+          "IssueBlockersCounted": "df711188c490b38099fa16a7319fed8cde0f422757678ddb9e7dadbe92c9db86",
           "IssueCommentEdits": "1f8340d84e6ffcb959bce3bf17322288a2d65a4590227cba5a1a08e508fa0f4c",
           "IssueCommentEditsPage": "fd5bc9cf400b697ed1b1cc8b90ef4bd7072efddfbfe44ca5c98321815753317b",
           "IssueEvents": "b1bbc42b61b3e03031dc8cb965649ac21ce5f93e5b783ac735cc4b67ebfda03a",
           "IssueEventsLast": "5c91096aec7caa7205aacfee04db1c965c5ab0f8a2fb04ac7a34b7f21af30829",
+          "IssueEventsLastMoved": "db7ab64feb64cf2e0425f1ce640602b962877cdef2415a6359eff4fb7130f29c",
+          "IssueEventsMoved": "ce27e6f08340928b14c2e804dd995da4277e631eb1a011add310f4c161c3ebe8",
           "IssueFirst": "f95214fa6492513c646e49cdee1fec3bc3d7c4e50e1a9db62a124689d59d7e15",
+          "IssueFirstCounted": "df5aa0ddc9fd6532a3c964fb3193844ff96d806cb0f88ddf2db56c3d54f71bbf",
           "IssueFirstLast": "d6d14b07d071592e15b65d447113f2ba4aad588b899a3674784b73a44c14c337",
+          "IssueFirstLastCounted": "ce5fb0d66cb9409beff1e47e8e1c1a6fe6658747857d068820b64c3fbd3639a8",
           "IssueFirstWhole": "f349ed81275888dfcb588d27cb83c19908d2154ba17ff55c373ed1482471e4b6",
+          "IssueFirstWholeCounted": "f9a4bb8a8c58c37feb6e0107eb6e7f932c8759df3c8bc2a78210aae65882647d",
           "IssueList": "31f57bd85aedf2e0c3b9a58b831d9c8ddaf1de0b30f1ef9e4f720bf5bc1228c8",
           "IssueListMarked": "c3bc00a3ce5e0c21d4320881d2c25b33b22a779e8e569e945e83f062548ec12c",
           "IssueMentions": "7290ba211a638ff5c8914e945b62ac3c7fc7478a908eb235e125486a4ad60ded",
           "IssueParents": "f19b47ccc7684913a603457090019354d9464b6a4a26147b3c635e860f16b27b",
           "IssueParts": "e462754b08dfe94f79ba7be4e2ace2f1689802b02422644c72e5a098a1a9d597",
+          "IssuePartsCounted": "038b629d32e1eb0bbacbe31499225e335ac35625addce7a33e4f76814d13133b",
+          "IssueText": "59d8f791dccb88214d7d2750583be4a7d1ceb237bc703a12634eceba7152bd74",
           "IssueTypes": "59a623a45133e072faf3df14677f8333b31d61fcac79c831f8533e471bb1002f",
           "IssuesWithClosers": "69b9232ab1c42476fdddd1e3a8e25d01e771889e90348ddf53dfbbae303b9421",
           "Items": "8f222cf32d678444eb5d8aa38f8f3412a7b63d1969a65e8c1a8c7410b2ce0635",
@@ -106,14 +122,32 @@
           "OneTag": "72d5a1bc8deeb4d45c7cab525a6917c9a905672495ba0b8a5ccf5bac58643afa",
           "OneTicketClosers": "997a9cf2b61d5cb15bf2a379d143e4a1fa2a17dbbb820823336301edcdfd2275",
           "OneTicketNotes": "d4fd3f239da0cc23d819907ae9971c9e42fd4c22dee0b5d27bdf000764d1f171",
+          "OpenPulls": "7e4e150e0f648d8757af3254b9654e5868c16fd26e1fa03e6527014c147530b4",
           "OpenWork": "3f62185957c85dfb305ffd2ff0d872ee3ec9a391b3259b33c749aa4408b953c8",
           "OpenWorkChanges": "fcab5b8ce0ab9849e8df45829401c1e183e5abdcb644dfa2512ac64d1a51757a",
+          "OpenWorkChangesCounted": "e3bac8ae2505e5be30232fe71beba8b0ca083e899259d7b0408cf93e2b4465ac",
           "OpenWorkChangesNotes": "b66033272dc30c075779c236e0733a3a33b8497b5dacd54a2f91ec2497ecc1c2",
+          "OpenWorkChangesNotesCounted": "e9cd536875c8760b205cc5e8607042aaf98839cfbfc8c1ce98f190a9a4b8d31b",
+          "OpenWorkCounted": "6933a5540a00c303e488357008803a8385f090f46cce558cdd3381b2652011c5",
           "OpenWorkEvents": "41438530e1ae00107f43c9eec8dc905f536be90e2cdb3af31e26cda8cce36135",
           "OpenWorkEventsChanges": "2e5dd163c7117914eff08737f3fd6c61291a826fd9dc29f4323dc498a1415e7e",
+          "OpenWorkEventsChangesCounted": "597fc38f3c3f9bb5bb6ccd6e62e06c955b6184c3e9724825980d6a365ea8f645",
+          "OpenWorkEventsChangesMoved": "5be3fd3402497685299e62691aae974f2b65ca186f2770d33a2dcaf5d3a15e40",
+          "OpenWorkEventsChangesMovedCounted": "ee004da6cbe0f8104a6d4ec001a92513d8774b439f0f6fd482fab4afb136047b",
           "OpenWorkEventsChangesNotes": "75d28a0070c9fbfdca83fd923e62bdc4054d50661f05dff089f8594a66dae15c",
+          "OpenWorkEventsChangesNotesCounted": "68e41331e4bdafab619660837b583a16e0369fd64b8155087d6574457b1625f1",
+          "OpenWorkEventsChangesNotesMoved": "1cdf503d4b0a7e64434e43414084b26e828dd73248e3486fe182e0e1898665bc",
+          "OpenWorkEventsChangesNotesMovedCounted": "e80b98f57ba40212ea7b3a49572ccfca42ec6c9ceb3d572bfec86a7008ce7b57",
+          "OpenWorkEventsCounted": "fe454552e3011815d497532d4e1fb56394526b54313b1e8a9fc3fbdbfa667356",
+          "OpenWorkEventsMoved": "a5e95a82fcff590c552c18e368b3832b731b177c203e69e7a1de223b90a30879",
+          "OpenWorkEventsMovedCounted": "89084c96459c474b7e1339fe416b8213b3fba59a9d0e39e0dabd931c80de874a",
           "OpenWorkEventsNotes": "bf35f149be6bc9ee33eb2fbba765d665b479de4a0a9200a1db3df823dd109027",
+          "OpenWorkEventsNotesCounted": "a5ea285f60c4d3188fa1df2f54b65f3e0e0d675b6b276637d6596825a6719eda",
+          "OpenWorkEventsNotesMoved": "1e1b7da9bc75083821174c4c0cd11d852c913778efac2e53e0adece8a2214dcd",
+          "OpenWorkEventsNotesMovedCounted": "32c552c664dcbe8716d4b1e90f9bd4276fbc128a3c505fe711c519681c65ad26",
           "OpenWorkNotes": "904b6239c61e65daa3155bbe2f4d84ea2f6b44a394182d9cae69fa39e55bfe7f",
+          "OpenWorkNotesCounted": "e9a9636c5a19516cf956d94d1d0aa009faa95ad53db9c2b262712e12ab321867",
+          "PartsSince": "755b08a671c92af83435fa8a68ad2f00f4c78b42f0d765911d8deadd6e498133",
           "PullByNumber": "f1a6cec239c7665a3695811b72a5d598fa06ad3239c294dd1a00df5f04f4d64e",
           "PullEvents": "41cd0ca4a07955d68a4d2e1ae1f91c721e6c2e1a0dd07efb33f332162c650f5a",
           "PullEventsLast": "bcba8664a200a820f5089593f1f219e58136974253c151d80c33842cd2432c03",
@@ -135,7 +169,10 @@
           "SearchIssuesPage": "7f6d574c17446283bd8407560feacaad5f6499c4f7be8691f8e5834967ebf476",
           "Tags": "057072724670f2f05e1c1d1dbf40ee49a75f7840ce07f7d1140019704f04514d",
           "TagsByTime": "cb13dfd9d49894f82c97c51a06d6f2d04e742e21f72fb8f3c77cf00f1e1e4ce7",
-          "Viewer": "0fb3950109bb135acb02589907cdb96c40440fef5b1eb70f83ff9ae659341cc8"
+          "TicketClosers": "89c487ad694febbb3f6a90ea9dafe851c21da847243082da5395c928d79b93df",
+          "Viewer": "0fb3950109bb135acb02589907cdb96c40440fef5b1eb70f83ff9ae659341cc8",
+          "WorkItems": "250bd8f42a7d5ea4b282269fef429f94d444ca3d09463d710193e39db67331c3",
+          "WorkItemsCounted": "0d2a7d414a0805f5641f06197bb973e144422564eadd9a1f8e81de052c50c4d4"
         },
         "reach": {
           "roots": [
@@ -262,6 +299,14 @@
                   "contents": "read",
                   "issues": "write",
                   "pull_requests": "write"
+                },
+                "cycle-lend": {
+                  "actions": "read",
+                  "checks": "read",
+                  "contents": "write",
+                  "issues": "read",
+                  "pull_requests": "write",
+                  "statuses": "read"
                 },
                 "files": {
                   "contents": "read"
@@ -406,6 +451,14 @@
                   "contents": "read",
                   "issues": "write",
                   "pull_requests": "write"
+                },
+                "cycle-lend": {
+                  "actions": "read",
+                  "checks": "read",
+                  "contents": "write",
+                  "issues": "read",
+                  "pull_requests": "write",
+                  "statuses": "read"
                 },
                 "files": {
                   "contents": "read"
@@ -1044,6 +1097,8 @@
               "events",
               "renames",
               "closes",
+              "issueDependenciesSummary",
+              "subIssuesSummary",
               "mentions",
               "files",
               "userContentEdits",
@@ -1129,14 +1184,15 @@
             "least": 16
           }
         ],
+        "settle_seconds": 60,
         "grants": [
           "http"
         ],
-        "policy": "tehas:adapter@3.0.0",
+        "policy": "tehas:adapter@3.1.0",
         "tests": "passed",
         "blessed": true,
         "state": "vetted",
-        "at": "2026-12-25T12:03:25Z",
+        "at": "2026-12-26T02:25:36Z",
         "by": "tehas-app/tehas-factory release",
         "refusal": null
       }

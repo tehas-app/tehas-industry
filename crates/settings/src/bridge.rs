@@ -11,19 +11,21 @@ use crate::Settings;
 pub const PREFIX: u8 = 24;
 
 /// The header in which the host's Caddy, on the bridge's address, names to
-/// the workshop the address a request came from. Caddy sets it on every
-/// request it sends there, so no value a caller wrote gets through, and the
-/// workshop reads it from the bridge's address alone.
+/// whoever answers people, the workshop or the Interface's program, the address
+/// a request came from. Caddy sets it on every request it sends there, so no
+/// value a caller wrote gets through, and it is read from the bridge's address
+/// and beside [`CALLER_WORD`]'s word alone.
 pub const CALLER_HEADER: &str = "x-industry-caller";
 
-/// The header beside it with the word by which the workshop knows its Caddy
-/// from any other connection that comes from the bridge's address. The file
-/// of the workshop's secrets that holds the word has this name too.
+/// The header beside it with the word by which they know their Caddy from any
+/// other connection that comes from the bridge's address. The program has the
+/// word from the workshop, in `hello`. The file of the workshop's secrets that
+/// holds the word has this name too.
 ///
 /// The word says that Caddy took the request in: that Caddy wrote the
 /// address, which helps to COUNT, and that the `Host` is a whole name of
-/// Caddy's list, by which the workshop takes a site's name. It never says who
-/// a person is, and no right may rest on it.
+/// Caddy's list, by which a site's name is taken. It never says who a person
+/// is, and no right may rest on it.
 pub const CALLER_WORD: &str = "x-industry-caller-word";
 
 /// The bridge's address: `[gateway] listen`, which must be IPv4.
@@ -46,7 +48,9 @@ pub(crate) fn bridge_at(listen: Option<SocketAddr>) -> Result<(Ipv4Addr, u8), St
 /// bridge's. Fixed by the settings, so `init` names it to Caddy before its
 /// container exists, and `annex apply` pins it on the container's network
 /// device. Caddy lets this one address reach the workshop's
-/// `/annex/obeya/*`, and shuts every other site to it.
+/// `/annex/obeya/*`, and shuts every other site to it. The 16 addresses
+/// below it, the bridge's own left out, are the slots' of the annexes the
+/// settings register (#3224; service-containers' `names`).
 pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
     fixed_addresses(bridge)[2]
 }
@@ -70,6 +74,12 @@ pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
 
 /// The port Caddy serves the sites on, on the bridge's address.
 pub(crate) const CADDY_PORT: u16 = 80;
+
+/// The port of the workshop's container where the annexes and the senders are
+/// answered, once the Interface's program has `[workshop] listen`
+/// (`inside/door.rs` of the workshop). It is below 1024.
+pub const ANNEXES_PORT: u16 = 811;
+const _: () = assert!(ANNEXES_PORT < 1024);
 
 /// The top addresses of the bridge's prefix, below its broadcast, leaving out
 /// the bridge's own: the 1.x concierge's, the 2.0 ticket wizard's, then

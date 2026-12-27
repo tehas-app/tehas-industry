@@ -1000,6 +1000,69 @@ impl Call {
     }
 }
 
+/// The bytes the longest value of `ty` takes in a JSON body, its quotes
+/// and escapes among them: the bounds [`rules::typed`] holds a value to.
+/// Where a kind lets a quote stand, each byte may be one and takes two.
+fn longest(ty: Type) -> usize {
+    let quoted = !matches!(ty, Type::Number | Type::Bool);
+    2 * usize::from(quoted)
+        + match ty {
+            Type::Number => 10,
+            Type::BigId => 20,
+            Type::Sha => 40,
+            Type::Ref | Type::Tag | Type::Filename => 2 * 255,
+            Type::Label => 50,
+            Type::Login => 39 + "[bot]".len(),
+            Type::Datetime => 20,
+            Type::Text(most) => 2 * most as usize,
+            Type::Bool => 5,
+            Type::Cursor => 256,
+        }
+}
+
+/// The most bytes of a repository's owner, and of its name. The gate sends
+/// both as the settings give them and holds neither to a declared type, and
+/// the settings hold their characters and not their length. 255 bytes is the
+/// longest name of a file, and more than the code hosts served today allow.
+const INSTANCE_WORD: usize = 255;
+
+/// What bounds the value a send fills a variable with.
+#[derive(Debug)]
+pub enum Bound<'a> {
+    /// One value the gate holds to its declared type.
+    Typed(Type),
+    /// The repository's owner or name, sent as it is whatever its declared
+    /// type: the longer of the two bounds counts.
+    Instance(Type),
+    /// A list, whose only values are these words.
+    Words(Vec<&'a str>),
+}
+
+/// The most bytes the body that asks the document `name`, of the text
+/// `text`, takes with `variables` filled, each to its bound: the gate
+/// holds the whole body to its cap at each send, and the load the text
+/// alone. A list's bytes are those of its words, each once, or `null`; a
+/// list of no such words has no longest value, so it counts as `null` and
+/// the answer is the least of the most.
+pub fn longest_body(name: &str, text: &str, variables: &[(&str, Bound<'_>)]) -> usize {
+    let bytes = |v: serde_json::Value| v.to_string().len();
+    let filled: usize = variables
+        .iter()
+        .map(|(name, bound)| {
+            // The name in quotes, the colon and the comma.
+            let value = match bound {
+                Bound::Words(words) => bytes(serde_json::json!(words)).max("null".len()),
+                Bound::Typed(ty) => longest(*ty),
+                // Its characters are none that JSON escapes.
+                Bound::Instance(ty) => longest(*ty).max(2 + INSTANCE_WORD),
+            };
+            bytes(serde_json::json!(name)) + 1 + value + 1
+        })
+        .sum();
+    let bare = serde_json::json!({"query": text, "operationName": name, "variables": {}});
+    bytes(bare) + filled.saturating_sub(1)
+}
+
 /// Why graphql route `r` of `op` breaks the rules of one, `before` the
 /// routes of its call before it and `cap` the most bytes its body may
 /// hold: a path with a variable or a query key; a variable of the text with no source,
@@ -1128,6 +1191,36 @@ mod tests {
         }
         assert!(Origin::new("api", "https://a.example", true, &[], Body::None).is_err());
         assert!(Origin::new("api", "https://a.example", true, &["get"], Body::None).is_err());
+    }
+
+    #[test]
+    fn the_longest_body_is_the_one_sent_with_the_longest_values() {
+        let asked = [
+            ("title", Bound::Typed(Type::Text(3))),
+            ("n", Bound::Typed(Type::Number)),
+            ("use", Bound::Typed(Type::Bool)),
+            ("after", Bound::Typed(Type::Cursor)),
+            ("states", Bound::Words(vec!["OPEN", "CLOSED"])),
+            ("labels", Bound::Words(Vec::new())),
+            ("owner", Bound::Instance(Type::Login)),
+            ("name", Bound::Instance(Type::Text(255))),
+        ];
+        let sent = serde_json::json!({
+            "query": "query Q { a(b: \"c\") }",
+            "operationName": "Q",
+            "variables": {
+                "title": "\"\"\"",
+                "n": 9_999_999_999_u64,
+                "use": false,
+                "after": "x".repeat(256),
+                "states": ["OPEN", "CLOSED"],
+                "labels": null,
+                "owner": "o".repeat(255),
+                "name": "\"".repeat(255),
+            }
+        });
+        let text = "query Q { a(b: \"c\") }";
+        assert_eq!(longest_body("Q", text, &asked), sent.to_string().len());
     }
 
     #[test]

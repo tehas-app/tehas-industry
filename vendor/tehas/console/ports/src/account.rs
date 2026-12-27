@@ -95,6 +95,15 @@ new!(
     id
 );
 
+impl Account {
+    /// Whether this is no account but the site's word for one it cannot name,
+    /// as a deleted one: `ghost`, with no id and no kind. `ghost` with an id
+    /// is a real account.
+    pub fn names_nobody(&self) -> bool {
+        self.id.is_none() && self.kind == AccountKind::Unknown && self.login.as_str() == "ghost"
+    }
+}
+
 /// Who a handle acts as. Minting, keeping and renewing tokens is the
 /// adapter's; a caller names the kind of actor, never a token.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -150,9 +159,10 @@ pub enum Scope {
     /// Without the product's merge grant, a cycle's token is this one.
     Cycle,
     /// A cycle's token with the product's merge grant: what `cycle` may,
-    /// and merge its own change. Still no tag or release. tehas mints it in
-    /// place of `cycle` only when the product opts in to a cycle merging
-    /// its own change; the grant is off by default.
+    /// and merge a change that the factory's own account opened, another
+    /// cycle's too. Still no tag or release. tehas mints it in place of
+    /// `cycle` only when the product opts in to a cycle merging; the grant
+    /// is off by default.
     CycleMerge,
     /// A planning turn or a dev session: a cycle's reads and change writes,
     /// and the ticket and blueprint reads planning asks for. No ticket or

@@ -79,11 +79,36 @@ pub enum Cite {
 pub trait Cites {
     /// The text that names `what` in a body written through this handle.
     fn cite(&self, what: &Cite) -> String;
-    /// Where a person opens what `what` names, the same link the item's
-    /// own read gives, with no request: an item of this project or an
-    /// account. None for a marker, a mark and an item of another project,
-    /// even where the site could build its link.
+    /// Where a person opens what `what` names, the same link the item's own
+    /// read gives, with no request: an item of this project or an account.
+    /// None for a marker, a mark and an item of another project, even where
+    /// the site could build its link. Made from what the adapter is set to,
+    /// never from an answer of the site or from a text. None where it cannot
+    /// be made without a request: the adapter never sends one.
     fn link(&self, what: &Cite) -> Option<WebLink>;
+}
+
+/// What the reads of a handle may be unable to tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Untold {
+    /// When the item's own text was last edited, and by whom: `edited` and
+    /// `editor` of a blueprint and of a change. Comments tell theirs.
+    TextEdits,
+    /// The blueprints a change closes, as the site records it: `closes`.
+    Closes,
+    /// Something this copy does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Untold {
+    /// What a handle counts as not telling while it does not say: every
+    /// part this copy knows. So an implementer that does not answer
+    /// `untold` is never taken for one whose reads tell all.
+    pub fn unsaid() -> Vec<Untold> {
+        vec![Untold::TextEdits, Untold::Closes]
+    }
 }
 
 /// A body as a write takes it, and as its journal row keeps it: the text

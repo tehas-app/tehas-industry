@@ -1,8 +1,8 @@
 //! Industry's settings, read from the settings directory (spec, "What is kept, and
 //! where"):
 //!
-//! `industry factory add`, `factory set` and `pool set` write into this
-//! directory; the change is committed in the operator's settings repository.
+//! `industry factory add`, `factory set`, `pool set` and `plugin disable`
+//! write into this directory; the change is committed in the operator's settings repository.
 //!
 //! ```text
 //! industry.toml                  the pools and the sizes
@@ -17,7 +17,7 @@
 //! [adapter]
 //! app_id = 123456        # the one GitHub App industry acts as, for every
 //!                        # factory, the workshop and millwright.
-//!                        # Its key is the secret INDUSTRY_GITHUB_APP_KEY, the
+//!                        # Its key is the secret INDUSTRY_ADAPTER_APP_KEY, the
 //!                        # base64 of its .pem; the installation is looked up
 //!                        # per repository. Required once a factory is named
 //!
@@ -114,11 +114,6 @@
 //! ssh_keys = ["ssh-ed25519 AAAA... name"] # may log in as the factory's user:
 //!                        # sshd, keys only, that user only. These public keys
 //!                        # are all of its authorized_keys
-//!
-//! [remanufacture]        # optional; how `industry remanufacture count`
-//! depth = 2              # splits the product into modules: a module is a
-//!                        # directory this many levels deep, 1 to 6, 2 by
-//!                        # default (crates/x, src)
 //! ```
 //!
 //! The front proxy's part of `industry.toml` is optional for every other
@@ -156,9 +151,6 @@
 //!                                # that window must be at least 49491
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
 //! pool = "main"                  # the gateway pool its model calls go through
-//! vision_model = "qwen3.8-vl"    # optional, a model of models.json whose input
-//!                                # has "image": it reads images attached in the
-//!                                # ticket chats; unset, OCR reads them alone
 //! public_text = true             # optional, false by default: the chat may
 //!                                # write text on a public repository though
 //!                                # another of the workshop is private
@@ -192,7 +184,7 @@
 //!
 //! The annexes are optional too: plants of ours that industry includes,
 //! each an `[annex.<name>]` entry (epic #2155, [`view::annex`]). Obeya is
-//! the one industry knows, and the one it runs (tehas-obeya's spec
+//! the one industry has its own entry for, and the one it runs (tehas-obeya's spec
 //! `2026-11-18-obeya.md`). Its entry is needed once Obeya is on for any
 //! factory: it needs `[workshop]` and `[gateway]`, shares millwright's pool,
 //! and the workshop then needs its key in industry's secrets.
@@ -219,7 +211,21 @@
 //! pool = "main"                  # the gateway pool of its model calls
 //! attachments = false            # optional, this is the default
 //! memory = "local"               # optional, "local" (the default); "vipune" is refused until an Obeya builds it
+//!
+//! [annex.sample]                 # an annex industry has no entry of its own for
+//! repo = "example-org/sample"    # needed: owner/repo, where its releases are
+//! program = "tehas-sample"       # optional: the program they hold; sample is the default, and
+//!                                # tehas-sample or sample-<word> may be written
+//! url = "http://sample.tehas"    # and the rest as Obeya's
+//!
+//! [annex.sample.plant]           # optional: its own settings, handed on unread, at most 16 KiB
+//! depth = 3
 //! ```
+//!
+//! An annex is registered by its `repo` (#3223); its folders,
+//! unit, user and key follow from its name, which no project may share, nor
+//! `<name>-view`. Industry does not run one yet (#3182): the settings check
+//! and `industry annex apply` refuse it, and say so.
 //!
 //! Obeya is released from its own repository, signed with its own key.
 //! `[annex.obeya.release]` pins the tag and names the public key's file, a
@@ -326,7 +332,9 @@
 //! The plugins industry offers are its list, `[[plugin]]`, building
 //! (spec `2026-12-07-plugin-page.md`, #1758): each names the plugin, its
 //! repository, its pin and its ceiling, the most it may be granted. A
-//! listed plugin reaches every factory off and ungranted. The load reads
+//! person's yes is in the entry too (#3232): `grants`, what they agreed to
+//! for that commit, `version`, what the commit was then, and `factories`,
+//! where the plugin is on. It reaches no other factory. The load reads
 //! only the file and fetches nothing; a malformed entry is refused with its
 //! place in the list and the key, never a value. Each entry holds the
 //! address and the name the factory's own `plugins` rule takes at its load,
@@ -340,8 +348,8 @@
 //! library, and its tests read the vendored rows for the rule names and
 //! the default (#1760). A factory's
 //! `instance.env` may not write `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
-//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: they are
-//! industry's to write from the list and its record (#1760). A ceiling's
+//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: the list
+//! says what is on (#1760). A ceiling's
 //! words have a grant word's shape, so none can run or quote anything in
 //! the sourced `instance.env` they are to go into.
 //!
@@ -351,6 +359,9 @@
 //! repo = "https://github.com/tehas-app/tehas-plugin-review"
 //! commit = "0123456789abcdef0123456789abcdef01234567" # the full commit
 //! ceiling = "view menu history record keep model:2000000"
+//! version = "1.2.3"              # optional: what the commit was at the yes
+//! grants = "view menu model:1000000" # optional: what a person agreed to
+//! factories = ["acme-web"]       # optional: where it is on, each by name
 //! ```
 //!
 //! Anything else missing or malformed is refused, with every problem listed, so a
@@ -364,9 +375,8 @@
 //! builds its own GitHub API paths from it.
 
 pub mod bridge;
-/// Old public names kept for one release, written by the rename codemod
-/// from its reviewed map: a reader meets an old name, answers with the new
-/// one and says so until the release that stops reading it.
+/// Old public names that are still read: a reader meets an old name, answers
+/// with the new one and says so.
 pub mod carry;
 mod checkout;
 mod edit;
@@ -375,7 +385,7 @@ pub mod envfile;
     not(test),
     expect(
         dead_code,
-        reason = "the plugin page writes it and the push reads it, both later (#1759, #1760)"
+        reason = "set aside: the settings hold a person's yes (#3232)"
     )
 )]
 mod plugin_record;
@@ -386,9 +396,12 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
-pub use edit::{FactoryChange, Retag, adapter_cert_set, add, pool_set, retag, set};
+pub use edit::{
+    FactoryChange, adapter_cert_set, add, look, only_the_tag, plugin_off, plugin_put, plugin_words,
+    pool_set, set,
+};
 pub use files::write_atomic;
-pub use files::{Held, Locked, lock_as};
+pub use files::{Held, Locked, clear_left, hold_folder, lock_as};
 use rewrite::is_unused_secret;
 pub use rewrite::{Change, Rewrite, copy, files_now, is_instance, rewrite, unused_secrets};
 use secrets::is_industry_env;
@@ -566,6 +579,10 @@ const REQUIRED: [&str; 2] = ["factory.toml", "instance.env"];
 /// factory gets unless it has its own.
 pub const MODELS: &str = "models.json";
 
+/// `industry.toml` itself, named by the settings repository alone (R1,
+/// settings-files): everyone else takes the file's name from here.
+pub const INDUSTRY_FILE: &str = "industry.toml";
+
 /// `factories/<name>/factory.toml`, as the settings repository names it.
 pub fn factory_file(name: &str) -> String {
     format!("factories/{name}/factory.toml")
@@ -616,7 +633,7 @@ pub fn workshop_files<'a>(
     Ok(out)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub backend: Backend,
     pub pools: BTreeMap<String, Pool>,
@@ -637,6 +654,9 @@ pub struct Settings {
     /// The registered annexes by name, as `[annex.<name>]` entries say
     /// (epic #2155 item 2). The annex module's view reads them.
     pub(crate) annexes: BTreeMap<String, view::annex::Annex>,
+    /// The annexes industry knows, each with the data its recipe reads. An
+    /// annex is in use only when an `[annex.<name>]` entry registers it.
+    pub registry: view::annex::Registry,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
@@ -650,10 +670,10 @@ pub struct Settings {
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
     /// The plugins industry offers, in the order `[[plugin]]` names them;
-    /// [`plugin_list`] checked each at the load, and the push writes them
-    /// into each factory's `instance.env` from here and the record
+    /// [`plugin_list`] checked each at the load, and the push writes those
+    /// that are on for a factory into its `instance.env`
     /// ([`Settings::plugin_lines`]).
-    plugins: Vec<Plugin>,
+    pub plugins: Vec<Plugin>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::DiskSection::default`].
     pub disk: view::DiskSection,
@@ -933,9 +953,6 @@ pub struct Workshop {
     pub shift_context_tokens: u64,
     pub model: String,
     pub pool: String,
-    /// The model that reads an image attached in a ticket chat, through
-    /// `pool`, when set. OCR reads it when this is unset or does not answer.
-    pub vision_model: Option<String>,
     /// Whether the chat may write text on a public repository while another
     /// project, backlog or component of the workshop is private.
     pub public_text: bool,
@@ -1254,64 +1271,58 @@ pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 
 /// The new spellings of the App's secret names. The old ones stand beside
-/// them in [`APP_SECRET_PAIRS`]; `INDUSTRY_GITHUB_APP_KEY` is [`GITHUB_APP_KEY`],
-/// `INDUSTRY_GITHUB_CLIENT_ID` is [`GITHUB_CLIENT_ID`] and
-/// `INDUSTRY_GITHUB_CLIENT_SECRET` is [`GITHUB_CLIENT_SECRET`].
-pub const ADAPTER_APP_ID: &str = "INDUSTRY_ADAPTER_APP_ID";
+/// them in [`APP_SECRET_PAIRS`]: [`GITHUB_APP_KEY`], [`GITHUB_CLIENT_ID`] and
+/// [`GITHUB_CLIENT_SECRET`].
 pub const ADAPTER_APP_KEY: &str = "INDUSTRY_ADAPTER_APP_KEY";
-pub const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
 pub const ADAPTER_CLIENT_ID: &str = "INDUSTRY_ADAPTER_CLIENT_ID";
 pub const ADAPTER_CLIENT_SECRET: &str = "INDUSTRY_ADAPTER_CLIENT_SECRET";
 
-/// The owner-held App secrets: the old spelling of each name and its new
-/// one, the five pairs in one place. The renaming is the owner's own hand,
-/// not the codemod's: until that word and for one release after it, industry
-/// reads both spellings and the new name wins. A different word of the owner
-/// moves this table and nothing else. A pair nothing reads today still stands
-/// here: a reader of it will find the pair, the notice and the removal date.
-pub const APP_SECRET_PAIRS: [(&str, &str); 5] = [
-    ("INDUSTRY_GITHUB_APP_ID", ADAPTER_APP_ID),
+/// The owner-held App secrets that are read under two names: the old
+/// spelling of each and its new one, in one place. The renaming is the
+/// owner's own hand, not the codemod's: industry reads both spellings and the
+/// new name wins. A name that nothing reads has no pair here, for its notice
+/// would say that it is read.
+pub const APP_SECRET_PAIRS: [(&str, &str); 3] = [
     (GITHUB_APP_KEY, ADAPTER_APP_KEY),
-    ("INDUSTRY_GITHUB_APP_INSTALLATION", ADAPTER_APP_INSTALLATION),
     (GITHUB_CLIENT_ID, ADAPTER_CLIENT_ID),
     (GITHUB_CLIENT_SECRET, ADAPTER_CLIENT_SECRET),
 ];
 
-/// Names that go without a new one, read with a notice until 2.3: (kind,
-/// old). Beside [`APP_SECRET_PAIRS`] and the carry module's table: a name in
-/// any of the three is read with a notice in 2.2 and read no more in 2.3.
-/// A reader that meets one of these says the line of [`gone_notice`].
+/// The App's secret names that no program reads as a name of its own, the old
+/// spelling of each and the one 2.2 gave for it. They are public names, and
+/// within 2.x such a name stays on the list, so they stand here; they have no
+/// notice, for a notice says that a name is read. The upgrade unsets the old
+/// two, and one run by 2.0 or later moves an ID that only the secret holds
+/// into the settings.
+pub const UNREAD_SECRETS: [(&str, &str); 2] = [
+    ("INDUSTRY_GITHUB_APP_ID", ADAPTER_APP_ID),
+    ("INDUSTRY_GITHUB_APP_INSTALLATION", ADAPTER_APP_INSTALLATION),
+];
+const ADAPTER_APP_ID: &str = "INDUSTRY_ADAPTER_APP_ID";
+const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
+
+/// The names that are taken and do nothing: (kind, old). A start that gives
+/// one goes on as without it, and says the line of [`gone_notice`].
 #[rustfmt::skip]
 pub const GONE: &[(&str, &str)] = &[
     ("flag", "--github-api"),
     ("flag", "--github-web"),
 ];
 
-/// The notice for a name that goes without a new one, if it stands in
+/// The notice for a name that does nothing any more, if it stands in
 /// [`GONE`]: the one line a reader prints or logs when it meets it. The
-/// line names the old name, the release that reads it and the one that
-/// stops, and never any value given with it.
+/// line names the name, and never any value given with it.
 pub fn gone_notice(kind: &str, old: &str) -> Option<String> {
     GONE.iter()
         .any(|(k, o)| *k == kind && *o == old)
-        .then(|| {
-            format!(
-                "{kind} `{old}` is deprecated since {} and is not read from {}: the name goes without a new one",
-                carry::DEPRECATED_IN,
-                carry::REMOVED_IN
-            )
-        })
+        .then(|| format!("{kind} `{old}` does nothing any more, and may come out"))
 }
 
 /// An owner-held App secret a reader asks for, one of [`APP_SECRET_PAIRS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppSecret {
-    /// The app's ID.
-    Id,
     /// The app's private key.
     Key,
-    /// The installation to mint under.
-    Installation,
     /// The sign-in client's id.
     ClientId,
     /// The sign-in client's secret.
@@ -1323,30 +1334,21 @@ impl AppSecret {
     /// whichever is set, and the new name wins.
     pub fn names(self) -> [&'static str; 2] {
         let i = match self {
-            AppSecret::Id => 0,
-            AppSecret::Key => 1,
-            AppSecret::Installation => 2,
-            AppSecret::ClientId => 3,
-            AppSecret::ClientSecret => 4,
+            AppSecret::Key => 0,
+            AppSecret::ClientId => 1,
+            AppSecret::ClientSecret => 2,
         };
         let (old, new) = APP_SECRET_PAIRS[i];
         [new, old]
     }
 
     /// The one line the run says when a loader reads the pair's old
-    /// spelling: the carry module's notice when it carries the name, and
-    /// the carry's own words when it does not. The line names the
-    /// variable, the name it became, the release that reads it and the
-    /// one that stops, and never any value it holds.
+    /// spelling, in the carry module's words. The line names the variable
+    /// and the name it became, says that the old one is still read, and
+    /// never holds a value.
     pub(crate) fn notice(self) -> String {
         let [new, old] = self.names();
-        carry::notice("variable", old).unwrap_or_else(|| {
-            format!(
-                "variable `{old}` is deprecated since {} and is not read from {}: use `{new}`",
-                carry::DEPRECATED_IN,
-                carry::REMOVED_IN
-            )
-        })
+        carry::still_read("variable", old, new)
     }
 }
 
@@ -1393,14 +1395,13 @@ pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
 
 /// The value of an App secret kept as its own file under `dir`: the file of
 /// the new name when it is there, else the old one's. A folder with neither
-/// is a fresh host's: the error names the new file, the one 2.3 keeps.
+/// is a fresh host's: the error names the new file alone.
 pub fn app_secret_file(dir: &Path, which: AppSecret) -> Result<String, String> {
     let [new, old] = which.names();
     // The new name's file, when it stands, answers; a broken one there is a
     // failure, not a cue to take the old one. The old file answers while it
     // stands, as it has until the owner's hand renames it. A folder with
-    // neither is a fresh host's: the refusal names the new spelling alone,
-    // the one 2.3 keeps reading.
+    // neither is a fresh host's: the refusal names the new spelling alone.
     if dir.join(new).exists() {
         secrets::secret(&dir.join(new))
     } else if dir.join(old).exists() {
@@ -1447,9 +1448,9 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
 const NO_ADAPTER_NOTE: &str = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
-pub const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
+const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
 
-/// The settings file's table kept by the carry: read until 2.3 with the
+/// The settings file's table kept by the carry: still read, with the
 /// notice the carry table owns. The load takes the new name; when a file
 /// holds both tables the new name wins, and the notice still says the old
 /// one should come out. The pair of fields stands beside each table the map
@@ -1486,8 +1487,7 @@ fn adapter_app_id(github: Option<AdapterApp>) -> Result<u64, String> {
 
 /// The app's private key from `secrets` (industry's shared layer as text):
 /// [`ADAPTER_APP_KEY`], else the old [`GITHUB_APP_KEY`]. A host with neither
-/// is a fresh one: the refusal names the new spelling alone, the one 2.3
-/// keeps reading.
+/// is a fresh one: the refusal names the new spelling alone.
 pub fn app_key(secrets: &str) -> Result<String, String> {
     app_secret(secrets, AppSecret::Key)
         .ok_or_else(|| format!("{ADAPTER_APP_KEY} is not in industry's secrets"))
@@ -1584,7 +1584,8 @@ pub(crate) struct Model {
     #[serde(rename = "contextWindow")]
     pub context_window: Option<u64>,
     /// What the model reads, as pi names it: "text", and "image" for one
-    /// that sees images. Unset is text only.
+    /// that sees images. Unset is text only. Industry decides nothing by it:
+    /// it is held to its shape, a list of words, and passed on as written.
     #[serde(default)]
     pub input: Vec<String>,
 }
@@ -1603,17 +1604,6 @@ impl Models {
         self.providers
             .values()
             .any(|p| p.models.iter().any(|m| m.id == id))
-    }
-
-    /// Whether `id` reads images under every provider that has it.
-    pub(crate) fn sees_images(&self, id: &str) -> bool {
-        let mut found = self
-            .providers
-            .values()
-            .flat_map(|p| p.models.iter())
-            .filter(|m| m.id == id)
-            .peekable();
-        found.peek().is_some() && found.all(|m| m.input.iter().any(|i| i == "image"))
     }
 
     /// The `contextWindow` of a model. An id under several providers gives
@@ -1838,7 +1828,7 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         SANDBOX_NAME,
     ]
     .contains(&name)
-        || view::annex::REGISTRY
+        || view::annex::Registry::default()
             .iter()
             .any(|a| name.strip_prefix(a.name) == Some(view::annex::VIEW_LABEL))
     {
@@ -2117,8 +2107,6 @@ pub struct Factory {
     /// `TEHAS_DOMAIN`, where its dashboard is, when it sets one. Its shape
     /// is the factory's to check.
     pub domain: Option<String>,
-    /// How `industry remanufacture count` splits its product into modules.
-    pub remanufacture: Remanufacture,
     /// Its own `[models]`, which wins over industry's key by key.
     pub models: RoleModels,
     /// Its own `[adapter]`: the GitHub App it acts as in place of
@@ -2181,24 +2169,6 @@ impl FactoryAdapter {
 
 /// The largest `wip` a factory may set.
 pub(crate) const WIP_MAX: u32 = 100;
-
-/// A factory's `[remanufacture]` (issue #658, part 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Remanufacture {
-    /// A module is a directory this many levels deep, or the directory of a
-    /// file that sits less deep.
-    pub depth: u8,
-}
-
-/// The deepest module directory a factory may set.
-pub(crate) const REMANUFACTURE_DEPTH_MAX: u8 = 6;
-
-impl Default for Remanufacture {
-    /// Two levels: `crates/x` in a workspace, `src` in a single crate.
-    fn default() -> Self {
-        Self { depth: 2 }
-    }
-}
 
 /// A factory's `[release]`: the files that carry the project's version, and
 /// the one line in each that holds it.
@@ -2366,6 +2336,11 @@ const IGNORED_TAIL: &str =
 const IGNORED_TAIL_2_0: &str =
     "take it out of the settings repository once no host that shares it runs industry 2.0.x";
 
+/// The end of the note of each key 2.3 removed: a 2.2.x host that shares
+/// the settings repository may still read the key.
+const IGNORED_TAIL_2_2: &str =
+    "take it out of the settings repository once no host that shares it runs industry 2.2.x";
+
 /// Why the ticket wizard's keys are ignored (#2745). Deprecated: this
 /// upgrade tolerance for the 2.0 wizard's settings is for removal in v3.0,
 /// when the keys are refused as unknown.
@@ -2447,7 +2422,7 @@ struct IndustryFile {
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
     adapter: Option<AdapterFile>,
-    /// The old table name, carried: read until 2.3 with a deprecation
+    /// The old table name, carried: still read, with a deprecation
     /// notice, whose words the carry table owns. `[adapter]` wins when a
     /// file holds both.
     #[serde(rename = "github", default)]
@@ -2464,6 +2439,7 @@ struct IndustryFile {
     /// The annex registry, `[annex.<name>]` (epic #2155 item 2), keyed by
     /// the written name; `annex_registry` reads and checks it.
     #[serde(default)]
+    #[serde(deserialize_with = "annex_files")]
     annex: BTreeMap<String, AnnexFile>,
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
@@ -2508,6 +2484,10 @@ struct PluginFile {
     repo: String,
     commit: String,
     ceiling: String,
+    version: Option<String>,
+    grants: Option<String>,
+    #[serde(default)]
+    factories: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -2610,7 +2590,11 @@ struct WorkshopFile {
     shift_context_tokens: Option<u64>,
     model: String,
     pool: String,
-    vision_model: Option<String>,
+    /// The model that read an image attached in a ticket chat, up to 2.2
+    /// (#3129). Deprecated: ignored through 2.x, for removal in v3.0.
+    #[serde(rename = "vision_model")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_vision_model: Gone,
     #[serde(default)]
     public_text: bool,
     url: Option<String>,
@@ -2637,7 +2621,7 @@ struct WorkshopFile {
 }
 
 /// `WorkshopFile`'s ignored keys.
-const WORKSHOP_FILE_GONE: [Ignored; 3] = [
+const WORKSHOP_FILE_GONE: [Ignored; 4] = [
     (
         "host_label",
         "every factory's host site is <factory>-host.<suffix>",
@@ -2648,6 +2632,11 @@ const WORKSHOP_FILE_GONE: [Ignored; 3] = [
         "2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site \
          any more",
         IGNORED_TAIL,
+    ),
+    (
+        "vision_model",
+        "2.3 has no chat about a ticket",
+        IGNORED_TAIL_2_2,
     ),
     ("wizard", WIZARD_WHY, IGNORED_TAIL_2_0),
 ];
@@ -2666,6 +2655,11 @@ struct LimitsFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AnnexFile {
+    /// Where the annex's releases are, which registers an annex industry's
+    /// code does not name, and the program they hold where it is not the
+    /// annex's name (#3223).
+    repo: Option<String>,
+    program: Option<String>,
     url: String,
     /// Where the plant listens in the container industry runs it in
     /// (#2263): any plant industry runs has one.
@@ -2674,8 +2668,74 @@ struct AnnexFile {
     grants: Vec<String>,
     limits: Option<LimitsFile>,
     release: Option<AnnexReleaseFile>,
+    /// The number of its address on the bridge (#3224).
+    slot: Option<i64>,
     /// `[annex.<name>.plant]`, the plant's own settings (#2263).
     plant: Option<PlantFile>,
+    /// The same table of an annex the settings register, as written.
+    #[serde(skip)]
+    own_plant: Option<toml::Table>,
+}
+
+/// An `[annex.<name>]` entry the code has no entry for: [`AnnexFile`]'s
+/// keys, with a plant table industry does not read (#3223).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnAnnexFile {
+    repo: Option<String>,
+    program: Option<String>,
+    url: String,
+    listen: Option<String>,
+    #[serde(default)]
+    grants: Vec<String>,
+    limits: Option<LimitsFile>,
+    release: Option<AnnexReleaseFile>,
+    slot: Option<i64>,
+    plant: Option<toml::Table>,
+}
+
+/// The `[annex.<name>]` entries, each read by the shape its name calls for:
+/// a built-in annex's plant table has a reader, another's is kept as it is.
+fn annex_files<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<BTreeMap<String, AnnexFile>, D::Error> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = BTreeMap<String, AnnexFile>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<BTreeMap<String, AnnexFile>, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some(name) = map.next_key::<String>()? {
+                let entry = if view::annex::spec(&name).is_some() {
+                    map.next_value::<AnnexFile>()?
+                } else {
+                    let a = map.next_value::<OwnAnnexFile>()?;
+                    AnnexFile {
+                        repo: a.repo,
+                        program: a.program,
+                        url: a.url,
+                        listen: a.listen,
+                        grants: a.grants,
+                        limits: a.limits,
+                        release: a.release,
+                        slot: a.slot,
+                        plant: None,
+                        own_plant: a.plant,
+                    }
+                };
+                out.insert(name, entry);
+            }
+            Ok(out)
+        }
+    }
+    from.deserialize_map(Entries)
 }
 
 /// `[annex.<name>.plant]`: the settings a plant reads, which industry
@@ -2775,14 +2835,18 @@ struct FactoryFile {
     workshop: Option<FactoryWorkshopFile>,
     release: Option<ReleaseFile>,
     alerts: Option<AlertsFile>,
-    remanufacture: Option<RemanufactureFile>,
+    /// 2.2's `[remanufacture]`, `depth` (#3127). Deprecated: ignored
+    /// through 2.x, for removal in v3.0.
+    #[serde(rename = "remanufacture")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_remanufacture: Gone,
     /// The night guard's patrol of the factory's product, `product`.
     #[serde(rename = "patrol")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_patrol: Gone,
     models: Option<BTreeMap<String, String>>,
     adapter: Option<FactoryAdapterFile>,
-    /// The old table name, carried: read until 2.3 with a deprecation
+    /// The old table name, carried: still read, with a deprecation
     /// notice, whose words the carry table owns. `[adapter]` wins when a
     /// file holds both.
     #[serde(rename = "github", default)]
@@ -2804,7 +2868,14 @@ struct AdapterOriginFile {
 }
 
 /// `FactoryFile`'s ignored keys.
-const FACTORY_FILE_GONE: [Ignored; 1] = [("[patrol]", PATROL_WHY, IGNORED_TAIL)];
+const FACTORY_FILE_GONE: [Ignored; 2] = [
+    ("[patrol]", PATROL_WHY, IGNORED_TAIL),
+    (
+        "[remanufacture]",
+        "2.3 has no remanufacture",
+        IGNORED_TAIL_2_2,
+    ),
+];
 
 /// A factory's `[om]` as written: the tehas-om outbox its field reports
 /// come from (spec `2026-11-21-om-intake.md`).
@@ -2828,13 +2899,6 @@ struct FactorySandboxFile {
 struct FactoryAdapterFile {
     app_id: u64,
     slug: String,
-}
-
-/// A factory's `[remanufacture]` as written.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RemanufactureFile {
-    depth: Option<u8>,
 }
 
 /// A factory's `[release]` as written; [`release_of`] checks it.
@@ -4499,7 +4563,11 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             models: &models,
             catalog: gateway.as_ref().and_then(|g| g.catalog.as_ref()),
             github,
-            plugins: file.plugins.len(),
+            plugins: file
+                .plugins
+                .iter()
+                .filter(|p| p.factories.contains(&name))
+                .count(),
         };
         match factory(&name, &at, &path, &given) {
             Ok((f, ignored)) => {
@@ -4574,7 +4642,27 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
+    let (registry, unregistered) = view::annex::Registry::of(&file.annex);
+    problems.extend(unregistered);
+    // A registered annex's container and view site are names on the host the
+    // factories' are on, a refused factory's too. A built-in annex's are
+    // refused where the factories are read.
+    for name in factories.keys().chain(refused.keys()) {
+        if let Some(a) = registry.holds(name) {
+            problems.push(format!(
+                "factories/{name}: {name}.<domain> is annex {}'s name; pick another project name",
+                a.name
+            ));
+        }
+        let site = format!("{name}{HOST_LABEL}");
+        if registry.spec(&site).is_some() {
+            problems.push(format!(
+                "industry.toml: annex {site:?} is named as factory {name}'s host site; pick another"
+            ));
+        }
+    }
     let (annexes, obeya) = annex_registry(
+        &registry,
         file.annex,
         root,
         gateway.as_ref(),
@@ -4628,6 +4716,12 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
+    problems.extend(shared_annex_hosts(
+        &registry,
+        &annexes,
+        workshop.as_ref().and_then(|w| w.url.as_deref()),
+        file.front.as_ref().map(|f| f.domain.as_str()),
+    ));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk = disk(file.disk.unwrap_or_default(), &mut problems);
     let sandbox = match file.sandbox {
@@ -4655,9 +4749,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         let mut uses: Vec<(&str, &str, &str)> = Vec::new();
         if let Some(w) = &workshop {
             uses.push(("workshop model", &w.pool, &w.model));
-            if let Some(v) = &w.vision_model {
-                uses.push(("workshop vision_model", &w.pool, v));
-            }
         }
         if let Some(m) = &millwright {
             uses.push(("millwright model", &m.pool, &m.model));
@@ -4686,7 +4777,12 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             .map(|c| format!("industry's secrets: {c}")),
     );
     let skills = skill_repos(file.skills, &mut problems);
-    plugin_list(&file.plugins, &mut problems);
+    plugin_list(
+        &file.plugins,
+        // A refused factory's refusal says why; its name is still one.
+        |f| factories.contains_key(f) || refused.contains_key(f),
+        &mut problems,
+    );
     notes.extend(renamed_notes(backend.as_ref(), &factories, &skills));
 
     match backend {
@@ -4700,6 +4796,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             workshop,
             obeya,
             annexes,
+            registry,
             archive,
             warehouse,
             fleet,
@@ -4713,6 +4810,9 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                     repo: p.repo.clone(),
                     commit: p.commit.clone(),
                     ceiling: p.ceiling.clone(),
+                    version: p.version.clone(),
+                    grants: p.grants.clone(),
+                    factories: p.factories.clone(),
                 })
                 .collect(),
             disk,
@@ -4878,7 +4978,7 @@ fn skill_repos(files: Vec<SkillsFile>, problems: &mut Vec<String>) -> Vec<SkillR
 /// `2026-12-07-plugin-page.md`, "The available list"). The load reads only
 /// the file: what the manifest at the pin asks is the check's before a
 /// push, not the load's.
-fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
+fn plugin_list(files: &[PluginFile], known: impl Fn(&str) -> bool, problems: &mut Vec<String>) {
     for (i, f) in files.iter().enumerate() {
         let at = format!("industry.toml: [[plugin]] entry {}", i + 1);
         if !is_plugin_name(&f.name) {
@@ -4898,16 +4998,55 @@ fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
             problems.push(format!(
                 "{at}: repo is not an https:// address with no user, password, query or fragment"
             ));
+        } else if !is_whole_path(&f.repo) {
+            problems.push(format!(
+                "{at}: repo has an empty, `.` or `..` part, so it may lead elsewhere than it reads; write the address without it"
+            ));
         }
         if !is_commit(&f.commit) {
             problems.push(format!(
                 "{at}: commit is not a full commit, 40 lower-case hex digits; a plugin is pinned to a commit, never a tag"
             ));
         }
-        if !is_ceiling(&f.ceiling) {
+        if !f.ceiling.is_empty() && !is_words(&f.ceiling) {
             problems.push(format!(
-                "{at}: ceiling is not grant words separated by single spaces, each once"
+                "{at}: ceiling is not grant words separated by single spaces, each once, or empty for a plugin that asks for nothing"
             ));
+        }
+        if f.version.as_deref().is_some_and(|v| !is_plugin_version(v)) {
+            problems.push(format!(
+                "{at}: version is not a version: three numbers with dots between them, such as 1.2.3, and a pre-release part if any; write no v"
+            ));
+        }
+        match f.grants.as_deref() {
+            Some(g) if !is_grants(g) => problems.push(format!(
+                "{at}: grants is not grant words separated by single spaces, each once, with at most one model: number, of 1 to 9 digits and no leading zero"
+            )),
+            // A malformed ceiling has its own problem above.
+            Some(g)
+                if !g.is_empty()
+                    && (f.ceiling.is_empty() || is_words(&f.ceiling))
+                    && !is_within(g, &f.ceiling) =>
+            {
+                problems.push(format!("{at}: grants asks more than the ceiling allows"));
+            }
+            None if !f.factories.is_empty() => problems.push(format!(
+                "{at}: factories names a factory and the entry has no grants; write the words a person agreed to, or grants = \"\" where the plugin asks for none"
+            )),
+            _ => {}
+        }
+        for (n, name) in f.factories.iter().enumerate() {
+            if f.factories[..n].contains(name) {
+                problems.push(format!(
+                    "{at}: factories entry {} is an earlier one's too; name each factory once",
+                    n + 1
+                ));
+            } else if !known(name) {
+                problems.push(format!(
+                    "{at}: factories entry {} is not a factory of factories/",
+                    n + 1
+                ));
+            }
         }
     }
 }
@@ -4925,42 +5064,73 @@ pub struct Plugin {
     /// The full commit, 40 lower-case hex digits: a plugin is pinned to a
     /// commit, never a tag.
     pub commit: String,
-    /// Grant words parted by single spaces, none twice.
+    /// Grant words parted by single spaces, none twice. Empty for a plugin
+    /// that asks for nothing: then it can be granted nothing.
     pub ceiling: String,
+    /// The version `commit` was when a person said yes, with no `v`. None
+    /// for a plugin pinned by commit alone.
+    pub version: Option<String>,
+    /// What a person agreed to for `commit`: grant words as in `ceiling`,
+    /// none over it, and empty for a plugin that asks for none. None while
+    /// nobody has.
+    pub grants: Option<String>,
+    /// The factories the plugin is on for, each by name; none by default.
+    pub factories: Vec<String>,
 }
 
-/// What one factory's plugins do, as the record hands it to the push:
-/// which plugins the factory turns on, and the grant words and the
-/// origins in force at each plugin's pin. `Records::plugin_state` builds
-/// it; the read of the record's store is the page's edge (#1759), and
-/// until it writes records the push gets the default: every listed plugin
-/// off, nothing granted (spec `2026-12-07-plugin-page.md`, "What each
-/// factory runs").
+/// What one factory's plugins do: which plugins the factory turns on, and
+/// the grant words and the origins in force at each plugin's pin. The push
+/// takes it from the `[[plugin]]` entries ([`Settings::plugin_state`]):
+/// the settings hold a person's yes (#3232).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PluginState {
     /// The plugins the factory turns on, by name.
     pub on: std::collections::BTreeSet<String>,
-    /// The words of the grant record in force at each plugin's pin, by
-    /// name. A plugin with no grant record has no entry.
+    /// The words granted at each plugin's pin, by name. A plugin nobody
+    /// granted anything has no entry.
     pub grants: std::collections::BTreeMap<String, Vec<String>>,
-    /// The origins of the origin record in force at each plugin's pin, by
-    /// name. A plugin with no origin record has no entry, and its line is
+    /// The origins named for each plugin at its pin, by name. A plugin with
+    /// none has no entry, and its line is
     /// not written: the factory's own rule holds (plugin spec v2, 5.1).
     pub origins: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// Whether `name`, set in a factory's `instance.env`, is one of the plugin
-/// lines that are industry's to write from its list and the plugin record
+/// lines that are not a factory's to set, as industry's list says what is on
 /// (spec `2026-12-07-plugin-page.md`, "What each factory runs"):
 /// `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>` and
 /// `TEHAS_PLUGIN_ORIGINS_<NAME>`, as tehas's settings rules name them. The
-/// push writes them (`Settings::plugin_lines`); a line written by hand has
-/// no record, so it is refused.
+/// push writes all but the second (`Settings::plugin_lines`); one by hand
+/// has no person's yes in the settings, so it is refused.
 fn is_plugin_line(name: &str) -> bool {
     ["TEHAS_PLUGINS", "TEHAS_PLUGINS_OFF"].contains(&name)
         || ["TEHAS_PLUGIN_GRANTS_", "TEHAS_PLUGIN_ORIGINS_"]
             .iter()
             .any(|p| name.strip_prefix(p).is_some_and(|n| !n.is_empty()))
+}
+
+/// The names of [`is_plugin_line`] that `text`, a factory's `instance.env`,
+/// holds, each once: those the shell's reader finds set (#2029), and those
+/// that stand anywhere in the text in a plain spelling, as the adapter's
+/// names are looked for. A line that is a comment may name them.
+fn plugin_lines_in(text: &str) -> BTreeSet<String> {
+    let set: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    let plain = view::plain_text(&set.join("\n"));
+    let named = plain.match_indices("TEHAS_PLUGIN").map(|(at, _)| {
+        plain[at..]
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    let set = env_assignments(text).into_iter().map(|(name, _)| name);
+    named
+        .chain(set)
+        .filter(|name| is_plugin_line(name))
+        .collect()
 }
 
 /// Whether `s` is a plugin's name by the manifest's rule: a lower-case
@@ -5023,10 +5193,22 @@ fn is_plugin_repo(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
 }
 
-/// Whether `s` is a ceiling as written: grant words parted by single
-/// spaces, none twice. Which words the manifest at the pin asks is not the
+/// Whether the path of `s`, a plugin's address, has a part and none that is
+/// empty, `.` or `..`. git folds `.` and `..` away before it asks, so a
+/// person would read another address than the one asked, and an empty part is
+/// a second spelling of one. One slash at the end changes nothing, and
+/// the factory takes it too.
+fn is_whole_path(s: &str) -> bool {
+    s.strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(_, path)| path.strip_suffix('/').unwrap_or(path))
+        .is_some_and(|path| path.split('/').all(|p| !matches!(p, "" | "." | "..")))
+}
+
+/// Whether `s` is grant words parted by single spaces, one at the least and
+/// none twice, as a ceiling has them. Which words the manifest at the pin asks is not the
 /// load's to know, since the load fetches nothing.
-fn is_ceiling(s: &str) -> bool {
+fn is_words(s: &str) -> bool {
     let words: Vec<&str> = s.split(' ').collect();
     !s.is_empty()
         && words.iter().all(|w| is_grant_word(w))
@@ -5034,6 +5216,51 @@ fn is_ceiling(s: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(i, w)| !words[..i].contains(w))
+}
+
+/// The number of a `model:<number>` word, as text; None for any other word.
+fn model_number(w: &str) -> Option<&str> {
+    w.strip_prefix("model:")
+        .filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether `s` is grants as written: empty, for a plugin that asks for none,
+/// or words as a ceiling has them, with at most one `model:<number>` and its
+/// number as tehas writes one, 1 to 9 digits with no leading zero
+/// (`vendor/tehas/api/plugin.schema.json`).
+fn is_grants(s: &str) -> bool {
+    let mut numbers = s.split(' ').filter_map(model_number);
+    let number = numbers.next().is_none_or(|n| {
+        n.len() <= 9 && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
+    });
+    s.is_empty() || is_words(s) && number && numbers.next().is_none()
+}
+
+/// Whether every word of `grants` is one of `ceiling`'s, or `model:` with a
+/// number no larger than the ceiling's. No other word's number is compared:
+/// a clock's says when, not how much.
+fn is_within(grants: &str, ceiling: &str) -> bool {
+    let model = |w: &str| model_number(w)?.parse::<u64>().ok();
+    grants.split(' ').all(|g| {
+        ceiling
+            .split(' ')
+            .any(|c| g == c || model(g).zip(model(c)).is_some_and(|(g, c)| g <= c))
+    })
+}
+
+/// Whether `s` is a plugin's version as a person writes it: three numbers
+/// parted by dots, none with a leading zero, then a pre-release part if any,
+/// `-` and words of letters, digits and `-` parted by dots. The tag is `v`
+/// and this.
+fn is_plugin_version(s: &str) -> bool {
+    let (core, pre) = s.split_once('-').map_or((s, None), |(c, p)| (c, Some(p)));
+    let number = |n: &str| {
+        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && (n == "0" || !n.starts_with('0'))
+    };
+    let word = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    core.split('.').count() == 3
+        && core.split('.').all(number)
+        && pre.is_none_or(|p| p.split('.').all(word))
 }
 
 /// Whether `w` has a grant word's shape, as `tehas plugin review` prints
@@ -5166,8 +5393,8 @@ struct Given<'a> {
     catalog: Option<&'a Models>,
     /// Industry's `[adapter]`.
     github: Option<AdapterApp>,
-    /// How many plugins `[[plugin]]` offers: the factory's
-    /// `TEHAS_PLUGINS_MAX` bounds the list its push may carry.
+    /// How many plugins are on for the factory: its
+    /// `TEHAS_PLUGINS_MAX` bounds what its push may carry.
     plugins: usize,
 }
 
@@ -5251,21 +5478,14 @@ fn factory(
                 )
             });
         }
-        // Read by the shell grammar's reader, as every instance.env read
-        // is (#2029), each name said once however often it is set.
-        let plugin_lines: BTreeSet<String> = env_assignments(env)
-            .into_iter()
-            .map(|(name, _)| name)
-            .filter(|name| is_plugin_line(name))
-            .collect();
-        for name in plugin_lines {
+        for name in plugin_lines_in(env) {
             problems.push(format!(
-                "{at}/instance.env: {name} is industry's to write from industry.toml's [[plugin]] list and the plugin record; take it out"
+                "{at}/instance.env: {name} is not a factory's to set: industry.toml's [[plugin]] entries say what is on; take it out"
             ));
         }
-        // The list is industry's, its size the factory's bound: tehas
+        // What is on is industry's to say, how much the factory's: tehas
         // loads `TEHAS_PLUGINS` only up to its own `TEHAS_PLUGINS_MAX`,
-        // so the check refuses a longer list before anything is pushed
+        // so the check refuses more before anything is pushed
         // and the cap comes as no surprise at the factory's load (spec
         // `2026-12-07-plugin-page.md`, "What each factory runs"). The
         // setting's shape is the factory's rule `count` as tehas's load
@@ -5286,7 +5506,7 @@ fn factory(
             && given.plugins > max
         {
             problems.push(format!(
-                "{at}/instance.env: industry's [[plugin]] list holds {} plugins, more than this factory's TEHAS_PLUGINS_MAX={max}{said}; take some out of the list or raise the setting",
+                "{at}/instance.env: industry.toml turns {} plugins on here, more than this factory's TEHAS_PLUGINS_MAX={max}{said}; take the factory out of some entries' factories or raise the setting",
                 given.plugins
             ));
         }
@@ -5501,16 +5721,6 @@ fn factory(
     let env = env.unwrap_or_default();
     let repo = env_value(&env, "TEHAS_REPO").unwrap_or_default();
     let domain = env_value(&env, "TEHAS_DOMAIN").filter(|d| !d.is_empty());
-    let remanufacture = match file.remanufacture.and_then(|r| r.depth) {
-        None => Remanufacture::default(),
-        Some(depth) if (1..=REMANUFACTURE_DEPTH_MAX).contains(&depth) => Remanufacture { depth },
-        Some(depth) => {
-            problems.push(format!(
-                "{at}/factory.toml: remanufacture depth {depth} is not 1 to {REMANUFACTURE_DEPTH_MAX}"
-            ));
-            Remanufacture::default()
-        }
-    };
     let (app_file, carried) = carried_adapter(
         &format!("{at}/factory.toml"),
         file.adapter,
@@ -5586,7 +5796,6 @@ fn factory(
         alerts,
         repo,
         domain,
-        remanufacture,
         models: fmodels,
         app,
         om_outbox,
@@ -5790,15 +5999,33 @@ impl Settings {
         roles.env(&catalog).map_err(|p| p.join("; "))
     }
 
+    /// What `factory`'s plugins do by the `[[plugin]]` entries (#3232): each
+    /// that names it is on, with the entry's grants. A plugin that is off
+    /// there gets no grants, and no entry names origins yet.
+    pub fn plugin_state(&self, factory: &str) -> PluginState {
+        let mut state = PluginState::default();
+        for p in &self.plugins {
+            if !p.factories.iter().any(|f| f == factory) {
+                continue;
+            }
+            state.on.insert(p.name.clone());
+            if let Some(grants) = &p.grants {
+                let words = grants.split_whitespace().map(str::to_owned).collect();
+                state.grants.insert(p.name.clone(), words);
+            }
+        }
+        state
+    }
+
     /// The `instance.env` lines industry adds for factory `f` from its
-    /// `[[plugin]]` list and the record ([`PluginState`]), as the push
+    /// `[[plugin]]` list and what is on there ([`PluginState`]), as the push
     /// writes them (spec `2026-12-07-plugin-page.md`, "What each factory
-    /// runs"): `TEHAS_PLUGINS` is the whole available list, each entry
+    /// runs"). A factory's settings name its own plugins, and with none on
+    /// there is no line. `TEHAS_PLUGINS` is what is on, each entry
     /// `<name>=<url>@<commit>` one space apart (tehas's `plugins` rule);
-    /// `TEHAS_PLUGINS_OFF` names the list minus what this factory turns
-    /// on; then, for each plugin whose grants or origins the record holds
+    /// then, for each of them whose grants or origins `state` holds
     /// at its pin, the commit and the words, and the origins. With no
-    /// origin record the line is not written and the factory's own rule
+    /// origins the line is not written and the factory's own rule
     /// holds (plugin spec v2, 5.1). The values reach a file the shell
     /// sources, so a word that could run or quote something there is
     /// refused here, before anything is written, as the ceiling's words
@@ -5808,14 +6035,10 @@ impl Settings {
         f: &Factory,
         state: &PluginState,
     ) -> Result<Vec<(String, String)>, String> {
-        if self.plugins.is_empty() {
-            return Ok(Vec::new());
-        }
         let at = format!("factory {}", f.name);
         let mut entries = Vec::new();
-        let mut off = Vec::new();
         let mut lines = Vec::new();
-        for p in &self.plugins {
+        for p in self.plugins.iter().filter(|p| state.on.contains(&p.name)) {
             for (what, v) in [("name", &p.name), ("repo", &p.repo), ("commit", &p.commit)] {
                 if !is_env_word(v) {
                     return Err(format!(
@@ -5825,9 +6048,6 @@ impl Settings {
                 }
             }
             entries.push(format!("{}={}@{}", p.name, p.repo, p.commit));
-            if !state.on.contains(&p.name) {
-                off.push(p.name.clone());
-            }
             if let Some(words) = state.grants.get(&p.name) {
                 for w in words {
                     if !is_grant_word(w) {
@@ -5864,12 +6084,10 @@ impl Settings {
                 ));
             }
         }
-        let mut out = vec![("TEHAS_PLUGINS".to_owned(), entries.join(" "))];
-        if !off.is_empty() {
-            out.push(("TEHAS_PLUGINS_OFF".to_owned(), off.join(" ")));
+        if !entries.is_empty() {
+            lines.insert(0, ("TEHAS_PLUGINS".to_owned(), entries.join(" ")));
         }
-        out.extend(lines);
-        Ok(out)
+        Ok(lines)
     }
 }
 
@@ -6244,7 +6462,7 @@ fn adapter_listener(g: &GatewayFile, problems: &mut Vec<String>) -> Option<std::
 }
 
 /// A model id, as industry's own settings name one.
-fn is_model(s: &str) -> bool {
+pub(crate) fn is_model(s: &str) -> bool {
     !s.is_empty()
         && s.bytes().all(|b| {
             b.is_ascii_alphanumeric()
@@ -6330,6 +6548,16 @@ fn workshop(
             c.listen
         ));
     }
+    if listen
+        .as_ref()
+        .is_ok_and(|l| l.port() == bridge::ANNEXES_PORT)
+    {
+        problems.push(format!(
+            "industry.toml: workshop listen {:?}: port {} is kept for the annexes and the senders; use another",
+            c.listen,
+            bridge::ANNEXES_PORT
+        ));
+    }
     let pass_minutes = c.pass_minutes.unwrap_or(PASS_MINUTES_DEFAULT);
     if !(1..=PASS_MINUTES_MAX).contains(&pass_minutes) {
         problems.push(format!(
@@ -6368,17 +6596,6 @@ fn workshop(
                     "industry.toml: workshop pool {:?} is not a pool with model servers",
                     c.pool
                 ));
-            }
-            if let (Some(v), Some(m)) = (&c.vision_model, &g.catalog) {
-                if !m.has(v) {
-                    problems.push(format!(
-                        "industry.toml: workshop vision_model {v:?} is not a model in {MODELS}"
-                    ));
-                } else if !m.sees_images(v) {
-                    problems.push(format!(
-                        "industry.toml: workshop vision_model {v:?} has no \"image\" in its input in {MODELS}"
-                    ));
-                }
             }
             // Without a catalog, models.json's own problem is the only one.
             match &g.catalog {
@@ -6476,7 +6693,6 @@ fn workshop(
         shift_context_tokens,
         model: c.model,
         pool: c.pool,
-        vision_model: c.vision_model,
         public_text: c.public_text,
         url: c.url,
         tickets,
@@ -6934,6 +7150,7 @@ pub fn dashboard_origin(url: &str, factory: &str) -> Option<String> {
 /// otherwise well formed: the problems refuse the load, and one bad field
 /// must not hide the rest.
 fn annex_registry(
+    registry: &view::annex::Registry,
     file: BTreeMap<String, AnnexFile>,
     root: &Path,
     gateway: Option<&Gateway>,
@@ -6945,15 +7162,34 @@ fn annex_registry(
 ) {
     let mut out = BTreeMap::new();
     let mut obeya_section = None;
+    let numbered = file
+        .iter()
+        .map(|(name, a)| (name.as_str(), (a.slot, a.release.is_some())))
+        .collect();
+    problems.extend(view::annex::slots_refused(&numbered));
     for (name, a) in file {
-        if let Some(why) = view::annex::name_refused(&name) {
-            problems.push(format!("industry.toml: {why}"));
+        if let Some(why) = registry.refused(&name) {
+            // An entry with either key has its own sentence already.
+            if a.repo.is_none() && a.program.is_none() {
+                problems.push(format!("industry.toml: {why}"));
+                if is_name(&name) {
+                    problems.push(format!(
+                        "industry.toml: {} with its repo, owner/repo, registers it",
+                        view::annex::section(&name, None)
+                    ));
+                }
+            }
             continue;
         }
         let start = problems.len();
         if !is_origin(&a.url) {
             problems.push(format!(
                 "industry.toml: annex {name:?} url {:?} is not an origin: http(s), a host, a port if any, nothing after",
+                a.url
+            ));
+        } else if has_default_port(&a.url) {
+            problems.push(format!(
+                "industry.toml: annex {name:?} url {:?} names its scheme's default port: leave the port out",
                 a.url
             ));
         }
@@ -7012,29 +7248,113 @@ fn annex_registry(
             grants: a.grants,
             release,
             limits,
+            slot: a.slot.and_then(view::annex::slot),
+            plant: a.own_plant,
         };
         // One checker per plant's own settings: the registry entry says
-        // whose plant this annex is, and an annex whose entry reads no
-        // plant table refuses one (#2527 A2).
-        match view::annex::spec(&name).map(|s| s.plant) {
+        // whose plant this annex is (#2527 A2). The table of an annex the
+        // settings register is kept unread, up to its size (#3223).
+        match registry.spec(&name).map(|s| s.plant) {
             Some(view::annex::Plant::Obeya) => {
                 let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
                 if problems.len() == start {
                     obeya_section = section;
                 }
             }
-            _ => {
-                if a.plant.is_some() {
+            Some(view::annex::Plant::Own) => {
+                if entry.release.is_some() && !listen_written {
                     problems.push(format!(
-                        "industry.toml: {} is not read: industry writes no settings of annex {name}'s plant",
-                        view::annex::section(&name, Some(view::annex::PLANT))
+                        "industry.toml: {} needs listen, such as listen = \"0.0.0.0:8500\": where {name} listens in the container industry runs",
+                        view::annex::section(&name, None)
                     ));
                 }
+                problems.extend(
+                    entry
+                        .plant
+                        .as_ref()
+                        .and_then(|p| view::annex::plant_too_large(&name, p)),
+                );
             }
+            None => {}
         }
         out.insert(name, entry);
     }
     (out, obeya_section)
+}
+
+/// Each annex the settings register whose url is on a host that is not its
+/// own. Under the landing site's domain or the front's, `domains`, that is
+/// the annex's own name alone: every other name there is a factory's, a
+/// preview's or industry's, today or one day, and the proxy sends a name with
+/// no site of its own to the machine it names. An annex can be named as none
+/// of those ([`view::annex::Registry::of`]) but the sign-in's under the
+/// front's, which is compared here. Where one domain lies in the other, the
+/// inner one decides. Elsewhere it is any host but the landing site's and
+/// another annex's. Cookies go by host, and what is asked
+/// of one site would be answered by the other.
+/// Obeya's own url is checked where its section is.
+fn shared_annex_hosts(
+    registry: &view::annex::Registry,
+    annexes: &BTreeMap<String, view::annex::Annex>,
+    landing: Option<&str>,
+    front: Option<&str>,
+) -> Vec<String> {
+    let industry = landing
+        .and_then(|l| dashboard_origin(l, INDUSTRY_NAME))
+        .and_then(|l| origin_host(&l)?.split_once('.').map(|(_, d)| d.to_owned()));
+    let domains = [industry.as_deref(), front];
+    let login = front.map(|d| format!("https://{LOGIN_NAME}.{d}"));
+    let mut out = Vec::new();
+    for (name, a) in annexes {
+        if registry.spec(name).map(|s| s.plant) != Some(view::annex::Plant::Own) {
+            continue;
+        }
+        // A url with no host is refused where the entry is read.
+        let Some(host) = origin_host(&a.url) else {
+            continue;
+        };
+        let entry = format!("industry.toml: annex {name:?} url {:?}", a.url);
+        // A browser reads a host whose last label is a number as an IPv4
+        // address, and one address has many spellings. Each starts with a
+        // digit, and no public domain's last label does.
+        if host
+            .rsplit('.')
+            .next()
+            .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            out.push(format!("{entry} is on an address; an annex needs a name"));
+            continue;
+        }
+        let others = annexes
+            .iter()
+            .filter(|(other, _)| *other != name)
+            .map(|(_, b)| b.url.as_str());
+        if let Some(other) = landing
+            .into_iter()
+            .chain(login.as_deref())
+            .chain(others)
+            .find(|other| origin_host(other) == Some(host))
+        {
+            out.push(format!(
+                "{entry} is on the host of {other:?}; an annex needs a host of its own"
+            ));
+            continue;
+        }
+        let under =
+            |d: &&str| host == *d || host.strip_suffix(*d).is_some_and(|h| h.ends_with('.'));
+        if let Some(d) = domains
+            .into_iter()
+            .flatten()
+            .filter(under)
+            .max_by_key(|d| d.len())
+            && host != format!("{name}.{d}")
+        {
+            out.push(format!(
+                "{entry} is not on {name}.{d}, its own name under {d}: the others there are industry's and its factories'"
+            ));
+        }
+    }
+    out
 }
 
 /// A `[annex.<name>.limits]` over the defaults: the two fields, each
@@ -7078,8 +7398,7 @@ fn annex_limits(
 /// one is written at all), and its plant table, checked here. Obeya runs in a
 /// container industry makes, so its entry needs `listen` and its plant
 /// table, a `[workshop]` that holds the sign-ins it uses and a
-/// `[gateway]` its model calls go through; its url names no default
-/// port, its pool has model servers, its model is in the catalog, and a
+/// `[gateway]` its model calls go through; its pool has model servers, its model is in the catalog, and a
 /// pin is no older than [`OBEYA_LOWEST`]. The section is what its
 /// `config.json` is written from, as 2.0's `[obeya]` was.
 fn obeya(
@@ -7105,12 +7424,6 @@ fn obeya(
     if !listen_written {
         problems.push(format!(
             "industry.toml: {entry} needs listen: where Obeya listens in the container industry runs"
-        ));
-    }
-    if is_origin(&a.url) && has_default_port(&a.url) {
-        problems.push(format!(
-            "industry.toml: annex {name:?} url {:?} names its scheme's default port: leave the port out",
-            a.url
         ));
     }
     if let Some(r) = &a.release {

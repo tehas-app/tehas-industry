@@ -160,8 +160,8 @@ pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
 const ACTING_APP: &str = "TEHAS_ADAPTER_APP_ID";
 
 /// [`ACTING_APP`] under its name before tehas 2.2, the only one a 2.1
-/// release reads. tehas 2.2 reads it too until 2.3, with a warning on
-/// every call. Industry writes it for a release that does not read the
+/// release reads. tehas 2.2 and later still read it too, with a warning
+/// on every call. Industry writes it for a release that does not read the
 /// new name, and drops the factory's own line as it does the new one.
 const ACTING_APP_2_1: &str = "TEHAS_GITHUB_APP_ID";
 
@@ -204,10 +204,10 @@ pub struct Pushed<'a> {
     /// The factory's own `cycles`, when it names them: its
     /// `TEHAS_SLICE_CONTAINERS`, so each sandbox gets its `cycle_memory`.
     pub slice_containers: Option<u32>,
-    /// The plugin lines from industry's list and the factory's record
+    /// The plugin lines from industry's list, by what is on for the factory
     /// ([`Settings::plugin_lines`](crate::Settings::plugin_lines)):
-    /// `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`, and a grants and origins
-    /// line per plugin the record holds. Each value is one word or more,
+    /// `TEHAS_PLUGINS`, and a grants and origins
+    /// line per plugin that has them. Each value is one word or more,
     /// so the block writes them quoted: tehas reads the file as shell.
     pub plugins: &'a [(String, String)],
     /// The factory's upstream for the gateway's adapter listener, the four
@@ -287,7 +287,7 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {
     // hold words parted by single spaces, so each is quoted: tehas
     // sources the file as shell.
     if !add.plugins.is_empty() {
-        out.push_str("# Set by industry from its plugin list and the record.\n");
+        out.push_str("# Set by industry from its plugin list.\n");
         for (name, value) in add.plugins {
             out.push_str(&format!("{name}=\"{value}\"\n"));
         }

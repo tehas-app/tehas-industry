@@ -11,7 +11,7 @@
 //!   terminal: with one, a group of its own would be a background job,
 //!   stopped at its first read of the terminal and past the reach of the
 //!   Ctrl-C the terminal sends its foreground group, so its bound then ends
-//!   the child alone ([`Kill::Group`]);
+//!   the child alone, or the group it made for itself ([`Kill::Group`]);
 //! - only a child still running at the bound has its group killed: the
 //!   child's pid names the group only until it is reaped, and after that
 //!   it may name another group.
@@ -21,6 +21,7 @@
 //! And [`missing_fence`], what a process's own status says of the fence a
 //! program it starts runs under.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -71,7 +72,8 @@ pub enum Kill {
     /// The child and everything it started, for a script: when there is no
     /// terminal it runs in a process group of its own, and the whole group
     /// is killed at the bound; with a terminal the child stays in the
-    /// caller's group and the bound ends it alone.
+    /// caller's group and the bound ends it alone, unless it made itself
+    /// the leader of a group: that one is ended whole.
     Group,
 }
 
@@ -179,8 +181,24 @@ pub fn run(
     kill: Kill,
     out: Out,
 ) -> Result<Ran, Fail> {
+    run_while(name, command, input, bound, &|| None, kill, out)
+}
+
+/// [`run`] for a caller that may be told to end while the program runs:
+/// `left` says how long is left then, None while nothing was told. It is asked
+/// about once a second, and what it says ends the run when that is before
+/// `bound`, as the bound does.
+pub fn run_while(
+    name: &str,
+    command: &mut Command,
+    input: Option<&[u8]>,
+    bound: Duration,
+    left: &dyn Fn() -> Option<Duration>,
+    kill: Kill,
+    out: Out,
+) -> Result<Ran, Fail> {
     let grouped = kill == Kill::Group && !on_a_terminal();
-    run_with_group(name, command, input, bound, kill, out, grouped)
+    run_grouped(name, command, input, (bound, left), kill, out, grouped)
 }
 
 /// The run behind [`run`], with the tty question answered instead of
@@ -200,7 +218,64 @@ pub fn run_with_group(
     out: Out,
     grouped: bool,
 ) -> Result<Ran, Fail> {
-    let began = Instant::now();
+    run_grouped(name, command, input, (bound, &|| None), kill, out, grouped)
+}
+
+/// When a run is ended: at its bound, or sooner when `left` says so meanwhile.
+struct End<'a> {
+    began: Instant,
+    bound: Duration,
+    /// How long after `began` it ends as `left` last said.
+    sooner: Cell<Duration>,
+    left: &'a dyn Fn() -> Option<Duration>,
+    asked: Cell<Option<Instant>>,
+}
+
+impl End<'_> {
+    /// How often `left` is asked.
+    const ASK: Duration = Duration::from_secs(1);
+
+    fn at(&self) -> Instant {
+        let asked = self.asked.get();
+        if asked.is_none_or(|at| at.elapsed() >= End::ASK) {
+            self.asked.set(Some(Instant::now()));
+            if let Some(left) = (self.left)() {
+                let sooner = self.began.elapsed() + left;
+                self.sooner.set(sooner.min(self.sooner.get()));
+            }
+        }
+        self.began + self.sooner.get()
+    }
+
+    /// The time it had, as [`no_answer`] says it: in whole seconds where it is
+    /// not the bound.
+    fn had(&self) -> Duration {
+        let had = self.sooner.get();
+        if had < self.bound && had.as_secs() > 0 {
+            Duration::from_secs(had.as_secs())
+        } else {
+            had
+        }
+    }
+}
+
+fn run_grouped(
+    name: &str,
+    command: &mut Command,
+    input: Option<&[u8]>,
+    (bound, left): (Duration, &dyn Fn() -> Option<Duration>),
+    kill: Kill,
+    out: Out,
+    grouped: bool,
+) -> Result<Ran, Fail> {
+    let end = End {
+        began: Instant::now(),
+        bound,
+        sooner: Cell::new(bound),
+        left,
+        asked: Cell::new(None),
+    };
+    let until = || end.at();
     command.stdin(if input.is_some() {
         Stdio::piped()
     } else {
@@ -208,6 +283,8 @@ pub fn run_with_group(
     });
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let group = grouped && kill == Kill::Group;
+    // A child can also have made itself the leader of one, as `timeout` does.
+    let ends_group = |child: &Child| group || kill == Kill::Group && leads_a_group(child);
     if group {
         command.process_group(0);
     }
@@ -253,14 +330,14 @@ pub fn run_with_group(
         Out::LastLine => vec![Some(show(child.stdout.take(), io::stdout()))],
         Out::Capture(_) => Vec::new(),
     };
-    let left = || bound.saturating_sub(began.elapsed());
+    let left = || until().saturating_duration_since(Instant::now());
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             // Past the cap there is no answer to wait for: end the command
             // now, and give on nothing of what was read.
             Ok(None) if let Some(fail) = too_long() => {
-                if group {
+                if ends_group(&child) {
                     end_group(&child);
                 }
                 let _ = child.kill();
@@ -273,7 +350,7 @@ pub fn run_with_group(
                 // leads it: children outliving the child is what the bound
                 // must not leave behind. The readers are given a grace to
                 // end, and what they kept is what the run reports.
-                if group {
+                if ends_group(&child) {
                     end_group(&child);
                 }
                 let _ = child.kill();
@@ -281,7 +358,7 @@ pub fn run_with_group(
                 let (stdout, stderr, last_line) =
                     kept(&mut captured, &mut last_line, Instant::now() + READER_GRACE);
                 return Err(Fail {
-                    why: no_answer(name, bound),
+                    why: no_answer(name, end.had()),
                     timed_out: true,
                     kind: io::ErrorKind::TimedOut,
                     stdout,
@@ -309,11 +386,11 @@ pub fn run_with_group(
     // id may name another group. What it started can still hold its output
     // open: the readers have what is left of the bound, and past it the run
     // has no answer.
-    let until = began + bound;
     // What was shown is no answer, so a program it left behind that holds the
     // output open is waited for a moment alone.
     for lines in &mut shown {
-        let _ = finished_by(lines, until.min(Instant::now() + READER_GRACE));
+        let grace = Instant::now() + READER_GRACE;
+        let _ = finished_by(lines, || until().min(grace));
     }
     match (&mut captured, &mut last_line) {
         (Some((o, e)), _) => {
@@ -325,7 +402,7 @@ pub fn run_with_group(
             if !ended {
                 let (stdout, stderr) = (take(&o.bytes), take(&e.bytes));
                 return Err(Fail {
-                    why: no_answer(name, bound),
+                    why: no_answer(name, end.had()),
                     timed_out: true,
                     kind: io::ErrorKind::TimedOut,
                     stdout,
@@ -367,7 +444,7 @@ pub fn run_with_group(
                 }
                 None => {
                     return Err(Fail {
-                        why: no_answer(name, bound),
+                        why: no_answer(name, end.had()),
                         timed_out: true,
                         kind: io::ErrorKind::TimedOut,
                         stdout: Vec::new(),
@@ -415,7 +492,7 @@ pub fn run_with_group(
 /// breaks the pipe, and its exit status is then the answer.
 fn write_failed(
     wrote: Option<thread::JoinHandle<io::Result<()>>>,
-    until: Instant,
+    until: impl Fn() -> Instant,
     status: &ExitStatus,
 ) -> Option<io::Error> {
     if !status.success() {
@@ -433,6 +510,14 @@ fn write_failed(
 /// key, a passphrase or a password, even with no standard input.
 fn on_a_terminal() -> bool {
     std::fs::File::open("/dev/tty").is_ok()
+}
+
+/// Whether the child, not reaped yet, leads a process group.
+fn leads_a_group(child: &Child) -> bool {
+    i32::try_from(child.id()).is_ok_and(|id| {
+        let id = nix::unistd::Pid::from_raw(id);
+        nix::unistd::getpgid(Some(id)) == Ok(id)
+    })
 }
 
 /// Kills the group the child leads: the child and everything it started.
@@ -513,28 +598,28 @@ fn kept(
 ) -> (Vec<u8>, Vec<u8>, Option<String>) {
     let (stdout, stderr) = match captured {
         Some((o, e)) => {
-            let _ = finished_by(&mut o.handle, grace);
-            let _ = finished_by(&mut e.handle, grace);
+            let _ = finished_by(&mut o.handle, || grace);
+            let _ = finished_by(&mut e.handle, || grace);
             (take(&o.bytes), take(&e.bytes))
         }
         None => (Vec::new(), Vec::new()),
     };
-    let last = finished_by(last_line, grace)
+    let last = finished_by(last_line, || grace)
         .and_then(|joined| joined.ok())
         .and_then(|said| said.ok())
         .flatten();
     (stdout, stderr, last)
 }
 
-/// What the thread `h` returned, if it ends by `until`; past that it is
-/// left to end on its own.
+/// What the thread `h` returned, if it ends by `until`, asked again while it
+/// runs; past that it is left to end on its own.
 fn finished_by<T>(
     h: &mut Option<thread::JoinHandle<T>>,
-    until: Instant,
+    until: impl Fn() -> Instant,
 ) -> Option<thread::Result<T>> {
     let alive = h.as_ref()?;
     while !alive.is_finished() {
-        if Instant::now() >= until {
+        if Instant::now() >= until() {
             return None;
         }
         thread::sleep(POLL);

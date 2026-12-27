@@ -240,15 +240,7 @@ pub fn load_settings_each(l: &Layout, repo: &Path) -> Result<Loaded, Problems> {
     loaded(l, repo, settings::load_each)
 }
 
-/// The effective user of the process `status` (`/proc/self/status`)
-/// describes, when it names one.
-pub fn effective_uid(status: &str) -> Option<u32> {
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("Uid:"))
-        .and_then(|u| u.split_whitespace().nth(1))
-        .and_then(|u| u.parse().ok())
-}
+pub use files::effective_uid;
 
 /// A name for each copy this process makes, so two loads never share one.
 static COPIES: AtomicUsize = AtomicUsize::new(0);

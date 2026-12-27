@@ -67,10 +67,9 @@ fn each_fenced_user_reaches_its_own_addresses_and_ports_alone() {
     run(&f, &w).unwrap();
     let text = f.input_of(FENCE).expect("the fence is written");
     assert_eq!(
-        chain(&text, 991),
+        chain(&text, 3001),
         [
             "ip daddr 127.0.0.1 tcp dport 47810 accept",
-            "ip daddr 127.0.0.1 tcp dport 8490 accept",
             "ip daddr 192.0.2.1 tcp dport 80 accept",
             "counter reject",
         ]
@@ -83,7 +82,7 @@ fn each_fenced_user_reaches_its_own_addresses_and_ports_alone() {
         );
     }
     assert!(text.contains("type filter hook output priority 0; policy accept;"));
-    assert_eq!(text.matches(" jump ").count(), 4, "{text}");
+    assert_eq!(text.matches(" jump ").count(), 6, "{text}");
     position(&f.ran(), &format!("put workshop:{FENCE} root:root 0644"));
 }
 
@@ -102,7 +101,7 @@ fn a_connection_without_a_user_is_refused_after_the_users_chains() {
         .skip_while(|l| *l != "chain out {")
         .collect();
     assert!(
-        out[2..6].iter().all(|l| l.contains(" jump uid-")),
+        out[2..8].iter().all(|l| l.contains(" jump uid-")),
         "{out:#?}"
     );
     let last = [
@@ -111,7 +110,7 @@ fn a_connection_without_a_user_is_refused_after_the_users_chains() {
         "}",
         "}",
     ];
-    assert_eq!(out[6..], last);
+    assert_eq!(out[8..], last);
 }
 
 /// nft reads one closing brace on a line, and a second load of the same file
@@ -138,7 +137,11 @@ fn the_file_loads_over_itself_with_one_brace_on_a_line() {
     };
     assert!(ran.status.success(), "{ran:?}");
     let listed = String::from_utf8_lossy(&ran.stdout).into_owned();
-    assert_eq!(listed.matches("meta skuid 991 jump").count(), 1, "{listed}");
+    assert_eq!(
+        listed.matches("meta skuid 3001 jump").count(),
+        1,
+        "{listed}"
+    );
 }
 
 /// `text` loaded twice and listed by the real nft, in a network namespace
@@ -156,6 +159,144 @@ fn loaded_in_a_namespace(text: &str) -> Option<std::process::Output> {
     };
     unshare("PATH=$PATH:/usr/sbin nft list tables").filter(|o| o.status.success())?;
     unshare("PATH=$PATH:/usr/sbin; nft -f \"$1\" && nft -f \"$1\" && nft list ruleset")
+}
+
+/// Tells the test below what it is when it runs again: the one that listens at
+/// this address, or the one that asks it.
+const LISTENS_AT: &str = "INDUSTRY_TEST_FENCE_LISTENS_AT";
+const ASKS_AT: &str = "INDUSTRY_TEST_FENCE_ASKS_AT";
+/// The address of the one that listens in a namespace of its own.
+const BESIDE: &str = "192.0.2.9";
+
+/// Loads the fence `$1` in a namespace with a second one beside it, where the
+/// program `$3` listens at `$2`, and runs `$3` to ask it. The two have a cable of
+/// their own. What the listener answers there goes through no fence, as in the
+/// container, where the workshop's user has no chain.
+const TWO_NAMESPACES: &str = r#"
+PATH=$PATH:/usr/sbin; set -eu; fence=$1 at=$2; shift 2
+ip link set lo up
+INDUSTRY_TEST_FENCE_LISTENS_AT=$at unshare -n sh -c '
+    until ip link set beside up 2>/dev/null; do sleep 0.02; done
+    ip addr add "$0/24" dev beside; exec "$@"' "$at" "$@" >&2 &
+other=$!; trap 'kill $other' EXIT
+until [ "$(readlink /proc/$other/ns/net)" != "$(readlink /proc/$/ns/net)" ]; do sleep 0.02; done
+ip link add here type veth peer name beside netns $other
+ip addr add 192.0.2.8/24 dev here; ip link set here up
+nft -f "$fence"
+INDUSTRY_TEST_FENCE_ASKS_AT=$at "$@"
+"#;
+
+/// The annexes' port of the workshop with the fence up, on the real nft. A user
+/// with no chain gets through and is answered, also where the answers go through
+/// the fence: that is Caddy's case and the program's. The sessions' user reaches
+/// the models' relay, and neither the people's address nor the port. Each namespace has one user, root, so
+/// for this the sessions' chain is made root's, and the listener, whose user has
+/// no chain, is in a namespace beside.
+#[test]
+fn the_annexes_port_is_open_to_all_but_the_fenced() {
+    use std::process::Command;
+    if let Ok(at) = std::env::var(LISTENS_AT) {
+        return listens(&at, true);
+    }
+    if let Ok(at) = std::env::var(ASKS_AT) {
+        return asks(&at);
+    }
+    let w = full_world();
+    let f = made_anew(&w);
+    let on = service_containers::workshop::ServedBy::Program;
+    crate::program::run_served_by(on, &f, &w).unwrap();
+    let text = f.input_of(FENCE).unwrap();
+    assert!(!text.contains("811"), "the fence names the port: {text}");
+    // The kernel's `reject` is a module, as above.
+    let text = text.replace("counter reject", "counter drop");
+    let relay = "ip daddr 127.0.0.1 tcp dport 47810 accept";
+    assert_eq!(text.matches("meta skuid 3001 jump").count(), 1, "{text}");
+    assert_eq!(text.matches(relay).count(), 1, "{text}");
+    let both = Path::new("/sys/module/veth").exists() && loaded_in_a_namespace(&text).is_some();
+    if !both {
+        eprintln!("skipped: this machine makes no network namespace for a plain user");
+        return;
+    }
+    let dir = testing::TestDir::new("workshop-fence-port");
+    let file = dir.join("fence.nft");
+    let fenced = text
+        .replace("meta skuid 3001 jump", "meta skuid 0 jump")
+        .replace(relay, &relay.replace("127.0.0.1", BESIDE));
+    let one = "PATH=$PATH:/usr/sbin; ip link set lo up && nft -f \"$1\" && shift 2 && \
+               INDUSTRY_TEST_FENCE_ASKS_AT=127.0.0.1 exec \"$@\"";
+    for (what, script, at, text, others) in [
+        ("no chain, one namespace", one, "127.0.0.1", &text, "open"),
+        ("no chain, two", TWO_NAMESPACES, BESIDE, &text, "open"),
+        ("the sessions'", TWO_NAMESPACES, BESIDE, &fenced, "shut"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let ran = Command::new("unshare")
+            .args(["-U", "-r", "-n", "sh", "-c", script, "sh"])
+            .arg(&file)
+            .arg(at)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("workshop::fence::the_annexes_port_is_open_to_all_but_the_fenced")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{what}: {ran:?}");
+        let asked = format!("relay open, 8490 {others}, 811 {others}\n");
+        assert!(said.contains(&asked), "{what}: {said}");
+    }
+}
+
+/// The ports of the relay, of the people's address and of the annexes.
+const PORTS: [u16; 3] = [47810, 8490, settings::bridge::ANNEXES_PORT];
+
+/// Answers at each of [`PORTS`] of `at`, until its process ends where it
+/// `stays`.
+fn listens(at: &str, stays: bool) {
+    use std::io::Write;
+    let all = PORTS.map(|port| {
+        let listener = std::net::TcpListener::bind((at, port)).unwrap();
+        std::thread::spawn(move || {
+            for asked in listener.incoming() {
+                asked.unwrap().write_all(b"yes").unwrap();
+            }
+        })
+    });
+    if stays {
+        for thread in all {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Asks each and prints which is open. Shut is no answer in two seconds, which
+/// a port that nobody listens at is not: that one refuses.
+fn asks(at: &str) {
+    use std::io::{ErrorKind, Read};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::{Duration, Instant};
+    if at == "127.0.0.1" {
+        listens(at, false);
+    }
+    let begun = Instant::now();
+    let open = |port| {
+        let at = SocketAddr::new(at.parse().unwrap(), port);
+        loop {
+            match TcpStream::connect_timeout(&at, Duration::from_secs(2)) {
+                Ok(mut asked) => {
+                    let mut said = String::new();
+                    asked.read_to_string(&mut said).unwrap();
+                    assert_eq!(said, "yes", "{port}");
+                    return "open";
+                }
+                // The one that listens may not be there yet.
+                Err(e) if e.kind() == ErrorKind::TimedOut => return "shut",
+                Err(e) if begun.elapsed() > Duration::from_secs(20) => panic!("{port}: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    };
+    let [relay, people, annexes] = PORTS.map(open);
+    println!("relay {relay}, 8490 {people}, 811 {annexes}");
 }
 
 /// The fence is loaded and seen to hold before a session or an adapter host
@@ -179,9 +320,9 @@ fn the_fence_is_up_before_what_starts_behind_it() {
         assert!(at(&before) < load, "{before}: {ran:#?}");
     }
     let agent =
-        at("as workshop-agent in /: /usr/local/bin/industry-workshop fence --refused 192.0.2.1");
+        at("as mill-96de3724 in /: /usr/local/bin/industry-workshop fence --refused 192.0.2.1");
     assert!(load < agent, "{ran:#?}");
-    assert!(agent < at("systemctl restart industry-agent.socket"));
+    assert!(agent < at("systemctl restart industry-agent-96de3724.socket"));
     for r in [WEB, API, SETTINGS] {
         let user = format!("as tehas-ad-{} ", id(r));
         let probed = ran
@@ -210,7 +351,7 @@ fn a_fence_that_does_not_hold_starts_no_session() {
     position(&ran, LOAD);
     assert!(
         !ran.iter()
-            .any(|l| l.contains("industry-agent.socket") && l.contains("systemctl"))
+            .any(|l| l.contains("industry-agent-96de3724.socket") && l.contains("systemctl"))
     );
     assert!(
         !ran.iter()
@@ -220,6 +361,8 @@ fn a_fence_that_does_not_hold_starts_no_session() {
 
 /// Nothing changed on the host, and the container's table is gone: the next
 /// run loads it again, before the socket, and the one after changes nothing.
+/// With the program in the people's address the run also asks, each time, whether
+/// the users are apart, which writes nothing: that one line and no other.
 #[test]
 fn a_run_with_nothing_new_still_looks_at_the_live_fence() {
     let w = rows_world();
@@ -227,14 +370,15 @@ fn a_run_with_nothing_new_still_looks_at_the_live_fence() {
     run(&one, &w).unwrap();
     let two = next(&one, &w);
     run(&two, &w).unwrap();
-    assert!(two.ran().is_empty(), "{:#?}", two.ran());
-    for user in ["workshop-agent".to_owned(), format!("tehas-ad-{}", id(API))] {
+    changed_nothing(&two.ran());
+    for user in ["mill-96de3724".to_owned(), format!("tehas-ad-{}", id(API))] {
         let gone = next(&one, &w);
         gone.answer(&[&format!("exec workshop as {user} "), PROBE], 78, "");
         run(&gone, &w).unwrap();
         let ran = gone.ran();
         assert!(
-            position(&ran, LOAD) < position(&ran, "systemctl restart industry-agent.socket"),
+            position(&ran, LOAD)
+                < position(&ran, "systemctl restart industry-agent-96de3724.socket"),
             "{user}: {ran:#?}"
         );
     }
@@ -266,6 +410,8 @@ fn without_nftables_a_run_stops_before_it_changes_anything() {
 
 /// The names of the factories' records stand in the container's own hosts
 /// file, in a block of their own. What else stands there is kept.
+/// With the program in the people's address the run also asks, each time, whether
+/// the users are apart, which writes nothing: that one line and no other.
 #[test]
 fn the_factories_names_stand_in_the_containers_hosts_file() {
     let w = full_world();
@@ -289,7 +435,7 @@ fn the_factories_names_stand_in_the_containers_hosts_file() {
 
     let again = standing_after(&f, &w);
     run(&again, &w).unwrap();
-    assert!(again.ran().is_empty(), "{:#?}", again.ran());
+    changed_nothing(&again.ran());
 
     let edited = standing_after(&f, &w);
     edited.seed(ON, "/etc/hosts", "127.0.0.1 localhost\n10 kept\n");
@@ -330,7 +476,7 @@ fn records_that_are_elsewhere_are_named_and_the_fence_stays_shut() {
         assert!(line.contains("MW_MCP_URL in factories/acme-web/millwright.env"));
         assert_eq!(f.input_of(FENCE), one.input_of(FENCE), "{why}");
         assert_eq!(f.input_of("put workshop:/etc/hosts"), None, "{why}");
-        position(&f.ran(), "systemctl restart industry-agent.socket");
+        position(&f.ran(), "systemctl restart industry-agent-96de3724.socket");
     }
 }
 
@@ -355,7 +501,7 @@ fn the_names_and_the_rules_follow_the_bridge_in_one_run() {
     let hosts = f.input_of("put workshop:/etc/hosts").unwrap();
     assert!(hosts.contains(&format!("192.0.2.254 {NAME}\n")), "{hosts}");
     assert!(!hosts.contains(&format!("192.0.2.1 {NAME}")), "{hosts}");
-    let rules = chain(&f.input_of(FENCE).unwrap(), 991);
+    let rules = chain(&f.input_of(FENCE).unwrap(), 3001);
     let front = "ip daddr 192.0.2.254 tcp dport 80 accept";
     assert!(rules.iter().any(|l| l == front), "{rules:#?}");
     let probe = "fence --refused 192.0.2.254";
@@ -598,12 +744,8 @@ fn the_fences_unit_is_early_and_needs_nft_alone() {
     orders("Before=", "network-pre.target");
     orders("Before=", "sysinit.target");
     assert_eq!(unit.iter().filter(|l| l.starts_with("Exec")).count(), 1);
-    let before = unit.iter().find(|l| l.starts_with("Before=")).unwrap();
-    assert!(
-        before
-            .split(['=', ' '])
-            .any(|u| u == "industry-agent.socket")
-    );
+    let socket = lines("industry-agent.socket");
+    assert!(socket.iter().any(|l| l == "After=industry-fence.service"));
     for name in ["industry-agent@.service", "industry-adapter@.service"] {
         let unit = lines(name);
         for key in ["After=", "Wants="] {
@@ -629,7 +771,7 @@ fn what_starts_behind_the_fence_asks_it_first() {
     }
     let agent = lines("industry-agent@.service");
     let start = agent.iter().find(|l| l.starts_with("ExecStart=")).unwrap();
-    assert!(start.ends_with(" --refused @BRIDGE@"), "{start}");
+    assert!(start.contains(" --refused @BRIDGE@"), "{start}");
     for name in ["industry-adapter@.service", "industry-agent@.service"] {
         let unit = lines(name);
         for hidden in ["-/run/systemd/resolve", "-/run/dbus"] {
@@ -645,6 +787,49 @@ fn what_starts_behind_the_fence_asks_it_first() {
         "RestrictNamespaces=yes",
     ] {
         assert!(agent.iter().any(|l| l == line), "{line}");
+    }
+}
+
+/// The relay opens no socket of the system bus, and none of the resolver
+/// where the gateway's URL has an address. One by name is asked of it.
+#[test]
+fn the_relay_opens_the_resolver_for_a_name_alone() {
+    let hidden = |gateway: &str| {
+        let origin = "https://github.com";
+        let units = service_containers::workshop::workshop_units(
+            "/settings",
+            gateway,
+            origin,
+            "192.0.2.1".parse().unwrap(),
+            &[],
+        );
+        let relay = units
+            .into_iter()
+            .find(|(n, _)| n == "industry-workshop-relay.service");
+        let text = relay.unwrap().1;
+        let said = text.lines().filter(|l| l.starts_with("InaccessiblePaths="));
+        said.map(str::to_owned).collect::<Vec<_>>()
+    };
+    for gateway in [
+        "http://192.0.2.1:8480",
+        "http://192.0.2.1",
+        "https://192.0.2.1:8480/gateway",
+        "http://[2001:db8::1]:8480",
+        "http://[2001:db8::1]",
+    ] {
+        let both = ["InaccessiblePaths=-/run/dbus -/run/systemd/resolve"];
+        assert_eq!(hidden(gateway), both, "{gateway}");
+    }
+    for gateway in [
+        "http://gateway.example.org:8480",
+        "https://gateway.example.org",
+        "http://192.0.2.1.example.org:8480/x",
+    ] {
+        assert_eq!(
+            hidden(gateway),
+            ["InaccessiblePaths=-/run/dbus"],
+            "{gateway}"
+        );
     }
 }
 
@@ -685,5 +870,18 @@ fn a_setting_the_image_undoes_is_said_again_in_the_drop_in() {
             assert!(again.contains(line), "{name}: {line}");
         }
     }
-    assert_eq!(units, 3, "the agent's, the adapter hosts' and the relay's");
+    assert_eq!(
+        units, 4,
+        "the agent's, the adapter hosts', the relay's and the program's"
+    );
+}
+
+/// The namespaces a session may not make are said in the unit's drop-in too,
+/// so that no drop-in of another's takes the line back.
+#[test]
+fn the_sessions_drop_in_says_the_namespaces_again() {
+    let line = "RestrictNamespaces=yes".to_owned();
+    for name in ["industry-agent@.service", "zzzz-agent.conf"] {
+        assert!(lines(name).contains(&line), "{name}: {line}");
+    }
 }

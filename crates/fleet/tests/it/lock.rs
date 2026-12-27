@@ -43,12 +43,7 @@ fn the_lock_lives_in_the_fleet_state_directory_under_the_root() {
 #[test]
 fn its_name_is_apart_from_the_other_locks() {
     assert_eq!(LOCK, "fleet.lock");
-    for other in [
-        "loop.lock",
-        "archive.lock",
-        "millwright.lock",
-        "history.lock",
-    ] {
+    for other in ["loop.lock", "archive.lock", "millwright.lock"] {
         assert_ne!(LOCK, other);
     }
     // And its directory sits in the same state tree as the loop's and

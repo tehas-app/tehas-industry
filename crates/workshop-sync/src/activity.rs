@@ -3,14 +3,16 @@
 //! edit, a block, a comment, a decision), read from its memory. The chat's
 //! own lines are not here: talk is not an action.
 //!
-//! This is the read: it touches the file. The panel is drawn by
-//! `activity_panel`, purely, with the clock passed in.
+//! This is the read: it touches the file. The panel is the Interface's,
+//! drawn from what this keeps.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, params};
+
+use crate::failure::{Failure, FailureKind, ReadError};
 
 /// How many actions each view shows: the whole industry's and each
 /// factory's.
@@ -45,22 +47,24 @@ pub fn memory_path(home: &Path) -> PathBuf {
 
 /// The last `LATEST` actions of each of `factories` in the memory at `path`.
 /// A memory that is not there yet, or has no actions table yet, has no
-/// actions. Factories not in `factories` are left out: one memory serves
-/// every factory millwright has worked on, here or by hand elsewhere.
+/// actions. Factories not in `factories` are left out: a factory's sessions
+/// have a memory of their own, but one that somebody keeps by hand serves every
+/// factory they worked on.
 ///
 /// The memory is the agent sessions' file, in a folder of the agent's: a
 /// link in its place is an error and is never followed, so it reads no
 /// file of the workshop's as the memory.
-pub fn read(path: &Path, factories: &BTreeSet<String>) -> Result<Vec<Act>, String> {
+pub fn read(path: &Path, factories: &BTreeSet<String>) -> Result<Vec<Act>, ReadError> {
+    let other = |why| Err(ReadError::new(FailureKind::Other, why));
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => return other(format!("{}: {e}", path.display())),
         Ok(m) if !m.file_type().is_file() => {
-            return Err(format!("{}: not a plain file", path.display()));
+            return other(format!("{}: not a plain file", path.display()));
         }
         Ok(_) => {}
     }
-    let err = |e: rusqlite::Error| format!("{}: {e}", path.display());
+    let err = |e: rusqlite::Error| ReadError::new(kind(&e), format!("{}: {e}", path.display()));
     let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -111,28 +115,38 @@ pub fn read(path: &Path, factories: &BTreeSet<String>) -> Result<Vec<Act>, Strin
     Ok(out)
 }
 
+/// What SQLite's `e` was, for the page.
+fn kind(e: &rusqlite::Error) -> FailureKind {
+    use rusqlite::Error;
+    match e {
+        Error::SqliteFailure(e, _) => match e.code {
+            ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => FailureKind::Locked,
+            ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase => FailureKind::Unreadable,
+            _ => FailureKind::Other,
+        },
+        // The queries are fixed, so one that does not fit met an actions
+        // table of another form. The rest are a value of another type than
+        // its column's, or text that is none.
+        Error::SqlInputError { .. }
+        | Error::InvalidColumnType(..)
+        | Error::FromSqlConversionFailure(..)
+        | Error::IntegralValueOutOfRange(..)
+        | Error::Utf8Error(..) => FailureKind::Unreadable,
+        _ => FailureKind::Other,
+    }
+}
+
 /// Whether `a` changed something, and so belongs on the panel.
 pub fn is_action(a: &Act) -> bool {
     !NOT_ACTIONS.contains(&a.verb.to_lowercase().as_str())
 }
 
-/// The newest `LATEST` of `acts`, of `factory` alone when given, newest
-/// first.
-pub fn latest<'a>(acts: &'a [Act], factory: Option<&str>) -> Vec<&'a Act> {
-    let mut picked: Vec<&Act> = acts
-        .iter()
-        .filter(|a| is_action(a) && factory.is_none_or(|f| a.factory == f))
-        .collect();
-    picked.sort_by_key(|a| std::cmp::Reverse((a.at, a.seq)));
-    picked.truncate(LATEST as usize);
-    picked
-}
-
 /// What the page has of the memory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
-    /// The last read that worked; None before the first.
-    pub acts: Option<Vec<Act>>,
-    /// Why the last read failed, when it did. The last good one stays.
-    pub failed: Option<String>,
+    /// The last read that worked, and when, by the server's clock; None
+    /// before the first.
+    pub last: Option<(Vec<Act>, i64)>,
+    /// The last read, when it failed. The last good one stays.
+    pub failed: Option<Failure>,
 }

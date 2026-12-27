@@ -116,15 +116,10 @@ pub struct Answer {
     /// {"input": 1200, "output": 300}}}`. There is one key at the top because
     /// `usage_db::answer_at` answers for one factory only (`gate::parse`), and
     /// the key names it: a reader that kept the whole answer has to say which
-    /// factory's rows it is taking, so a factory's card cannot be drawn from
-    /// another's. `workshop`'s `usage::narrow` drops that outer key when it
-    /// narrows an answer to one factory, and what is left — the object of
-    /// issue numbers, `{"101": {"input": 1200, "output": 300}}` — is exactly
-    /// what `achievements::read_tokens` reads, so a card is built from the
-    /// narrowed answer and never from the mesh's. An issue with nothing
-    /// recorded is no key, which an Achievements card shows as no tokens line
-    /// rather than a 0. A person's work is never in it: their tokens count
-    /// toward their project and no ticket.
+    /// factory's rows it is taking, so no factory's queue shows another's
+    /// tokens. An issue with nothing recorded is no key, which a reader shows
+    /// as not known rather than as a 0. A person's work is never in it: their
+    /// tokens count toward their project and no ticket.
     #[serde(default)]
     pub by_issue: BTreeMap<String, BTreeMap<u64, IssueTokens>>,
     pub unreadable: u64,

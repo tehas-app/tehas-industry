@@ -340,7 +340,32 @@ pub fn end_app(facts: &AppFacts) -> Item {
             ),
         ),
         ("here".to_string(), Item::Bool(facts.here)),
+        (
+            "container-words".to_string(),
+            Item::Bool(facts.container_words),
+        ),
     ])
+}
+
+/// The member of [`end_app_whole`] that names what the upstream knows.
+const KNOWS: &str = "knows";
+
+/// [`end_app`], and what the upstream knows beside it: for the console's
+/// socket alone, whose update asks it. No other caller is told.
+pub fn end_app_whole(facts: &AppFacts) -> Item {
+    let end = end_app(facts);
+    let (Some(knows), Item::Map(mut members)) = (&facts.knows, end.clone()) else {
+        return end;
+    };
+    let text = |k: &str, v: &str| (k.to_string(), Item::Text(v.to_string()));
+    members.push((
+        KNOWS.to_string(),
+        Item::Map(vec![
+            text("release", &knows.release),
+            text("operations", &knows.operations),
+        ]),
+    ));
+    Item::Map(members)
 }
 
 /// The App's facts as the caller reads them back. The App's own account
@@ -365,6 +390,16 @@ pub fn of_app(item: &Item) -> Option<AppFacts> {
         .collect();
     let mut facts = AppFacts::new(account, grants, on);
     facts.here = of_bool(item.get("here")?)?;
+    // A host of an earlier release names no such member.
+    facts.container_words = item
+        .get("container-words")
+        .is_some_and(|i| of_bool(i) == Some(true));
+    facts.knows = item.get(KNOWS).and_then(|k| {
+        Some(p::Knows::new(
+            k.get("release")?.text()?.to_string(),
+            k.get("operations")?.text()?.to_string(),
+        ))
+    });
     Some(facts)
 }
 
@@ -801,6 +836,21 @@ impl AdapterCredentials {
     }
 }
 
+/// Whether the upstream of this host knows a container's words: it takes
+/// the scope words `cycle-lend` and `cycle-issues`, which its answer of the
+/// App tells ([`p::read_app`]), so no call is tried for it. For a host that
+/// names an upstream alone: on the direct path no answer tells it, and false
+/// means nothing there. An upstream that does not answer for the App yet is
+/// older than the words. Any other end is not known, and the caller's to
+/// weigh.
+pub fn serves_container_words(creds: &mut dyn p::Credentials) -> Got<bool> {
+    match creds.app() {
+        Ok(facts) => Ok(facts.container_words),
+        Err(Outcome::Refused(p::Refusal::Unsupported)) => Ok(false),
+        Err(why) => Err(why),
+    }
+}
+
 /// The truth of a boolean item, or nothing where it is no boolean.
 fn of_bool(item: &Item) -> Option<bool> {
     match item {
@@ -991,6 +1041,60 @@ mod tests {
         );
     }
 
+    /// A site that answers for its App alone, as it is told to.
+    struct Told(Got<AppFacts>);
+
+    impl Reports for Told {
+        fn take_reports(&mut self) -> Got<Vec<Report>> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl p::Credentials for Told {
+        fn app(&mut self) -> Got<AppFacts> {
+            self.0.clone()
+        }
+        fn is_group(&mut self, _: &Login) -> Got<bool> {
+            panic!("only the App is asked")
+        }
+        fn mint(&mut self, _: Scope) -> Got<Minted> {
+            panic!("only the App is asked")
+        }
+        fn signed_in(&mut self, _: &SignInCode, _: &WebLink) -> Got<SignedIn> {
+            panic!("only the App is asked")
+        }
+        fn app_made(&mut self, _: &SetupCode) -> Got<AppMade> {
+            panic!("only the App is asked")
+        }
+    }
+
+    /// The words are served where the App's answer tells it, and not by a
+    /// gateway whose answer does not or that gives none yet. No other end is
+    /// an answer.
+    #[test]
+    fn the_app_answer_alone_tells_whether_a_containers_words_are_served() {
+        let own = "acme/web";
+        let old = p::read_app(p::APP_ANSWER.as_bytes(), own);
+        let new = p::APP_ANSWER.replacen(
+            '{',
+            r#"{"adapter":{"release":"v2.1.0","operations":"ab12"},"#,
+            1,
+        );
+        let new = p::read_app(new.as_bytes(), own);
+        let served = |got| serves_container_words(&mut Told(got));
+        assert_eq!(served(old), Ok(false));
+        assert_eq!(served(new), Ok(true));
+        let not_yet = Outcome::Refused(p::Refusal::Unsupported);
+        assert_eq!(served(Err(not_yet)), Ok(false));
+        for why in [
+            Outcome::Forbidden,
+            Outcome::SignedOut,
+            Outcome::Unread(p::Unread::Inconsistent),
+        ] {
+            assert_eq!(served(Err(why.clone())), Err(why));
+        }
+    }
+
     #[test]
     fn the_ends_and_the_readings_are_one_shape() {
         let mut account = Account::new(Realm::CodeHost, Login::new("tehas-bot"), AccountKind::Bot);
@@ -1010,6 +1114,20 @@ mod tests {
         );
         assert_eq!(back.on.len(), 1);
         assert!(back.here);
+        assert!(!back.container_words);
+        facts.container_words = true;
+        let told = end_app(&facts);
+        assert!(of_app(&told).unwrap().container_words);
+        // The end of a host that does not name the member.
+        let Item::Map(mut members) = told else {
+            panic!("the facts are a map");
+        };
+        members.retain(|(name, _)| name != "container-words");
+        assert!(!of_app(&Item::Map(members)).unwrap().container_words);
+        // What the upstream knows is told on the one end made for it.
+        facts.knows = Some(p::Knows::new("v2.1.0".into(), "ab12".into()));
+        assert_eq!(of_app(&end_app(&facts)).unwrap().knows, None);
+        assert_eq!(of_app(&end_app_whole(&facts)).unwrap().knows, facts.knows);
 
         let minted = Minted::new(
             a_token(),

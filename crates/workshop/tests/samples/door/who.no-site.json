@@ -1,0 +1,8 @@
+{
+  "status": 503,
+  "body": {
+    "type": "urn:tehas:industry:unavailable",
+    "title": "the workshop does not reach GitHub for this factory",
+    "status": 503
+  }
+}

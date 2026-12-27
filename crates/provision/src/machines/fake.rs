@@ -10,14 +10,14 @@ use std::time::Duration;
 
 use super::{
     ASK_BOUND, Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got,
-    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost,
+    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Limits, MachineHost,
     MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool,
-    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size,
-    Status, Target, UserName, Version, Who,
+    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, Said, Secret,
+    Sent, Service, Size, Status, Target, UserName, Version, Who,
 };
 use super::{
-    LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND,
-    WriteBound,
+    DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND,
+    RESIZE_BOUND, WriteBound, put_bound,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -35,6 +35,10 @@ pub enum Call {
     Resize(Target, Size),
     Nic(Target),
     SetNic(Target, Nic),
+    StopHard(Target),
+    Unplug(Target),
+    PlugIn(Target),
+    Annexes,
     Note(MachineName, Note),
     SetNote(MachineName, Note, String),
     ClearNote(MachineName, Note),
@@ -67,16 +71,16 @@ pub enum Call {
 impl Call {
     pub fn op(&self) -> Op {
         match self {
-            Call::State(_) | Call::Exists(_) => Op::State,
+            Call::State(_) | Call::Exists(_) | Call::Annexes => Op::State,
             Call::Launch(..) => Op::Launch,
             Call::Start(_) => Op::Start,
-            Call::Stop(_) => Op::Stop,
+            Call::Stop(_) | Call::StopHard(_) => Op::Stop,
             Call::Delete(..) => Op::Delete,
             Call::WaitBooted(..) => Op::WaitBooted,
             Call::Limits(_) => Op::Size,
             Call::Resize(..) => Op::Resize,
             Call::Nic(_) => Op::Nic,
-            Call::SetNic(..) => Op::SetNic,
+            Call::SetNic(..) | Call::Unplug(_) | Call::PlugIn(_) => Op::SetNic,
             Call::Note(..) => Op::Note,
             Call::SetNote(..) => Op::SetNote,
             Call::ClearNote(..) => Op::ClearNote,
@@ -143,9 +147,14 @@ pub enum BootStep {
 /// No answer within `op`'s bound, in the words the Incus adapter says it
 /// with: for a write, it may have happened.
 pub fn times_out(op: Op) -> Fault {
-    let Some(b) = write_bound(op) else {
-        return no_answer(op, ASK_BOUND);
-    };
+    match write_bound(op) {
+        Some(b) => bounded_no_answer(op, b),
+        None => no_answer(op, ASK_BOUND),
+    }
+}
+
+/// No answer to `op` within `b`, which it names.
+fn bounded_no_answer(op: Op, b: WriteBound) -> Fault {
     let mut f = no_answer(op, b.within);
     if let Fault::NoAnswer { said, .. } = &mut f {
         *said = Said::new(&b.named(said.text()));
@@ -154,7 +163,7 @@ pub fn times_out(op: Op) -> Fault {
 }
 
 /// The bound of its own the Incus adapter names when `op` gets no answer:
-/// a launch, a resize, a change of the network device and a push name
+/// a launch, a resize, a delete, a change of the network device and a push name
 /// theirs, a program's install its push's, the first of its two, and the
 /// bridge probe (`Op::Reach`) its launch's, the one call of a probe whose
 /// lack of an answer it says; for the probe the adapter puts its own words
@@ -168,6 +177,7 @@ fn write_bound(op: Op) -> Option<WriteBound> {
     match op {
         Op::Launch => Some(LAUNCH_BOUND),
         Op::Resize => Some(RESIZE_BOUND),
+        Op::Delete => Some(DELETE_BOUND),
         Op::SetNic => Some(NIC_BOUND),
         Op::Push => Some(PUSH_BOUND),
         Op::InstallProgram => Some(PROGRAM_PUSH_BOUND),
@@ -194,6 +204,15 @@ fn at_its_bound(f: Fault, run: &Run) -> Fault {
     }
 }
 
+/// A put that gets no answer names its own bound, when it has one, as the
+/// adapter's does.
+fn put_at_its_bound(f: Fault, t: &Target, to: &PutFile) -> Fault {
+    match (f, put_bound(t, &to.owner)) {
+        (Fault::NoAnswer { op, .. }, Some(b)) => bounded_no_answer(op, b),
+        (f, _) => f,
+    }
+}
+
 pub fn refuses(refusal: Refusal) -> Fault {
     Fault::Refused(refusal, Said::new("refused"))
 }
@@ -213,6 +232,8 @@ struct Machine {
     other: Option<String>,
     limits: Limits,
     nic: Option<Nic>,
+    /// Its card is taken out: a device that is none.
+    unplugged: bool,
     notes: BTreeMap<Note, String>,
     users: BTreeMap<UserName, Ids>,
     files: Files,
@@ -308,6 +329,7 @@ impl FakeMachines {
                 other: None,
                 limits: Limits::of(size),
                 nic: None,
+                unplugged: false,
                 notes: BTreeMap::new(),
                 users: BTreeMap::new(),
                 files: BTreeMap::new(),
@@ -614,7 +636,7 @@ impl FakeMachines {
         Target::Factory(m.clone())
     }
 
-    fn ran(&self, t: &Target, run: &Run) -> Got<Ran> {
+    fn ran(&self, t: &Target, run: &Run, input: Option<&[u8]>) -> Got<Ran> {
         self.running(t, |_| Ok(()))?;
         let mut w = self.world();
         let key = (t.clone(), run.who.clone(), run.cmd.clone());
@@ -628,10 +650,8 @@ impl FakeMachines {
         } = &mut *w;
         let ran = ran.or_else(|| {
             let files = &mut machines.get_mut(t)?.files;
-            let stdin = run
-                .stdin
-                .as_ref()
-                .map_or(&[][..], |s| s.expose().as_bytes());
+            let own = run.stdin.as_ref().map(|s| s.expose().as_bytes());
+            let stdin = input.or(own).unwrap_or_default();
             guests.iter().rev().find_map(|g| g(t, run, stdin, files))
         });
         Ok(ran.unwrap_or(Ran {
@@ -715,6 +735,9 @@ impl Machines for FakeMachines {
                 m.limits = Limits::of(spec.size);
                 m.nic = Some(spec.nic);
                 m.users.extend(users.unwrap_or_default());
+                if spec.kind == Kind::Annex {
+                    m.notes.insert(Note::Annex, t.name().to_owned());
+                }
             });
             Ok(())
         })
@@ -806,6 +829,10 @@ impl Machines for FakeMachines {
         self.apply(|| -> Got<OwnNic> {
             self.call(Call::SetNic(t.clone(), *nic))?;
             self.there(t, |m| {
+                if m.unplugged {
+                    let why = said(t, "has no card to set");
+                    return Err(Fault::Refused(Refusal::Invalid, why));
+                }
                 let (was, had) = match m.nic {
                     Some(had) => (OwnNic::Had, had),
                     None => (OwnNic::Made, Nic::default()),
@@ -820,6 +847,50 @@ impl Machines for FakeMachines {
                 Ok(was)
             })
         })
+    }
+
+    fn stop_hard(&self, t: &Target) -> Did {
+        self.apply(|| -> Did {
+            self.call(Call::StopHard(t.clone()))?;
+            self.there(t, |m| {
+                m.presence = Presence::Stopped;
+                Ok(())
+            })
+        })
+    }
+
+    fn unplug(&self, t: &Target) -> Got<bool> {
+        self.apply(|| -> Got<bool> {
+            self.call(Call::Unplug(t.clone()))?;
+            self.there(t, |m| {
+                m.nic = Some(Nic::default());
+                Ok(!std::mem::replace(&mut m.unplugged, true))
+            })
+        })
+    }
+
+    fn plug_in(&self, t: &Target) -> Got<bool> {
+        self.apply(|| -> Got<bool> {
+            self.call(Call::PlugIn(t.clone()))?;
+            self.there(t, |m| {
+                let was = std::mem::take(&mut m.unplugged);
+                if was {
+                    m.nic = None;
+                }
+                Ok(was)
+            })
+        })
+    }
+
+    fn annexes(&self) -> Got<Vec<Service>> {
+        self.call(Call::Annexes)?;
+        let world = self.world();
+        Ok(world
+            .machines
+            .iter()
+            .filter(|(_, m)| m.presence != Presence::Missing)
+            .filter_map(|(t, m)| Service::launched_for(t.name(), m.notes.get(&Note::Annex)?))
+            .collect())
     }
 
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {
@@ -851,7 +922,15 @@ impl Machines for FakeMachines {
         self.apply(|| -> Got<Ran> {
             let (kept, len) = without_stdin(run);
             self.call(Call::Exec(t.clone(), kept, len))?;
-            self.ran(t, run)
+            self.ran(t, run, None)
+        })
+        .map_err(|f| at_its_bound(f, run))
+    }
+
+    fn exec_with(&self, t: &Target, run: &Run, input: &[u8]) -> Got<Ran> {
+        self.apply(|| -> Got<Ran> {
+            self.call(Call::Exec(t.clone(), run.clone(), Some(input.len())))?;
+            self.ran(t, run, Some(input))
         })
         .map_err(|f| at_its_bound(f, run))
     }
@@ -860,7 +939,7 @@ impl Machines for FakeMachines {
         self.apply(|| -> Got<Ran> {
             let (kept, len) = without_stdin(run);
             self.call(Call::RunFed(feed.clone(), t.clone(), kept, len))?;
-            self.ran(t, run)
+            self.ran(t, run, None)
         })
         .map_err(|f| at_its_bound(f, run))
     }
@@ -918,6 +997,7 @@ impl Machines for FakeMachines {
             ));
             Ok(())
         })
+        .map_err(|f| put_at_its_bound(f, t, to))
     }
 
     fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {
@@ -1015,9 +1095,14 @@ impl Machines for FakeMachines {
         })
     }
 
-    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
+    fn root_disk(&self, m: &MachineName) -> Got<RootDisk> {
         self.call(Call::RootDiskUsed(m.clone()))?;
-        self.there(&self.note_of(m), |m| Ok(m.disk_used))
+        self.there(&self.note_of(m), |m| {
+            Ok(RootDisk {
+                used: m.disk_used,
+                stopped: m.other.is_none() && m.presence == Presence::Stopped,
+            })
+        })
     }
 }
 

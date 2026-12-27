@@ -98,6 +98,8 @@ pub struct HookSet {
     made: std::collections::BTreeMap<&'static str, usize>,
     /// When each read of the closed tickets started, oldest first.
     since: Vec<i64>,
+    /// The code host tells who somebody is without the number of their account.
+    no_number: bool,
     waiting: Vec<(&'static str, usize, Hook)>,
 }
 
@@ -178,7 +180,11 @@ impl Site for Numbered {
         self.inner.code_host_writes(by, c)
     }
     fn identity(&self, by: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
-        self.inner.identity(by, c)
+        let inner = self.inner.identity(by, c)?;
+        Ok(match self.hooks.lock().unwrap().no_number {
+            true => Box::new(NoNumber(inner)),
+            false => inner,
+        })
     }
     fn board(&self, by: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
         handle_of(&self.hooks, "board");
@@ -209,6 +215,32 @@ impl Site for Numbered {
     }
     fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
         self.inner.read_page(page)
+    }
+}
+
+/// An identity whose own account has no number.
+struct NoNumber(Box<dyn Identity + Send>);
+
+impl Reports for NoNumber {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        self.0.take_reports()
+    }
+}
+
+impl Identity for NoNumber {
+    fn me(&mut self) -> Got<tehas_ports::Account> {
+        let mut me = self.0.me()?;
+        me.id = None;
+        Ok(me)
+    }
+    fn standing(&mut self, who: &AccountId) -> Got<Standing> {
+        self.0.standing(who)
+    }
+    fn account_by_login(&mut self, login: &tehas_ports::Login) -> Got<tehas_ports::Account> {
+        self.0.account_by_login(login)
+    }
+    fn assignable(&mut self, who: &AccountId) -> Got<bool> {
+        self.0.assignable(who)
     }
 }
 
@@ -529,6 +561,11 @@ impl Repo {
             queue: QueueSite::new(Arc::clone(&self.site)),
             person: Some(Arc::clone(&self.site)),
         }
+    }
+
+    /// From now on the code host tells of nobody's account its number.
+    pub fn tells_no_number(&self) {
+        self.hooks.lock().unwrap().no_number = true;
     }
 
     /// The version file on `main` set to `text`.

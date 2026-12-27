@@ -8,9 +8,19 @@
 //! ledger waits for a held lock up to a bound, makes its lock file 0600 and
 //! refuses a lock path that is a link. Each difference is a named option of
 //! [`Lock`], never a change to what [`lock_as`] does.
+//!
+//! The temporary folders that a killed run left are cleared here too
+//! ([`clear_left`]), for each crate that makes some.
 
 mod atomic;
+mod clock;
+mod folders;
+mod left;
 mod lock;
 
 pub use atomic::{TRIES, write_atomic, write_atomic_counted, write_atomic_owned};
-pub use lock::{Held, Lock, Locked, lock_as};
+#[cfg(any(test, feature = "fakes"))]
+pub use clock::paused;
+pub use folders::make_open_folders;
+pub use left::{clear_left, clear_left_in, effective_uid, hold_folder};
+pub use lock::{Held, Lock, Locked, holder, lock_as};

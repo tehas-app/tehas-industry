@@ -5,10 +5,10 @@
 //! words: an annex is released from its own repository, so its program comes from the release
 //! `[annex.<name>.release]` pins, checked against the public key that names,
 //! not from industry's tarball. The registry holds every annex's release
-//! words, and the recipe reads every word of them from the entry: only its
-//! kind guard and the plant's arms name the service. A second annex of the
-//! same dress needs its entry in `settings::view::annex`, its plant's
-//! settings arm and its service name on the host port, not a second recipe.
+//! words, and the recipe reads every word of them from the entry: only the
+//! plant's arms name the service. A second annex of the same dress needs its
+//! entry in `settings::view::annex` and its plant's settings arm, not a
+//! second recipe: the host's port names its container by the entry.
 //!
 //! Everything that can be refused is refused first, with nothing run: the
 //! settings, the secrets and the release key. Then:
@@ -22,7 +22,8 @@
 //!    release that carries no declaration is refused from the list of files
 //!    the release carries, by that value and not by a failed download), and
 //!    its program unpacked from it, the package holding only the program
-//!    and files under `plugin/` ([`unpack`]), the plugin folders checked
+//!    and files under `plugin/`, and in the standard's form what [`form`]
+//!    names at its top ([`unpack`]), the plugin folders checked
 //!    and vouched for ([`vouch`]) as `vouched.json` beside the kept release
 //!    (#2527), its view copy beside it (the set, the tag it was vouched at
 //!    among it, and the `plugin/` files, #2528), and the program seen to be root's alone and those
@@ -30,7 +31,10 @@
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/annex/<name>/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
-//!    names; then the view copy pushed into the workshop's container, read
+//!    names (also for an annex that does not answer in the time the run waits,
+//!    while the process the run started still runs under its sandbox: it gets
+//!    its names and its view, is not recorded as applied, and the run ends 1);
+//!    then the view copy pushed into the workshop's container, read
 //!    only, beside the one there and swapped in, and the workshop's
 //!    settings clone pulled, then the tag it pins read in the container:
 //!    the workshop reads the pin from the clone at serve time, so a clone
@@ -63,9 +67,13 @@ use std::path::{Path, PathBuf};
 use settings::Settings;
 use settings::view::annex::{self, Release, Spec};
 
+use self::form::{Form, Tarball};
+use crate::annex_key;
+use crate::gone;
 use crate::machine;
 use crate::obeya;
 use crate::service::{self, Recipe};
+use crate::whose;
 use crate::workshop::{
     Put, Stop, annex_view_clear_steps, annex_view_paths, annex_view_pull_steps, annex_view_steps,
     asked, clone_pin, settings_in_clone, strings,
@@ -73,7 +81,10 @@ use crate::workshop::{
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
 
+pub use crate::service::ANSWER_RETRIES;
+
 mod fits;
+mod form;
 mod vouch;
 pub use vouch::{KeptPlugin, kept_plugins, listed_refused};
 
@@ -122,53 +133,27 @@ pub struct Pair<'a> {
     /// vouched for and before that set is written or any machine is
     /// touched (#2527 A3, the trust guard).
     pub plugin_list: &'a [String],
+    /// How often the wait for the annex's answer asks again
+    /// ([`ANSWER_RETRIES`]); a test of a slow start gives fewer.
+    pub answer_retries: u16,
 }
 
 /// The recipe the annex `spec` is applied by: the shared container recipe
 /// with the entry's names, its paths, its step names and its words, and the
-/// annex's own name at the workshop's door (#2261, #2527 A2). Refused when
-/// the host's port names no service container of that name: the port's set
-/// of containers is its own, and an entry it cannot name is a fault, not a
-/// guess. Refused as well when the port answers the name for a container
-/// that is no annex: an entry resolves only to an annex service, never to
-/// the workshop's container, whose steps a recipe must not
-/// act on (#2527 A2).
-fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
-    let service = provision::Service::named(spec.name).ok_or_else(|| {
+/// annex's own name at the workshop's door (#2261, #2527 A2). The host's port
+/// says which container is the entry's. Refused when it names none, as the
+/// off steps and the bring up of a recipe act on that container: an entry
+/// never resolves to the workshop's, nor to a machine that is guessed.
+pub(crate) fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
+    let service = provision::Service::annex(spec).ok_or_else(|| {
         format!(
             "annex {:?} is registered, but the host's port names no service container for it",
             spec.name
         )
     })?;
-    // The port answers for the workshop besides its annex
-    // containers, and the off steps and the bring up of a recipe act on
-    // the named container: the kind the port gives the name is read first,
-    // so a container of the port that is no annex is refused by what the
-    // port says it is, whatever else the registry holds (#2527 A2).
-    match service {
-        provision::Service::Workshop => {
-            return Err(format!(
-                "annex {:?} is named by the port's service {service:?}, which is no \
-                 annex: a recipe resolves only to an annex service, and an entry \
-                 naming a container of the port that is no annex is refused by its \
-                 kind, not only by whether the registry holds an entry of that name",
-                spec.name
-            ));
-        }
-        provision::Service::Obeya => {}
-    }
-    // The registry is the one owner of annex names, and an entry it holds
-    // none for names a container this recipe is never applied to (#2527 A2).
-    if annex::spec(spec.name).is_none() {
-        return Err(format!(
-            "annex {:?} names a container of the host's port that is no annex: \
-             the registry holds no entry of that name, and an entry resolves \
-             only to an annex service",
-            spec.name
-        ));
-    }
     Ok(Recipe {
         service,
+        guide: spec.guide,
         user: spec.user,
         state: spec.state,
         state_mode: spec.state_mode,
@@ -177,8 +162,13 @@ fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
         secrets: spec.secrets,
         key_file: spec.key_file,
         key_env: spec.key_env,
+        millwrights_gateway: spec.plant == annex::Plant::Obeya,
         key_words: spec.key_words,
         program: spec.program,
+        // The name its unit starts, `tehas-<name>`, whatever the release
+        // calls the program: one it calls `systemctl` must not take the place
+        // of what the steps run in the container.
+        installed: spec.unit.strip_suffix(".service").unwrap_or(spec.unit),
         unit: spec.unit,
         drop_ins: spec.drop_ins,
         status_sh: spec.status_sh,
@@ -221,7 +211,7 @@ pub fn start_steps(
     address: Ipv4Addr,
     port: u16,
 ) -> Result<Vec<Step>, String> {
-    service::start_steps(&recipe(spec)?, &c.puts, address, port)
+    service::start_steps(&recipe(spec)?, &c.puts, address, port, ANSWER_RETRIES).map(Vec::from)
 }
 
 /// An annex's container's units: the table its own module holds, each file
@@ -265,9 +255,9 @@ struct Plant {
 /// The plant's settings and files, read by the annex's own checker, or None
 /// when the annex is registered but on for no factory: the registry entry
 /// alone says whether an annex is known, and `[workshop] annexes` who has it
-/// on. The word the entry carries says whose plant this is; this arm, the
-/// one of `plant_refused` and the kind guard of `recipe` are where the
-/// recipe names the service (#2527 A2).
+/// on. The word the entry carries says whose plant this is; this arm and
+/// the one of `plant_refused` are where the recipe names the service
+/// (#2527 A2).
 fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Stop> {
     let url = match annex::registered(s, spec.name) {
         Some(a) => a.url.clone(),
@@ -304,6 +294,9 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
                 settings::bridge::obeya_address(bridge),
             )
         }
+        annex::Plant::Own => {
+            return Err(Stop::Settings(not_run(spec).unwrap_or_default()));
+        }
     };
     Ok(Some(Plant {
         factories,
@@ -325,7 +318,33 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
 fn plant_refused(s: &Settings, spec: &Spec) -> Option<String> {
     match spec.plant {
         annex::Plant::Obeya => obeya::memory_refused(s),
+        annex::Plant::Own => annex::registered(s, spec.name).and_then(|_| not_run(spec)),
     }
+}
+
+/// The sentence for an annex the settings register and industry cannot run
+/// yet: its container's address, its routes at the workshop's door and its
+/// key are still Obeya's alone (tehas-app/tehas-industry#3182). None for one
+/// it runs. `annex apply` asks this of every annex of a run before it
+/// touches the first (#3223).
+pub fn not_run(spec: &Spec) -> Option<String> {
+    (spec.plant == annex::Plant::Own).then(|| {
+        format!(
+            "industry.toml: {} is registered, but this industry runs no annex but {} yet \
+         (tehas-app/tehas-industry#3182); take the entry out",
+            annex::section(spec.name, None),
+            annex::NAME
+        )
+    })
+}
+
+/// What the settings hold of any annex that `annex apply` would refuse, for
+/// `industry settings check`.
+pub fn refused(s: &Settings) -> Vec<String> {
+    s.registry
+        .iter()
+        .filter_map(|spec| plant_refused(s, spec))
+        .collect()
 }
 
 /// The release `[annex.<name>.release]` pins, and the public key its file
@@ -375,7 +394,7 @@ struct Checked {
     /// The tarball's bytes, which are what is unpacked, so what is unpacked
     /// is what was checked.
     tarball: Vec<u8>,
-    /// The declaration's bytes, `<program>-<tag>-requires.json`.
+    /// The declaration's bytes, the release's `-<tag>-requires.json`.
     requires: Vec<u8>,
 }
 
@@ -383,39 +402,33 @@ struct Checked {
 /// own: its SHA-256 is the one its `.sha256` names, and it is signed with
 /// the annex's `key` as the tarball of that tag, each signature naming its
 /// own file of that tag.
-fn checked_tarball(
-    spec: &Spec,
-    dir: &Path,
-    key: &str,
-    tag: &str,
-    arch: &str,
-) -> Result<Vec<u8>, String> {
-    let [tarball, sum, sig] = provision::layout::annex_files(spec.program, tag, arch);
+fn checked_tarball(form: Form<'_>, dir: &Path, key: &str, arch: &str) -> Result<Vec<u8>, String> {
+    let [tarball, sum, sig] = form.files(arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let line = std::fs::read(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
     provision::layout::sum_matches(&line, &tarball, &data)?;
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
-    provision::layout::verify_signed(key, &data, &signature, spec.program, tag, &tarball)?;
+    provision::layout::verify_signed(key, &data, &signature, form.named, form.tag, &tarball)?;
     Ok(data)
 }
 
 /// The declaration of `tag` in `dir`, once it is signed with the annex's
 /// `key` as that tag's declaration.
-fn checked_requires(spec: &Spec, dir: &Path, key: &str, tag: &str) -> Result<Vec<u8>, String> {
-    let [requires, requires_sig] = provision::layout::annex_requires(spec.program, tag);
+fn checked_requires(form: Form<'_>, dir: &Path, key: &str) -> Result<Vec<u8>, String> {
+    let [requires, requires_sig] = form.requires();
     let declared = std::fs::read(dir.join(&requires)).map_err(|e| format!("{requires}: {e}"))?;
     let signature = std::fs::read_to_string(dir.join(&requires_sig))
         .map_err(|e| format!("{requires_sig}: {e}"))?;
-    provision::layout::verify_signed(key, &declared, &signature, spec.program, tag, &requires)?;
+    provision::layout::verify_signed(key, &declared, &signature, form.named, form.tag, &requires)?;
     Ok(declared)
 }
 
 /// The release of `tag` for `arch` in `dir`, both of its parts checked: the
 /// tarball and the declaration ([`checked_tarball`], [`checked_requires`]).
-fn checked(spec: &Spec, dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Checked, String> {
+fn checked(form: Form<'_>, dir: &Path, key: &str, arch: &str) -> Result<Checked, String> {
     Ok(Checked {
-        tarball: checked_tarball(spec, dir, key, tag, arch)?,
-        requires: checked_requires(spec, dir, key, tag)?,
+        tarball: checked_tarball(form, dir, key, arch)?,
+        requires: checked_requires(form, dir, key)?,
     })
 }
 
@@ -673,9 +686,9 @@ fn program<R: Runner>(
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
     let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l, spec).join(&rel.tag);
-    let tarball = provision::layout::annex_tarball(spec.program, &rel.tag, arch);
-    let [requires, _] = provision::layout::annex_requires(spec.program, &rel.tag);
-    let data = if let Ok(release) = checked(spec, &dir, key, &rel.tag, arch) {
+    let kept = Form::found(spec, &rel.tag, |f| dir.join(f).exists());
+    let (form, data) = if let Ok(release) = checked(kept, &dir, key, arch) {
+        let ([tarball, ..], [requires, _]) = (kept.files(arch), kept.requires());
         say(&format!(
             "{tarball}: signed with {}, and the hash its .sha256 names",
             spec.key_words
@@ -683,7 +696,7 @@ fn program<R: Runner>(
         say(&format!("{requires}: signed with {}", spec.key_words));
         fits_or_refuse(spec, &rel.tag, &release.requires, served)?;
         say(&format!("{} {} fits this industry", spec.guide, rel.tag));
-        release.tarball
+        (kept, release.tarball)
     } else {
         // The asking of the runner makes the eye, at the same seam the
         // release fetch takes: a stranger's where the repository is shown,
@@ -700,8 +713,11 @@ fn program<R: Runner>(
         let carried =
             provision::releases::release_files_if_any_as(&site, by.clone(), spec.repo, &rel.tag)
                 .map_err(|e| failed(e.into()))?;
+        let listed = |f: &str| carried.iter().flatten().any(|c| c == f);
+        let form = Form::found(spec, &rel.tag, listed);
+        let ([tarball, ..], [requires, _]) = (form.files(arch), form.requires());
         if let Some(carried) = &carried {
-            for file in provision::layout::annex_requires(spec.program, &rel.tag) {
+            for file in form.requires() {
                 if !carried.contains(&file) {
                     return Err(undeclared(spec, &rel.tag, &file));
                 }
@@ -720,11 +736,11 @@ fn program<R: Runner>(
             by.clone(),
             spec.repo,
             &rel.tag,
-            &provision::layout::annex_requires(spec.program, &rel.tag),
+            &form.requires(),
             &dir,
         )
         .map_err(|e| failed(e.into()))?;
-        let declared = checked_requires(spec, &dir, key, &rel.tag).map_err(failed)?;
+        let declared = checked_requires(form, &dir, key).map_err(failed)?;
         say(&format!("{requires}: signed with {}", spec.key_words));
         fits_or_refuse(spec, &rel.tag, &declared, served)?;
         say(&format!("{} {} fits this industry", spec.guide, rel.tag));
@@ -734,23 +750,25 @@ fn program<R: Runner>(
             by,
             spec.repo,
             &rel.tag,
-            &provision::layout::annex_files(spec.program, &rel.tag, arch),
+            &form.files(arch),
             &dir,
         )
         .map_err(|e| failed(e.into()))?;
-        let data = checked_tarball(spec, &dir, key, &rel.tag, arch).map_err(failed)?;
+        let data = checked_tarball(form, &dir, key, arch).map_err(failed)?;
         say(&format!(
             "{tarball}: signed with {}, and the hash its .sha256 names",
             spec.key_words
         ));
-        data
+        (form, data)
     };
+    let [name, ..] = form.files(arch);
+    let tarball = form.tarball(&name);
     // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");
     clear(&bin).map_err(failed)?;
     say(&format!("unpack {}'s program", spec.guide));
-    let plugins = unpack(spec, &data, &tarball, &release, &bin).map_err(failed)?;
-    as_checked(l, spec, &bin, &data, &tarball).map_err(failed)?;
+    let plugins = unpack(spec, &data, tarball, &release, &bin).map_err(failed)?;
+    as_checked(l, spec, &bin, &data, tarball).map_err(failed)?;
     // The trust guard, against the set this run vouches for and nothing
     // older: a `[[plugin]]` entry naming a plugin this release embeds is
     // refused with 78 before the set is written and before any machine,
@@ -779,7 +797,7 @@ fn program<R: Runner>(
     say(&format!("write {}", vouch::VOUCHED));
     vouch::write(&dir, &vouched).map_err(failed)?;
     say(&format!("write {}'s view copy", spec.guide));
-    let view = write_view(spec, &dir, &vouched, &data, &tarball).map_err(failed)?;
+    let view = write_view(spec, &dir, &vouched, &data, tarball).map_err(failed)?;
     Ok((bin, view))
 }
 
@@ -826,7 +844,7 @@ fn write_view(
     dir: &Path,
     vouched: &vouch::Vouched,
     data: &[u8],
-    name: &str,
+    name: Tarball<'_>,
 ) -> Result<PathBuf, String> {
     let new = dir.join(VIEW_NEW);
     clear(&new)?;
@@ -847,7 +865,7 @@ fn write_view_in(
     copy: &Path,
     vouched: &vouch::Vouched,
     data: &[u8],
-    name: &str,
+    name: Tarball<'_>,
 ) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -902,16 +920,17 @@ fn write_view_in(
 /// The program [`unpack`] wrote in `bin`, right before root digests it and
 /// installs it: only root can change it or a folder above it
 /// ([`provision::layout::roots_alone`]), and its bytes are the program the
-/// checked tarball `data`, named `name`, holds. So what is installed is
+/// checked `tarball` with the bytes `data` holds. So what is installed is
 /// what the signature covers, and nobody else can put another program at
 /// that path before the install reads it.
-pub(crate) fn as_checked(
+pub(crate) fn as_checked<'n>(
     l: &Layout,
     spec: &Spec,
     bin: &Path,
     data: &[u8],
-    name: &str,
+    tarball: impl Into<Tarball<'n>>,
 ) -> Result<(), String> {
+    let tarball = tarball.into();
     let at = bin.join(spec.program);
     provision::layout::roots_alone(l, &at).map_err(|(path, why)| {
         format!(
@@ -919,26 +938,27 @@ pub(crate) fn as_checked(
             path.display()
         )
     })?;
-    let want = contents_in(data, name, spec.program, &CAPS)?.program;
+    let want = contents_in(data, tarball, spec.program, &CAPS)?.program;
     let got = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?;
     if got != want {
         return Err(format!(
-            "{}: not the program {name} holds, as it was checked",
-            at.display()
+            "{}: not the program {} holds, as it was checked",
+            at.display(),
+            tarball.name
         ));
     }
     Ok(())
 }
 
-/// The annex's program from its release tarball `data`, named `name`,
+/// The annex's program from its release's `tarball` with the bytes `data`,
 /// written to `bin`, a directory made here, private, that must not be there
 /// yet, and the vouched entries of its plugin folders, checked and returned
 /// before anything is written ([`contents_in`], [`vouch::checked`]).
 /// The tarball must hold the entry's program and, under `plugin/`, regular
 /// files and directories only: no link of any kind, no device or fifo, no
 /// absolute path, no `.` or `..` part, no backslash, no path held by two
-/// entries, no entry but the program outside
-/// `plugin/`, no more than [`PLUGIN_ENTRIES_MAX`] entries or
+/// entries, no entry outside `plugin/` but the program and what [`form`] names
+/// at the top of the standard's form, no more than [`PLUGIN_ENTRIES_MAX`] entries or
 /// [`PLUGIN_BYTES_MAX`] bytes under it, and every folder there a plugin
 /// folder with its manifest, its index and that index agreeing with its
 /// files. The manifest of each plugin claims the annex at this `release`,
@@ -947,16 +967,23 @@ pub(crate) fn as_checked(
 /// may follow the tar's end but zeros, in any gzip member, and the program
 /// is at most [`PROGRAM_MAX`]. A refusal leaves no `bin` and writes no
 /// `vouched.json`.
-pub(crate) fn unpack(
+pub(crate) fn unpack<'n>(
     spec: &Spec,
     data: &[u8],
-    name: &str,
+    tarball: impl Into<Tarball<'n>>,
     release: &str,
     bin: &Path,
 ) -> Result<Vec<vouch::VouchedPlugin>, String> {
     use std::os::unix::fs::DirBuilderExt;
-    let contents = contents_in(data, name, spec.program, &CAPS)?;
-    let plugins = vouch::checked(name, &contents.files, &contents.dirs, spec.name, release)?;
+    let tarball = tarball.into();
+    let contents = contents_in(data, tarball, spec.program, &CAPS)?;
+    let plugins = vouch::checked(
+        tarball.name,
+        &contents.files,
+        &contents.dirs,
+        spec.name,
+        release,
+    )?;
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(bin)
@@ -1009,15 +1036,26 @@ struct Contents {
     dirs: Vec<String>,
 }
 
-/// The contents of the tarball `data`, named `name`, [`unpack`]'s rules
+/// The contents of `tarball` with the bytes `data`, [`unpack`]'s rules
 /// checked for every entry under `caps`, nothing written. The path checked
 /// is `path_bytes`, the one the tar crate itself would write to: a GNU long
 /// name or a PAX `path` over the header's name. Besides the one regular
 /// file named `program` the tarball may hold only regular files and
 /// directories under `plugin/`, and the caps on their count and bytes are
-/// the ones `caps` gives.
-fn contents_in(data: &[u8], name: &str, program: &str, caps: &Caps) -> Result<Contents, String> {
+/// the ones `caps` gives. One in the standard's form has all of it below one
+/// top folder, the program in `bin/` there and three files beside it
+/// ([`form`]); the paths returned are the ones below that folder.
+fn contents_in<'n>(
+    data: &[u8],
+    tarball: impl Into<Tarball<'n>>,
+    program: &str,
+    caps: &Caps,
+) -> Result<Contents, String> {
     use std::io::Read;
+    let tarball = tarball.into();
+    let name = tarball.name;
+    let program = &tarball.program(program);
+    let mut tops = form::Tops::default();
     let unreadable = |e: std::io::Error| format!("{name} does not read as a tarball: {e}");
     // Every gzip member, so nothing can hide in a second one.
     let mut archive = tar::Archive::new(flate2::read::MultiGzDecoder::new(data));
@@ -1032,10 +1070,14 @@ fn contents_in(data: &[u8], name: &str, program: &str, caps: &Caps) -> Result<Co
     let mut plugin_bytes: u64 = 0;
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
-        let path = entry.path_bytes();
-        let shown = String::from_utf8_lossy(&path).into_owned();
+        let whole = entry.path_bytes().into_owned();
+        let path = tarball.below(&whole)?;
+        let shown = String::from_utf8_lossy(&whole).into_owned();
         let kind = entry.header().entry_type();
-        if *path == *program.as_bytes() {
+        if tarball.top_entry(&mut tops, path, &mut entry)? {
+            continue;
+        }
+        if path == program.as_bytes() {
             if found.is_some() {
                 return Err(format!("{name} holds more than {program}: {shown:?} too"));
             }
@@ -1137,10 +1179,12 @@ fn contents_in(data: &[u8], name: &str, program: &str, caps: &Caps) -> Result<Co
             ));
         }
         return Err(format!(
-            "{name} holds {shown:?}: besides {program} it may hold only files under plugin/"
+            "{name} holds {shown:?}: {}",
+            tarball.may_hold(program)
         ));
     }
     let program = found.ok_or_else(|| format!("{name} holds no {program}"))?;
+    tarball.tops_there(&tops)?;
     // After the tar's end: zeros only, and not without end.
     let mut rest = archive.into_inner().take(PADDING_MAX + 1);
     let mut block = [0u8; 8192];
@@ -1247,19 +1291,20 @@ fn ask_served<R: Runner>(
 /// Make an annex's container or bring it up to date. `loaded` holds the
 /// settings, loaded as root loads them ([`provision::layout::load_settings`]), and
 /// the release key is read from the tree they were read from, root's copy;
-/// `secrets` is industry's secrets (the shared layer with
-/// millwright's over it). No factory is touched: what the annex puts in each
+/// `keys` is industry's secrets (the shared layer with
+/// millwright's over it), and the lock of the workshop's container, which
+/// this changes too. No factory is touched: what the annex puts in each
 /// dashboard reaches it through the host bridge, which the workshop answers.
 /// `pair` carries industry's version and the table of the APIs it serves
 /// ([`Pair`]), and `spec` is the annex's entry of the registry: every name,
 /// path and word the recipe says comes from it, so a second annex needs
-/// its registry entry and its plant's settings arm and port service name,
-/// not a new recipe (#2527 A2).
+/// its registry entry and its plant's settings arm, not a new recipe
+/// (#2527 A2).
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
     loaded: &Loaded,
-    secrets: &Path,
+    keys: crate::workshop::Keys<'_>,
     pair: Pair<'_>,
     spec: &Spec,
     say: &mut impl FnMut(&str),
@@ -1287,9 +1332,16 @@ pub fn create<R: Runner>(
             }
             let (rel, release_key) = release_key(s, spec, loaded.dir())?;
             let tag = rel.tag.clone();
-            let tokens = provision::create::tokens(secrets, repo, settings::MILLWRIGHT)
-                .map_err(Stop::Settings)?;
+            let tokens = keys.read()?;
             let (secret_files, key) = service::service_secrets(&rec, &tokens)?;
+            // Whose machine it is comes before anything is fetched or written.
+            let taken = match whose::not_its_own(r, spec).map_err(Stop::Failed)? {
+                Some(why) => Some(why),
+                None => whose::held(r, s, spec, plant.address),
+            };
+            if let Some(why) = taken {
+                return Err(Stop::Failed(why));
+            }
             let (bin, view) = program(r, l, spec, (rel, &release_key), pair, say)?;
             let files = service::puts(
                 &rec,
@@ -1306,18 +1358,42 @@ pub fn create<R: Runner>(
     let mut problems = Vec::new();
     match container {
         Some((plant, files, bin, view, key, tag)) => {
-            service::bring_up(
+            // On record before the launch, and again whatever came of it: a run
+            // that found the annex taken out meanwhile, and no container yet,
+            // forgets the first.
+            let own = spec.plant == annex::Plant::Own;
+            if own {
+                gone::launched(l, loaded, spec.name, say)?;
+            }
+            // Which key Obeya started with is on record on the host.
+            let tell = |files| match (spec.plant, files) {
+                (annex::Plant::Obeya, service::Files::Change) => annex_key::giving(r, l, &key),
+                (annex::Plant::Obeya, service::Files::Started) => annex_key::keep(l, &key),
+                _ => Ok(()),
+            };
+            let up = service::bring_up(
                 &rec,
                 r,
                 l,
-                s,
+                keys.alone(),
+                loaded,
                 &plant.image,
                 plant.address,
                 plant.listen.port(),
+                pair.answer_retries,
                 files,
                 &bin,
+                &tell,
                 say,
-            )?;
+            );
+            let recorded = match own {
+                true => gone::is_up(l, spec.name, say),
+                false => Ok(()),
+            };
+            if let (Err(_), Err(Stop::Settings(e) | Stop::Failed(e))) = (&up, &recorded) {
+                say(e);
+            }
+            let slow = up.and_then(|slow| recorded.map(|()| slow))?;
             // The view copy into the workshop's container, after the vouch
             // and the plant: written beside, made read only, swapped in
             // (#2528). The workshop is asked first, as the off path asks
@@ -1325,7 +1401,17 @@ pub fn create<R: Runner>(
             let runs = machine::root(&["true"]).map_err(Stop::Failed)?;
             if machine::holds(r, provision::Service::Workshop, &runs) {
                 let steps = annex_view_steps(spec.name, &view).map_err(Stop::Failed)?;
-                run_steps(r, &steps, say).map_err(Stop::Failed)?;
+                // Asked again, as Caddy may have been restarted meanwhile: an
+                // annex that has ended gets no view.
+                if let Some(slow) = &slow {
+                    slow.still_runs(&rec, r).map_err(Stop::Failed)?;
+                }
+                run_steps(r, &steps, say).map_err(|e| {
+                    Stop::Failed(match &slow {
+                        Some(slow) => slow.words(&rec, &e),
+                        None => e,
+                    })
+                })?;
                 // The workshop serves the copy while its set names the tag
                 // its settings clone pins now. The pull brings the clone to
                 // its merged default branch, which need not be the tree
@@ -1388,6 +1474,18 @@ pub fn create<R: Runner>(
                     spec.workshop_needed_words, spec.workshop_needed_words
                 )),
             }
+            // It is not up to date before it answers, so the run fails, and
+            // its last words say what people see until then.
+            if let Some(slow) = slow {
+                let last = match slow.still_runs(&rec, r) {
+                    Ok(()) => slow.words(&rec, &problems.join("; ")),
+                    Err(ended) => {
+                        problems.push(ended);
+                        problems.join("; ")
+                    }
+                };
+                return Err(Stop::Failed(last));
+            }
         }
         // A container that is not there, or not running, is off already: its
         // unit cannot run, and the next run that turns the annex on starts
@@ -1400,12 +1498,18 @@ pub fn create<R: Runner>(
             if let Err(e) = clear_view(r, spec, say) {
                 problems.push(e);
             }
-            if machine::holds(r, rec.service, &runs) {
-                say(&format!("{} is on for no factory", spec.guide));
-                let off = service::off_steps(&rec).map_err(Stop::Failed)?;
-                if let Err(e) = run_steps(r, &off, say) {
-                    problems.push(e);
+            match whose::not_its_own(r, spec) {
+                Err(e) => problems.push(e),
+                // Another's machine holds nothing of the annex to turn off.
+                Ok(Some(_)) => {}
+                Ok(None) if machine::holds(r, rec.service, &runs) => {
+                    say(&format!("{} is on for no factory", spec.guide));
+                    let off = service::off_steps(&rec).map_err(Stop::Failed)?;
+                    if let Err(e) = run_steps(r, &off, say) {
+                        problems.push(e);
+                    }
                 }
+                Ok(None) => {}
             }
         }
     }

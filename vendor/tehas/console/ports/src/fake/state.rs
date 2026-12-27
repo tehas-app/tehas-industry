@@ -8,11 +8,12 @@ use crate::{
     Account, AccountKind, Actor, At, Attachment, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, ChangedFile, Check, CloseReason, Closer, CommentId, CommitId, DeployCredential,
     Edit, EventId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker, Mergeable,
-    PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath, Review, Scope,
-    SignInCode, StableId, Standing, Tag, TagName, Target, TargetId, TicketEvent, TicketKey, Token,
-    WebLink,
+    PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath, Review, Run,
+    Scope, SignInCode, StableId, Standing, Tag, TagName, Target, TargetId, TicketEvent, TicketKey,
+    Token, WebLink,
 };
 
+use super::part_links::PartRecord;
 use super::world::Status;
 
 use super::world::{Wrote, FACTORY, KEY_PREFIX, OPERATOR};
@@ -69,7 +70,11 @@ pub(crate) struct ItemRec {
     pub comments: Vec<CommentId>,
     pub body_edits: Vec<Edit>,
     pub parts: Vec<TicketKey>,
+    /// What the site records of its own links to its parents.
+    pub part_record: PartRecord,
     pub blockers: Vec<Item>,
+    /// How many open parts and blockers the handle may not see.
+    pub unseen: (usize, usize),
     pub assignees: Vec<Account>,
     pub mentioned_by: Vec<ChangeNo>,
     /// The tickets this one names in its text, as its site's reader
@@ -151,6 +156,8 @@ pub(crate) struct CommitRec {
     pub message: String,
     pub by: String,
     pub files: Vec<(RepoPath, Vec<u8>)>,
+    /// How many commits the world had made when it made this one: its date.
+    pub made: usize,
 }
 
 /// Where the fake's store keeps a file, under its site.
@@ -209,6 +216,9 @@ pub(crate) struct State {
     /// comments, as the site that wires both faces of one issue does.
     /// Off by default: a same-item ticket answers none.
     pub same_item_notes: bool,
+    /// The user number of a login on the code host (`World::user_ids`); None
+    /// for the world's own words, `id-<login>`.
+    pub user_ids: Option<fn(&str) -> u64>,
     pub changes: Vec<ChangeRec>,
     /// Whether a list of changes gives bodies only where its filter names
     /// the changes. Off by default.
@@ -252,6 +262,8 @@ pub(crate) struct State {
     /// Each check run, with the App that ran it.
     pub checks: Vec<(CommitId, String, Check)>,
     pub statuses: Vec<(CommitId, Status)>,
+    /// The runs of the code host's automation, oldest first.
+    pub runs: Vec<Run>,
     pub links: Vec<(TicketKey, BlueprintNo)>,
     pub proposals: Vec<ProposalRec>,
     pub persons: Vec<(PersonKey, String)>,
@@ -272,6 +284,27 @@ pub(crate) struct State {
     /// `CodeHost::checks` keeps the newest run of each name, whatever its
     /// App: true for a site that collapses runs across Apps.
     pub checks_collapse_apps: bool,
+    /// The ways the project lets a change merge: every way, unless a test
+    /// turned some off.
+    pub merge_ways: crate::MergeWays,
+    /// The site records when a ticket became a part of its parent.
+    pub part_events_on: bool,
+    /// Labels of the project by the site's own name, whatever a ticket
+    /// carries.
+    pub project_labels: Vec<String>,
+    /// What the reads do not tell a handle that is not the factory's own.
+    pub untold: Vec<crate::Untold>,
+    /// Where the delta of the changes stops (`World::hold_changes`).
+    pub held_from: Option<u64>,
+    /// Where each of the three deltas stops (`World::hold_touched`).
+    pub touched_from: Option<u64>,
+    /// The changes that a delta goes on past, each with how many reads do not
+    /// give it (`World::give_change_late`).
+    pub late: Vec<(u64, u32)>,
+    /// The bytes of a delta's cursor (`World::long_cursors`).
+    pub cursor_len: usize,
+    /// The same for the factory's own handles: empty on a sound site.
+    pub untold_ours: Vec<crate::Untold>,
     pub grant_projects: Vec<ProjectName>,
     pub wrote: Vec<Wrote>,
     /// The actor of each request a `FakeSite` sent, oldest first.
@@ -538,6 +571,7 @@ impl State {
             broken_comments: Vec::new(),
             unread_items: Vec::new(),
             same_item_notes: false,
+            user_ids: None,
             changes: Vec::new(),
             bodies_by_number: false,
             lean_lists: false,
@@ -558,6 +592,7 @@ impl State {
             marked_latest: None,
             checks: Vec::new(),
             statuses: Vec::new(),
+            runs: Vec::new(),
             links: Vec::new(),
             proposals: Vec::new(),
             persons: Vec::new(),
@@ -569,6 +604,19 @@ impl State {
             count_any_on: true,
             count_any_unavailable: false,
             checks_collapse_apps: false,
+            merge_ways: crate::MergeWays {
+                merge: true,
+                squash: true,
+                rebase: true,
+            },
+            part_events_on: true,
+            project_labels: Vec::new(),
+            untold: Vec::new(),
+            held_from: None,
+            touched_from: None,
+            late: Vec::new(),
+            cursor_len: 0,
+            untold_ours: Vec::new(),
             grant_projects: Vec::new(),
             wrote: Vec::new(),
             sent: Vec::new(),
@@ -624,8 +672,19 @@ impl State {
         Account {
             realm,
             login: crate::Login::new(login),
-            id: Some(account_id(login, realm)),
+            id: Some(self.id_of(login, realm)),
             kind,
+        }
+    }
+
+    /// The id of `login` in a realm: the number the world was given, or its
+    /// own word.
+    pub fn id_of(&self, login: &str, realm: Realm) -> crate::AccountId {
+        match self.user_ids {
+            Some(of) if realm == Realm::CodeHost && login != FACTORY => {
+                crate::AccountId::new(of(login).to_string())
+            }
+            _ => account_id(login, realm),
         }
     }
 
@@ -774,7 +833,7 @@ impl State {
     pub fn login_of(&self, id: &crate::AccountId, realm: Realm) -> Option<&AccountRec> {
         self.accounts
             .iter()
-            .find(|a| account_id(&a.login, realm) == *id)
+            .find(|a| account_id(&a.login, realm) == *id || self.id_of(&a.login, realm) == *id)
     }
 
     /// Bump the world's version, the one every change token and cursor
@@ -871,6 +930,11 @@ impl State {
                     *p = to.clone();
                 }
             }
+            for e in item.part_record.events.iter_mut() {
+                if e.parent == *from {
+                    e.parent = to.clone();
+                }
+            }
             for b in item.blockers.iter_mut() {
                 if let Item::Ticket(k) = b {
                     if *k == *from {
@@ -957,6 +1021,7 @@ impl State {
             message: message.to_string(),
             by: by.to_string(),
             files: tree,
+            made: self.commits.len(),
         });
         id
     }
@@ -1075,7 +1140,9 @@ impl State {
             comments: Vec::new(),
             body_edits: Vec::new(),
             parts: Vec::new(),
+            part_record: PartRecord::default(),
             blockers: Vec::new(),
+            unseen: (0, 0),
             assignees: Vec::new(),
             mentioned_by: Vec::new(),
             mentions: Vec::new(),

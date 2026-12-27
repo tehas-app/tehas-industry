@@ -393,7 +393,7 @@ fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
 
 // --- Sign-in inside a frame (tehas-obeya's spec 2026-11-18-obeya.md) ----------
 
-use workshop_auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
+use workshop_auth::{Auth, HANDOFF_TTL, Person, Seat, answers, challenge};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
@@ -412,6 +412,23 @@ fn a_challenge_is_the_base64url_sha256_of_its_verifier() {
         challenge(VERIFIER),
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
+}
+
+/// A verifier answers its own challenge alone, and one of another shape none.
+#[test]
+fn a_verifier_answers_its_own_challenge() {
+    for (length, is_one) in [(42, false), (43, true), (128, true), (129, false)] {
+        let verifier = "a".repeat(length);
+        assert_eq!(
+            answers(&verifier, &challenge(&verifier)),
+            is_one,
+            "{length}"
+        );
+    }
+    let odd = VERIFIER.replace('-', "+");
+    assert!(!answers(&odd, &challenge(&odd)));
+    assert!(!answers(VERIFIER, &challenge(&"a".repeat(43))));
+    assert!(!answers(VERIFIER, VERIFIER) && !answers(VERIFIER, ""));
 }
 
 /// Jules, signed in on the landing site.
@@ -452,6 +469,134 @@ fn a_frame_code_is_used_once() {
         "gho_secret"
     );
     assert_eq!(a.frame_take(Seat::Obeya, &code, VERIFIER, 1_011), None);
+}
+
+/// A code and a session are of one annex. Another's, by its name, takes
+/// neither: it cannot trade or spend the code, read who the person is, see that the
+/// session lives or end it.
+#[test]
+fn a_frame_is_of_one_annex() {
+    let a = auth();
+    let person = signed(&a);
+    let (mine, other) = (Seat::Annex("crane"), Seat::Annex("hoist"));
+    for (mine, other) in [(mine, other), (Seat::Obeya, mine), (mine, Seat::Obeya)] {
+        let code = a.frame_code(mine, &person, &challenge(VERIFIER), 1_000);
+        let code = code.unwrap();
+        assert_eq!(a.frame_take(other, &code, VERIFIER, 1_001), None);
+        // Nor does its try spend the code.
+        let id = a.frame_take(mine, &code, VERIFIER, 1_001).unwrap();
+        assert!(a.frame_person(other, &id, 1_002).is_none());
+        assert!(!a.frame_alive(other, &id, 1_002));
+        assert!(!a.frame_end(other, &id, 1_002));
+        assert!(a.frame_alive(mine, &id, 1_002));
+        assert_eq!(a.frame_person(mine, &id, 1_002).unwrap().login, "jules");
+        assert!(a.frame_end(mine, &id, 1_002));
+        assert!(!a.frame_alive(mine, &id, 1_002));
+    }
+}
+
+/// A person's sign-out ends their session at every annex, and nobody else's.
+#[test]
+fn a_sign_out_ends_the_persons_frames_at_every_annex() {
+    let a = auth();
+    let other = Person::signed_in("ada".into(), "2".into(), "gho_other".into(), i64::MAX);
+    let person = jules();
+    let session = a.session_for(person.clone(), 1_000).unwrap();
+    a.session_for(other.clone(), 1_000).unwrap();
+    let open = |seat, who: &Person| {
+        let code = a.frame_code(seat, who, &challenge(VERIFIER), 1_000);
+        a.frame_take(seat, &code.unwrap(), VERIFIER, 1_000).unwrap()
+    };
+    let seats = [Seat::Obeya, Seat::Annex("crane")];
+    let ids = seats.map(|s| (s, open(s, &person), open(s, &other)));
+    a.sign_out(Some(&format!("{COOKIE}={session}")), 1_001);
+    for (seat, gone, kept) in &ids {
+        assert!(!a.frame_alive(*seat, gone, 1_001));
+        assert!(a.frame_alive(*seat, kept, 1_001));
+    }
+}
+
+/// A refused token ends the person's sessions and frames up to the question it
+/// was refused at. What was made since stays.
+#[test]
+fn a_refused_token_ends_what_was_there_when_it_was_asked() {
+    let a = auth();
+    let person = |login: &str| {
+        let account = login.to_lowercase();
+        Person::signed_in(login.into(), account, "gho_made_up".into(), i64::MAX)
+    };
+    let open = |login: &str| {
+        let id = a.open_session(person(login), 1_000).unwrap();
+        format!("{COOKIE}={id}")
+    };
+    let lives = |cookie: &str| a.person(Some(cookie), 1_001);
+    let framed = |cookie: &str| {
+        let who = lives(cookie).unwrap();
+        let code = a.frame_code(Seat::Obeya, &who, &challenge(VERIFIER), 1_000);
+        a.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, 1_000)
+            .unwrap()
+    };
+    let shows = |id: &str| a.frame_alive(Seat::Obeya, id, 1_001);
+
+    let (asks, beside, other) = (open("jules"), open("Jules"), open("ada"));
+    let frame = framed(&beside);
+    let asked = lives(&asks).unwrap();
+    let newer = open("jules");
+    let new_frame = framed(&newer);
+    a.end_sign_in(&asked, 1_001);
+    assert!(lives(&asks).is_none() && lives(&beside).is_none() && !shows(&frame));
+    assert!(lives(&newer).is_some() && shows(&new_frame) && lives(&other).is_some());
+
+    // Of a person nobody looked up it is not known when the question began.
+    let unknown = person("ada");
+    let id = a.open_session(unknown.clone(), 1_000).unwrap();
+    let after = open("ada");
+    a.end_sign_in(&unknown, 1_001);
+    let its = format!("{COOKIE}={id}");
+    assert!([&other, &its, &after].iter().all(|s| lives(s).is_none()));
+}
+
+/// Obeya's seat is the one of its name, however it is written.
+#[test]
+fn obeyas_seat_is_the_one_of_its_name() {
+    let a = auth();
+    let person = signed(&a);
+    let named = Seat::Annex(settings::view::annex::NAME);
+    for (made, asked) in [(Seat::Obeya, named), (named, Seat::Obeya)] {
+        let code = a.frame_code(made, &person, &challenge(VERIFIER), 1_000);
+        let id = a.frame_take(asked, &code.unwrap(), VERIFIER, 1_001);
+        assert!(a.frame_end(made, &id.unwrap(), 1_001));
+    }
+}
+
+/// The room for codes under way is each program's own: one annex's flood
+/// drops its own oldest, leaves another's code to be taken, and takes none
+/// of the room for the next ones there.
+#[test]
+fn a_flood_of_one_programs_frame_codes_leaves_anothers() {
+    let a = auth();
+    let person = signed(&a);
+    let code = |seat, at| {
+        a.frame_code(seat, &person, &challenge(VERIFIER), at)
+            .unwrap()
+    };
+    // The oldest of all is Obeya's.
+    let obeyas = code(Seat::Obeya, 999);
+    let first = code(Seat::Annex("plant-a"), 1_000);
+    for _ in 0..workshop_auth::STATES_MAX {
+        code(Seat::Annex("plant-a"), 1_001);
+    }
+    assert!(
+        a.frame_take(Seat::Obeya, &obeyas, VERIFIER, 1_002)
+            .is_some()
+    );
+    let taken = a.frame_take(Seat::Annex("plant-a"), &first, VERIFIER, 1_002);
+    assert_eq!(taken, None, "a full room drops its oldest");
+    // Two people who sign in at Obeya at once during the flood.
+    let both = [1_002, 1_003].map(|at| code(Seat::Obeya, at));
+    for c in both {
+        assert!(a.frame_take(Seat::Obeya, &c, VERIFIER, 1_004).is_some());
+    }
 }
 
 #[test]
@@ -1677,4 +1822,18 @@ fn the_sign_ins_take_at_most_half_of_the_adapter_hosts_callers() {
         .expect("the host's most callers");
     let ours = TRADES_MAX;
     assert!(ours * 2 <= callers, "{ours} of {callers}");
+}
+
+/// Shares go by the number of the account, whatever its login is, and by the login
+/// where there is no number, in whatever case. A login of digits is no number.
+#[test]
+fn a_person_is_counted_by_the_account() {
+    let counted = |login: &str, account: &str| {
+        Person::signed_in(login.into(), account.into(), "made-up".into(), i64::MAX).counted_as()
+    };
+    assert_eq!(counted("person-1", "7"), counted("person-2", "7"));
+    assert_ne!(counted("person-1", "7"), counted("person-1", "8"));
+    assert_eq!(counted("person-1", ""), counted("Person-1", ""));
+    assert_ne!(counted("person-1", ""), counted("person-2", ""));
+    assert_ne!(counted("7", ""), counted("person-1", "7"));
 }

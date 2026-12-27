@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
     Limits, MachineName, MachineSpec, NameSuffix, Nic, Note, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Status, Target, UserName, Version,
+    PutFile, Ran, Reach, RootDisk, Run, Secret, Service, Size, Status, Target, UserName, Version,
 };
 
 /// Reads only. The doctor and the upgrade read through this.
@@ -42,6 +42,22 @@ pub trait Machines: MachineState {
     /// Makes the device the machine's own when it is still its profile's,
     /// then sets it to `nic`.
     fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic>;
+    /// Stops the machine whether it wants to or not: asked to shut down, and
+    /// ended by force when it doesn't within the bound. Not for one that may
+    /// run a cycle.
+    fn stop_hard(&self, t: &Target) -> Did;
+    /// Takes the network card out of a stopped machine: its address is free
+    /// for another at once, and started again it has no network. Taking the
+    /// fixed address off is not enough, as the host leases it the same one
+    /// again. False when it has no card already.
+    fn unplug(&self, t: &Target) -> Got<bool>;
+    /// Puts the network card back that [`Machines::unplug`] took out, as the
+    /// profile has it, of a stopped machine: its address and its filter are
+    /// set before the machine starts. False when it has one.
+    fn plug_in(&self, t: &Target) -> Got<bool>;
+    /// The containers on the host that were launched for an annex, running or
+    /// stopped, whether the settings still have it or not.
+    fn annexes(&self) -> Got<Vec<Service>>;
     /// None when the note is not set.
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>>;
     fn set_note(&self, m: &MachineName, n: Note, text: &str) -> Did;
@@ -52,6 +68,9 @@ pub trait Machines: MachineState {
     /// standard error, so there a refusal reads as the command's exit 1, as
     /// a step of today reads it.
     fn exec(&self, t: &Target, run: &Run) -> Got<Ran>;
+    /// `run`, which names no input of its own, with `input` on its standard
+    /// input. One that ends before it read all of it has ended as it says.
+    fn exec_with(&self, t: &Target, run: &Run, input: &[u8]) -> Got<Ran>;
     /// `run` with the output of `feed`, run on the host, on its standard
     /// input. Either side failing fails it.
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran>;
@@ -84,10 +103,11 @@ pub trait Machines: MachineState {
         within: Duration,
     ) -> Did;
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids>;
-    /// Bytes the machine's root disk holds. A state that names no figure is
-    /// [`RootUsage::NotKnown`], as one whose pool keeps none; a figure that
-    /// does not read is `Unread`.
-    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage>;
+    /// Bytes the machine's root disk holds, and whether the machine is
+    /// stopped. A state that names no figure is
+    /// [`super::RootUsage::NotKnown`], as one whose pool keeps none; a figure
+    /// that does not read is `Unread`.
+    fn root_disk(&self, m: &MachineName) -> Got<RootDisk>;
 }
 
 /// A port borrowed answers as the port: a runner hands its machines out by
@@ -132,6 +152,18 @@ impl<M: Machines + ?Sized> Machines for &M {
     fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic> {
         (**self).set_nic(t, nic)
     }
+    fn stop_hard(&self, t: &Target) -> Did {
+        (**self).stop_hard(t)
+    }
+    fn unplug(&self, t: &Target) -> Got<bool> {
+        (**self).unplug(t)
+    }
+    fn plug_in(&self, t: &Target) -> Got<bool> {
+        (**self).plug_in(t)
+    }
+    fn annexes(&self) -> Got<Vec<Service>> {
+        (**self).annexes()
+    }
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {
         (**self).note(m, n)
     }
@@ -143,6 +175,9 @@ impl<M: Machines + ?Sized> Machines for &M {
     }
     fn exec(&self, t: &Target, run: &Run) -> Got<Ran> {
         (**self).exec(t, run)
+    }
+    fn exec_with(&self, t: &Target, run: &Run, input: &[u8]) -> Got<Ran> {
+        (**self).exec_with(t, run, input)
     }
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
         (**self).run_fed(feed, t, run)
@@ -178,8 +213,8 @@ impl<M: Machines + ?Sized> Machines for &M {
     fn ids(&self, t: &Target, user: &UserName) -> Got<Ids> {
         (**self).ids(t, user)
     }
-    fn root_disk_used(&self, m: &MachineName) -> Got<RootUsage> {
-        (**self).root_disk_used(m)
+    fn root_disk(&self, m: &MachineName) -> Got<RootDisk> {
+        (**self).root_disk(m)
     }
 }
 

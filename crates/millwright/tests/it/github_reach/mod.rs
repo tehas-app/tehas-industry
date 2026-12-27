@@ -2,8 +2,6 @@
 //! binary reaches through `MW_GITHUB_API`, and a `gh` on its PATH that gives
 //! the ambient token and nothing else.
 
-#![allow(dead_code)]
-
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -63,17 +61,6 @@ pub fn work_item(number: u64, comments: &[Value]) -> Value {
         "events": {"pageInfo": page, "nodes": []},
         "comments": {"totalCount": comments.len(), "pageInfo": page, "nodes": comments},
     }}}})
-}
-
-/// A comment of issue `on` by `login`, as the adapter's question reads one.
-pub fn comment(id: u64, on: u64, login: &str, at: &str, body: &str) -> Value {
-    json!({
-        "databaseId": id,
-        "url": format!("https://github.com/acme/acme-web/issues/{on}#issuecomment-{id}"),
-        "body": body, "createdAt": at, "lastEditedAt": null,
-        "author": {"__typename": "User", "login": login, "databaseId": 2},
-        "editor": null, "issue": {"number": on},
-    })
 }
 
 /// `answer` with an empty list of issues beside what it holds, so the same

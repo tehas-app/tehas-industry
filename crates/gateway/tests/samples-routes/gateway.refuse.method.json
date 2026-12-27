@@ -1,0 +1,14 @@
+{
+  "status": 400,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": null,
+    "retry-after": null
+  },
+  "body": {
+    "error": {
+      "message": "the gateway takes no TRACE and no CONNECT",
+      "type": "gateway"
+    }
+  }
+}

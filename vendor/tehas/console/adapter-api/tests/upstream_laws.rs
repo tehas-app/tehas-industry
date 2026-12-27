@@ -171,6 +171,7 @@ fn resolved() -> Vec<(String, Vec<IpAddr>)> {
 fn full() -> Stamp {
     Stamp {
         request: Some(ID),
+        port: None,
         scope: Some(SCOPE),
         resolved: resolved(),
     }
@@ -625,6 +626,24 @@ fn an_answer_naming_an_upstream_error_is_never_success() {
     );
 }
 
+/// `unknown-query` is believed of a stored query alone. On any other request,
+/// a read or a write, it is a word like one nobody knows, and names no cure.
+#[test]
+fn the_word_for_an_unknown_query_names_nothing_on_a_request_that_is_none() {
+    for request in [get("api", "/items"), post("/items")] {
+        let mut g = begun(true, Credential::Factory, full());
+        let headers = [("Tehas-Upstream-Error", "unknown-query")];
+        script(&mut g, vec![Ok(answer(403, &headers))]);
+        let got = g.request(request);
+        assert_eq!(got.map(|_| ()), Err(Error::Unavailable(WSent::Maybe)));
+        assert_eq!(
+            last(&g),
+            Decision::Failed(Fault::Upstream(Sent::Maybe, Cause::Other))
+        );
+        assert_eq!(g.keys().failed, [Cause::Other]);
+    }
+}
+
 #[test]
 fn an_upstream_error_on_a_write_holds_its_route() {
     let mut g = begun(true, Credential::Factory, full());
@@ -927,6 +946,7 @@ fn each_call_carries_its_own_stamp() {
     g.end();
     let other = Stamp {
         request: Some([9; 16]),
+        port: None,
         scope: Some(Scope::Cycle),
         resolved: Vec::new(),
     };
@@ -998,6 +1018,8 @@ fn each_cause_says_its_10_7_words() {
         Cause::Destination,
         Cause::NotInstalled,
         Cause::NotAllowed,
+        Cause::ScopeNotServed,
+        Cause::ScopeCut,
         Cause::NotServed,
         Cause::Query,
         Cause::Busy,
@@ -1038,6 +1060,7 @@ fn past_the_unsent_cap_a_held_upstream_call_tells_no_cause() {
     let keys = FakeKeys {
         stamp: Arc::new(Mutex::new(Stamp {
             request: Some(ID),
+            port: None,
             scope: None,
             resolved: Vec::new(),
         })),

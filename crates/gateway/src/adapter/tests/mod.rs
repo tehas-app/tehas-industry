@@ -67,6 +67,7 @@ fn idle() -> Reach {
         key_missing: None,
         entry_origins: None,
         operations: None,
+        released: None,
     }
 }
 
@@ -132,8 +133,9 @@ async fn start_behind(bind: &[(&str, &str)], door: Arc<Door>) -> Running {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -301,6 +303,8 @@ struct Seen {
     supplier_request_id: Option<String>,
     status: u16,
     cause: Option<String>,
+    port_method: Option<String>,
+    verb: Option<String>,
     visibility: Option<String>,
 }
 
@@ -502,8 +506,9 @@ async fn early_data_is_never_taken() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -557,8 +562,9 @@ fn ready_names_the_setting_that_cannot_be_read() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let records = dir.path().join("records.jsonl");
     let e = setup("nothing.pem", "server.key")
@@ -610,6 +616,8 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
             supplier_request_id: None,
             status: 403,
             cause: None,
+            port_method: None,
+            verb: None,
             visibility: None,
         }
     );
@@ -814,6 +822,8 @@ fn queue_line(i: usize) -> Line {
         supplier_request_id: None,
         status: 503,
         cause: None,
+        port_method: None,
+        verb: None,
         visibility: None,
     }
 }
@@ -1135,8 +1145,9 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -1527,8 +1538,9 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);
@@ -3089,6 +3101,7 @@ async fn a_token_ask_on_a_keyless_start_is_refused_naming_the_missing_key() {
         key_missing: setup.key_missing,
         entry_origins: None,
         operations: None,
+        released: None,
     };
     let core = Request::builder()
         .method("POST")
@@ -3429,8 +3442,9 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -3467,8 +3481,9 @@ fn a_pin_in_two_places_is_refused_at_start() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     // The row claims the pin the settings gave to acme-web.
     let mut pins = Pins::new();
@@ -3686,5 +3701,7 @@ mod public_files_laws;
 mod public_text_laws;
 mod release_laws;
 mod rows_laws;
+mod scope_laws;
+mod session_laws;
 mod shown_laws;
 mod turned_away_laws;

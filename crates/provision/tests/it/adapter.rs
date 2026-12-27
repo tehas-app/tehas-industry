@@ -122,7 +122,7 @@ fn the_rows_file_refuses_a_key_it_does_not_know() {
 #[test]
 fn the_adapter_pin_reads_and_names_every_member() {
     let pin = parse_pin(ADAPTER_PIN).unwrap();
-    assert_eq!(pin.tag, "v2.2.3");
+    assert_eq!(pin.tag, "v2.3.0-rc.1");
     let members: Vec<&str> = pin.files.keys().map(String::as_str).collect();
     assert_eq!(
         members,
@@ -221,6 +221,32 @@ fn what_the_writer_takes_the_gateway_takes() {
     let e = write(&own).unwrap_err();
     assert!(e.contains("acme/web") && e.contains("listener"), "{e}");
     assert_eq!(std::fs::read(rows_file(&l)).unwrap(), stood);
+}
+
+/// The gateway and an upgrade read the rows file as another user than the root
+/// that wrote it, whatever the umask of root's shell.
+#[test]
+fn the_rows_file_is_open_to_readers_under_a_strict_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    if !testing::under_umask(
+        "077",
+        "adapter::the_rows_file_is_open_to_readers_under_a_strict_umask",
+    ) {
+        return;
+    }
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/rows-refused.json")).unwrap();
+    let d = testing::TestDir::new("rows-umask");
+    let l = Layout::under(&d);
+    let s = settings_with(d.path(), 0xcc);
+    let good = table["good"].as_str().unwrap();
+    change_rows(&l, &s, |_| parse_rows(good)).unwrap();
+    let mode = std::fs::metadata(rows_file(&l))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(mode, 0o644, "the rows file has {mode:o}");
 }
 
 /// Runs that write at one time lose no row of each other: each changes the

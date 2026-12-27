@@ -14,10 +14,10 @@ mod values;
 pub(crate) mod fake;
 
 pub(crate) use call_bounds::HISTORY_MAX;
-pub use call_bounds::{ANSWER_MAX, ASK_BOUND};
+pub use call_bounds::{ANSWER_MAX, ASK_BOUND, USER_BOUND};
 pub(crate) use call_bounds::{
-    LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND, PROGRAM_PUSH_BOUND,
-    PUSH_BOUND, RESIZE_BOUND, WriteBound,
+    DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND,
+    PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, WriteBound, put_bound,
 };
 pub use fault::{
     Boot, Did, Ended, Fault, Got, Op, Presence, Refusal, SAID_MAX, Said, Sent, Status,
@@ -30,6 +30,6 @@ pub use traits::{BridgeProbe, MachineHost, MachineState, Machines};
 pub(crate) use values::GIB;
 pub use values::{
     Bound, Bridge, BridgeSpec, CpuLimit, Force, GUEST_KILL_AFTER, GuestCommand, GuestFile,
-    HostCommand, Ids, Keep, Kind, Limits, MachineSpec, MemoryLimit, Mode, Nic, Note, OwnNic, Owner,
-    Pool, PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Version, Who,
+    HostCommand, Ids, Keep, Kind, Limits, MachineSpec, MemoryLimit, Mode, Nic, Note, OfSetup,
+    OwnNic, Owner, Pool, PutFile, Ran, Reach, RootDisk, RootUsage, Run, Secret, Size, Version, Who,
 };

@@ -19,6 +19,11 @@ import architecture  # noqa: E402
 
 URL = architecture.STANDARD_URL
 
+# git sets these for a hook, and they win over `-C` and the working
+# directory: what is made here would land in the repository they name.
+for name in [n for n in os.environ if n.startswith("GIT_")]:
+    del os.environ[name]
+
 # No test reaches the network: a follower reads the standard from a local
 # repository a test names, and the cache is a throwaway directory.
 os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp(prefix="tehas-cache-")
@@ -366,11 +371,11 @@ class Standard(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_a_later_standard_needs_a_later_script(self):
-        # std4 is this script's own; the first later one is std5
-        code, out = self.breaking("std5").run()
+        # std5 is this script's own; the first later one is std6
+        code, out = self.breaking("std6").run()
         self.assertEqual(code, 2)
-        self.assertIn("standard std5 is newer than this script; this script is tehas-standard std4, "
-                      "take the script of std5 for std5", out)
+        self.assertIn("standard std6 is newer than this script; this script is tehas-standard std5, "
+                      "take the script of std6 for std6", out)
 
     def test_another_value_is_refused(self):
         code, out = self.breaking("strict").run()
@@ -586,10 +591,10 @@ class Standard(unittest.TestCase):
         self.assertIn("the version must be a string", out)
 
     def test_a_minor_needs_a_later_script(self):
-        # v2.1, v3.1 and std4.1 are this script's to enforce; a minor of std5 is not
-        code, out = self.breaking("std5.1").run()
+        # v2.1, v3.1, std4.1 and std5.1 are this script's to enforce; a minor of std6 is not
+        code, out = self.breaking("std6.1").run()
         self.assertEqual(code, 2)
-        self.assertIn("standard std5.1 is newer than this script", out)
+        self.assertIn("standard std6.1 is newer than this script", out)
 
     def test_a_file_that_is_not_utf8_is_refused(self):
         r = self.breaking(None)
@@ -770,6 +775,31 @@ class Standards(unittest.TestCase):
         ])}
         entry = {"standard": "js-inward", "only": ["a/app-text.js", "a/app-route.js", "a/*.model.js"]}
         self.assertEqual(hits(entry, files), [("a/x.model.js", 4), ("a/x.model.js", 5)])
+
+    def test_js_property_test_names_a_model_no_property_test_covers(self):
+        files = {
+            "web/a.model.js": "export const a = 1;\n",
+            "web/b.pure.js": "export const b = 2;\n",
+            "web/c.model.js": "export const c = 3;\n",
+            "web/d.model.js": "export const d = 4;\n",
+            # a property test: names a.model.js and imports fast-check
+            "test/a.test.js": 'import fc from "fast-check";\nimport { a } from "../web/a.model.js";\n',
+            # names b by its stem, with fast-check
+            "test/b.test.js": 'import * as fc from "fast-check";\nimport { b } from "../web/b.pure.js";\n',
+            # names c, without a property-based library: not a property test
+            "test/c.test.js": 'import { c } from "../web/c.model.js";\n',
+            # fast-check, in a file that is no test
+            "web/d.helper.js": 'import fc from "fast-check"; // d.model.js\n',
+            # a vendored wrapper of fast-check, as the factory keeps it
+            "web/e.model.js": "export const e = 5;\n",
+            "test/e_props_test.mjs": 'import fc, { check } from "./fast_check.mjs";\nimport { e } from "../web/e.model.js";\n',
+            # a comment naming fast-check is no import
+            "web/f.model.js": "export const f = 6;\n",
+            "test/f.test.js": '// fast-check would help\nimport { f } from "../web/f.model.js";\n',
+        }
+        entry = {"standard": "js-property-test", "files": ["web/*.model.js", "web/*.pure.js"],
+                 "only": ["test/**/*.test.js", "test/**/*_test.mjs"]}
+        self.assertEqual(hits(entry, files), [("web/c.model.js", 1), ("web/d.model.js", 1), ("web/f.model.js", 1)])
 
     def test_cargo_deps_is_an_allowlist_by_package(self):
         files = {"c/Cargo.toml": "\n".join([
@@ -1064,7 +1094,7 @@ class FollowUps(unittest.TestCase):
             text = f.read()
         after = text.split('"""', 2)[2]
         self.assertEqual(after.split("\n")[1], f"# tehas-standard {architecture.SCRIPT}")
-        self.assertEqual(after.split("\n")[1], "# tehas-standard std4")
+        self.assertEqual(after.split("\n")[1], "# tehas-standard std5")
 
     def test_6_the_skip_hint_can_be_followed_as_written(self):
         r = base_repo(standard=None)
@@ -1123,11 +1153,11 @@ class FollowUps(unittest.TestCase):
         self.assertEqual(code, 2, out)
 
     def test_7_a_later_standard_at_the_base_is_no_repair(self):
-        r = self.repo_at({"tehas.toml": pointer("std5")})
+        r = self.repo_at({"tehas.toml": pointer("std6")})
         self.head(r, {"tehas.toml": pointer("v2")})
         code, out = r.run("--base", "main")
         self.assertEqual(code, 2, out)
-        self.assertIn("main:tehas.toml: standard std5 is newer than this script", out)
+        self.assertIn("main:tehas.toml: standard std6 is newer than this script", out)
 
     def test_7_a_malformed_head_file_is_still_refused(self):
         r = self.repo_at({"tehas.toml": pointer("v2")})
@@ -1259,8 +1289,8 @@ WEB_CHECKS = RS_ESCAPE + "".join(check(cid, rule, "NEVER", ["**/*.js"]) for cid,
 
 
 class Versions(unittest.TestCase):
-    """The std4 script knows v1, v2, v3 and std4 and their minors, and enforces
-    from v2 on, in order (architecture-script.md items 1, 2, 9)."""
+    """The std5 script knows v1, v2, v3, std4 and std5 and their minors, and
+    enforces from v2 on, in order (architecture-script.md items 1, 2, 9)."""
 
     def test_v3_is_enforced_not_skipped(self):
         r = v3_repo()
@@ -1300,6 +1330,46 @@ class Versions(unittest.TestCase):
         code, out = r.run()
         self.assertEqual(code, 2, out)
         self.assertIn("R15", out)
+
+    def test_std5_holds_a_rust_repository_to_the_checks_of_v3(self):
+        # the three checks std5 adds apply where there are pages or a model
+        r = v3_repo("std5.0")
+        code, out = r.run()
+        self.assertEqual(code, 0, out)
+        r.write("architecture.toml", config())
+        code, out = r.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("rs-escape (R12): required at std5.0, since it holds Rust", out)
+
+    def test_std5_requires_its_three_checks_where_there_are_pages(self):
+        r = v3_repo("std5.0", checks=WEB_CHECKS)
+        r.write("web/page.js", "export const a = 1;\n")
+        code, out = r.run()
+        self.assertEqual(code, 1, out)
+        for cid, rule in (("kit-dom-outside-render", "R11"), ("model-imports", "R13"),
+                          ("model-property-test", "R13")):
+            self.assertIn(f"{cid} ({rule}): required at std5.0", out)
+        std5 = "".join(check(cid, rule, "NEVER", ["**/*.js"]) for cid, rule in (
+            ("kit-dom-outside-render", "R11"), ("model-imports", "R13"), ("model-property-test", "R13")))
+        r.write("architecture.toml", config() + WEB_CHECKS + std5)
+        code, out = r.run()
+        self.assertEqual(code, 0, out)
+
+    def test_std4_does_not_require_the_checks_std5_adds(self):
+        r = v3_repo("std4.0", checks=WEB_CHECKS)
+        r.write("web/page.js", "export const a = 1;\n")
+        code, out = r.run()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("model-imports", out)
+
+    def test_std5_knows_r1_to_r16_only(self):
+        r = v3_repo("std5.0", checks=RS_ESCAPE + check("later", "R16", "NEVER", ["**/*.rs"]))
+        code, out = r.run()
+        self.assertEqual(code, 0, out)
+        r = v3_repo("std5.0", checks=RS_ESCAPE + check("later", "R17", "NEVER", ["**/*.rs"]))
+        code, out = r.run()
+        self.assertEqual(code, 2, out)
+        self.assertIn("R17", out)
 
     def test_from_std4_a_major_is_named_stdn(self):
         for version in ("v4", "v4.1", "v5"):
@@ -1343,12 +1413,12 @@ class Versions(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("routes (R1): 2 places, 1 allowed", out)
 
-    def test_std5_is_refused_by_name(self):
-        for version in ("std5", "std5.1", "std10"):
+    def test_std6_is_refused_by_name(self):
+        for version in ("std6", "std6.1", "std10"):
             with self.subTest(version=version):
                 code, out = v3_repo(version).run()
                 self.assertEqual(code, 2, out)
-                self.assertIn(f"this script is tehas-standard std4, take the script of {version} for {version}", out)
+                self.assertIn(f"this script is tehas-standard std5, take the script of {version} for {version}", out)
 
     def test_shapes_that_are_no_version_are_refused(self):
         for version in ("v1.1", "v2.0", "v2.01", "v3.", "V3", "v3.1.2"):
@@ -1880,8 +1950,8 @@ class Published(unittest.TestCase):
         with open(os.path.join(here, "architecture.py.sha256"), encoding="utf-8") as f:
             published = f.read().split()[0]
         self.assertEqual(hashlib.sha256(data).hexdigest(), published)
-        self.assertIn(b"\n# tehas-standard std4\n", data)
-        changed = data.replace(b"# tehas-standard std4\n", b"# tehas-standard std4 \n", 1)
+        self.assertIn(b"\n# tehas-standard std5\n", data)
+        changed = data.replace(b"# tehas-standard std5\n", b"# tehas-standard std5 \n", 1)
         self.assertNotEqual(hashlib.sha256(changed).hexdigest(), published)
 
 
@@ -2394,6 +2464,140 @@ class Following(unittest.TestCase):
         _, out = self.run_from(r, s)  # the fake script also makes py-escape required; the note is what counts
         self.assertIn("is not the script of v3's latest stamp (2026-12-05)", out)
 
+    def vendoring(self, synced="2026-12-05", **files):
+        """A standard with the files a repository vendors, and a follower that pins `files` as synced."""
+        s = line_standard()
+        for name in ("api_changes.py", "api_changes_test.py", "oracle.sha256", "oracle/kit/run.js"):
+            s.write(f"tools/{name}", f"// {name}\n")
+        s.commit()
+        stamp(s, "2026-12-05.2", "v3.3")
+        r, sums = follower_repo(), {}
+        r.write(".tehas/architecture.toml", SPLIT.format(extra=RS_ESCAPE + RS_ESCAPE.replace("rs-escape", "py-escape").replace("src/**/*.rs", "scripts/*.py")))
+        for path, text in {"scripts/api_changes.py": "// api_changes.py\n", "scripts/api_changes_test.py": "// api_changes_test.py\n",
+                           "prototype/oracle/kit.sha256": "// oracle.sha256\n", **files}.items():
+            r.write(path, text)
+            sums[path] = sha(text)
+        line = f'synced = "{synced}"\n' if synced else ""
+        r.write(".tehas/tehas.toml", FOLLOWER + line + "\n[sha256]\n" + "".join(f'"{p}" = "{h}"\n' for p, h in sums.items()))
+        return s, r
+
+    def test_the_pinned_files_are_the_stamps_that_they_were_synced_from(self):
+        s, r = self.vendoring("2026-12-05.2")
+        s.write("tools/api_changes.py", "// a later one\n")
+        s.commit()
+        stamp(s, "2026-12-06", "v3.4")
+        code, out = self.run_from(r, s)
+        self.assertEqual(code, 0, out)
+        self.assertIn("3 pinned files are those of 2026-12-05.2", out)
+        self.assertNotIn("Warning", out)
+
+    def test_a_file_that_was_changed_together_with_its_hash_is_named(self):
+        for path in ("scripts/api_changes.py", "prototype/oracle/kit/run.js", "prototype/oracle/kit.sha256"):
+            with self.subTest(path=path):
+                s, r = self.vendoring("2026-12-05.2", **{path: "// changed here\n"})
+                code, out = self.run_from(r, s)
+                if not path.endswith(".js"):  # a page asks for more checks than this repository has
+                    self.assertEqual(code, 0, out)  # a warning in std5; an error from the stamp after every part has synced
+                self.assertIn(f"Warning: {path} is not the file of 2026-12-05.2", out)
+                self.assertNotIn("pinned files are those", out)
+
+    def test_a_pinned_file_that_the_standard_has_not_is_named(self):
+        s, r = self.vendoring("2026-12-05.2", **{"tools/other.py": "# another release's\n", "scripts/architecture_test.py": "#\n"})
+        _, out = self.run_from(r, s)
+        self.assertIn("Warning: tools/other.py is pinned, and not a file that the standard gives", out)
+        self.assertIn("Warning: scripts/architecture_test.py is not in 2026-12-05.2", out)
+
+    def test_a_pointer_that_names_no_stamp_of_its_files_is_told_to_sync(self):
+        s, r = self.vendoring(None)
+        code, out = self.run_from(r, s)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Warning: the pinned files were not compared", out)
+        self.assertIn("dot_tehas.py sync --version v3", out)
+
+    def test_a_run_that_compares_nothing_says_so_where_the_good_word_would_stand(self):
+        s, r = line_standard(), follower_repo()
+        self.assertIn("Note: no file is pinned, so none was compared", self.run_from(r, s)[1])
+        lib = LIBRARY.format(pattern="/api/")
+        r.write(".tehas/checks/rust.toml", lib)
+        r.write(".tehas/tehas.toml", FOLLOWER.replace('version = "v3"\n', 'version = "v3"\nstamp = "2026-12-05"\n')
+                + f'\n[sha256]\n".tehas/checks/rust.toml" = "{sha(lib)}"\n')
+        code, out = self.run_from(r, None)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Note: the pinned files were not compared: frozen at 2026-12-05, and a frozen run fetches nothing", out)
+        r.write(".tehas/tehas.toml", FOLLOWER.replace('"v3"', '"v3.2"') + f'\n[sha256]\n".tehas/checks/rust.toml" = "{sha(lib)}"\n')
+        self.assertIn("Note: the pinned files were not compared: frozen at v3.2, and a frozen run fetches nothing", self.run_from(r, None)[1])
+        r.write(".tehas/tehas.toml", '[standard]\nurl = "https://github.com/tehas-app/tehas-standard"\nversion = "v3.2"\n')
+        r.write(".tehas/architecture.toml", "version = 1\n" + RS_ESCAPE)
+        self.assertIn("Note: no file is pinned, so none was compared", self.run_from(r, None)[1])
+
+    def test_a_file_of_the_standards_that_is_here_and_not_pinned_is_named(self):
+        for path in ("scripts/api_changes.py", "prototype/oracle/kit/run.js", "prototype/oracle/kit.sha256"):
+            with self.subTest(path=path):
+                s, r = self.vendoring("2026-12-05.2", **{path: "// changed here\n"})
+                text = open(os.path.join(r.root, ".tehas/tehas.toml")).read()
+                r.write(".tehas/tehas.toml", "".join(x for x in text.splitlines(True) if not x.startswith(f'"{path}"')))
+                _, out = self.run_from(r, s)
+                self.assertIn(f"Note: {path} has the name of a file of the standard's and is not pinned, so it was not compared", out)
+
+    def test_a_cached_stamp_does_not_stand_in_for_one_that_can_be_read(self):
+        s, r = self.vendoring("2026-12-05.2", **{"scripts/api_changes.py": "// changed here\n"})
+        s.write("tools/architecture.py", "# the next\n")
+        s.commit()
+        stamp(s, "2026-12-06", "v3.4")
+        self.assertIn("Warning: scripts/api_changes.py is not the file", self.run_from(r, s)[1])
+        cache = architecture.cache_dir(s.root)
+        s.write("tools/api_changes.py", "// changed here\n")
+        s.commit()
+        s.git("tag", "-a", "-m", "tehas-standard v3.9", "2026-12-07")
+        subprocess.run(["git", "fetch", "-q", s.root, "+refs/tags/2026-12-07:refs/tehas/stamps/2026-12-05.2"], cwd=cache, check=True)
+        self.assertIn("Warning: scripts/api_changes.py is not the file", self.run_from(r, s)[1])
+
+    def test_a_cached_stamp_that_the_standard_never_had_is_not_compared_with(self):
+        s, r = self.vendoring("2026-12-03", **{"scripts/api_changes.py": "// changed here\n"})
+        self.run_from(r, s)
+        good = subprocess.run(["git", "rev-parse", "HEAD"], cwd=s.root, capture_output=True, text=True, check=True).stdout.strip()
+        s.write("tools/api_changes.py", "// changed here\n")
+        s.commit()
+        s.git("tag", "-a", "-m", "tehas-standard v3.9", "poison")
+        subprocess.run(["git", "fetch", "-q", s.root, "+refs/tags/poison:refs/tehas/stamps/2026-12-03"],
+                       cwd=architecture.cache_dir(s.root), check=True)
+        s.git("reset", "-q", "--hard", good)
+        self.assertIn("Warning: the pinned files were not compared: 2026-12-03", self.run_from(r, s)[1])
+
+    def test_a_tag_that_is_not_a_stamps_is_not_compared_with(self):
+        s, r = self.vendoring("2026-12-03")
+        s.git("tag", "-a", "-m", "tehas-standard v3-draft, never released", "2026-12-03")
+        self.assertIn("Warning: the pinned files were not compared: 2026-12-03", self.run_from(r, s)[1])
+
+    def test_what_can_not_be_read_is_said_and_never_ok(self):
+        s, r = self.vendoring("2026-12-04")  # no such stamp
+        code, out = self.run_from(r, s)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Warning: the pinned files were not compared: 2026-12-04", out)
+        s.git("tag", "-a", "-m", "another thing", "2026-12-03")
+        s, r = self.vendoring("2026-12-05.2")
+        s.git("tag", "-a", "-m", "another thing", "2026-12-03")
+        r.write(".tehas/tehas.toml", open(os.path.join(r.root, ".tehas/tehas.toml")).read().replace("2026-12-05.2", "2026-12-03"))
+        self.assertIn("Warning: the pinned files were not compared: 2026-12-03", self.run_from(r, s)[1])
+
+    def test_offline_a_stamp_that_was_read_before_is_compared(self):
+        s, r = self.vendoring("2026-12-05.2")
+        self.assertEqual(self.run_from(r, s)[0], 0)
+        os.rename(s.root, s.root + ".away")
+        try:
+            out = self.run_from(r, s)[1]
+        finally:
+            os.rename(s.root + ".away", s.root)
+        self.assertIn("3 pinned files are those of 2026-12-05.2", out)
+
+    def test_a_synced_that_is_no_stamp_is_refused(self):
+        for bad in ("main", "std5.6", "../x", "--upload-pack=x"):
+            with self.subTest(bad=bad):
+                s, r = self.vendoring(bad)
+                code, out = self.run_from(r, s)
+                self.assertEqual(code, 2, out)
+                self.assertIn("[checks] synced", out)
+
 
 class FollowingUpward(unittest.TestCase):
     """Adopted versions only go up, within a line too: following the line
@@ -2427,6 +2631,7 @@ class FollowingUpward(unittest.TestCase):
         base, found, doc = self.base_and_head('version = "v3"\nstamp = "2026-12-05.2"\n',
                                               'version = "v3"\nstamp = "2026-12-05.10"\n')
         self.assertEqual(architecture.no_downgrade(base, found, None, doc), [])
+
 
 if __name__ == "__main__":
     unittest.main()
