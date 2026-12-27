@@ -865,7 +865,7 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     };
     let rm = format!(
         "rm -rf -- {CONFIG}/instance {CONFIG}/env {CONFIG}/instance-dir \
-         {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup \
+         {CONFIG}/github-app.pem {CONFIG}/adapter-app.pem {CONFIG}/github-app.pem.setup \
          {CONFIG}/.github-app.pem.new {CONFIG}/.github-app.pem.setup.new \
          {CONFIG}/.env.new {CONFIG}/.instance-dir.new"
     );
