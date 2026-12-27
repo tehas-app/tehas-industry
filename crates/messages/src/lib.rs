@@ -21,11 +21,15 @@
 //! `way` decides whether a message goes: the table of who may say what, what
 //! the visibility of the two sides says, and the owner's answers.
 //!
+//! `filing` writes to the code host once: what to do with a write whose
+//! answer was lost.
+//!
 //! `step` says how a reading of the asked factory moves a request on.
 
 mod again;
 mod body;
 mod circle;
+mod filing;
 mod names;
 mod put;
 mod request;
@@ -37,6 +41,7 @@ mod within;
 pub use again::{Again, Seen, again};
 pub use body::{ANSWER_MAX, Body, DoneWhen, NOTE_MAX, REQUEST_MAX, Refusal, check_body};
 pub use circle::{CHAIN_MAX, chain, circle, may_go_on};
+pub use filing::{Came, Do, GIVE_UP, Hit, LOST_MAX, Look, Made, SETTLE, Stop, Write, came, next};
 pub use names::{FactoryName, Id, Kind, Login, TicketRef};
 pub use put::{Key, Put, Receiver, Sender};
 pub use request::{Landed, Request, State};
