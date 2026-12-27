@@ -284,16 +284,10 @@ fn a_root_settings_check_copies_into_a_folder_of_roots_alone() {
     assert_eq!(other.parent(), Some(std::env::temp_dir().as_path()));
 }
 
-#[test]
-fn a_concierge_question_not_answered_refuses_both_gates() {
-    // A host whose machine tools do not answer is not a host without the
-    // container: both gates refuse, as they do beside it.
-    let f = Fake::default();
-    f.1.unreachable();
-    assert_eq!(upgrade_gated(&f, None, false), Some(ExitCode::from(78)));
-    assert!(!f.ran("uname"), "upgrade::run was reached");
-    let d = TestDir::new("industry-concierge-unanswered");
-    let l = Layout::under(&d);
+/// A host under `d` whose answers name the settings, and a copy of the
+/// example's settings with what they load as.
+fn example_host(d: &Path) -> (Layout, TestDir, settings::Settings) {
+    let l = Layout::under(d);
     provision::layout::save(
         &l,
         &Answers {
@@ -311,8 +305,20 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
         &dir,
         settings::adapter_cert_set,
     );
-    let example = std::path::PathBuf::from(dir.path());
-    let s = settings::load(&example).unwrap();
+    let s = settings::load(&dir).unwrap();
+    (l, dir, s)
+}
+
+#[test]
+fn a_concierge_question_not_answered_refuses_both_gates() {
+    // A host whose machine tools do not answer is not a host without the
+    // container: both gates refuse, as they do beside it.
+    let f = Fake::default();
+    f.1.unreachable();
+    assert_eq!(upgrade_gated(&f, None, false), Some(ExitCode::from(78)));
+    assert!(!f.ran("uname"), "upgrade::run was reached");
+    let d = TestDir::new("industry-concierge-unanswered");
+    let (l, example, s) = example_host(&d);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
     assert!(
         refused.iter().any(|line| line
@@ -325,26 +331,7 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
 #[test]
 fn the_root_settings_check_refuses_with_the_concierge_container() {
     let d = TestDir::new("industry-concierge-check");
-    let l = Layout::under(&d);
-    provision::layout::save(
-        &l,
-        &Answers {
-            settings_url: "git@github.com:acme/settings.git".into(),
-            settings_dir: None,
-            names: None,
-        },
-    )
-    .unwrap();
-    let dir = testing::TestDir::new("industry-host-cli-example");
-    // The example names the gateway's listener certificate at a host path
-    // no test host has: the copy carries one that reads beside it.
-    testing::copy_example(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
-        &dir,
-        settings::adapter_cert_set,
-    );
-    let example = std::path::PathBuf::from(dir.path());
-    let s = settings::load(&example).unwrap();
+    let (l, example, s) = example_host(&d);
     let f = Fake::default();
     f.concierge(true);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
