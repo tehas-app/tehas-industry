@@ -425,7 +425,8 @@ fn developers(s: &Settings, text: Option<String>, named: bool, say: &mut impl Fn
 /// give it that key themselves, so nothing is said of it: a failed check
 /// rolls `industry upgrade` back. For the same reason `init` and `upgrade`
 /// fail on [`create::app_key_on_machine`] alone, and say each other name of the
-/// key and a folder that cannot be listed: those fail `doctor`. The credential
+/// key, a link in its place, the keys among the kept files and a folder that
+/// cannot be listed: those fail `doctor`. The credential
 /// host is gone and is knocked no more, nor said.
 /// No rows file says nothing: `init` has not stood the hosts up yet.
 fn adapter_hosts<R: HostRunner>(
@@ -490,26 +491,20 @@ fn adapter_hosts<R: HostRunner>(
             cpus: f.limits.cpus,
             memory_gib: f.limits.memory_gib,
         };
-        let (line, fails) = match keys_kept(r, &m) {
-            Ok(keys) if keys.is_empty() => continue,
-            Ok(keys) => (
-                format!(
-                    "{name}: its machine still holds the key of the adapter's app at {}, which it no longer uses: it reaches the code host through the gateway (drain it, then sudo industry factory create {name}, which takes the key away, then undrain it)",
-                    keys.join(" and ")
-                ),
-                keys.contains(&create::app_key_on_machine(user)),
-            ),
-            Err(e) => (
+        let lines = keys_kept(r, &m).unwrap_or_else(|e| {
+            vec![(
                 format!(
                     "{name}: whether its machine still holds the key of the adapter's app cannot be read: {e}"
                 ),
                 false,
-            ),
-        };
-        if fails || last == LastRun::Fails {
-            failed.push(line);
-        } else {
-            say(&line);
+            )]
+        });
+        for (line, fails) in lines {
+            if fails || last == LastRun::Fails {
+                failed.push(line);
+            } else {
+                say(&line);
+            }
         }
     }
 }
@@ -669,11 +664,12 @@ fn settings_repo(l: &Layout) -> String {
         .unwrap_or_default()
 }
 
-/// The App's keys that machine `m` holds though it runs on the gateway, by
-/// their paths. Settings that name a pair only ask for the gateway, and no
-/// upgrade moves a running factory there: the machine is on it once an install
-/// has put the client certificate in root's folder.
-fn keys_kept<R: Runner>(r: &R, m: &create::Machine<'_>) -> Result<Vec<String>, String> {
+/// What a person reads of the App's keys that machine `m` holds though it runs
+/// on the gateway, and whether a line fails the check that `init` and `upgrade`
+/// end with. Settings that name a pair only ask for the gateway, and no upgrade
+/// moves a running factory there: the machine is on it once an install has put
+/// the client certificate in root's folder.
+fn keys_kept<R: Runner>(r: &R, m: &create::Machine<'_>) -> Result<Vec<(String, bool)>, String> {
     let machine = Target::Factory(MachineName::new(m.name).map_err(|e| e.to_string())?);
     let cert =
         GuestPath::new(&create::client_cert_on_machine(m.user)).map_err(|e| e.to_string())?;
@@ -681,7 +677,45 @@ fn keys_kept<R: Runner>(r: &R, m: &create::Machine<'_>) -> Result<Vec<String>, S
     if cert.map_err(|e| e.to_string())?.is_none() {
         return Ok(Vec::new());
     }
-    create::app_keys_there(r, m, create::ids(r, m)?)
+    let keys = create::app_keys_there(r, m, create::ids(r, m)?)?;
+    let name = m.name;
+    let kept = create::kept_on_machine(m.user);
+    let place = kept.trim_end_matches("/industry-kept");
+    let mut lines = Vec::new();
+    // First, since a create stops at the folder.
+    if !keys.kept.is_empty() {
+        let next = if keys.half_back {
+            format!(
+                "The previous files are not all in that folder and in place, as after a putting back that was cut, so it may hold the only copy of the factory's key: do not remove it as it is. Put what is in it back in {place} first, then remove the empty folder"
+            )
+        } else {
+            format!(
+                "Look first: where that run said to put the files back, put them back in {place}; where it said nothing, compare them with the files in place. Only then remove the folder"
+            )
+        };
+        lines.push((
+            format!(
+                "{name}: {kept} on its machine holds the key of the adapter's app, at {}, with the previous files that a create or an upgrade kept and did not take away. The next create stops at that folder, and none takes this key away. {next}",
+                keys.kept.join(" and ")
+            ),
+            false,
+        ));
+    }
+    if !keys.there.is_empty() {
+        let first = if keys.kept.is_empty() {
+            String::new()
+        } else {
+            format!("see to {kept} first, then ")
+        };
+        lines.push((
+            format!(
+                "{name}: its machine still holds the key of the adapter's app at {}, which it no longer uses: it reaches the code host through the gateway ({first}drain it, then sudo industry factory create {name}, which takes the key away, then undrain it)",
+                keys.there.join(" and ")
+            ),
+            keys.given,
+        ));
+    }
+    Ok(lines)
 }
 
 /// Each factory machine whose limits or tehas.slice differ from its size,

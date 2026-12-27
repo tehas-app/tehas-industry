@@ -1669,6 +1669,14 @@ mod adapter_hosts {
     /// What a key file of these laws holds.
     const MADE_UP: &str = "made-up-words-of-a-key";
 
+    /// Files beside the key, on every machine of these laws.
+    const OTHERS: [&str; 4] = [
+        "instance/instance.env",
+        "env",
+        "instance-dir",
+        "adapter-app.client-id",
+    ];
+
     /// Each name a file of the App's key can have there, one of the copies
     /// whose names end in what a run drew among them.
     const KEY_NAMES: [&str; 11] = [
@@ -1704,7 +1712,8 @@ mod adapter_hosts {
             port.file(&acme, &GuestPath::new(&at).unwrap(), b"a certificate");
         }
         let home = testing::TestDir::new("factory-files");
-        for name in keys.iter().chain(&["env", "adapter-app.client-id"]) {
+        for name in keys.iter().chain(&OTHERS) {
+            std::fs::create_dir_all(home.join(name).parent().unwrap()).unwrap();
             std::fs::write(home.join(name), MADE_UP).unwrap();
         }
         let at = home.path().display().to_string();
@@ -1852,6 +1861,94 @@ mod adapter_hosts {
         }
     }
 
+    /// The keys among the files a create kept are told with what is true of
+    /// that folder: no create takes them away, and a person looks first. Where
+    /// a putting back was cut, whichever part it had done, the folder may hold
+    /// the only key, and the words say to keep it. `init` and `upgrade` say it.
+    #[test]
+    fn doctor_names_the_keys_among_the_kept_files_with_what_is_true_of_them() {
+        let (d, h, s) = host_at("v2.2.0", true);
+        let l = Layout::under(&d);
+        const WHOLE: [&str; 5] = [
+            "industry-kept/instance/instance.env",
+            "industry-kept/env",
+            "industry-kept/instance-dir",
+            "industry-kept/github-app.pem",
+            "industry-kept/adapter-app.pem",
+        ];
+        // How many of the kept files went back, and what is not in place.
+        for (back, lacks, cut) in [
+            (0, None, false),
+            (0, Some("instance/instance.env"), true),
+            (0, Some("env"), true),
+            (0, Some("instance-dir"), true),
+            (1, None, true),
+            (2, None, true),
+            (3, None, true),
+            (4, None, true),
+        ] {
+            let case = format!("{back} back, without {lacks:?}");
+            let home = machine_with(&h, true, &WHOLE[back..]);
+            if let Some(file) = lacks {
+                std::fs::remove_file(home.join(file)).unwrap();
+            }
+            let (failed, said) = key_lines(&h, &l, &s, true);
+            assert!(failed.len() == 1 && said.is_empty(), "{case}: {failed:?}");
+            let line = &failed[0];
+            assert!(line.contains(&format!("{CONFIG}/industry-kept/adapter-app.pem")));
+            let github = line.contains(&format!("{CONFIG}/industry-kept/github-app.pem"));
+            assert_eq!(github, back < 4, "{case}: {line}");
+            assert!(line.contains("The next create stops at that folder, and none takes"));
+            assert!(!line.contains("which takes the key away"), "{case}: {line}");
+            assert_eq!(
+                line.contains("do not remove it as it is"),
+                cut,
+                "{case}: {line}"
+            );
+            assert_eq!(line.contains("Look first: "), !cut, "{case}: {line}");
+            assert_eq!(key_lines(&h, &l, &s, false), (vec![], failed), "{case}");
+        }
+        // With a key in place too, the folder comes first.
+        let _both = machine_with(&h, true, &[&WHOLE[..], &["adapter-app.pem"]].concat());
+        let (failed, _) = key_lines(&h, &l, &s, true);
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        let first = format!("(see to {CONFIG}/industry-kept first, then drain it");
+        assert!(failed[1].contains(&first), "{failed:?}");
+        // Kept files without a key are the create's to tell.
+        let _no_key = machine_with(&h, true, &WHOLE[..3]);
+        assert_eq!(key_lines(&h, &l, &s, true), (vec![], vec![]));
+    }
+
+    /// The factory's user picks the names and the number of the copies: no
+    /// control sign of one is shown, no part of one passes for a name of its
+    /// own, and a few are named with how many more there are.
+    #[test]
+    fn doctor_shows_a_few_copies_and_no_control_sign_of_their_names() {
+        let (d, h, s) = host_at("v2.2.0", true);
+        let l = Layout::under(&d);
+        let odd = ".tehas-key.\u{1b}[2J\u{7}\r\nfgithub-app.pem\u{9b}";
+        let _odd = machine_with(&h, true, &[odd]);
+        let (_, said) = key_lines(&h, &l, &s, false);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(!said[0].contains(char::is_control), "{said:?}");
+        assert!(!said[0].contains(&format!("{CONFIG}/github-app.pem")));
+        for (there, more) in [
+            (3, None),
+            (4, Some("1 more at ")),
+            (500, Some("497 more at ")),
+        ] {
+            let names: Vec<String> = (0..there).map(|n| format!(".tehas-key.{n}")).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let _home = machine_with(&h, true, &names);
+            let (failed, _) = key_lines(&h, &l, &s, true);
+            let shown = failed[0].matches("/.tehas-key.").count();
+            assert_eq!(shown, 3 + usize::from(more.is_some()), "{failed:?}");
+            let said =
+                more.is_none_or(|m| failed[0].contains(&format!("{m}{CONFIG}/.tehas-key.*")));
+            assert!(said, "{failed:?}");
+        }
+    }
+
     /// A link in the key's place is told by its own path, whatever it names,
     /// and a folder that cannot be listed is told as such: `doctor` fails for
     /// it, and `init` and `upgrade` say it.
@@ -1871,6 +1968,11 @@ mod adapter_hosts {
             assert!(!failed[0].contains(to), "{to}: {failed:?}");
             std::fs::remove_file(link).unwrap();
         }
+        // One in the place of the key industry gives is said by an upgrade.
+        std::os::unix::fs::symlink("/nowhere/a-key", home.join("github-app.pem")).unwrap();
+        let (failed, _) = key_lines(&h, &l, &s, true);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(key_lines(&h, &l, &s, false), (vec![], failed));
         let gone = machine_with(&h, true, &[]);
         std::fs::remove_dir_all(gone.path()).unwrap();
         let (failed, _) = key_lines(&h, &l, &s, true);
