@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use managers::{
-    About, Action, By, Did, Grounds, Manager, MatterNo, RawManagers, RawSeat, Reason, Record,
-    RecordNo, Subject, ticket_sums,
+    About, Action, By, Did, Grounds, Manager, Matter, MatterNo, MatterState, RawManagers, RawSeat,
+    Reason, Record, RecordNo, Subject, ticket_sums,
 };
 use messages::{FactoryName, Login, TicketRef};
 use queue::{Epic, Item, Move, Order, Pin, State, View};
@@ -137,5 +137,17 @@ pub fn record(n: u64, by: By, did: Did, on: Subject) -> Record {
         grounds: Grounds::Rule,
         proposed_by: None,
         why: Reason::new("the port waits for it").unwrap(),
+    }
+}
+
+/// A matter of the factory `web`'s manager, proposed.
+pub fn matter(action: Action, on: Subject) -> Matter {
+    Matter {
+        no: MatterNo::new(1).unwrap(),
+        manager: project("web"),
+        action,
+        on,
+        why: Reason::new("the port waits for it").unwrap(),
+        state: MatterState::Proposed,
     }
 }

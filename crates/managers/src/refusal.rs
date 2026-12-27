@@ -8,6 +8,19 @@ pub enum Refusal {
     NotItsOwn,
     /// The record did nothing that can be undone.
     NothingToUndo,
+    /// The question does not have 2 to 4 choices, or two read the same.
+    BadChoices,
+    /// The recommendation is none of the choices.
+    NoRecommendation,
+    /// The question asks nothing, or gives no reason.
+    Empty,
+    /// A question about a matter names the choice that agrees, and no other
+    /// question does.
+    BadAgreement,
+    /// The question has no such choice.
+    NoSuchChoice,
+    /// The matter is not the one the question is about.
+    NotItsMatter,
 }
 
 impl fmt::Display for Refusal {
@@ -15,6 +28,14 @@ impl fmt::Display for Refusal {
         f.write_str(match self {
             Refusal::NotItsOwn => "a manager undoes only its own decisions",
             Refusal::NothingToUndo => "this record holds nothing to undo",
+            Refusal::BadChoices => "a question has 2 to 4 choices, each with words of its own",
+            Refusal::NoRecommendation => "a question recommends one of its choices",
+            Refusal::Empty => "a question says what it asks and why",
+            Refusal::BadAgreement => {
+                "a question about a matter names the choice that agrees, and no other does"
+            }
+            Refusal::NoSuchChoice => "the question has no such choice",
+            Refusal::NotItsMatter => "the question is about another matter",
         })
     }
 }

@@ -15,10 +15,16 @@
 //! `undo` says who may undo a decision, and how.
 //!
 //! `step_back` lowers what people keep reversing.
+//!
+//! `matter` is what a manager wants to do, and its states.
+//!
+//! `question` is what a person is asked about it, and who may answer.
 
 mod action;
 mod charter;
+mod matter;
 mod names;
+mod question;
 mod record;
 mod refusal;
 mod step_back;
@@ -27,7 +33,11 @@ mod undo;
 
 pub use action::{Action, Mode, NoAction, PersonOnly, action, belongs};
 pub use charter::{Charter, Problem, RawManagers, RawSeat, Seat, Wrong, charter, in_force};
+pub use matter::{Event, Matter, MatterState, Opening, open, step};
 pub use names::{About, Manager, MatterNo, QuestionNo, RecordNo};
+pub use question::{
+    Audience, CHOICES, Question, Rights, check_question, chosen, disputed, may_answer, next,
+};
 pub use record::{
     By, Did, Grounds, Holds, Now, REASON_MAX, Reason, Record, Subject, holds, same_order,
     ticket_sums,

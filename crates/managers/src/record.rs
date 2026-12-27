@@ -178,7 +178,6 @@ pub fn holds(r: &Record, later: &[Record], now: &Now) -> Holds {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
     /// An order is the one before the move.
-    #[expect(dead_code, reason = "a matter asks with it")]
     Proposed,
     /// An order is the one after the move.
     Done,
