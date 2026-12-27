@@ -888,18 +888,24 @@ mod tests {
     fn the_shipped_entrys_label_rows_are_the_two_of_a_label() {
         let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
             .expect("the shipped list, pin and world read as the adapter");
+        let [root] = read.reach.roots.as_slice() else {
+            panic!("one root");
+        };
         let rows: Vec<(&str, &str)> = read
             .reach
             .chosen
             .iter()
             .filter(|row| row.carried.is_none() && row.path.ends_with('}'))
-            .map(|row| (row.method.as_str(), row.path.as_str()))
+            .map(|row| {
+                let past = row.path.strip_prefix(&root.path);
+                (row.method.as_str(), past.expect("a row under the root"))
+            })
             .collect();
         assert_eq!(
             rows,
             [
-                ("PATCH", "/repos/{owner}/{repo}/labels/{name}"),
-                ("DELETE", "/repos/{owner}/{repo}/issues/{no}/labels/{name}"),
+                ("PATCH", "/labels/{name}"),
+                ("DELETE", "/issues/{no}/labels/{name}"),
             ],
             "the label rows of the shipped entry"
         );
