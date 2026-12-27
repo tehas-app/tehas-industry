@@ -75,10 +75,6 @@ order:
    no other run does. When it is red, no tag is made. Then read the lines
    `hand` of `scripts/ignored-tests.tsv`: each says who runs that test, when,
    and what it needs. See that each one due for this release was run.
-   Read the gate's own lines `skip` too: a step it could not run whole has not
-   passed. The hops from 2.1 and 2.2 need `bwrap`. Where the gate skipped them, run
-   `cargo xtask hop 2.1 2.2` on a machine that has it, at the commit to be tagged,
-   and name the log of that run before the tag is made.
    **Before you approve a release run**, look yourself; green jobs do not show this:
    the run is of the workflow `release`; its commit is the one meant to be tagged;
    in your own clone, after a fetch, that commit is on `origin/main`, or on

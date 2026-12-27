@@ -46,8 +46,8 @@
 # installed cargo test runs them, one program after the other, and a "note"
 # line says so, except under CI, where that fails. Needs cargo with rustfmt
 # and clippy, git and python3. Any other missing tool is a failure, not a
-# skip, but for bwrap: without it the hops from 2.1 and 2.2 are skipped, and the
-# line says so (AGENTS.md, "Releasing industry"). Cargo fetches the crates the first time it builds, and the hop steps
+# skip, but for bwrap in the light check: without it the hops from 2.1 and 2.2 are
+# skipped there, and the line says so. The whole gate fails without it. Cargo fetches the crates the first time it builds, and the hop steps
 # download the v2.0.0, v2.1.0 and v2.2.3 releases the first time they run,
 # keeping them in ~/.cache/tehas-industry-hop by tag: without the network and with
 # nothing kept, a step fails and says why. Prints one line per step, "ok" for one
@@ -310,8 +310,11 @@ else
     hops=(2.2)
   fi
   if [ "${#hops[@]}" -gt 0 ]; then
+    # The gate of a beta, a candidate and a final leaves nothing out.
+    need=()
+    [ "$changed" = 1 ] || need=(env MW_REQUIRE_SANDBOX=1)
     step "this tree on the settings and the state of ${hops[*]} (cargo xtask hop)" \
-      cargo run -q -p xtask --locked -- hop "${hops[@]}"
+      "${need[@]}" cargo run -q -p xtask --locked -- hop "${hops[@]}"
   fi
 fi
 if [ "${#left[@]}" -gt 0 ]; then

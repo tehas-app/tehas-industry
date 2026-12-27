@@ -44,7 +44,14 @@ case "$*" in
     echo "$*" >>"$T/calls"
     [ ! -e "$T/redtest" ] || { cat "$T/redtest"; exit 100; }
     ;;
-  *"-- hop 2.1"*) echo "$*" >>"$T/calls"; cat "$T/hop-says" 2>/dev/null; [ ! -e "$T/on.hop" ] ;;
+  *"-- hop 2.1"*)
+    echo "$*" >>"$T/calls"
+    [ ! -e "$T/on.hop" ] || { echo "red"; exit 1; }
+    [ -e "$T/on.no-sandbox" ] || exit 0
+    # As the hops do (crates/xtask/src/hop.rs).
+    [ "${MW_REQUIRE_SANDBOX:-}" != 1 ] || { echo "FAIL  the hop from 2.1: no sandbox"; exit 1; }
+    printf '%s\n' "SKIPPED the hop from 2.1, nothing of it was run: no sandbox" "ok a part of 2.2"
+    ;;
   *) echo "$*" >>"$T/calls" ;;
 esac
 EOF
@@ -57,7 +64,7 @@ run() { # args...: runs the gate in the scratch copy, sets out and rc
   calls=$(cat "$T/calls" 2>/dev/null)
 }
 fresh() {
-  rm -f "$T"/on.* "$T/deps" "$T/deps.industry" "$T/deps.interface" "$T/deps.millwright" "$T/hop-says" "$T/reds" "$T/redtest" "$T/before"
+  rm -f "$T"/on.* "$T/deps" "$T/deps.industry" "$T/deps.interface" "$T/deps.millwright" "$T/reds" "$T/redtest" "$T/before"
   rm -rf "$tree/.tehas"
   echo all >"$T/selection"
   unset CI
@@ -94,17 +101,26 @@ check "the whole gate runs every test after a failure" has "$(grep '^nextest run
 hops="this tree on the settings and the state of 2.1 2.2 (cargo xtask hop)"
 check "a step that ran whole is ok" has "$out" "ok    $hops"
 
-# A step that could not run here is told from one that passed.
+# A hop that has no sandbox: the whole gate, which lets out a beta, a candidate and
+# a final, fails, whatever its caller has set, and the light check says skip.
 fresh
-printf '%s\n' "SKIPPED the hop from 2.1, nothing of it was run: no sandbox" "ok a part of 2.2" >"$T/hop-says"
+touch "$T/on.no-sandbox"
 run
-check "a step that left something out is no failure" [ "$rc" = 0 ]
+check "the whole gate fails without a sandbox" [ "$rc" = 1 ]
+check "and says why" has "$out" "      FAIL  the hop from 2.1: no sandbox"
+check "and says ok to no hop that did not run" lacks "$out" "ok    $hops"
+export MW_REQUIRE_SANDBOX=0
+run
+check "no caller lets the whole gate off" [ "$rc" = 1 ]
+unset MW_REQUIRE_SANDBOX
+run --changed
+check "a step that left something out does not fail the light check" [ "$rc" = 0 ]
 check "it is a skip" has "$out" "skip  $hops"
 check "and never ok" lacks "$out" "ok    $hops"
 check "what it left out is told" has "$out" "      SKIPPED the hop from 2.1, nothing of it was run: no sandbox"
 check "and the rest is not" lacks "$out" "a part of 2.2"
 touch "$T/on.hop"
-run
+run --changed
 check "a failure stays one, whatever else was left out" [ "$rc" = 1 ]
 check "and is told as one" has "$out" "FAIL  $hops"
 
