@@ -154,7 +154,7 @@ impl<F: Fn() -> Option<Duration>> Transport for Ending<F> {
 }
 
 #[cfg(feature = "fakes")]
-pub use replay::{AllStopped, Replay, Sample};
+pub use replay::{NoneRuns, Replay, Sample};
 
 #[cfg(feature = "fakes")]
 mod replay {
@@ -196,22 +196,27 @@ mod replay {
         pub spawn: Option<String>,
     }
 
-    /// An Incus whose every machine is there and stopped: it says the state,
-    /// and refuses each command in a machine with this exit, 1 or, as 7.8
-    /// does, 255. For a test of what a person is told then.
+    /// An Incus on which no machine runs: each is `there` and stopped, or none
+    /// is there. It says the state, and refuses each command in a machine with
+    /// `exit`, 1 or, as 7.8 does, 255. For a test of what a person is told then.
     #[derive(Clone, Copy, Debug)]
-    pub struct AllStopped(pub i32);
+    pub struct NoneRuns {
+        pub there: bool,
+        pub exit: i32,
+    }
 
-    impl Transport for AllStopped {
+    impl Transport for NoneRuns {
         fn call(&self, line: &Line, _: Option<&[u8]>, _: How) -> io::Result<Output> {
-            let (status, stdout, stderr) = match line.args.first().map(String::as_str) {
-                Some("query") => (0, r#"{"status":"Stopped"}"#, ""),
-                Some("exec") => (self.0, "", "Error: Instance is not running"),
+            let gone = "Error: Instance not found";
+            let (status, stdout, stderr) = match (line.args.first().map(String::as_str), self.there)
+            {
+                (Some("query"), true) => (0, r#"{"status":"Stopped"}"#, ""),
+                (Some("query"), false) => (1, "", gone),
+                (Some("exec"), true) => (self.exit, "", "Error: Instance is not running"),
+                (Some("exec"), false) => (self.exit, "", gone),
                 _ => {
-                    return Err(io::Error::other(format!(
-                        "not asked: {}",
-                        line.args.join(" ")
-                    )));
+                    let asked = line.args.join(" ");
+                    return Err(io::Error::other(format!("not asked: {asked}")));
                 }
             };
             Ok(Output {

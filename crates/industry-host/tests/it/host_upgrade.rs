@@ -6175,6 +6175,19 @@ fn a_create_that_fails_after_the_program_is_out_says_the_workshop_is_stopped() {
     }
 }
 
+/// An upgrade ends well on a host whose settings have a workshop that was never
+/// made, and makes none: what its check says of it fails nothing.
+#[test]
+fn an_upgrade_before_the_first_workshop_create_ends_well() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    assert_eq!(done, Ok(()), "{said:#?}");
+    let ends = said.iter().any(|x| x.starts_with("the check passed"));
+    assert!(ends, "{said:#?}");
+    assert!(workshop_create_line(&h).is_none());
+}
+
 /// The same words where the container itself is stopped and cannot say it.
 #[test]
 fn a_failed_create_with_the_container_stopped_says_the_workshop_is_stopped() {

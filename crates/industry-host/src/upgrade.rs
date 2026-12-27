@@ -21,8 +21,7 @@ use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::{MachineState, Target};
 use service_containers::workshop::{
-    Alone, Stop, container_is_stopped, program_down_command, program_out, say_holds,
-    workshop_is_down,
+    Alone, Stop, container_is_down, program_down_command, program_out, say_holds, workshop_is_down,
 };
 
 /// The programs every release has had, there on any host `init` set up.
@@ -1583,7 +1582,7 @@ fn finish<R: HostRunner>(
             let brought = workshop(r, l, s, dir, older, &mut alone, say).map_err(|e| {
                 // Taking the program away stops the workshop, here or in the
                 // release's own create, and only that create starts it again.
-                let down = if workshop_is_down(r) || container_is_stopped(r) {
+                let down = if workshop_is_down(r) || container_is_down(r) {
                     "; the workshop is stopped until then"
                 } else {
                     ""

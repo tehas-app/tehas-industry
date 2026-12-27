@@ -3943,10 +3943,10 @@ fn with_workshop(l: &Layout, env: &str, public_text: bool) -> settings::Settings
     s
 }
 
-/// A host whose machines are asked over the real adapter, and are all stopped.
-struct Stopped<'a>(&'a Host, provision::AllStopped);
+/// A host whose machines are asked over the real adapter, and none runs.
+struct NoneRuns<'a>(&'a Host, provision::NoneRuns);
 
-impl provision::create::Runner for Stopped<'_> {
+impl provision::create::Runner for NoneRuns<'_> {
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
         self.0.machine_host()
     }
@@ -3964,22 +3964,22 @@ impl provision::create::Runner for Stopped<'_> {
     }
 }
 
-impl industry_host::HostRunner for Stopped<'_> {
+impl industry_host::HostRunner for NoneRuns<'_> {
     fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
         self.0.host()
     }
 }
 
-/// A workshop's container that is stopped answers nobody: the doctor says so
-/// with the command that starts it, and does not end as where all is well.
-/// `exit` is what Incus ends a command in the container with.
-fn doctor_names_the_stopped_container(exit: i32) {
+/// A workshop's container that is stopped or not there answers nobody: the
+/// doctor says so with the command that brings it up, fails for nothing, and does
+/// not end as where all is well. `exit` is what Incus ends a command in it with.
+fn doctor_names_the_container_that_is_down(there: bool, exit: i32) {
     let (_r, l, h) = ready();
     let app = "INDUSTRY_ADAPTER_CLIENT_ID=d\nINDUSTRY_ADAPTER_CLIENT_SECRET=e\n";
     h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
     let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
     let s = with_workshop(&l, env, false);
-    let on = Stopped(&h, provision::AllStopped(exit));
+    let on = NoneRuns(&h, provision::NoneRuns { there, exit });
     let mut said = Vec::new();
     let done = doctor(&on, &l, &s, &mut |x: &str| said.push(x.to_owned()));
     assert_eq!(done, Ok(()), "{said:#?}");
@@ -3997,10 +3997,41 @@ fn doctor_names_the_stopped_container(exit: i32) {
 
 #[test]
 fn the_doctor_names_a_stopped_workshop_where_incus_ends_with_1() {
-    doctor_names_the_stopped_container(1);
+    doctor_names_the_container_that_is_down(true, 1);
 }
 
 #[test]
 fn the_doctor_names_a_stopped_workshop_where_incus_ends_with_255() {
-    doctor_names_the_stopped_container(255);
+    doctor_names_the_container_that_is_down(true, 255);
+}
+
+#[test]
+fn the_doctor_names_a_missing_workshop_where_incus_ends_with_1() {
+    doctor_names_the_container_that_is_down(false, 1);
+}
+
+#[test]
+fn the_doctor_names_a_missing_workshop_where_incus_ends_with_255() {
+    doctor_names_the_container_that_is_down(false, 255);
+}
+
+/// An `init` ends well on a host whose settings have a workshop that was never
+/// made: what its check says of it fails nothing.
+#[test]
+fn an_init_before_the_first_workshop_create_ends_well() {
+    let (_r, l, h) = ready();
+    let toml = "[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+        model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+    add(&l, "industry.toml", toml);
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), env).unwrap();
+    let app = "INDUSTRY_ADAPTER_CLIENT_ID=d\nINDUSTRY_ADAPTER_CLIENT_SECRET=e\n";
+    h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
+    let mut said = Vec::new();
+    let done = run(&h, &l, None, Some(answers()), &mut Never, &mut |x: &str| {
+        said.push(x.to_owned());
+    });
+    assert_eq!(done.unwrap(), Outcome::Done, "{said:#?}");
+    let ends = said.iter().any(|x| x.starts_with("the check passed"));
+    assert!(ends, "{said:#?}");
 }

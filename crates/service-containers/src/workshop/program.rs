@@ -609,15 +609,15 @@ pub enum NobodyAnswers {
 }
 
 /// Why nobody answers people now, where `by` has their address, on `port`. None
-/// where somebody does, where there is no container, or where nobody can tell. A
-/// container that is stopped is not asked: `workshop create` starts it. The
-/// program is asked only where the workshop is handed its sockets.
+/// where somebody does, or where nobody can tell. A container that is stopped or
+/// not there is not asked: `workshop create` starts or makes it. The program is
+/// asked only where the workshop is handed its sockets.
 pub fn nobody_answers<R: Runner>(r: &R, by: ServedBy, port: u16) -> Option<NobodyAnswers> {
     let ask = |args: &[&str]| {
         let ask = root(args).ok()?;
         r.machines().exec(&Target::Service(ON), &ask).ok()
     };
-    if container_is_stopped(r) {
+    if container_is_down(r) {
         return Some(NobodyAnswers::CreateStarts);
     }
     if workshop_is_down(r) {
@@ -958,15 +958,16 @@ fn leads_to_the_port(l: &provision::layout::Layout) -> bool {
 
 /// Whether Caddy sends the annexes and the senders to [`ANNEXES_PORT`] while the
 /// workshop is not handed it, so that nobody hears them there: `workshop create`
-/// writes Caddy's names first, and ended before the workshop's start. False where
-/// the container cannot be asked.
+/// writes Caddy's names first, and ended before the workshop's start. Nobody does
+/// in a container that is down either. False where it cannot be asked.
 pub fn annexes_unheard<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool {
     leads_to_the_port(l)
-        && root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")]).is_ok_and(|ask| {
-            r.machines()
-                .exec(&Target::Service(ON), &ask)
-                .is_ok_and(|out| !out.ended.ok())
-        })
+        && (container_is_down(r)
+            || root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")]).is_ok_and(|ask| {
+                r.machines()
+                    .exec(&Target::Service(ON), &ask)
+                    .is_ok_and(|out| !out.ended.ok())
+            }))
 }
 
 /// Whether the workshop has its sockets while Caddy's names on this host do not
@@ -977,10 +978,12 @@ pub fn annexes_led_past<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool
     super::names_of_init(l).is_some() && !leads_to_the_port(l) && is_handed(r) == Ok(true)
 }
 
-/// Whether the workshop's container is there and stopped, so that nothing in it
-/// can say that the workshop does not run ([`workshop_is_down`]).
-pub fn container_is_stopped<R: Runner>(r: &R) -> bool {
-    r.machines().state(&Target::Service(ON)) == Ok(Presence::Stopped)
+/// Whether the workshop's container is stopped or not there, so that nothing in
+/// it can say that the workshop does not run ([`workshop_is_down`]). False where
+/// its state does not read.
+pub fn container_is_down<R: Runner>(r: &R) -> bool {
+    let state = r.machines().state(&Target::Service(ON));
+    matches!(state, Ok(Presence::Stopped | Presence::Missing))
 }
 
 /// Whether the workshop's container says that the workshop does not run.

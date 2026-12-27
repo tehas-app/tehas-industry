@@ -2228,8 +2228,10 @@ fn who_does_not_answer_people_is_named_for_doctor() {
         assert_eq!(nobody_answers(&f, by, 8490), says, "{what}");
         assert_eq!(f.asked().len(), asked, "{what}: {:#?}", f.asked());
     }
-    // No container, nothing to name.
-    assert_eq!(nobody_answers(&fake(), Program, 8490), None);
+    // No container is asked nothing: `create` makes it.
+    let none = fake();
+    assert_eq!(nobody_answers(&none, Program, 8490), Some(CreateStarts));
+    assert_eq!(none.asked().len(), 1, "{:#?}", none.asked());
 }
 
 /// What doctor names for a workshop that does not run starts it: `create`
@@ -2300,6 +2302,30 @@ fn a_stopped_container_is_named_and_create_starts_it() {
         position(&f.ran(), "start workshop");
         let now = f.port().presence(&Target::Service(Service::Workshop));
         assert_eq!(now, Presence::Running, "on {on}");
+    }
+}
+
+/// Where Caddy sends the annexes to their port already and the container is
+/// stopped or not there, a run says once, before it brings the container up,
+/// what gets no answer until the workshop runs.
+#[test]
+fn a_run_over_a_container_that_is_down_says_what_gets_no_answer() {
+    for there in [true, false] {
+        let w = full_world();
+        let at = w.l.root.join("etc/caddy/Caddyfile");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let names = "reverse_proxy {\n name workshop.incus\n port 811\n}\n";
+        std::fs::write(at, names).unwrap();
+        let f = first(&w);
+        if there {
+            f.there(Service::Workshop, Presence::Stopped);
+        }
+        let said = run_on(&f, &w).unwrap();
+        let notice = "Caddy changes before the workshop does: until the workshop has started again";
+        let times = said.iter().filter(|l| l.starts_with(notice)).count();
+        assert_eq!(times, 1, "there {there}: {said:#?}");
+        let at = |words: &str| said.iter().position(|l| l.contains(words));
+        assert!(at(notice) < at("start it"), "there {there}: {said:#?}");
     }
 }
 
