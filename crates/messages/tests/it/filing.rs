@@ -631,3 +631,22 @@ fn without_the_lock_there_would_be_two() {
     });
     assert!(twice);
 }
+
+/// A person has it now, so no time runs against it.
+#[test]
+fn what_waits_for_a_person_is_not_counted_as_unsent() {
+    let waits = |since, first, lost| Write::Waiting {
+        first,
+        tries: 1,
+        lost,
+        since,
+    };
+    let counted = waits(Some(5_000), None, 0);
+    assert_eq!(counted.held(), Some(waits(None, None, 0)));
+    assert_eq!(waits(None, None, 0).held(), None);
+    // One that was looked for in vain keeps when it was first sent.
+    assert_eq!(begun(0).held(), Some(waits(None, Some(START), 1)));
+    for over in [Write::Made(issue(5)), Write::Stopped(Stop::Refused)] {
+        assert_eq!(over.held(), None);
+    }
+}

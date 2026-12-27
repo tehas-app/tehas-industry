@@ -2,7 +2,7 @@
 
 use messages::{
     Body, DoneWhen, FILED_MAX, Filing, Landed, News, Put, Refusal, Sender, State, Token,
-    Visibility, Way, answer_text, names_private, request_text,
+    Visibility, Way, answer_text, names_private, request_text, request_title,
 };
 use tehas_ports::{CommitId, ProjectName, WebLink};
 use ticket_text::{Home, TITLE_CHARS};
@@ -50,6 +50,28 @@ fn filed_as(
         private: &private(),
     };
     request_text(&put(text), TOKEN, &way)
+}
+
+/// The look for a lost issue knows its title, whatever its text may tell.
+#[test]
+fn the_title_is_the_same_wherever_it_is_filed() {
+    for text in [
+        "# A flag for the port\nIt is 80 now.",
+        "ping @some-one #5",
+        " ",
+    ] {
+        let title = request_title(&put(text), &HOME);
+        for (from, to) in SIDES.iter().flat_map(|f| SIDES.map(|t| (*f, t))) {
+            assert_eq!(filed_as(text, from, to).ok().map(|f| f.title), title);
+        }
+    }
+    assert_eq!(
+        request_title(
+            &note(Sender::Millwright(factory("web")), "port", "x"),
+            &HOME
+        ),
+        None
+    );
 }
 
 fn private() -> [ProjectName; 2] {

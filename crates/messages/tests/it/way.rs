@@ -110,7 +110,11 @@ fn agents() -> [Sender; 3] {
 fn policies() -> Vec<Policy> {
     let mut all = Vec::new();
     for agents in [Agents::AfterPress, Agents::Alone] {
-        for private in [PrivateLine::EveryCrossingAsks, PrivateLine::AsWritten] {
+        for private in [
+            PrivateLine::EveryCrossingAsks,
+            PrivateLine::RequestsAsWritten,
+            PrivateLine::AsWritten,
+        ] {
             for done in [OnDone::Comment, OnDone::Release] {
                 all.push(Policy {
                     agents,
@@ -130,6 +134,14 @@ const LOOSEST: Policy = Policy {
     private: PrivateLine::AsWritten,
     done: OnDone::Release,
     limits: RequestLimits { open: 3, a_day: 5 },
+};
+
+/// The policy that asks a person for all it can.
+const STRICTEST: Policy = Policy {
+    agents: Agents::AfterPress,
+    private: PrivateLine::EveryCrossingAsks,
+    done: OnDone::Comment,
+    limits: RequestLimits { open: 1, a_day: 1 },
 };
 
 /// Every message of these senders, kinds and receivers.
@@ -325,7 +337,7 @@ fn a_right_not_read_is_no_right() {
             for value in [Some(false), None] {
                 let mut less = case(put.clone());
                 *right(&mut less.press.as_mut().unwrap().rights) = value;
-                let got = less.way(&Policy::UNDECIDED);
+                let got = less.way(&STRICTEST);
                 let needed = needs.iter().any(|n| {
                     let mut probe = Rights::default();
                     *n(&mut probe) = Some(true);
@@ -491,9 +503,9 @@ fn a_changed_text_needs_a_new_press() {
             let mut changed = asks(by.clone());
             changed.from = from;
             changed.press = Some(press());
-            assert_eq!(changed.way(&Policy::UNDECIDED), Verdict::Take, "{by:?}");
+            assert_eq!(changed.way(&STRICTEST), Verdict::Take, "{by:?}");
             changed.sum = TextSum::of("A flag", "for the port, and one more");
-            let got = changed.way(&Policy::UNDECIDED);
+            let got = changed.way(&STRICTEST);
             assert!(matches!(got, Verdict::AskPerson(_)), "{by:?}: {got:?}");
         }
     }
@@ -522,7 +534,7 @@ fn a_press_counts_only_for_the_visibility_it_was_given_for() {
                             }),
                             ..case(put.clone())
                         };
-                        let got = one.way(&Policy::UNDECIDED);
+                        let got = one.way(&STRICTEST);
                         if matches!(may_cross(put.kind(), &put.by, from, to), Verdict::Refuse(_)) {
                             assert!(matches!(got, Verdict::Refuse(_)));
                             continue;
@@ -556,15 +568,15 @@ fn a_note_in_ones_own_factory_asks_nothing_of_its_sides() {
     (own.from, own.to) = (None, None);
     let press = own.press.as_mut().unwrap();
     (press.from, press.to) = (None, PRIVATE);
-    assert_eq!(own.way(&Policy::UNDECIDED), Verdict::Take);
+    assert_eq!(own.way(&STRICTEST), Verdict::Take);
 }
 
 #[test]
-fn an_agents_request_waits_for_a_press_until_the_owner_says_otherwise() {
+fn an_agents_request_waits_for_a_press_where_the_policy_says_so() {
     for by in agents() {
         let mut asked = asks(by.clone());
         let waits = Verdict::AskPerson(Why::AgentsAsk);
-        assert_eq!(asked.way(&Policy::UNDECIDED), waits);
+        assert_eq!(asked.way(&STRICTEST), waits);
         assert_eq!(asked.way(&LOOSEST), Verdict::Take);
         // The owner's answer opens nothing that is not listed.
         asked.inbox = None;
@@ -574,15 +586,15 @@ fn an_agents_request_waits_for_a_press_until_the_owner_says_otherwise() {
             press: None,
             ..case(note(by, "port", "the disk is at 99%"))
         };
-        assert_eq!(noted.way(&Policy::UNDECIDED), Verdict::Take);
+        assert_eq!(noted.way(&STRICTEST), Verdict::Take);
     }
 }
 
 #[test]
-fn a_private_side_asks_until_the_owner_says_otherwise() {
+fn a_private_side_asks_where_the_policy_says_so() {
     let asks_too = Policy {
         agents: Agents::Alone,
-        ..Policy::UNDECIDED
+        ..STRICTEST
     };
     for put in [
         asks(agents()[1].clone()).put,
@@ -607,7 +619,7 @@ fn a_private_side_asks_until_the_owner_says_otherwise() {
         to: None,
         ..case(note(agents()[2].clone(), "web", "a note to myself"))
     };
-    assert_eq!(own.way(&Policy::UNDECIDED), Verdict::Take);
+    assert_eq!(own.way(&STRICTEST), Verdict::Take);
 }
 
 #[test]
@@ -624,7 +636,7 @@ fn a_request_that_comes_back_waits_for_a_press() {
 }
 
 #[test]
-fn undecided_is_the_strictest_policy() {
+fn no_policy_is_stricter_than_the_strictest() {
     for put in puts() {
         for from in SIDES {
             for to in SIDES {
@@ -635,16 +647,14 @@ fn undecided_is_the_strictest_policy() {
                         press,
                         ..case(put.clone())
                     };
-                    let undecided = strictness(&one.way(&Policy::UNDECIDED));
+                    let strictest = strictness(&one.way(&STRICTEST));
                     for policy in policies() {
-                        assert!(strictness(&one.way(&policy)) <= undecided, "{put:?}");
+                        assert!(strictness(&one.way(&policy)) <= strictest, "{put:?}");
                     }
                 }
             }
         }
     }
-    let limits = Policy::UNDECIDED.limits;
-    assert_eq!((limits.open, limits.a_day), (1, 1));
 }
 
 #[test]
@@ -663,4 +673,104 @@ fn a_sum_is_of_one_title_and_one_body() {
     // The end of a title is never the start of a body.
     assert_ne!(TextSum::of("a", "b\nc"), TextSum::of("a\nb", "c"));
     assert_eq!(TextSum::kept(sum.sha256().clone()), sum);
+}
+
+/// Each answer that the owner gave, and the careful value of the others.
+#[test]
+fn the_owners_answers_are_these() {
+    let answers = Policy {
+        agents: Agents::Alone,
+        private: PrivateLine::RequestsAsWritten,
+        done: OnDone::Comment,
+        limits: RequestLimits { open: 1, a_day: 1 },
+    };
+    assert_eq!(Policy::OWNER_ANSWERS, answers);
+}
+
+/// By the sender's side and then the receiver's: public, private, not read.
+#[test]
+fn by_the_owners_answers_only_a_private_request_to_a_public_side_waits() {
+    let ask = Verdict::AskPerson(Why::PrivateToPublic);
+    let no = Verdict::Refuse(Refusal::NotTaken);
+    let unread = Verdict::Refuse(Refusal::SideNotRead);
+    let go = Verdict::Take;
+    let table = [
+        [&go, &no, &unread],
+        [&ask, &go, &ask],
+        [&ask, &unread, &unread],
+    ];
+    for by in agents() {
+        for (from, row) in SIDES.iter().zip(table) {
+            for (to, want) in SIDES.iter().zip(row) {
+                let mut one = asks(by.clone());
+                (one.from, one.to) = (*from, *to);
+                let got = one.way(&Policy::OWNER_ANSWERS);
+                assert_eq!(got, *want, "{by:?} {from:?} {to:?}");
+            }
+        }
+    }
+}
+
+/// The owner answered for requests. Between two private sides an agent's
+/// note or answer still asks.
+#[test]
+fn the_owners_answer_opens_no_note() {
+    let waits = Verdict::AskPerson(Why::PrivateSide);
+    let port = Sender::ProjectManager(factory("port"));
+    let mut puts = vec![answer(port, &ticket("web", 1))];
+    puts.extend(agents().map(|by| note(by, "port", "the disk is at 99%")));
+    for put in puts {
+        let mut one = Case {
+            press: None,
+            from: PRIVATE,
+            to: PRIVATE,
+            ..case(put)
+        };
+        assert_eq!(one.way(&Policy::OWNER_ANSWERS), waits, "{:?}", one.put);
+        (one.from, one.to) = (PUBLIC, PUBLIC);
+        assert_eq!(one.way(&Policy::OWNER_ANSWERS), Verdict::Take);
+    }
+}
+
+/// What holds for a request that goes alone, whatever the policy.
+#[test]
+fn no_policy_lets_a_request_past_the_rules() {
+    let not_taken = Verdict::Refuse(Refusal::NotTaken);
+    for policy in policies() {
+        for by in agents() {
+            // Who may send, and what.
+            let mut other = asks(by.clone());
+            other.inbox.as_mut().unwrap().from.clear();
+            assert_eq!(other.way(&policy), not_taken);
+            let mut other = asks(by.clone());
+            other.inbox.as_mut().unwrap().kinds = vec![Kind::Note];
+            assert_eq!(other.way(&policy), not_taken);
+            // A circle, and a chain that is too long.
+            let mut back = asks(by.clone());
+            back.chain = vec![factory("port"), factory("web")];
+            assert_eq!(back.way(&policy), Verdict::AskPerson(Why::ComesBack));
+            back.chain = ["a", "b", "web"].map(factory).to_vec();
+            assert_eq!(back.way(&policy), Verdict::AskPerson(Why::LongChain));
+            // A receiver that may be public, and words that may be private.
+            for from in [PRIVATE, None] {
+                for to in [PUBLIC, None] {
+                    let mut crossing = asks(by.clone());
+                    (crossing.from, crossing.to) = (from, to);
+                    assert_ne!(crossing.way(&policy), Verdict::Take);
+                    // The person saw another text.
+                    crossing.press = Some(Press {
+                        sum: TextSum::of("A flag", "for something else"),
+                        ..press()
+                    });
+                    assert_ne!(crossing.way(&policy), Verdict::Take);
+                }
+            }
+        }
+        for by in agents().into_iter().chain([person()]) {
+            let mut crossing = asks(by);
+            crossing.to = PRIVATE;
+            crossing.press = Some(press());
+            assert_eq!(crossing.way(&policy), not_taken);
+        }
+    }
 }

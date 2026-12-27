@@ -94,6 +94,15 @@ pub fn request_text(put: &Put, token: Token, way: &Way) -> Result<Filing, Refusa
     Ok(Filing { title, body })
 }
 
+/// The title that a request is filed with, whoever can read it. It finds an
+/// issue again whose first line was edited. None: it is no request.
+pub fn request_title(put: &Put, home: &Home) -> Option<String> {
+    match &put.body {
+        Body::Request { text, .. } => Some(title(&neutral(text, home))),
+        _ => None,
+    }
+}
+
 /// Every line of `text` in a quote, without the empty ones around it. The
 /// neutral pass left one kind of line end.
 fn quoted(text: &str) -> String {

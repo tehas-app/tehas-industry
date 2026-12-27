@@ -266,6 +266,27 @@ impl Write {
         (waits != *self).then_some(waits)
     }
 
+    /// The write once a person has it: no time runs against it. Only where
+    /// [`Write::unsent`] may be asked too. None when nothing changes.
+    pub fn held(&self) -> Option<Write> {
+        let (first, tries, lost) = match *self {
+            Write::Waiting {
+                first, tries, lost, ..
+            } => (first, tries, lost),
+            Write::Begun {
+                first, tries, lost, ..
+            } => (Some(first), tries, lost.saturating_add(1)),
+            Write::Made(_) | Write::Stopped(_) => return None,
+        };
+        let waits = Write::Waiting {
+            first,
+            tries,
+            lost,
+            since: None,
+        };
+        (waits != *self).then_some(waits)
+    }
+
     /// From when on, by the site's clock, to look for it. None: with no lower
     /// limit, as when it began by a clock that was put back since.
     pub fn looked_from(&self, now: Seconds) -> Option<Seconds> {

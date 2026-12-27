@@ -33,6 +33,8 @@ pub enum Agents {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrivateLine {
     EveryCrossingAsks,
+    /// A request between two private sides goes. A note or an answer asks.
+    RequestsAsWritten,
     AsWritten,
 }
 
@@ -46,10 +48,14 @@ pub enum OnDone {
 }
 
 impl Policy {
-    /// Until the owner answers: the strictest value of each.
-    pub const UNDECIDED: Policy = Policy {
-        agents: Agents::AfterPress,
-        private: PrivateLine::EveryCrossingAsks,
+    /// What the owner answered, on 2026-12-27: an agent's request goes alone,
+    /// but from a private repository to a public one. That was said of
+    /// requests, so an agent's note where a side is private still asks. What
+    /// was not answered has its careful value: what the asking ticket does
+    /// when its request is done, and the limits.
+    pub const OWNER_ANSWERS: Policy = Policy {
+        agents: Agents::Alone,
+        private: PrivateLine::RequestsAsWritten,
         done: OnDone::Comment,
         limits: RequestLimits { open: 1, a_day: 1 },
     };
@@ -289,7 +295,12 @@ fn asks(a: &Sending, policy: &Policy) -> Option<Why> {
     }
     let public = Some(Visibility::Public);
     let private_side = crosses(a.put) && (a.from != public || a.to != public);
-    (private_side && policy.private == PrivateLine::EveryCrossingAsks).then_some(Why::PrivateSide)
+    let asks = match policy.private {
+        PrivateLine::EveryCrossingAsks => true,
+        PrivateLine::RequestsAsWritten => a.put.kind() != Kind::Request,
+        PrivateLine::AsWritten => false,
+    };
+    (private_side && asks).then_some(Why::PrivateSide)
 }
 
 /// Whether a person who may said yes to this very text, for repositories
