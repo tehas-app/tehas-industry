@@ -1,7 +1,7 @@
 //! `ANY /v1/public/<path>`: a call of a public address of the workshop, as
 //! the program got it on a people's site and passes it on (the design's 2.4
 //! endpoint 32, and 2.5). Which addresses these are, and their answer, is
-//! the web server's to say ([`App::passed_on`]).
+//! said in one place for both sockets ([`App::passed_on`]).
 
 use std::sync::Arc;
 

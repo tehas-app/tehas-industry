@@ -98,7 +98,9 @@ impl App {
         if !listed(&site, req.method(), req.uri().path()) {
             return None;
         }
-        Some(self.answered(site, req).await)
+        // In a box: an annex's route is large, and a connection keeps room for the
+        // largest of its calls as long as it is open.
+        Some(Box::pin(self.answered(site, req)).await)
     }
 
     /// The answer of `req`, a call of one of the two lists above, on `site`.
@@ -141,8 +143,10 @@ mod tests {
         fn input(&self, _: workshop_sessions::Input) {}
     }
 
-    /// Each kind of call on both lists is answered, by a good key and by none, and
-    /// the web server's own tables, the sign-in's among them, are not made for it.
+    /// Each kind of call on both lists is answered: an annex's door with no key, a
+    /// sender's message with none and with a good one, and its answer with a good
+    /// one. The web server's own tables, the sign-in's among them, are not made for
+    /// it, and an open connection keeps little room for one.
     #[tokio::test]
     async fn the_web_server_has_no_part_in_an_answer() {
         let dir = testing::TestDir::new("passed-on-alone");
@@ -206,6 +210,8 @@ mod tests {
             &app.chat_router,
         ];
         assert!(tables.iter().all(|table| table.get().is_none()));
+        let nothing = AxumRequest::new(axum::body::Body::empty());
+        assert!(size_of_val(&app.keyed(nothing)) < 2048);
     }
 
     /// The two lists, on every kind of site: what one site has, no other has,
