@@ -23,6 +23,8 @@
 //! `pace` is silence, waking, rounds and what a manager may spend.
 //!
 //! `question` is what a person is asked about it, and who may answer.
+//!
+//! `shown` is what a page gets of the question that waits.
 
 mod action;
 mod caller;
@@ -33,6 +35,7 @@ mod pace;
 mod question;
 mod record;
 mod refusal;
+mod shown;
 mod step_back;
 mod sum;
 mod undo;
@@ -57,5 +60,6 @@ pub use record::{
     ticket_sums,
 };
 pub use refusal::Refusal;
+pub use shown::{Reads, Shown, ShownQuestion, Unread, candidate, factories, shown, waiting};
 pub use step_back::{REVERSALS, REVERSALS_WITHIN, may_restore, step_back_due, stepped_back};
 pub use undo::{Doubt, UndoWay, may_undo, undo};

@@ -11,6 +11,7 @@ mod names;
 mod pace;
 mod question;
 mod record;
+mod shown;
 mod step_back;
 mod support;
 mod undo;
