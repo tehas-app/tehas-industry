@@ -21,15 +21,15 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 /// A certificate as a factory makes its own, with its private key.
-pub(super) struct Pair {
-    pub(super) cert: CertificateDer<'static>,
-    pub(super) key: PrivateKeyDer<'static>,
+pub(crate) struct Pair {
+    pub(crate) cert: CertificateDer<'static>,
+    pub(crate) key: PrivateKeyDer<'static>,
     /// What openssl says the pin is.
-    pub(super) spki: [u8; 32],
+    pub(crate) spki: [u8; 32],
 }
 
 /// What the shell's `line` prints, run in `dir`.
-pub(super) fn shell(dir: &TestDir, line: &str) -> Vec<u8> {
+pub(crate) fn shell(dir: &TestDir, line: &str) -> Vec<u8> {
     let mut sh = Command::new("sh");
     let out = sh.args(["-ec", line]).current_dir(&**dir).output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
@@ -38,7 +38,7 @@ pub(super) fn shell(dir: &TestDir, line: &str) -> Vec<u8> {
 }
 
 impl Pair {
-    pub(super) fn make() -> Pair {
+    pub(crate) fn make() -> Pair {
         let dir = TestDir::new("factory-read-pair");
         let run = |line: &str| shell(&dir, line);
         run(
@@ -55,16 +55,16 @@ impl Pair {
         }
     }
 
-    pub(super) fn config(&self) -> ServerConfig {
+    pub(crate) fn config(&self) -> ServerConfig {
         shows(vec![self.cert.clone()], &self.key)
     }
 
-    pub(super) fn config_of_1_2(&self) -> ServerConfig {
+    pub(crate) fn config_of_1_2(&self) -> ServerConfig {
         config(vec![self.cert.clone()], &self.key, &[&TLS12])
     }
 
     /// Shows this certificate and signs with the key of `other`.
-    pub(super) fn config_signed_by(&self, other: &Pair) -> ServerConfig {
+    pub(crate) fn config_signed_by(&self, other: &Pair) -> ServerConfig {
         shows(vec![self.cert.clone()], &other.key)
     }
 }
@@ -80,7 +80,7 @@ impl ResolvesServerCert for Shows {
 }
 
 /// Shows `chain`, whatever it is, and signs with `key`.
-pub(super) fn shows(
+pub(crate) fn shows(
     chain: Vec<CertificateDer<'static>>,
     key: &PrivateKeyDer<'static>,
 ) -> ServerConfig {
@@ -107,7 +107,7 @@ fn config(
 
 /// What the server does once it has read a request.
 #[derive(Clone)]
-pub(super) enum Say {
+pub(crate) enum Say {
     Bytes(Vec<u8>),
     /// These bytes again and again, with the pause before each.
     Forever(Vec<u8>, Duration),
@@ -118,32 +118,32 @@ pub(super) enum Say {
 
 /// What the server saw of all its connections.
 #[derive(Default)]
-pub(super) struct Seen {
-    pub(super) connections: AtomicUsize,
+pub(crate) struct Seen {
+    pub(crate) connections: AtomicUsize,
     /// The bytes on the wire, from the client.
-    pub(super) wire: Mutex<Vec<u8>>,
+    pub(crate) wire: Mutex<Vec<u8>>,
     /// The bytes that TLS gave, from the client.
-    pub(super) plain: Mutex<Vec<u8>>,
+    pub(crate) plain: Mutex<Vec<u8>>,
     /// The bytes said that the client's side took.
-    pub(super) said: AtomicUsize,
-    pub(super) names: Mutex<Vec<Option<String>>>,
-    pub(super) kinds: Mutex<Vec<Option<HandshakeKind>>>,
+    pub(crate) said: AtomicUsize,
+    pub(crate) names: Mutex<Vec<Option<String>>>,
+    pub(crate) kinds: Mutex<Vec<Option<HandshakeKind>>>,
     /// Requests under way, and the most there were.
-    pub(super) open: AtomicUsize,
-    pub(super) most: AtomicUsize,
+    pub(crate) open: AtomicUsize,
+    pub(crate) most: AtomicUsize,
 }
 
 impl Seen {
-    pub(super) fn connections(&self) -> usize {
+    pub(crate) fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
     }
 
-    pub(super) fn requests(&self) -> String {
+    pub(crate) fn requests(&self) -> String {
         String::from_utf8(self.plain.lock().unwrap().clone()).unwrap()
     }
 
     /// Whether `text` stood on the wire as it is.
-    pub(super) fn wire_holds(&self, text: &str) -> bool {
+    pub(crate) fn wire_holds(&self, text: &str) -> bool {
         let wire = self.wire.lock().unwrap();
         wire.windows(text.len()).any(|w| w == text.as_bytes())
     }
@@ -185,7 +185,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Kept<S> {
 }
 
 /// Serves one connection.
-pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
+pub(crate) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     config: Arc<ServerConfig>,
     say: Vec<Say>,
@@ -244,14 +244,14 @@ async fn tell(
 }
 
 /// The server on a port of the loopback, until it is dropped.
-pub(super) struct Server {
-    pub(super) at: SocketAddr,
-    pub(super) seen: Arc<Seen>,
+pub(crate) struct Server {
+    pub(crate) at: SocketAddr,
+    pub(crate) seen: Arc<Seen>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Server {
-    pub(super) async fn start(config: ServerConfig, say: Vec<Say>) -> Server {
+    pub(crate) async fn start(config: ServerConfig, say: Vec<Say>) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
         let seen = Arc::new(Seen::default());

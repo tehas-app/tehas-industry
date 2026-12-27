@@ -1,0 +1,601 @@
+//! Both roads against a factory that has both doors open: its read interface
+//! and, beside it, an MCP server and a health page that would answer.
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+
+use chrono::TimeDelta;
+use factory_api::mcp::StatusAnswer;
+use serde_json::json;
+use testing::TestDir;
+use testing::fake_mcp::{self, Fake, Script};
+
+use super::*;
+use crate::client::tests::server::{Pair, Say, Server};
+use crate::client::tests::{answer, pin_text};
+use crate::commands::{CertPin, KeyId};
+use crate::pin::Pinned;
+use crate::record::{HttpsRoad, Keys};
+
+const NAME: &str = "acme-web";
+const RUN: &str = "work-406-1700000002";
+
+/// A made-up key with the id `id`.
+fn key(id: &str) -> String {
+    format!("tehasr_{id}_{}", "made-up_".repeat(5) + "key")
+}
+
+fn keys(first: u32) -> Keys {
+    let id = |n: u32| KeyId::new(&format!("{:08x}", first + n)).unwrap();
+    Keys {
+        watch: id(0),
+        console: id(1),
+        session: id(2),
+    }
+}
+
+/// The time now in whole seconds, as a record has it.
+fn now() -> DateTime<Utc> {
+    DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap()
+}
+
+fn pinned(pair: &Pair, days: i64) -> Pinned {
+    let pin = CertPin::new(&pin_text(pair)).unwrap();
+    Pinned::kept(pin, now() + TimeDelta::days(days), now()).unwrap()
+}
+
+/// The factory with its folder of records and of keys, and an MCP server that
+/// answers all that is asked of it.
+struct Bench {
+    dir: TestDir,
+    fake: Fake,
+}
+
+impl Bench {
+    fn new() -> Bench {
+        let mut script = Script::default();
+        for (tool, sample) in [
+            ("factory_status", "status.full"),
+            ("factory_events", "events.full"),
+            ("factory_decisions", "decisions.full"),
+            ("factory_sessions", "runs.full"),
+            ("factory_session", "run.full"),
+            ("factory_log", "log.full"),
+            ("factory_park", "stop.full"),
+        ] {
+            script = script.tool(tool, sampled(sample)["mcp"].clone());
+        }
+        script.health = Some((200, json!({"status": "pass"})));
+        let dir = TestDir::new("factory-read-roads");
+        for id in ["0a1b2c30", "0a1b2c31", "0a1b2c32"] {
+            for reader in [Reader::Watch, Reader::Console, Reader::Session] {
+                let file = reader.key_file(NAME, &KeyId::new(id).unwrap());
+                std::fs::write(dir.join(file), key(id) + "\n").unwrap();
+            }
+        }
+        let fake = fake_mcp::start(script);
+        Bench { dir, fake }
+    }
+
+    fn folder(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn record(&self, at: std::net::SocketAddr, pins: Vec<Pinned>, compared: DateTime<Utc>) {
+        let road = HttpsRoad {
+            at,
+            pins,
+            keys: keys(0x0a1b_2c30),
+            compared,
+        };
+        let record = Record::https(NAME, road);
+        record.write(self.folder(), now()).unwrap();
+    }
+
+    fn factory(&self) -> Factory {
+        Factory::new(
+            self.folder().to_owned(),
+            NAME,
+            Reader::Watch,
+            self.folder().to_owned(),
+            Some((self.fake.url.clone(), Secret::new(fake_mcp::KEY))),
+        )
+    }
+
+    /// Nothing went to the MCP server's port, its health page among it.
+    fn asked_nothing(&self, what: &str) {
+        let seen = self.fake.seen();
+        assert!(seen.is_empty(), "{what}: MCP was asked: {seen:?}");
+    }
+}
+
+/// The sample `name` of the interface's answers.
+fn sampled(name: &str) -> Value {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testing/fixtures/read");
+    let text = std::fs::read(folder.join(format!("{name}.json"))).unwrap();
+    serde_json::from_slice(&text).unwrap()
+}
+
+fn says(status: &str, body: &str) -> Vec<Say> {
+    vec![Say::Bytes(answer(status, body.as_bytes()))]
+}
+
+/// A factory whose interface says `body`, and the reads of it.
+async fn over_https(bench: &Bench, status: &str, body: &str) -> (Arc<Reads>, Server) {
+    let pair = Pair::make();
+    let server = Server::start(pair.config(), says(status, body)).await;
+    bench.record(server.at, vec![pinned(&pair, 30)], now());
+    (bench.factory().reads().unwrap(), server)
+}
+
+/// Every read there is, by its name, and what became of it.
+async fn all(reads: &Reads) -> Vec<(&'static str, Result<(), ReadError>)> {
+    let ask = SessionsAsk::default();
+    vec![
+        ("status", reads.status().await.map(drop)),
+        ("events", reads.events(None).await.map(drop)),
+        ("decisions", reads.decisions(200).await.map(drop)),
+        ("decisions_line", reads.decisions_line(200).await.map(drop)),
+        ("runs", reads.runs(&ask).await.map(drop)),
+        ("run_lines", reads.run_lines(&ask).await.map(drop)),
+        ("run", reads.run(RUN).await.map(drop)),
+        ("log", reads.log(RUN, "console", None, 9).await.map(drop)),
+        ("log_size", reads.log_size(RUN, "console").await.map(drop)),
+        ("stop_line", reads.stop_line(7).await.map(drop)),
+        ("health_page", reads.health_page().await.map(drop)),
+        (
+            "call",
+            reads
+                .call("factory_status", &ToolArgs::none())
+                .await
+                .map(drop),
+        ),
+    ]
+}
+
+/// Holds that no read of `reads` gives an answer and that each error is one
+/// short plain line, and gives the errors.
+async fn all_fail(bench: &Bench, reads: &Reads, what: &str) -> Vec<ReadError> {
+    let mut errors = Vec::new();
+    for (name, got) in all(reads).await {
+        let e = got.expect_err(&format!("{what}: {name} gave an answer"));
+        plain_line(&e);
+        errors.push(e);
+    }
+    bench.asked_nothing(what);
+    errors
+}
+
+fn plain_line(e: &ReadError) {
+    let text = e.to_string();
+    assert!(text.len() < 400, "{text}");
+    assert!(text.bytes().all(|b| matches!(b, b' '..=b'~')), "{text:?}");
+    let whole = format!("{text} {e:?}");
+    assert!(!whole.contains("made-up_"), "the key is in {whole}");
+}
+
+#[tokio::test]
+async fn a_refusal_or_a_broken_factory_leads_to_no_other_door() {
+    for (status, kind) in [
+        ("401 Unauthorized", Some("no-key")),
+        ("401 Unauthorized", Some("key-ended")),
+        ("403 Forbidden", Some("no-right")),
+        ("404 Not Found", Some("no-route")),
+        ("405 Method Not Allowed", Some("method")),
+        ("500 Internal Server Error", None),
+        ("502 Bad Gateway", None),
+        ("503 Service Unavailable", Some("no-source")),
+        (
+            "301 Moved Permanently\nLocation: http://127.0.0.1/mcp",
+            None,
+        ),
+        ("200 OK", None),
+    ] {
+        let bench = Bench::new();
+        let body = kind.map_or("\u{1b}[2J\u{202e}nothing".to_owned(), |kind| {
+            sampled(&format!("refusal.{kind}"))["answer"].to_string()
+        });
+        let (reads, server) = over_https(&bench, status, &body).await;
+        let errors = all_fail(&bench, &reads, status).await;
+        assert_eq!(server.seen.connections(), 10, "{status}: one for each read");
+        if let Some(kind) = kind {
+            let ReadError::Refused(refusal) = &errors[0] else {
+                panic!("{status}: {:?}", errors[0]);
+            };
+            assert_eq!(refusal.kind.word(), kind);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_certificate_leads_to_no_other_door_and_is_named() {
+    let bench = Bench::new();
+    let (mine, other) = (Pair::make(), Pair::make());
+    let server = Server::start(other.config(), says("200 OK", "{}")).await;
+    bench.record(server.at, vec![pinned(&mine, 30)], now());
+    let reads = bench.factory().reads().unwrap();
+    let errors = all_fail(&bench, &reads, "a wrong pin").await;
+    let text = errors[0].to_string();
+    for pair in [&mine, &other] {
+        assert!(text.contains(&pin_text(pair)), "{text}");
+    }
+    assert_eq!(server.seen.requests(), "", "a request was sent");
+}
+
+#[tokio::test]
+async fn an_ended_certificate_leads_to_no_other_door() {
+    let bench = Bench::new();
+    let pair = Pair::make();
+    let server = Server::start(pair.config(), says("200 OK", "{}")).await;
+    bench.record(server.at, vec![pinned(&pair, -1)], now());
+    let reads = bench.factory().reads().unwrap();
+    let errors = all_fail(&bench, &reads, "an ended pin").await;
+    let ended = matches!(errors[0], ReadError::Failed(Failure::Ended(Some(_))));
+    assert!(ended, "{:?}", errors[0]);
+    assert_eq!(server.seen.requests(), "", "a request was sent");
+}
+
+#[tokio::test]
+async fn a_closed_port_leads_to_no_other_door() {
+    let bench = Bench::new();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = closed.local_addr().unwrap();
+    drop(closed);
+    bench.record(at, vec![pinned(&Pair::make(), 30)], now());
+    let reads = bench.factory().reads().unwrap();
+    let errors = all_fail(&bench, &reads, "a closed port").await;
+    assert_eq!(errors[0], ReadError::Failed(Failure::NotReached));
+}
+
+#[tokio::test]
+async fn a_factory_that_does_not_answer_leads_to_no_other_door() {
+    let bench = Bench::new();
+    // Its port takes the connection and says nothing.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = silent.local_addr().unwrap();
+    bench.record(at, vec![pinned(&Pair::make(), 30)], now());
+    let reads = bench.factory().reads().unwrap();
+    let (status, log) = tokio::join!(reads.status(), reads.log(RUN, "console", None, 9));
+    let slow = ReadError::Failed(Failure::TooSlow);
+    assert_eq!(
+        (status.unwrap_err(), log.unwrap_err()),
+        (slow.clone(), slow)
+    );
+    bench.asked_nothing("no answer");
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_used_stops_the_reads() {
+    let bench = Bench::new();
+    let full = sampled("status.full")["answer"].to_string();
+    let pair = Pair::make();
+    let server = Server::start(pair.config(), says("200 OK", &full)).await;
+    bench.record(server.at, vec![pinned(&pair, 30)], now());
+    let factory = bench.factory();
+    factory.reads().unwrap().status().await.unwrap();
+    assert_eq!(server.seen.connections(), 1);
+
+    let file = bench.folder().join(format!("{NAME}.json"));
+    let good = std::fs::read_to_string(&file).unwrap();
+    for (bad, error) in [
+        (
+            Some(&good[..good.len() / 2]),
+            RecordError::Damaged("it does not read"),
+        ),
+        (Some(""), RecordError::Damaged("it does not read")),
+        (None, RecordError::Missing),
+    ] {
+        match bad {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let e = factory.reads().unwrap_err();
+        assert_eq!(e, ReadError::Record(error));
+        plain_line(&e);
+    }
+    bench.asked_nothing("a damaged record");
+    bench.record(server.at, vec![pinned(&pair, 30)], now());
+    factory.reads().unwrap().status().await.unwrap();
+    assert_eq!(server.seen.connections(), 2);
+}
+
+#[tokio::test]
+async fn an_old_comparison_stops_the_reads_before_the_first_byte() {
+    let full = sampled("status.full")["answer"].to_string();
+    let within = TimeDelta::days(3) - TimeDelta::minutes(1);
+    for (age, reads_on) in [
+        (TimeDelta::zero(), true),
+        (within, true),
+        (TimeDelta::days(3), false),
+        (TimeDelta::days(400), false),
+        (-TimeDelta::minutes(4), true),
+        (-TimeDelta::minutes(6), false),
+    ] {
+        let bench = Bench::new();
+        let pair = Pair::make();
+        let server = Server::start(pair.config(), says("200 OK", &full)).await;
+        let compared = now() - age;
+        bench.record(server.at, vec![pinned(&pair, 30)], compared);
+        let reads = bench.factory().reads().unwrap();
+        if reads_on {
+            reads.status().await.unwrap();
+            continue;
+        }
+        let errors = all_fail(&bench, &reads, "an old comparison").await;
+        assert_eq!(errors[0], ReadError::NotCompared(compared), "{age}");
+        assert_eq!(server.seen.connections(), 0, "{age}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_the_record_does_not_name_is_not_sent() {
+    let bench = Bench::new();
+    let (reads, server) = over_https(&bench, "200 OK", "{}").await;
+    let file = bench
+        .folder()
+        .join(Reader::Watch.key_file(NAME, &keys(0x0a1b_2c30).watch));
+    for (text, why) in [
+        (Some(key("0a1b2c31")), "is not the one its record names"),
+        (Some(key("0a1b2c30") + "x"), "is damaged"),
+        (Some(String::new()), "is damaged"),
+        (None, "cannot be read"),
+    ] {
+        match text {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let errors = all_fail(&bench, &reads, why).await;
+        assert_eq!(errors[0], ReadError::Key(why));
+    }
+    assert_eq!(server.seen.connections(), 0);
+}
+
+#[tokio::test]
+async fn a_changed_record_makes_a_new_client_and_a_new_comparison_does_not() {
+    let bench = Bench::new();
+    let full = sampled("status.full")["answer"].to_string();
+    let (one, two) = (Pair::make(), Pair::make());
+    let first = Server::start(one.config(), says("200 OK", &full)).await;
+    let second = Server::start(two.config(), says("200 OK", &full)).await;
+    let client = |reads: &Reads| match reads {
+        Reads::Https(https) => https.client(),
+        Reads::Mcp(_) => panic!("the road is MCP"),
+    };
+    let factory = bench.factory();
+    bench.record(first.at, vec![pinned(&one, 30)], now() - TimeDelta::days(1));
+    let before = factory.reads().unwrap();
+    assert!(Arc::ptr_eq(&before, &factory.reads().unwrap()));
+    before.status().await.unwrap();
+
+    bench.record(first.at, vec![pinned(&one, 30)], now());
+    let compared = factory.reads().unwrap();
+    assert!(
+        !Arc::ptr_eq(&before, &compared),
+        "the comparison is the old one"
+    );
+    assert!(Arc::ptr_eq(&client(&before), &client(&compared)));
+
+    // Another pin alone, and then another address.
+    bench.record(first.at, vec![pinned(&two, 30)], now());
+    let e = factory.reads().unwrap().status().await.unwrap_err();
+    let wrong = matches!(e, ReadError::Failed(Failure::NotThisFactory { .. }));
+    assert!(wrong, "the old pins are held: {e:?}");
+    bench.record(second.at, vec![pinned(&two, 30)], now());
+    factory.reads().unwrap().status().await.unwrap();
+    assert_eq!(second.seen.connections(), 1);
+    bench.asked_nothing("a changed record");
+
+    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    let mcp = factory.reads().unwrap();
+    assert!(matches!(&*mcp, Reads::Mcp(_)));
+    assert!(Arc::ptr_eq(&mcp, &factory.reads().unwrap()));
+}
+
+/// The MCP server of the tests is one that answers, so a silent one proves
+/// something in them; and that road opens no connection to the interface.
+#[tokio::test]
+async fn the_road_of_mcp_asks_the_mcp_server_alone() {
+    let bench = Bench::new();
+    let (_, server) = over_https(&bench, "200 OK", "{}").await;
+    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    let reads = bench.factory().reads().unwrap();
+    for (name, got) in all(&reads).await {
+        // The samples of a run and of its log are of two runs.
+        if name != "run" {
+            got.unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+    let methods = bench.fake.methods();
+    assert_eq!(methods.iter().filter(|m| *m == "tools/call").count(), 11);
+    let seen = bench.fake.seen();
+    assert!(seen.iter().any(|s| s.body == json!({"get": "/health"})));
+    assert_eq!(server.seen.connections(), 0);
+
+    let mut without = bench.factory();
+    without.mcp = None;
+    assert_eq!(without.reads().unwrap_err(), ReadError::NoMcp);
+}
+
+/// The reads of one sample by both roads.
+async fn both(sample: &str, tool: &str) -> (Arc<Reads>, Arc<Reads>, Bench, Server) {
+    let bench = Bench::new();
+    let sample = sampled(sample);
+    let (https, server) = over_https(&bench, "200 OK", &sample["answer"].to_string()).await;
+    let script = Script::default().tool(tool, sample["mcp"].clone());
+    bench.fake.set(script);
+    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    let mcp = bench.factory().reads().unwrap();
+    (https, mcp, bench, server)
+}
+
+#[tokio::test]
+async fn both_roads_give_equal_values() {
+    let ask = SessionsAsk::default();
+    for form in ["full", "empty"] {
+        let (https, mcp, _bench, _server) = both(&format!("status.{form}"), "factory_status").await;
+        let status = https.status().await.unwrap();
+        assert!(status.answer().is_some() && status.planning.is_some());
+        assert_eq!(status, mcp.status().await.unwrap(), "{form}");
+
+        let (https, mcp, _bench, _server) = both(&format!("events.{form}"), "factory_events").await;
+        let events = https.events(None).await.unwrap();
+        assert_eq!(events, mcp.events(None).await.unwrap(), "{form}");
+        assert_eq!(events.more, form == "full");
+
+        let (https, mcp, _bench, _server) =
+            both(&format!("decisions.{form}"), "factory_decisions").await;
+        let got = https.decisions(9).await.unwrap();
+        assert_eq!(got, mcp.decisions(9).await.unwrap(), "{form}");
+        let got = https.decisions_line(9).await.unwrap();
+        assert_eq!(got, mcp.decisions_line(9).await.unwrap(), "{form}");
+
+        let (https, mcp, _bench, _server) = both(&format!("runs.{form}"), "factory_sessions").await;
+        let runs = https.runs(&ask).await.unwrap();
+        assert_eq!(runs, mcp.runs(&ask).await.unwrap(), "{form}");
+        assert_eq!(
+            (runs.stale, runs.left_out > 0),
+            (form == "full", form == "full")
+        );
+        let runs = https.run_lines(&ask).await.unwrap();
+        assert_eq!(runs, mcp.run_lines(&ask).await.unwrap(), "{form}");
+
+        let (https, mcp, _bench, _server) = both(&format!("run.{form}"), "factory_session").await;
+        let id = "work-7-1792485967";
+        let run = https.run(id).await.unwrap();
+        assert_eq!(run, mcp.run(id).await.unwrap(), "{form}");
+        for road in [https, mcp] {
+            let e = road.run("work-7-1792485968").await.unwrap_err();
+            assert_eq!(e, ReadError::NotAsked("run"));
+        }
+
+        let (https, mcp, _bench, _server) = both(&format!("stop.{form}"), "factory_park").await;
+        let stop = https.stop_line(7).await.unwrap();
+        assert_eq!(stop, mcp.stop_line(7).await.unwrap(), "{form}");
+
+        let (https, mcp, _bench, _server) = both(&format!("log.{form}"), "factory_log").await;
+        let log = https.log(RUN, "console", None, 999).await.unwrap();
+        let same = mcp.log(RUN, "console", None, 999).await.unwrap();
+        assert_eq!(log, same, "{form}");
+        for road in [https, mcp] {
+            let e = road.log(RUN, "result", None, 999).await.unwrap_err();
+            assert_eq!(e, ReadError::NotAsked("log"));
+        }
+    }
+    let (https, mcp, _bench, _server) = both("log.size", "factory_log").await;
+    let size = https.log_size(RUN, "console").await.unwrap();
+    assert_eq!(size, 133);
+    assert_eq!(size, mcp.log_size(RUN, "console").await.unwrap());
+}
+
+/// Where the roads differ: what was not read is not known over HTTPS, and
+/// what the tool leaves out counts as today for its readers, but never as
+/// fresh.
+#[tokio::test]
+async fn the_known_differences_stand() {
+    let bench = Bench::new();
+    let unknown = sampled("status.unknown")["answer"].to_string();
+    let (https, _server) = over_https(&bench, "200 OK", &unknown).await;
+    let status = https.status().await.unwrap();
+    assert_eq!((&status.cycles, status.building()), (&None, None));
+    assert!(status.answer().is_none());
+
+    let bare = json!({"status": "pass", "hold": 7, "planning": [{"issue": 5}, 6]});
+    let script = Script::default()
+        .tool("factory_status", bare.clone())
+        .tool("factory_sessions", json!({"sessions": []}));
+    bench.fake.set(script);
+    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    let mcp = bench.factory().reads().unwrap();
+    let status = mcp.status().await.unwrap();
+    assert_eq!(status.cycles, Some(Vec::new()));
+    assert_eq!((status.planning, status.time), (Some(2), None));
+    assert!(status.hold.is_some() && !status.is_fresh());
+    assert!(!status.nothing_stops_a_start());
+    let today: StatusAnswer = serde_json::from_value(bare).unwrap();
+    assert_eq!(status.answer(), Some(&today));
+    let runs = mcp.runs(&SessionsAsk::default()).await.unwrap();
+    assert_eq!((runs.stale, runs.left_out), (true, 0));
+}
+
+#[tokio::test]
+async fn each_read_asks_its_own_address() {
+    let bench = Bench::new();
+    let (reads, server) = over_https(&bench, "404 Not Found", "").await;
+    let ask = SessionsAsk {
+        issue: Some(7),
+        work_only: true,
+        outcome: Some("a b&c=\u{e9}".to_owned()),
+        limit: Some(10),
+        before: Some("work-7-1".to_owned()),
+    };
+    let _ = reads.events(Some("1.0.a")).await;
+    let _ = reads.runs(&ask).await;
+    let _ = reads.log(RUN, "console", Some(40), 5 << 20).await;
+    let _ = all(&reads).await;
+    let requests = server.seen.requests();
+    let asked: Vec<_> = requests
+        .lines()
+        .filter_map(|l| l.strip_prefix("GET ")?.strip_suffix(" HTTP/1.1"))
+        .collect();
+    let log = format!("/v1/runs/{RUN}/logs/console");
+    assert_eq!(
+        asked,
+        [
+            "/v1/events?after=1.0.a",
+            "/v1/runs?issue=7&kind=work&outcome=a%20b%26c%3D%C3%A9&limit=10&before=work-7-1",
+            &format!("{log}?offset=40&bytes=1048576"),
+            "/v1/status",
+            "/v1/events",
+            "/v1/decisions?limit=200",
+            "/v1/decisions?limit=200",
+            "/v1/runs",
+            "/v1/runs",
+            &format!("/v1/runs/{RUN}"),
+            &format!("{log}?bytes=9"),
+            &format!("{log}?bytes=0"),
+            "/v1/issues/7/stop",
+        ]
+    );
+    let bearer = format!("Bearer {}", key("0a1b2c30"));
+    assert_eq!(requests.matches(&bearer).count(), asked.len());
+    assert_eq!(
+        server.seen.names.lock().unwrap()[0].as_deref(),
+        Some("acme-web.incus")
+    );
+
+    let before = server.seen.connections.load(Ordering::SeqCst);
+    for bad in ["", "..", "a/b", "a?b", "a%2f", "a#", "a\r\nb", "\u{e9}"] {
+        assert!(reads.run(bad).await.is_err(), "{bad:?}");
+        assert!(reads.log(RUN, bad, None, 1).await.is_err(), "{bad:?}");
+    }
+    assert_eq!(server.seen.connections(), before, "a bad id was sent");
+}
+
+#[tokio::test]
+async fn an_error_over_mcp_is_one_plain_line_too() {
+    let bench = Bench::new();
+    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    let reads = bench.factory().reads().unwrap();
+    let evil = "\u{1b}[2J\u{202e}\u{9b}\nBearer abcdefghijklmnopqrstuvwxyz0123456789 ".repeat(99);
+    let damaged = json!({"decisions": [{"time": evil}]});
+    let script = Script::default().tool("factory_decisions", damaged).tool(
+        "factory_status",
+        json!({"status": "pass", "queue": {"building": evil}}),
+    );
+    bench.fake.set(script);
+    for e in [
+        reads.decisions(9).await.unwrap_err(),
+        reads.status().await.unwrap_err(),
+        reads.call(&evil, &ToolArgs::none()).await.unwrap_err(),
+    ] {
+        plain_line(&e);
+        assert!(!e.to_string().contains("ghijklmnop"), "{e}");
+    }
+    let refusing = Script {
+        status: Some(401),
+        ..Script::default()
+    };
+    bench.fake.set(refusing);
+    let e = reads.status().await.unwrap_err();
+    assert_eq!(e, ReadError::Mcp(McpError::Refused(401)));
+}

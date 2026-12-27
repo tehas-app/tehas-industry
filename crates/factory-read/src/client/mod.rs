@@ -13,7 +13,7 @@
 
 mod talk;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod tls;
 
 use std::fmt;
@@ -47,9 +47,9 @@ const LOG_TIME: Duration = Duration::from_secs(70);
 /// The answer's status line and headers, and as much again for its trailers.
 const HEAD_MOST: usize = 16 << 10;
 /// The body of a refusal.
-const REFUSAL_MOST: usize = 64 << 10;
+pub(crate) const REFUSAL_MOST: usize = 64 << 10;
 /// The body of an answer.
-const ANSWER_MOST: usize = 8 << 20;
+pub(crate) const ANSWER_MOST: usize = 8 << 20;
 /// All that is taken from one connection: the largest answer, and room for its
 /// head, its chunks' sizes and TLS. It ends what the bounds above do not count,
 /// such as early answers (1xx) without an end.

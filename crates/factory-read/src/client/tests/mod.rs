@@ -2,7 +2,7 @@
 
 mod answers;
 mod hostile;
-mod server;
+pub(crate) mod server;
 mod times;
 mod trust;
 
@@ -64,10 +64,15 @@ async fn told(say: Vec<Say>) -> (Result<bytes::Bytes, Failure>, Server) {
 }
 
 /// A whole answer: `head`, a line for each, then its length and `body`.
-fn answer(head: &str, body: &[u8]) -> Vec<u8> {
+pub(crate) fn answer(head: &str, body: &[u8]) -> Vec<u8> {
     let length = body.len();
     let head = head.replace('\n', "\r\n");
     let mut all = format!("HTTP/1.1 {head}\r\nContent-Length: {length}\r\n\r\n").into_bytes();
     all.extend_from_slice(body);
     all
+}
+
+/// The pin of `pair` as the factory's commands write it.
+pub(crate) fn pin_text(pair: &Pair) -> String {
+    pair.spki.iter().map(|b| format!("{b:02x}")).collect()
 }

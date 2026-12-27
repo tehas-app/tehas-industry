@@ -1,7 +1,8 @@
 //! What a tehas factory answers over its read interface (HTTPS and JSON,
 //! tehas `docs/specs/2026-12-24-read-interface.md`), read from bytes into
-//! types, and the [`Client`] that asks for it. The
-//! [`Record`] of a factory names the one road its reads go.
+//! types, and the [`Client`] that asks for it. [`Reads`] are the reads of a
+//! factory by the one road that its [`Record`] names: this interface or its MCP
+//! server.
 //!
 //! The facts are those of the factory's MCP server, so the answers are
 //! read into the types of [`factory_api::mcp`]. What differs is written
@@ -17,6 +18,7 @@ mod client;
 mod commands;
 mod pages;
 mod pin;
+mod reads;
 mod record;
 mod refusal;
 mod road;
@@ -31,6 +33,7 @@ pub use commands::{
 };
 pub use pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};
 pub use pin::{NotTaken, Pinned};
+pub use reads::{Factory, ReadError, Reads};
 pub use record::{HttpsRoad, Keys, Reader, Record, RecordError, Road};
 pub use refusal::{Kind, Refusal};
 pub use road::{Choice, Features, LastRead, NoRoad, Recorded, choose};
