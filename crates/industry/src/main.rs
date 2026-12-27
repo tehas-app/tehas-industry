@@ -3124,6 +3124,9 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     }
 }
 
+#[cfg(test)]
+mod annex_example;
+
 /// Every command that loads the settings, run as root runs it: the host
 /// in a folder of the test's, whose owner stands in for root, so the
 /// settings are loaded as root loads them ([`provision::layout::load_settings`]).
@@ -3131,8 +3134,6 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
 /// which root must not read: each command stops with 78 and the link's
 /// path before anything else. A command that loaded the checkout itself
 /// would find no industry.toml there and say so instead.
-#[cfg(test)]
-mod annex_example;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -583,6 +583,21 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_that_lacks_its_id_and_its_text_goes_out_as_it_is() {
+        let fields = json!({"kind": "comment", "url": "u", "by_bot": true});
+        let event = Event {
+            at: 0,
+            who: None,
+            fields: fields.as_object().unwrap().clone(),
+        };
+        assert_eq!(
+            event.to_json(),
+            json!({"at": "1970-01-01T00:00:00Z", "who": null,
+                   "kind": "comment", "url": "u", "by_bot": true})
+        );
+    }
+
+    #[test]
     fn a_state_now_says_the_state_and_a_press_that_wrote_nothing_says_null() {
         assert_eq!(
             state_now(300, "Queued").to_json(),
