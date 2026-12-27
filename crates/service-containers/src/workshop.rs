@@ -50,7 +50,7 @@ use crate::annex_key;
 use crate::fence::{self, Fenced};
 use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
-pub use alone::{Alone, Keys, Renew, TURN, WAITS, alone, in_turn, lock_file};
+pub use alone::{Alone, Keys, Renew, TURN, WAITS, alone, create_did_not_end, in_turn, lock_file};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
 pub(crate) use program::served_now;
@@ -3075,6 +3075,25 @@ fn asked_of_checkout<R: Runner>(r: &R, repo: &Path, words: &[&str]) -> Option<St
     let all = [&["-C", at.as_str()], words].concat();
     let line = provision::host_as_user(HOST_USER, &strings(&git_argv(&all)));
     asked(r, line.program, &line.args)
+}
+
+/// What leaves the record of a whole `workshop create` where there is none
+/// ([`create_did_not_end`]): a run of it, which leaves none while the
+/// container's settings checkout is at another commit than the host's. That run
+/// brings the container's forward, so the host's goes first.
+pub fn what_leaves_the_record<R: Runner>(r: &R, l: &Layout) -> String {
+    let head = git_argv(&["-C", CLONE, "rev-parse", "HEAD"]);
+    let has = as_user(HOME, &[], &head).ok();
+    let has = has.and_then(|ask| machine::asked(r, ON, &ask));
+    let hosts = asked_of_checkout(r, &l.settings(), &["rev-parse", "HEAD"]);
+    if has.is_some() && hosts.is_some() && has != hosts {
+        return "A run leaves none while the settings checkout in the workshop's container is at \
+                another commit than the host's. Push the commits that only one of them has, \
+                then, if none runs now: sudo systemctl start industry-pull && sudo industry \
+                workshop create"
+            .to_owned();
+    }
+    "If none runs now, this makes one: sudo industry workshop create".to_owned()
 }
 
 /// The settings repository's name, `owner/name`, as its own remote says:

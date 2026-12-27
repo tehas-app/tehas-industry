@@ -8,7 +8,8 @@
 
 use service_containers::workshop::{
     NobodyAnswers, PastProxy, SERVED_BY, ServedBy, annexes_led_past, annexes_unheard,
-    came_past_the_proxy, nobody_answers, sockets_not_open,
+    came_past_the_proxy, create_did_not_end, nobody_answers, sockets_not_open,
+    what_leaves_the_record,
 };
 use settings::bridge::ANNEXES_PORT;
 use std::collections::BTreeSet;
@@ -1116,8 +1117,23 @@ fn check<R: HostRunner>(
         }
     });
     amiss.iter().for_each(|line| say(line));
+    // Last, and only where no line has named the command: each that does is of
+    // a part of the same run, or has it run anyway.
+    let named = |line: &String| line.contains("sudo industry workshop create");
+    let cut = matches!(last, LastRun::Fails)
+        && s.workshop.is_some()
+        && !failed.iter().chain(&proxy).chain(&amiss).any(named)
+        && create_did_not_end(r, l);
+    if cut {
+        say(&format!(
+            "there is no record of a whole run of industry workshop create, as after one that was \
+             cut off. So people may be answered by the programs of before while newer files wait \
+             for the workshop's next start. {}",
+            what_leaves_the_record(r, l)
+        ));
+    }
     if failed.is_empty() {
-        say(if amiss.is_none() && proxy.is_empty() {
+        say(if amiss.is_none() && proxy.is_empty() && !cut {
             "the check passed"
         } else {
             "the check passed, but for what it says of the workshop above"
