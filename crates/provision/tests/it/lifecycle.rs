@@ -7195,6 +7195,19 @@ async fn the_push_before_the_update_writes_a_decoded_app_key() {
     );
 }
 
+/// Gives factory `a` an App of its own in the loaded settings, and its key in
+/// the secrets beside what they hold.
+fn an_app_of_its_own(d: &mut Dirs) {
+    d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryAdapter {
+        app_id: OWN_APP_ID,
+        slug: "acme-a-app".to_owned(),
+    });
+    let own = d.secrets.join("a.env");
+    let mut text = std::fs::read_to_string(&own).unwrap();
+    text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", other_key_b64()));
+    std::fs::write(&own, text).unwrap();
+}
+
 /// The push before `tehas update` writes the key of the App its settings
 /// name: a factory with an App of its own gets that App's key at the key
 /// file, and the instance pushed beside it names that App's ID
@@ -7208,16 +7221,7 @@ async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name(
         |f| {
             update_wants_the_app_key(f, "v2.31.0");
         },
-        |d| {
-            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryAdapter {
-                app_id: OWN_APP_ID,
-                slug: "acme-a-app".to_owned(),
-            });
-            let own = d.secrets.join("a.env");
-            let mut text = std::fs::read_to_string(&own).unwrap();
-            text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", other_key_b64()));
-            std::fs::write(&own, text).unwrap();
-        },
+        an_app_of_its_own,
     )
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
@@ -7366,16 +7370,7 @@ async fn an_upgrade_carries_the_millwright_answer_from_before_the_bump() {
         |f| {
             update_wants_the_app_key(f, "v2.31.0");
         },
-        |d| {
-            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryAdapter {
-                app_id: OWN_APP_ID,
-                slug: "acme-a-app".to_owned(),
-            });
-            let own = d.secrets.join("a.env");
-            let mut text = std::fs::read_to_string(&own).unwrap();
-            text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", other_key_b64()));
-            std::fs::write(&own, text).unwrap();
-        },
+        an_app_of_its_own,
     )
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
