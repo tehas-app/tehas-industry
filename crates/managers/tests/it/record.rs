@@ -1,17 +1,28 @@
 //! What a receiver checks of a decision.
 
 use managers::{
-    Action, By, Did, Holds, Now, REASON_MAX, Reason, Record, Subject, holds, same_order,
-    ticket_sums,
+    Action, By, Did, Grounds, Holds, Manager, Now, QuestionNo, REASON_MAX, Reason, Record, Subject,
+    holds, same_order, ticket_sums,
 };
+
+use messages::Login;
 
 use crate::support::{
-    no, on_change, on_order, on_ticket, order, person, project, record, subjects, view,
+    action_on, manager_of, no, on_change, on_order, on_ticket, order, person, project, record,
+    subjects, view,
 };
 
-fn accepted(on: Subject) -> Record {
-    let did = Did::Action(Action::AcceptRequest);
-    record(7, By::Manager(project("web")), did, on)
+/// A decision on `on` by the manager it belongs to.
+fn decided(on: Subject) -> Record {
+    let action = action_on(&on).unwrap_or(Action::AcceptRequest);
+    let by = By::Manager(manager_of(action));
+    record(7, by, Did::Action(action), on)
+}
+
+/// The subjects an action can be on.
+fn acted_on() -> Vec<Subject> {
+    let all = subjects().into_iter();
+    all.filter(|on| action_on(on).is_some()).collect()
 }
 
 /// What a reading finds that still is the subject.
@@ -32,40 +43,40 @@ fn no_actions() -> Vec<Did> {
 
 #[test]
 fn a_decision_holds_while_its_subject_is_the_same() {
-    for on in subjects() {
+    for on in acted_on() {
         let now = as_it_was(&on);
-        assert_eq!(holds(&accepted(on), &[], &now), Holds::Yes, "{now:?}");
+        assert_eq!(holds(&decided(on), &[], &now), Holds::Yes, "{now:?}");
     }
 }
 
 #[test]
 fn a_new_commit_ends_it() {
-    let r = accepted(on_change("abcdef1"));
+    let r = decided(on_change("abcdef1"));
     let now = Now::Read(on_change("abcdef2"));
     assert_eq!(holds(&r, &[], &now), Holds::Moved);
 }
 
 #[test]
 fn a_changed_title_ends_it() {
-    let r = accepted(on_ticket("A title", "Words."));
+    let r = decided(on_ticket("A title", "Words."));
     let now = Now::Read(on_ticket("A Title", "Words."));
     assert_eq!(holds(&r, &[], &now), Holds::Moved);
 }
 
 #[test]
 fn a_changed_body_ends_it() {
-    let r = accepted(on_ticket("A title", "Words."));
+    let r = decided(on_ticket("A title", "Words."));
     let now = Now::Read(on_ticket("A title", "Words. And more."));
     assert_eq!(holds(&r, &[], &now), Holds::Moved);
     // A carriage return is no change.
-    let r = accepted(on_ticket("A title", "a\nb"));
+    let r = decided(on_ticket("A title", "a\nb"));
     let now = Now::Read(on_ticket("A title", "a\r\nb"));
     assert_eq!(holds(&r, &[], &now), Holds::Yes);
 }
 
 #[test]
 fn a_move_since_ends_an_order() {
-    let r = accepted(on_order());
+    let r = decided(on_order());
     let now = |o: [u64; 3]| Now::Order(order(&[], &[], &o), view(&[], &[1, 2, 3]));
     assert_eq!(holds(&r, &[], &now([3, 1, 2])), Holds::Yes);
     assert_eq!(holds(&r, &[], &now([1, 3, 2])), Holds::Moved);
@@ -75,21 +86,21 @@ fn a_move_since_ends_an_order() {
 
 #[test]
 fn another_subject_never_counts() {
-    for (i, on) in subjects().into_iter().enumerate() {
-        for (j, other) in subjects().into_iter().enumerate() {
-            let got = holds(&accepted(on.clone()), &[], &as_it_was(&other));
+    for (i, on) in acted_on().into_iter().enumerate() {
+        for (j, other) in acted_on().into_iter().enumerate() {
+            let got = holds(&decided(on.clone()), &[], &as_it_was(&other));
             assert_eq!(got == Holds::Yes, i == j, "{on:?} {other:?}");
         }
     }
     // The subject itself, handed back, is no reading of the order.
-    let r = accepted(on_order());
+    let r = decided(on_order());
     assert_eq!(holds(&r, &[], &Now::Read(on_order())), Holds::NotRead);
 }
 
 #[test]
 fn a_subject_not_read_does_not_count() {
-    for on in subjects() {
-        let r = accepted(on);
+    for on in acted_on() {
+        let r = decided(on);
         assert_eq!(holds(&r, &[], &Now::NotRead), Holds::NotRead);
         assert_eq!(holds(&r, &[], &Now::Gone), Holds::Gone);
     }
@@ -101,7 +112,7 @@ fn a_subject_not_read_does_not_count() {
 fn after_an_undo_nothing_makes_it_hold() {
     let undoers = [person("alice"), By::Manager(project("web")), By::Industry];
     for on in subjects() {
-        let r = accepted(on.clone());
+        let r = decided(on.clone());
         let mut nows = vec![Now::NotRead, Now::Gone, as_it_was(&on)];
         nows.extend(subjects().iter().map(as_it_was));
         for by in &undoers {
@@ -126,7 +137,7 @@ fn an_undo_of_another_record_changes_nothing() {
     let on = on_change("abcdef1");
     let other = record(9, person("alice"), Did::Undo(no(6)), on.clone());
     let now = Now::Read(on.clone());
-    assert_eq!(holds(&accepted(on), &[other], &now), Holds::Yes);
+    assert_eq!(holds(&decided(on), &[other], &now), Holds::Yes);
 }
 
 #[test]
@@ -141,6 +152,57 @@ fn a_refusal_never_holds() {
             assert_eq!(holds(&r, &[], &as_it_was(&on)), want, "{did:?}");
         }
     }
+}
+
+/// Who made a decision must be one who could, on grounds that fit.
+#[test]
+fn a_record_without_its_grounds_never_holds() {
+    let on = on_ticket("A title", "Words.");
+    let check = |edit: fn(&mut Record), by: By| {
+        let mut r = record(7, by, Did::Action(Action::AcceptRequest), on.clone());
+        edit(&mut r);
+        holds(&r, &[], &Now::Read(r.on.clone()))
+    };
+    let web = || By::Manager(project("web"));
+    let alice = || person("alice");
+    assert_eq!(check(|_| (), web()), Holds::Yes);
+    assert_eq!(check(|_| (), alice()), Holds::Yes);
+    let no = Holds::Unfounded;
+    for by in [
+        By::Industry,
+        By::Manager(Manager::Program),
+        By::Manager(project("port")),
+        person("alice[bot]"),
+    ] {
+        assert_eq!(check(|_| (), by.clone()), no, "{by:?}");
+    }
+    for by in [web(), alice()] {
+        assert_eq!(check(|r| r.grounds = Grounds::Rule, by.clone()), no);
+        // Another action than the subject takes, and one of another manager.
+        for action in [Action::OrderFactory, Action::OrderBetween] {
+            let mut r = record(7, by.clone(), Did::Action(action), on.clone());
+            r.proposed_by = r.proposed_by.map(|_| project("web"));
+            assert_eq!(holds(&r, &[], &Now::Read(on.clone())), no);
+        }
+    }
+    // A no to a request is never the manager's own to give.
+    let decline = Did::Action(Action::DeclineRequest);
+    for (by, want) in [(web(), no), (alice(), Holds::Yes)] {
+        let r = record(7, by, decline, on.clone());
+        assert_eq!(holds(&r, &[], &Now::Read(on.clone())), want);
+    }
+    // The person who pressed is the one who made it, and answered a manager.
+    let other = |r: &mut Record| {
+        let login = Login::new("bob").unwrap();
+        let question = QuestionNo::new(1);
+        r.grounds = Grounds::Press { login, question };
+    };
+    assert_eq!(check(other, alice()), no);
+    assert_eq!(check(|r| r.proposed_by = None, alice()), no);
+    assert_eq!(
+        check(|r| r.proposed_by = Some(project("port")), alice()),
+        no
+    );
 }
 
 /// The samples of the factory's own test, and the sums `sha256sum` gives.

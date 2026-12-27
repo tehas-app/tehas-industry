@@ -44,7 +44,8 @@ pub fn step_back_due(records: &[Record]) -> Vec<(Manager, Action)> {
         if let Some(of) = restored(r) {
             reversed.remove(&of);
         }
-        if let (By::Person(_), Did::Undo(no)) = (&r.by, r.did)
+        if let Did::Undo(no) = r.did
+            && r.by.is_person()
             && let Some(&(manager, action)) = own.get(&no)
             && seen.insert(no)
         {
@@ -78,8 +79,7 @@ fn in_turn(records: &[Record]) -> Vec<&Record> {
 
 /// The action a person's restore gives back.
 fn restored(r: &Record) -> Option<(Manager, Action)> {
-    let person = matches!(r.by, By::Person(_));
-    mode_of(r).filter(|_| person && r.did == Did::Restore)
+    mode_of(r).filter(|_| r.did == Did::Restore && r.by.is_person())
 }
 
 fn mode_of(r: &Record) -> Option<(Manager, Action)> {

@@ -4,10 +4,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 
 use messages::{FactoryName, Login, TicketRef};
-use queue::login::is_login;
 use tehas_ports::At;
 
-use crate::{About, Did, Manager, Matter, QuestionNo, Record, Refusal};
+use crate::record::{Stage, stands};
+use crate::{
+    About, Did, Holds, Manager, Matter, MatterState, Now, QuestionNo, Record, Refusal, fits,
+    is_person,
+};
 
 /// The choices a question may have.
 pub const CHOICES: std::ops::RangeInclusive<usize> = 2..=4;
@@ -65,6 +68,18 @@ pub struct Rights {
     pub industry: Option<bool>,
 }
 
+/// A person's press on a question, with what the caller read for it.
+#[derive(Clone, Copy, Debug)]
+pub struct Press<'a> {
+    pub who: &'a Login,
+    pub rights: &'a Rights,
+    /// The choice, by its place.
+    pub choice: usize,
+    /// What the matter's subject reads as now. A question of no matter has
+    /// no use for it.
+    pub now: &'a Now,
+}
+
 /// Whether `q` can be put to a person.
 pub fn check_question(q: &Question) -> Result<(), Refusal> {
     let words: HashSet<&str> = q.choices.iter().map(|c| c.trim()).collect();
@@ -77,14 +92,22 @@ pub fn check_question(q: &Question) -> Result<(), Refusal> {
     if q.ask.trim().is_empty() || q.reason.trim().is_empty() {
         return Err(Refusal::Empty);
     }
+    let of_matter = matches!(q.about, About::Matter(_));
     let agreement = match q.agrees {
-        Some(choice) => matches!(q.about, About::Matter(_)) && choice < q.choices.len(),
-        None => !matches!(q.about, About::Matter(_)),
+        Some(choice) => of_matter && choice < q.choices.len(),
+        None => !of_matter,
     };
-    if agreement {
+    if !agreement {
+        return Err(Refusal::BadAgreement);
+    }
+    let audience = match &q.from {
+        Some(manager) => q.to == Audience::of(manager),
+        None => !of_matter,
+    };
+    if audience {
         Ok(())
     } else {
-        Err(Refusal::BadAgreement)
+        Err(Refusal::WrongAudience)
     }
 }
 
@@ -99,32 +122,51 @@ pub fn next<'a>(open: &'a [Question], to: &Audience) -> Option<&'a Question> {
         .or_else(|| mine().min_by_key(|q| (Reverse(q.blocks.len()), q.asked, q.no)))
 }
 
-/// Whether the person `who`, with these rights, may answer `q`. An app is no
-/// person, though its login compares equal to one.
+/// Whether the person `who`, with these rights, may answer `q`: one that can
+/// be put and has not ended. An app is no person.
 pub fn may_answer(q: &Question, who: &Login, rights: &Rights) -> bool {
     let right = match &q.to {
         Audience::Factory(factory) => rights.approves.get(factory).copied(),
         Audience::Industry => rights.industry,
     };
-    is_login(who.as_str()) && right == Some(true)
+    q.ended.is_none() && check_question(q).is_ok() && is_person(who) && right == Some(true)
 }
 
-/// What a person's press on this choice of `q` did. `matter` is the one the
+/// What a press on `q` did, or why it does nothing. `matter` is the one the
 /// question is about, if it is about one. Only the choice that agrees decides
 /// it: every other one is a no.
-pub fn chosen(q: &Question, matter: Option<&Matter>, choice: usize) -> Result<Did, Refusal> {
+pub fn chosen(q: &Question, matter: Option<&Matter>, press: &Press) -> Result<Did, Refusal> {
+    let choice = press.choice;
     if choice >= q.choices.len() {
         return Err(Refusal::NoSuchChoice);
     }
+    check_question(q)?;
+    if q.ended.is_some() {
+        return Err(Refusal::Ended);
+    }
+    if !may_answer(q, press.who, press.rights) {
+        return Err(Refusal::MayNotAnswer);
+    }
     match (&q.about, matter) {
-        (About::Matter(no), Some(m)) if m.no == *no => Ok(if q.agrees == Some(choice) {
-            Did::Action(m.action)
-        } else {
-            Did::Refuse(m.action)
-        }),
+        (About::Matter(no), Some(m)) if m.no == *no && asks(q, m) => {
+            if m.state != MatterState::Proposed {
+                Err(Refusal::Ended)
+            } else if stands(&m.on, press.now, Stage::Proposed) != Holds::Yes {
+                Err(Refusal::Changed)
+            } else if q.agrees == Some(choice) {
+                Ok(Did::Action(m.action))
+            } else {
+                Ok(Did::Refuse(m.action))
+            }
+        }
         (About::Matter(_), _) | (_, Some(_)) => Err(Refusal::NotItsMatter),
         (_, None) => Ok(Did::Answer(choice)),
     }
+}
+
+/// Whether the manager that asks `q` is the one of `m`, and may want it.
+fn asks(q: &Question, m: &Matter) -> bool {
+    q.from.as_ref() == Some(&m.manager) && fits(&m.manager, m.action, &m.on)
 }
 
 /// What a person is asked after the cycle on `by` refused what `record` told

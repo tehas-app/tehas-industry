@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use managers::{
-    About, Action, By, Did, Grounds, Manager, Matter, MatterNo, MatterState, RawManagers, RawSeat,
-    Reason, Record, RecordNo, Subject, ticket_sums,
+    About, Action, By, Charter, Did, Grounds, Manager, Matter, MatterNo, MatterState, QuestionNo,
+    RawManagers, RawSeat, Reason, Record, RecordNo, Subject, ticket_sums,
 };
 use messages::{FactoryName, Login, TicketRef};
 use queue::{Epic, Item, Move, Order, Pin, State, View};
@@ -126,16 +126,60 @@ pub fn subjects() -> Vec<Subject> {
     ]
 }
 
+/// The manager an action of these tests is of.
+pub fn manager_of(action: Action) -> Manager {
+    match action {
+        Action::OrderBetween | Action::PlanMachine => Manager::Program,
+        _ => project("web"),
+    }
+}
+
+/// An action that `on` can be the subject of. None for what no action is on.
+pub fn action_on(on: &Subject) -> Option<Action> {
+    match on {
+        Subject::Ticket { .. } => Some(Action::AcceptRequest),
+        Subject::Change { .. } => Some(Action::AnswerFact),
+        Subject::Order { .. } => Some(Action::OrderFactory),
+        Subject::Between { .. } => Some(Action::PlanMachine),
+        Subject::Mode { .. } | Subject::About(_) => None,
+    }
+}
+
+fn grounds(by: &By, did: Did) -> Grounds {
+    match (by, did) {
+        (By::Manager(who), Did::Action(action)) => Grounds::Charter {
+            line: Charter::line(who, action),
+            version: Charter::default().version(),
+        },
+        (By::Person(login), Did::Undo(_) | Did::Restore) => Grounds::Press {
+            login: login.clone(),
+            question: None,
+        },
+        (By::Person(login), _) => Grounds::Press {
+            login: login.clone(),
+            question: QuestionNo::new(1),
+        },
+        _ => Grounds::Rule,
+    }
+}
+
+fn proposer(by: &By, did: Did) -> Option<Manager> {
+    match (by, did) {
+        (By::Person(_), Did::Action(a) | Did::Refuse(a)) => Some(manager_of(a)),
+        _ => None,
+    }
+}
+
 /// A record made `n` seconds after the epoch, `n` being its number too.
 pub fn record(n: u64, by: By, did: Did, on: Subject) -> Record {
     Record {
         no: no(n),
         at: At::new(n as i64),
+        grounds: grounds(&by, did),
+        proposed_by: proposer(&by, did),
         by,
         did,
         on,
-        grounds: Grounds::Rule,
-        proposed_by: None,
         why: Reason::new("the port waits for it").unwrap(),
     }
 }

@@ -1,7 +1,9 @@
 //! A matter, one thing a manager wants to do, and what becomes of it.
 
-use crate::record::{Stage, stands};
-use crate::{Action, Holds, Manager, MatterNo, Mode, Now, Reason, RecordNo, Subject};
+use crate::record::{Stage, founded, stands};
+use crate::{
+    Action, By, Did, Holds, Manager, MatterNo, Mode, Now, Reason, Record, RecordNo, Subject,
+};
 
 /// How far a matter has come. A `Decided` one can still be undone; from
 /// every state after that nothing leads on.
@@ -31,21 +33,13 @@ pub struct Matter {
 
 /// What happens to a matter.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "an event is looked at once and never kept"
-)]
 pub enum Event {
     /// Its subject was read, or was not to be read.
     Read(Now),
-    /// A person agreed, in this record.
-    Agreed(RecordNo),
-    /// A person said no, in this record.
-    Refused(RecordNo),
+    /// This was recorded: a person's yes or no to it, or an undoing.
+    Recorded(Record),
     /// The manager took it back.
     TakenBack,
-    /// The decision was undone, in this record.
-    Undone(RecordNo),
 }
 
 /// What comes of something a manager wants to do.
@@ -77,10 +71,25 @@ pub fn step(m: &Matter, e: &Event) -> Option<MatterState> {
             // Not read is no change: the question waits for the next reading.
             _ => None,
         },
-        (MatterState::Proposed, Event::Agreed(no)) => Some(MatterState::Decided(*no)),
-        (MatterState::Proposed, Event::Refused(no)) => Some(MatterState::Refused(*no)),
+        (MatterState::Proposed, Event::Recorded(r)) if answers(m, r) => match r.did {
+            Did::Action(_) => Some(MatterState::Decided(r.no)),
+            Did::Refuse(_) => Some(MatterState::Refused(r.no)),
+            _ => None,
+        },
         (MatterState::Proposed, Event::TakenBack) => Some(MatterState::Withdrawn),
-        (MatterState::Decided(_), Event::Undone(no)) => Some(MatterState::Undone(*no)),
+        (MatterState::Decided(no), Event::Recorded(r)) if r.did == Did::Undo(no) => {
+            let may = r.by.is_person() || r.by == By::Manager(m.manager.clone());
+            may.then_some(MatterState::Undone(r.no))
+        }
         _ => None,
     }
+}
+
+/// Whether `r` is a person's answer to `m` as it was proposed.
+fn answers(m: &Matter, r: &Record) -> bool {
+    r.by.is_person()
+        && r.proposed_by.as_ref() == Some(&m.manager)
+        && matches!(r.did, Did::Action(a) | Did::Refuse(a) if a == m.action)
+        && r.on == m.on
+        && founded(r)
 }

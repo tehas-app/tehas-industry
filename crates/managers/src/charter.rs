@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use messages::{FactoryName, Login};
-use queue::login::{is_login, login_fold};
+use queue::login::login_fold;
 use serde::Deserialize;
 use tehas_ports::Sha256;
 
 use crate::sum::sha256;
-use crate::{Action, Manager, Mode, NoAction, action, belongs};
+use crate::{Action, Manager, Mode, NoAction, action, belongs, is_person};
 
 /// The managers as the settings hold them, before any check.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -127,7 +127,7 @@ fn people(raw: &RawManagers, problems: &mut Vec<Problem>) -> Vec<Login> {
     }
     let mut people: Vec<Login> = Vec::new();
     for person in &raw.people {
-        match Login::new(person).filter(|_| is_login(person)) {
+        match Login::new(person).filter(is_person) {
             Some(login) => people.push(login),
             None => problem(Wrong::NoPerson),
         }

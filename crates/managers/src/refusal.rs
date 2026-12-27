@@ -8,6 +8,8 @@ pub enum Refusal {
     NotItsOwn,
     /// The record did nothing that can be undone.
     NothingToUndo,
+    /// The decision was undone before.
+    UndoneBefore,
     /// The question does not have 2 to 4 choices, or two read the same.
     BadChoices,
     /// The recommendation is none of the choices.
@@ -21,6 +23,14 @@ pub enum Refusal {
     NoSuchChoice,
     /// The matter is not the one the question is about.
     NotItsMatter,
+    /// The question goes to others than those who answer its manager.
+    WrongAudience,
+    /// The question ended, or its matter waits for no answer any more.
+    Ended,
+    /// This person may not answer it.
+    MayNotAnswer,
+    /// The subject changed since, or could not be read.
+    Changed,
 }
 
 impl fmt::Display for Refusal {
@@ -36,6 +46,11 @@ impl fmt::Display for Refusal {
             }
             Refusal::NoSuchChoice => "the question has no such choice",
             Refusal::NotItsMatter => "the question is about another matter",
+            Refusal::UndoneBefore => "the decision was undone before",
+            Refusal::WrongAudience => "the question goes to those who answer its manager",
+            Refusal::Ended => "the question waits for no answer any more",
+            Refusal::MayNotAnswer => "this person may not answer the question",
+            Refusal::Changed => "what the question is about changed, or could not be read",
         })
     }
 }

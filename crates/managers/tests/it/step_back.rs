@@ -85,7 +85,8 @@ fn a_managers_own_undo_does_not_count() {
     let mut s = Story::default();
     s.reversed(1, web());
     s.reversed(2, web());
-    s.reversed(3, alice());
+    s.reversed(3, person("helper[bot]"));
+    s.reversed(4, alice());
     assert_eq!(step_back_due(&s.0), []);
 }
 
@@ -139,6 +140,7 @@ fn only_a_person_restores() {
         (web(), true),
         (By::Manager(Manager::Program), true),
         (By::Industry, true),
+        (person("helper[bot]"), true),
         (alice(), false),
     ] {
         let mut s = Story::default();

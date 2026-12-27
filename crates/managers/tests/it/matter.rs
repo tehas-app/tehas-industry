@@ -1,14 +1,23 @@
 //! What becomes of what a manager wants to do.
 
-use managers::{Action, Event, Matter, MatterState, Mode, Now, Opening, Subject, open, step};
+use managers::{
+    Action, By, Did, Event, Matter, MatterState, Mode, Now, Opening, Record, Subject, open, step,
+};
 use queue::Order;
 
-use crate::support::{matter, no, on_order, on_ticket, order, subjects, view};
+use crate::support::{
+    matter, no, on_order, on_ticket, order, person, project, record, subjects, view,
+};
 
 fn in_state(state: MatterState) -> Matter {
     let mut m = matter(Action::AcceptRequest, on_ticket("A title", "Words."));
     m.state = state;
     m
+}
+
+/// The record 9, on the subject of [`in_state`]'s matter.
+fn by_alice(did: Did) -> Record {
+    record(9, person("alice"), did, on_ticket("A title", "Words."))
 }
 
 #[test]
@@ -32,10 +41,10 @@ fn each_state_and_event() {
         other(),
         gone(),
         unread(),
-        Event::Agreed(nine),
-        Event::Refused(nine),
+        Event::Recorded(by_alice(Did::Action(Action::AcceptRequest))),
+        Event::Recorded(by_alice(Did::Refuse(Action::AcceptRequest))),
         Event::TakenBack,
-        Event::Undone(nine),
+        Event::Recorded(by_alice(Did::Undo(no(7)))),
     ];
     let none = [None; 8];
     let table = [
@@ -93,4 +102,45 @@ fn a_reading_of_another_sort_changes_nothing() {
         };
         assert_eq!(step(&m, &Event::Read(now)), None);
     }
+}
+
+/// A record of another matter, or of one who may not answer, moves nothing.
+#[test]
+fn another_record_changes_nothing() {
+    let proposed = in_state(MatterState::Proposed);
+    let decided = in_state(MatterState::Decided(no(7)));
+    let still = |m: &Matter, r: Record| {
+        assert_eq!(step(m, &Event::Recorded(r.clone())), None, "{r:?}");
+    };
+    for did in [Did::Action, Did::Refuse] {
+        still(&proposed, by_alice(did(Action::ReturnRequest)));
+        let good = by_alice(did(Action::AcceptRequest));
+        assert!(step(&proposed, &Event::Recorded(good.clone())).is_some());
+        let mut r = good.clone();
+        r.on = on_ticket("A title", "Other words.");
+        still(&proposed, r);
+        let mut r = good.clone();
+        r.proposed_by = Some(project("port"));
+        still(&proposed, r);
+        for by in [
+            person("helper[bot]"),
+            By::Manager(project("web")),
+            By::Industry,
+        ] {
+            let on = good.on.clone();
+            let mut r = record(9, by, good.did, on);
+            r.proposed_by = Some(project("web"));
+            still(&proposed, r);
+        }
+    }
+    let undo = |by, n| {
+        let on = on_ticket("A title", "Words.");
+        record(9, by, Did::Undo(no(n)), on)
+    };
+    still(&decided, undo(person("alice"), 6));
+    still(&decided, undo(person("helper[bot]"), 7));
+    still(&decided, undo(By::Manager(project("port")), 7));
+    still(&decided, undo(By::Industry, 7));
+    let own = Event::Recorded(undo(By::Manager(project("web")), 7));
+    assert_eq!(step(&decided, &own), Some(MatterState::Undone(no(9))));
 }

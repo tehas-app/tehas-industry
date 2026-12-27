@@ -7,7 +7,7 @@ use queue::{Move, Order, View, keep, settle};
 use tehas_ports::{At, ChangeNo, CommitId, NotValid, Sha256};
 
 use crate::sum::sha256;
-use crate::{About, Action, Manager, QuestionNo, RecordNo};
+use crate::{About, Action, Charter, Manager, Mode, QuestionNo, RecordNo, fits, is_person};
 
 /// The longest reason, in characters.
 pub const REASON_MAX: usize = 300;
@@ -32,7 +32,7 @@ impl Reason {
     }
 }
 
-/// Who made a record.
+/// Who made a record. [`By::is_person`] tells a person from an app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum By {
     Manager(Manager),
@@ -40,6 +40,13 @@ pub enum By {
     Person(Login),
     /// The industry's own rule. It only ever steps a manager back.
     Industry,
+}
+
+impl By {
+    /// Whether a person made it, as [`is_person`] says.
+    pub fn is_person(&self) -> bool {
+        matches!(self, By::Person(login) if is_person(login))
+    }
 }
 
 /// The exact thing a record or a matter is about.
@@ -146,6 +153,8 @@ pub enum Holds {
     NotAnAction,
     /// This record undid it.
     Undone(RecordNo),
+    /// Who made it could not make it, or it names no grounds for it.
+    Unfounded,
     /// The thing is another than the one decided on.
     Moved,
     Gone,
@@ -171,7 +180,35 @@ pub fn holds(r: &Record, later: &[Record], now: &Now) -> Holds {
     if let Some(undone) = later.iter().find(|l| l.did == Did::Undo(r.no)) {
         return Holds::Undone(undone.no);
     }
+    if !founded(r) {
+        return Holds::Unfounded;
+    }
     stands(&r.on, now, Stage::Done)
+}
+
+/// Whether the one who made `r`, a decision or a no, could make it: a manager
+/// by its charter, or a person who answered a manager's question.
+pub(crate) fn founded(r: &Record) -> bool {
+    let (Did::Action(action) | Did::Refuse(action)) = r.did else {
+        return false;
+    };
+    match (&r.by, &r.grounds) {
+        (By::Manager(who), Grounds::Charter { line, .. }) => {
+            r.did == Did::Action(action)
+                && action.at_most() == Mode::Decide
+                && *line == Charter::line(who, action)
+                && fits(who, action, &r.on)
+        }
+        (By::Person(who), Grounds::Press { login, question }) => {
+            let asked = r.proposed_by.as_ref();
+            question.is_some()
+                && login == who
+                && is_person(login)
+                && is_person(who)
+                && asked.is_some_and(|m| fits(m, action, &r.on))
+        }
+        _ => false,
+    }
 }
 
 /// Whether a subject is about something still to do or already done.

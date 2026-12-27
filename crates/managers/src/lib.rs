@@ -31,12 +31,12 @@ mod step_back;
 mod sum;
 mod undo;
 
-pub use action::{Action, Mode, NoAction, PersonOnly, action, belongs};
+pub use action::{Action, Mode, NoAction, PersonOnly, action, belongs, fits};
 pub use charter::{Charter, Problem, RawManagers, RawSeat, Seat, Wrong, charter, in_force};
 pub use matter::{Event, Matter, MatterState, Opening, open, step};
-pub use names::{About, Manager, MatterNo, QuestionNo, RecordNo};
+pub use names::{About, Manager, MatterNo, QuestionNo, RecordNo, is_person};
 pub use question::{
-    Audience, CHOICES, Question, Rights, check_question, chosen, disputed, may_answer, next,
+    Audience, CHOICES, Press, Question, Rights, check_question, chosen, disputed, may_answer, next,
 };
 pub use record::{
     By, Did, Grounds, Holds, Now, REASON_MAX, Reason, Record, Subject, holds, same_order,

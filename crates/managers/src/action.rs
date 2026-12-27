@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::Manager;
+use crate::{Manager, Subject};
 
 /// One kind of thing a manager can do. What always goes to a person has no
 /// value here, so no record can say that a manager did it.
@@ -194,4 +194,38 @@ pub fn belongs(action: Action, to: &Manager) -> bool {
         | Action::OrderFactory => matches!(to, Manager::Project(_)),
         Action::OrderBetween | Action::PlanMachine => *to == Manager::Program,
     }
+}
+
+/// Whether `who` may do `action` on `on` at all, in any mode: the action is
+/// its own, `on` is what such an action is on, and a project manager keeps to
+/// its own factory.
+pub fn fits(who: &Manager, action: Action, on: &Subject) -> bool {
+    let (sort, factory) = match on {
+        Subject::Ticket { ticket, .. } => (
+            matches!(
+                action,
+                Action::AskDetails
+                    | Action::AnswerFact
+                    | Action::AcceptRequest
+                    | Action::DeclineRequest
+                    | Action::ReturnRequest
+            ),
+            Some(&ticket.factory),
+        ),
+        Subject::Change { factory, .. } => (
+            matches!(action, Action::AskDetails | Action::AnswerFact),
+            Some(factory),
+        ),
+        Subject::Order { factory, .. } => (action == Action::OrderFactory, Some(factory)),
+        Subject::Between { .. } => (
+            matches!(action, Action::OrderBetween | Action::PlanMachine),
+            None,
+        ),
+        Subject::Mode { .. } | Subject::About(_) => (false, None),
+    };
+    let its_own = match who {
+        Manager::Project(own) => factory.is_none_or(|f| f == own),
+        Manager::Program => true,
+    };
+    sort && its_own && belongs(action, who)
 }
