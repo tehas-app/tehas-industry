@@ -28,16 +28,19 @@ pub(super) struct Pair {
     pub(super) spki: [u8; 32],
 }
 
+/// What the shell's `line` prints, run in `dir`.
+pub(super) fn shell(dir: &TestDir, line: &str) -> Vec<u8> {
+    let mut sh = Command::new("sh");
+    let out = sh.args(["-ec", line]).current_dir(&**dir).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "openssl: {said}");
+    out.stdout
+}
+
 impl Pair {
     pub(super) fn make() -> Pair {
         let dir = TestDir::new("factory-read-pair");
-        let run = |line: &str| {
-            let mut sh = Command::new("sh");
-            let out = sh.args(["-ec", line]).current_dir(&*dir).output().unwrap();
-            let said = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "openssl: {said}");
-            out.stdout
-        };
+        let run = |line: &str| shell(&dir, line);
         run(
             "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
              -days 90 -subj /CN=tehas-read -keyout key.pem -out cert.pem",
@@ -53,16 +56,16 @@ impl Pair {
     }
 
     pub(super) fn config(&self) -> ServerConfig {
-        config(&self.cert, &self.key, &[&TLS13])
+        shows(vec![self.cert.clone()], &self.key)
     }
 
     pub(super) fn config_of_1_2(&self) -> ServerConfig {
-        config(&self.cert, &self.key, &[&TLS12])
+        config(vec![self.cert.clone()], &self.key, &[&TLS12])
     }
 
     /// Shows this certificate and signs with the key of `other`.
     pub(super) fn config_signed_by(&self, other: &Pair) -> ServerConfig {
-        config(&self.cert, &other.key, &[&TLS13])
+        shows(vec![self.cert.clone()], &other.key)
     }
 }
 
@@ -76,14 +79,22 @@ impl ResolvesServerCert for Shows {
     }
 }
 
+/// Shows `chain`, whatever it is, and signs with `key`.
+pub(super) fn shows(
+    chain: Vec<CertificateDer<'static>>,
+    key: &PrivateKeyDer<'static>,
+) -> ServerConfig {
+    config(chain, key, &[&TLS13])
+}
+
 fn config(
-    cert: &CertificateDer<'static>,
+    chain: Vec<CertificateDer<'static>>,
     key: &PrivateKeyDer<'static>,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> ServerConfig {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let signs = provider.key_provider.load_private_key(key.clone_key());
-    let shown = CertifiedKey::new(vec![cert.clone()], signs.unwrap());
+    let shown = CertifiedKey::new(chain, signs.unwrap());
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)
         .unwrap()

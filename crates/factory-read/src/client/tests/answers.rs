@@ -139,6 +139,7 @@ async fn a_second_answer_spoils_the_first() {
     let mut later = raw(one);
     later.push(Say::Pause(Duration::from_millis(100)));
     later.extend(raw(one));
+    let refusal = "HTTP/1.1 401 No\nContent-Length: 2\n\nab";
     let mut open = raw(&format!("{one}{one}"));
     open.push(Say::Hold);
     each_is(
@@ -148,6 +149,7 @@ async fn a_second_answer_spoils_the_first() {
             ("two at once, left open", open),
             ("one later", later),
             ("one byte more", raw(&format!("{one}c"))),
+            ("one after a refusal", raw(&format!("{refusal}{one}"))),
         ],
     )
     .await;
@@ -187,6 +189,26 @@ async fn a_connection_closed_without_an_answer_is_not_reached() {
     .await;
 }
 
+/// The head's bound to the byte, its last empty line in it.
+#[tokio::test]
+async fn a_head_of_16_kib_is_read_and_no_larger_one() {
+    let head = |size: usize| {
+        let start = "HTTP/1.1 200 OK\nContent-Length: 2\nX-A: ";
+        // Seven line ends of one byte here are of two on the wire.
+        raw(&format!(
+            "{start}{}\n\nab",
+            "a".repeat(size - start.len() - 6)
+        ))
+    };
+    let Say::Bytes(bytes) = &head(16 << 10)[0] else {
+        panic!("no bytes")
+    };
+    assert_eq!(bytes.len(), (16 << 10) + 2);
+    assert_eq!(told(head(16 << 10)).await.0.unwrap(), "ab");
+    let (got, _) = told(head((16 << 10) + 1)).await;
+    assert_eq!(got, Err(Failure::TooLarge));
+}
+
 /// Each endless answer is left soon after its bound, not at its end.
 #[tokio::test]
 async fn an_endless_answer_is_too_large() {
@@ -222,6 +244,17 @@ async fn an_endless_answer_is_too_large() {
             "a refusal's chunks",
             endless(&format!("HTTP/1.1 404 No\n{chunks}"), chunk.as_bytes()),
             REFUSAL_MOST,
+        ),
+        // What is no part of the body is bounded with the connection.
+        (
+            "early answers",
+            endless("", &b"HTTP/1.1 100 Continue\r\n\r\n".repeat(600)),
+            ANSWER_MOST,
+        ),
+        (
+            "a chunk's size",
+            endless(&format!("HTTP/1.1 200 OK\n{chunks}"), &[b'0'; 16 << 10]),
+            ANSWER_MOST,
         ),
     ] {
         let (got, server) = told(say).await;

@@ -1,5 +1,9 @@
 //! The one request of a connection and the one answer to it.
 
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -12,8 +16,8 @@ use hyper::header::{
 };
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::TokioIo;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
-use tokio::time::timeout;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use super::{ANSWER_MOST, END_TIME, Failure, HEAD_MOST, REFUSAL_MOST, Said};
 
@@ -27,13 +31,65 @@ pub(super) struct Asked {
 /// What the factory said, when it is no failure yet.
 pub(super) enum Heard {
     Answer(Bytes),
+    /// It is [`Failure::Refused`] or [`Failure::Declined`].
+    Refusal(Failure),
     /// It is busy, and when to ask again, if it says so in seconds.
     Busy(Option<Duration>),
 }
 
+/// A connection that gives no more bytes than there is `room` for. Reading on
+/// fails, and the room is then 0. The last read may go past it by its buffer.
+pub(super) struct Bounded<'a, S> {
+    stream: S,
+    room: &'a AtomicUsize,
+}
+
+impl<'a, S> Bounded<'a, S> {
+    pub(super) fn new(stream: S, room: &'a AtomicUsize) -> Self {
+        Bounded { stream, room }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Bounded<'_, S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        into: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let room = self.room.load(Ordering::Relaxed);
+        if room == 0 {
+            return Poll::Ready(Err(io::ErrorKind::FileTooLarge.into()));
+        }
+        let before = into.filled().len();
+        ready!(Pin::new(&mut self.stream).poll_read(cx, into))?;
+        let took = into.filled().len() - before;
+        self.room
+            .store(room.saturating_sub(took), Ordering::Relaxed);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Bounded<'_, S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 /// Sends the request over `stream`, whose certificate was taken, and hears
-/// the answer to its end.
-pub(super) async fn ask<S>(stream: S, asked: &Asked) -> Result<Heard, Failure>
+/// the answer to its end, which comes before `until`.
+pub(super) async fn ask<S>(stream: S, asked: &Asked, until: Instant) -> Result<Heard, Failure>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -56,25 +112,29 @@ where
     });
     let mut conn = std::pin::pin!(conn.without_shutdown());
     let mut left = None;
-    let heard = loop {
-        tokio::select! {
-            biased;
-            heard = &mut heard => break heard?,
-            over = &mut conn, if left.is_none() => left = Some(over),
+    let heard = timeout_at(until, async {
+        loop {
+            tokio::select! {
+                biased;
+                heard = &mut heard => break heard,
+                over = &mut conn, if left.is_none() => left = Some(over),
+            }
         }
-    };
+    });
+    let heard = heard.await.map_err(|_| Failure::TooSlow)??;
 
-    // The answer is whole. A byte after it is a second one, and then neither
-    // is taken.
-    let left = match left {
-        Some(left) => left,
-        None => conn.await,
-    };
-    let left = left.map_err(|_| Failure::NotUnderstood)?;
-    let mut byte = [0];
-    let mut stream = left.io.into_inner();
-    let more = timeout(END_TIME, stream.read(&mut byte)).await;
-    if !left.read_buf.is_empty() || matches!(more, Ok(Ok(1..))) {
+    // The answer, or the refusal, is whole. A byte after it is a second one,
+    // and then neither is taken. Silence spoils nothing.
+    let more = timeout(END_TIME, async {
+        let left = match left {
+            Some(left) => left,
+            None => conn.await,
+        };
+        let Ok(left) = left else { return true };
+        let mut stream = left.io.into_inner();
+        !left.read_buf.is_empty() || matches!(stream.read(&mut [0]).await, Ok(1..))
+    });
+    if more.await.unwrap_or(false) {
         return Err(Failure::NotUnderstood);
     }
     Ok(heard)
@@ -116,10 +176,10 @@ async fn hear(answer: Response<Incoming>) -> Result<Heard, Failure> {
         status: status.as_u16(),
         body,
     };
-    Err(match status {
+    Ok(Heard::Refusal(match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Failure::Refused(said),
         _ => Failure::Declined(said),
-    })
+    }))
 }
 
 /// Whether the headers say in one way where the body ends, and that it is

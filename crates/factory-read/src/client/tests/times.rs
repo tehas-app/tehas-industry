@@ -37,9 +37,14 @@ impl Piped {
     }
 
     async fn dial(&self) -> std::io::Result<DuplexStream> {
+        self.dial_to(self.say.clone())
+    }
+
+    /// A connection to the factory while it says `say`.
+    fn dial_to(&self, say: Vec<Say>) -> std::io::Result<DuplexStream> {
         let (ours, theirs) = duplex(64 << 10);
         let (config, seen) = (Arc::clone(&self.config), Arc::clone(&self.seen));
-        tokio::spawn(serve(theirs, config, self.say.clone(), seen));
+        tokio::spawn(serve(theirs, config, say, seen));
         Ok(ours)
     }
 
@@ -112,7 +117,7 @@ async fn an_answer_that_trickles_ends_with_its_time() {
         ),
         ("early words", trickle("", "HTTP/1.1 100 Continue\n\n")),
     ] {
-        for (ask, seconds) in [(Ask::Facts, 20), (Ask::Log, 60)] {
+        for (ask, seconds) in [(Ask::Facts, 20), (Ask::Log, 70)] {
             let got = timed(say.clone(), ask).await;
             assert_eq!(got, (Err(Failure::TooSlow), seconds, 1), "{what} {ask:?}");
         }
@@ -138,6 +143,39 @@ async fn a_busy_factory_is_asked_three_times() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_factory_that_is_busy_first_is_read_after() {
+    let piped = Piped::new(vec![]);
+    let dial = || {
+        let head = match piped.seen.connections() {
+            0 => "503 Busy\nRetry-After: 2",
+            1 => "429 Many\nRetry-After: 3",
+            _ => "200 OK",
+        };
+        std::future::ready(piped.dial_to(vec![Say::Bytes(answer(head, b"{}"))]))
+    };
+    let (key, began) = (key(), Instant::now());
+    let got = piped.client.read_over(dial, &key, PATH, Ask::Facts).await;
+    assert_eq!(got.unwrap(), "{}");
+    assert_eq!(began.elapsed().as_secs(), 5);
+    assert_eq!(piped.seen.connections(), 3);
+}
+
+/// An answer that is whole in its time stays one while the connection's end
+/// is waited for past that time.
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_the_end_is_not_in_the_tries_time() {
+    for (ask, seconds) in [(Ask::Facts, 20), (Ask::Log, 70)] {
+        let late = Say::Pause(seconds * SECOND - SECOND / 2);
+        let say = vec![late, Say::Bytes(answer("200 OK", b"{}")), Say::Hold];
+        let (got, took, _) = timed(say, ask).await;
+        assert_eq!(
+            (got.unwrap().as_ref(), took),
+            (&b"{}"[..], u64::from(seconds))
+        );
+    }
+}
+
 /// The worst that a busy and slow factory can do to one read.
 #[tokio::test(start_paused = true)]
 async fn all_the_tries_together_end() {
@@ -145,6 +183,10 @@ async fn all_the_tries_together_end() {
     let slow = vec![Say::Pause(19 * SECOND), Say::Bytes(busy)];
     let got = timed(slow, Ask::Facts).await;
     assert_eq!(got, (Err(Failure::Busy), 3 * 19 + 2 * 10, 3));
+    let busy = answer("503 Busy\nRetry-After: 999", b"{}");
+    let slow = vec![Say::Pause(69 * SECOND), Say::Bytes(busy), Say::Hold];
+    let got = timed(slow, Ask::Log).await;
+    assert_eq!(got, (Err(Failure::Busy), 3 * (69 + 1) + 2 * 10, 3));
 }
 
 /// The third log read waits for one of the two before it, and asks nothing
@@ -170,6 +212,28 @@ async fn two_logs_are_read_at_once() {
     assert_eq!(piped.seen.most.load(Ordering::SeqCst), 3);
 }
 
+/// A log read gives its place back however it ends.
+#[tokio::test(start_paused = true)]
+async fn a_log_read_that_fails_or_is_dropped_leaves_its_place() {
+    for (what, say) in [
+        ("closed", vec![]),
+        ("declined", vec![Say::Bytes(answer("404 No", b"{}"))]),
+        (
+            "busy",
+            vec![Say::Bytes(answer("503 B\nRetry-After: 1", b""))],
+        ),
+        ("slow", vec![Say::Hold]),
+    ] {
+        let piped = Piped::new(say);
+        assert!(piped.read(Ask::Log).await.is_err(), "{what}");
+        assert_eq!(piped.client.logs.available_permits(), 2, "{what}");
+        let read = piped.read(Ask::Log);
+        let dropped = tokio::time::timeout(Duration::ZERO, read).await;
+        assert!(dropped.is_err(), "{what}: it had ended");
+        assert_eq!(piped.client.logs.available_permits(), 2, "{what}, dropped");
+    }
+}
+
 /// The wait for a place among the log reads has an end of its own.
 #[tokio::test(start_paused = true)]
 async fn the_wait_for_a_log_read_ends() {
@@ -177,6 +241,6 @@ async fn the_wait_for_a_log_read_ends() {
     let _both = piped.client.logs.acquire_many(2).await.unwrap();
     let began = Instant::now();
     assert_eq!(piped.read(Ask::Log).await, Err(Failure::Busy));
-    assert_eq!(began.elapsed().as_secs(), 60);
+    assert_eq!(began.elapsed().as_secs(), 70);
     assert_eq!(piped.seen.connections(), 0);
 }

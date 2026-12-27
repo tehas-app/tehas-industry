@@ -8,7 +8,8 @@
 //! no proxy asked, and a read that failed is not tried in another way.
 //!
 //! What the other side sends is bounded in bytes and in time by the limits
-//! below. The key and the pins are in no failure and no `Debug` form.
+//! below. The key is in no failure and no `Debug` form. The pins are no secret,
+//! and a failure over the certificate names them.
 
 mod talk;
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod tls;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -29,20 +31,29 @@ use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 /// From the first packet to the end of the handshake.
 const HANDSHAKE_TIME: Duration = Duration::from_secs(5);
 /// One try of an ordinary answer, its handshake in it.
 const ANSWER_TIME: Duration = Duration::from_secs(20);
-/// One try of a part of a log, its handshake in it.
-const LOG_TIME: Duration = Duration::from_secs(60);
+/// One try of a part of a log, its handshake in it, and the wait for a place
+/// before the first. The factory may take 5 s to know the key, 3 to come to the
+/// file and 58 to send the largest part.
+///
+/// So a log read ends within 303 s: 70 for its place, three tries of 70 with
+/// [`END_TIME`] after each, and two waits of 10. Any other ends within 83.
+const LOG_TIME: Duration = Duration::from_secs(70);
 /// The answer's status line and headers, and as much again for its trailers.
 const HEAD_MOST: usize = 16 << 10;
 /// The body of a refusal.
 const REFUSAL_MOST: usize = 64 << 10;
 /// The body of an answer.
 const ANSWER_MOST: usize = 8 << 20;
+/// All that is taken from one connection: the largest answer, and room for its
+/// head, its chunks' sizes and TLS. It ends what the bounds above do not count,
+/// such as early answers (1xx) without an end.
+const TAKEN_MOST: usize = ANSWER_MOST + (1 << 20);
 /// How often a busy factory is asked, the first time in it.
 const TRIES: u32 = 3;
 /// The wait before the next try when the factory names none that reads.
@@ -50,8 +61,9 @@ const WAIT: Duration = Duration::from_secs(5);
 /// The least and the most of a wait that the factory names.
 const WAIT_LEAST: Duration = Duration::from_secs(1);
 const WAIT_MOST: Duration = Duration::from_secs(10);
-/// How long the end of the connection is waited for after a whole answer. A
-/// factory closes at once; one that does not has answered all the same.
+/// How long the end of the connection is waited for after a whole answer, on
+/// top of the try's time. A factory closes at once; one that does not has
+/// answered all the same.
 const END_TIME: Duration = Duration::from_secs(1);
 /// Log reads under way at once. The factory gives one key two.
 const LOGS_MOST: usize = 2;
@@ -70,7 +82,16 @@ pub struct Pin {
 
 impl fmt::Debug for Pin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Pin(..)")
+        write!(f, "Pin({}, ends {})", Hex(&self.spki), self.ends)
+    }
+}
+
+/// A pin's hash as the factory's commands write it.
+struct Hex<'a>(&'a [u8; 32]);
+
+impl fmt::Display for Hex<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
     }
 }
 
@@ -92,11 +113,13 @@ impl Ask {
     }
 }
 
-/// A refusal as the factory sent it. Its body was written by the other side:
-/// `Debug` shows the length alone.
+/// A refusal as the factory sent it. `Debug` shows the length of its body
+/// alone.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Said {
     pub status: u16,
+    /// The other side's bytes as they came, control signs and all. Whoever
+    /// prints them cleans them first.
     pub body: Bytes,
 }
 
@@ -106,21 +129,30 @@ impl fmt::Debug for Said {
     }
 }
 
-/// Why a read gave no answer. No failure holds the key, a pin or the path,
+/// Why a read gave no answer. No failure holds the key or the path,
 /// and none prints a word of the other side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// What was given cannot be used, and nothing was sent.
     Unusable(&'static str),
-    /// No connection, or one that closed before the answer began. A factory
-    /// that waits for a person's `tehas read confirm` keeps its port shut and
-    /// is seen as this too.
+    /// The connection was refused, or it closed before the answer's head was
+    /// whole. A factory that waits for a person's `tehas read confirm` keeps
+    /// its port shut and is seen as this too. Where packets are dropped
+    /// without a word the time runs out instead: [`Failure::TooSlow`].
     NotReached,
     /// The certificate is none of the pinned ones, or the other side has not
     /// its private key. It was sent no request.
-    NotThisFactory,
-    /// The pinned certificate is past its end. It was sent no request.
-    Ended,
+    NotThisFactory {
+        /// The hash of the key shown, as in [`Pin::spki`]; none when the
+        /// certificate could not be read. One that is among `held` was shown
+        /// without its private key.
+        seen: Option<[u8; 32]>,
+        held: Vec<Pin>,
+    },
+    /// The pin of the certificate shown is past its end, or, with no pin
+    /// here, this machine's clock gives no time to judge an end by. The other
+    /// side was sent no request.
+    Ended(Option<Pin>),
     /// The factory does not take the key (401), or the key lacks the right
     /// (403).
     Refused(Said),
@@ -128,7 +160,7 @@ pub enum Failure {
     Declined(Said),
     /// The factory was busy at each try, or this key's own log reads were.
     Busy,
-    /// The answer is over its bound.
+    /// The answer, or all that the connection sent, is over its bound.
     TooLarge,
     /// The time was over before the answer was whole.
     TooSlow,
@@ -141,10 +173,33 @@ impl fmt::Display for Failure {
         match self {
             Failure::Unusable(what) => write!(f, "{what} cannot be used"),
             Failure::NotReached => f.write_str("the factory was not reached"),
-            Failure::NotThisFactory => {
-                f.write_str("the certificate shown is not one pinned for this factory")
+            Failure::NotThisFactory { seen, held } => {
+                match seen {
+                    None => f.write_str("the certificate shown cannot be read")?,
+                    Some(seen) if held.iter().any(|pin| pin.spki == *seen) => write!(
+                        f,
+                        "the certificate with the pin {} was shown without its private key",
+                        Hex(seen)
+                    )?,
+                    Some(seen) => write!(
+                        f,
+                        "the certificate shown is not one pinned for this factory: its pin is {}",
+                        Hex(seen)
+                    )?,
+                }
+                f.write_str("; held for this factory:")?;
+                held.iter()
+                    .try_for_each(|pin| write!(f, " {}", Hex(&pin.spki)))
             }
-            Failure::Ended => f.write_str("the factory's certificate has passed its end"),
+            Failure::Ended(Some(pin)) => write!(
+                f,
+                "the factory's certificate has passed its end, second {} since 1970; its pin is {}",
+                pin.ends,
+                Hex(&pin.spki)
+            ),
+            Failure::Ended(None) => {
+                f.write_str("this machine's clock gives no time to judge a certificate's end by")
+            }
             Failure::Refused(said) => write!(f, "the factory refused the key ({})", said.status),
             Failure::Declined(said) => write!(f, "the factory gave no answer ({})", said.status),
             Failure::Busy => f.write_str("the factory is busy"),
@@ -204,6 +259,9 @@ impl Client {
     /// The answer at `path`, its query in it, read with `key`. A busy factory
     /// is asked [`TRIES`] times. All of it ends in a bounded time, whatever
     /// the other side does.
+    ///
+    /// The bytes are given as they came, also when there are none: whoever
+    /// parses them refuses an empty body.
     pub async fn read(&self, key: &Secret, path: &str, ask: Ask) -> Result<Bytes, Failure> {
         self.read_over(|| TcpStream::connect(self.at), key, path, ask)
             .await
@@ -237,20 +295,24 @@ impl Client {
             ),
         };
         for tried in 1.. {
+            let until = Instant::now() + ask.time();
+            let room = AtomicUsize::new(TAKEN_MOST);
             let once = async {
                 let shown = timeout(HANDSHAKE_TIME, async {
                     let stream = dial().await.map_err(|_| Failure::NotReached)?;
+                    let stream = talk::Bounded::new(stream, &room);
                     tls::shake(&self.tls, &self.name, stream).await
                 });
                 let stream = shown.await.map_err(|_| Failure::TooSlow)??;
-                talk::ask(stream, &request).await
+                talk::ask(stream, &request, until).await
             };
-            match timeout(ask.time(), once).await {
-                Err(_) => return Err(Failure::TooSlow),
-                Ok(Ok(talk::Heard::Answer(body))) => return Ok(body),
-                Ok(Err(failure)) => return Err(failure),
-                Ok(Ok(talk::Heard::Busy(_))) if tried == TRIES => break,
-                Ok(Ok(talk::Heard::Busy(wait))) => {
+            match once.await {
+                Ok(talk::Heard::Answer(body)) => return Ok(body),
+                Ok(talk::Heard::Refusal(failure)) => return Err(failure),
+                Err(_) if room.load(Ordering::Relaxed) == 0 => return Err(Failure::TooLarge),
+                Err(failure) => return Err(failure),
+                Ok(talk::Heard::Busy(_)) if tried == TRIES => break,
+                Ok(talk::Heard::Busy(wait)) => {
                     sleep(wait.unwrap_or(WAIT).clamp(WAIT_LEAST, WAIT_MOST)).await;
                 }
             }
