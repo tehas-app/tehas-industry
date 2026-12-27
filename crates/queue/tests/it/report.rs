@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 use queue::{
-    By, Hard, MOST, Pair, Report, State, Unnamed, Verdict, Why, held_without_edge, plan, report,
-    text,
+    By, Hard, MOST, Pair, Report, State, Unnamed, Verdict, View, Why, held_without_edge, plan,
+    report, started, text,
 };
 
 use crate::graph::any_hard;
@@ -115,7 +115,7 @@ fn of(edges: &[Hard], held: &BTreeMap<u64, Why>) -> Report {
 }
 
 fn with_unread(edges: &[Hard], held: &BTreeMap<u64, Why>, unread: &[u64]) -> Report {
-    let plan = plan(edges, held).map_err(|e| e.to_string());
+    let plan = plan(edges, held, &BTreeSet::new()).map_err(|e| e.to_string());
     report("shop", TWELVE, &unread.iter().copied().collect(), plan)
 }
 
@@ -179,7 +179,8 @@ fn an_issue_that_waits_on_itself_reads_so() {
 #[test]
 fn what_was_not_read_is_never_moving() {
     let chain: Vec<(u64, u64)> = (0..MOST as u64).map(|n| (n, n + 1)).collect();
-    let refused = plan(&by(By::Marker, &chain), &BTreeMap::new()).map_err(|e| e.to_string());
+    let refused = plan(&by(By::Marker, &chain), &BTreeMap::new(), &BTreeSet::new())
+        .map_err(|e| e.to_string());
     let failed = Err("the read timed out".to_owned());
     let why = "257 issues have an edge, more than the 256 that are taken";
     for (plan, why) in [(refused, why), (failed, "the read timed out")] {
@@ -286,6 +287,64 @@ fn each_hold_has_its_words() {
     }
 }
 
+/// The report of `view`, read at noon, with the edges that the caller read.
+fn of_view(view: &View, edges: &[Hard]) -> Report {
+    let held = held_without_edge(view, &BTreeSet::new());
+    let plan = plan(edges, &held, &started(view)).map_err(|e| e.to_string());
+    report("shop", TWELVE, &BTreeSet::new(), plan)
+}
+
+/// Every state in which an issue has started.
+fn at_work() -> Vec<State> {
+    vec![
+        State::Running,
+        State::Planning,
+        State::Phase("tehas:p-audit-check".into()),
+        State::InReview,
+        State::Stuck(70),
+    ]
+}
+
+#[test]
+fn an_issue_at_work_waits_on_no_approval() {
+    let link = by(By::PersonLink, &[(5, 6)]);
+    for state in at_work() {
+        let queue = view(vec![], vec![(5, state), (6, State::NeedsApproval)]);
+        let r = of_view(&queue, &link);
+        assert_eq!(r.verdict, Verdict::Moving, "{:?}", queue.loose[&5].state);
+    }
+    // The same of an issue in two epics, whichever says it.
+    for two in [
+        [State::InReview, State::Held],
+        [State::Held, State::InReview],
+    ] {
+        let [a, b] = two.map(|s| vec![(5, s)]);
+        let queue = view(vec![(1, a), (2, b)], vec![(6, State::NeedsApproval)]);
+        assert_eq!(of_view(&queue, &link).verdict, Verdict::Moving);
+    }
+}
+
+#[test]
+fn a_circle_through_an_issue_at_work_is_no_question() {
+    let mut edges = by(By::PersonLink, &[(5, 6)]);
+    edges.extend(by(By::Marker, &[(6, 5)]));
+    let waits = (6, State::Waits(vec![5]));
+    let queue = view(vec![], vec![(5, State::InReview), waits.clone()]);
+    let r = of_view(&queue, &edges);
+    assert_eq!((r.verdict, r.cycles), (Verdict::Moving, vec![]));
+    // Neither has started: it is one.
+    let queue = view(vec![], vec![(5, State::Waits(vec![6])), waits]);
+    assert_eq!(of_view(&queue, &edges).cycles.len(), 1);
+}
+
+#[test]
+fn an_old_link_of_an_issue_at_work_is_taken_back() {
+    let queue = view(vec![], vec![(5, State::InReview), (6, State::CanStart)]);
+    let r = of_view(&queue, &by(By::AppLink, &[(5, 6)]));
+    assert_eq!(r.take_back, [Pair { from: 5, on: 6 }]);
+    assert_eq!(r.verdict, Verdict::Moving);
+}
+
 proptest! {
     #![proptest_config(fixed())]
 
@@ -299,7 +358,7 @@ proptest! {
         let r = of(&edges, &held);
         let said = text(&r);
         prop_assert_eq!(&said, &text(&of(&mixed, &held)));
-        let all = plan(&edges, &held).unwrap();
+        let all = plan(&edges, &held, &BTreeSet::new()).unwrap();
         for root in &all.roots {
             let start = format!("- #{} ", root.issue);
             let lines = said.lines().filter(|l| l.starts_with(&start)).count();

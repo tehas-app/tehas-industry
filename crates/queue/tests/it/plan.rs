@@ -6,7 +6,7 @@ use proptest::collection::{btree_map, btree_set};
 use proptest::prelude::*;
 use proptest::sample::select;
 use queue::{
-    Ask, By, Fields, FieldsLink, Hard, MOST, Pair, Place, Plan, Root, Until, Why, hard, plan,
+    Ask, By, Fields, FieldsLink, Hard, MOST, Pair, Place, Plan, Root, TooMany, Until, Why, hard,
     retract,
 };
 
@@ -24,6 +24,11 @@ const WHYS: [Why; 6] = [
     Why::Approval,
     Why::Stopped,
 ];
+
+/// The plan of a queue in which no issue has started.
+fn plan(edges: &[Hard], held: &BTreeMap<u64, Why>) -> Result<Plan, TooMany> {
+    queue::plan(edges, held, &BTreeSet::new())
+}
 
 pub fn by(by: By, pairs: &[(u64, u64)]) -> Vec<Hard> {
     let edge = |&(from, on)| Hard { from, on, by };
@@ -251,6 +256,24 @@ proptest! {
             let want: BTreeSet<u64> = issues.clone().filter(waits).collect();
             prop_assert_eq!(&r.holds, &want.into_iter().collect::<Vec<_>>());
         }
+    }
+
+    /// What a started issue waits on is only read for what to take back: the
+    /// rest is the plan of a queue without those edges.
+    #[test]
+    fn a_started_issue_waits_on_nothing(
+        edges in any_hard(),
+        held in any_held(),
+        started in btree_set((0..N).prop_map(number), 0..4),
+    ) {
+        let all = plan(&edges, &held).unwrap();
+        let waiting: Vec<Hard> = left(&edges, &all)
+            .into_iter()
+            .filter(|e| !started.contains(&e.from))
+            .collect();
+        let rest = plan(&waiting, &held).unwrap();
+        let want = Plan { take_back: all.take_back, ..rest };
+        prop_assert_eq!(queue::plan(&edges, &held, &started), Ok(want));
     }
 
     /// I3b: holding one more issue changes only that issue and those that

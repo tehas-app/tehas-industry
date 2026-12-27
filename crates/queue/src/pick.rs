@@ -133,7 +133,7 @@ impl View {
     }
 
     /// Every item of the view: one listed twice is here twice.
-    fn items(&self) -> impl Iterator<Item = &Item> {
+    pub(crate) fn items(&self) -> impl Iterator<Item = &Item> {
         self.epics
             .values()
             .flat_map(|e| &e.parts)

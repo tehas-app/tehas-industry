@@ -20,8 +20,7 @@ use crate::plan::{Ask, Pair, Plan, Root, Until, Why};
 pub fn held_without_edge(view: &View, questions: &BTreeSet<u64>) -> BTreeMap<u64, Why> {
     let mut held = BTreeMap::new();
     let mut waits = BTreeSet::new();
-    let parts = view.epics.values().flat_map(|e| &e.parts);
-    for item in view.loose.values().chain(parts) {
+    for item in view.items() {
         let why = match &item.state {
             State::Held => Why::Person,
             State::Stuck(_) => Why::Stopped,
@@ -46,6 +45,26 @@ pub fn held_without_edge(view: &View, questions: &BTreeSet<u64>) -> BTreeMap<u64
     }
     held.retain(|issue, _| !waits.contains(issue));
     held
+}
+
+/// The issues of `view` that have started: a run, a planning turn or a
+/// plugin's phase is on them, or their pull request is open, stopped or not.
+/// What they are linked to holds them no more, so [`crate::plan`] has to be
+/// told. A part of two epics is read in both: it has started when either says
+/// so.
+pub fn started(view: &View) -> BTreeSet<u64> {
+    let items = view.items().filter(|i| match i.state {
+        State::Running | State::Planning | State::Phase(_) | State::InReview | State::Stuck(_) => {
+            true
+        }
+        State::CanStart
+        | State::Waits(_)
+        | State::Unnamed(_)
+        | State::Unreadable
+        | State::NeedsApproval
+        | State::Held => false,
+    });
+    items.map(|i| i.issue).collect()
 }
 
 /// How many issues a line names of those it counts.

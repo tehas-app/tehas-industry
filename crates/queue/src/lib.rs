@@ -131,7 +131,7 @@ pub use pick::{
 };
 pub use plan::{Ask, Pair, Plan, Root, Until, Why, plan};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
-pub use report::{Circle, Report, Verdict, held_without_edge, report, text};
+pub use report::{Circle, Report, Verdict, held_without_edge, report, started, text};
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};
 
 /// `repo` as its owner and name, each only letters, digits and `-_.`, so

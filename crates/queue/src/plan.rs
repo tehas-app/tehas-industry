@@ -6,7 +6,7 @@
 
 use std::cmp::Reverse;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::graph::{By, Hard, Holds, TooMany};
 
@@ -86,9 +86,14 @@ pub struct Plan {
 
 /// What to do about `edges`, in any order, where `held` are the issues that
 /// something else holds. Those have to be told: they have no edge that says
-/// so. Fails when more issues have an edge than [`Holds`] takes, also when
-/// fewer would once the links are taken back.
-pub fn plan(edges: &[Hard], held: &BTreeMap<u64, Why>) -> Result<Plan, TooMany> {
+/// so. What a `started` issue waits on holds it no more, so its edges are
+/// read only for what to take back. Fails when more issues have an edge than
+/// [`Holds`] takes, also when fewer would once the links are taken back.
+pub fn plan(
+    edges: &[Hard],
+    held: &BTreeMap<u64, Why>,
+    started: &BTreeSet<u64>,
+) -> Result<Plan, TooMany> {
     let mut stay: BTreeMap<Pair, Vec<By>> = BTreeMap::new();
     for e in Holds::build(edges)?.edges() {
         let pair = Pair {
@@ -103,7 +108,7 @@ pub fn plan(edges: &[Hard], held: &BTreeMap<u64, Why>) -> Result<Plan, TooMany> 
         if ours {
             take_back.push(pair);
         }
-        !ours
+        !ours && !started.contains(&pair.from)
     });
     let left: Vec<Hard> = stay
         .iter()
