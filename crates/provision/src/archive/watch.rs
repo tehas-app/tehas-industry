@@ -183,21 +183,46 @@ mod tests {
     }
 
     /// An export that ends by itself keeps its code, its answer and its words,
-    /// and is not waited for longer, however little was free at the start.
+    /// however little was free at the start, and once it has ended there is no
+    /// further look and no further pause. The first pause lasts here until the
+    /// export has ended, and one export in two ends only once that pause has
+    /// begun: what the watch did is compared, not how long it took.
     #[test]
     fn an_export_that_ends_by_itself_is_left_as_it_is() {
         for free in ["0", "1", "4096", "99999999999"] {
             for code in [0, 1, 9, 64, 78, 143] {
-                let d = machine(free);
-                let from = Instant::now();
-                let line = format!("echo answer; echo why >&2; exit {code}");
-                let o = watch(d.path(), &line).output().unwrap();
-                let want = (Some(code), "answer\n".to_owned(), "why\n".to_owned());
-                assert_eq!(told(&o), want, "{free}");
-                assert!(
-                    from.elapsed() < Duration::from_millis(1900),
-                    "{free} {code}"
-                );
+                for in_the_pause in [false, true] {
+                    let d = machine(free);
+                    let look = format!(
+                        "echo look >> $D/did; echo 'F B U A C M'; echo '/dev/x 9 1 {free} 1% /'"
+                    );
+                    stub(d.path(), "df", &look);
+                    // The watch has taken the export's end in once its id is gone.
+                    stub(
+                        d.path(),
+                        "sleep",
+                        "echo \"pause $*\" >> $D/did; PATH=${PATH#*:}\n\
+                         for _ in {1..900}; do\n\
+                         [ -e $D/export ] && [ ! -e \"/proc/$(<$D/export)\" ] && exit; sleep 0.02\n\
+                         done; echo 'the export runs on' >> $D/did",
+                    );
+                    let until = match in_the_pause {
+                        true => "until grep -qs pause $D/did; do PATH=${PATH#*:} sleep 0.02; done;",
+                        false => "",
+                    };
+                    let line = format!(
+                        "echo $$ > $D/export; {until} echo answer; echo why >&2; exit {code}"
+                    );
+                    let o = watch(d.path(), &line).output().unwrap();
+                    let want = (Some(code), "answer\n".to_owned(), "why\n".to_owned());
+                    assert_eq!(told(&o), want, "{free}");
+                    let did = std::fs::read_to_string(d.path().join("did")).unwrap_or_default();
+                    let ended_first = !in_the_pause && did.is_empty();
+                    assert!(
+                        ended_first || did == "look\npause 1\n",
+                        "{free} {code}: the watch did not stop with the export: {did:?}"
+                    );
+                }
             }
         }
     }
