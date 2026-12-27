@@ -12,7 +12,7 @@ use crate::{Body, Put, Refusal, State, TextSum, Visibility};
 pub const FILED_MAX: usize = 60_000;
 
 /// The mark that releases a hold, as the queue's own hold names it.
-const READY: &str = "tehas:ready";
+const READY: &str = queue::fill!("{label::READY}");
 
 /// The random word that finds a write again when its answer was lost. Each
 /// write has its own, made with its row and never changed.
