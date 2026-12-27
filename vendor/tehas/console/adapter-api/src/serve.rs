@@ -337,7 +337,7 @@ fn fitting(call: u64, item: Item, cause: Option<Cause>) -> Result<Body, p::Outco
     let mut entries = vec![("ok".to_string(), item)];
     // What a part of the answer could not be read for, where the cure is the
     // upstream's: a caller that does not know it passes it over.
-    if let Some(cause) = cause.filter(|c| *c == Cause::Query) {
+    if let Some(cause) = cause.filter(|c| c.of_a_query()) {
         entries.push(("cause".to_string(), Item::Text(cause.to_string())));
     }
     let frame = Frame {
@@ -1910,7 +1910,7 @@ impl Peer<'_> {
                             p::Outcome::Unavailable { .. } => true,
                             p::Outcome::Forbidden => c.refuses(),
                             p::Outcome::Refused(p::Refusal::Unsupported) => *c == Cause::NotServed,
-                            p::Outcome::Unread(_) => *c == Cause::Query,
+                            p::Outcome::Unread(_) => c.of_a_query(),
                             _ => false,
                         })
                         .map(|c| c.to_string());
@@ -2199,6 +2199,8 @@ fn accept(
                 std::thread::spawn(move || {
                     let desk = Desk::new(RENEW);
                     let site = make(&desk);
+                    #[cfg(any(feature = "test-ports", test))]
+                    SERVING.with(|s| *s.borrow_mut() = Some(desk.clone()));
                     // A served socket answers what its table promises, so
                     // the builds that read their sockets' port sets wire
                     // the laws' credential host; the others answer the
@@ -2229,6 +2231,30 @@ fn accept(
             Err(_) => return,
         }
     }
+}
+
+#[cfg(any(feature = "test-ports", test))]
+thread_local! {
+    /// The desk of the connection this thread serves.
+    static SERVING: std::cell::RefCell<Option<Desk>> = const { std::cell::RefCell::new(None) };
+}
+
+/// For a law: `site` behind an industry that does not know the query of `op`,
+/// each call of it ended as the gate ends it, with the cause beside it.
+#[cfg(any(feature = "test-ports", test))]
+pub fn not_knowing(
+    site: p::fake::Faulty<p::fake::FakeSite>,
+    op: p::fake::Op,
+) -> p::fake::Faulty<p::fake::FakeSite> {
+    let met = |_: &p::fake::World| {
+        SERVING.with(|desk| {
+            if let Some(mut desk) = desk.borrow().clone() {
+                crate::words::Keys::failed(&mut desk, Cause::UnknownQuery);
+            }
+        })
+    };
+    let site = site.on(op, p::fake::Fault::UnreachableMaybe);
+    (1..=20).fold(site, |site, n| site.when(op, n, met))
 }
 
 /// For a law: `served` behind a host that takes every call and answers all

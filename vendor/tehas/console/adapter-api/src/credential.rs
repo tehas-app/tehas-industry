@@ -347,6 +347,27 @@ pub fn end_app(facts: &AppFacts) -> Item {
     ])
 }
 
+/// The member of [`end_app_whole`] that names what the upstream knows.
+const KNOWS: &str = "knows";
+
+/// [`end_app`], and what the upstream knows beside it: for the console's
+/// socket alone, whose update asks it. No other caller is told.
+pub fn end_app_whole(facts: &AppFacts) -> Item {
+    let end = end_app(facts);
+    let (Some(knows), Item::Map(mut members)) = (&facts.knows, end.clone()) else {
+        return end;
+    };
+    let text = |k: &str, v: &str| (k.to_string(), Item::Text(v.to_string()));
+    members.push((
+        KNOWS.to_string(),
+        Item::Map(vec![
+            text("release", &knows.release),
+            text("operations", &knows.operations),
+        ]),
+    ));
+    Item::Map(members)
+}
+
 /// The App's facts as the caller reads them back. The App's own account
 /// id is filled by the host from the proved answer, so the item carries
 /// the login the caller folds; the kind is the App's, `Bot`.
@@ -373,6 +394,12 @@ pub fn of_app(item: &Item) -> Option<AppFacts> {
     facts.container_words = item
         .get("container-words")
         .is_some_and(|i| of_bool(i) == Some(true));
+    facts.knows = item.get(KNOWS).and_then(|k| {
+        Some(p::Knows::new(
+            k.get("release")?.text()?.to_string(),
+            k.get("operations")?.text()?.to_string(),
+        ))
+    });
     Some(facts)
 }
 
@@ -1097,6 +1124,10 @@ mod tests {
         };
         members.retain(|(name, _)| name != "container-words");
         assert!(!of_app(&Item::Map(members)).unwrap().container_words);
+        // What the upstream knows is told on the one end made for it.
+        facts.knows = Some(p::Knows::new("v2.1.0".into(), "ab12".into()));
+        assert_eq!(of_app(&end_app(&facts)).unwrap().knows, None);
+        assert_eq!(of_app(&end_app_whole(&facts)).unwrap().knows, facts.knows);
 
         let minted = Minted::new(
             a_token(),

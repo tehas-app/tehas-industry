@@ -54,6 +54,28 @@ fn user(cwd: &str, cmd: &str) -> String {
     )
 }
 
+/// `cmd`, whose limit in the machine comes first, as one that runs alone among
+/// the user's, whose home is `home`.
+fn alone(home: &str, cmd: &str) -> String {
+    let mut w = cmd.splitn(4, ' ');
+    let [timeout, kill, secs, cmd] = std::array::from_fn(|_| w.next().unwrap());
+    format!(
+        "{timeout} {kill} {secs} sh -c {} alone {home} {} {cmd}",
+        provision::ALONE_SH,
+        secs.parse::<u64>().unwrap() - 10
+    )
+}
+
+/// The words in front of a command that a `tehas setup` at work keeps out.
+fn after_setup() -> String {
+    format!("sh -c {} setup /home", provision::AFTER_SETUP_SH)
+}
+
+/// The words in front of `tehas setup`.
+fn is_setup() -> String {
+    format!("sh -c {} setup /home", provision::SETUP_SH)
+}
+
 /// Words for the shell, each quoted.
 fn quoted(line: &str) -> String {
     line.split(' ')
@@ -62,11 +84,16 @@ fn quoted(line: &str) -> String {
         .join(" ")
 }
 
-/// A file of the factory's user, written as that user, mode 0600.
+/// A file of the factory's user, written as that user, mode 0600: the line
+/// tells how many bytes the host's file has.
 fn pushed(from: &str, to: &str) -> String {
     format!(
-        "bash -c exec incus {} '{}' {} < '{from}'",
-        quoted("exec a --cwd / -- /usr/sbin/runuser -u tehas -- sh -c"),
+        "bash -c exec < '{from}' && exec incus {} '{}' {} '{}' {} \"$(stat -c %s -)\"",
+        quoted(
+            "exec a --cwd / -- /usr/sbin/runuser -u tehas -- timeout --kill-after=30s 1710 sh -c"
+        ),
+        provision::ALONE_SH,
+        quoted(&format!("alone {HOME} 1700 sh -c")),
         provision::PUT_AS_USER_SH,
         quoted(&format!("put {to} 0600"))
     )
@@ -211,11 +238,19 @@ fn sources<'a>(from: From<'a>, files: &'a [String], mcp: bool) -> Sources<'a> {
         instance_env: Path::new("/tmp/x/instance.env"),
         models: Some(Path::new("/tmp/x/models.json")),
         instance_dir: Path::new("/tmp/x/instance-dir"),
-        env: Path::new("/tmp/x/env"),
+        env: tokens(),
         app_key: Some(app_key()),
         upstream: provision::create::UpstreamClient::Closed,
         mcp,
     }
+}
+
+const TOKENS: &str = "TEHAS_MODEL_KEY_MAIN=m\n";
+
+fn tokens() -> &'static provision::Secret {
+    static TEXT: std::sync::LazyLock<provision::Secret> =
+        std::sync::LazyLock::new(|| provision::Secret::new(TOKENS));
+    &TEXT
 }
 
 const APP_KEY: &str = include_str!("../../../fixtures/test-app-key.pem");
@@ -231,13 +266,24 @@ const FED_RUN: &str = "input_within 1800s";
 /// A put of a user's file, within its own.
 const PUT_RUN: &str = "input_within 120s";
 
-/// The app's key written at `to` as the factory's user, mode 0600: the line
-/// tells its length, and the key is on standard input alone.
+/// The app's key written at `to` as the factory's user.
 fn key_put(to: &str) -> String {
+    put_of(APP_KEY, to)
+}
+
+/// The tokens written where tehas reads them, as the factory's user.
+fn tokens_put() -> String {
+    put_of(TOKENS, &format!("{CONFIG}/env"))
+}
+
+/// `body` written at `to` as the factory's user, mode 0600: the line tells its
+/// length, and the body is on standard input alone.
+fn put_of(body: &str, to: &str) -> String {
     format!(
-        "incus exec a --cwd / -- /usr/sbin/runuser -u tehas -- sh -c {} put {to} 0600 {}",
+        "incus exec a --cwd / -- /usr/sbin/runuser -u tehas -- {} {} put {to} 0600 {}",
+        alone(HOME, "timeout --kill-after=30s 30 sh -c"),
         provision::PUT_AS_USER_SH,
-        APP_KEY.len()
+        body.len()
     )
 }
 
@@ -262,15 +308,21 @@ const NO_CHECKOUT: &str = "incus exec a -- test -d /home/tehas/tehas/platform/.g
 fn make_config() -> String {
     user(
         HOME,
-        "timeout --kill-after=30s 1710 install -d -m 700 -- /home/tehas/.config \
-         /home/tehas/.config/tehas /home/tehas/.config/tehas/instance",
+        &alone(
+            HOME,
+            "timeout --kill-after=30s 1710 install -d -m 700 -- /home/tehas/.config \
+             /home/tehas/.config/tehas /home/tehas/.config/tehas/instance",
+        ),
     )
 }
 
 fn make_tehas() -> String {
     user(
         HOME,
-        "timeout --kill-after=30s 1710 install -d -- /home/tehas/tehas",
+        &format!(
+            "timeout --kill-after=30s 1710 {} install -d -- /home/tehas/tehas",
+            after_setup()
+        ),
     )
 }
 const START_UNITS: &str = "bash -c systemctl --user list-unit-files --state=enabled --plain \
@@ -300,17 +352,19 @@ fn the_pushes(key_to: &str) -> Vec<(&'static str, String)> {
             PUSH_RUN,
             pushed("/tmp/x/instance-dir", &format!("{CONFIG}/instance-dir")),
         ),
-        (PUSH_RUN, pushed("/tmp/x/env", &format!("{CONFIG}/env"))),
+        (PUT_RUN, tokens_put()),
         (PUT_RUN, key_put(key_to)),
     ]
 }
 
-/// Lines as asked; the one an install gives an input is the app's key.
+/// Lines as asked; the two an install gives an input are the tokens and the
+/// app's key.
 fn owned(lines: &[(&str, String)]) -> Vec<Asked> {
     lines
         .iter()
         .map(|(how, l)| {
-            let input = (*how == PUT_RUN).then(|| APP_KEY.as_bytes().to_vec());
+            let body = if *l == tokens_put() { TOKENS } else { APP_KEY };
+            let input = (*how == PUT_RUN).then(|| body.as_bytes().to_vec());
             ((*how).to_owned(), l.clone(), input)
         })
         .collect()
@@ -399,10 +453,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
             (&make_tehas(), "make ~/tehas"),
             ("bash -c set -o pipefail; tar", "push the platform checkout"),
             (&make_config(), "make ~/.config/tehas"),
-            (
-                &pushed("/tmp/x/env", &format!("{CONFIG}/env")),
-                "push the tokens",
-            ),
+            (&tokens_put(), "push the tokens"),
             (
                 &key_put(&format!("{CONFIG}/github-app.pem")),
                 "push the app's key",
@@ -524,12 +575,15 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     let mut want = vec![(S_RUN, make_config())];
     want.extend(the_pushes(&format!("{CONFIG}/github-app.pem.setup")));
     want.extend([
-        (LAST_RUN, user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}"))),
+        (
+            LAST_RUN,
+            user(HOME, &format!("timeout --kill-after=30s 7110 {} {SETUP}", is_setup())),
+        ),
         (
             S_RUN,
             user(
                 HOME,
-                "timeout --kill-after=30s 1710 rm -f -- /home/tehas/.config/tehas/github-app.pem.setup",
+                &alone(HOME, "timeout --kill-after=30s 1710 rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"),
             ),
         ),
         (
@@ -604,12 +658,15 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         Rec::default,
         &[
             (
-                &user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}")),
+                &user(
+                    HOME,
+                    &format!("timeout --kill-after=30s 7110 {} {SETUP}", is_setup()),
+                ),
                 "tehas setup",
             ),
             (&user(HOME, FOLLOW_UPS), create::FOLLOW_UPS),
             (
-                &user(HOME, "timeout --kill-after=30s 1710 rm -f"),
+                &user(HOME, &alone(HOME, "timeout --kill-after=30s 1710 rm -f")),
                 "remove the app key setup was given",
             ),
             (
@@ -623,7 +680,10 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     );
     // The last line setup said on standard error is its failure.
     let refused = Rec::default().with(
-        &user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}")),
+        &user(
+            HOME,
+            &format!("timeout --kill-after=30s 7110 {} {SETUP}", is_setup()),
+        ),
         78,
         "",
         "TEHAS_REPO: refused",
@@ -769,15 +829,21 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
                 S_RUN,
                 user(
                     HOME,
-                    &format!("timeout --kill-after=30s 1710 mkdir -m 700 -- {KEPT}")
+                    &alone(
+                        HOME,
+                        &format!("timeout --kill-after=30s 1710 mkdir -m 700 -- {KEPT}")
+                    )
                 )
             ),
             (
                 S_RUN,
                 user(
                     HOME,
-                    &format!(
-                        "timeout --kill-after=30s 1710 cp -a -- {CONFIG}/instance {CONFIG}/env {KEPT}/"
+                    &alone(
+                        HOME,
+                        &format!(
+                            "timeout --kill-after=30s 1710 cp -a -- {CONFIG}/instance {CONFIG}/env {KEPT}/"
+                        )
                     )
                 )
             ),
@@ -793,31 +859,25 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
 
     let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept).unwrap());
     done.unwrap();
+    let back = |cmd: &str| {
+        let cmd = alone(HOME, &format!("timeout --kill-after=30s 150 {cmd}"));
+        ("run_last_error_within 240s", user(HOME, &cmd))
+    };
     let rm = format!(
-        "timeout --kill-after=30s 1710 rm -rf -- {CONFIG}/instance {CONFIG}/env {CONFIG}/instance-dir \
+        "rm -rf -- {CONFIG}/instance {CONFIG}/env {CONFIG}/instance-dir \
          {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup \
-         {CONFIG}/.github-app.pem.new {CONFIG}/.github-app.pem.setup.new"
+         {CONFIG}/.github-app.pem.new {CONFIG}/.github-app.pem.setup.new \
+         {CONFIG}/.env.new {CONFIG}/.instance-dir.new"
     );
     assert_eq!(
         r.take(),
         owned(&[
-            (S_RUN, user(HOME, &rm)),
-            (
-                S_RUN,
-                user(
-                    HOME,
-                    &format!(
-                        "timeout --kill-after=30s 1710 mv -t {CONFIG} -- {KEPT}/instance {KEPT}/env"
-                    )
-                )
-            ),
-            (
-                S_RUN,
-                user(
-                    HOME,
-                    &format!("timeout --kill-after=30s 1710 rmdir -- {KEPT}")
-                )
-            ),
+            back(&rm),
+            back(&format!(
+                "sh -c {} back {KEPT} {CONFIG} instance env",
+                create::MOVE_BACK_SH
+            )),
+            back(&format!("sh -c {} empty {KEPT}", create::EMPTY_GONE_SH)),
         ])
     );
     assert_eq!(
@@ -831,7 +891,7 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     // A first create's files are removed, and nothing is put back.
     let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &[]).unwrap());
     done.unwrap();
-    assert_eq!(r.take(), owned(&[(S_RUN, user(HOME, &rm))]));
+    assert_eq!(r.take(), owned(&[back(&rm)]));
     assert_eq!(said, ["remove the files this run pushed"]);
 
     let (done, said) = run_saying(&r, &create::forget_steps(&m(), IDS, &kept).unwrap());
@@ -842,7 +902,10 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
             S_RUN,
             user(
                 HOME,
-                &format!("timeout --kill-after=30s 1710 rm -rf -- {KEPT}")
+                &alone(
+                    HOME,
+                    &format!("timeout --kill-after=30s 1710 rm -rf -- {KEPT}")
+                )
             )
         )])
     );
@@ -859,7 +922,16 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
         &create::restore_steps(&m(), IDS, &kept).unwrap(),
         Rec::default,
         &[(
-            &user(HOME, "timeout --kill-after=30s 1710 mv"),
+            &user(
+                HOME,
+                &alone(
+                    HOME,
+                    &format!(
+                        "timeout --kill-after=30s 150 sh -c {}",
+                        create::MOVE_BACK_SH
+                    ),
+                ),
+            ),
             "put the previous files back",
         )],
     );
@@ -899,8 +971,10 @@ fn the_previous_files_are_listed_as_at_c22f742a() {
     assert_eq!(
         create::previous(&left, &m(), IDS).unwrap_err(),
         format!(
-            "{KEPT} on a holds the files a create kept and did not put back: put them \
-             back in {CONFIG} or remove {KEPT}, then create again"
+            "{KEPT} on a holds previous files that a create or an upgrade kept and did not take \
+             away. Where that run said to put them back, put them back in {CONFIG}; where it said \
+                 nothing, as one that was killed, compare them with the files in place first. Then \
+                 remove {KEPT}, and run the same command again"
         )
     );
 }
@@ -933,10 +1007,13 @@ fn the_instance_home_is_asked_for_removed_and_listed() {
     assert_eq!(
         r.take(),
         owned(&[(
-            S_RUN,
+            "run_last_error_within 240s",
             user(
                 HOME,
-                &format!("timeout --kill-after=30s 1710 rm -rf -- {CONFIG}")
+                &alone(
+                    HOME,
+                    &format!("timeout --kill-after=30s 150 rm -rf -- {CONFIG}")
+                )
             )
         )])
     );
@@ -1095,7 +1172,10 @@ fn a_host_run_as_a_user_takes_the_adapter_line() {
 /// may have happened: the port says so, and the step fails in its words.
 #[test]
 fn a_run_past_its_bound_may_have_happened() {
-    let setup = user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}"));
+    let setup = user(
+        HOME,
+        &format!("timeout --kill-after=30s 7110 {} {SETUP}", is_setup()),
+    );
     let r = Rec::default().failing(&setup, io::ErrorKind::TimedOut, "incus: no answer in 7200s");
     let files = files();
     let s = setup_values();
@@ -1111,7 +1191,10 @@ fn a_run_past_its_bound_may_have_happened() {
     done.unwrap();
     let step = parts.setup.last().unwrap();
     let (done, _) = run_saying(&r, &parts.setup);
-    assert_eq!(done.unwrap_err(), "tehas setup: incus: no answer in 7200s");
+    assert_eq!(
+        done.unwrap_err(),
+        "tehas setup: incus: no answer in 7200s; a step may still be at work in the machine"
+    );
     let kept = ["env".to_owned()];
     let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept).unwrap());
     done.unwrap();
@@ -1167,7 +1250,6 @@ fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
     src.upstream = create::UpstreamClient::On {
         upstream: &up,
         cert: Path::new("/tmp/x/client.pem"),
-        key: Path::new("/tmp/x/client.key"),
     };
     let parts = create::install_parts(&m(), IDS, &src).unwrap();
     let r = Rec::answering(&[(NO_CHECKOUT, 1, "")]);
@@ -1182,23 +1264,35 @@ fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
     let parents = at(
         S_RUN,
         &format!(
-            "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh /etc/tehas /etc/tehas/upstream",
+            "incus exec a -- timeout --kill-after=30s 1710 {} sh -c {} sh /etc/tehas /etc/tehas/upstream",
+            after_setup(),
             crate::create::PARENTS_SH
         ),
     );
     let dir = at(
         S_RUN,
-        "incus exec a -- timeout --kill-after=30s 1710 install -d -m 700 -o root -g root /etc/tehas/upstream/tehas",
+        &format!(
+            "incus exec a -- {}",
+            alone(
+                "/root",
+                "timeout --kill-after=30s 1710 install -d -m 700 -o root -g root /etc/tehas/upstream/tehas"
+            )
+        ),
     );
     let cert = at(
         PUSH_RUN,
         "incus file push /tmp/x/client.pem a/etc/tehas/upstream/tehas/client.pem --uid 0 --gid 0 --mode 0644",
     );
     let key = at(
-        PUSH_RUN,
-        "incus file push /tmp/x/client.key a/etc/tehas/upstream/tehas/client.key --uid 0 --gid 0 --mode 0600",
+        PUT_RUN,
+        &format!(
+            "incus exec a -- {} {} put /etc/tehas/upstream/tehas/client.key root:root 0600 {}",
+            alone("/root", "timeout --kill-after=30s 30 sh -c"),
+            provision::PUT_SH,
+            crate::common::CLIENT_KEY_PEM.len()
+        ),
     );
-    let env = at(PUSH_RUN, &pushed("/tmp/x/env", &format!("{CONFIG}/env")));
+    let env = at(PUT_RUN, &tokens_put());
     assert!(
         parents < dir && dir < env && env < cert && cert < key,
         "{asked:#?}"
@@ -1208,7 +1302,7 @@ fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
             .iter()
             .filter(|(_, l)| l.contains("/etc/tehas/upstream") && !l.contains("bootstrap.sh"))
             .count(),
-        4,
+        5,
         "{asked:#?}"
     );
     // bootstrap.sh root is given the four values after the user (the line
@@ -1238,4 +1332,241 @@ fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
             "timeout --kill-after=30s 7110 ./bootstrap.sh check",
         ),
     );
+}
+
+/// A host whose machine is a folder here: what a line writes there from its
+/// input is written for real, by the shell, from an input that lost its last
+/// byte. Every other line is kept, and works.
+struct Cut {
+    machine: testing::TestDir,
+    asked: std::cell::RefCell<Vec<String>>,
+}
+
+impl create::Runner for Cut {
+    fn machines(&self) -> impl Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<provision::Output> {
+        self.run(program, args)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<provision::Output> {
+        let line = format!("{program} {}", args.join(" "));
+        self.asked.borrow_mut().push(line);
+        Ok(provision::Output {
+            status: Some(0),
+            ..Default::default()
+        })
+    }
+
+    fn input(&self, _: &str, args: &[String], stdin: &[u8]) -> io::Result<provision::Output> {
+        use std::io::Write as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let me = self.machine.path().metadata()?;
+        let sh = args.iter().position(|a| a == "sh").unwrap();
+        let mut child = std::process::Command::new("sh")
+            .args(args[sh + 1..].iter().map(|a| match a.as_str() {
+                at if at.starts_with('/') => format!("{}{at}", self.machine.path().display()),
+                "root:root" => format!("{}:{}", me.uid(), me.gid()),
+                a => a.to_owned(),
+            }))
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(&stdin[..stdin.len() - 1])?;
+        drop(pipe);
+        let out = child.wait_with_output()?;
+        Ok(provision::Output {
+            status: out.status.code(),
+            stdout: out.stdout,
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            ..Default::default()
+        })
+    }
+}
+
+/// A pipe that breaks while the tokens or the client's key go to the machine
+/// stops the install there: the file on the machine is the one it had, with
+/// nothing beside it, no later step runs, and the words name the step, the
+/// file and the length, and show nothing of what was sent.
+#[test]
+fn a_pipe_that_breaks_stops_the_install_and_leaves_the_file_that_was_there() {
+    let (_files, up) = crate::common::example_upstream();
+    let files = files();
+    let from = From::Checkout {
+        platform: Path::new("/tmp/x/platform"),
+        replace: false,
+    };
+    let mut src = sources(from, &files, false);
+    src.app_key = None;
+    src.upstream = create::UpstreamClient::On {
+        upstream: &up,
+        cert: Path::new("/tmp/x/client.pem"),
+    };
+    let steps = create::install_steps(&m(), IDS, &src).unwrap();
+    let key = crate::common::CLIENT_KEY_PEM;
+    for (what, at, body) in [
+        ("push the tokens", "/home/tehas/.config/tehas/env", TOKENS),
+        (
+            "push the adapter upstream's client key",
+            "/etc/tehas/upstream/tehas/client.key",
+            key,
+        ),
+    ] {
+        let first = steps.iter().position(|s| s.what == what).unwrap();
+        assert!(first + 1 < steps.len(), "{what} is the last step");
+        let r = Cut {
+            machine: testing::TestDir::new("industry-cut-pipe"),
+            asked: Default::default(),
+        };
+        let there = Path::new(&format!("{}{at}", r.machine.path().display())).to_owned();
+        let folder = there.parent().unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::create_dir_all(r.machine.join("root")).unwrap();
+        std::fs::write(&there, "what it had\n").unwrap();
+        let e = create::run_steps(&r, &steps[first..], &mut |_: &str| {}).unwrap_err();
+        assert!(e.starts_with(&format!("{what}: ")), "{e}");
+        let why = format!("{at}: not the {} bytes expected", body.len());
+        assert!(e.contains(&why), "{e}");
+        assert!(body.lines().all(|l| !e.contains(l)), "{what}: it is shown");
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "what it had\n");
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1, "{what}");
+        assert!(r.asked.borrow().is_empty(), "{what}: {:#?}", r.asked);
+    }
+}
+
+/// The command a person is given to look at the places where previous files
+/// are kept, with the project the machine lives in.
+#[test]
+fn a_person_is_shown_the_kept_places_by_one_command() {
+    assert_eq!(
+        provision::look_in(None, "a", &["/x"]),
+        "sudo incus exec a -- ls -lA /x"
+    );
+    assert_eq!(
+        provision::look_in(Some("p"), "a", &["/x", "/y"]),
+        "sudo incus --project=p exec a -- ls -lA /x /y"
+    );
+}
+
+/// The commands a person is given to see the steps at work in a machine and the
+/// units of its factory.
+#[test]
+fn a_person_is_shown_what_is_at_work_by_one_command() {
+    for (project, flag) in [(None, ""), (Some("p"), "--project=p ")] {
+        assert_eq!(
+            provision::at_work_in(project, "a"),
+            format!(
+                "sudo incus {flag}exec a -- sh -c \"grep -lszx -e '--kill-[a]fter=30s' \
+                 /proc/[0-9]*/cmdline\""
+            )
+        );
+        assert_eq!(
+            provision::units_in(project, "a", "u"),
+            format!(
+                "sudo incus {flag}exec a -- systemctl --user list-units --machine=u@ 'tehas-*'"
+            )
+        );
+    }
+}
+
+/// A step on a factory's files that ends as one kept waiting does is told by
+/// the machine's name, whichever way it goes there; one that does not wait for
+/// others has its own exit.
+#[test]
+fn a_step_kept_waiting_is_told_by_its_machine() {
+    let files = files();
+    let from = From::Checkout {
+        platform: Path::new("/tmp/x/platform"),
+        replace: false,
+    };
+    let steps = create::install_steps(&m(), IDS, &sources(from, &files, false)).unwrap();
+    for (what, waits) in [
+        ("make ~/.config/tehas", true),
+        ("push instance.env", true),
+        ("push the tokens", true),
+        ("make ~/tehas", false),
+    ] {
+        let step = steps.iter().find(|s| s.what == what).unwrap();
+        let r = Rec::answering(&[("", 75, "")]);
+        let said = create::run_steps(&r, std::slice::from_ref(step), &mut |_: &str| {});
+        let why = if waits {
+            "another step on these files has not ended on a: wait for its end, then run the \
+             command again"
+        } else {
+            "exit 75"
+        };
+        assert_eq!(said.unwrap_err(), format!("{what}: {why}"));
+    }
+}
+
+/// A write that the machine ended says so.
+#[test]
+fn a_write_that_its_machine_ended_says_so() {
+    let files = files();
+    let from = From::Checkout {
+        platform: Path::new("/tmp/x/platform"),
+        replace: false,
+    };
+    let steps = create::install_steps(&m(), IDS, &sources(from, &files, false)).unwrap();
+    for what in ["push instance.env", "push the tokens"] {
+        let step = steps.iter().find(|s| s.what == what).unwrap();
+        for code in [124, 137] {
+            let r = Rec::answering(&[("", code, "")]);
+            let e = create::run_steps(&r, std::slice::from_ref(step), &mut |_: &str| {});
+            assert_eq!(e.unwrap_err(), format!("{what}: ended by its limit"));
+        }
+    }
+}
+
+/// A `tehas setup` at work is told by its machine, whichever way the step goes
+/// there, with the ways on in the project of the run.
+#[test]
+fn a_step_that_a_setup_keeps_out_says_how_to_go_on() {
+    let step = |what: &str| {
+        let files = files();
+        let from = From::Checkout {
+            platform: Path::new("/tmp/x/platform"),
+            replace: false,
+        };
+        let steps = create::install_steps(&m(), IDS, &sources(from, &files, false)).unwrap();
+        steps.into_iter().find(|s| s.what == what).unwrap()
+    };
+    let mut pushed = step("push instance.env");
+    if let create::Act::Machine {
+        act: create::MachineAct::Push { to, .. },
+        ..
+    } = &mut pushed.act
+    {
+        to.after_setup = true;
+    }
+    let run = |step: &Step, code| {
+        let r = Rec::answering(&[("", code, "")]).in_project("fleet");
+        let said = create::run_steps(&r, std::slice::from_ref(step), &mut |_: &str| {});
+        (said.unwrap_err(), r.take().remove(0).1)
+    };
+    for step in [step("make ~/tehas"), pushed.clone()] {
+        let (e, line) = run(&step, 113);
+        assert!(line.contains("flock -n -s -E 113"), "{line}");
+        assert_eq!(
+            e,
+            format!(
+                "{}: a `tehas setup` that an earlier run began is still at work in a. `sudo incus \
+                 --project=fleet exec a -- flock -n /home echo ended` says ended once it has \
+                 ended, and nothing before. One that never ends goes with `sudo incus \
+                 --project=fleet restart a --force`, which starts the machine anew and ends every \
+                 cycle that runs there; a drain stays. Next: wait until the setup has ended, then \
+                 run the same command again",
+                step.what
+            )
+        );
+    }
+    let (e, _) = run(&step("push the tokens"), 113);
+    assert_eq!(e, "push the tokens: exit 113", "it is no first step");
 }

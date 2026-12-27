@@ -153,6 +153,10 @@ pub enum Refusal {
     Running,
     /// Something else holds it.
     InUse,
+    /// Another step on a factory's files holds them ([`super::Run::alone`]).
+    Held,
+    /// A `tehas setup` is at work in the machine ([`super::OfSetup`]).
+    Setup,
     /// The request was not taken.
     Invalid,
 }

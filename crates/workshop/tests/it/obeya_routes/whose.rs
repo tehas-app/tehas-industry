@@ -10,7 +10,9 @@ use super::logbook::{KEY, boxed, kept, whole};
 use super::*;
 use crate::site_shaped::Loss;
 
+mod freed;
 mod numbers;
+mod withdrawn;
 
 const WORDS: &str = "One word.";
 /// Where an earlier press put its comment.
@@ -358,8 +360,6 @@ async fn an_ended_press_leaves_no_waiting_row_of_the_login() {
                     assert!(rows[0].starts_with("account id-jules "), "{rows:?}");
                     assert_ne!(rows[0], waits, "{what}");
                 }
-                // Obeya's key is held for its time after a press that failed.
-                (End::Refused, Road::Comment) => assert_eq!(rows, [waits], "{what}"),
                 (End::Refused, _) => assert_eq!(rows, [""; 0], "{what}"),
                 (End::Unsure, Road::File) => assert_eq!(rows, [waits], "{what}"),
                 (End::Unsure, _) => {

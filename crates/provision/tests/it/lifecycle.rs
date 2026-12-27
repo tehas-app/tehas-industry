@@ -5,6 +5,9 @@
 use crate::common;
 
 mod cut_back;
+mod keys;
+mod known;
+mod put_back;
 mod ways;
 mod words;
 
@@ -102,12 +105,16 @@ struct Fake {
     /// A line that tehas refuses: while the machine's `instance.env` holds
     /// it, every question of the factory's own program ends 78.
     refuses: Mutex<Option<&'static str>>,
+    /// What [`Runner::kit_tag`] says, when a law names it.
+    kit: std::sync::OnceLock<String>,
     /// A line at which the command is interrupted.
     cut: Mutex<Option<&'static str>>,
     /// So many calls end well, of the host's and of the machine port's; it is
     /// interrupted at the last of them.
     cut_after: Mutex<Option<usize>>,
     interrupted: Arc<AtomicBool>,
+    /// What is left after an interrupt, where a test says it.
+    left: Mutex<Option<Duration>>,
     /// The factory's own state, which answers before the scripted answers.
     state: Mutex<Option<ways::State>>,
 }
@@ -148,9 +155,11 @@ impl Default for Fake {
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
             records: std::sync::OnceLock::new(),
             refuses: Mutex::new(None),
+            kit: std::sync::OnceLock::new(),
             cut: Mutex::new(None),
             cut_after: Mutex::new(None),
             interrupted: Arc::default(),
+            left: Mutex::new(None),
             state: Mutex::new(None),
         }
     }
@@ -312,6 +321,12 @@ impl Runner for Fake {
         self.interrupted.load(Ordering::Relaxed) || self.cut_after.lock().unwrap().is_some_and(cut)
     }
 
+    fn left(&self) -> Option<Duration> {
+        let left = self.left.lock().unwrap();
+        self.interrupted()
+            .then(|| left.unwrap_or(provision::AFTER_INTERRUPT))
+    }
+
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
         &self.port.0
     }
@@ -330,6 +345,12 @@ impl Runner for Fake {
 
     fn input(&self, program: &str, args: &[String], _: &[u8]) -> io::Result<Output> {
         Ok(self.reply(format!("input: {program} {}", args.join(" "))))
+    }
+
+    /// The tehas this fake's industry carries: past every tag made up here,
+    /// but for a law of the upper end, which sets it.
+    fn kit_tag(&self) -> &str {
+        self.kit.get().map_or("v99.0.0", String::as_str)
     }
 
     fn kit_words(&self) -> Vec<&'static str> {
@@ -609,14 +630,15 @@ fn told(c: &Call) -> String {
             )
         }
         Call::Put(t, to, _) => {
-            let Owner::User(u) = &to.owner else {
-                panic!("a put of a user's file: {to:?}");
+            let owner = match &to.owner {
+                Owner::Root => "root",
+                Owner::User(u) => u.as_str(),
+                Owner::Group(_) => panic!("a put of a group's file: {to:?}"),
             };
             format!(
-                "port put {}{} as {2}:{2} mode {3:04o}",
+                "port put {}{} as {owner}:{owner} mode {:04o}",
                 t.name(),
                 to.path.as_str(),
-                u.as_str(),
                 to.mode.bits()
             )
         }
@@ -975,7 +997,7 @@ async fn a_limit_in_an_unknown_state_is_neither_drained_nor_undrained() {
 
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[unknown()]);
-    let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
     assert!(e.contains("does not know"), "{e}");
     assert!(!f.ran("tehas@a limit clear"));
 }
@@ -993,7 +1015,7 @@ async fn undrain_clears_only_a_drain() {
             "",
         )],
     );
-    undrain(&f, "a", &mut quiet()).await.unwrap();
+    undrain(&f, &f, "a", &mut quiet()).await.unwrap();
     assert!(f.ran("tehas@a limit clear"));
 
     let f = Fake::default();
@@ -1005,7 +1027,7 @@ async fn undrain_clears_only_a_drain() {
             "",
         )],
     );
-    let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
     assert!(e.contains("a person set it"), "{e}");
     assert!(!f.ran("tehas@a limit clear"));
 }
@@ -1021,7 +1043,7 @@ async fn undrain_leaves_an_expiring_limit_to_the_loop() {
             "",
         )],
     );
-    undrain(&f, "a", &mut quiet()).await.unwrap();
+    undrain(&f, &f, "a", &mut quiet()).await.unwrap();
     assert!(!f.ran("tehas@a limit clear"));
 }
 
@@ -1030,7 +1052,7 @@ async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     let mut said = Vec::new();
-    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert_eq!(said, ["not drained, nothing to clear; its limit: none"]);
@@ -1043,7 +1065,7 @@ async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
         )],
     );
     let mut said = Vec::new();
-    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert_eq!(
@@ -1054,7 +1076,7 @@ async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[a_drain()]);
     let mut said = Vec::new();
-    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert_eq!(
@@ -1129,7 +1151,7 @@ async fn an_undrain_of_a_factory_not_drained_asks_a_wake_and_exits_as_before() {
         f.answer("tehas@a wake", &[wake]);
         f.answer("tehas@a status --json", &[status]);
         let mut said = Vec::new();
-        undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
             .await
             .unwrap();
         assert_eq!(f.calls(), ["tehas@a limit --json", "tehas@a wake"]);
@@ -1157,7 +1179,7 @@ async fn an_undrain_ends_on_a_status_newer_than_its_clear_that_shows_no_limit() 
         ],
     );
     let mut said = Vec::new();
-    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert_eq!(
@@ -1205,7 +1227,7 @@ async fn an_undrain_with_no_poll_after_its_clear_fails_naming_the_timer() {
         f.answer("tehas@a status --json", &[status]);
         let began = tokio::time::Instant::now();
         let mut said = Vec::new();
-        let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        let e = undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
             .await
             .unwrap_err();
         assert!(tokio::time::Instant::now() - began >= Duration::from_secs(4 * 60));
@@ -1249,7 +1271,7 @@ async fn a_hold_placed_while_the_undrain_waits_is_kept() {
             &[before_the_clear(draining()), status(draining())],
         );
         let mut said = Vec::new();
-        let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        let e = undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
             .await
             .unwrap_err();
         assert!(e.contains("nothing is cleared"), "{e}");
@@ -1267,7 +1289,7 @@ async fn a_hold_placed_while_the_undrain_waits_is_kept() {
             ..Fake::default()
         };
         f.answer("tehas@a limit --json", &[a_drain(), no_limit(), placed]);
-        let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+        let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
         assert!(e.contains("nothing is cleared"), "{e}");
         assert!(!f.ran("tehas@a status --json"), "{:#?}", f.calls());
         let clears = f
@@ -1285,7 +1307,7 @@ async fn an_undrain_keeps_a_persons_hold_while_the_status_holds() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
     f.answer("tehas@a status --json", &[status(draining())]);
-    let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
     assert!(e.contains("a person set it"), "{e}");
     assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
 }
@@ -1298,7 +1320,7 @@ async fn an_undrain_whose_clear_did_not_take_fails() {
     };
     f.answer("tehas@a limit --json", &[a_drain()]);
     let mut said = Vec::new();
-    let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    let e = undrain(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap_err();
     assert!(e.contains("still holds its drain"), "{e}");
@@ -1319,7 +1341,7 @@ async fn an_undrain_that_cannot_read_the_limit_after_the_clear_fails() {
             ..Fake::default()
         };
         f.answer("tehas@a limit --json", &[a_drain(), after]);
-        let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+        let e = undrain(&f, &f, "a", &mut quiet()).await.unwrap_err();
         assert!(e.starts_with("tehas limit clear ran, but"), "{e}");
     }
 }
@@ -4468,12 +4490,12 @@ async fn upgrade_from_a_release_pushes_the_tokens_before_tehas_update() {
     assert!(
         calls[..update]
             .iter()
-            .any(|c| c.starts_with("port push ") && c.contains(&format!(" {to} "))),
+            .any(|c| c.starts_with(&format!("port put {to} "))),
         "the tokens are pushed before tehas update: {calls:#?}"
     );
     let pushed: Vec<(String, String)> = f
         .port()
-        .pushed()
+        .bodies()
         .into_iter()
         .map(|(t, p, text)| {
             (
@@ -4553,7 +4575,7 @@ async fn no_drain_upgrade_pushes_no_instance_file() {
     assert!(
         !calls
             .iter()
-            .any(|c| c.starts_with("port push ") && c.contains(".config/tehas/")),
+            .any(|c| c.starts_with("port pu") && c.contains(".config/tehas/")),
         "--no-drain writes nothing to the machine: {calls:#?}"
     );
     assert!(calls.iter().any(|c| c.contains(&update_cmd("v2.31.0"))));
@@ -6227,12 +6249,6 @@ async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
 /// that the release then refuses.
 #[tokio::test]
 async fn an_upgrade_from_or_to_a_release_before_plugins_is_refused_before_the_drain() {
-    let entry = |on: &str| {
-        format!(
-            "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\ncommit = \"{}\"\nceiling = \"\"\ngrants = \"\"\nfactories = [\"{on}\"]\n",
-            "1".repeat(40)
-        )
-    };
     let opened = |from: &str, to: &str, fleet: bool| {
         let f = upgradable(from, to);
         let mut words = closed_words();
@@ -6363,6 +6379,58 @@ async fn an_upgrade_from_or_to_a_release_before_plugins_is_refused_before_the_dr
     f.drain_note("upgrade");
     let (_, e) = outcome(run_upgrade(&f, &d).await.0);
     assert!(e.contains("sudo industry factory undrain a"), "{e}");
+}
+
+/// A word that the release a factory runs, or the one it goes to, does not
+/// take stops the upgrade before the drain (#3382).
+#[tokio::test]
+async fn an_upgrade_at_a_release_that_does_not_take_a_grant_is_refused_before_the_drain() {
+    for (on, from, to, refused) in [
+        ("a", "v2.2.1", "v2.31.0", Some("v2.2.1")),
+        ("a", "v2.3.0", "v2.2.1", Some("v2.2.1")),
+        ("a", "v2.3.0", "v2.31.0", None),
+        // One that is given none goes on as before, however old it is.
+        ("other", "v2.0.0-rc.1", "v2.0.1", None),
+        ("other", "v2.0.1", "v2.2.1", None),
+    ] {
+        let mut d = Dirs::release(to);
+        let mut listed = common::loaded_with(&entry("acme-web")).plugins;
+        listed[0].factories = vec![on.to_owned()];
+        listed[0].grants = Some("skill:greet2".to_owned());
+        d.settings.plugins = listed;
+        let f = upgradable(from, to);
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, to);
+        let file = d.settings.factories["a"].dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        if on == "a" {
+            std::fs::write(file, format!("{env}TEHAS_PLUGIN=on\n")).unwrap();
+        }
+        let got = run_upgrade(&f, &d).await.0;
+        let Some(release) = refused else {
+            assert!(f.ran("tehas@a drain"), "{from} to {to}: {got:?}");
+            continue;
+        };
+        let (code, e) = outcome(got);
+        assert_eq!(code, 78, "{e}");
+        assert!(
+            e.contains(&format!("a: tehas {release} does not take these grants"))
+                && e.contains("skill:greet2 (from tehas 2.3.0-alpha.3 on)"),
+            "{e}"
+        );
+        assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+        assert!(pushed_envs(&f).is_empty());
+    }
+}
+
+/// A `[[plugin]]` entry in `industry.toml`, on for factory `on`.
+fn entry(on: &str) -> String {
+    format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\ncommit = \"{}\"\nceiling = \"\"\ngrants = \"\"\nfactories = [\"{on}\"]\n",
+        "1".repeat(40)
+    )
 }
 
 /// A cap that industry doesn't hand on stops the upgrade before the drain,
@@ -7599,7 +7667,7 @@ async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_five_lines_and_
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            c.starts_with("port push ")
+            c.starts_with("port pu")
                 && (c.contains("/etc/tehas/upstream/tehas/client.pem")
                     || c.contains("/etc/tehas/upstream/tehas/client.key"))
         })
@@ -8051,7 +8119,7 @@ async fn an_upgrade_pushes_the_client_files_only_after_the_update() {
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                c.starts_with("port push ")
+                c.starts_with("port pu")
                     && (c.contains("/etc/tehas/upstream/a/client.")
                         || c.contains("/etc/tehas/upstream/tehas/client."))
             })
@@ -8073,8 +8141,9 @@ async fn an_upgrade_pushes_the_client_files_only_after_the_update() {
 /// upgrade that stays on the path removes nothing.
 #[tokio::test]
 async fn an_upgrade_off_the_path_removes_the_client_files() {
-    let removal =
-        |c: &String| c.contains(": rm -f -- /etc/tehas/upstream/") && c.ends_with("/client.key");
+    let removal = |c: &String| {
+        c.contains(": rm -f -- /etc/tehas/upstream/") && c.ends_with("/.client.key.new")
+    };
     let block = upstream_block();
     let u =
         upgraded_with_the_pair_taken_out("v2.30.0", "v2.0.0", Some(&block), |_| {}, |_| {}).await;
@@ -8846,7 +8915,7 @@ async fn a_factory_whose_settings_dropped_the_pair_comes_back_whole_on_its_upgra
     );
     assert!(
         u.calls.iter().any(|c| {
-            c.ends_with(": rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key")
+            c.ends_with(": rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key /etc/tehas/upstream/tehas/.client.key.new")
         }),
         "the client's files are removed: {:#?}",
         u.calls
@@ -9290,6 +9359,7 @@ async fn an_upgrade_keeps_the_app_key_out_of_every_file_here() {
         .bodies()
         .into_iter()
         .map(|(_, to, body)| (to.as_str().to_owned(), body))
+        .filter(|(to, _)| to.starts_with(APP_KEY))
         .collect();
     let whole = |to: &str| (to.to_owned(), PEM.as_bytes().to_vec());
     let want = [
@@ -9304,6 +9374,73 @@ async fn an_upgrade_keeps_the_app_key_out_of_every_file_here() {
         !common::holds_key(shown.as_bytes(), PEM),
         "the key is shown"
     );
+}
+
+/// An upgrade on the adapter upstream's path gives the machine the factory's
+/// tokens twice, before the update and in the install after it, and the
+/// client's key in that install, each whole. In all that time no file of the
+/// host's temporary folder holds a part of either, nor does one once the run
+/// is over, no file that holds one is pushed, and nothing shows one.
+#[tokio::test]
+async fn an_upgrade_keeps_the_tokens_and_the_client_key_out_of_every_file_here() {
+    if !common::alone(
+        "lifecycle::an_upgrade_keeps_the_tokens_and_the_client_key_out_of_every_file_here",
+    ) {
+        return;
+    }
+    let f = upgradable("v2.30.0", "v2.31.0");
+    publish(&f, "v2.31.0");
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    *f.words.lock().unwrap() = Some(upstream_open());
+    runs_on(&f, &upstream_block());
+    let layer = d.secrets.join("a.env");
+    let token = format!("TEHAS_MODEL_KEY_MAIN={}\n", common::TOKEN);
+    let held = std::fs::read_to_string(&layer).unwrap();
+    std::fs::write(&layer, format!("{held}{token}")).unwrap();
+    let own = d.repo.parent().unwrap();
+    let keys = [common::TOKEN, common::CLIENT_KEY_PEM];
+    let looks = keys.map(|key| common::look_for_key(f.port(), own, key));
+    // Each step is said before it runs, the pushes before the update too.
+    let (mut said, mut staged) = (Vec::new(), Vec::new());
+    let how = (false, None, Some(0));
+    let r = run_saying(&f, &d, how, || NOW, &mut |l: &str| {
+        for key in keys {
+            let found = common::files_with_key(&std::env::temp_dir(), own, key);
+            staged.extend(found.into_iter().map(|at| format!("{at}, at {l}")));
+        }
+        said.push(l.to_owned());
+    })
+    .await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 0, "{e}");
+    assert!(staged.is_empty(), "one is in {staged:#?}");
+    let shown = format!("{said:?} {:?} {:?}", f.calls(), f.port().calls());
+    for ((key, looks), (to, times)) in keys
+        .into_iter()
+        .zip(looks)
+        .zip([("/home/tehas/.config/tehas/env", 2), (KEY, 1)])
+    {
+        let (all, with_key, found) = looks.lock().unwrap().clone();
+        assert!(found.is_empty(), "{to} is in {found:#?}");
+        assert!(all > with_key && with_key > 0, "{to}: {all}, {with_key}");
+        let left = common::files_with_key(&std::env::temp_dir(), own, key);
+        assert!(left.is_empty(), "{to} is left in {left:#?}");
+        for (_, at, body) in f.port().pushed() {
+            assert!(!common::holds_key(&body, key), "pushed from a file: {at:?}");
+        }
+        let put: Vec<_> = f
+            .port()
+            .bodies()
+            .into_iter()
+            .filter(|(_, at, _)| at.as_str() == to)
+            .map(|(_, _, body)| String::from_utf8(body).unwrap())
+            .collect();
+        assert_eq!(put.len(), times, "{to}");
+        let line = if key == common::TOKEN { &token } else { key };
+        assert!(put.iter().all(|b| b.contains(line)), "{to} is not whole");
+        assert!(!common::holds_key(shown.as_bytes(), key), "{to} is shown");
+    }
 }
 
 /// A runner that takes each step of a machine and looks meanwhile, through the
@@ -9380,6 +9517,7 @@ fn a_key_put_back_is_in_no_file_here_while_the_machine_takes_it() {
 #[tokio::test]
 async fn a_machine_that_refuses_the_app_key_keeps_the_one_it_had() {
     const PEM: &str = include_str!("../../fixtures/test-app-key.pem");
+    // The tokens are the first put of the run.
     for nth in [0, 1] {
         let (f, d) = before_the_way_back(&upstream_block(), BACK_TO_TWO_ONE);
         let key = GuestPath::new(APP_KEY).unwrap();
@@ -9393,7 +9531,7 @@ async fn a_machine_that_refuses_the_app_key_keeps_the_one_it_had() {
         });
         f.port().fail(
             Op::Put,
-            Times::Nth(nth),
+            Times::Nth(nth + 1),
             Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
         );
         let (r, said) = run_tag(&f, &d, BACK_TO_TWO_ONE).await;
@@ -10593,7 +10731,7 @@ fn putting_back_fails(f: &Fake, to: &str) {
             files.retain(|p, _| !args[2..].iter().any(|a| of(p, a)));
             return Some(ran(0, b""));
         }
-        if line.starts_with(&format!("mv -t {CONFIG} ")) {
+        if line.contains(&format!(" back {CONFIG}/industry-kept ")) {
             assert!(!failed.1, "the previous files are put back once");
             failed.1 = true;
             return Some(ran(1, b""));
@@ -10655,7 +10793,9 @@ async fn the_second_run_of_a_way_back_to_two_zero_brings_the_key() {
         assert_eq!(keys_before_the_update(&f.calls()[before..], to), 1, "{e}");
         assert_eq!(code, 1, "{e}");
         let kept = "/home/tehas/.config/tehas/industry-kept";
-        assert!(e.contains(&format!("or remove {kept}")), "{e}");
+        let next = format!("Then remove {kept}, and run the same command again; ");
+        assert!(e.contains(&next), "{e}");
+        assert!(!e.contains("create again"), "{e}");
         assert!(e.contains(LEAVE_IT), "{e}");
         assert!(key_at_end(&f).is_some_and(|k| !k.is_empty()));
 
@@ -11235,10 +11375,14 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
     notes(&target, &installed, &from_note, &list);
 
     let current = host.current();
+    let tree = host.home.join("versions").join(&target);
     plan.tree = host.checkout().display().to_string();
     if check {
         if target != installed {
             say(&format!("release: would switch to {target}"));
+            if let Some(words) = super::ahead::warning(&from_note, &target, &tree) {
+                say(&words);
+            }
             plan.found = true;
         }
         // What is installed is checked by the install.sh it came from.
@@ -11272,7 +11416,6 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
         tell(&words);
         return 78;
     }
-    let tree = host.home.join("versions").join(&target);
     if first_line(&tree.join("VERSION")) == target {
         say(&format!(
             "release: {target} is on this host from before; it is not downloaded again"
@@ -11282,6 +11425,10 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
         if rc != 0 {
             return rc;
         }
+    }
+    if let Some(words) = super::ahead::refusal(&from_note, &target, &tree) {
+        tell(&words);
+        return 78;
     }
     match settings_hold(&tree, SETTINGS_LIMIT) {
         Held::Yes => {}
@@ -11418,7 +11565,9 @@ fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
 /// `prepare` runs `leftover`, which reads through steps.rs, before it
 /// calls `go`, and whose `pass` refuses a named `--to` below v2.2 while
 /// instance.env names an upstream, which way.rs answers and a tag at or
-/// past v2.2 never meets, and goes on after the answer through run.rs, which runs
+/// past v2.2 never meets, asks through ahead.rs whether the industry before the
+/// host serves the version, which a same-tag update never does, and goes on
+/// after the answer through run.rs, which runs
 /// the release's install.sh over the tree `go` names, and finish.rs,
 /// whose finisher prunes the history the answer leaves. One changed byte
 /// in any file of the folder, most of them outside the pinned `go`, can
@@ -11429,6 +11578,10 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     (
         "adapter.rs",
         "a73f3f4165abe3bf764ecd2e83bcebe534fbb8e1275696102f1f1853a01d9c7a",
+    ),
+    (
+        "ahead.rs",
+        "20433f98f03067b60230a48b5f10975fc5992c4ab047bf306a8d5df640515afe",
     ),
     (
         "assets.rs",
@@ -11480,7 +11633,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "254803f2bf2860e5f06f074ab5e9aa6d370fe007bba78068419420083ae4b478",
+        "ff71eba9c196ef33570f02a711c80afef960659257b7d4220579dad4e22cca9a",
     ),
     (
         "pages.rs",
@@ -11504,7 +11657,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "release.rs",
-        "6aa42f4a1b6af8671c3af55672f5c5907aaa3528e25188c64dd757dcaddcc056",
+        "bb3a5f7b15b779c99869dc3490af45ab0e9af9721af6af278b113c3fdda45219",
     ),
     (
         "report.rs",
@@ -11773,7 +11926,7 @@ fn put_back_after(u: &Upgraded, step: &str) {
     let removed = at(&u.calls, &format!("rm -rf -- {WORK}"));
     let back = at(
         &u.calls,
-        "mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas",
+        " back /etc/tehas/upstream-kept /etc/tehas/upstream tehas",
     );
     assert!(failed < removed && removed < back, "{:#?}", u.calls);
     assert_eq!(u.envs.len(), 1, "{:#?}", u.envs);

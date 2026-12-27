@@ -1011,8 +1011,14 @@ fn no_value_shown(h: &Host, said: &[String], e: Option<&str>) {
 fn the_way_back_to_the_old_names_writes_them_first() {
     let (_r, l, h) = host();
     h.answer("systemd-creds decrypt", 0, &new_names_only());
+    let had = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (at, to) = (l.clone(), had.clone());
+    h.does("encrypt --name=industry.env", move || {
+        to.set(locks_held(&at, "industry.env")[2]);
+    });
     let (done, said) = back_to(&h, &l, OLD_NAMES_ONLY);
     done.unwrap();
+    assert!(had.get(), "another change could come in between");
     let written = h
         .input_text("systemd-creds encrypt --name=industry.env")
         .expect("the shared layer was written");
@@ -1074,6 +1080,52 @@ fn the_way_back_stops_with_nothing_changed_when_the_old_names_cannot_be_written(
     );
     assert!(!said.iter().any(|s| s.starts_with("settings rewritten")));
     no_value_shown(&h, &said, Some(&e));
+}
+
+/// The secrets change while the way back waits for its turn on them: the old
+/// names are written beside what that change wrote.
+#[test]
+fn the_old_names_are_written_beside_a_change_that_came_first() {
+    let (_r, l, h) = host();
+    h.answer("systemd-creds decrypt", 0, &new_names_only());
+    released(&h, OLD_NAMES_ONLY);
+    table_as_two_one_reads_it(&l);
+    let at = l
+        .names_lock()
+        .with_file_name("industry-secrets-industry.env.lock");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let mut held = Some(files::Lock::new().take_as(&at, "industry").unwrap());
+    let mut waited = false;
+    let (done, _) = files::paused(|| {
+        run(
+            &h,
+            &l,
+            RUNNING_2_2,
+            Some(OLD_NAMES_ONLY),
+            true,
+            signed,
+            &mut |s: &str| {
+                if s.starts_with("waiting for the change at work on industry.env") {
+                    waited = true;
+                    let theirs = format!("{}THEIRS=t\n", new_names_only());
+                    h.answer("systemd-creds decrypt", 0, &theirs);
+                    held.take();
+                }
+            },
+        )
+    });
+    done.unwrap();
+    assert!(waited, "the way back did not wait");
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    let has = |name| settings::envfile::value_of(&written, name);
+    assert_eq!(
+        has("THEIRS").as_deref(),
+        Some("t"),
+        "the other change is lost"
+    );
+    assert!(has("INDUSTRY_GITHUB_CLIENT_ID").as_deref() == Some(CLIENT_ID));
 }
 
 /// An old name that holds another value than the new one is given the new
@@ -2005,9 +2057,26 @@ fn the_program_that_finishes_an_upgrade_is_alone_by_itself() {
     assert!(tried);
 }
 
+/// Which locks some run has, in the order they are taken: an upgrade's, the
+/// container's, `layer`'s, the one of the proxy's names and the rows'.
+fn locks_held(l: &Layout, layer: &str) -> [bool; 5] {
+    let names = l.names_lock();
+    let rows = provision::rows_file(l).with_extension("lock");
+    std::fs::create_dir_all(rows.parent().unwrap()).unwrap();
+    [
+        names.with_file_name("industry-upgrade.lock"),
+        service_containers::workshop::lock_file(l),
+        names.with_file_name(format!("industry-secrets-{layer}.lock")),
+        names,
+        rows,
+    ]
+    .map(|at| matches!(files::Lock::new().take(&at), Err(files::Locked::Held(_))))
+}
+
 /// An upgrade that finds a secret no release reads any more takes it out of
 /// both layers the workshop reads while it has the container, and is not in its
-/// own way.
+/// own way: it has its own lock, the container's and that layer's then, and not
+/// yet the ones of the proxy's names and of the rows, which come after them.
 #[test]
 fn an_upgrade_unsets_a_secret_while_it_has_the_container() {
     let (_r, l, h) = host();
@@ -2017,8 +2086,19 @@ fn an_upgrade_unsets_a_secret_while_it_has_the_container() {
     std::fs::write(&toml, as_1_x(&std::fs::read_to_string(&toml).unwrap())).unwrap();
     let held = format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets());
     h.answer("systemd-creds decrypt", 0, &held);
+    let locks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    for layer in ID_LAYERS {
+        let (at, to) = (l.clone(), locks.clone());
+        h.does(&format!("encrypt --name={layer}"), move || {
+            to.borrow_mut().push(locks_held(&at, layer));
+        });
+    }
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
+    assert_eq!(
+        locks.take(),
+        [[true, true, true, false, false]; ID_LAYERS.len()]
+    );
     for layer in ID_LAYERS {
         let line = format!("INDUSTRY_GITHUB_APP_ID removed from {layer}");
         assert!(said.contains(&line), "{layer}: {said:#?}");
@@ -4718,6 +4798,7 @@ fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
     let dir = industry_host::adapter::program_dir(&l, &pin.tag);
     for name in pin.files.keys() {
         write_member(&dir, name, b"the member");
+        set_mode(&dir.join(name), 0o644);
     }
     assert!(
         industry_host::adapter::folder_holds(&dir, &pin),
@@ -4734,6 +4815,151 @@ fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
         } else {
             assert_ne!(mode & 0o111, 0, "{name} cannot run");
         }
+    }
+}
+
+/// The mode of the file at `at`, and its inode, which a file put again has
+/// anew.
+fn mode_and_inode(at: &Path) -> (u32, u64) {
+    let meta = std::fs::symlink_metadata(at).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+    (mode & 0o7777, std::os::unix::fs::MetadataExt::ino(&meta))
+}
+
+fn set_mode(at: &Path, mode: u32) {
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    std::fs::set_permissions(at, mode).unwrap();
+}
+
+/// Whether the member `name` is read and not run.
+fn is_data(name: &str) -> bool {
+    name.ends_with(".wasm") || name.ends_with(".json")
+}
+
+/// The adapter hosts run as users of their own, so everybody can read each
+/// pinned file and run the programs once a run has gone by the folder. The
+/// files are the ones that stood, no bit of who may read, write or run is taken
+/// from one, none runs as its owner after it, the run says which it changed,
+/// and the next run changes nothing. No other source is needed.
+#[test]
+fn a_pinned_file_shut_to_the_hosts_users_is_opened_where_it_stands() {
+    let d = testing::TestDir::new("industry-adapter-shut-members");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    // Each with the mode it stands with and the one it ends with.
+    let modes = |name: &str| match is_data(name) {
+        true => [
+            (0o600, 0o644),
+            (0o640, 0o644),
+            (0o666, 0o666),
+            (0o4600, 0o644),
+        ],
+        false => [
+            (0o500, 0o555),
+            (0o744, 0o755),
+            (0o775, 0o775),
+            (0o4755, 0o755),
+        ],
+    };
+    for n in 0..4 {
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut stood = Vec::new();
+        for name in pin.files.keys() {
+            write_member(&dir, name, b"the member");
+            set_mode(&dir.join(name), modes(name)[n].0);
+            stood.push(mode_and_inode(&dir.join(name)).1);
+        }
+        let opens = n != 2;
+        for again in [false, true] {
+            let mut said = Vec::new();
+            let mut say = |l: &str| said.push(l.to_owned());
+            let made =
+                industry_host::adapter::place_program(&l, &pin, None, None, &mut say).unwrap();
+            for (name, inode) in pin.files.keys().zip(&stood) {
+                let (mode, now) = mode_and_inode(&dir.join(name));
+                let (was, want) = modes(name)[n];
+                assert_eq!(mode, want, "{name} of mode {was:o} has {mode:o}");
+                assert_eq!(now, *inode, "{name} was put again");
+            }
+            let opened = |name: &String| {
+                format!(
+                    "{}: its mode is put right for the adapter hosts",
+                    dir.join(name).display()
+                )
+            };
+            let want: Vec<String> = match opens && !again {
+                true => pin.files.keys().map(opened).collect(),
+                false => Vec::new(),
+            };
+            assert_eq!(said, want);
+            assert_eq!(
+                made,
+                opens && !again,
+                "the hosts are told of a change alone"
+            );
+        }
+    }
+}
+
+/// No mode is changed in a folder that is not the pin's, nor through a link:
+/// a file with other bytes, a file beside the pinned ones, a link at a
+/// member's place, and a link at the folder's.
+#[test]
+fn no_mode_is_opened_on_what_is_not_the_pins() {
+    let d = testing::TestDir::new("industry-adapter-not-the-pins");
+    let pin = law_pin(b"the member");
+    let first = pin.files.keys().next().unwrap().clone();
+    for what in [
+        "other bytes",
+        "one more",
+        "a linked member",
+        "a linked folder",
+    ] {
+        let root = d.join(what.replace(' ', "-"));
+        let l = Layout::under(&root);
+        let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+        let elsewhere = root.join("elsewhere");
+        let stands = if what == "a linked folder" {
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+            &elsewhere
+        } else {
+            &dir
+        };
+        for name in pin.files.keys() {
+            write_member(stands, name, b"the member");
+        }
+        let mut files: Vec<_> = pin.files.keys().map(|n| stands.join(n)).collect();
+        match what {
+            "other bytes" => std::fs::write(dir.join(&first), "another").unwrap(),
+            "one more" => {
+                write_member(&dir, "libexec/more", b"more");
+                files.push(dir.join("libexec/more"));
+            }
+            "a linked member" => {
+                write_member(&elsewhere, "file", b"the member");
+                std::fs::remove_file(dir.join(&first)).unwrap();
+                std::os::unix::fs::symlink(elsewhere.join("file"), dir.join(&first)).unwrap();
+                files.retain(|f| *f != dir.join(&first));
+                files.push(elsewhere.join("file"));
+            }
+            _ => {}
+        }
+        files.iter().for_each(|f| set_mode(f, 0o500));
+        // With no source here, a folder that is not taken is not put again.
+        let mut said = Vec::new();
+        let mut say = |l: &str| said.push(l.to_owned());
+        let made = industry_host::adapter::place_program(&l, &pin, None, None, &mut say).unwrap();
+        assert!(!made, "{what}: {said:?}");
+        for f in &files {
+            let mode = mode_and_inode(f).0;
+            assert_eq!(mode, 0o500, "{what}: {} has {mode:o}", f.display());
+        }
+        assert!(
+            said.iter().all(|l| l.contains("no adapter files here yet")),
+            "{what}: {said:?}"
+        );
     }
 }
 

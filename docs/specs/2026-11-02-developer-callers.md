@@ -152,13 +152,12 @@ With the answer `names`, `init` adds one site to the Caddyfile:
 ```
 http://gateway.<suffix> {
     reverse_proxy <[gateway] listen> {
-        flush_interval -1
     }
 }
 ```
 
-`flush_interval -1` sends a streamed answer on as it comes, as the factories'
-clients already get it from the gateway directly. Caddy binds the bridge's
+Caddy sends a stream of events on as it comes, and ends the call to the gateway
+when the caller leaves before the answer has begun. Caddy binds the bridge's
 address only, as it does for every name, so the site is reached over the tailnet
 through the host's advertised route and from nowhere else. Plain HTTP, as for
 the dashboards: no authority signs a name under a made-up suffix, and the
@@ -262,7 +261,8 @@ said in words instead.
 - Totals: the pure function's new cases, and the migration from version 1 with
   rows in it, keeping every total.
 - Caddyfile: the site is there with `names` and a person, and absent without
-  either; `flush_interval -1` is in it.
+  either. With a real Caddy, a stream's events arrive one by one, and a caller
+  that leaves before the answer begins ends the call to the gateway.
 - Page: the endpoint list from settings with and without `[chat] url`; the
   factory page splits the factory's and local work and names no other factory.
 - On a host, from a laptop on the tailnet: a streamed call through

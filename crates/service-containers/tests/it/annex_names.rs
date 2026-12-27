@@ -5,7 +5,7 @@
 use std::net::Ipv4Addr;
 
 use crate::common::Fake;
-use crate::workshop::{KEPT, line_of};
+use crate::workshop::{KEPT, has_all_of_now, line_of};
 use provision::layout::{Layout, Loaded};
 use provision::{Nic, Presence, Service, Target};
 use service_containers::names::{Annex, Split, caddyfile_of, caddyfile_split, caddyfile_with};
@@ -935,6 +935,7 @@ struct Caddy {
     child: std::process::Child,
     http: u16,
     up: bool,
+    _nobody: testing::Port,
 }
 
 impl Caddy {
@@ -957,6 +958,10 @@ impl Caddy {
             }
         }
         assert!(!text.contains("name workshop.incus"), "{text}");
+        // No other name of a container is found: nobody answers there.
+        let nobody = testing::Port::hold();
+        let resolver = format!("resolvers 127.0.0.1:{}\n", nobody.number());
+        text = text.replace("resolvers 127.0.0.1:53\n", &resolver);
         let dir = testing::TestDir::new("real-caddy");
         let at = dir.join("Caddyfile");
         std::fs::write(&at, &text).unwrap();
@@ -980,6 +985,7 @@ impl Caddy {
             child,
             http,
             up,
+            _nobody: nobody,
         }
     }
 
@@ -1008,14 +1014,17 @@ fn cuts_off() -> u16 {
                     head.contains(&format!("{CALLER_WORD}: {KEPT}\r\n")),
                     "{head}"
                 );
-                if head.starts_with("get /cut ") {
-                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nabc");
+                let begins = format!("HTTP/1.1 200 OK\r\nx-answer: {ANSWERS}\r\n");
+                if head.starts_with("get /cut/") {
+                    let cut = format!("{begins}content-length: 1000\r\n\r\nabc");
+                    let _ = stream.write_all(cut.as_bytes());
                 }
-                if head.starts_with("get /events ") {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
-                          transfer-encoding: chunked\r\n\r\n",
+                if head.starts_with("get /events/") {
+                    let stream_of = format!(
+                        "{begins}content-type: text/event-stream\r\n\
+                         transfer-encoding: chunked\r\n\r\n"
                     );
+                    let _ = stream.write_all(stream_of.as_bytes());
                     while stream.write_all(b"3\r\n:\n\n\r\n").is_ok() {
                         std::thread::sleep(std::time::Duration::from_millis(20));
                     }
@@ -1026,12 +1035,31 @@ fn cuts_off() -> u16 {
     port
 }
 
-/// No line of a real Caddy has the word: not where an answer is cut off, where a
-/// visitor leaves a stream or where nobody answers, and not at the level
-/// `debug`, which an operator may put into the file. The other headers stay in
-/// its lines. Without the file's `log` the word is there, so the law sees it.
+/// Made-up values: of headers of a request, of its path and its query, and of a
+/// header of the answer ([`cuts_off`]).
+const ANSWERS: &str = "madeupanswer1";
+const HEADERS: [(&str, &str); 7] = [
+    ("x-made-up", "madeupvalue2"),
+    ("x-made-up-too", "madeupvalue3"),
+    ("x-made-up-as-well", "madeupvalue4"),
+    ("authorization", "Bearer madeupbearer5"),
+    ("cookie", "s=madeupcookie6"),
+    ("referer", "http://made.example/?code=madeupreferer7"),
+    ("x-a-name-nobody-knows", "madeupnew8"),
+];
+const PATH: &str = "madeuppath9";
+const QUERY: &str = "code=madeupcode10&state=madeupstate11";
+
+/// No line of a real Caddy has a header of a request or an answer, whatever its
+/// name, or the address behind the host: not where the site is down or not found,
+/// where an answer is cut off, where a visitor leaves a stream and where Caddy
+/// refuses the call, not where the file has `debug` too, and not in the lines of a `log`
+/// that somebody puts into each site. What failed, at which host and by which
+/// method is there, and a line of no request comes whole. Without the file's
+/// `log` each value is there that Caddy does not hide by itself, so the law sees
+/// them.
 #[test]
-fn a_real_caddy_writes_the_word_in_no_line() {
+fn a_real_caddy_writes_no_header_and_no_address_behind_the_host() {
     let Some(real) = looked_for() else {
         return;
     };
@@ -1039,31 +1067,247 @@ fn a_real_caddy_writes_the_word_in_no_line() {
     let ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
     let ours = split_file_under(&s, ip, &["memo"], "away", "tehas");
     let debug = ours.replacen("    admin off\n", "    admin off\n    debug\n", 1);
+    let each = debug.replace("    import compress\n", "    import compress\n    log\n");
     // The file's own log ends where its block does.
-    let without = match debug.split_once("    log {\n") {
+    let without = match each.split_once("    log {\n") {
         Some((before, log)) => format!("{before}{}", log.split_once("\n    }\n").unwrap().1),
-        None => debug.clone(),
+        None => each.clone(),
     };
-    for (text, has) in [(&ours, false), (&debug, false), (&without, true)] {
-        let caddy = Caddy::start(&real, text, cuts_off(), cuts_off());
-        if caddy.up {
-            for path in ["cut", "none", "events"] {
-                let url = format!("http://127.0.0.1:{}/{path}", caddy.http);
-                std::process::Command::new("curl")
-                    .args(["-q", "-s", "-o", "/dev/null", "--max-time", "1"])
-                    .args(["--interface", "127.0.1.1", "-H", "Host: industry.tehas"])
-                    .args(["-H", "X-Other: stays", &url])
-                    .status()
-                    .expect("curl runs");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(500));
+    for (what, text) in [
+        ("ours", &ours),
+        ("debug", &debug),
+        ("a log of each site", &each),
+        ("without", &without),
+    ] {
+        let log = failed_calls(&real, text);
+        let seen = |made: &&str| log.contains(*made);
+        let hidden = ["madeupbearer5", "madeupcookie6"];
+        let made = HEADERS.map(|(_, value)| value.rsplit([' ', '=']).next().unwrap());
+        let more = [KEPT, ANSWERS, PATH, "madeupcode10", "madeupstate11"];
+        let made: Vec<&str> = made.into_iter().chain(more).collect();
+        if what == "without" {
+            let not: Vec<_> = made.iter().filter(|made| !seen(made)).collect();
+            assert_eq!(not, hidden.iter().collect::<Vec<_>>(), "{log}");
+            continue;
         }
-        let up = caddy.up;
-        let log = caddy.stop();
-        assert!(up, "{log}");
-        assert!(log.contains("X-Other"), "{log}");
-        assert_eq!(log.contains(KEPT), has, "{log}");
+        let has: Vec<_> = made.iter().filter(|made| seen(made)).collect();
+        assert!(has.is_empty(), "{what}: the log has {has:?}: {log}");
+
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{what}: {e}: {l}")))
+            .collect();
+        for line in &lines {
+            for field in ["uri", "headers", "resp_headers"] {
+                let there = [&line[field], &line["request"][field]];
+                assert!(there.iter().all(|v| v.is_null()), "{what}: {field}: {line}");
+            }
+        }
+        let line = |says: &str| {
+            let line = lines
+                .iter()
+                .find(|l| l["msg"].as_str().is_some_and(|m| m.contains(says)));
+            line.unwrap_or_else(|| panic!("{what}: no line says {says:?}: {log}"))
+        };
+        for (says, host, status) in [
+            ("connection refused", "industry.tehas", 502),
+            ("no upstreams available", "acme-web.tehas", 503),
+        ] {
+            let line = line(says);
+            let request = &line["request"];
+            assert_eq!(request["host"], host, "{what}: {line}");
+            assert_eq!(request["method"], "GET", "{what}: {line}");
+            assert_eq!(request["remote_ip"], "127.0.1.1", "{what}: {line}");
+            assert_eq!(line["status"], status, "{what}: {line}");
+        }
+        let cut = line("aborting with incomplete response");
+        assert!(cut["error"].is_string(), "{what}: {cut}");
+        let of_none = line("failed getting dynamic upstreams");
+        assert!(of_none["request"].is_null(), "{what}: {of_none}");
+        assert_eq!(of_none["level"], "error", "{what}: {of_none}");
+        assert_eq!(of_none["logger"], "http.handlers.reverse_proxy", "{what}");
+        assert!(of_none["ts"].is_number(), "{what}: {of_none}");
+        let error = of_none["error"].as_str().unwrap_or_default();
+        assert!(error.contains("acme-web.incus"), "{what}: {of_none}");
+        if what == "debug" {
+            line("rewrote request");
+            assert!(line("upstream roundtrip")["upstream"].is_string());
+        }
+        if what == "a log of each site" {
+            let refused = |l: &&serde_json::Value| l["status"] == 403;
+            let refused = lines.iter().find(refused).expect("the refused call");
+            assert_eq!(refused["request"]["host"], "industry.tehas", "{refused}");
+        }
     }
+}
+
+/// One call to the gateway's site through a real Caddy, as the caller and the
+/// gateway's stand-in each hold it.
+struct ThroughCaddy {
+    caddy: Caddy,
+    caller: std::net::TcpStream,
+    gateway: std::net::TcpStream,
+}
+
+/// A caller asks for a stream at the gateway's site of the file that industry
+/// writes, and the call has come to the gateway's stand-in.
+fn call_through(real: &testing::RealCaddy) -> ThroughCaddy {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let sites = Sites {
+        gateway: Some(listener.local_addr().unwrap()),
+        ..Sites::default()
+    };
+    let text = caddyfile_of("tehas", "127.0.0.1".parse().unwrap(), PREFIX, &sites);
+    let caddy = Caddy::start(real, &text, 9, 9);
+    assert!(caddy.up, "{}", caddy.stop());
+    let mut caller = std::net::TcpStream::connect(("127.0.0.1", caddy.http)).unwrap();
+    let body = r#"{"model":"chat","stream":true}"#;
+    let ask = format!(
+        "POST /main/v1/chat/completions HTTP/1.1\r\nhost: gateway.tehas\r\n\
+         content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    caller.write_all(ask.as_bytes()).unwrap();
+    let (mut gateway, _) = listener.accept().unwrap();
+    for end in [&caller, &gateway] {
+        end.set_read_timeout(Some(CADDYS_TIME)).unwrap();
+    }
+    let mut asked = Vec::new();
+    while !asked.ends_with(b"}") {
+        let mut part = [0; 4096];
+        let n = gateway.read(&mut part).unwrap();
+        assert!(n > 0, "{}", String::from_utf8_lossy(&asked));
+        asked.extend_from_slice(&part[..n]);
+    }
+    ThroughCaddy {
+        caddy,
+        caller,
+        gateway,
+    }
+}
+
+/// How long a real Caddy has for what it does at once.
+const CADDYS_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[test]
+fn a_real_caddy_ends_the_call_at_the_gateway_when_the_caller_leaves() {
+    use std::io::Read;
+    let Some(real) = looked_for() else {
+        return;
+    };
+    let mut through = call_through(&real);
+    drop(through.caller);
+    let end = through.gateway.read(&mut [0; 1]);
+    through.caddy.stop();
+    let ended = match &end {
+        Ok(n) => *n == 0,
+        Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+    };
+    assert!(ended, "the call goes on without its caller: {end:?}");
+}
+
+/// Each event is with the caller before the gateway sends the next one.
+#[test]
+fn a_real_caddy_passes_the_gateways_events_on_one_by_one() {
+    use std::io::{Read, Write};
+    let Some(real) = looked_for() else {
+        return;
+    };
+    let mut through = call_through(&real);
+    let mut send = |text: &str| through.gateway.write_all(text.as_bytes()).unwrap();
+    send(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+         transfer-encoding: chunked\r\n\r\n",
+    );
+    let mut got = String::new();
+    let mut late = None;
+    for event in ["data: one\n\n", "data: two\n\n", "data: three\n\n"] {
+        send(&format!("{:x}\r\n{event}\r\n", event.len()));
+        while late.is_none() && !got.contains(event) {
+            let mut part = [0; 4096];
+            match through.caller.read(&mut part) {
+                Ok(n) if n > 0 => got.push_str(&String::from_utf8_lossy(&part[..n])),
+                other => late = Some(format!("{event:?} did not come by itself: {other:?}")),
+            }
+        }
+    }
+    through.caddy.stop();
+    assert_eq!(late, None, "{got}");
+}
+
+/// What a real Caddy with the file `text` writes of calls that fail, each with
+/// [`HEADERS`], [`PATH`] and [`QUERY`].
+fn failed_calls(real: &testing::RealCaddy, text: &str) -> String {
+    let down = testing::Port::hold();
+    let caddy = Caddy::start(real, text, cuts_off(), down.number());
+    if caddy.up {
+        for (from, host, path) in [
+            ("127.0.1.1", "industry", "annex/memo"),
+            ("127.0.1.1", "acme-web", "page"),
+            ("127.0.1.1", "acme-web", "health"),
+            ("127.0.1.1", "industry", "cut"),
+            ("127.0.1.1", "industry", "none"),
+            ("127.0.1.1", "industry", "events"),
+            ("127.0.0.77", "industry", "refused"),
+            ("127.0.1.1", "no.site.of", "none"),
+        ] {
+            let made = match path {
+                "health" => format!("{path}?{QUERY}"),
+                _ => format!("{path}/{PATH}?{QUERY}"),
+            };
+            call(&caddy, from, host, &made);
+        }
+    }
+    all_it_wrote(caddy)
+}
+
+/// One call with [`HEADERS`].
+fn call(caddy: &Caddy, from: &str, host: &str, path: &str) {
+    let mut curl = std::process::Command::new("curl");
+    curl.args(["-q", "-s", "-o", "/dev/null", "--max-time", "1"])
+        .args(["--interface", from, "-H", &format!("Host: {host}.tehas")])
+        .arg(format!("http://127.0.0.1:{}/{path}", caddy.http));
+    for (name, value) in HEADERS {
+        curl.args(["-H", &format!("{name}: {value}")]);
+    }
+    curl.status().expect("curl runs");
+}
+
+/// What `caddy` wrote until a moment after its last call.
+fn all_it_wrote(caddy: Caddy) -> String {
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let up = caddy.up;
+    let log = caddy.stop();
+    assert!(up, "{log}");
+    log
+}
+
+/// A host without a workshop has the same log: a failed call to the gateway's
+/// name leaves its host there, and no header and no address behind the host.
+#[test]
+fn a_real_caddy_without_a_workshop_writes_no_more_of_a_call_to_the_gateway() {
+    let ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
+    let down = testing::Port::hold();
+    let sites = Sites {
+        gateway: Some(down.at()),
+        ..Sites::default()
+    };
+    let text = caddyfile_of("tehas", ip, PREFIX, &sites);
+    if let Some(real) = looked_for() {
+        let caddy = Caddy::start(&real, &text, 0, 0);
+        if caddy.up {
+            call(&caddy, "127.0.1.1", "gateway", &format!("{PATH}?{QUERY}"));
+        }
+        let log = all_it_wrote(caddy);
+        assert!(log.contains("connection refused"), "{log}");
+        assert!(log.contains(r#""host":"gateway.tehas""#), "{log}");
+        let made = HEADERS.map(|(_, value)| value);
+        for made in made.iter().chain(&[PATH, QUERY]) {
+            assert!(!log.contains(made), "the log has {made}: {log}");
+        }
+    }
+    assert!(has_all_of_now(&text), "{text}");
 }
 
 fn sent_where_the_file_says(real: &testing::RealCaddy, suffix: &str) {

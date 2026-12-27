@@ -60,9 +60,19 @@ const ISSUE_DIGITS_MAX: usize = 20;
 /// unreachable, so the pool loop moves on instead of waiting for the OS's own
 /// TCP timeout, which is minutes.
 pub const CONNECT: Duration = Duration::from_secs(5);
-/// How long to wait for the answer's headers. The body, once it has begun, is not
-/// bounded: a long stream is not the gateway's problem.
-pub const HEAD: Duration = Duration::from_secs(30);
+/// How long a call may wait for its answer's headers, however many servers are
+/// asked. The body, once it has begun, is not bounded: a long stream is not the
+/// gateway's problem. The gateway ends a call before its caller does, so the
+/// caller reads why: a factory's client and the workshop's relay leave at 120 s.
+pub const HEAD: Duration = Duration::from_secs(110);
+/// The same for a model's turn asked for without a stream: a model server
+/// sends its headers when the whole answer is ready. Millwright leaves at 30
+/// minutes.
+const WHOLE: Duration = Duration::from_secs(29 * 60);
+/// How long one server of a pool has for the head of its list of models, and
+/// again for the list: each is asked in turn, and one that hangs holds up the
+/// others' lists.
+const LIST: Duration = Duration::from_secs(30);
 
 /// The connections to one model server that are kept idle for the next call.
 /// One in use is never closed for it: a connection past this many idle is
@@ -414,7 +424,7 @@ impl Gateway {
                 continue;
             };
             let Ok(Ok(resp)) =
-                tokio::time::timeout(HEAD, self.client_of(server).request(out)).await
+                tokio::time::timeout(LIST, self.client_of(server).request(out)).await
             else {
                 continue;
             };
@@ -422,7 +432,7 @@ impl Gateway {
                 continue;
             }
             let body = match tokio::time::timeout(
-                HEAD,
+                LIST,
                 Limited::new(resp.into_body(), USAGE_READ_MAX).collect(),
             )
             .await

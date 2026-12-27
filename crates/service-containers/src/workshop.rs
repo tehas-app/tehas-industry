@@ -46,10 +46,11 @@ use std::path::{Path, PathBuf};
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
+use crate::annex_key;
 use crate::fence::{self, Fenced};
 use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
-pub use alone::{Alone, Keys, TURN, WAITS, alone, in_turn, lock_file};
+pub use alone::{Alone, Keys, Renew, TURN, WAITS, alone, in_turn, lock_file};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
 pub(crate) use program::served_now;
@@ -548,14 +549,16 @@ fn dir_of(owner: &str, path: &str, mode: &str) -> Built<Step> {
 /// the same way.
 pub const PUT_SH: &str = provision::PUT_SH;
 
-/// A file of `owner` on the host, written from the step's input by
-/// [`PUT_SH`].
-pub(crate) fn host_put(name: &str, path: &str, owner: &str, mode: &str) -> Step {
+/// `text` as a file of `owner` on the host, written by [`PUT_SH`], which has
+/// it from the step's input and is told its length.
+pub(crate) fn host_put(name: &str, path: &str, owner: &str, mode: &str, text: String) -> Step {
+    let len = text.len().to_string();
     Step::new(
         name,
         "sh",
-        strings(&["-c", PUT_SH, "put", path, owner, mode]),
+        strings(&["-c", PUT_SH, "put", path, owner, mode, &len]),
     )
+    .input(text)
 }
 
 fn put(p: &Put) -> Built<Step> {
@@ -1138,8 +1141,8 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
                 &new,
                 "root:root",
                 "0440",
-            )
-            .input(rules),
+                rules,
+            ),
             Step::new(
                 "check the gate's sudoers rule",
                 "visudo",
@@ -1169,15 +1172,13 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
     );
     let want = gate_keys(&c.gate_command, &f.gate_public);
     if f.gate_keys != want {
-        steps.push(
-            host_put(
-                "let the gate's key run the gate, and nothing else",
-                &keys,
-                "root:root",
-                "0644",
-            )
-            .input(want),
-        );
+        steps.push(host_put(
+            "let the gate's key run the gate, and nothing else",
+            &keys,
+            "root:root",
+            "0644",
+            want,
+        ));
     }
     if f.industry_keys.lines().any(is_gate_line) {
         // sed keeps the file's owner and mode, and every other key.
@@ -1282,8 +1283,16 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
                 &["chown", "-R", "root:root", "--", &at],
             )?,
             exec(
-                "keep the adapter hosts' program read only",
-                &["chmod", "-R", "a-w", &at],
+                "let every row's user read the adapter hosts' program, and nobody write in it",
+                &["chmod", "-R", "a+rX,a-w,ug-s", &at],
+            )?,
+            // What is no data is a program, as the host's own folder has it.
+            exec(
+                "let every row's user start the programs in it",
+                &[
+                    "find", &at, "-type", "f", "!", "-name", "*.wasm", "!", "-name", "*.json",
+                    "-exec", "chmod", "a+x", "{}", "+",
+                ],
             )?,
         ]);
     }
@@ -2341,26 +2350,33 @@ pub fn create_served_by<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let mut cleared = program::Cleared::default();
-    create_all(served_by, r, host, &mut cleared, say).map_err(|stop| {
-        if !(cleared.stopped && workshop_is_down(r)) {
-            return stop;
+    let mut on_the_way = false;
+    create_all(served_by, r, host, &mut cleared, &mut on_the_way, say).map_err(|stop| {
+        let mut also = String::new();
+        if on_the_way {
+            also.push_str(&format!("\n{}", annex_key::ON_THE_WAY));
         }
-        let stopped =
-            "the workshop is stopped until a run of industry workshop create goes through";
+        if cleared.stopped && workshop_is_down(r) {
+            also.push_str(
+                "\nthe workshop is stopped until a run of industry workshop create goes through",
+            );
+        }
         match stop {
-            Stop::Settings(e) => Stop::Settings(format!("{e}\n{stopped}")),
-            Stop::Failed(e) => Stop::Failed(format!("{e}\n{stopped}")),
+            Stop::Settings(e) => Stop::Settings(format!("{e}{also}")),
+            Stop::Failed(e) => Stop::Failed(format!("{e}{also}")),
         }
     })
 }
 
 /// The run of [`create_served_by`]. `cleared` says whether it stopped the
-/// workshop on the way.
+/// workshop on the way, and `on_the_way` whether the secrets have a new key of
+/// Obeya's that the workshop is not known to have started with.
 fn create_all<R: Runner>(
     served_by: ServedBy,
     r: &R,
     host: &FromHost<'_>,
     cleared: &mut program::Cleared,
+    on_the_way: &mut bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let FromHost {
@@ -2583,6 +2599,7 @@ fn create_all<R: Runner>(
     let until_the_stop = if turns { ServedBy::Workshop } else { served_by };
     let word = names_served_by(until_the_stop, r, l, loaded, true, say)?;
     let lacks_word = word.as_ref().is_some_and(|w| w.lacks);
+    let lacks_mark = word.as_ref().is_some_and(|w| !w.key_marked);
     c.puts.extend(word.map(|w| Put {
         path: format!("{SECRETS}/{}", settings::bridge::CALLER_WORD),
         owner: USER.to_owned(),
@@ -2654,6 +2671,15 @@ fn create_all<R: Runner>(
         let text = fence::hosts_with(r, bridge.into(), &own).map_err(Stop::Failed)?;
         c.puts.push(mills::shown_file(mill, mills::HOSTS, text));
     }
+    // Caddy has run with its files of now since the names were written.
+    let mut obeyas = annex_key::of(&tokens);
+    if lacks_mark && annex_key::is_there(r, s).map_err(Stop::Failed)? {
+        let new = annex_key::make_anew(l, keys, obeyas.as_deref(), on_the_way, say)?;
+        for p in c.puts.iter_mut().filter(|p| annex_key::is_at(&p.path)) {
+            p.text = format!("{new}\n");
+        }
+        obeyas = Some(new);
+    }
     let digest = digest(&c).map_err(Stop::Failed)?;
     if applied.as_deref() == Some(digest.as_str()) && sign_in_in_secrets(r)? {
         say("workshop's secrets hold a sign-in file that belongs in root's folder");
@@ -2688,6 +2714,28 @@ fn create_all<R: Runner>(
         // before does not say that it started on these.
         applied = None;
     }
+    // The socket alone is started where its unit is there: the workshop and the
+    // sessions of every other factory go on.
+    let mut deaf = Vec::new();
+    if applied.as_deref() == Some(digest.as_str()) {
+        deaf = mills::deaf(r, &mills).map_err(Stop::Failed)?;
+        let users: Vec<String> = deaf.iter().map(Mill::user).collect();
+        let whole = mills::open(r, &users).map_err(Stop::Failed)?.len() == users.len();
+        let cure = match whole {
+            true => "its socket is started",
+            false => "a unit is not there, so all is applied again",
+        };
+        for mill in &deaf {
+            let factory = &mill.factory;
+            say(&format!(
+                "the chat of {factory} does not listen for its sessions: {cure}"
+            ));
+        }
+        if !whole {
+            applied = None;
+            deaf.clear();
+        }
+    }
     let found = Found {
         gate_public: public,
         gate_keys: gate_keys_now,
@@ -2709,9 +2757,11 @@ fn create_all<R: Runner>(
     // the machine's own order: a row no longer spoken for is taken down and
     // cleared, a new row is enabled and started, and a row whose unit
     // changed under a host that stands is restarted. Empty when the machine
-    // stands no rows, and on a run that changed nothing.
+    // stands no rows, and on a run that changed nothing. The sockets that do
+    // not listen come after them, as in a run that writes.
     let mut hosts = adapter.gone;
     hosts.extend(adapter.starts);
+    hosts.extend(mills::listen(&deaf).map_err(Stop::Failed)?);
     let steps = workshop_steps(&c, &found, hosts).map_err(Stop::Failed)?;
     // Before any of those steps, since they take away the folder the keys were in
     // before, and carry the records of 2.1.
@@ -2741,9 +2791,25 @@ fn create_all<R: Runner>(
     run_steps(r, &steps, say).map_err(|why| {
         Stop::Failed(program::with_last_words(r, mills::no_chat_yet(&mills, why)))
     })?;
+    // The workshop goes by the key of now from here on, whether Obeya has it
+    // yet or not.
+    let mark = match std::mem::take(on_the_way) {
+        true => crate::names::mark_the_key(r, l, say).map_err(annex_key::no_mark),
+        false => Ok(()),
+    };
+    let given = match obeyas {
+        Some(key) => annex_key::give(r, l, s, &key, say),
+        None => Ok(()),
+    };
     // After the restart: until then a workshop of 2.1 may run, which reads
     // its client secret when it starts.
-    take_earlier(r, say).map_err(Stop::Failed)
+    let taken = take_earlier(r, say);
+    let failed = [mark, given, taken].into_iter().filter_map(Result::err);
+    let failed: Vec<String> = failed.collect();
+    match failed.is_empty() {
+        true => Ok(()),
+        false => Err(Stop::Failed(failed.join("\n"))),
+    }
 }
 
 /// Caddy's names written again from the settings, so a site the settings

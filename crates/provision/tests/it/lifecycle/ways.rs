@@ -29,7 +29,7 @@ pub(super) struct Now {
     /// The next update or setup ends between the link and the programs.
     pub(super) halfway: bool,
     /// The newest release that is out; empty for the one it runs.
-    newest: String,
+    pub(super) newest: String,
     /// The factory's `factory.toml` as it is committed in the checkout.
     committed: String,
 }
@@ -220,13 +220,13 @@ pub(super) fn factory(behind: bool, from: &str, to: &str, toml: &str) -> (Fake, 
     (f, d, state)
 }
 
-fn merge(f: &Fake, d: &Dirs) {
+pub(super) fn merge(f: &Fake, d: &Dirs) {
     let state = f.state.lock().unwrap().clone().unwrap();
     state.0.lock().unwrap().committed = d.factory();
 }
 
 /// `tag` in the factory's `factory.toml`.
-fn set_tag(d: &mut Dirs, tag: &str) {
+pub(super) fn set_tag(d: &mut Dirs, tag: &str) {
     let was = d.factory();
     let line = was.lines().find(|l| l.starts_with("tag = ")).unwrap();
     let file = d.repo.join("factories/a/factory.toml");

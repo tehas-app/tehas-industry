@@ -14,11 +14,15 @@ use ring::signature::KeyPair as _;
 use serde_json::json;
 use service_containers::obeya;
 use service_containers::workshop::{self, ANNEX_VIEW_SET, ANNEX_VIEWS, SERVED_BY, ServedBy, Stop};
-use service_containers::{AnnexPair, annex_clear_view, annex_names_problems, annex_releases};
+use service_containers::{
+    ANNEX_ANSWER_RETRIES, AnnexPair, annex_clear_view, annex_names_problems, annex_releases,
+};
 use settings::view::Obeya;
 use settings::view::{ObeyaNames, Sites};
 use tehas_ports::fake::World as CodeWorld;
 use tehas_ports::{Actor, Scope};
+
+mod slow_start;
 
 const APP_KEY: &str = common::APP_KEY;
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
@@ -35,10 +39,10 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/
 const OBEYA_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/obeya");
 const GATEWAY_KEY: &str = common::GATEWAY_KEY;
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";
-const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
+pub(crate) const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
                          CapBnd:\t0000000000000000\n";
 /// Obeya's fixed address on the example's bridge, the third fixed one.
-const ADDRESS: &str = "192.0.2.252";
+pub(crate) const ADDRESS: &str = "192.0.2.252";
 /// The release the fixtures above were signed for, which the settings name:
 /// industry names no Obeya release, so any tag whose declaration fits runs,
 /// and the fixtures' key has no secret half left to sign another tag with.
@@ -127,7 +131,7 @@ fn obeya_fixture(name: &str) -> Vec<u8> {
 /// Answers a command line that holds every part of a key, the key with the
 /// most text first; anything else exits 0.
 /// A host whose code host has Obeya's private repository.
-fn fake() -> Fake {
+pub(crate) fn fake() -> Fake {
     Fake::new(Some((
         SPEC.repo,
         CodeWorld::new().named(SPEC.repo).private(),
@@ -349,6 +353,7 @@ fn run_listing(f: &Fake, w: &World, listed: &[&str]) -> Result<Vec<String>, Stop
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
             plugin_list: &listed,
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |l: &str| {
@@ -387,6 +392,40 @@ fn applied_digest(w: &World) -> String {
 /// What is said of a tarball that passed both checks.
 fn checked_line(tarball: &str) -> String {
     format!("{tarball}: signed with Obeya's key, and the hash its .sha256 names")
+}
+
+/// The release of these tests in the settings `repo` of another suite's host.
+pub(crate) fn pins_the_release(l: &provision::layout::Layout, repo: &Path) {
+    let key = TestKey::new().public_text();
+    std::fs::write(repo.join("obeya-minisign.pub"), key).unwrap();
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let head = "\n[annex.obeya.release]";
+    let (_, release) = OBEYA.split_once(head).unwrap();
+    std::fs::write(toml, format!("{text}{head}{release}")).unwrap();
+    roots_above(l);
+}
+
+/// `annex apply obeya` of [`pins_the_release`] on `f`, where a slow Obeya is
+/// asked once.
+pub(crate) fn applies(
+    f: &Fake,
+    l: &provision::layout::Layout,
+    (repo, secrets): (&Path, &Path),
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let release = plugin_tarball(&room_files(ANNEX, VERSION));
+    fresh_made_at(f, TAG, &TestKey::new(), &release);
+    let text = std::fs::read_to_string(repo.join("industry.toml")).unwrap();
+    f.answer(&[clone_read().as_str()], 0, &text);
+    let loaded = provision::layout::load_settings(l, repo).unwrap_or_else(|p| panic!("{p}"));
+    let pair = AnnexPair {
+        industry_version: INDUSTRY_VERSION,
+        served_apis: SERVED,
+        plugin_list: &[],
+        answer_retries: 0,
+    };
+    annex_create(f, l, &loaded, secrets, pair, SPEC, say)
 }
 
 /// The good case: one regular file, its `.sha256` matching, its signature
@@ -1290,6 +1329,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
             plugin_list: &[],
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |_| {},
@@ -1326,6 +1366,7 @@ fn the_release_key_is_read_from_roots_copy() {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
             plugin_list: &[],
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |_| {},
@@ -1429,7 +1470,7 @@ fn no_secret_is_on_a_command_line() {
     let lines = f.adapter_lines();
     let key = lines
         .iter()
-        .find(|(argv, _)| argv.iter().any(|w| w == KEY_FILE))
+        .find(|(argv, given)| given.is_some() && argv.iter().any(|w| w == KEY_FILE))
         .unwrap_or_else(|| panic!("{lines:#?}"));
     assert!(key.1.is_some_and(|n| n > 0), "{key:?}");
     for (argv, _) in &lines {
@@ -1477,6 +1518,7 @@ fn the_config_has_the_specs_names_and_no_more() {
         industry_version: "9.8.7",
         served_apis: served,
         plugin_list: &[],
+        answer_retries: ANNEX_ANSWER_RETRIES,
     };
     let text = obeya::config_json(&w.obeya(), pair).unwrap_or_else(|e| panic!("{e:?}"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1531,6 +1573,7 @@ fn the_config_has_the_specs_names_and_no_more() {
             industry_version: "9.8.7",
             served_apis: served,
             plugin_list: &[],
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |_: &str| {},
@@ -1897,6 +1940,7 @@ fn the_samples_are_what_obeya_create_writes() {
         industry_version: INDUSTRY_VERSION,
         served_apis: SERVED_NOW,
         plugin_list: &[],
+        answer_retries: ANNEX_ANSWER_RETRIES,
     };
     let text = obeya::config_json(&w.obeya(), pair).unwrap_or_else(|e| panic!("{e:?}"));
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -3089,6 +3133,7 @@ fn a_refused_recheck_leaves_no_kept_vouched_set() {
             industry_version: INDUSTRY_VERSION,
             served_apis: &[],
             plugin_list: &[],
+            answer_retries: ANNEX_ANSWER_RETRIES,
         },
         SPEC,
         &mut |_| {},
@@ -3428,6 +3473,7 @@ fn an_apply_takes_the_names_after_the_container() {
         industry_version: INDUSTRY_VERSION,
         served_apis: SERVED,
         plugin_list: &[],
+        answer_retries: ANNEX_ANSWER_RETRIES,
     };
     annex_create(&f, &w.l, &w.loaded(), &w.secrets, pair, SPEC, &mut |line| {
         if line.contains("waiting for it") {

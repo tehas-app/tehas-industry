@@ -279,7 +279,8 @@ fn stamp_in_span(stamp: &str, at: &str) -> bool {
 /// What a request whose usage the gateway could not read costs a budget:
 /// about one agent turn's prompt. Its answer was cut off, said no usage or
 /// was too long to read, and its tokens were spent all the same, so it is
-/// not free (issue #1170).
+/// not free (issue #1170). Or its answer did not begin in time: whether a
+/// model spent tokens on it is not known, and it is counted as if one had.
 pub const UNKNOWN_REQUEST_TOKENS: u64 = 32_768;
 
 /// What the records say was spent, per factory and per pool, per day. A factory

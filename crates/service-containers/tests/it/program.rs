@@ -15,9 +15,9 @@ use service_containers::workshop::{
 use crate::common::Fake;
 use crate::common::fake::APPLIED_BEFORE;
 use crate::workshop::{
-    CADDYS, KEPT, NEVER_LOGGED, OTHER, WORKSHOPS, World, applied_is, apply, fake, fix_repo_answers,
-    fresh, full_world, host_answers, line_of, made, older_names, position, run, with_words,
-    written_on_the_host,
+    CADDYS, KEPT, LEFT_OUT, NEVER_LOGGED, OTHER, WORKSHOPS, World, applied_is, apply, fake,
+    fix_repo_answers, fresh, full_world, host_answers, line_of, made, older_names, position, run,
+    the_word_alone, with_words, written_on_the_host,
 };
 
 const APPLIED: &str = "/var/lib/industry-workshop.applied";
@@ -56,6 +56,17 @@ pub(crate) fn run_saying(
     w: &World,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
+    run_renewing(by, f, w, None, say)
+}
+
+/// [`run_saying`], on a host whose secrets the run can write by `renew`.
+pub(crate) fn run_renewing(
+    by: ServedBy,
+    f: &Fake,
+    w: &World,
+    renew: Option<&workshop::Renew<'_>>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
     let s = provision::layout::load_settings(&w.l, &w.repo).unwrap_or_else(|p| panic!("{p}"));
     let installed = w.installed.borrow();
     let skills = workshop::Skills {
@@ -64,11 +75,15 @@ pub(crate) fn run_saying(
     };
     let alone = workshop::alone(&w.l, "workshop create")?;
     let read = || provision::create::tokens(&w.secrets, &w.repo, settings::MILLWRIGHT);
+    let keys = workshop::Keys::under(&alone, &read);
     let host = FromHost {
         l: &w.l,
         loaded: &s,
         repo: &w.repo,
-        keys: workshop::Keys::under(&alone, &read),
+        keys: match renew {
+            Some(renew) => keys.renewed_by(renew),
+            None => keys,
+        },
         skills,
         new_gate_key: false,
     };
@@ -343,8 +358,10 @@ fn a_program_s_log_that_does_not_read_is_said() {
 /// shows no word.
 #[test]
 fn doctor_says_where_the_word_is_off() {
+    const ALL_AND_THE_WORD: &str = "does not leave out the headers of requests and answers and \
+        the address behind the host, and with them the word";
     let as_one = "count as one and share one part";
-    let cases: [(&str, &[&str]); 13] = [
+    let cases: [(&str, &[&str]); 16] = [
         ("all is well", &[]),
         (
             "no import",
@@ -369,10 +386,22 @@ fn doctor_says_where_the_word_is_off() {
             &["is not one as industry makes them", as_one],
         ),
         ("an older word", &["is to be made new"]),
-        ("a second log", &["does not leave out the word", "sudo rm "]),
-        ("no log", &["does not leave out the word", "sudo rm "]),
+        ("a second log", &[ALL_AND_THE_WORD, "sudo rm "]),
+        ("no log", &[ALL_AND_THE_WORD, "sudo rm "]),
         (
-            "a second log that leaves it out",
+            "a second log below one in comments",
+            &[ALL_AND_THE_WORD, "sudo rm "],
+        ),
+        (
+            "a log without the word alone",
+            &["does not leave out all of the headers of requests and answers and the address"],
+        ),
+        (
+            "a log with the address",
+            &["does not leave out all of the headers of requests and answers and the address"],
+        ),
+        (
+            "a second log that leaves all out",
             &["no record that Caddy started"],
         ),
         (
@@ -407,7 +436,6 @@ fn doctor_says_where_the_word_is_off() {
             assert!(text.contains(from), "{case}: {text}");
             std::fs::write(&caddyfile, text.replacen(from, to, 1)).unwrap();
         };
-        let filter = "request>headers>X-Industry-Caller-Word delete";
         match case {
             "all is well" | "two words" | "no word there" | "a short word there"
             | "a run cut short" => (),
@@ -423,11 +451,27 @@ fn doctor_says_where_the_word_is_off() {
                 std::fs::write(&word, older).unwrap();
             }
             "a second log" => edit("{\n", "{\n    log mine {\n        output stderr\n    }\n"),
-            "no log" => edit(filter, ""),
-            "a second log that leaves it out" => edit(
+            "a second log below one in comments" => edit(
+                "\n    }\n}\n",
+                "\n    }\n    # log old {\n    # }\n    log mine {\n        output stderr\n    }\n}\n",
+            ),
+            "no log" => {
+                let text = std::fs::read_to_string(&caddyfile).unwrap();
+                let from = text.find("    log {\n").unwrap();
+                let to = from + text[from..].find("\n    }\n").unwrap() + "\n    }\n".len();
+                let text = format!("{}{}", &text[..from], &text[to..]);
+                std::fs::write(&caddyfile, text).unwrap();
+            }
+            "a log without the word alone" => {
+                let text = std::fs::read_to_string(&caddyfile).unwrap();
+                std::fs::write(&caddyfile, the_word_alone(&text)).unwrap();
+            }
+            "a log with the address" => edit("request>uri delete", ""),
+            "a second log that leaves all out" => edit(
                 "{\n",
                 &format!(
-                    "{{\n    log mine {{\n        format filter {{\n            {filter}\n        }}\n    }}\n"
+                    "{{\n    log mine {{\n        format filter {{\n            {}\n        }}\n    }}\n",
+                    LEFT_OUT.join("\n            ")
                 ),
             ),
             "Caddy not started" => std::fs::remove_file(w.l.caddy_started()).unwrap(),
@@ -445,9 +489,22 @@ fn doctor_says_where_the_word_is_off() {
             "{said}"
         );
         assert!(!said.contains(KEPT) && !said.contains(OTHER), "{said}");
+        // Whose word no log had, keeps it.
+        let keeps = ["a log without the word alone", "a log with the address"];
+        assert!(
+            !keeps.contains(&case) || !said.contains("sudo rm"),
+            "{said}"
+        );
         f.there(Service::Workshop, Presence::Stopped);
         let stopped = service_containers::names::word_off(&f, &w.l, &s.settings);
-        assert_eq!(stopped, None, "{case}: a container that does not run");
+        // Then the log alone is looked at.
+        let of_a_log = words.iter().any(|words| words.contains("leave out"));
+        assert_eq!(stopped.is_some(), of_a_log, "{case}: {stopped:?}");
+        let stopped = stopped.unwrap_or_default();
+        assert!(
+            !of_a_log || stopped.contains("does not leave out all of the headers"),
+            "{case}: {stopped}"
+        );
     }
 }
 

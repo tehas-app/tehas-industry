@@ -11,13 +11,13 @@ use std::time::Duration;
 use super::{
     ASK_BOUND, Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Limits, MachineHost,
-    MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Owner,
-    Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, Said,
-    Secret, Sent, Service, Size, Status, Target, UserName, Version, Who,
+    MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool,
+    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, Said, Secret,
+    Sent, Service, Size, Status, Target, UserName, Version, Who,
 };
 use super::{
     DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND,
-    RESIZE_BOUND, USER_PUT_BOUND, WriteBound,
+    RESIZE_BOUND, WriteBound, put_bound,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -204,11 +204,11 @@ fn at_its_bound(f: Fault, run: &Run) -> Fault {
     }
 }
 
-/// A put of a user's file that gets no answer names its own bound, as the
+/// A put that gets no answer names its own bound, when it has one, as the
 /// adapter's does.
-fn put_at_its_bound(f: Fault, to: &PutFile) -> Fault {
-    match (f, &to.owner) {
-        (Fault::NoAnswer { op, .. }, Owner::User(_)) => bounded_no_answer(op, USER_PUT_BOUND),
+fn put_at_its_bound(f: Fault, t: &Target, to: &PutFile) -> Fault {
+    match (f, put_bound(t, &to.owner)) {
+        (Fault::NoAnswer { op, .. }, Some(b)) => bounded_no_answer(op, b),
         (f, _) => f,
     }
 }
@@ -997,7 +997,7 @@ impl Machines for FakeMachines {
             ));
             Ok(())
         })
-        .map_err(|f| put_at_its_bound(f, to))
+        .map_err(|f| put_at_its_bound(f, t, to))
     }
 
     fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {

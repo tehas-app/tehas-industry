@@ -120,6 +120,7 @@ fn a_file_is_put_from_its_body_which_no_step_shows() {
     let p = Port(FakeMachines::new());
     p.0.machine(&obeya(), Presence::Running);
     let to = PutFile {
+        alone: false,
         path: provision::GuestPath::new("/etc/tehas-obeya/key.env").unwrap(),
         owner: Owner::Group(UserName::new("obeya").unwrap()),
         mode: Mode::new(0o640).unwrap(),
@@ -179,6 +180,7 @@ fn a_put_on_a_container_that_is_not_there_fails_in_the_step_s_words() {
         ON,
         MachineAct::Put {
             to: PutFile {
+                alone: false,
                 path: provision::GuestPath::new("/k").unwrap(),
                 owner: Owner::Root,
                 mode: Mode::new(0o600).unwrap(),

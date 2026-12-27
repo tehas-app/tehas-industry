@@ -723,6 +723,58 @@ fn a_query_the_gateway_does_not_take_is_said_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A question the industry does not know is told in its own words from the
+/// call that met it, and from no other: the next call's failure is its own.
+#[test]
+fn a_question_the_industry_does_not_know_is_told_for_the_call_that_met_it() {
+    use tehas_adapter_api::caller::{said, said_briefly, unknown_query};
+    let (dir, listener) = listening("unknown", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let gone = Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent: Sent::Maybe,
+    };
+    let other = gone.clone();
+    let answer = std::thread::spawn(move || {
+        let mut peek = || {
+            conn.call(
+                Port::Tickets,
+                "peek",
+                Vec::new(),
+                None,
+                None,
+                &mut refused(),
+            )
+            .expect("the call returns");
+            let told = (unknown_query(&other), said(&other), said_briefly(&other));
+            assert_eq!(said(&Outcome::Forbidden), Outcome::Forbidden.line());
+            told
+        };
+        [peek(), peek()]
+    });
+    let end = vec![
+        ("outcome", Item::Text("unavailable".into())),
+        ("why", Item::Text("unreachable".into())),
+        ("sent", Item::Text("maybe".into())),
+    ];
+    let mut met = end.clone();
+    met.push(("cause", Item::Text(tehas_ports::UNKNOWN_QUERY.into())));
+    for end in [met, end] {
+        let frame = host.recv();
+        host.end_outcome(frame.call, end);
+    }
+    let brief = "industry does not know the question";
+    assert_eq!(
+        answer.join().expect("two answers"),
+        [
+            (true, tehas_ports::UNKNOWN_QUERY, brief),
+            (false, gone.line(), gone.line())
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_passed_deadline_stops_the_call_before_a_frame_is_sent() {
     // The ports' deadline law on the plugin as on the built-in adapter:

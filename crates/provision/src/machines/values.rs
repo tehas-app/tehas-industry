@@ -53,6 +53,11 @@ pub struct GuestFile {
     pub path: GuestPath,
     pub owner: Option<Owner>,
     pub mode: Option<Mode>,
+    /// As [`Run::alone`], for a user's file.
+    pub alone: bool,
+    /// Not written while a `tehas setup` is at work
+    /// ([`OfSetup::After`]).
+    pub after_setup: bool,
 }
 
 /// Where a file put from a body goes, whose it is and its mode, both of
@@ -62,6 +67,8 @@ pub struct PutFile {
     pub path: GuestPath,
     pub owner: Owner,
     pub mode: Mode,
+    /// As [`Run::alone`].
+    pub alone: bool,
 }
 
 /// A machine's size: CPUs and memory, each at least 1.
@@ -346,6 +353,16 @@ pub enum Keep {
     Stream,
 }
 
+/// How a run stands to a `tehas setup` in the same machine, which may outlive
+/// the command that began it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfSetup {
+    /// It is one: as long as it runs itself, no other one begins.
+    Is,
+    /// It is refused while one is at work, and does nothing then.
+    After,
+}
+
 /// One command in a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
@@ -359,6 +376,10 @@ pub struct Run {
     /// is sent a TERM, then killed [`GUEST_KILL_AFTER`] later, and reads as
     /// [`super::Ended::GuestLimit`].
     pub guest_limit: Option<Duration>,
+    /// It waits in the machine for the end of any other such step of the same
+    /// user, one whose caller on the host is gone among them.
+    pub alone: bool,
+    pub setup: Option<OfSetup>,
     pub keep: Keep,
 }
 
@@ -374,6 +395,8 @@ impl Run {
             stdin: None,
             within: Bound::Within(within),
             guest_limit: None,
+            alone: false,
+            setup: None,
             keep: Keep::FirstLine,
         }
     }

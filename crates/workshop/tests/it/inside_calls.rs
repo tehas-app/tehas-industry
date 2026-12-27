@@ -27,7 +27,7 @@ use crate::support::FACTORY;
 /// The Interface's tag that [`every_call`] was written from. When the pin
 /// moves, look which calls its client has gained or lost, and bring
 /// `every_call` and [`NOT_SERVED`] up to it with this.
-const CLIENT: &str = "v2.3.0-beta.1";
+const CLIENT: &str = "v2.3.0-beta.2";
 
 /// The calls of the client that the router does not answer yet, by the
 /// client's name of each, and the ticket each waits for.
@@ -117,6 +117,7 @@ async fn every_call() -> Vec<Asked> {
         "30 annexes" => i.annexes(c);
         "32 public" => i.public(PublicRequest::new(Method::GET, FACTORY_SITE, "/host/bridge.json"));
         "33 relay" => i.relay(relayed, c);
+        "34 held" => i.held(f, c);
     }
     all
 }

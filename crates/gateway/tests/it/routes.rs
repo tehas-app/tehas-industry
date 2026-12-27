@@ -1019,7 +1019,7 @@ async fn a_server_that_hangs_up_before_any_head_answers_as_it_does() {
 
 #[tokio::test(start_paused = true)]
 async fn a_server_that_never_sends_a_head_answers_as_it_does() {
-    // The head limit is 30 seconds of the runtime's clock, which runs
+    // The head limit is 29 minutes of the runtime's clock, which runs
     // fast here: the call, the stalled server and the test are the only
     // work the paused runtime has, so the clock reaches the limit while
     // all three wait. While the connect is still pending the nearest

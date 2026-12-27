@@ -65,10 +65,11 @@ impl Record {
 pub enum Tokens {
     /// As the server reported them.
     Counted(Usage),
-    /// An answer that should have said and did not, or was cut off. Not zero.
+    /// An answer that should have said and did not, was cut off, or did not
+    /// begin in time. Not zero.
     Unknown {
-        /// Why the usage could not be read. Absent in lines an older gateway
-        /// wrote.
+        /// Why the usage could not be read. Absent for an answer that did
+        /// not begin in time, and in lines an older gateway wrote.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<Unread>,
     },

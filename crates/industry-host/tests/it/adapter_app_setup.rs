@@ -193,6 +193,8 @@ struct Fake {
     /// address to reach: nothing it is asked leaves the machine.
     shut: Option<industry_host::adapter::Pin>,
     shown: Vec<String>,
+    /// systemd has no unit file of any unit.
+    no_units: bool,
 }
 
 impl Default for Fake {
@@ -219,6 +221,7 @@ impl Default for Fake {
             real: false,
             shut: None,
             shown: Vec::new(),
+            no_units: false,
         }
     }
 }
@@ -306,8 +309,14 @@ impl Runner for Fake {
                 Some(text) => stdout = text.clone().into_bytes(),
                 None => status = 1,
             },
+            ("systemctl", "show") if self.no_units => stdout = b"not-found\n".to_vec(),
+            ("systemctl", "try-restart") if self.no_units => status = 1,
             ("test", "-e") if !lock(&self.stored).contains_key(&file(1)) => status = 1,
             ("rm", "-f") => drop(lock(&self.stored).remove(&file(2))),
+            ("mv", "-f") if status == 0 => {
+                let text = lock(&self.stored).remove(&file(3)).unwrap();
+                self.store(&file(4), &text);
+            }
             _ => {}
         }
         Ok(Output {
@@ -492,6 +501,24 @@ fn setup_by(
     (done, said)
 }
 
+/// The setup with `then` told each line as it is said.
+fn setup_and(
+    r: &Fake,
+    l: &Layout,
+    o: &Options,
+    p: &mut impl Prompt,
+    then: impl Fn(&str),
+) -> (Result<Done, Stop>, Vec<String>) {
+    let mut said = Vec::new();
+    let done = on(r, l, |on| {
+        industry_host::adapter_app_setup(on, o, p, &mut ticks(), &mut |m| {
+            then(m);
+            said.push(m.to_owned());
+        })
+    });
+    (done, said)
+}
+
 fn setup(r: &Fake, l: &Layout, o: &Options, p: &mut impl Prompt) -> (Result<Done, Stop>, String) {
     setup_by(r, l, o, p, &mut ticks())
 }
@@ -520,6 +547,9 @@ impl Prompt for Meanwhile<'_> {
     }
 
     fn hidden(&mut self, question: &str) -> Result<String, String> {
+        if question.starts_with(self.at) {
+            (self.then)();
+        }
         self.person.hidden(question)
     }
 
@@ -1277,6 +1307,447 @@ fn setup_takes_an_existing_app() {
     assert_eq!(r.writes(), 0);
 }
 
+/// The options that give the app the example's settings name a new key.
+fn replacing(root: &testing::TestDir) -> Options {
+    let mut o = taking(root);
+    o.existing.as_mut().unwrap().0 = 123456;
+    o
+}
+
+/// A host whose layer holds that app's key of before.
+fn with_an_old_key() -> Fake {
+    Fake::holding(LAYER, &format!("{}=b2xk\n", settings::ADAPTER_APP_KEY))
+}
+
+/// The units restarted on `r`, in order.
+fn restarted(r: &Fake) -> Vec<String> {
+    let calls = lock(&r.calls);
+    let units = calls
+        .iter()
+        .filter_map(|(line, _)| line.strip_prefix("systemctl try-restart "));
+    units.map(str::to_owned).collect()
+}
+
+/// Whether the gateway's mark and the loop's stand.
+fn marked(l: &Layout) -> [bool; 2] {
+    [l.gateway_stale(), l.loop_stale()].map(|mark| mark.exists())
+}
+
+const READERS: [&str; 2] = ["industry-gateway.service", "industry-loop.service"];
+
+#[test]
+fn a_replaced_key_restarts_the_units_that_read_it_and_says_so() {
+    let (root, l) = host();
+    let r = with_an_old_key();
+    let (done, all) = setup(&r, &l, &replacing(&root), &mut Never);
+    assert_eq!(done, Ok(Done::Taken(123456)));
+    assert_eq!(r.kept(LAYER, settings::ADAPTER_APP_KEY), Some(b64(KEY)));
+    assert_eq!(restarted(&r), READERS, "{all}");
+    let line = "restarted with the app's key as it is now: industry-gateway.service and \
+                industry-loop.service. A factory may hold a copy of the old key";
+    assert!(all.contains(line), "{all}");
+    let calls = lock(&r.calls);
+    let at = |text: &str| calls.iter().position(|(line, _)| line.contains(text));
+    assert!(
+        at("mv -f") < at("try-restart"),
+        "restarted before the write"
+    );
+    assert!(at("industry-factory-create-*").is_some(), "{calls:?}");
+}
+
+/// The check of the app is said all the same, and the mark has the next init
+/// restart the units.
+#[test]
+fn a_restart_that_fails_after_the_key_is_written_leaves_the_marks_and_keeps_the_old_key() {
+    for unit in READERS {
+        let (root, l) = host();
+        let r = with_an_old_key();
+        r.fail(&format!("try-restart {unit}"));
+        let (done, all) = setup(&r, &l, &replacing(&root), &mut Never);
+        let why = done.expect_err("the restart failed").to_string();
+        assert!(why.contains(&format!("{unit} did not restart")), "{why}");
+        assert!(why.contains("do not delete the old key yet"), "{why}");
+        assert!(why.contains("Run sudo industry init"), "{why}");
+        assert!(!all.contains("restarted with the app's key"), "{all}");
+        assert_eq!(marked(&l), [true, true], "after {unit}");
+        assert!(!r.asked("app").is_empty(), "the app is checked");
+    }
+}
+
+/// The command ends between the write and the restart: right after the write,
+/// and right before the restart where an init took the marks from before the
+/// write.
+#[test]
+fn a_kill_between_the_write_and_the_restart_leaves_the_marks() {
+    let (root, l) = host();
+    let o = replacing(&root);
+    for (dies_at, taken) in [
+        ("INDUSTRY_ADAPTER_APP_KEY: written", false),
+        ("whether a create or an upgrade", true),
+    ] {
+        let r = with_an_old_key();
+        r.fail("list-units");
+        let ends = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            on(&r, &l, |on| {
+                let say = &mut |m: &str| {
+                    if taken && m.starts_with("to read it: ") {
+                        std::fs::remove_file(l.gateway_stale()).unwrap();
+                        std::fs::remove_file(l.loop_stale()).unwrap();
+                    }
+                    assert!(!m.starts_with(dies_at), "killed");
+                };
+                industry_host::adapter_app_setup(on, &o, &mut Never, &mut ticks(), say)
+            })
+        }));
+        assert!(ends.is_err(), "it was not killed");
+        assert_eq!(restarted(&r), [""; 0]);
+        assert_eq!(r.kept(LAYER, settings::ADAPTER_APP_KEY), Some(b64(KEY)));
+        assert_eq!(marked(&l), [true, true], "the first marks taken: {taken}");
+        let _ = std::fs::remove_file(l.gateway_stale());
+        let _ = std::fs::remove_file(l.loop_stale());
+    }
+}
+
+/// The settings name another app: its gateway works, so no init before the merge
+/// restarts it with the new app's key.
+#[test]
+fn the_key_of_another_app_than_the_settings_name_leaves_no_mark() {
+    let (root, l, h) = crate::host_init::ready();
+    let init = || industry_host::init::run(&h, &l, None, Some(answers()), &mut Never, &mut |_| {});
+    init().unwrap();
+    let r = with_an_old_key();
+    let (done, said) = setup_and(&r, &l, &taking(&root), &mut Never, |_| {
+        assert_eq!(marked(&l), [false, false], "a mark while it runs");
+    });
+    assert_eq!(done, Ok(Done::Taken(5452597)));
+    assert_eq!(r.kept(LAYER, settings::ADAPTER_APP_KEY), Some(b64(KEY)));
+    assert_eq!(restarted(&r), [""; 0], "{said:?}");
+    let last = said.last().unwrap();
+    for part in [
+        "the settings name another app",
+        "run sudo systemctl restart industry-gateway industry-loop",
+        "the old app's key must not be deleted",
+    ] {
+        assert!(last.contains(part), "{last}");
+    }
+    assert!(
+        !said.join("\n").contains("acts as the app once"),
+        "{said:?}"
+    );
+    crate::host_init::restarts(&h);
+    init().unwrap();
+    assert_eq!(
+        crate::host_init::restarts(&h),
+        (0, 0),
+        "init before the merge"
+    );
+}
+
+/// The settings name no app: nothing restarts, and the marks are for the init
+/// after the merge. The old app is spoken of where there can be one.
+#[test]
+fn the_key_of_the_first_app_waits_for_the_init_after_the_merge() {
+    for (r, old) in [(Fake::default(), false), (with_an_old_key(), true)] {
+        let (root, l) = new_host();
+        let (done, said) = setup_and(&r, &l, &taking(&root), &mut Never, |_| {});
+        assert_eq!(done, Ok(Done::Taken(5452597)));
+        assert_eq!(restarted(&r), [""; 0], "{said:?}");
+        assert_eq!(marked(&l), [true, true]);
+        let last = said.last().unwrap();
+        let line = "run sudo industry init, which restarts the gateway and the loop";
+        assert!(last.contains(line), "{last}");
+        assert_eq!(last.contains("delete the old app's key"), old, "{last}");
+    }
+}
+
+/// `mark` cannot be made: a folder stands in its place.
+fn in_the_way(mark: &Path) {
+    let _ = std::fs::remove_file(mark);
+    std::fs::create_dir_all(mark).unwrap();
+}
+
+const NO_MARK: &str = "the file that has sudo industry init restart the gateway and the loop \
+                       could not be made (";
+
+/// The site gives a new app's key once: it is written though no mark can be,
+/// and the last words name the reason and the way without one, also where the
+/// app is never installed.
+#[test]
+fn a_mark_that_cannot_be_made_does_not_cost_the_key() {
+    for pending in [0, usize::MAX] {
+        let (_root, l) = new_host();
+        in_the_way(&l.gateway_stale());
+        let r = Fake::default();
+        *lock(&r.net.pending) = pending;
+        let (done, _) = setup(&r, &l, &Options::default(), &mut pastes(CODE));
+        assert_eq!(r.kept(LAYER, settings::ADAPTER_APP_KEY), Some(b64(KEY)));
+        let why = done.expect_err("no mark").to_string();
+        let last = why.lines().last().unwrap();
+        assert!(last.contains(NO_MARK), "{why}");
+        let run = "run sudo industry init and then sudo systemctl restart industry-gateway";
+        assert!(last.contains(run), "{why}");
+        assert_eq!(why.contains("not installed after ten minutes"), pending > 0);
+    }
+}
+
+/// The marks after the write fail alone. Where the units restarted, that is said
+/// and is no fault; where one did not, the way out needs no mark.
+#[test]
+fn a_mark_that_fails_after_the_write_is_said() {
+    for restarts in [true, false] {
+        let (root, l) = host();
+        let r = with_an_old_key();
+        if !restarts {
+            r.fail("try-restart industry-loop.service");
+        }
+        let (done, said) = setup_and(&r, &l, &replacing(&root), &mut Never, |m| {
+            if m.starts_with("to read it: ") {
+                in_the_way(&l.loop_stale());
+            }
+        });
+        let all = said.join("\n");
+        if restarts {
+            assert_eq!(done, Ok(Done::Taken(123456)));
+            let line = said.iter().find(|m| m.starts_with(NO_MARK));
+            let line = line.unwrap_or_else(|| panic!("the mark is not spoken of: {all}"));
+            assert!(line.contains("nothing is left to do for it"), "{line}");
+            assert!(said.last().unwrap().starts_with("restarted with"), "{all}");
+        } else {
+            let why = done.expect_err("the loop did not restart").to_string();
+            assert!(why.contains(NO_MARK), "{why}");
+            assert!(
+                why.contains("Run sudo systemctl restart industry-gateway"),
+                "{why}"
+            );
+            assert!(!why.contains("Run sudo industry init"), "{why}");
+        }
+    }
+}
+
+/// The check of the app fails after a restart that failed: both are told, and
+/// what to do about the units comes last.
+#[test]
+fn a_restart_that_failed_is_told_after_a_check_that_failed() {
+    let (root, l) = host();
+    let r = with_an_old_key();
+    r.fail("try-restart industry-gateway.service");
+    let (done, _) = setup_and(&r, &l, &replacing(&root), &mut Never, |m| {
+        if m.starts_with("took the app") {
+            r.fail("systemd-creds decrypt");
+        }
+    });
+    let why = done.unwrap_err().to_string();
+    let told: Vec<&str> = why.lines().collect();
+    assert!(told.len() > 1, "the check is not told: {why}");
+    let last = told.last().unwrap();
+    assert!(
+        last.contains("industry-gateway.service did not restart"),
+        "{why}"
+    );
+    assert!(last.contains("do not delete the old key yet"), "{why}");
+}
+
+/// A person may break the check off, so what the units need is said before it
+/// begins: the restart after the merge for another app than the settings name,
+/// and the reason where a unit of this one did not restart.
+#[test]
+fn what_the_units_need_is_said_before_the_check() {
+    let took: fn(&testing::TestDir) -> Options = taking;
+    for (options, needs) in [
+        (
+            took,
+            "run sudo systemctl restart industry-gateway industry-loop",
+        ),
+        (replacing, "industry-gateway.service did not restart"),
+    ] {
+        let (root, l) = host();
+        let r = with_an_old_key();
+        r.fail("try-restart industry-gateway.service");
+        let (_, said) = setup_and(&r, &l, &options(&root), &mut Never, |_| {});
+        let check = said.iter().position(|m| m.starts_with("the app: "));
+        let before = said[..check.expect("the check's report")].join("\n");
+        assert!(
+            before.contains(needs),
+            "not said before the check: {before}"
+        );
+    }
+}
+
+#[test]
+fn units_that_are_not_installed_are_not_said_to_be_restarted() {
+    let (root, l) = host();
+    let r = Fake {
+        no_units: true,
+        ..Fake::default()
+    };
+    let (done, said) = setup_and(&r, &l, &replacing(&root), &mut Never, |_| {});
+    assert_eq!(done, Ok(Done::Taken(123456)));
+    assert!(!said.join("\n").contains("restarted with"), "{said:?}");
+    let last = said.last().unwrap();
+    assert!(
+        last.contains("sudo industry init starts them with the app's key"),
+        "{last}"
+    );
+}
+
+/// No unit of the host reads a factory's own layer: its machine has a copy.
+#[test]
+fn a_factorys_replaced_key_restarts_nothing_and_says_where_the_old_one_is() {
+    let (root, l) = host();
+    own_app(&l);
+    let layer = "acme-web.env";
+    let r = Fake::holding(layer, &format!("{}=b2xk\n", settings::FACTORY_APP_KEY));
+    let o = Options {
+        factory: Some("acme-web".to_owned()),
+        ..taking(&root)
+    };
+    let (done, all) = setup(&r, &l, &o, &mut Never);
+    assert_eq!(done, Ok(Done::Taken(5452597)));
+    assert_eq!(restarted(&r), [""; 0]);
+    assert_eq!(marked(&l), [false, false]);
+    let line = "a machine that acme-web has keeps the app's key it was given";
+    assert!(all.contains(line), "{all}");
+}
+
+/// What a person types of the app's client while the pair changes in the layer
+/// is not written; the app's key is. A line of the layer that may be a value is
+/// not shown.
+#[test]
+fn an_existing_apps_client_is_written_as_a_pair_or_not_at_all() {
+    let (id, secret) = (settings::ADAPTER_CLIENT_ID, settings::ADAPTER_CLIENT_SECRET);
+    let (root, l) = new_host();
+    workshop_at(&l, "https://industry.example.org");
+    let r = Fake::holding(LAYER, "bWFkZXVwMQ==\nbWFkZXVwMg=two words\n");
+    let mut person = Script::default();
+    person
+        .hidden
+        .extend(["typed-id", "typed"].map(str::to_owned));
+    let mut p = Meanwhile {
+        person,
+        at: secret,
+        then: Box::new(|| r.store(LAYER, &format!("bWFkZXVwMQ==\n{id}=theirs\n"))),
+    };
+    let (done, said) = setup(&r, &l, &taking(&root), &mut p);
+    assert_eq!(done, Ok(Done::Taken(5452597)));
+    assert_eq!(r.kept(LAYER, settings::ADAPTER_APP_KEY), Some(b64(KEY)));
+    assert_eq!(r.kept(LAYER, secret), None, "{said}");
+    assert_eq!(r.kept(LAYER, id).as_deref(), Some("theirs"));
+    let line = format!("what was typed for {id} and {secret} is not written");
+    assert!(said.contains(&line), "{said}");
+    let asked: Vec<String> = lock(&r.calls).iter().map(|(l, _)| l.clone()).collect();
+    assert!(!format!("{said}\n{asked:?}").contains("bWFkZXVw"), "{said}");
+}
+
+/// The layer is another change's for minutes while an app is made: the setup
+/// says each minute for whom it waits and what goes when it is broken off, and
+/// then writes the key, its ID and its secret beside what that change wrote.
+#[test]
+fn a_made_apps_key_waits_for_the_layer_without_an_end() {
+    let (_root, l) = new_host();
+    let r = Fake::default();
+    let at = l
+        .names_lock()
+        .with_file_name(format!("industry-secrets-{LAYER}.lock"));
+    let held = std::cell::RefCell::new(None);
+    let mut p = Meanwhile {
+        person: pastes(CODE),
+        at: "The address",
+        then: Box::new(|| {
+            held.replace(Some(files::Lock::new().take_as(&at, "industry").unwrap()));
+        }),
+    };
+    let mut waits = Vec::new();
+    let (done, waited) = files::paused(|| {
+        on(&r, &l, |on| {
+            let say = &mut |m: &str| {
+                if m.starts_with("waiting for the change") {
+                    waits.push(m.to_owned());
+                }
+                if waits.len() == 4 && held.borrow().is_some() {
+                    r.store(LAYER, "OTHER=o\n");
+                    held.take();
+                }
+            };
+            let clock = &mut ticks();
+            industry_host::adapter_app_setup(on, &Options::default(), &mut p, clock, say)
+        })
+    });
+    assert_eq!(done, Ok(Done::Made(9)));
+    let line = format!(
+        "waiting for the change at work on {LAYER}: industry, process {}. The site gives the new \
+         app's key once, and it is not kept yet: breaking this off loses it",
+        std::process::id()
+    );
+    assert_eq!(waits, vec![line; 4]);
+    assert_eq!(waited, Duration::from_secs(180));
+    let kept = |name| r.kept(LAYER, name);
+    assert_eq!(
+        kept("OTHER").as_deref(),
+        Some("o"),
+        "the other change is lost"
+    );
+    assert_eq!(kept(settings::ADAPTER_APP_KEY), Some(b64(KEY)));
+    assert_eq!(kept(settings::ADAPTER_CLIENT_ID).as_deref(), Some(CLIENT));
+    assert_eq!(
+        kept(settings::ADAPTER_CLIENT_SECRET).as_deref(),
+        Some(SECRET)
+    );
+}
+
+/// The key of an app that is taken waits as long, and says what a break leaves
+/// out.
+#[test]
+fn a_taken_apps_key_waits_for_the_layer_without_an_end() {
+    let (root, l) = new_host();
+    let r = Fake::default();
+    let at = l
+        .names_lock()
+        .with_file_name(format!("industry-secrets-{LAYER}.lock"));
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let mut held = Some(files::Lock::new().take_as(&at, "industry").unwrap());
+    let mut waits = 0;
+    let (done, _) = files::paused(|| {
+        on(&r, &l, |on| {
+            let say = &mut |m: &str| {
+                let end = "The app's key is written once that has ended: breaking this off leaves \
+                           it out";
+                waits += usize::from(m.starts_with("waiting for the change") && m.ends_with(end));
+                if waits == 4 {
+                    held.take();
+                }
+            };
+            industry_host::adapter_app_setup(on, &taking(&root), &mut Never, &mut ticks(), say)
+        })
+    });
+    assert_eq!((done, waits), (Ok(Done::Taken(5452597)), 4));
+    assert_eq!(r.kept(LAYER, settings::ADAPTER_APP_KEY), Some(b64(KEY)));
+}
+
+/// A lock that this host cannot give is found out before the code is spent.
+#[test]
+fn a_layer_that_cannot_be_locked_stops_before_the_code_is_spent() {
+    let (_root, l) = new_host();
+    let r = Fake::default();
+    let at = l
+        .names_lock()
+        .with_file_name(format!("industry-secrets-{LAYER}.lock"));
+    let done = meanwhile(&r, &l, CODE, || {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&at);
+        std::os::unix::fs::symlink("elsewhere", &at).unwrap();
+    });
+    let why = done.unwrap_err().to_string();
+    assert!(
+        why.contains("industry-secrets-industry.env.lock: not a file"),
+        "{why}"
+    );
+    assert!(
+        why.contains("the code was not sent, so it is not spent"),
+        "{why}"
+    );
+    assert_eq!(r.asked("made").len(), 0);
+}
+
 /// A host with no bridge yet.
 fn init_host() -> common::Host {
     let h = common::Host::default();
@@ -1345,6 +1816,8 @@ fn the_settings_phase_reads_the_secrets_wizards_repositories_from_roots_copy() {
     let (_, said) = phase(&r, &l, &mut p);
     let all = said.join("\n");
     assert!(all.contains("took the app example-org-industry"), "{all}");
+    assert_eq!(restarted(&r), [""; 0], "init's own setup restarts nothing");
+    assert_eq!(marked(&l), [true, true], "for the init after the merge");
     assert!(
         !all.contains("other-org/planted"),
         "the checkout was read after the copy: {all}"
@@ -1673,7 +2146,7 @@ fn secrets_that_cannot_be_written_stop_it_before_any_page() {
     }
     // What was tried is taken away again, and what was there stands.
     let r = Fake::holding(LAYER, "A=b\n");
-    let l = Layout::under(Path::new("/nowhere"));
+    let (_root, l) = host();
     industry_host::creds::probe_write(&r, &l, LAYER).unwrap();
     let stored = lock(&r.stored).clone();
     let only = HashMap::from([(LAYER.to_owned(), "A=b\n".to_owned())]);

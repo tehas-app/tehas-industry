@@ -22,13 +22,14 @@ use queue::ticket::{self, Ticket};
 use serde_json::{Value, json};
 use site::param;
 use tehas_ports::{
-    ALL_MAX, Account, AccountId, AccountKind, Actor, At, Body, Bound, CloseReason, Item,
-    MarkerEdit, NewTicket, Outcome, PersonKey, Priority, Realm, Revision, Scope, Sent, Site,
-    Standing as Rank, Step, Unread, WorkItem,
+    ALL_MAX, Account, AccountId, AccountKind, Actor, At, Body, Bound, CloseReason, Comment,
+    Happened, Item, MarkerEdit, NewTicket, Outcome, PersonKey, Priority, Realm, Revision, Scope,
+    Sent, Site, Standing as Rank, Step, Unread, WorkItem,
 };
 use workshop_sync::ticket_chat;
 
 use crate::web::ticket_port::{self, Pressed};
+use crate::web::whose;
 use workshop_auth::{Person, Served};
 use workshop_sync::open_work::{Speaker, outcome_clause, split_repo};
 use workshop_sync::{Filed, Store};
@@ -666,8 +667,8 @@ struct Seen {
     ticket: Ticket,
     has_pr: bool,
     cycle_started: bool,
-    /// Each comment's author and body, oldest first.
-    comments: Vec<(String, String)>,
+    /// The author and body of each comment made since the last close.
+    comments: Vec<(Option<Account>, String)>,
 }
 
 /// Reads the ticket as the App, as the board reads it, once `standing`
@@ -707,6 +708,13 @@ fn seen_of(item: &WorkItem) -> Seen {
     let d = &item.ticket.digest;
     let hold = workshop_sync::open_work::hold_of(item).map(|(h, _)| h);
     let now = ticket::read(&d.marks, &[], false, hold.as_ref());
+    // Only an open ticket can be withdrawn, so each close in its history was
+    // followed by an opening. A comment of the second of a close, or one beside
+    // a close of no known time, is not known to be later.
+    let closes = item.ticket.history.items.iter();
+    let closes = closes.filter(|e| matches!(e.what, Happened::Closed { .. }));
+    let closes: Vec<Option<At>> = closes.map(|e| e.at).collect();
+    let since = |c: &Comment| closes.iter().all(|at| at.is_some_and(|at| c.created > at));
     Seen {
         open: ticket_chat::is_open(item),
         author: d.author.clone(),
@@ -721,15 +729,8 @@ fn seen_of(item: &WorkItem) -> Seen {
             .ticket_comments()
             .items
             .iter()
-            .map(|c| {
-                (
-                    c.author
-                        .as_ref()
-                        .map_or("", |a| a.login.as_str())
-                        .to_owned(),
-                    c.body.clone(),
-                )
-            })
+            .filter(|c| since(c))
+            .map(|c| (c.author.clone(), c.body.clone()))
             .collect(),
     }
 }
@@ -745,9 +746,12 @@ fn cycle_started(item: &WorkItem) -> bool {
     ticket::CYCLE
         .iter()
         .any(|l| item.ticket.digest.marks.contains(l))
-        || item.ticket.history.items.iter().any(
-            |e| matches!(&e.what, tehas_ports::Happened::Marked(m) if ticket::CYCLE.contains(m)),
-        )
+        || item
+            .ticket
+            .history
+            .items
+            .iter()
+            .any(|e| matches!(&e.what, Happened::Marked(m) if ticket::CYCLE.contains(m)))
 }
 
 /// Whether `person` may withdraw the issue and change it, as the ticket page
@@ -1157,6 +1161,15 @@ async fn target(
     Ok((factory.to_owned(), n, t, s))
 }
 
+/// Whether `note` begins as the note of a withdrawal does, whoever's it is.
+fn is_withdrawal(note: &str) -> bool {
+    let named = note.strip_prefix("Withdrawn by ");
+    let login = named
+        .and_then(|n| n.split_once(':'))
+        .map(|(login, _)| login);
+    login.is_some_and(|l| !l.is_empty() && !l.contains(char::is_whitespace))
+}
+
 async fn withdraw(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let reason = match reason_of(text(v, "reason").unwrap_or("")) {
         Ok(r) => r,
@@ -1188,12 +1201,17 @@ async fn withdraw(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
             "it is being worked on, so it cannot be withdrawn. Hold it instead.",
         );
     }
-    // A retry after a close that failed finds its comment already there.
+    // A retry after a close that failed finds its comment already there, under
+    // the login the person had then.
     let mine = format!("Withdrawn by {}:", person.login);
-    let commented = t
-        .comments
-        .iter()
-        .any(|(by, b)| by.eq_ignore_ascii_case(&person.login) && b.starts_with(&mine));
+    let who = whose(person);
+    let commented =
+        t.comments
+            .iter()
+            .any(|(by, b)| match ticket_chat::by_number(by.as_ref(), who) {
+                Some(theirs) => theirs && is_withdrawal(b),
+                None => ticket_chat::by_login(by.as_ref(), who) && b.starts_with(&mine),
+            });
     let mut step = Step::default();
     if !commented {
         step.note = Some(format!("{mine} {reason}"));
@@ -1406,6 +1424,35 @@ mod tests {
         }
         assert!(!filed_by(None, &seven), "a deleted account");
         assert!(!filed_by(None, &person("")), "neither is known");
+    }
+
+    /// The latest close is the one with the latest time, wherever the history
+    /// has it.
+    #[test]
+    fn a_comment_counts_after_the_latest_close_in_any_order() {
+        use tehas_ports::fake::{FakeSite, World};
+        let closed = || Happened::Closed {
+            reason: CloseReason::NotPlanned,
+            closer: None,
+        };
+        let world = World::new().ticket(9, |t| {
+            t.event(closed(), None, Some(At::new(10)))
+                .event(closed(), None, Some(At::new(30)))
+                .note(1, "person-1", At::new(20), "Between.")
+                .note(2, "person-1", At::new(31), "After.")
+        });
+        let mut item = FakeSite::new(&world)
+            .board(&Actor::Ours(Scope::Read), callers::WORKSHOP_PAGE)
+            .unwrap()
+            .work_item(&world.key(9), &crate::web::page_ask())
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(item.ticket.history.items.len(), 2);
+            let counted = seen_of(&item).comments;
+            let counted: Vec<_> = counted.iter().map(|(_, body)| body.as_str()).collect();
+            assert_eq!(counted, ["After."], "{:?}", item.ticket.history);
+            item.ticket.history.items.reverse();
+        }
     }
 
     /// The factory of the presses below.

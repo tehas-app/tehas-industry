@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use settings::{Settings, envfile};
 
 use super::HostRunner;
-use super::adapter_app_setup::{self, On, Options, RealClock};
+use super::adapter_app_setup::{self, On, Options, RealClock, SIGN_IN, SignIn};
 use super::creds;
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
@@ -251,11 +251,25 @@ pub fn new_key() -> Result<String, String> {
     Ok(key)
 }
 
-fn mark_stale(path: PathBuf) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    std::fs::write(&path, "").map_err(|e| format!("{}: {e}", path.display()))
+/// Marks the loop for a restart by the next init, and the gateway where the
+/// change of the shared layer is one it reads (`gateway`). The loop reads the
+/// App's key and ID there, and a restart of it stops no cycle, so any change
+/// marks it.
+///
+/// Made before the layer is written, for a run that is killed in between, and
+/// once more after it: another init may have taken the first marks and
+/// restarted the units while the layer was still the old one.
+pub(crate) fn mark_stale(l: &Layout, gateway: bool) -> Result<(), String> {
+    let gateway = gateway.then(|| l.gateway_stale());
+    gateway
+        .into_iter()
+        .chain([l.loop_stale()])
+        .try_for_each(|path| {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            std::fs::write(&path, "").map_err(|e| format!("{}: {e}", path.display()))
+        })
 }
 
 /// The secrets the settings name: asked when a person can give them,
@@ -265,6 +279,11 @@ fn mark_stale(path: PathBuf) -> Result<(), String> {
 /// first where its key is not there. With `[adapter]`, only the
 /// app's key is asked (and the sign-in's client ID and secret for a
 /// workshop).
+///
+/// Nobody holds the layer while a person is asked, so it is looked at again as
+/// it is written: what has a value by then is kept, what the settings need and
+/// was taken out since is missing and not made anew, and what is missing is
+/// counted then.
 fn secrets<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
@@ -300,49 +319,35 @@ fn secrets<R: HostRunner, P: Prompt>(
     // The wizard writes the layer itself, so it is read after it.
     let before = creds::read(r, l, &layer)?;
     let mut gateway_reads: Vec<String> = Vec::new();
-    let mut text = before.clone();
-    let mut asked = Vec::new();
-    if !no_app {
-        if settings::app_key(&text).is_err() {
-            asked.push(settings::ADAPTER_APP_KEY.to_owned());
-        }
-        // The workshop's sign-in: each client name is asked only when
-        // neither spelling of its owner-held pair speaks. A host with
-        // neither is a fresh one: the ask names the new spelling alone,
-        // and the answer is written under it. Where the old one speaks
-        // nothing is asked, and it goes on as it stands.
-        if s.workshop.is_some() {
-            if settings::app_secret(&text, settings::AppSecret::ClientId).is_none() {
-                asked.push(settings::ADAPTER_CLIENT_ID.to_owned());
-            }
-            if settings::app_secret(&text, settings::AppSecret::ClientSecret).is_none() {
-                asked.push(settings::ADAPTER_CLIENT_SECRET.to_owned());
-            }
-        }
-    }
+    let mut tokens: Vec<String> = Vec::new();
     if let Some(g) = &s.gateway {
         for servers in g.servers.values() {
-            asked.extend(servers.iter().filter_map(|v| v.token_env.clone()));
-            gateway_reads.extend(servers.iter().filter_map(|v| v.token_env.clone()));
+            for name in servers.iter().filter_map(|v| v.token_env.as_ref()) {
+                if !tokens.contains(name) {
+                    tokens.push(name.clone());
+                }
+            }
         }
-        // The adapter listener mints as the App and makes the sign-in's
-        // code exchange: with `[adapter]` set it reads the App's key and the
-        // sign-in client at the gateway's start, so a change to any of the
-        // three under either spelling leaves the running gateway on the old
-        // value until it starts again.
-        if g.adapter_listen.is_some() && s.github.is_some() {
-            gateway_reads.extend(
-                [
-                    settings::GITHUB_APP_KEY,
-                    settings::ADAPTER_APP_KEY,
-                    settings::GITHUB_CLIENT_ID,
-                    settings::ADAPTER_CLIENT_ID,
-                    settings::GITHUB_CLIENT_SECRET,
-                    settings::ADAPTER_CLIENT_SECRET,
-                ]
-                .map(str::to_owned),
-            );
-        }
+        gateway_reads.extend(tokens.iter().cloned());
+    }
+    // Every gateway has the adapter listener, also where the settings name
+    // none of it. It mints as the App and makes the sign-in's code exchange:
+    // with `[adapter]` set it reads the App's key and the sign-in client at
+    // the gateway's start, so a change to any of the three under either
+    // spelling leaves the running gateway on the old value until it starts
+    // again.
+    if s.github.is_some() {
+        gateway_reads.extend(
+            [
+                settings::GITHUB_APP_KEY,
+                settings::ADAPTER_APP_KEY,
+                settings::GITHUB_CLIENT_ID,
+                settings::ADAPTER_CLIENT_ID,
+                settings::GITHUB_CLIENT_SECRET,
+                settings::ADAPTER_CLIENT_SECRET,
+            ]
+            .map(str::to_owned),
+        );
     }
     let mut generated: Vec<String> = s
         .factories
@@ -363,34 +368,96 @@ fn secrets<R: HostRunner, P: Prompt>(
     if s.millwright.is_some() || s.workshop.is_some() {
         generated.push(settings::gateway_key_env(settings::MILLWRIGHT));
     }
-    let mut missing = Vec::new();
-    for name in asked {
-        if envfile::value_of(&text, &name).is_some() || missing.contains(&name) {
-            continue;
-        }
-        match p.hidden(&name) {
-            Ok(v) => text = creds::set_value(&text, &name, &v)?,
-            Err(_) => missing.push(name),
-        }
-    }
-    for name in generated {
-        if envfile::value_of(&text, &name).is_none() {
-            text = creds::set_value(&text, &name, &new_key()?)?;
-            say(&format!("generated {name}"));
-        }
-    }
     // The key the people's refresh tokens are kept sealed with (#1846): 32
     // bytes as hex, as github-client's `Kept` takes it. Made once: a new
     // key would open none of the tokens kept.
-    if settings::view::Sandbox::of(s).is_some()
-        && envfile::value_of(&text, creds::SANDBOX_TOKENS_KEY).is_none()
-    {
-        let key = settings::secrets::random_id()?;
-        text = creds::set_value(&text, creds::SANDBOX_TOKENS_KEY, &key)?;
-        say(&format!("generated {}", creds::SANDBOX_TOKENS_KEY));
+    if settings::view::Sandbox::of(s).is_some() {
+        generated.push(creds::SANDBOX_TOKENS_KEY.to_owned());
     }
-    if text != before {
-        let (old, new) = (envfile::parse(&before), envfile::parse(&text));
+    let mut ask = |name: &str| p.hidden(name).ok();
+    let mut typed: Vec<(&str, String)> = Vec::new();
+    let mut client = SignIn::default();
+    if !no_app {
+        if settings::app_key(&before).is_err() {
+            typed.extend(ask(settings::ADAPTER_APP_KEY).map(|v| (settings::ADAPTER_APP_KEY, v)));
+        }
+        // The workshop's sign-in: each client name is asked only when
+        // neither spelling of its owner-held pair speaks. A host with
+        // neither is a fresh one: the ask names the new spelling alone,
+        // and the answer is written under it. Where the old one speaks
+        // nothing is asked, and it goes on as it stands.
+        if s.workshop.is_some() {
+            client = SignIn::ask(&before, &mut ask);
+        }
+    }
+    for name in &tokens {
+        if envfile::value_of(&before, name).is_none() {
+            typed.extend(ask(name).map(|v| (name.as_str(), v)));
+        }
+    }
+    // The app's setup may have asked for a while as well, so what was there
+    // before it counts too.
+    let had = format!("{first}\n{before}");
+    // The mark speaks to a machine, so it is made before the layer is taken.
+    let (_locks, then) = new_mcp_keys(r, l, s, &had);
+    let (mut missing, mut said) = (Vec::new(), Vec::new());
+    let (mut app_key, mut marked) = (false, None);
+    let obeyas = settings::view::annex::ANNEX_OBEYA_KEY;
+    let mut first_key = false;
+    creds::change(r, l, &layer, None, say, |now| {
+        let refused = settings::refused_secrets(now);
+        if !refused.is_empty() {
+            return Err(refused.join("\n"));
+        }
+        let has_key = settings::app_key(now).is_ok();
+        app_key = no_app && has_key;
+        let has = |text: &str, name: &str| envfile::value_of(text, name).is_some();
+        let mut text = now.to_owned();
+        for (name, value) in &typed {
+            let there = match *name {
+                settings::ADAPTER_APP_KEY => has_key,
+                name => has(now, name),
+            };
+            if there {
+                said.push(creds::stays(name, &layer));
+            } else {
+                text = creds::set_value(&text, name, value)?;
+            }
+        }
+        let (mut text, why) = client.written(text, &layer)?;
+        said.extend(why);
+        if !no_app {
+            if settings::app_key(&text).is_err() {
+                missing.push(settings::ADAPTER_APP_KEY.to_owned());
+            }
+            for (name, which) in SIGN_IN {
+                if s.workshop.is_some() && settings::app_secret(&text, which).is_none() {
+                    missing.push(name.to_owned());
+                }
+            }
+        }
+        missing.extend(tokens.iter().filter(|n| !has(&text, n)).cloned());
+        for name in generated.iter().filter(|n| !has(now, n)) {
+            if has(&had, name) {
+                said.push(format!(
+                    "{name} was taken out of {layer} while this ran: none is made in its place"
+                ));
+                missing.push(name.clone());
+                continue;
+            }
+            let key = if name == creds::SANDBOX_TOKENS_KEY {
+                settings::secrets::random_id()?
+            } else {
+                new_key()?
+            };
+            text = creds::set_value(&text, name, &key)?;
+            first_key |= name == obeyas;
+            said.push(format!("generated {name}"));
+        }
+        if text == now {
+            return Ok(None);
+        }
+        let (old, new) = (envfile::parse(now), envfile::parse(&text));
         let stale = new.iter().any(|(name, value)| {
             old.get(name) != Some(value)
                 && (name.starts_with(settings::GATEWAY_KEY_PREFIX) || gateway_reads.contains(name))
@@ -398,27 +465,33 @@ fn secrets<R: HostRunner, P: Prompt>(
         // Before the write, so a key is never there unnoticed. init restarts
         // the gateway only at its end: while a secret is still missing, a
         // restart could stop a gateway that runs.
-        if stale {
-            mark_stale(l.gateway_stale())?;
-        }
-        // The loop reads the App's key and ID from the same layer; a
-        // restart of it stops no cycle, so any change restarts it.
-        mark_stale(l.loop_stale())?;
-        let (_locks, then) = new_mcp_keys(r, l, s, &before);
-        creds::write(r, l, &layer, &text, say)?;
+        mark_stale(l, stale)?;
+        marked = Some(stale);
+        Ok(Some(text))
+    })?;
+    let again = marked.map(|gateway| mark_stale(l, gateway));
+    said.iter().for_each(|line| say(line));
+    if again.is_some() {
         say("the secrets: written");
-        then.iter().for_each(|line| say(line));
     }
-    let app_key = no_app && settings::app_key(&before).is_ok();
+    then.iter().for_each(|line| say(line));
+    let own = creds::layer(Some(settings::MILLWRIGHT));
+    // Millwright's layer lies over this one.
+    if first_key
+        && creds::read(r, l, &own).is_ok_and(|own| envfile::value_of(&own, obeyas).is_none())
+    {
+        service_containers::first_annex_key(r, l, s, say);
+    }
+    again.transpose()?;
     Ok((missing, no_app, app_key))
 }
 
 /// Marks the install of each factory of the chat that has no MCP key, in
-/// `before` or in a layer over it, and that has a machine, as `secrets renew` does and before the new
-/// key is stored, so that the next upgrade hands it over. The locks are to be
-/// held until then. The lines say, once it is stored, what hands it over; a
-/// mark that could not be made stops nothing, and its line names the way that
-/// makes the key and the mark together.
+/// `before` or in a layer over it, and that has a machine, as `secrets renew`
+/// does and before the new key is stored, so that the next upgrade hands it
+/// over. The locks are to be held until then. The lines say, once it is stored,
+/// what hands it over; a mark that could not be made stops nothing, and its line
+/// names the way that makes the key and the mark together.
 fn new_mcp_keys<R: HostRunner>(
     r: &R,
     l: &Layout,

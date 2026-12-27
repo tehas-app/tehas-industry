@@ -31,7 +31,10 @@
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/annex/<name>/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
-//!    names; then the view copy pushed into the workshop's container, read
+//!    names (also for an annex that does not answer in the time the run waits,
+//!    while the process the run started still runs under its sandbox: it gets
+//!    its names and its view, is not recorded as applied, and the run ends 1);
+//!    then the view copy pushed into the workshop's container, read
 //!    only, beside the one there and swapped in, and the workshop's
 //!    settings clone pulled, then the tag it pins read in the container:
 //!    the workshop reads the pin from the clone at serve time, so a clone
@@ -65,6 +68,7 @@ use settings::Settings;
 use settings::view::annex::{self, Release, Spec};
 
 use self::form::{Form, Tarball};
+use crate::annex_key;
 use crate::gone;
 use crate::machine;
 use crate::obeya;
@@ -76,6 +80,8 @@ use crate::workshop::{
 };
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
+
+pub use crate::service::ANSWER_RETRIES;
 
 mod fits;
 mod form;
@@ -127,6 +133,9 @@ pub struct Pair<'a> {
     /// vouched for and before that set is written or any machine is
     /// touched (#2527 A3, the trust guard).
     pub plugin_list: &'a [String],
+    /// How often the wait for the annex's answer asks again
+    /// ([`ANSWER_RETRIES`]); a test of a slow start gives fewer.
+    pub answer_retries: u16,
 }
 
 /// The recipe the annex `spec` is applied by: the shared container recipe
@@ -135,7 +144,7 @@ pub struct Pair<'a> {
 /// says which container is the entry's. Refused when it names none, as the
 /// off steps and the bring up of a recipe act on that container: an entry
 /// never resolves to the workshop's, nor to a machine that is guessed.
-fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
+pub(crate) fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
     let service = provision::Service::annex(spec).ok_or_else(|| {
         format!(
             "annex {:?} is registered, but the host's port names no service container for it",
@@ -144,6 +153,7 @@ fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
     })?;
     Ok(Recipe {
         service,
+        guide: spec.guide,
         user: spec.user,
         state: spec.state,
         state_mode: spec.state_mode,
@@ -201,7 +211,7 @@ pub fn start_steps(
     address: Ipv4Addr,
     port: u16,
 ) -> Result<Vec<Step>, String> {
-    service::start_steps(&recipe(spec)?, &c.puts, address, port)
+    service::start_steps(&recipe(spec)?, &c.puts, address, port, ANSWER_RETRIES).map(Vec::from)
 }
 
 /// An annex's container's units: the table its own module holds, each file
@@ -1355,6 +1365,12 @@ pub fn create<R: Runner>(
             if own {
                 gone::launched(l, loaded, spec.name, say)?;
             }
+            // Which key Obeya started with is on record on the host.
+            let tell = |files| match (spec.plant, files) {
+                (annex::Plant::Obeya, service::Files::Change) => annex_key::giving(r, l, &key),
+                (annex::Plant::Obeya, service::Files::Started) => annex_key::keep(l, &key),
+                _ => Ok(()),
+            };
             let up = service::bring_up(
                 &rec,
                 r,
@@ -1364,8 +1380,10 @@ pub fn create<R: Runner>(
                 &plant.image,
                 plant.address,
                 plant.listen.port(),
+                pair.answer_retries,
                 files,
                 &bin,
+                &tell,
                 say,
             );
             let recorded = match own {
@@ -1375,7 +1393,7 @@ pub fn create<R: Runner>(
             if let (Err(_), Err(Stop::Settings(e) | Stop::Failed(e))) = (&up, &recorded) {
                 say(e);
             }
-            up.and(recorded)?;
+            let slow = up.and_then(|slow| recorded.map(|()| slow))?;
             // The view copy into the workshop's container, after the vouch
             // and the plant: written beside, made read only, swapped in
             // (#2528). The workshop is asked first, as the off path asks
@@ -1383,7 +1401,17 @@ pub fn create<R: Runner>(
             let runs = machine::root(&["true"]).map_err(Stop::Failed)?;
             if machine::holds(r, provision::Service::Workshop, &runs) {
                 let steps = annex_view_steps(spec.name, &view).map_err(Stop::Failed)?;
-                run_steps(r, &steps, say).map_err(Stop::Failed)?;
+                // Asked again, as Caddy may have been restarted meanwhile: an
+                // annex that has ended gets no view.
+                if let Some(slow) = &slow {
+                    slow.still_runs(&rec, r).map_err(Stop::Failed)?;
+                }
+                run_steps(r, &steps, say).map_err(|e| {
+                    Stop::Failed(match &slow {
+                        Some(slow) => slow.words(&rec, &e),
+                        None => e,
+                    })
+                })?;
                 // The workshop serves the copy while its set names the tag
                 // its settings clone pins now. The pull brings the clone to
                 // its merged default branch, which need not be the tree
@@ -1445,6 +1473,18 @@ pub fn create<R: Runner>(
                      ({e}), so whether {} is in their menus is not known",
                     spec.workshop_needed_words, spec.workshop_needed_words
                 )),
+            }
+            // It is not up to date before it answers, so the run fails, and
+            // its last words say what people see until then.
+            if let Some(slow) = slow {
+                let last = match slow.still_runs(&rec, r) {
+                    Ok(()) => slow.words(&rec, &problems.join("; ")),
+                    Err(ended) => {
+                        problems.push(ended);
+                        problems.join("; ")
+                    }
+                };
+                return Err(Stop::Failed(last));
             }
         }
         // A container that is not there, or not running, is off already: its

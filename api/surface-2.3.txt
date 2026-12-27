@@ -148,6 +148,10 @@ factory-api field DiskCycles::cycles
 factory-api field Drain::drained
 factory-api field Drain::running
 factory-api field Export::next
+factory-api field Held::clear
+factory-api field Held::issue
+factory-api field Held::text
+factory-api field Held::why
 factory-api field History::cycles
 factory-api field History::next
 factory-api field HistoryLines::cycles
@@ -208,7 +212,9 @@ factory-api field Running::step
 factory-api field Running::step_number
 factory-api field Running::step_since
 factory-api field Running::step_total
+factory-api field Status::age
 factory-api field Status::demand
+factory-api field Status::held
 factory-api field Status::hold
 factory-api field Status::limit
 factory-api field Status::order
@@ -457,6 +463,7 @@ factory-api struct Demand
 factory-api struct DiskCycles
 factory-api struct Drain
 factory-api struct Export
+factory-api struct Held
 factory-api struct History
 factory-api struct HistoryLines
 factory-api struct Hold

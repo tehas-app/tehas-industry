@@ -186,6 +186,23 @@ pub(super) fn is_a_note(body: &[u8]) -> Result<(), Box<Response<Out>>> {
     Comment::read(&serde_json::from_slice(body).unwrap_or_default()).map(|_| ())
 }
 
+/// The key of a comment that a press claimed.
+pub(super) struct Claim<'a> {
+    key: &'a str,
+    /// Whether the press may free it: no other one can be on its way under it.
+    own: bool,
+}
+
+impl<'a> Claim<'a> {
+    /// `found` is what the claim of `key` answered, and `cut` whether the press
+    /// had read a cut one. Where it had, another press may take that and be on
+    /// its way, and to free the key would let a third one post.
+    pub(super) fn of(key: &'a str, found: &CommentKey, cut: bool) -> Claim<'a> {
+        let own = *found == CommentKey::Claimed && !cut;
+        Claim { key, own }
+    }
+}
+
 impl App {
     /// What the note `body` on ticket `n` of `f` is told in place of a refusal
     /// where it may have been posted before: by an earlier press under its key, or
@@ -310,43 +327,56 @@ impl App {
             text: c.text.clone(),
         };
         let cut = self.cut_of(f, n, super::whose(person), &action)?;
-        if let Some(key) = &c.key {
-            match self.key_claim(f, n, person, key, false).await? {
+        let claim = match &c.key {
+            Some(key) => match self.key_claim(f, n, person, key, false).await? {
                 CommentKey::Posted(_) => return Ok(()),
                 CommentKey::Pending if cut.is_none() => {
                     return Err(refuse(StatusCode::BAD_GATEWAY, ON_ITS_WAY));
                 }
-                CommentKey::Pending | CommentKey::Claimed => {}
-            }
-        }
+                found => Some(Claim::of(key, &found, cut.is_some())),
+            },
+            None => None,
+        };
         let done = self
             .press_on(t, setup, n, person, &action, Some(cut), |_| Ok(()))
             .await;
-        let kept = |done: Result<(), String>| {
-            if let Err(e) = done {
-                eprintln!("industry-workshop: {f}: #{n}: the comment key: {e}");
+        let wrote = self.end_key(f, n, person, claim.as_ref(), &action, &done)?;
+        match done {
+            Ok(_) => Ok(()),
+            Err(r) if wrote => Err(after_writing(r).await),
+            Err(r) => Err(r),
+        }
+    }
+
+    /// Ends `claim` as its press of `action` came to `done`: the address of a
+    /// comment is kept with the key, a press that may have written keeps it
+    /// waiting, and one that wrote nothing frees it where it may. The answer
+    /// is whether the press may have written.
+    pub(super) fn end_key(
+        &self,
+        f: &str,
+        n: u64,
+        person: &auth::Person,
+        claim: Option<&Claim<'_>>,
+        action: &queue::ticket::Action,
+        done: &Result<String, Box<Response<Out>>>,
+    ) -> Result<bool, Box<Response<Out>>> {
+        let who = super::whose(person);
+        let wrote = match done {
+            Ok(_) => true,
+            Err(r) => {
+                r.extensions().get::<Begun>().is_some() || self.cut_of(f, n, who, action)?.is_some()
             }
         };
-        match done {
-            Ok(url) => {
-                if let Some(key) = &c.key {
-                    kept(self.store.record(f, n, super::whose(person), key, &url));
-                }
-                Ok(())
-            }
-            Err(r)
-                if r.extensions().get::<Begun>().is_some()
-                    || self.cut_of(f, n, super::whose(person), &action)?.is_some() =>
-            {
-                Err(after_writing(r).await)
-            }
-            Err(r) => {
-                if let Some(key) = &c.key {
-                    kept(self.store.release(f, n, super::whose(person), key));
-                }
-                Err(r)
-            }
+        let kept = match (claim, done) {
+            (Some(c), Ok(url)) => self.store.record(f, n, who, c.key, url),
+            (Some(c), Err(_)) if c.own && !wrote => self.store.release(f, n, who, c.key),
+            _ => Ok(()),
+        };
+        if let Err(e) = kept {
+            eprintln!("industry-workshop: {f}: #{n}: the comment key: {e}");
         }
+        Ok(wrote)
     }
 
     /// [`Store::claim`] on a thread of its own, since it can wait for the

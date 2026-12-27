@@ -28,7 +28,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 const KEY: &str = "factory-a-key-0123456789abcdef0123";
 const OTHER_POOL_KEY: &str = "factory-b-key-0123456789abcdef0123";
@@ -257,23 +257,6 @@ async fn upstream() -> Upstream {
         }
     });
     up
-}
-
-/// A server that accepts every connection and never answers it: the request
-/// is written to it, so it may have been served, and its head never comes.
-/// Each connection is held, as one the server let go of would end the wait
-/// with an error and not with the bound.
-async fn deaf() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            // Held for ever: the request stays unanswered.
-            let (s, _) = listener.accept().await.unwrap();
-            std::mem::forget(s);
-        }
-    });
-    addr
 }
 
 /// An address that takes the SYN and never completes the handshake: a
@@ -1303,36 +1286,244 @@ async fn a_server_that_cannot_be_reached_moves_to_the_next() {
     assert_eq!(gw.record().await.tokens, counted());
 }
 
+/// Waits until `up` was asked, and then lets the clock run to `until` at once.
+async fn once_asked(up: &Upstream, until: Instant) {
+    let asked = timeout(WAIT_BOUND, async {
+        while up.seen().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    asked.await.expect("the server was asked");
+    tokio::time::pause();
+    tokio::time::sleep_until(until).await;
+    tokio::time::resume();
+}
+
+/// A call of `body` to the servers `before`, which cannot be reached, and then
+/// to one that takes it and never answers ends at `bound` from its start, as one
+/// 502 and one record, and the server after that is not asked.
+async fn ends_at(bound: Duration, before: &[SocketAddr], body: &str) {
+    let (up, second) = (upstream().await, upstream().await);
+    let mut gw = gateway(&[before, &[up.addr, second.addr]].concat()).await;
+    let began = Instant::now();
+    let call = async {
+        let resp = timeout(bound + LATE, chat(&gw, body)).await;
+        (began.elapsed(), resp)
+    };
+    // The last second is a real one, so the answer has the clock it is timed by.
+    let last = Duration::from_secs(1);
+    let ((waited, resp), ()) = tokio::join!(call, once_asked(&up, began + bound - last));
+    assert!(
+        waited >= bound && waited < bound + gateway::proxy::CONNECT,
+        "the call ended after {waited:?}, not at {bound:?}"
+    );
+    let resp = resp.expect("an answer in the time checked above");
+    assert_eq!(resp.status(), 502);
+    assert_eq!(resp.headers()["x-should-retry"], "false");
+    assert_eq!(
+        text(resp).await,
+        r#"{"error":{"message":"the model server did not answer in time","type":"gateway"}}"#
+    );
+    let r = gw.record().await;
+    assert_eq!(
+        (r.status, r.tokens),
+        (502, Tokens::Unknown { reason: None }),
+        "the model may have run"
+    );
+    let line = serde_json::to_value(&r).unwrap();
+    assert_eq!(line["usage"], "unknown", "{line}");
+    assert!(line.get("reason").is_none(), "{line}");
+    gw.no_record().await;
+    gw.in_flight(NOTHING).await;
+    assert_eq!((up.seen().len(), second.seen().len()), (1, 0));
+}
+
 #[tokio::test]
 async fn a_server_that_never_answers_is_a_502_within_the_head_bound() {
-    let head = gateway::proxy::HEAD;
-    let mut gw = gateway(&[deaf().await]).await;
-    let began = std::time::Instant::now();
-    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
-    let waited = began.elapsed();
-    assert_eq!(resp.status(), 502, "a silent server cannot be waited on");
-    let v: Value = serde_json::from_str(&text(resp).await).unwrap();
-    assert_eq!(v["error"]["type"], "gateway");
-    // A hair over the bound is the gateway's own work, not a missed bound;
-    // twice the bound would be the OS's TCP timeout, which is minutes.
+    ends_at(Duration::from_secs(29 * 60), &[], r#"{"model":"stall"}"#).await;
+}
+
+#[tokio::test]
+async fn a_stream_that_does_not_begin_is_a_502_after_110_seconds() {
+    ends_at(BEGUN, &[], STALLED_STREAM).await;
+}
+
+/// The time spent on a server that cannot be reached is part of the call's.
+#[tokio::test]
+async fn a_server_that_hangs_after_an_unreachable_one_gets_what_is_left_of_the_time() {
+    ends_at(BEGUN, &[blackhole()], STALLED_STREAM).await;
+}
+
+/// How long a stream has to begin.
+const BEGUN: Duration = Duration::from_secs(110);
+const STALLED_STREAM: &str = r#"{"model":"stall","stream":true}"#;
+
+/// Only the time to begin has an end: a stream with pauses and a long answer in
+/// one piece come whole, each long after its bound.
+#[tokio::test]
+async fn an_answer_that_has_begun_comes_whole_however_long_it_takes() {
+    let one: Vec<String> = ANSWER
+        .as_bytes()
+        .chunks(ANSWER.len() / 5)
+        .map(|c| String::from_utf8(c.to_vec()).unwrap())
+        .collect();
+    let cases = [
+        (true, "text/event-stream", events(true), events(false)),
+        (false, "application/json", one.clone(), one),
+    ];
+    for (stream, kind, sent, wanted) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut gw = gateway(&[listener.local_addr().unwrap()]).await;
+        let body = format!(r#"{{"model":"chat","stream":{stream}}}"#);
+        let begun = async {
+            let (mut server, _) = listener.accept().await.unwrap();
+            asked(&mut server).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ntransfer-encoding: chunked\r\n\r\n"
+            );
+            server.write_all(head.as_bytes()).await.unwrap();
+            server
+        };
+        let (resp, mut server) = tokio::join!(chat(&gw, &body), begun);
+        assert_eq!(resp.status(), 200);
+        let began = Instant::now();
+        tokio::time::pause();
+        let rest = async {
+            for part in &sent {
+                tokio::time::sleep(Duration::from_secs(400)).await;
+                // An answer that was ended is what the caller's side shows.
+                let part = format!("{:x}\r\n{part}\r\n", part.len());
+                let _ = server.write_all(part.as_bytes()).await;
+            }
+            let _ = server.write_all(b"0\r\n\r\n").await;
+        };
+        let (got, ()) = tokio::join!(resp.into_body().collect(), rest);
+        assert!(began.elapsed() > Duration::from_secs(29 * 60));
+        tokio::time::resume();
+        let got = got.map(|b| b.to_bytes());
+        let got = got.as_deref().map(String::from_utf8_lossy);
+        assert!(
+            got.as_ref().is_ok_and(|g| *g == wanted.concat()),
+            "{kind}: the answer was ended on its way: {got:?}"
+        );
+        let r = gw.record().await;
+        assert_eq!((r.status, r.tokens), (200, counted()), "{kind}");
+    }
+}
+
+/// Reads a call from `server` to the end of its JSON body.
+async fn asked(server: &mut TcpStream) {
+    let mut asked = Vec::new();
+    while !asked.ends_with(b"}") {
+        assert!(server.read_buf(&mut asked).await.unwrap() > 0);
+    }
+}
+
+/// `x-should-retry` is on the 502 of the gateway's own bound alone.
+#[tokio::test]
+async fn no_other_answer_says_not_to_try_again() {
+    let up = upstream().await;
+    let down = upstream().await;
+    down.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let cases = [
+        ("not reached", closed().await, "chat", 502),
+        ("broke off", goes_away("").await, "chat", 502),
+        ("a server's own 502", down.addr, "chat", 502),
+        ("a server's own 503", up.addr, "busy503", 503),
+        ("a server's own 429", up.addr, "busy429", 429),
+        ("an answer", up.addr, "chat", 200),
+    ];
+    for (what, server, model, status) in cases {
+        let gw = gateway(&[server]).await;
+        let resp = chat(&gw, &format!(r#"{{"model":"{model}"}}"#)).await;
+        assert_eq!(resp.status(), status, "{what}");
+        let said = resp.headers().get("x-should-retry");
+        assert_eq!(said, None, "{what}");
+    }
+}
+
+/// A server that hangs before its list of models or inside it holds up the
+/// lists of the others for 30 seconds.
+#[tokio::test]
+async fn a_server_that_hangs_has_30_seconds_for_its_list_of_models() {
+    const PART: &str = "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\n{";
+    for sent in ["", PART] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hangs = listener.local_addr().unwrap();
+        let up = upstream().await;
+        let gw = gateway_models(&[(hangs, Some(&["chat"])), (up.addr, Some(&["coder"]))]).await;
+        let began = Instant::now();
+        let bound = Duration::from_secs(30);
+        let call = async {
+            let asked = send(&gw, "GET", "/main/v1/models", Some(KEY), "");
+            let resp = timeout(bound + LATE, asked).await;
+            (began.elapsed(), resp)
+        };
+        let hang = async {
+            let (mut server, _) = listener.accept().await.unwrap();
+            assert!(server.read(&mut [0; 4096]).await.unwrap() > 0);
+            server.write_all(sent.as_bytes()).await.unwrap();
+            // The part sent is at the gateway before the clock runs.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::pause();
+            tokio::time::sleep_until(began + bound - Duration::from_secs(1)).await;
+            tokio::time::resume();
+            server
+        };
+        let ((waited, resp), _server) = tokio::join!(call, hang);
+        assert!(
+            waited >= bound && waited < bound + gateway::proxy::CONNECT,
+            "the list came after {waited:?}, not at {bound:?}"
+        );
+        let resp = resp.expect("an answer in the time checked above");
+        let list: Value = serde_json::from_str(&text(resp).await).unwrap();
+        assert_eq!(list["data"].as_array().unwrap().len(), 1, "{list}");
+        assert_eq!(list["data"][0]["id"], "coder", "{list}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_a_stream_may_begin_after_150_seconds() {
+    for servers in [1, 2] {
+        let (up, second) = (upstream().await, upstream().await);
+        let mut gw = gateway(&[up.addr, second.addr][..servers]).await;
+        let (resp, ()) = tokio::join!(chat(&gw, r#"{"model":"stall"}"#), async {
+            once_asked(&up, Instant::now() + Duration::from_secs(150)).await;
+            up.gate.notify_one();
+        });
+        let status = resp.status();
+        assert_eq!((status.as_u16(), text(resp).await), (200, ANSWER.into()));
+        let r = gw.record().await;
+        assert_eq!((r.status, r.tokens), (200, counted()));
+        gw.no_record().await;
+        assert_eq!((up.seen().len(), second.seen().len()), (1, 0));
+    }
+}
+
+/// The wait for an answer without a stream is as long as its caller's: the
+/// connection to the model server closes when the caller's does.
+#[tokio::test]
+async fn a_caller_that_leaves_after_150_seconds_ends_the_call_to_the_server() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut gw = gateway(&[listener.local_addr().unwrap()]).await;
+    let body = r#"{"model":"chat"}"#;
+    let caller = gw.socket(body.len(), body).await;
+    let (mut server, _) = listener.accept().await.unwrap();
+    asked(&mut server).await;
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(150)).await;
+    tokio::time::resume();
+    gw.in_flight(open("chat", 1)).await;
+    drop(caller);
+    let end = timeout(LATE, server.read(&mut [0; 1])).await;
     assert!(
-        waited < head * 2,
-        "the head bound of {head:?} did not fire: {waited:?}"
+        matches!(end, Ok(Ok(0))),
+        "the call to the model server goes on without its caller: {end:?}"
     );
-    // One record of one request: no second server was asked.
     let r = gw.record().await;
-    assert_eq!((r.status, r.tokens), (502, Tokens::None));
-    assert!(
-        matches!(gw.records.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-        "a second record"
-    );
+    assert_eq!((r.status, r.tokens), (499, Tokens::unknown(Unread::Gone)));
+    gw.no_record().await;
     gw.in_flight(NOTHING).await;
-    // A server that answers the connection but not the request is not passed
-    // over to the next, so the connect bound must stay under the head one.
-    assert!(
-        gateway::proxy::CONNECT < head,
-        "a connect bound above the head one is dead"
-    );
 }
 
 #[tokio::test]

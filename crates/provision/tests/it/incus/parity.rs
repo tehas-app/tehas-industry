@@ -135,6 +135,10 @@ impl Rec {
 }
 
 impl Runner for Rec {
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
     fn machines(&self) -> impl provision::Machines + '_ {
         provision::over_runner(self).with_project(self.project.clone())
     }
@@ -426,6 +430,8 @@ fn a_run_as_the_user_is_create_s_as_user() {
     let path = "/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
                 /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     let run = Run {
+        alone: false,
+        setup: None,
         who: Who::User {
             name: UserName::new("tehas").unwrap(),
             session: Some(1000),
@@ -456,6 +462,8 @@ fn a_push_of_a_tree_is_the_release_s() {
     create::run_steps(&r, &push, &mut quiet()).unwrap();
     let today = r.take();
     let to = GuestFile {
+        alone: false,
+        after_setup: false,
         path: GuestPath::new(&format!("{work}/")).unwrap(),
         owner: None,
         mode: None,

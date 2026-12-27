@@ -80,7 +80,9 @@ pub use archive::{
 };
 /// What a terminal may show of a text a machine gave, and how it is told.
 pub use bounded::{entry, plain, tell};
-pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
+pub use bounds::{
+    AFTER_INTERRUPT, APT_BOUND, END_FOR, PUT_BACK_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit,
+};
 /// The vendored kit's feature words, which `cargo xtask config-check`'s
 /// push is held to as the install's is ([`create::plugin_push`],
 /// [`create::upstream_push`]), never the live factory's `tehas api`, and
@@ -103,7 +105,10 @@ pub use plugin_change::{
 };
 pub use plugin_pins::refused as plugin_versions_refused;
 
-pub use incus::argv::{BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, host_as_user};
+pub use incus::argv::{
+    AFTER_SETUP_SH, ALONE_SH, BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, SETUP_SH, at_work_in,
+    host_as_user, look_in, past_a_setup, units_in,
+};
 #[cfg(feature = "fakes")]
 pub use incus::guest::{roots_in, users_folders};
 pub use incus::transport::{How, Local, Transport};
@@ -118,7 +123,7 @@ pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostName, HostPath, Ids, Image, Invalid, Keep,
     Kind, Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
-    NameSuffix, Nic, Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach,
-    Refusal, RootDisk, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status, Target,
-    UserName, Version, Who,
+    NameSuffix, Nic, Note, OfSetup, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran,
+    Reach, Refusal, RootDisk, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status,
+    Target, UserName, Version, Who,
 };

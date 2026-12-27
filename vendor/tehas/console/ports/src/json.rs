@@ -38,6 +38,9 @@ pub enum Word {
 pub enum Number {
     /// A positive integer that fits.
     Pos(u64),
+    /// Zero, written `0`: no id, but a count may be it. A `-0` or a `0.0`
+    /// is [`Number::Other`].
+    Zero,
     /// Any other number, which is no id.
     Other,
 }
@@ -95,7 +98,7 @@ fn emit(word: &Word, out: &mut Vec<u8>) {
         }
         Word::Text(t) => emit_text(t, out),
         Word::Number(Number::Pos(n)) => out.extend_from_slice(n.to_string().as_bytes()),
-        Word::Number(Number::Other) => out.push(b'0'),
+        Word::Number(Number::Zero | Number::Other) => out.push(b'0'),
         Word::Bool => out.extend_from_slice(b"true"),
         Word::Null => out.extend_from_slice(b"null"),
     }
@@ -298,7 +301,8 @@ impl Reading<'_> {
     /// A number, read by its grammar: `0` or a digit run without a
     /// leading zero, an optional fraction and an optional exponent. A
     /// number with neither is the contract's `id` when it is positive
-    /// and fits; any other number is `Other`, which is no id.
+    /// and fits, and `Zero` when it is `0`; any other number is `Other`,
+    /// which is no id.
     fn number(&mut self) -> Option<Word> {
         let start = self.at;
         if self.peek() == Some(b'-') {
@@ -344,7 +348,8 @@ impl Reading<'_> {
         }
         let text = std::str::from_utf8(&self.body[start..self.at]).ok()?;
         match (whole, text.parse::<u64>()) {
-            (true, Ok(value)) if value > 0 => Some(Word::Number(Number::Pos(value))),
+            (true, Ok(0)) => Some(Word::Number(Number::Zero)),
+            (true, Ok(value)) => Some(Word::Number(Number::Pos(value))),
             _ => Some(Word::Number(Number::Other)),
         }
     }
@@ -384,6 +389,24 @@ mod tests {
         // Nesting past the depth gives up rather than recurse.
         let deep = format!("{}x{}", "[".repeat(40), "]".repeat(40));
         assert!(read(deep.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn a_zero_is_told_from_every_other_number_that_is_no_id() {
+        let of = |text: &str| match read(text.as_bytes()) {
+            Some(Word::Number(Number::Pos(_))) => "an id",
+            Some(Word::Number(Number::Zero)) => "zero",
+            Some(Word::Number(Number::Other)) => "other",
+            _ => "no number",
+        };
+        assert_eq!([of("0"), of("1")], ["zero", "an id"]);
+        for text in ["-0", "0.0", "0e1", "-1", "1.0", "1e3"] {
+            assert_eq!(of(text), "other", "{text}");
+        }
+        assert_eq!(of("18446744073709551615"), "an id");
+        assert_eq!(of("18446744073709551616"), "other");
+        assert_eq!(of("00"), "no number");
+        assert_eq!(write(&Word::Number(Number::Zero)), b"0");
     }
 
     #[test]

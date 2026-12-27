@@ -221,7 +221,10 @@ new!(
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Part {
-    /// The part.
+    /// The part. An open one the reader may not see is `elsewhere`, with
+    /// the project `unknown/unknown` and the item `unknown`: the item tells
+    /// it. There is one entry for each, equal to the next, with no title and
+    /// no link.
     pub key: Ref<TicketKey>,
     /// It is open.
     pub open: bool,
@@ -269,7 +272,10 @@ new!(PartSince {}, parent, since, by);
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Blocker {
-    /// What the ticket waits on.
+    /// What the ticket waits on. An open one the reader may not see is
+    /// `elsewhere`, with the project `unknown/unknown` and the item
+    /// `unknown`: the item tells it. There is one entry for each, equal to
+    /// the next.
     pub on: Ref<Item>,
     /// Its state.
     pub state: BlockerState,

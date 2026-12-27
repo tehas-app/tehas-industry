@@ -330,6 +330,13 @@ pub fn send<R: Runner>(
     let mut refused = None;
     let mut left = waiting.len();
     for (_, file) in &waiting {
+        if runner.interrupted() {
+            say(&format!(
+                "analytics: interrupted; {} for the next run",
+                wait(left)
+            ));
+            break;
+        }
         let name = file
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

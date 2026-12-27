@@ -61,10 +61,10 @@ enum Age {
 }
 
 /// A timer or a service as `systemctl show` prints it.
-struct Unit<'a>(&'a str);
+pub(crate) struct Unit<'a>(pub(crate) &'a str);
 
 impl Unit<'_> {
-    fn get(&self, key: &str) -> &str {
+    pub(crate) fn get(&self, key: &str) -> &str {
         let of = |l| str::strip_prefix(l, key)?.strip_prefix('=');
         self.0.lines().find_map(of).unwrap_or_default()
     }

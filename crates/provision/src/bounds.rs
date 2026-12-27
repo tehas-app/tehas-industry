@@ -34,6 +34,21 @@ pub const APT_BOUND: Duration = Duration::from_secs(30 * 60);
 /// Provisional: IND-B1 re-measures it on a real host at Incus 7.6.
 pub const STEP_BOUND: Duration = Duration::from_secs(30 * 60);
 
+/// Each run that puts a factory's previous files back: a few renames. The
+/// machine ends it 90 seconds before ([`guest_limit`]).
+pub const PUT_BACK_BOUND: Duration = Duration::from_secs(4 * 60);
+
+/// How long the unit of a create or upgrade that is asked to end may take
+/// before systemd kills it.
+pub const END_FOR: Duration = Duration::from_secs(15 * 60);
+
+/// What of [`END_FOR`] all calls of the machine port share, from the interrupt
+/// on, one that was at work then among them. The rest is for the words, the
+/// lock and the last kill.
+pub const AFTER_INTERRUPT: Duration = Duration::from_secs(12 * 60);
+
+const _: () = assert!(AFTER_INTERRUPT.as_secs() < END_FOR.as_secs());
+
 /// What a run's limit in the machine leaves under its bound past the
 /// machine's own kill: time for the answer to come back.
 pub const GUEST_MARGIN: Duration = Duration::from_secs(60);

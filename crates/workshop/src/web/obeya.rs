@@ -1708,8 +1708,9 @@ impl App {
     /// own id for the press: a repeat of the same person, ticket and key
     /// answers the first press's url and posts nothing more, a repeat of a
     /// press with no end yet posts nothing while the claim is fresh and
-    /// answers 409, and a claim past the pending window presses again,
-    /// while a comment without a key presses every time, as before.
+    /// answers 409, and a claim past the pending window presses again. A
+    /// press that wrote nothing leaves its key free ([`App::end_key`]). A
+    /// comment without a key presses every time, as before.
     async fn obeya_comment<B>(
         &self,
         f: &str,
@@ -1787,6 +1788,7 @@ impl App {
         // second one of the same cut. None lets the press read it itself,
         // as the pages' press does.
         let mut gate_cut: Option<Option<ticket_chat::Cut>> = None;
+        let mut claim = None;
         if let Some(key) = &key {
             let login = person.login.as_str();
             // The row is asked first, as a peek that writes nothing: a
@@ -1861,11 +1863,10 @@ impl App {
                 // A press of this key ended without a url: only the press
                 // GitHub took part of may be finished, never a comment
                 // posted twice.
-                Ok(CommentKey::Pending) => match cut {
-                    Some(_) => {}
-                    None => return *refuse(StatusCode::CONFLICT, KEY_ON_WAY),
-                },
-                Ok(CommentKey::Claimed) => {}
+                Ok(CommentKey::Pending) if cut.is_none() => {
+                    return *refuse(StatusCode::CONFLICT, KEY_ON_WAY);
+                }
+                Ok(found) => claim = Some(logbook::Claim::of(key, &found, cut.is_some())),
                 Err(e) => return *refuse(StatusCode::INTERNAL_SERVER_ERROR, &e),
             }
         }
@@ -1882,20 +1883,14 @@ impl App {
             ))),
             _ => Ok(()),
         };
-        match self
+        let done = self
             .press_on(t, setup, number, person, &action, gate_cut, guard)
-            .await
-        {
-            Ok(url) => {
-                if let Some(key) = &key
-                    && let Err(e) = self
-                        .store
-                        .record(f, number, super::whose(person), key, &url)
-                {
-                    eprintln!("industry-workshop: {f}: #{number}: the comment key: {e}");
-                }
-                json_answer(StatusCode::OK, &json!({ "url": url }))
-            }
+            .await;
+        if let Err(r) = self.end_key(f, number, person, claim.as_ref(), &action, &done) {
+            return *r;
+        }
+        match done {
+            Ok(url) => json_answer(StatusCode::OK, &json!({ "url": url })),
             Err(r) => *r,
         }
     }

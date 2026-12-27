@@ -450,6 +450,7 @@ async fn nobody_reads_a_public_repository_alone() {
         "events",
         "queue",
         "waits",
+        "held",
     ] {
         let none = whole("no-such", rest).await;
         assert_eq!(whole(FACTORY, rest).await, none, "{rest}");

@@ -188,7 +188,7 @@ async fn an_upgrade_to_its_own_release_over_an_unreadable_record_names_the_creat
              names the way)",
         ],
     );
-    for never in ["tehas@a drain", "limit clear", "port push"] {
+    for never in ["tehas@a drain", "limit clear", "port pu"] {
         assert!(!f.ran_part(never), "{never}: {:#?}", f.calls());
     }
 }

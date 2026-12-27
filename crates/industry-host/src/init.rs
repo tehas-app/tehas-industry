@@ -2,6 +2,9 @@
 //! phase, the settings phase, then the units started and checked. A second
 //! run finds everything done and changes nothing.
 
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
 use settings::Settings;
 
 use super::HostRunner;
@@ -73,6 +76,33 @@ fn toml_string(s: &str) -> String {
     toml::Value::String(s.to_owned()).to_string()
 }
 
+/// Takes `mark` aside before the units are restarted: a mark that another run
+/// makes from then on is a file of its own, and stays for the next init. The
+/// files to remove once the units are restarted, none where there is no mark.
+/// Those of an init that did not get to its end are among them, by their whole
+/// name, so that no other file counts as one.
+fn take(mark: &Path) -> Result<Vec<PathBuf>, Stop> {
+    let failed = |e: std::io::Error| Stop::Failed(format!("{}: {e}", mark.display()));
+    let word = format!("{}.taken-", mark.display());
+    let id = settings::secrets::random_id().map_err(Stop::Failed)?;
+    match std::fs::rename(mark, format!("{word}{id}")) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        done => done.map_err(failed)?,
+    }
+    let mut taken = Vec::new();
+    for entry in std::fs::read_dir(mark.with_file_name("")).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        let name = path.display().to_string();
+        let of_an_init = name
+            .strip_prefix(&word)
+            .is_some_and(|w| w.len() == id.len() && w.bytes().all(|b| b.is_ascii_hexdigit()));
+        if of_an_init {
+            taken.push(path);
+        }
+    }
+    Ok(taken)
+}
+
 fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
     s.millwright
         .as_ref()
@@ -97,6 +127,10 @@ fn stand_tehas<R: HostRunner>(
             .map_err(|e| Stop::Failed(format!("{}: {e}", stale.display())))?;
     }
     crate::adapter::open_program_folders(l, &pin).map_err(Stop::Failed)?;
+    // The gateway goes through this folder to the rows file.
+    if let Some(etc) = l.answers().parent() {
+        provision::layout::open_to(l, etc, provision::layout::USER).map_err(Stop::Failed)?;
+    }
     match r.tehas_command(l) {
         Ok(Some(m)) => say(&m),
         Ok(None) => {}
@@ -204,7 +238,24 @@ pub fn units_only<R: HostRunner>(
         reload(r, say)?;
     }
     adapter_speak(r, l, &mut hosts, say)?;
+    // With a workshop its `create` writes the names. The run that upgrades to
+    // this release is the earlier one's program, and this is all that it starts
+    // of this release on a host without.
+    if let (Some(domain), None) = (&a.names, &loaded.settings.workshop)
+        && names::to_write_again(l)
+    {
+        in_turn(l, "init", TURN, say)
+            .and_then(|held| names::write(r, l, &held, domain, &loaded, say))
+            .map_err(of_the_names)?;
+    }
     Ok(changed)
+}
+
+fn of_the_names(stop: service_containers::workshop::Stop) -> Stop {
+    match stop {
+        service_containers::workshop::Stop::Settings(e) => Stop::Settings(e),
+        service_containers::workshop::Stop::Failed(e) => Stop::Failed(e),
+    }
 }
 
 /// Each program an earlier release put in place that `listed`, this
@@ -318,10 +369,7 @@ pub fn run<R: HostRunner, P: Prompt>(
                 settings => settings,
             })
             .and_then(|held| names::write(r, l, &held, domain, &loaded, say))
-            .map_err(|e| match e {
-                service_containers::workshop::Stop::Settings(e) => Stop::Settings(e),
-                service_containers::workshop::Stop::Failed(e) => Stop::Failed(e),
-            })?;
+            .map_err(of_the_names)?;
     } else if !s.developers.is_empty() {
         say(
             "the settings name developers, but with no answer `names` the gateway has no name on the tailnet for them",
@@ -335,10 +383,8 @@ pub fn run<R: HostRunner, P: Prompt>(
     }
     adapter_speak(r, l, &mut hosts, say)?;
 
-    let stale = l.gateway_stale();
-    let new_keys = stale.exists();
-    let loop_stale = l.loop_stale();
-    let loop_new = loop_stale.exists();
+    let new_keys = take(&l.gateway_stale())?;
+    let loop_new = take(&l.loop_stale())?;
     // The units that read the shared layer, the loop among them.
     let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
@@ -364,7 +410,9 @@ pub fn run<R: HostRunner, P: Prompt>(
                 again[0],
                 strs(&again[1..]),
             ));
-        } else if (new_keys && shared.contains(&u)) || (loop_new && u == LOOP) {
+        } else if (!new_keys.is_empty() && shared.contains(&u))
+            || (!loop_new.is_empty() && u == LOOP)
+        {
             let again = argv_owners::systemd_argv("try-restart", &[], u);
             start.push(Step::new(
                 &format!("restart {u} for its new keys or program"),
@@ -374,10 +422,11 @@ pub fn run<R: HostRunner, P: Prompt>(
         }
     }
     run_steps(r, &start, say).map_err(Stop::Failed)?;
-    for (there, path) in [(new_keys, &stale), (loop_new, &loop_stale)] {
-        if there {
-            std::fs::remove_file(path)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+    for path in new_keys.iter().chain(&loop_new) {
+        match std::fs::remove_file(path) {
+            // Another init that restarted the units too took it away.
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            done => done.map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?,
         }
     }
     check::run(r, l, s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;

@@ -1994,9 +1994,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // whatever its status: the request reached the upstream, so
             // it may have gone on. It is never followed, and never read as
             // the supplier's. On the direct path the header means nothing.
-            let newer = b.stored.is_some() && f.site_said.is_some();
+            let stored = b.stored.is_some();
+            let newer = stored && f.site_said.is_some();
             let told = upstream
-                .then(|| upstream_fault(&incoming.headers, &f.stamp, newer))
+                .then(|| upstream_fault(&incoming.headers, &f.stamp, stored, newer))
                 .flatten();
             let cause = match told {
                 Some(Fault::Upstream(_, c)) => Some(c),
@@ -2022,7 +2023,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                         f.site_said = Some(incoming.status);
                     }
                 }
-                Some(Fault::Upstream(_, Cause::Query)) => {
+                // A query of the release that nothing was asked before is
+                // the call's own: it fails as any other, under its cause.
+                Some(Fault::Upstream(_, c)) if newer && c.of_a_query() => {
                     if let Some(f) = self.call.as_mut() {
                         f.not_taken.extend(b.stored);
                     }
@@ -2616,6 +2619,7 @@ fn answered(cause: Cause) -> bool {
         | Cause::ScopeCut
         | Cause::NotServed
         | Cause::Query
+        | Cause::UnknownQuery
         | Cause::Busy
         | Cause::Supplier
         | Cause::Other => true,
@@ -2637,7 +2641,13 @@ fn answered(cause: Cause) -> bool {
 /// `newer` one alone: a stored query asked after the site has answered
 /// another of the call. Of any other request, a call's first query with it,
 /// it is a word like one nobody knows: that may be another project's gateway.
-fn upstream_fault(headers: &[(String, String)], stamp: &Stamp, newer: bool) -> Option<Fault> {
+/// `unknown-query` is said of a `stored` query alone and names it, first or not.
+fn upstream_fault(
+    headers: &[(String, String)],
+    stamp: &Stamp,
+    stored: bool,
+    newer: bool,
+) -> Option<Fault> {
     let cause = Cause::named_for(headers, stamp)?;
     let word = headers
         .iter()
@@ -2647,6 +2657,8 @@ fn upstream_fault(headers: &[(String, String)], stamp: &Stamp, newer: bool) -> O
         Fault::Timeout(Sent::Maybe)
     } else if newer && word.eq_ignore_ascii_case("board") {
         Fault::Upstream(Sent::Maybe, Cause::Query)
+    } else if stored && word.eq_ignore_ascii_case("unknown-query") {
+        Fault::Upstream(Sent::Maybe, Cause::UnknownQuery)
     } else {
         Fault::Upstream(Sent::Maybe, cause)
     })

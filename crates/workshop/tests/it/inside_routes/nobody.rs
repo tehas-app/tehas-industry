@@ -187,6 +187,14 @@ struct Said {
     follows: bool,
 }
 
+impl Said {
+    /// Whether it is a part of a public factory's pages that anybody is shown. What the
+    /// factory holds for a person is for its labellers.
+    fn is_for_anybody(&self) -> bool {
+        self.follows && self.at.contains("/factory/") && !self.at.ends_with("/held.json")
+    }
+}
+
 /// The paths of a factory's own site, off the workshop's router.
 fn own_site() -> Vec<String> {
     let source = include_str!("../../../src/web.rs");
@@ -326,7 +334,7 @@ async fn the_words_reach_who_is_signed_in_alone(public: bool) {
     let titles = with(&nobodys, TITLE);
     assert_eq!(titles.len(), if public { 6 } else { 0 }, "{titles:?}");
     for said in &nobodys {
-        if public && said.follows && said.at.contains("/factory/") {
+        if public && said.is_for_anybody() {
             assert_eq!(said.status, 200, "{}", said.at);
         }
     }
@@ -457,8 +465,7 @@ async fn whom_the_code_host_refuses_is_told_of_no_person() {
         for turn in 0..2 {
             let all = all_of(&both, true).await;
             assert_eq!(found(&all), BTreeMap::new(), "{outcome:?}, turn {turn}");
-            let shown = |said: &&Said| said.follows && said.at.contains("/factory/");
-            for said in all.iter().filter(shown) {
+            for said in all.iter().filter(|said| said.is_for_anybody()) {
                 assert_eq!(said.status, 200, "{outcome:?}, turn {turn}: {}", said.at);
             }
         }

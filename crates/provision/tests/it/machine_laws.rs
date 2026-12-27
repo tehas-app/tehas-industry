@@ -82,6 +82,7 @@ pub const BODY: &str = "a secret line\n";
 
 pub fn secret_file() -> PutFile {
     PutFile {
+        alone: false,
         path: GuestPath::new("/home/tehas/.config/x").unwrap(),
         owner: Owner::User(UserName::new("tehas").unwrap()),
         mode: Mode::new(0o600).unwrap(),

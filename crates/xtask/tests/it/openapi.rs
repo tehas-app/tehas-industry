@@ -197,6 +197,78 @@ fn a_line_the_scan_cannot_classify_is_reported() {
     }
 }
 
+/// The lines, by number, where a value written without quotes holds `: `
+/// or ends with a colon. No reader of YAML takes such a line, and the
+/// scans of this file, which go by the line, would not see it.
+fn loose_colons(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    // The depth of the key whose value runs on over deeper lines, and
+    // whether that value is plain: a `|` or `>` text may hold anything.
+    let mut value: Option<(usize, bool)> = None;
+    for (n, line) in text.lines().enumerate() {
+        let mut rest = line.trim_start();
+        if rest.is_empty() {
+            continue;
+        }
+        let mut depth = line.len() - rest.len();
+        if let Some((_, is_plain)) = value.filter(|(key, _)| depth > *key) {
+            if is_plain && has_colon(rest) {
+                found.push(n + 1);
+            }
+            continue;
+        }
+        value = None;
+        if rest.starts_with('#') {
+            continue;
+        }
+        while let Some(item) = rest.strip_prefix("- ") {
+            depth += rest.len() - item.trim_start().len();
+            rest = item.trim_start();
+        }
+        let after = match rest.split_once(": ") {
+            Some((_, after)) => after.trim_start(),
+            None if rest.ends_with(':') => continue,
+            None => rest,
+        };
+        value = match after.chars().next() {
+            Some('|' | '>') => Some((depth, false)),
+            Some('"' | '\'' | '{' | '[') | None => None,
+            Some(_) => {
+                if has_colon(after) {
+                    found.push(n + 1);
+                }
+                Some((depth, true))
+            }
+        };
+    }
+    found
+}
+
+fn has_colon(plain: &str) -> bool {
+    let plain = plain.split(" #").next().unwrap_or_default().trim_end();
+    plain.contains(": ") || plain.ends_with(':')
+}
+
+/// The whole document, its head too, can be read by a reader of YAML as
+/// far as its colons go (#3453).
+#[test]
+fn no_text_of_the_document_holds_a_loose_colon() {
+    assert_eq!(loose_colons(&doc_text()), Vec::<usize>::new(), "{DOC}");
+    for (text, want) in [
+        ("a: b\n  c: d\n", vec![2]),
+        ("a: b: c\n", vec![1]),
+        ("a: b:\n", vec![1]),
+        ("- a: b\n  c: d\n  e: f\n    g: h\n", vec![4]),
+        ("a: >-\n  b: c\nd: e\n", vec![]),
+        (
+            "a: 'b: c'\nd: {e: f}\ng: http://h\ni:\n  j: k # l: m\n",
+            vec![],
+        ),
+    ] {
+        assert_eq!(loose_colons(text), want, "{text:?}");
+    }
+}
+
 /// One path key per route of the table: the document and the reader's
 /// ROUTES table may not drift apart on how many paths there are, not
 /// only on which ones.

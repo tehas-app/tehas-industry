@@ -548,6 +548,7 @@ impl Connection {
             });
         }
         TOO_LONG.set(None);
+        UNKNOWN_QUERY.set(false);
         let call = self.next_call;
         self.next_call += 1;
         let mut entries = vec![
@@ -661,8 +662,14 @@ impl Connection {
                         bytes,
                         most: self.most as u64,
                     }));
-                    if frame.body.text("cause") == Some(Cause::Query.to_string().as_str()) {
+                    let cause = frame.body.text("cause");
+                    if cause == Some(Cause::Query.to_string().as_str()) {
                         QUERY_REFUSED.store(true, Ordering::Relaxed);
+                    }
+                    let unknown = cause == Some(tehas_ports::UNKNOWN_QUERY);
+                    UNKNOWN_QUERY.set(unknown);
+                    if unknown {
+                        QUERY_UNKNOWN.store(true, Ordering::Relaxed);
                     }
                     return Ok((read_end(&frame.body), bytes));
                 }
@@ -997,13 +1004,71 @@ pub fn too_long() -> Option<TooLong> {
 /// Whether an answer since the last ask said [`Cause::Query`].
 static QUERY_REFUSED: AtomicBool = AtomicBool::new(false);
 
+/// Whether an answer since the last ask said [`Cause::UnknownQuery`].
+static QUERY_UNKNOWN: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static UNKNOWN_QUERY: Cell<bool> = const { Cell::new(false) };
+}
+
 /// What to do about a query of this release that the upstream did not take,
 /// where a call of this program met one since this was last asked: the
 /// program says it once, however many calls met it.
 pub fn query_refused() -> Option<String> {
-    QUERY_REFUSED
-        .swap(false, Ordering::Relaxed)
-        .then(|| Cause::Query.to_string())
+    let old = QUERY_REFUSED.swap(false, Ordering::Relaxed);
+    let unknown = QUERY_UNKNOWN.swap(false, Ordering::Relaxed);
+    unknown
+        .then_some(Cause::UnknownQuery)
+        .or(old.then_some(Cause::Query))
+        .map(|c| c.to_string())
+}
+
+/// Whether `outcome`, which the last call of this thread gave, says that the
+/// site could not be reached, or that an item is too large, where the industry
+/// refused a query it does not know. The ports have no word for it, so it is
+/// asked here, before another call is made.
+pub fn unknown_query(outcome: &Outcome) -> bool {
+    is_unknown(outcome, met_unknown())
+}
+
+/// Whether the last call of this thread met a query that the industry does
+/// not know, for a caller that reads its answer after another call.
+pub fn met_unknown() -> bool {
+    UNKNOWN_QUERY.get()
+}
+
+fn is_unknown(outcome: &Outcome, met: bool) -> bool {
+    let its_word = matches!(
+        outcome,
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::Maybe,
+        } | Outcome::Unread(Unread::TooLarge)
+    );
+    its_word && met
+}
+
+/// The line of `outcome`, or the true cause and its cure where it is
+/// [`unknown_query`]'s.
+pub fn said(outcome: &Outcome) -> &'static str {
+    match unknown_query(outcome) {
+        true => tehas_ports::UNKNOWN_QUERY,
+        false => outcome.line(),
+    }
+}
+
+/// [`said`] for a program that says the cure once for all its calls: each
+/// line has the cause alone.
+pub fn said_briefly(outcome: &Outcome) -> &'static str {
+    said_after(outcome, met_unknown())
+}
+
+/// [`said_briefly`] of a call that [`met_unknown`] was asked of.
+pub fn said_after(outcome: &Outcome, met: bool) -> &'static str {
+    match is_unknown(outcome, met) {
+        true => "industry does not know the question",
+        false => outcome.line(),
+    }
 }
 
 /// One of the ports' outcomes as the `end` frame's body: the words

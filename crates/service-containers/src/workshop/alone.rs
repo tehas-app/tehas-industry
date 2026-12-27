@@ -104,12 +104,34 @@ fn take(l: &Layout, command: &str, wait: Option<Duration>) -> Result<Result<Alon
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
     read: &'a dyn Fn() -> Result<String, String>,
+    renew: Option<&'a Renew<'a>>,
     alone: &'a Alone,
 }
 
+/// Makes the key of this name anew in industry's secrets, in each layer that
+/// sets it and that [`Keys`] are read from. What it has to say goes to the
+/// second, and never a value.
+pub type Renew<'a> = dyn Fn(&str, &mut dyn FnMut(&str)) -> Result<(), String> + 'a;
+
 impl<'a> Keys<'a> {
     pub fn under(alone: &'a Alone, read: &'a dyn Fn() -> Result<String, String>) -> Keys<'a> {
-        Keys { read, alone }
+        Keys {
+            read,
+            renew: None,
+            alone,
+        }
+    }
+
+    /// These, for a run that can make one anew where it stands.
+    pub fn renewed_by(self, renew: &'a Renew<'a>) -> Keys<'a> {
+        Keys {
+            renew: Some(renew),
+            ..self
+        }
+    }
+
+    pub(crate) fn renew(&self) -> Option<&'a Renew<'a>> {
+        self.renew
     }
 
     pub(crate) fn alone(&self) -> &'a Alone {

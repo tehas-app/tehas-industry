@@ -31,7 +31,11 @@ type Whole = (u16, BTreeMap<String, String>, Value);
 
 impl Page {
     pub(super) async fn by(by: By) -> Page {
-        let site = |site| -> Arc<dyn Site> { Arc::new(site) };
+        Page::on(by, |site| Arc::new(site)).await
+    }
+
+    /// The same, on the site that `site` makes of the world's.
+    async fn on(by: By, site: impl FnOnce(FakeSite) -> Arc<dyn Site>) -> Page {
         let r = rig_at("https", PERSON, false, &[FACTORY], site).await;
         let nine = tehas_ports::TicketKey::Number(9.try_into().unwrap());
         r.world.label(&nine, "tehas:ready");
@@ -108,6 +112,30 @@ impl Page {
         let mut headers = vec![("origin", &*origin), JSON, OWN];
         headers.extend(p.window.map(|w| ("x-viewer", w)));
         self.send(p, &headers).await
+    }
+
+    /// The answer to `p`, of whose body only the start is ever sent.
+    async fn half(&self, p: &Press) -> (u16, String, String) {
+        let addr = self.program.as_ref().map_or(self.r.w.addr, |p| p.addr);
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let (host, path) = &p.web;
+        let window = p.window.map(|w| format!("x-viewer: {w}\r\n"));
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nhost: {host}\r\norigin: https://{host}\r\n\
+             cookie: {}\r\ncontent-type: application/json\r\n{NAMED}: {PERSON}\r\n{}\
+             connection: close\r\ncontent-length: 40\r\n\r\n{{",
+            self.cookies[host],
+            window.unwrap_or_default(),
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut got = String::new();
+        let read = stream.read_to_string(&mut got);
+        let read = tokio::time::timeout(Duration::from_secs(20), read).await;
+        read.expect("it is never let go").unwrap();
+        let (head, body) = got.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        let body = serde_json::from_str(body).unwrap_or_else(|e| panic!("{got}: {e}"));
+        refusal(&(status, BTreeMap::new(), body))
     }
 
     /// Everything a press can leave behind, without the time.
@@ -362,4 +390,181 @@ async fn nobody_is_millwright_at_the_people_s_address_of_both() {
         assert_eq!(page.left(), before, "{by:?}");
         page.stop().await;
     }
+}
+
+/// What a refused press is answered: its status, its kind and its sentence.
+fn refusal(got: &Whole) -> (u16, String, String) {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    (got.0, kind(&got.2).to_owned(), text(&got.2["title"]))
+}
+
+/// A press that industry refuses is told the same by both, in every header and
+/// word, and leaves nothing behind.
+#[tokio::test]
+async fn a_press_that_is_refused_is_the_same_from_both() {
+    let pages = [Page::by(By::Workshop).await, Page::by(By::Program).await];
+    let before = pages.each_ref().map(Page::left);
+    let mut wrong = String::new();
+    for (n, body, status, says) in [
+        (
+            18,
+            json!({"action": "merge"}),
+            400,
+            "not a press of this view",
+        ),
+        (
+            18,
+            json!({"action": "pull", "epic": 9, "into": "next"}),
+            409,
+            "#9 is not an open epic",
+        ),
+        (20, json!({"kind": "dance"}), 400, "the body is not a press"),
+        (
+            20,
+            json!({"kind": "log", "text": ""}),
+            400,
+            "There is nothing to add to the logbook.",
+        ),
+        (21, json!({"text": " "}), 400, "the message has no text"),
+        (
+            21,
+            json!({"text": WORD, "key": 7}),
+            400,
+            "The message key is not a word.",
+        ),
+        (22, json!({"issue": 0}), 400, "the wait has no issue"),
+        (
+            23,
+            json!({"kind": "pin"}),
+            400,
+            "the body is not a queue move",
+        ),
+    ] {
+        let p = press(n).with(body);
+        let answers = [pages[0].press(&p).await, pages[1].press(&p).await];
+        let of = if status == 400 {
+            "bad-request"
+        } else {
+            "conflict"
+        };
+        let want = (status, of.to_owned(), says.to_owned());
+        for got in &answers {
+            if refusal(got) != want {
+                wrong += &format!("{p:?}: {got:?}\n");
+            }
+        }
+        if answers[0] != answers[1] {
+            wrong += &format!("{p:?}:\n  {:?}\n  {:?}\n", answers[0], answers[1]);
+        }
+    }
+    assert_eq!(pages.each_ref().map(Page::left), before);
+    for page in pages {
+        page.stop().await;
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// A press that is too long is refused by both in the same words, and so is one
+/// of whose body only the start comes.
+#[tokio::test]
+async fn a_press_that_does_not_arrive_whole_is_refused_by_both() {
+    let pages = [Page::by(By::Workshop).await, Page::by(By::Program).await];
+    let before = pages.each_ref().map(Page::left);
+    for mut p in presses() {
+        // An act of 24 has no body.
+        if p.n == 24 {
+            continue;
+        }
+        let more = if p.n == 20 { 1 << 20 } else { BODY_MAX };
+        p.body["more"] = " ".repeat(more).into();
+        let answers = [pages[0].press(&p).await, pages[1].press(&p).await];
+        let want = (
+            413,
+            "too-large".to_owned(),
+            "the request is too big".to_owned(),
+        );
+        assert_eq!(refusal(&answers[0]), want, "{}", p.n);
+        assert_eq!(answers[0], answers[1], "{}", p.n);
+    }
+    let why = "This did not arrive whole in time, and nothing was done with it. Send it again.";
+    let want = (400, "bad-request".to_owned(), why.to_owned());
+    let half = &[18, 21].map(press);
+    let late = |page| async move {
+        let page: &Page = page;
+        let (one, two) = tokio::join!(page.half(&half[0]), page.half(&half[1]));
+        [one, two]
+    };
+    let (ours, theirs) = tokio::join!(late(&pages[0]), late(&pages[1]));
+    for (p, got) in half.iter().zip(ours.iter().zip(&theirs)) {
+        assert_eq!(got, (&want, &want), "{}", p.n);
+    }
+    assert_eq!(pages.each_ref().map(Page::left), before);
+    for page in pages {
+        page.stop().await;
+    }
+}
+
+/// The answers to a press of `by`'s page and to an equal one that waits behind
+/// it, once `sooner` made that wait short. The first is done, and the second is
+/// not, also after a while.
+async fn behind_an_equal_one(by: By, sooner: impl FnOnce(&Rig)) -> [Whole; 2] {
+    let gate = Opened(Gate::new());
+    let held = gate.0;
+    let apply = Op::Tickets(TicketsOp::Apply);
+    let page = Page::on(by, |site| {
+        Arc::new(Faulty::new(site).on(apply, Fault::Held(held)))
+    })
+    .await;
+    sooner(&page.r);
+    let top = press(20).with(top());
+    let second = async {
+        let (tell, there) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            held.arrived();
+            let _ = tell.send(());
+        });
+        tokio::time::timeout(SOON, there).await.unwrap().unwrap();
+        let got = page.press(&top).await;
+        gate.0.open();
+        got
+    };
+    let (first, second) = tokio::join!(page.press(&top), second);
+    let done = async {
+        while page.r.world.wrote().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(SOON, done).await.unwrap();
+    // One that is made after its answer needs a moment.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(page.r.world.wrote().len(), 1, "{by:?}");
+    page.stop().await;
+    [first, second]
+}
+
+/// A press whose turn does not come is told the same by both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_whose_turn_does_not_come_is_the_same_from_both() {
+    let sooner = |r: &Rig| r.w.app.presses_wait_for(300);
+    let [done, ours] = behind_an_equal_one(By::Workshop, sooner).await;
+    let [theirs_done, theirs] = behind_an_equal_one(By::Program, sooner).await;
+    assert_eq!((done.0, theirs_done.0), (200, 200));
+    let want = (
+        504,
+        "internal".to_owned(),
+        workshop::web::TURN_TAKEN.to_owned(),
+    );
+    assert_eq!(refusal(&ours), want);
+    assert_eq!(ours, theirs);
+}
+
+/// A call of the program's has an end, which the workshop's own page has not. What
+/// industry says then comes to the browser in its own words, of the press that is
+/// done after that and of the one that waits behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_of_which_nobody_knows_is_told_so_by_the_program() {
+    let two = behind_an_equal_one(By::Program, |r| r.w.app.presses_wait(300)).await;
+    let why = "It is not known whether this was done. Look before you press again.";
+    let want = (504, "internal".to_owned(), why.to_owned());
+    assert_eq!(two.each_ref().map(refusal), [want.clone(), want]);
 }

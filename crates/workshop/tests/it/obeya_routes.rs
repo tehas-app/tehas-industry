@@ -3682,7 +3682,7 @@ async fn a_comment_with_a_key_repeated_posts_once_and_answers_the_first_url() {
 }
 
 #[tokio::test]
-async fn a_comment_with_a_key_repeated_during_an_unfinished_press_posts_nothing_more() {
+async fn a_comment_with_a_key_repeated_after_an_unfinished_press_posts_once() {
     let r = rig().await;
     let session = r.session().await;
     // The first press does not come back: GitHub did not say whether it
@@ -3701,9 +3701,9 @@ async fn a_comment_with_a_key_repeated_during_an_unfinished_press_posts_nothing_
         .await;
     assert_ne!(status, 200, "the unfinished press: {body}");
     assert_eq!(body["url"], Value::Null, "{body}");
-    let pressed = r.tracker.writes().len();
-    // GitHub answers again; the same person presses the same key again
-    // while the first press has no end: nothing more is posted.
+    assert_eq!(note_posts(&r, "One word."), 0);
+    // GitHub answers again; the same person presses the same key again:
+    // the comment is not on the ticket, so this press finishes the first.
     *r.tracker.refuse.lock().unwrap() = None;
     let (status, body) = r
         .obeya(
@@ -3713,14 +3713,8 @@ async fn a_comment_with_a_key_repeated_during_an_unfinished_press_posts_nothing_
             Some(asked_with_key("One word.", "chat-9")),
         )
         .await;
-    assert_eq!(status, 409, "the repeat: {body}");
-    assert_eq!(body["title"], workshop::web::KEY_ON_WAY);
-    let writes = r.tracker.writes();
-    assert_eq!(
-        writes.len(),
-        pressed,
-        "the repeat posted no second comment: {writes:?}"
-    );
+    assert_eq!(status, 200, "the repeat: {body}");
+    assert_eq!(note_posts(&r, "One word."), 1, "{:?}", r.tracker.writes());
 }
 
 /// A press the handler's own checks refuse before GitHub is pressed must

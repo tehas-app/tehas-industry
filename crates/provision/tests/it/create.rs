@@ -2,6 +2,8 @@
 //! fake: what it runs and pushes, what it skips on a second run and where it
 //! stops.
 
+mod put_back;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -131,6 +133,16 @@ struct Fake {
     cred_asks: Arc<Mutex<Vec<String>>>,
     /// The folder of [`Runner::plugin_records`], made when first asked for.
     records: std::sync::OnceLock<testing::TestDir>,
+    /// The call of the port that the interrupt met.
+    met: std::cell::Cell<Option<usize>>,
+    /// What had gone by of the time after the interrupt before that call.
+    gone: std::cell::Cell<Duration>,
+    /// How many commands the machine answers before it hangs.
+    hangs: std::cell::Cell<Option<usize>>,
+    /// The interrupt meets the first command that hangs.
+    cut_in_hang: std::cell::Cell<bool>,
+    /// The Incus project the command names.
+    project: std::cell::OnceCell<String>,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -145,8 +157,14 @@ struct Guest {
     /// The command on the machine, by its turn, that an interrupt meets, and
     /// whether the interrupt ends it before it did anything.
     cut: Option<(usize, bool)>,
+    /// A command on the files that the interrupt meets has done its work, and
+    /// its answer is that a signal ended it.
+    unheard: bool,
     turns: usize,
     interrupted: bool,
+    /// How long each command on the machine takes: the machine ends one whose
+    /// limit there is less.
+    pace: Duration,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site, public as the release
@@ -207,6 +225,12 @@ impl Default for Fake {
             let mut g = shared.lock().unwrap();
             let line = command_line(run);
             g.turns += 1;
+            if run.guest_limit.is_some_and(|limit| limit < g.pace) {
+                return Some(Ran {
+                    ended: Ended::GuestLimit,
+                    ..ran(124, b"", "")
+                });
+            }
             if let Some((at, ends)) = g.cut
                 && at == g.turns
             {
@@ -268,12 +292,22 @@ impl Default for Fake {
                 let out = g.valid.unwrap_or(takes_all)(stdin);
                 return Some(ran(out.status.unwrap_or(1), &out.stdout, &out.stderr));
             }
+            let heard = |did: Option<Ran>, g: &Guest| match g.cut {
+                Some((at, _)) if did.is_some() && g.unheard && at == g.turns => {
+                    Some(ran(143, b"", "ended by a signal"))
+                }
+                _ => did,
+            };
             match run.who {
-                Who::User { .. } => file_command(&mut g.dirs, files, run),
+                Who::User { .. } => {
+                    let did = file_command(&mut g.dirs, files, run);
+                    heard(did, &g)
+                }
                 // Root's file commands on the adapter upstream's client
                 // files, which are root's (#2634).
                 Who::Root if command_line(run).contains(" /etc/tehas/") => {
-                    file_command(&mut g.dirs, files, run)
+                    let did = file_command(&mut g.dirs, files, run);
+                    heard(did, &g)
                 }
                 // Root makes a fresh directory for the root step, a
                 // fresh release directory for the installer, and a fresh
@@ -323,6 +357,11 @@ impl Default for Fake {
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
             cred_asks: Arc::new(Mutex::new(Vec::new())),
             records: std::sync::OnceLock::new(),
+            met: std::cell::Cell::default(),
+            gone: std::cell::Cell::default(),
+            hangs: std::cell::Cell::default(),
+            cut_in_hang: std::cell::Cell::default(),
+            project: std::cell::OnceCell::default(),
         }
     }
 }
@@ -561,7 +600,12 @@ fn file_command(dirs: &mut BTreeSet<String>, files: &mut Files, run: &Run) -> Op
         "cp" => {
             let (to, from) = rest[1..].split_last().unwrap();
             for f in from {
-                for k in under(&all, f) {
+                let there = under(&all, f);
+                if there.is_empty() {
+                    // A folder that a step before made, which holds nothing.
+                    all.insert(format!("{to}{}", base(f)), None);
+                }
+                for k in there {
                     let v = all[&k].clone();
                     let rel = &k[f.len()..];
                     all.insert(format!("{to}{}{rel}", base(f)), v);
@@ -586,6 +630,34 @@ fn file_command(dirs: &mut BTreeSet<String>, files: &mut Files, run: &Run) -> Op
                     all.remove(&k);
                 }
             }
+            ran(0, b"", "")
+        }
+        "sh" if rest[1] == provision::create::LEFT_SH => {
+            let left = rest[3..].iter().position(|p| !under(&all, p).is_empty());
+            ran(left.map_or(0, |n| 11 + i32::try_from(n).unwrap()), b"", "")
+        }
+        "sh" if rest[1] == provision::create::MOVE_BACK_SH => {
+            let (from, to) = (rest[3], rest[4]);
+            let mut gone = Vec::new();
+            for n in &rest[5..] {
+                let there = under(&all, &format!("{from}/{n}"));
+                if there.is_empty() && under(&all, &format!("{to}/{n}")).is_empty() {
+                    gone.push(*n);
+                }
+                for k in there {
+                    let v = all.remove(&k).unwrap();
+                    all.insert(format!("{to}{}", &k[from.len()..]), v);
+                }
+            }
+            let said = format!("in neither place: {}", gone.join(" "));
+            ran(i32::from(!gone.is_empty()), b"", &said)
+        }
+        "sh" if rest[1] == provision::create::EMPTY_GONE_SH => {
+            let dir = rest[3];
+            if under(&all, dir).len() > 1 {
+                return Some(ran(1, b"", ""));
+            }
+            all.remove(dir);
             ran(0, b"", "")
         }
         "rmdir" => {
@@ -861,6 +933,47 @@ impl Fake {
         }))
     }
 
+    /// How long the calls of the port took since the interrupt: each command
+    /// its pace, one that meets a machine that hangs its whole bound, a
+    /// question no more than what was left.
+    fn spent(&self) -> Duration {
+        let pace = self.guest.lock().unwrap().pace;
+        let from = self.met.get().unwrap_or(usize::MAX);
+        let mut commands = 0;
+        let mut spent = self.gone.get();
+        for (n, call) in self.port.calls().iter().enumerate() {
+            let hangs = self.hangs.get().is_some_and(|h| commands >= h);
+            let took = match call {
+                Call::Exec(_, run, _) => {
+                    commands += 1;
+                    let provision::Bound::Within(bound) = run.within;
+                    let limit = run.guest_limit.unwrap_or(bound);
+                    let took = if hangs { bound } else { pace.min(limit) };
+                    if bound <= ASK_BOUND {
+                        took.min(provision::AFTER_INTERRUPT.saturating_sub(spent))
+                    } else {
+                        took
+                    }
+                }
+                _ => Duration::ZERO,
+            };
+            if n == from {
+                // The one at work when the interrupt came: the transport ends it.
+                spent += took.min(provision::AFTER_INTERRUPT.saturating_sub(spent));
+            } else if n > from {
+                spent += took;
+            }
+        }
+        spent
+    }
+
+    /// The machine answers `n` commands and hangs from then on.
+    fn hang_after(&self, n: usize) {
+        self.hangs.set(Some(n));
+        let fault = provision::times_out(MachineOp::Exec);
+        self.port.fail(MachineOp::Exec, Times::After(n), fault);
+    }
+
     /// The credential calls the road was asked, in their order.
     fn cred_asks(&self) -> Vec<String> {
         self.cred_asks.lock().unwrap().clone()
@@ -885,6 +998,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn project(&self) -> Option<&str> {
+        self.project.get().map(String::as_str)
+    }
+
     /// A folder of this fake's own.
     fn plugin_records(&self) -> std::path::PathBuf {
         self.records
@@ -898,6 +1015,11 @@ impl Runner for Fake {
 
     fn machines(&self) -> impl Machines + '_ {
         &self.port
+    }
+
+    /// The tehas this fake's industry carries: past every tag made up here.
+    fn kit_tag(&self) -> &str {
+        "v99.0.0"
     }
 
     fn kit_words(&self) -> Vec<&'static str> {
@@ -960,7 +1082,22 @@ impl Runner for Fake {
     }
 
     fn interrupted(&self) -> bool {
-        self.guest.lock().unwrap().interrupted
+        let mut cut = self.guest.lock().unwrap().interrupted;
+        if self.cut_in_hang.get() {
+            let calls = self.port.calls();
+            let asked = calls.iter().filter(|c| matches!(c, Call::Exec(..)));
+            cut |= self.hangs.get().is_some_and(|n| asked.count() > n);
+        }
+        if cut && self.met.get().is_none() {
+            self.met
+                .set(Some(self.port.calls().len().saturating_sub(1)));
+        }
+        cut
+    }
+
+    fn left(&self) -> Option<Duration> {
+        let spent = self.interrupted().then(|| self.spent());
+        spent.map(|spent| provision::AFTER_INTERRUPT.saturating_sub(spent))
     }
 
     /// The wait is kept and not waited.
@@ -1142,6 +1279,9 @@ fn every_machine_is_isolated_from_the_others() {
     );
 }
 
+static TOKENS: std::sync::LazyLock<provision::Secret> =
+    std::sync::LazyLock::new(|| provision::Secret::new("TEHAS_MODEL_KEY_MAIN=m\n"));
+
 fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
     Sources {
         from,
@@ -1150,7 +1290,7 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
         instance_env: Path::new("/tmp/x/instance.env"),
         models: None,
         instance_dir: Path::new("/tmp/x/instance-dir"),
-        env: Path::new("/secrets/acme-web.env"),
+        env: &TOKENS,
         app_key: None,
         upstream: provision::create::UpstreamClient::Closed,
         mcp: false,
@@ -1239,17 +1379,21 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         ],
         "FACTORY_FILES less factory.toml, the four tehas reads, then the tokens"
     );
-    // The tokens go to the factory's env, from a file only the owner reads,
-    // in the directory the guard owns (issue 972).
+    // The tokens go to the factory's env (issue 972), from this process's
+    // memory.
     let tokens = steps.last().unwrap();
-    let (from, to, owned) = push_of(tokens);
-    assert_eq!(to, "acme-web/home/tehas/.config/tehas/env");
-    assert_eq!(std::fs::read_to_string(&from).unwrap(), "TEHAS_X=1\n");
     assert_eq!(
-        std::fs::metadata(&from).unwrap().permissions().mode() & 0o777,
-        0o600
+        args(tokens),
+        "port put acme-web/home/tehas/.config/tehas/env as tehas:tehas mode 0600"
     );
-    assert_eq!(owned, "tehas:tehas 0600");
+    let Act::Machine {
+        act: MachineAct::Put { body, .. },
+        ..
+    } = &tokens.act
+    else {
+        panic!("{}: not a put", tokens.what);
+    };
+    assert_eq!(body.expose(), "TEHAS_X=1\n");
     // The copy with the size's concurrency, in the directory the guard owns:
     // the steps name it only while `src` is alive. The prefix is the temp
     // directory the code under test writes into, which is what `create` uses
@@ -1522,7 +1666,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
 
     assert_eq!(
         find("push the tokens"),
-        "port push /secrets/acme-web.env acme-web/home/tehas/.config/tehas/env \
+        "port put acme-web/home/tehas/.config/tehas/env \
          as tehas:tehas mode 0600"
     );
     assert_eq!(
@@ -2286,14 +2430,14 @@ fn a_file_of_a_user_has_its_bytes_its_mode_and_its_owner() {
             std::fs::write(&beside, "what a cut run left, longer than the file\n").unwrap();
             std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(left)).unwrap();
         }
+        let body = format!("value {mode:o}\n");
         let mut child = Command::new("sh")
             .args(["-c", provision::PUT_AS_USER_SH, "put"])
             .arg(&at)
-            .arg(format!("{mode:04o}"))
+            .args([format!("{mode:04o}"), body.len().to_string()])
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        let body = format!("value {mode:o}\n");
         child
             .stdin
             .take()
@@ -2349,6 +2493,8 @@ fn a_tree_of_a_user_has_the_modes_of_the_host() {
     let port = FakeMachines::new();
     port.machine(&target(), Presence::Running);
     let file = GuestFile {
+        alone: false,
+        after_setup: false,
         path: GuestPath::new(to.to_str().unwrap()).unwrap(),
         owner: Some(Owner::User(tehas())),
         mode: None,
@@ -4049,6 +4195,109 @@ fn a_create_keeps_the_app_key_out_of_every_file_here() {
     }
 }
 
+/// A create on the adapter upstream's path gives the machine the factory's
+/// tokens and the client's key whole, at their places. While it runs, and once
+/// it is over or has died at its last step, no file of the host's temporary
+/// folder holds a part of either, no file that holds one is pushed, and
+/// nothing the create says or asks shows one.
+#[test]
+fn a_create_keeps_the_tokens_and_the_client_key_out_of_every_file_here() {
+    if !common::alone("create::a_create_keeps_the_tokens_and_the_client_key_out_of_every_file_here")
+    {
+        return;
+    }
+    for (release, dies) in [(true, false), (true, true), (false, false), (false, true)] {
+        let d = Dirs::new();
+        let token = format!("TEHAS_MODEL_KEY_MAIN={}\n", common::TOKEN);
+        d.layer("acme-web.env", &format!("{}{token}", own_layer()));
+        let own = d.repo.parent().unwrap();
+        let mut s = beside(&d, named_listener());
+        let fake = if release {
+            fresh_release_machine()
+        } else {
+            s.backend = d.settings().backend;
+            fresh_machine()
+        };
+        publish_checked(&fake);
+        *fake.words.borrow_mut() = Some(upstream_open());
+        if dies {
+            fake.exits("./install.sh --check", 1, "");
+        }
+        let keys = [common::TOKEN, common::CLIENT_KEY_PEM];
+        let looks = keys.map(|key| common::look_for_key(&fake.port, own, key));
+        let r = run_create(&fake, &d, &s);
+        assert_eq!(r.is_err(), dies, "from a release {release}: {r:?}");
+        let shown = format!("{r:?} {:?} {:?}", fake.calls(), fake.port.calls());
+        let files = [format!("{CONFIG}/env"), CLIENT_KEY.to_owned()];
+        for ((key, looks), to) in keys.into_iter().zip(looks).zip(&files) {
+            let case = format!("{to}, from a release {release}, dies {dies}");
+            let (all, with_key, found) = looks.lock().unwrap().clone();
+            assert!(found.is_empty(), "{case}: it is in {found:#?}");
+            assert!(all > with_key && with_key > 0, "{case}: {all}, {with_key}");
+            let left = common::files_with_key(&std::env::temp_dir(), own, key);
+            assert!(left.is_empty(), "{case}: it is left in {left:#?}");
+            for (_, at, body) in fake.port.pushed() {
+                let from_a_file = common::holds_key(&body, key);
+                assert!(!from_a_file, "{case}: pushed from a file: {at:?}");
+            }
+            let put = fake.pushed()[&format!("acme-web{to}")].clone();
+            if key == common::TOKEN {
+                assert!(put.contains(&token), "{case}: not whole");
+            } else {
+                assert!(put == key, "{case}: not whole, or more");
+            }
+            let is_shown = common::holds_key(shown.as_bytes(), key);
+            assert!(!is_shown, "{case}: it is shown");
+        }
+    }
+}
+
+/// A machine that refuses the tokens or the client's key, or whose answer to
+/// one is lost, has its previous files back byte for byte, and the create's
+/// words name the step and show neither.
+#[test]
+fn a_machine_that_refuses_the_tokens_or_the_client_key_has_what_it_had() {
+    let tokens = ("push the tokens", "a put of a user's file");
+    let key = (
+        "push the adapter upstream's client key",
+        "a put of a file of root's",
+    );
+    for (release, order) in [(true, [key, tokens]), (false, [tokens, key])] {
+        for (n, (what, bound)) in order.into_iter().enumerate() {
+            for lost in [false, true] {
+                let case = format!("{what}, from a release {release}, lost {lost}");
+                let d = Dirs::new();
+                let (fake, mut s) = on_the_key_path_to_install(&d, true);
+                if !release {
+                    s.backend = d.settings().backend;
+                }
+                let held = || [CONFIG, CLIENT_DIR].map(|at| fake.files_under(at));
+                let before = held();
+                if lost {
+                    fake.port
+                        .lose_answer(MachineOp::Put, Times::Nth(n), LostAs::NoAnswer);
+                } else {
+                    let full =
+                        MachineFault::Refused(Refusal::Invalid, Said::new("the disk is full"));
+                    fake.port.fail(MachineOp::Put, Times::Nth(n), full);
+                }
+                let e = run_create(&fake, &d, &s).unwrap_err();
+                assert!(e.contains(&format!("{what}: ")), "{case}: {e}");
+                let slow = format!("no answer in 120s, the bound on {bound}");
+                assert_eq!(e.contains(&slow), lost, "{case}: {e}");
+                let back = [
+                    "previous files are back",
+                    "files are as they were before the run",
+                ];
+                assert!(back.iter().any(|b| e.contains(b)), "{case}: {e}");
+                assert_eq!(held(), before, "{case}");
+                let shown = common::holds_key(e.as_bytes(), common::CLIENT_KEY_PEM);
+                assert!(!shown, "{case}: shown");
+            }
+        }
+    }
+}
+
 /// A machine that refuses the app's key, or whose answer to it is lost, has
 /// its previous files back byte for byte, the key it had among them, and the
 /// create's words name the step and show no key.
@@ -4066,10 +4315,10 @@ fn a_machine_that_refuses_the_app_key_has_the_one_it_had() {
         }
         if lost {
             let how = LostAs::NoAnswer;
-            fake.port.lose_answer(MachineOp::Put, Times::Once, how);
+            fake.port.lose_answer(MachineOp::Put, Times::Nth(1), how);
         } else {
             let full = MachineFault::Refused(Refusal::Invalid, Said::new("the disk is full"));
-            fake.port.fail(MachineOp::Put, Times::Once, full);
+            fake.port.fail(MachineOp::Put, Times::Nth(1), full);
         }
         let s = if release { d.release() } else { d.settings() };
         let e = run_create(&fake, &d, &s).unwrap_err();
@@ -4082,9 +4331,10 @@ fn a_machine_that_refuses_the_app_key_has_the_one_it_had() {
     }
 }
 
-/// The steps of an install show no part of the app's key.
+/// The steps of an install show no part of the app's key, of the tokens or of
+/// the client's key.
 #[test]
-fn the_steps_of_an_install_show_no_app_key() {
+fn the_steps_of_an_install_show_no_key() {
     let files = ["instance.env".to_owned()];
     let key = provision::Secret::new(APP_KEY);
     let mut src = sources(&files, checkout());
@@ -4094,26 +4344,57 @@ fn the_steps_of_an_install_show_no_app_key() {
         gid: 1002,
     };
     let steps = install_steps(&machine(), ids, &src).unwrap();
-    let shown = format!("{:?} {steps:?}", src.app_key);
+    let tokens = provision::Secret::new(common::TOKEN);
+    src.env = &tokens;
+    let (_files, up) = common::example_upstream();
+    src.upstream = provision::create::UpstreamClient::On {
+        upstream: &up,
+        cert: Path::new("/tmp/x/client.pem"),
+    };
+    let on = install_steps(&machine(), ids, &src).unwrap();
+    let whats: Vec<&str> = on.iter().map(|s| s.what.as_str()).collect();
+    for what in ["push the tokens", "push the adapter upstream's client key"] {
+        assert!(whats.contains(&what), "{what} not in {whats:#?}");
+    }
+    let shown = format!(
+        "{:?} {steps:?} {:?} {:?} {on:?}",
+        src.app_key, src.env, src.upstream
+    );
+    for key in [common::TOKEN, common::CLIENT_KEY_PEM] {
+        assert!(!common::holds_key(shown.as_bytes(), key), "it is shown");
+    }
     assert!(shown.contains("Secret(..)"), "the key is among them");
     assert!(!common::holds_key(shown.as_bytes(), APP_KEY), "it is shown");
 }
 
-/// The line that writes [`APP_KEY`] at `at` from standard input, from its `sh`
-/// on: who runs it in the machine is cut out, and the rest runs here.
-fn user_put_line(at: &std::path::Path) -> Vec<String> {
+/// The user and the group that run this, as `chown` takes them.
+fn me() -> String {
+    let id = |flag: &str| {
+        let out = Command::new("id").arg(flag).output().unwrap().stdout;
+        String::from_utf8(out).unwrap().trim().to_owned()
+    };
+    format!("{}:{}", id("-u"), id("-g"))
+}
+
+/// The line that writes [`APP_KEY`] at `at` for `owner` from standard input,
+/// from its `sh` on: who runs it in the machine is cut out, and the rest runs
+/// here. Only root gives a file to root: here it is given to who runs this.
+fn put_line(at: &std::path::Path, owner: &Owner) -> Vec<String> {
     let port = FakeMachines::new();
     port.machine(&target(), Presence::Running);
     let to = provision::PutFile {
+        alone: false,
         path: GuestPath::new(at.to_str().unwrap()).unwrap(),
-        owner: Owner::User(tehas()),
+        owner: owner.clone(),
         mode: provision::Mode::new(0o600).unwrap(),
     };
     port.put(&target(), &to, &provision::Secret::new(APP_KEY))
         .unwrap();
     let mut line = common::guest_lines(&port).remove(0);
     let sh = line.iter().position(|w| w == "sh").unwrap();
-    line.split_off(sh)
+    let line = line.split_off(sh).into_iter();
+    line.map(|w| if w == "root:root" { me() } else { w })
+        .collect()
 }
 
 /// A user's file that cannot be written whole, on a disk that takes no more,
@@ -4145,7 +4426,7 @@ fn a_put_that_cannot_be_done_leaves_no_part_of_the_file() {
         };
         let out = Command::new("sh")
             .args(["-c", &format!("{limit}exec \"$@\""), "sh"])
-            .args(user_put_line(&at))
+            .args(put_line(&at, &Owner::User(tehas())))
             .stdin(std::fs::File::open(&input).unwrap())
             .output()
             .unwrap();
@@ -4162,10 +4443,10 @@ fn a_put_that_cannot_be_done_leaves_no_part_of_the_file() {
     }
 }
 
-/// The line that writes a user's file from standard input, as a plain user
-/// runs it: what is written is readable by its owner alone from the first
-/// byte, the file that is there stays whole until all of the new one is
-/// there, and stays for good when the input ends early, at nothing or half
+/// The lines that write a user's file and root's from standard input, as a
+/// plain user runs them: what is written is readable by its owner alone from
+/// the first byte, the file that is there stays whole until all of the new one
+/// is there, and stays for good when the input ends early, at nothing or half
 /// way. A link at the place is replaced, and what it points to is not
 /// touched.
 #[test]
@@ -4177,12 +4458,11 @@ fn a_put_that_ends_early_leaves_the_file_that_was_there() {
     let mine = std::fs::metadata(&home).unwrap().uid();
     let (at, beside) = (home.join("key"), home.join(".key.new"));
     let elsewhere = home.join("elsewhere");
-    let line = user_put_line(&at);
-    for (sent, link) in [
-        (0, false),
-        (APP_KEY.len() / 2, false),
-        (APP_KEY.len(), true),
-    ] {
+    let lines = [Owner::User(tehas()), Owner::Root].map(|owner| put_line(&at, &owner));
+    for (line, (sent, link)) in lines.iter().flat_map(|line| {
+        let half = APP_KEY.len() / 2;
+        [(0, false), (half, false), (APP_KEY.len(), true)].map(|case| (line, case))
+    }) {
         std::fs::write(&elsewhere, "the key it had\n").unwrap();
         let _ = std::fs::remove_file(&at);
         if link {
@@ -4225,6 +4505,200 @@ fn a_put_that_ends_early_leaves_the_file_that_was_there() {
         }
         let other = std::fs::read_to_string(&elsewhere).unwrap();
         assert_eq!(other, "the key it had\n", "what a link points to stays");
+    }
+}
+
+/// Stands for the `incus` client, run by `sh`: what the line runs in the
+/// machine runs here, by the shell `$GUEST`, and has the first `$COMES` bytes
+/// of the input and then `$MORE`.
+const CLIENT: &str = "while [ \"$1\" != sh ]; do shift; done; shift
+{ head -c \"$COMES\"; printf %s \"$MORE\"; } | \"$GUEST\" \"$@\"
+";
+
+/// How a file comes to a machine by a shell there: put by root, put by the
+/// user it belongs to, or pushed from a file of the host.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Root,
+    User,
+    Pushed,
+}
+
+/// A body on its way to `at`, whose line is told of all of `body`: `comes` of
+/// its bytes come, and `more` after them.
+fn sent_by(
+    way: Way,
+    guest: &str,
+    at: &std::path::Path,
+    body: &str,
+    (comes, more): (usize, &str),
+) -> std::process::Output {
+    use std::io::Write as _;
+    let work = testing::TestDir::new("industry-put-client");
+    let (client, from) = (work.join("client"), work.join("the body"));
+    std::fs::write(&client, CLIENT).unwrap();
+    std::fs::write(&from, body).unwrap();
+    let port = FakeMachines::new();
+    port.machine(&target(), Presence::Running);
+    let path = GuestPath::new(at.to_str().unwrap()).unwrap();
+    let mode = provision::Mode::new(0o640).unwrap();
+    let owner = match way {
+        Way::Root => Owner::Root,
+        Way::User | Way::Pushed => Owner::User(tehas()),
+    };
+    if let Way::Pushed = way {
+        let (owner, mode) = (Some(owner), Some(mode));
+        let to = GuestFile {
+            path,
+            owner,
+            mode,
+            alone: false,
+            after_setup: false,
+        };
+        port.push(&target(), &HostPath::new(&from).unwrap(), &to, false)
+            .unwrap();
+    } else {
+        let to = provision::PutFile {
+            path,
+            owner,
+            mode,
+            alone: false,
+        };
+        port.put(&target(), &to, &provision::Secret::new(body))
+            .unwrap();
+    }
+    let line: Vec<String> = common::guest_lines(&port)
+        .remove(0)
+        .into_iter()
+        // Only root gives a file to root: here it is given to who runs this.
+        .map(|w| if w == "root:root" { me() } else { w })
+        .collect();
+    let mut run = match line[0].as_str() {
+        "bash" => {
+            let here = format!("exec sh '{}' ", client.display());
+            assert_eq!(line[2].matches("exec incus ").count(), 1, "{line:?}");
+            let mut run = Command::new("bash");
+            run.args([&line[1], &line[2].replace("exec incus ", &here)]);
+            run
+        }
+        _ => {
+            let mut run = Command::new("sh");
+            run.arg(&client).args(&line[1..]);
+            run
+        }
+    };
+    let mut child = run
+        .env("GUEST", guest)
+        .env("COMES", comes.to_string())
+        .env("MORE", more)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A pushed file is opened by its line, which reads nothing from here.
+    let mut pipe = child.stdin.take().unwrap();
+    if !matches!(way, Way::Pushed) {
+        pipe.write_all(body.as_bytes()).unwrap();
+    }
+    drop(pipe);
+    child.wait_with_output().unwrap()
+}
+
+/// Bodies that a count or a shell could get wrong: nothing, one with a NUL,
+/// one with no newline at its end, one of several lines.
+const BODIES: [&str; 4] = ["", "one\0two\n", "no newline", "KEY=one\nKEY_TWO=two\n"];
+
+/// A folder with the file `key` in it, and at the place beside it that a put
+/// writes first a link to that file.
+fn with_a_file(before: &str) -> (testing::TestDir, std::path::PathBuf) {
+    let dir = testing::TestDir::new("industry-put-whole");
+    let at = std::fs::canonicalize(&dir).unwrap().join("key");
+    std::fs::write(&at, before).unwrap();
+    std::os::unix::fs::symlink("key", at.with_file_name(".key.new")).unwrap();
+    (dir, at)
+}
+
+fn names_in(dir: &testing::TestDir) -> Vec<std::ffi::OsString> {
+    let all = std::fs::read_dir(dir).unwrap();
+    all.map(|e| e.unwrap().file_name()).collect()
+}
+
+/// Each way a file is written in a machine by a shell writes a body whole and
+/// byte for byte, with its mode and its owner, and leaves nothing beside it.
+#[test]
+fn a_body_of_any_kind_arrives_whole() {
+    use std::os::unix::fs::MetadataExt as _;
+    for (way, guest) in [Way::Root, Way::User, Way::Pushed]
+        .into_iter()
+        .flat_map(|w| [(w, "sh"), (w, "bash")])
+    {
+        for body in BODIES {
+            let (dir, at) = with_a_file("the one before, longer than each of the new ones\n");
+            let mine = std::fs::metadata(&dir).unwrap().uid();
+            let out = sent_by(way, guest, &at, body, (body.len(), ""));
+            let case = format!("{way:?} by {guest}, {body:?}: {out:?}");
+            assert!(out.status.success(), "{case}");
+            assert_eq!(std::fs::read(&at).unwrap(), body.as_bytes(), "{case}");
+            let meta = std::fs::metadata(&at).unwrap();
+            assert_eq!((meta.mode() & 0o7777, meta.uid()), (0o640, mine), "{case}");
+            assert_eq!(names_in(&dir), ["key"], "{case}");
+        }
+    }
+}
+
+/// A body that comes short, or with more than its line was told of, is refused
+/// by each way: the file that was there stays, nothing is left beside it, and
+/// the words name the file and the bytes expected, and show none of the body.
+#[test]
+fn a_body_of_another_length_is_refused_and_leaves_the_file_that_was_there() {
+    let old = "the key it had\n";
+    for (way, guest) in [Way::Root, Way::User, Way::Pushed]
+        .into_iter()
+        .flat_map(|w| [(w, "sh"), (w, "bash")])
+    {
+        for body in BODIES {
+            let len = body.len();
+            let all = [(0, ""), (len / 2, ""), (len.max(1) - 1, ""), (len, "+")];
+            for sent in all.into_iter().filter(|s| *s != (len, "")) {
+                let (dir, at) = with_a_file(old);
+                let out = sent_by(way, guest, &at, body, sent);
+                let said = String::from_utf8_lossy(&out.stderr).into_owned();
+                let case = format!("{way:?} by {guest}, {sent:?} of {body:?}: {said}");
+                assert_eq!(std::fs::read_to_string(&at).unwrap(), old, "{case}");
+                assert_eq!(names_in(&dir), ["key"], "{case}");
+                assert_eq!(out.status.code(), Some(1), "{case}");
+                let why = format!("{}: not the {len} bytes expected\n", at.display());
+                assert_eq!(said, why, "{case}");
+            }
+        }
+    }
+}
+
+/// A folder where root's file is to go is refused, and so is a link to one: the
+/// run fails, what stands there stays, and nothing is left in the folder or
+/// beside it.
+#[test]
+fn a_folder_or_a_link_to_one_takes_no_file_of_root_s() {
+    for guest in ["sh", "bash"] {
+        for link in [false, true] {
+            let dir = testing::TestDir::new("industry-put-folder");
+            let home = std::fs::canonicalize(&dir).unwrap();
+            let (at, folder) = (home.join("key"), home.join("folder"));
+            if link {
+                std::fs::create_dir(&folder).unwrap();
+                std::os::unix::fs::symlink("folder", &at).unwrap();
+            } else {
+                std::fs::create_dir(&at).unwrap();
+            }
+            let out = sent_by(Way::Root, guest, &at, "a body\n", (7, ""));
+            let case = format!("by {guest}, a link {link}: {out:?}");
+            assert_eq!(std::fs::read_dir(&at).unwrap().count(), 0, "{case}");
+            assert_eq!(out.status.code(), Some(1), "{case}");
+            assert_eq!(at.is_symlink(), link, "{case}");
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(said.contains(at.to_str().unwrap()), "{case}");
+            assert_eq!(names_in(&dir).len(), 1 + usize::from(link), "{case}");
+        }
     }
 }
 
@@ -5045,6 +5519,18 @@ fn a_refused_setup_of_a_first_create_leaves_no_instance_files() {
     assert_eq!(fake.files_under(CONFIG), [], "nothing half-made is left");
 }
 
+/// The end of what a create says that keeps no previous file aside any more.
+fn may_have_started() -> String {
+    let look = provision::units_in(None, "acme-web", "tehas");
+    format!("; `tehas setup` may have started its timers: `{look}` shows them")
+}
+
+/// The end of what a create says that put everything back once setup had begun.
+fn create_again() -> String {
+    let may = may_have_started();
+    format!("{may}. Next: sudo industry factory create acme-web")
+}
+
 /// The question a create asks before it makes the instance home.
 const HOME_ASKED: &str = "test -e /home/tehas/.config/tehas";
 /// The listing that shows the instance home gone after its removal.
@@ -5062,6 +5548,7 @@ fn homeless_release_machine() -> Fake {
 
 #[test]
 fn a_refused_setup_removes_the_instance_home_the_create_made() {
+    let again = create_again();
     let d = Dirs::new();
     let fake = homeless_release_machine();
     fake.exits(SETUP, 78, REFUSED);
@@ -5069,7 +5556,7 @@ fn a_refused_setup_removes_the_instance_home_the_create_made() {
     assert!(
         e.ends_with(&format!(
             "tehas setup: exit 78: {REFUSED}; nothing was there before, so the files \
-             pushed and ~/.config/tehas are removed"
+             pushed and ~/.config/tehas are removed{again}"
         )),
         "{e}"
     );
@@ -5104,13 +5591,16 @@ fn a_refused_setup_removes_the_instance_home_the_create_made() {
 
 #[test]
 fn a_refused_setup_keeps_an_instance_home_that_was_there_before() {
+    let again = create_again();
     let d = Dirs::new();
     // The machine answers the question as a home that is there.
     let fake = fresh_release_machine();
     fake.exits(SETUP, 78, REFUSED);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.ends_with("nothing was there before, so the files pushed are removed"),
+        e.ends_with(&format!(
+            "nothing was there before, so the files pushed are removed{again}"
+        )),
         "{e}"
     );
     let calls = fake.calls();
@@ -5124,6 +5614,7 @@ fn a_refused_setup_keeps_an_instance_home_that_was_there_before() {
 
 #[test]
 fn an_instance_home_still_listed_after_its_removal_is_a_failure() {
+    let again = create_again();
     let d = Dirs::new();
     let fake = homeless_release_machine();
     fake.exits(SETUP, 78, REFUSED);
@@ -5132,7 +5623,7 @@ fn an_instance_home_still_listed_after_its_removal_is_a_failure() {
     assert!(
         e.ends_with(&format!(
             "tehas setup: exit 78: {REFUSED}; removing the files pushed failed too \
-             ({CONFIG} on acme-web is still there after its removal)"
+             ({CONFIG} on acme-web is still there after its removal){again}"
         )),
         "{e}"
     );
@@ -5140,16 +5631,17 @@ fn an_instance_home_still_listed_after_its_removal_is_a_failure() {
 
 #[test]
 fn an_instance_home_that_cannot_be_listed_after_its_removal_is_a_failure() {
+    let again = create_again();
     let d = Dirs::new();
     let fake = homeless_release_machine();
     fake.exits(SETUP, 78, REFUSED);
     fake.exits(HOME_LISTED, 1, "find: permission denied");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.ends_with(
+        e.ends_with(&format!(
             "removing the files pushed failed too (list ~/.config after the removal: \
-             exit 1: find: permission denied)"
-        ),
+             exit 1: find: permission denied){again}"
+        )),
         "{e}"
     );
 }
@@ -5204,17 +5696,19 @@ fn a_successful_create_leaves_no_copies() {
 }
 
 /// Interrupt `run` at each command it runs on the machine in turn, once with
-/// the command ended and once with it done, on a machine of its own from
+/// the command ended, once with it done, and once with a command on the files
+/// done and answered as ended, on a machine of its own from
 /// `machine`; `after` gets what came of it.
 fn cut_everywhere(
     machine: impl Fn() -> Fake,
     run: impl Fn(&Fake) -> Result<(), String>,
     after: impl Fn(&Fake, &str, Result<(), String>),
 ) {
-    for ends in [true, false] {
+    for (ends, unheard) in [(true, false), (false, false), (false, true)] {
         for at in 1.. {
             let fake = machine();
             fake.guest.lock().unwrap().cut = Some((at, ends));
+            fake.guest.lock().unwrap().unheard = unheard;
             let done = run(&fake);
             {
                 let mut g = fake.guest.lock().unwrap();
@@ -5225,7 +5719,7 @@ fn cut_everywhere(
                 (g.cut, g.interrupted) = (None, false);
             }
             let left = fake.paths();
-            let context = format!("cut at {at}, ended {ends}: {done:?}");
+            let context = format!("cut at {at}, ended {ends}, unheard {unheard}: {done:?}");
             assert!(
                 left.iter().all(|p| !p.contains("industry-kept")),
                 "{context}: {left:#?}"
@@ -8484,6 +8978,10 @@ async fn a_create_at_a_release_before_plugins_is_refused_with_one_on() {
         ))
         .plugins;
         listed[0].factories = vec![on.to_owned()];
+        // Whatever another factory's plugin is granted.
+        if on == "other" {
+            listed[0].grants = Some("skill:greet2".to_owned());
+        }
         s.plugins = listed;
         let factory = Answers::drained(&[]);
         let got = command_create(&fake, &factory, &d, &s).await;
@@ -9301,11 +9799,12 @@ fn installer() -> String {
 fn client_pushes(calls: &[String]) -> Vec<String> {
     calls
         .iter()
-        .filter(|c| c.starts_with("port push ") && c.contains(" acme-web/etc/tehas/upstream/"))
+        .filter(|c| c.starts_with("port pu") && c.contains(" acme-web/etc/tehas/upstream/"))
         .map(|c| {
-            // The host side is the run's scratch directory.
-            let (_, to) = c.trim_start_matches("port push ").split_once(' ').unwrap();
-            to.to_owned()
+            // The host side of a push is the run's scratch directory.
+            let to = c.strip_prefix("port put ");
+            to.unwrap_or_else(|| c["port push ".len()..].split_once(' ').unwrap().1)
+                .to_owned()
         })
         .collect()
 }
@@ -9399,11 +9898,10 @@ fn off_the_upstream_path_a_create_pushes_no_client_file() {
     }
 }
 
-/// The client key reaches the factory in one form only, the file pushed
-/// to root's place for it: its bytes, its base64, a line of it and its
-/// label are in no call's arguments, no run's input, no step's label, no
-/// other pushed file and no instance.env, and a refusal names its path
-/// alone.
+/// The client key reaches the factory in one form only, the put to root's
+/// place for it: its bytes, its base64, a line of it and its label are in no
+/// call's arguments, no other run's input, no step's label, no other file and
+/// no instance.env, and a refusal names its path alone.
 #[test]
 fn the_client_key_is_in_no_argument_label_input_or_other_file() {
     let d = Dirs::new();
@@ -9490,7 +9988,7 @@ fn with_the_upstream_word_open_a_failed_apply_gets_its_client_files_back() {
     };
     let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
     assert!(kept < at(CLIENT_KEY), "{calls:#?}");
-    let back = at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas");
+    let back = at("back /etc/tehas/upstream-kept /etc/tehas/upstream tehas");
     assert!(at(SETUP) < back, "{calls:#?}");
     // Run again, it succeeds: the new files stay and the copies go.
     let d2 = Dirs::new();
@@ -9586,7 +10084,7 @@ fn an_upgrade_whose_apply_fails_gives_the_client_files_and_the_key_back() {
         kept < at(&format!(" acme-web{CLIENT_KEY} as root:root")),
         "{calls:#?}"
     );
-    let back = at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas");
+    let back = at("back /etc/tehas/upstream-kept /etc/tehas/upstream tehas");
     assert!(
         at(SETUP) < back,
         "the previous files go back after the refusal: {calls:#?}"
@@ -9691,7 +10189,7 @@ fn a_failed_installer_puts_the_previous_client_files_back() {
             "{calls:#?}"
         );
         assert!(
-            at(&installer()) < at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas"),
+            at(&installer()) < at("back /etc/tehas/upstream-kept /etc/tehas/upstream tehas"),
             "{calls:#?}"
         );
         assert_eq!(fake.files_under(CLIENT_DIR), before, "{holding}");
@@ -9923,7 +10421,7 @@ fn with_the_upstream_word_closed_bootstrap_root_is_given_the_user_alone() {
 // --- Leaving the upstream path (#2634) --------------------------------------
 
 /// The root step that removes the client's files off the path.
-const CLIENT_REMOVAL: &str = "port exec acme-web: rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key";
+const CLIENT_REMOVAL: &str = "port exec acme-web: rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key /etc/tehas/upstream/tehas/.client.key.new";
 
 /// With the word open, a create of a factory at a release before the
 /// kit's, which does not take the upstream, removes the client files an
@@ -11644,7 +12142,7 @@ const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     ),
     (
         "host/versions.env",
-        "c674e3266a3ded0d5f0fc2261c3f0ce948ad9b6a32f9b411609cabce177de324",
+        "7e36c2490ff0e4bf529e90a28268c0f6955a4f45a4bfb91b584a953c0e950f9c",
     ),
 ];
 
@@ -12957,7 +13455,7 @@ fn assert_put_back(fake: &Fake, e: &str) {
     assert!(
         calls
             .iter()
-            .any(|c| c.contains("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas")),
+            .any(|c| c.contains("back /etc/tehas/upstream-kept /etc/tehas/upstream tehas")),
         "the kept files came back: {calls:#?}"
     );
     assert!(

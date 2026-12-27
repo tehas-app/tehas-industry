@@ -32,6 +32,14 @@ pub(crate) struct Host<'a, R, E> {
     pub(crate) say: &'a mut dyn FnMut(&str),
 }
 
+impl<R: Runner, E: Fn(&[(String, String)]) -> Result<String, String>> Host<'_, R, E> {
+    fn lines_step(&self, lines: &Lines) -> Result<create::Step, String> {
+        std::fs::write(self.file, (self.env)(lines)?)
+            .map_err(|e| format!("{}: {e}", self.file.display()))?;
+        create::push_env(self.m, self.file)
+    }
+}
+
 impl<R: Runner, E: Fn(&[(String, String)]) -> Result<String, String>> Floor for Host<'_, R, E> {
     fn code(&mut self, p: &settings::Plugin) -> Result<Option<Vec<u8>>, String> {
         let Some(root) = self.root else {
@@ -77,9 +85,13 @@ impl<R: Runner, E: Fn(&[(String, String)]) -> Result<String, String>> Floor for 
     }
 
     fn write(&mut self, lines: &Lines) -> Result<(), String> {
-        std::fs::write(self.file, (self.env)(lines)?)
-            .map_err(|e| format!("{}: {e}", self.file.display()))?;
-        create::push_env(self.r, self.m, self.file, &mut self.say)
+        let step = self.lines_step(lines)?;
+        create::run_steps(self.r, &[step], &mut self.say)
+    }
+
+    fn put_back(&mut self, lines: &Lines) -> Result<(), String> {
+        let step = self.lines_step(lines)?;
+        Ok(create::finish_steps(self.r, &[step], &mut self.say)?)
     }
 
     fn take(&mut self, p: &settings::Plugin, pack: &[u8]) -> Result<(), String> {
@@ -145,6 +157,11 @@ mod tests {
         /// No token is given, whatever is waited.
         down: bool,
         did: RefCell<Vec<Did>>,
+        /// Whether the command is interrupted, and whether a hand-over does it.
+        cut: Cell<bool>,
+        cuts: bool,
+        /// Whether the first push of the settings does.
+        cuts_write: bool,
     }
 
     fn out(status: i32, stdout: &str) -> Output {
@@ -192,6 +209,9 @@ mod tests {
                 tehas_ports::At::new(0),
             )))
         }
+        fn interrupted(&self) -> bool {
+            self.cut.get()
+        }
         fn pause(&self, _: Duration) {
             self.did.borrow_mut().push(Did::Paused);
         }
@@ -232,6 +252,9 @@ mod tests {
             } else if line.contains("instance.env") {
                 let named = Did::Named(self.commit_named());
                 self.did.borrow_mut().push(named);
+                if self.cuts_write && !self.cut.replace(true) {
+                    return Ok(out(130, ""));
+                }
             }
             Ok(out(0, ""))
         }
@@ -245,6 +268,7 @@ mod tests {
             assert!(stdin.starts_with(b"PACK"));
             let commit = args.last().unwrap().clone();
             self.did.borrow_mut().push(Did::Took(commit));
+            self.cut.set(self.cuts);
             Ok(out(self.takes, ""))
         }
     }
@@ -252,6 +276,16 @@ mod tests {
     /// The end of a push to a factory that runs `running`, for the plugin
     /// notes at `commit` as version 1.2.0.
     fn pushed(both: &Both, commit: &str, running: &[RunningPlugin]) -> Result<(), String> {
+        pushed_after(both, commit, running, false)
+    }
+
+    /// [`pushed`], `updated` when the factory was moved to another release.
+    fn pushed_after(
+        both: &Both,
+        commit: &str,
+        running: &[RunningPlugin],
+        updated: bool,
+    ) -> Result<(), String> {
         let mut s = with("view");
         s.plugins[0].commit = commit.to_owned();
         let m = Machine {
@@ -278,7 +312,7 @@ mod tests {
             file: &both.file,
             say: &mut |_| {},
         };
-        finish(&mut host, &s, &s.factories[A], running, false)
+        finish(&mut host, &s, &s.factories[A], running, updated)
     }
 
     /// A repository with its version 1.2.0 tagged, and that commit.
@@ -297,6 +331,9 @@ mod tests {
             busy: Cell::new(0),
             down: false,
             did: RefCell::default(),
+            cut: Cell::new(false),
+            cuts: false,
+            cuts_write: false,
         };
         (repo, commit, both)
     }
@@ -337,6 +374,37 @@ mod tests {
             Did::Updated,
         ];
         assert_eq!(both.did.into_inner(), want);
+    }
+
+    #[test]
+    fn an_interrupt_at_the_hand_over_leaves_no_line_without_code() {
+        let (_repo, commit, mut both) = hidden("plugin-floor-cut");
+        both.takes = 130;
+        both.cuts = true;
+        pushed(&both, &commit, &[runs(REPO, &["view"])]).unwrap_err();
+        let want = [
+            Did::Named(commit.clone()),
+            Did::Took(commit),
+            Did::Named(OLD.to_owned()),
+        ];
+        assert_eq!(both.did.into_inner()[..3], want);
+    }
+
+    /// The push may have reached the machine though its command was ended.
+    #[test]
+    fn an_interrupt_at_the_push_of_the_lines_puts_them_back() {
+        let (_repo, commit, mut both) = hidden("plugin-floor-cut-push");
+        both.cuts_write = true;
+        pushed(&both, &commit, &[runs(REPO, &["view"])]).unwrap_err();
+        let want = [Did::Named(commit), Did::Named(OLD.to_owned())];
+        assert_eq!(both.did.into_inner(), want);
+        // After a move its plugins are off, and stay so.
+        let (_repo, commit, mut both) = hidden("plugin-floor-cut-move");
+        both.cuts_write = true;
+        pushed_after(&both, &commit, &[runs(REPO, &["view"])], true).unwrap_err();
+        assert_eq!(both.commit_named(), OLD);
+        let lines = std::fs::read_to_string(&both.file).unwrap();
+        assert_eq!(lines.lines().last(), Some("notes"), "{lines}");
     }
 
     /// Neither a factory that cannot take it nor a commit that is not its

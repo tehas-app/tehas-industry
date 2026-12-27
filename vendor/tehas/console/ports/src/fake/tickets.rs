@@ -11,11 +11,11 @@ use super::state::{nz, split_key, ItemRec, Layout, State};
 use crate::{
     AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeDigest, ChangeState, CloseReason,
     Closed, ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got,
-    Happened, HappenedKind, Item, Kind, LabelNames, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit,
-    MarkerKey, MarkerKind, NewTicket, Outcome, Part, PartSince, Pool, Posted, Priority, Ref,
-    Refusal, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
-    Window, WithCloser, Within, Write,
+    Happened, HappenedKind, Item, ItemName, Kind, LabelNames, Mark, MarkHeld, MarkSpec, Marker,
+    MarkerEdit, MarkerKey, MarkerKind, NewTicket, Outcome, Part, PartSince, Pool, Posted, Priority,
+    ProjectName, Ref, Refusal, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketChange,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared,
+    WebLink, Whole, Window, WithCloser, Within, Write, UNSEEN_ITEM,
 };
 
 fn at_ticket(s: &State, key: &TicketKey) -> Got<usize> {
@@ -61,8 +61,8 @@ fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ti
         Depth::Cut { .. } => super::site::cut(&item.text),
         _ => item.text.clone(),
     };
-    let parts = item.parts.iter().map(|k| part(s, k)).collect();
-    let blockers = item.blockers.iter().map(|on| blocker(s, on)).collect();
+    let parts = parts_of(s, item);
+    let blockers = blockers_of(s, item);
     Ok(Ticket {
         digest,
         text,
@@ -76,6 +76,30 @@ fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ti
         mentioned_by: item.mentioned_by.iter().map(|n| Ref::Here(*n)).collect(),
         history,
     })
+}
+
+/// What the site names a ticket the handle may not see.
+fn unseen<T>() -> Ref<T> {
+    Ref::Elsewhere {
+        project: ProjectName::new("unknown/unknown"),
+        item: ItemName::new(UNSEEN_ITEM),
+    }
+}
+
+/// The parts of an item, and after them one open entry for each the handle
+/// may not see.
+fn parts_of(s: &State, item: &super::state::ItemRec) -> Vec<Part> {
+    let hidden = std::iter::repeat_with(|| Part::new(unseen(), true)).take(item.unseen.0);
+    let seen = item.parts.iter().map(|k| part(s, k));
+    seen.chain(hidden).collect()
+}
+
+/// What an item waits on, and after it one open entry for each the handle
+/// may not see.
+fn blockers_of(s: &State, item: &super::state::ItemRec) -> Vec<Blocker> {
+    let hidden = std::iter::repeat_with(|| Blocker::new(unseen(), BlockerState::Open));
+    let seen = item.blockers.iter().map(|on| blocker(s, on));
+    seen.chain(hidden.take(item.unseen.1)).collect()
 }
 
 fn blocker(s: &State, on: &Item) -> Blocker {
@@ -476,14 +500,14 @@ impl Tickets for Handle {
     fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
         self.run(Pool::Calls, |s, _| {
             let at = at_ticket(s, key)?;
-            whole_kept(s.items[at].blockers.iter().map(|b| blocker(s, b)).collect())
+            whole_kept(blockers_of(s, &s.items[at]))
         })
     }
 
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         self.run(Pool::Calls, |s, _| {
             let at = at_ticket(s, key)?;
-            whole_kept(s.items[at].parts.iter().map(|k| part(s, k)).collect())
+            whole_kept(parts_of(s, &s.items[at]))
         })
     }
 
@@ -618,7 +642,7 @@ impl Tickets for Handle {
                     let mut change = TicketChange::new(d.clone());
                     change.text = item.text.clone();
                     change.closed = item.closed;
-                    change.parts = item.parts.iter().map(|k| part(s, k)).collect();
+                    change.parts = parts_of(s, item);
                     tickets.push((item.seq, change));
                 }
                 for c in notes_of(s, at) {

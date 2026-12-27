@@ -36,6 +36,8 @@ pub struct Prepared {
     /// The gateway asked for usage, so the usage chunk is its own and is
     /// not passed to the caller.
     pub strip_usage: bool,
+    /// A JSON object that asks for no stream: its answer comes whole.
+    pub(crate) whole: bool,
 }
 
 /// Read a request body. A stream that does not ask for usage is made to,
@@ -48,6 +50,7 @@ pub fn prepare(body: &[u8]) -> Prepared {
             stream: false,
             body: None,
             strip_usage: false,
+            whole: false,
         };
     };
     let model = obj.get("model").and_then(Value::as_str).map(str::to_owned);
@@ -62,6 +65,7 @@ pub fn prepare(body: &[u8]) -> Prepared {
             stream,
             body: None,
             strip_usage: false,
+            whole: !stream,
         };
     }
     let options = obj
@@ -79,6 +83,7 @@ pub fn prepare(body: &[u8]) -> Prepared {
         stream,
         body: Some(serde_json::to_vec(&Value::Object(obj)).expect("JSON serializes")),
         strip_usage: true,
+        whole: false,
     }
 }
 

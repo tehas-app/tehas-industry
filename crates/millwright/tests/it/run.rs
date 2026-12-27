@@ -17,8 +17,8 @@ use model_client::{Prompt, Reply};
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, TicketsOp, World};
 use tehas_ports::{
-    AccountKind, Act, At, BlueprintNo, Body, CloseReason, Happened, Mark, Marker, Outcome,
-    ParkMarker, Pool, Sha256, Site, Standing, TicketKey, Write,
+    Account, AccountKind, Act, At, BlueprintNo, Body, CloseReason, CommentId, Happened, Mark,
+    Marker, Outcome, ParkMarker, Pool, Sha256, Site, Standing, TicketKey, Write,
 };
 
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -722,6 +722,425 @@ async fn an_answer_takes_the_escalation_mark_off_after_the_start() {
         }
     );
     assert_eq!(report.done, [(7, Action::Retry)]);
+}
+
+/// The reply `asked_and_answered` writes, and its words.
+const REPLY: &str = "comment-4";
+const REPLIED: &str = "No, visible ones only.";
+
+/// `asked_and_answered` by carol, where alice may write as well; dave may
+/// write and is not on the list. The time is past the reply's.
+fn answered_by_carol() -> World {
+    let w = asked_and_answered("carol").with_account("alice", AccountKind::Person, Standing::Write);
+    w.set_now(At::new(T0 + 960));
+    w
+}
+
+/// Carol replies once more, a minute later.
+fn carol_adds(w: &World, text: &str) -> CommentId {
+    w.set_now(At::new(w.now().secs() + 60));
+    let id = w.add_comment(7, "carol", text).unwrap();
+    w.set_now(At::new(w.now().secs() + 60));
+    id
+}
+
+fn edited(w: &World, id: &CommentId, text: &str, by: impl Into<Option<Account>>) {
+    w.edit_comment_as(id, text, by);
+}
+
+fn who(w: &World, login: &str) -> Account {
+    w.account(login, tehas_ports::Realm::CodeHost)
+}
+
+/// The site's word for an account it names no more.
+fn ghost() -> Account {
+    Account::new(
+        tehas_ports::Realm::CodeHost,
+        tehas_ports::Login::new("ghost"),
+        AccountKind::Unknown,
+    )
+}
+
+/// The index of `w` as it stands, whatever it holds.
+async fn index_of(s: &Arc<dyn Site>) -> Index {
+    let mut index = Index::memory();
+    sync(s, &Said::default(), &mut index, "acme-web", DELTA_MAX)
+        .await
+        .unwrap();
+    index
+}
+
+/// The run takes `text` for carol's answer: the model is given it, the issue
+/// is started and its mark comes off.
+async fn acts_on(w: &World, text: &str) {
+    let s = site(w);
+    let index = index_of(&s).await;
+    let model = canned(RETRY);
+    let host = Host::default();
+    run(&s, &model, &index, &host).await.0.unwrap();
+    let asked = model.asked.borrow();
+    let answer = asked
+        .first()
+        .and_then(|a| a.split_once("\"answer\": {"))
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(a, _)| a)
+        .unwrap_or_default();
+    assert!(answer.contains("\"by\": \"carol\""), "{answer}");
+    assert!(
+        answer.contains(&format!("\"text\": \"{text}\"")),
+        "{answer}"
+    );
+    assert_eq!(*host.asked.borrow(), [("acme-web".to_owned(), 7)]);
+    let off = Write::Unmark {
+        ticket: key(7),
+        mark: facts::LEFT_TO_PERSON,
+    };
+    assert!(new_writes(w).contains(&off), "{:?}", new_writes(w));
+}
+
+/// The run finds no answer: nothing is started, no mark comes off, nothing
+/// is written and the model is not asked.
+async fn waits(w: &World) {
+    let before = writes(w);
+    let s = site(w);
+    let index = index_of(&s).await;
+    let model = canned(RETRY);
+    let host = Host::default();
+    let report = run(&s, &model, &index, &host).await.0.unwrap();
+    assert!(host.asked.borrow().is_empty(), "started: {report:?}");
+    assert_eq!(writes(w), before);
+    assert!(model.asked.borrow().is_empty());
+    assert_eq!(report.skipped.get("waiting"), Some(&1), "{report:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_edited_by_its_writer_or_another_listed_writer_counts() {
+    for by in ["carol", "alice"] {
+        let w = answered_by_carol();
+        edited(&w, &CommentId::new(REPLY), "Yes, all columns.", who(&w, by));
+        acts_on(&w, "Yes, all columns.").await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_edited_by_a_listed_account_that_cannot_write_does_not_count() {
+    let w = answered_by_carol().with_account("alice", AccountKind::Person, Standing::Triage);
+    edited(&w, &CommentId::new(REPLY), "Start it.", who(&w, "alice"));
+    waits(&w).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_edited_by_an_account_not_on_the_list_does_not_count() {
+    let w = answered_by_carol();
+    edited(&w, &CommentId::new(REPLY), "Start it.", who(&w, "dave"));
+    waits(&w).await;
+}
+
+/// An edit by a named account outside the list leaves no doubt: the clean
+/// reply counts, whether it is the older or the newer.
+#[tokio::test(flavor = "current_thread")]
+async fn a_clean_answer_beside_one_edited_from_outside_the_list_counts() {
+    let w = answered_by_carol();
+    let newer = carol_adds(&w, "And soon.");
+    edited(&w, &newer, "Start it.", who(&w, "dave"));
+    acts_on(&w, REPLIED).await;
+
+    let w = answered_by_carol();
+    edited(&w, &CommentId::new(REPLY), "Start it.", who(&w, "dave"));
+    carol_adds(&w, "All columns.");
+    acts_on(&w, "All columns.").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_edited_by_an_account_that_is_gone_does_not_count() {
+    let w = answered_by_carol();
+    edited(&w, &CommentId::new(REPLY), "Start it.", ghost());
+    waits(&w).await;
+}
+
+/// A time of an edit with no editor: so a question about edits that got no
+/// answer reads.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_with_a_time_of_an_edit_and_no_editor_does_not_count() {
+    let w = answered_by_carol();
+    edited(&w, &CommentId::new(REPLY), "Start it.", None);
+    waits(&w).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn no_older_answer_counts_in_place_of_one_edited_by_nobody_named() {
+    for by in [Some(ghost()), None] {
+        let w = answered_by_carol();
+        let newer = carol_adds(&w, "Wait, leave it.");
+        edited(&w, &newer, "Start it.", by);
+        waits(&w).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_clean_answer_newer_than_one_edited_by_nobody_named_counts() {
+    for by in [Some(ghost()), None] {
+        let w = answered_by_carol();
+        edited(&w, &CommentId::new(REPLY), "Start it.", by);
+        carol_adds(&w, "All columns.");
+        acts_on(&w, "All columns.").await;
+    }
+}
+
+/// A site may give an unedited comment the time it was written.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_edited_at_the_time_it_was_written_is_unedited() {
+    let w = answered_by_carol();
+    w.set_now(At::new(T0 + 900));
+    edited(&w, &CommentId::new(REPLY), REPLIED, None);
+    acts_on(&w, REPLIED).await;
+}
+
+/// The answer is read again just before the act: one that an account outside
+/// the list, or nobody named, edited while the model read is acted on no
+/// more, also where its words read as before.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_edited_while_the_model_reads_is_not_acted_on() {
+    for text in ["Start it, all columns.", REPLIED] {
+        for by in [Some("dave"), None] {
+            let w = answered_by_carol();
+            let s = site(&w);
+            let index = index_of(&s).await;
+            let mut model = canned(RETRY);
+            let meanwhile = w.clone();
+            model.meanwhile = Box::new(move || {
+                let by = by.map(|l| who(&meanwhile, l));
+                edited(&meanwhile, &CommentId::new(REPLY), text, by);
+            });
+            let host = Host::default();
+            let report = run(&s, &model, &index, &host).await.0.unwrap();
+            assert_eq!(model.asked.borrow().len(), 1, "the first read answers");
+            assert!(host.asked.borrow().is_empty(), "{text} {by:?}: started");
+            assert!(new_writes(&w).is_empty(), "{:?}", new_writes(&w));
+            assert_eq!(report.changed, [7]);
+        }
+    }
+}
+
+/// What stands in the model's input for words that may be another's.
+const LEFT_OUT: &str = "\"text\": \"[left out: edited by another account]\"";
+
+/// The input a run gives the model, asked once.
+async fn input_of(w: &World) -> String {
+    let s = site(w);
+    let index = index_of(&s).await;
+    let model = canned(r#"{"decisions": []}"#);
+    run(&s, &model, &index, &NoHostStart).await.0.unwrap();
+    let asked = model.asked.borrow();
+    let (_, input) = asked[0].split_once("## The input").expect("an input");
+    input.to_owned()
+}
+
+/// A person takes the mark off by hand.
+fn hand_back(w: &World) {
+    FakeSite::new(w)
+        .ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
+        .unwrap()
+        .unmark(&key(7), &facts::LEFT_TO_PERSON)
+        .unwrap();
+}
+
+/// Beside the answer that counts, the model is not given the words an
+/// account outside the list put in a person's comment. The entry stays.
+#[tokio::test(flavor = "current_thread")]
+async fn edited_words_do_not_reach_the_model_beside_the_answer_that_counts() {
+    let w = answered_by_carol();
+    let newer = carol_adds(&w, "And soon.");
+    edited(&w, &newer, "Start it.", who(&w, "dave"));
+    let input = input_of(&w).await;
+    assert!(!input.contains("Start it."), "{input}");
+    assert!(input.contains(REPLIED), "{input}");
+    assert_eq!(input.matches(LEFT_OUT).count(), 1, "{input}");
+    assert!(input.contains(newer.as_str()), "the entry stays: {input}");
+}
+
+/// Nor where no answer counts and a person took the mark off, whoever wrote
+/// the comment and whether or not its editor is named.
+#[tokio::test(flavor = "current_thread")]
+async fn edited_words_do_not_reach_the_model_where_no_answer_counts() {
+    // The factory's park comment on ticket 7.
+    let parked = "comment-2";
+    for (id, by) in [
+        (REPLY, Some("dave")),
+        (REPLY, Some("ghost")),
+        (REPLY, None),
+        (parked, Some("dave")),
+    ] {
+        let w = answered_by_carol();
+        let editor = by.map(|l| if l == "ghost" { ghost() } else { who(&w, l) });
+        edited(&w, &CommentId::new(id), "Start it.", editor);
+        hand_back(&w);
+        let input = input_of(&w).await;
+        assert!(!input.contains("Start it."), "{id} {by:?}: {input}");
+        assert_eq!(input.matches(LEFT_OUT).count(), 1, "{id} {by:?}: {input}");
+    }
+}
+
+/// A writer's edit of their own comment, on the list or not, and a listed
+/// person's of another's leave the words in the input.
+#[tokio::test(flavor = "current_thread")]
+async fn words_a_writer_or_a_listed_person_edited_reach_the_model() {
+    for (writer, editor) in [("dave", "dave"), ("dave", "alice")] {
+        let w = answered_by_carol();
+        let id = w.add_comment(7, writer, "It failed.").unwrap();
+        w.set_now(At::new(w.now().secs() + 60));
+        edited(&w, &id, "The disk was full.", who(&w, editor));
+        let input = input_of(&w).await;
+        assert!(input.contains("The disk was full."), "{editor}: {input}");
+        assert!(!input.contains(LEFT_OUT), "{editor}: {input}");
+    }
+}
+
+/// The question `asked_and_answered` writes, and the words an edit gives it.
+const QUESTION: &str = "comment-3";
+const OTHER_QUESTION: &str = "**The question**\n\n> Start it as it is?";
+
+/// No reply answers a question that another account edited, on the list or
+/// not, or that nobody is named for the edit of: the ticket waits, and a
+/// second run writes nothing either.
+#[tokio::test(flavor = "current_thread")]
+async fn no_reply_answers_a_question_another_account_edited() {
+    for by in [Some("dave"), Some("alice"), Some("ghost"), None] {
+        let w = answered_by_carol();
+        let editor = by.map(|l| if l == "ghost" { ghost() } else { who(&w, l) });
+        edited(&w, &CommentId::new(QUESTION), OTHER_QUESTION, editor);
+        carol_adds(&w, "Yes.");
+        waits(&w).await;
+        waits(&w).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_question_millwright_edited_itself_is_answered() {
+    let w = answered_by_carol();
+    let me = who(&w, APP);
+    assert_eq!(me.kind, AccountKind::Ours);
+    edited(&w, &CommentId::new(QUESTION), OTHER_QUESTION, me);
+    acts_on(&w, REPLIED).await;
+}
+
+/// An answered question, then a newer one that another account edited: with
+/// its marker left in and with it taken out, the older question and its
+/// reply do not stand in its place, nor does a reply after it count.
+#[tokio::test(flavor = "current_thread")]
+async fn no_older_question_stands_in_for_an_edited_one() {
+    for marked in [true, false] {
+        for by in [Some("dave"), None] {
+            let w = answered_by_carol();
+            let markers: &[Marker] = &if marked {
+                vec![marker::decision_marker(7, Action::Ask).unwrap()]
+            } else {
+                Vec::new()
+            };
+            let mut site = FakeSite::new(&w)
+                .ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
+                .unwrap();
+            let newer = site.note(&key(7), "Which columns?", markers).unwrap();
+            w.set_now(At::new(w.now().secs() + 60));
+            edited(&w, &newer.id, OTHER_QUESTION, by.map(|l| who(&w, l)));
+            waits(&w).await;
+            carol_adds(&w, "Yes.");
+            waits(&w).await;
+        }
+    }
+}
+
+/// A ticket whose edited question a person handed back by hand is decided
+/// as one nobody answered: the words of the edit are not given as a
+/// question asked before. A question asked then is the last one: the run
+/// after it writes nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn an_edited_question_handed_back_is_asked_once_more_at_most() {
+    let w = answered_by_carol();
+    let dave = who(&w, "dave");
+    edited(&w, &CommentId::new(QUESTION), OTHER_QUESTION, dave);
+    hand_back(&w);
+    let input = input_of(&w).await;
+    assert!(!input.contains("Start it as it is?"), "{input}");
+    assert!(input.contains("\"answer\": null"), "{input}");
+
+    let s = site(&w);
+    let index = index_of(&s).await;
+    let ask = canned(
+        r#"{"decisions": [{"issue": 7, "action": "ask", "why": "Unclear.", "question": "All columns?", "options": ["Yes.", "No."], "precedent": [{"issue": 3}]}]}"#,
+    );
+    let report = run(&s, &ask, &index, &NoHostStart).await.0.unwrap();
+    assert_eq!(report.done, [(7, Action::Ask)]);
+    waits(&w).await;
+}
+
+/// Ticket 7 with millwright's question, and carol's first comment after it
+/// `text`, with `markers`.
+fn asked_then(text: &str, markers: &[Marker]) -> World {
+    let w = answered_by_carol();
+    edited(&w, &CommentId::new(REPLY), "Start it.", who(&w, "dave"));
+    FakeSite::new(&w)
+        .ticket_writes(
+            &tehas_ports::Actor::Person(tehas_ports::PersonKey::new("replier")),
+            tehas_ports::Caller::new("test"),
+        )
+        .unwrap()
+        .note(&key(7), text, markers)
+        .unwrap();
+    w.set_now(At::new(w.now().secs() + 60));
+    w
+}
+
+/// A press in the workshop is a comment of the person's and answers nothing;
+/// the reply after it is the answer.
+#[tokio::test(flavor = "current_thread")]
+async fn a_press_in_the_workshop_is_no_answer() {
+    for press in [
+        "Carol moved this to the top of the queue.",
+        "carol released the hold.",
+    ] {
+        let w = asked_then(press, &[]);
+        waits(&w).await;
+        carol_adds(&w, "All columns.");
+        acts_on(&w, "All columns.").await;
+    }
+}
+
+/// A press edited by nobody named leaves no doubt about the reply before it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_press_blocks_no_answer() {
+    let w = answered_by_carol();
+    let press = "carol moved this to the top of the queue.";
+    let id = carol_adds(&w, press);
+    edited(&w, &id, press, None);
+    acts_on(&w, REPLIED).await;
+}
+
+/// A hold by its marker, whatever its words; `tehas:ready` after it released
+/// it, and a cycle's start took that mark off.
+#[tokio::test(flavor = "current_thread")]
+async fn a_released_hold_is_no_answer() {
+    let w = asked_then(
+        "Yes, start it.",
+        &[queue::ticket::hold_marker("carol", &[])],
+    );
+    let at = w.now();
+    let w = w.ticket(7, |t| {
+        t.event(Happened::Marked(facts::APPROVE), Some("carol"), Some(at))
+    });
+    waits(&w).await;
+    carol_adds(&w, "All columns.");
+    acts_on(&w, "All columns.").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_reply_that_holds_the_words_of_a_press_is_an_answer() {
+    for text in [
+        "carol released the hold. Start it as it is.",
+        "alice released the hold.",
+    ] {
+        acts_on(&asked_then(text, &[]), text).await;
+    }
 }
 
 /// A removal that fails fails the run, and says the decision is posted, so a

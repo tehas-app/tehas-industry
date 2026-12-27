@@ -495,7 +495,7 @@ async fn without_its_socket_the_call_is_nowhere() {
 type Answer = Box<dyn Fn(&str) -> Got<SignedIn> + Send + Sync>;
 
 /// The home row, whose adapter answers a code by `answer`, once `gate` lets it.
-struct Row {
+pub(crate) struct Row {
     takes: AtomicBool,
     looks: AtomicU32,
     answer: Answer,
@@ -526,7 +526,7 @@ impl Row {
     }
 
     /// One that takes the code "good" for `login` and refuses each other.
-    fn good() -> Arc<Row> {
+    pub(crate) fn good() -> Arc<Row> {
         Row::of(|code| match code {
             "good" => Ok(signed_in("person-3", Some("9"), FAR)),
             _ => Err(Outcome::Forbidden),
@@ -546,7 +546,7 @@ impl Row {
 const FAR: i64 = 4_000_000_000;
 const TOKEN: &str = "hush-token";
 /// A state as the program makes it.
-const STATE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub(crate) const STATE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn signed_in(login: &str, account: Option<&str>, ends: i64) -> SignedIn {
     let mut who = Account::new(Realm::CodeHost, Login::new(login), AccountKind::Person);
@@ -608,7 +608,7 @@ impl Credentials for Port {
 }
 
 /// A workshop that signs people in through `row`.
-async fn door(row: &Arc<Row>) -> Rig {
+pub(crate) async fn door(row: &Arc<Row>) -> Rig {
     let r = rig(false).await;
     // The made-up site knows no one who signs in here. It hides its
     // repository from them, where it would refuse their token.
@@ -619,7 +619,7 @@ async fn door(row: &Arc<Row>) -> Rig {
 }
 
 /// The landing site, as `hello` names it.
-fn landing() -> String {
+pub(crate) fn landing() -> String {
     format!("https://{LANDING}")
 }
 

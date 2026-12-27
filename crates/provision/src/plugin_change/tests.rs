@@ -20,6 +20,15 @@ fn manifest(version: &str, asks: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Puts factory `f` at the release `tag` in the settings `repo`.
+fn at(repo: &Path, f: &str, tag: &str) {
+    let change = settings::FactoryChange {
+        tag: Some(tag.to_owned()),
+        ..Default::default()
+    };
+    settings::set(repo, f, &change).unwrap();
+}
+
 impl World {
     fn new(name: &str, new: &str) -> World {
         let plugin = Repo::new(&format!("{name}-plugin"));
@@ -36,6 +45,8 @@ impl World {
         testing::copy_example(&example, &settings, settings::adapter_cert_set);
         let web = settings.join("factories/acme-web");
         let api = settings.join("factories/acme-api");
+        // The example is at a release before plugins.
+        at(&settings, "acme-web", "v2.2.1");
         std::fs::create_dir(&api).unwrap();
         for f in std::fs::read_dir(web).unwrap() {
             let f = f.unwrap();
@@ -676,6 +687,100 @@ fn update_writes_the_version_the_commit_and_the_grants() {
         said.contains("nothing changed") && !said.contains(" ? "),
         "{said}"
     );
+}
+
+/// A word is judged by the release of each factory that is given it, before
+/// anybody is asked and with no line shown for a file of theirs (#3382).
+#[test]
+fn a_grant_that_a_factorys_release_does_not_take_is_refused_by_name() {
+    let w = World::new("change-words", "skill:greet2").listed("product skill:greet2");
+    at(&w.settings, "acme-web", "v2.2.1");
+    let why = "nothing is written, as this cannot be given:\n\
+               factory acme-web is at tehas v2.2.1, which does not take skill:greet2 (from tehas 2.3.0-alpha.3 on): one such word stops every command of a factory\n\
+               upgrade each factory named here first, or turn the plugin off for those with `industry plugin disable`";
+    let said = w.refused(&update("1.1.0"), why);
+    assert!(
+        !said.contains(" ? ") && !said.contains("TEHAS_PLUGIN=on"),
+        "{said}"
+    );
+    for tag in ["v2.3.0-alpha.3", "v2.3.0"] {
+        let w = World::new("change-words-in", "skill:greet2").listed("product skill:greet2");
+        at(&w.settings, "acme-web", tag);
+        let (got, said) = w.go(&update("1.1.0"), Some(true));
+        assert_eq!(got.unwrap(), Some(on(&["acme-web"])), "{tag}");
+        assert!(said.contains("TEHAS_PLUGIN=on"), "{tag}: {said}");
+    }
+
+    // Of a new plugin each factory is judged, and the one that is too old named.
+    let w = World::new("change-words-new", "skill:greet2");
+    at(&w.settings, "acme-web", "v2.3.0");
+    at(&w.settings, "acme-api", "v2.2.1");
+    let both = new("1.1.0", &["acme-api", "acme-web"]);
+    let (got, _) = w.go(&both, Some(true));
+    let why = got.unwrap_err();
+    assert!(
+        why.contains("factory acme-api is at tehas v2.2.1")
+            && why.contains("upgrade each factory named here first, or leave those out: --factory names the others")
+            && !why.contains("acme-web"),
+        "{why}"
+    );
+    let (got, _) = w.go(&new("1.1.0", &["acme-web"]), Some(true));
+    got.unwrap();
+}
+
+/// Settings that have such a word already are refused too, by an update to what
+/// they have, and one that no release takes is no fault of a factory's.
+#[test]
+fn a_grant_that_stands_already_is_judged_as_a_new_one() {
+    let w = World::new("change-words-had", "skill:greet2").listed("product skill:greet2");
+    at(&w.settings, "acme-web", "v2.3.0");
+    w.go(&update("1.1.0"), Some(true)).0.unwrap();
+    at(&w.settings, "acme-web", "v2.2.1");
+    w.refused(&update("1.1.0"), "factory acme-web is at tehas v2.2.1");
+
+    let w = World::new("change-words-none", "").listed("product cycle-lend");
+    let text = w
+        .text()
+        .replace("grants = \"product\"", "grants = \"product cycle-lend\"");
+    std::fs::write(w.file(), text).unwrap();
+    let why = "the settings' grants have cycle-lend, which no release of tehas is known to take: correct the grants";
+    let (got, _) = w.go(&enable(&["acme-api"]), Some(true));
+    let got = got.unwrap_err();
+    assert!(got.contains(why) && !got.contains("factory acme"), "{got}");
+}
+
+/// A factory before 2.1 runs no plugin, whatever this one is granted. One that
+/// has the plugin already holds back no other that joins.
+#[test]
+fn a_factory_before_plugins_is_given_none() {
+    let w = World::new("change-before", "");
+    at(&w.settings, "acme-api", "v2.0.1");
+    let was = w.text();
+    let (got, _) = w.go(&new("1.0.0", &["acme-api", "acme-web"]), Some(true));
+    let why = got.unwrap_err();
+    assert!(
+        why.contains("factory acme-api is at tehas v2.0.1, which runs no plugins"),
+        "{why}"
+    );
+    assert_eq!(w.text(), was);
+
+    let w = World::new("change-before-on", "").listed("product");
+    at(&w.settings, "acme-web", "v2.0.1");
+    let (got, _) = w.go(&enable(&["acme-api"]), Some(true));
+    assert_eq!(got.unwrap(), Some(on(&["acme-web", "acme-api"])));
+    w.refused(
+        &update("1.1.0"),
+        "nothing is written, as this cannot be given",
+    );
+
+    // One that is given none is no bar to another, whatever it is at.
+    for tag in ["v2.0.0-rc.1", "v2.0.1"] {
+        let w = World::new("change-before-out", "");
+        at(&w.settings, "acme-api", tag);
+        let (got, said) = w.go(&new("1.0.0", &["acme-web"]), Some(true));
+        assert_eq!(got.unwrap(), Some(on(&["acme-web"])), "{tag}");
+        assert!(!said.contains(tag), "{said}");
+    }
 }
 
 /// A yes beforehand covers a version that asks for nothing new, and is held

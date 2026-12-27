@@ -426,26 +426,28 @@ fn old_secret_names<R: Runner>(
         .iter()
         .map(|w| w.names()[1])
         .collect();
-    let text = creds::read(r, l, &layer).map_err(|e| stop(e, &all))?;
-    let mut out = text.clone();
+    // The names it came to, for the words of what failed.
+    let mut names = all;
     let mut written = Vec::new();
-    for which in [AppSecret::Key, AppSecret::ClientId, AppSecret::ClientSecret] {
-        let [new, old] = which.names();
-        let filled =
-            |n: &str| settings::envfile::value_of(&text, n).filter(|v| !v.trim().is_empty());
-        let Some(value) = filled(new) else { continue };
-        let was = filled(old);
-        if was.as_deref() == Some(value.as_str()) {
-            continue;
+    creds::change(r, l, &layer, None, say, |now| {
+        let mut out = now.to_owned();
+        for which in [AppSecret::Key, AppSecret::ClientId, AppSecret::ClientSecret] {
+            let [new, old] = which.names();
+            let filled =
+                |n: &str| settings::envfile::value_of(now, n).filter(|v| !v.trim().is_empty());
+            let Some(value) = filled(new) else { continue };
+            let was = filled(old);
+            if was.as_deref() == Some(value.as_str()) {
+                continue;
+            }
+            names = vec![old];
+            out = creds::set_value(&out, old, &value)?;
+            written.push((old, new, was.is_some()));
         }
-        out = creds::set_value(&out, old, &value).map_err(|e| stop(e, &[old]))?;
-        written.push((old, new, was.is_some()));
-    }
-    if written.is_empty() {
-        return Ok(());
-    }
-    let names: Vec<&str> = written.iter().map(|(old, _, _)| *old).collect();
-    creds::write(r, l, &layer, &out, say).map_err(|e| stop(e, &names))?;
+        names = written.iter().map(|(old, _, _)| *old).collect();
+        Ok((!written.is_empty()).then_some(out))
+    })
+    .map_err(|e| stop(e, &names))?;
     for (old, new, replaced) in written {
         let how = if replaced { "replaced" } else { "set" };
         say(&format!(

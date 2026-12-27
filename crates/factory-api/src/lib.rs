@@ -381,7 +381,7 @@ pub struct Status {
     /// When the last poll ran.
     pub(crate) time: DateTime<Utc>,
     /// Seconds since the last poll.
-    pub(crate) age: u64,
+    pub age: u64,
     /// The last poll is older than ten minutes. Industry then counts the
     /// factory as down.
     pub stale: bool,
@@ -428,6 +428,11 @@ pub struct Status {
     /// another change's.
     #[serde(default, deserialize_with = "previews")]
     pub previews: Option<Vec<Preview>>,
+    /// What the factory holds for a person, in the factory's order. Every
+    /// tehas from [`LOWEST`] on gives the list, so none when the field is
+    /// left out, as when it does not read whole: the list was not read.
+    #[serde(default, deserialize_with = "whole_or_unread")]
+    pub held: Option<Vec<Held>>,
     /// The sandboxes running, from a tehas that names the word
     /// [`session::SESSIONS`] (#1848). Some empty list when the field is left out:
     /// none runs. None when it is there and does not read whole: the
@@ -676,6 +681,17 @@ pub struct Planning {
     pub turn: u32,
     #[serde(default, deserialize_with = "readable")]
     pub since: Option<DateTime<Utc>>,
+}
+
+/// One issue the factory holds for a person, as `status --json` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Held {
+    pub issue: std::num::NonZeroU64,
+    /// The factory's own word. The list of words is open.
+    pub why: String,
+    pub text: String,
+    /// What ends it, in the factory's words.
+    pub clear: String,
 }
 
 /// The word of a preview that is up, the only state whose `url` is given.

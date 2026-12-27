@@ -146,7 +146,10 @@ interface outcome {
 
   /// A blocker may be a change where the site lets a ticket wait on one.
   record blocker {
-    /// What the ticket waits on.
+    /// What the ticket waits on. An open one the reader may not see is
+    /// `elsewhere`, with the project `unknown/unknown` and the item
+    /// `unknown`: the item tells it. There is one entry for each, equal to
+    /// the next.
     on: ref-item,
     /// Its state.
     state: blocker-state,
@@ -1671,7 +1674,10 @@ interface outcome {
 
   /// A part of a ticket, and whether it is open.
   record part {
-    /// The part.
+    /// The part. An open one the reader may not see is `elsewhere`, with
+    /// the project `unknown/unknown` and the item `unknown`: the item tells
+    /// it. There is one entry for each, equal to the next, with no title and
+    /// no link.
     key: ref-ticket-key,
     /// It is open.
     open: bool,

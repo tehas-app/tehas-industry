@@ -71,6 +71,8 @@ tokio.workspace = true
 # The route table is called as a tower service (web.rs).
 tower-service.workspace = true
 site = { path = "../site" }
+# The one list of the characters that a person cannot see (web/held.rs).
+ticket-text = { path = "../ticket-text" }
 
 [dev-dependencies]
 # The tests read the clock (chrono::Utc::now), which the library does not.

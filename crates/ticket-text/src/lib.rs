@@ -201,7 +201,7 @@ fn block(text: &str, home: &Home, out: &mut String) {
 /// default ignorable characters, and the letters and signs that draw nothing.
 /// Variation selectors carry a byte each after any letter, as tag characters
 /// do. An emoji that loses one is still that emoji.
-fn hidden(c: char) -> bool {
+pub fn hidden(c: char) -> bool {
     matches!(c,
         '\u{0}'..='\u{8}'
         | '\u{B}'..='\u{1F}'

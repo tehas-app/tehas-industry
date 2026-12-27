@@ -37,6 +37,8 @@ pub struct TicketSpec {
     pub(crate) assignees: Vec<String>,
     pub(crate) parts: Vec<TicketKey>,
     pub(crate) blockers: Vec<Item>,
+    /// How many open parts and blockers the handle may not see.
+    pub(crate) unseen: (usize, usize),
     /// The tickets this one's text names, as its site's reader would
     /// read a mention of them.
     pub(crate) mentions: Vec<TicketKey>,
@@ -190,6 +192,18 @@ impl TicketSpec {
         self
     }
 
+    /// Open parts the handle may not see, `n` of them.
+    pub fn unseen_parts(mut self, n: usize) -> Self {
+        self.unseen.0 += n;
+        self
+    }
+
+    /// Open blockers the handle may not see, `n` of them.
+    pub fn unseen_blockers(mut self, n: usize) -> Self {
+        self.unseen.1 += n;
+        self
+    }
+
     /// What it waits on.
     pub fn blocker(mut self, on: Item) -> Self {
         self.blockers.push(on);
@@ -295,6 +309,8 @@ impl TicketSpec {
         }
         item.parts.extend(self.parts);
         item.blockers.extend(self.blockers);
+        item.unseen.0 += self.unseen.0;
+        item.unseen.1 += self.unseen.1;
         item.mentions.extend(self.mentions);
         for (mark, by) in self.marks {
             if let Some(login) = by {

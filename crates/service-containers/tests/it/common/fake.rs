@@ -32,6 +32,10 @@ pub type Line = (bool, String);
 /// The parts of a line, and how it exits, what it prints and what it says.
 type Answer = (Vec<String>, i32, String, String);
 
+/// How a host command that ran exits, by its line; None leaves it to the
+/// fake's own answer.
+type HostRuns = Box<dyn Fn(&str) -> Option<i32>>;
+
 #[derive(Default)]
 struct Shared {
     answers: Vec<Answer>,
@@ -128,6 +132,7 @@ pub struct Fake {
     /// The containers there before the run: a launch of one is refused,
     /// and changes nothing.
     there: RefCell<BTreeSet<Target>>,
+    host_runs: RefCell<Option<HostRuns>>,
 }
 
 /// The settings repository of these tests' hosts.
@@ -199,6 +204,7 @@ impl Fake {
             shown: RefCell::default(),
             reaches: RefCell::default(),
             there: RefCell::default(),
+            host_runs: RefCell::default(),
         }
     }
 
@@ -246,6 +252,11 @@ impl Fake {
                 said: String::new(),
             })
         });
+    }
+
+    /// The host's commands that run are run by `runs`, where it does.
+    pub fn host_runs(&self, runs: impl Fn(&str) -> Option<i32> + 'static) {
+        *self.host_runs.borrow_mut() = Some(Box::new(runs));
     }
 
     /// A step whose line holds `part` fails when it runs.
@@ -506,7 +517,11 @@ impl Runner for Fake {
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let l = self.host(false, program, args);
-        Ok(Fake::out(self.shared().run(&l)))
+        let own = self.host_runs.borrow().as_ref().and_then(|runs| runs(&l));
+        Ok(Fake::out(match own {
+            Some(status) => (status, String::new(), String::new()),
+            None => self.shared().run(&l),
+        }))
     }
 
     fn run_env(
