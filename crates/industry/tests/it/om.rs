@@ -407,6 +407,175 @@ async fn a_lost_elevation_not_found_is_noted_again_only_once_it_cannot_land() {
     assert_eq!(noted(&w), 1);
 }
 
+/// A state whose write of `FP` began at `at`.
+fn begun(at: i64) -> State {
+    let mut st = State::default();
+    let at = chrono::DateTime::from_timestamp(at, 0).unwrap();
+    st.pending.insert(FP.to_owned(), at.to_rfc3339());
+    st
+}
+
+const YEAR: i64 = 365 * 24 * 3600;
+
+/// A write whose time stands ahead of the clock is waited for from now on,
+/// and no longer than any other. The new time is saved, so the wait ends.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_begun_ahead_of_the_clock_waits_no_longer_than_another() {
+    for action in ["file", "elevate"] {
+        let w = shop().ticket(7, |t| t.title("filed").mark(label("om")));
+        let at = w.now().secs();
+        let e = [entry("a.json", draft(action, "p2"))];
+        let mut st = begun(at + YEAR);
+        if action == "elevate" {
+            st.issues.insert(FP.to_owned(), 7);
+        }
+        let until = "1970-01-12T13:49:40+00:00";
+        for later in [0, 60] {
+            let r = pass_at(&e, &mut st, site(&w), at + later).await;
+            assert_eq!(r.problems, [waits("a.json", until)], "{action} {later}");
+        }
+        assert_eq!(filed(&w).len() + noted(&w), 0, "{action}");
+        let r = pass_at(&e, &mut st, site(&w), at + landing() + 1).await;
+        assert!(r.problems.is_empty(), "{action}: {:?}", r.problems);
+        assert_eq!(filed(&w).len() + noted(&w), 1, "{action}");
+    }
+}
+
+/// The same write is found when it landed, however long ago: the time ahead
+/// of the clock is no bound for the look.
+#[tokio::test(flavor = "current_thread")]
+async fn a_landed_write_begun_ahead_of_the_clock_is_found() {
+    let words = om::text(&om::parse(&draft("elevate", "p2")).unwrap(), &HOME)
+        .unwrap()
+        .1;
+    for action in ["file", "elevate"] {
+        let marker = || vec![om::marker(FP).unwrap()];
+        let w = shop().ticket(7, |t| {
+            t.title("filed")
+                .mark(label("om"))
+                .mark(label("om:p2"))
+                .marker(om::marker(FP).unwrap())
+                .comment_marked(FACTORY, &words, marker())
+        });
+        let at = w.now().secs() + 2 * 3600;
+        let e = [entry("a.json", draft(action, "p2"))];
+        let mut st = begun(at + YEAR);
+        if action == "elevate" {
+            st.issues.insert(FP.to_owned(), 7);
+        }
+        let r = pass_at(&e, &mut st, site(&w), at).await;
+        assert_eq!(r, Report::default(), "{action}");
+        assert!(writes(&w).is_empty(), "{action}: {:?}", writes(&w));
+        assert!(st.pending.is_empty() && st.files.contains_key("a.json"));
+    }
+}
+
+/// A look for a filing that is cut ends the wait of a time ahead of the clock
+/// too: the time is put right, so a later look has a start to narrow by.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cut_look_puts_a_time_ahead_of_the_clock_right() {
+    let w = shop();
+    let at = w.now().secs();
+    let cut = || -> Arc<dyn Site> {
+        Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::FindMarked), Fault::Cut))
+    };
+    let e = [entry("a.json", draft("file", "p3"))];
+    let mut st = begun(at + YEAR);
+    let r = pass_at(&e, &mut st, cut(), at).await;
+    assert_eq!(
+        r.problems,
+        ["a.json: the search for its marker: the answer is longer than its bound"]
+    );
+    let r = pass_at(&e, &mut st, cut(), at + landing() + 1).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(filed(&w).len(), 1);
+}
+
+/// More newer comments than the look reads hide the lost one for good: while
+/// it may still land the draft waits, and then it is noted again, once, and
+/// the pass says what it could not see.
+#[tokio::test(flavor = "current_thread")]
+async fn an_elevation_whose_look_is_cut_is_noted_again_once_it_cannot_land() {
+    for ahead in [0, YEAR] {
+        let w = shop().ticket(7, |t| {
+            (0..101).fold(
+                t.title("filed").mark(label("om")).mark(label("om:p2")),
+                |t, _| t.comment("stranger", "me too"),
+            )
+        });
+        let at = w.now().secs();
+        let e = [entry("b.json", draft("elevate", "p2"))];
+        let mut st = begun(at + ahead);
+        st.issues.insert(FP.to_owned(), 7);
+        let r = pass_at(
+            &e,
+            &mut st,
+            site(&w),
+            at + landing() * i64::from(ahead == 0),
+        )
+        .await;
+        assert_eq!(
+            r.problems,
+            ["b.json: the look for its comment: the answer is longer than its bound"]
+        );
+        assert_eq!(noted(&w), 0);
+        let r = pass_at(&e, &mut st, site(&w), at + landing() + 1).await;
+        assert_eq!(
+            r.problems,
+            [
+                "b.json: the look for its comment could not see all comments of #7; it is sent again and may stand there twice"
+            ]
+        );
+        assert_eq!((r.raised.len(), noted(&w)), (1, 1));
+        let r = pass_at(&e, &mut st, site(&w), at + landing() + 2).await;
+        assert_eq!((r, noted(&w)), (Report::default(), 1), "once");
+    }
+}
+
+/// A write the site refused cannot land: no later pass or draft waits for it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_write_begins_no_wait() {
+    for (op, action) in [(TicketsOp::File, "file"), (TicketsOp::Note, "elevate")] {
+        for fault in [
+            Fault::Refused(tehas_ports::Refusal::Invalid),
+            Fault::Forbidden,
+        ] {
+            let w = shop().ticket(7, |t| t.title("filed").mark(label("om")));
+            let at = w.now().secs();
+            let e = [entry("a.json", draft(action, "p2"))];
+            let mut st = State::default();
+            if action == "elevate" {
+                st.issues.insert(FP.to_owned(), 7);
+            }
+            let no = Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::Tickets(op), fault));
+            let r = pass_at(&e, &mut st, no, at).await;
+            assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+            assert!(st.pending.is_empty(), "{action}: {:?}", st.pending);
+            let r = pass_at(&e, &mut st, site(&w), at + 1).await;
+            assert!(r.problems.is_empty(), "{action}: {:?}", r.problems);
+            assert_eq!(filed(&w).len() + noted(&w), 1, "{action}");
+        }
+    }
+}
+
+/// A draft written again whose answer is lost too waits from the second
+/// write on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_lost_answer_has_its_own_wait() {
+    let w = shop();
+    let at = w.now().secs();
+    let e = [entry("a.json", draft("file", "p3"))];
+    let lost = || losing(&w, TicketsOp::File, false);
+    let mut st = State::default();
+    pass_at(&e, &mut st, lost(), at).await;
+    let second = at + landing() + 1;
+    let r = pass_at(&e, &mut st, lost(), second).await;
+    assert!(r.problems[0].contains("timed out"), "{:?}", r.problems);
+    let r = pass_at(&e, &mut st, site(&w), second + landing()).await;
+    assert_eq!(r.problems, [waits("a.json", "1970-01-12T13:52:41+00:00")]);
+    assert!(filed(&w).is_empty(), "{:?}", writes(&w));
+}
+
 /// A note of the same words is not the lost one when somebody else wrote
 /// it, when the issue lacks the label the raise puts on first, or when it
 /// is from long before the write.
@@ -428,10 +597,8 @@ async fn a_note_that_is_not_the_lost_elevation_s_is_not_taken_for_it() {
                 .comment_marked(login, &words, marker)
         });
         let at = w.now().secs() + age;
-        let mut st = State::default();
+        let mut st = begun(at);
         st.issues.insert(FP.to_owned(), 7);
-        let begun = chrono::DateTime::from_timestamp(at, 0).unwrap();
-        st.pending.insert(FP.to_owned(), begun.to_rfc3339());
         let e = [entry("b.json", draft("elevate", "p2"))];
         let r = pass_at(&e, &mut st, site(&w), at + landing() + 1).await;
         assert!(r.problems.is_empty(), "{why}: {:?}", r.problems);

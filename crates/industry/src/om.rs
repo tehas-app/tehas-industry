@@ -264,6 +264,43 @@ pub fn step(entry_digest: &str, entry_name: &str, d: &Draft, s: &State) -> Step 
     }
 }
 
+/// Why a call to the tracker gave nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    why: String,
+    /// What the site answered; None when it was not asked.
+    outcome: Option<Outcome>,
+}
+
+impl Failed {
+    /// Whether the site answered that it did not take the write, so nothing
+    /// of it can land any more.
+    fn refused(&self) -> bool {
+        matches!(
+            self.outcome,
+            Some(
+                Outcome::Refused(_)
+                    | Outcome::Forbidden
+                    | Outcome::NotFound
+                    | Outcome::Conflict(_)
+                    | Outcome::SignedOut
+                    | Outcome::Spent { .. }
+            )
+        )
+    }
+
+    /// Whether the look did not see all there is.
+    fn cut(&self) -> bool {
+        self.outcome == Some(Outcome::Unread(Unread::Cut))
+    }
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed { why, outcome: None }
+    }
+}
+
 /// The tracker the drafts are filed on: GitHub as the App in production
 /// ([`OnPorts`]), a record in tests.
 #[allow(async_fn_in_trait)]
@@ -277,7 +314,7 @@ pub trait Tracker {
     /// The issue labelled [`LABEL`] that holds `fingerprint`'s marker, if
     /// any, open or closed. `since` is when the write it settles began, in
     /// seconds, when the state says.
-    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, String>;
+    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, Failed>;
     /// Files an issue of `title` and `body`, `fingerprint`'s marker beside
     /// it, with `labels`.
     async fn open(
@@ -286,7 +323,7 @@ pub trait Tracker {
         body: &str,
         labels: &[String],
         fingerprint: &str,
-    ) -> Result<u64, String>;
+    ) -> Result<u64, Failed>;
     /// Whether `issue` carries `labels` and a comment of ours made since the
     /// write it settles began (`since`, as in `find`) that is `comment` with
     /// `fingerprint`'s marker beside it: what [`Tracker::raise`] leaves.
@@ -297,7 +334,7 @@ pub trait Tracker {
         labels: &[String],
         fingerprint: &str,
         since: Option<i64>,
-    ) -> Result<bool, String>;
+    ) -> Result<bool, Failed>;
     /// Comments `comment` on `issue`, `fingerprint`'s marker beside it, and
     /// puts `labels` on it.
     async fn raise(
@@ -306,7 +343,7 @@ pub trait Tracker {
         comment: &str,
         labels: &[String],
         fingerprint: &str,
-    ) -> Result<(), String>;
+    ) -> Result<(), Failed>;
 }
 
 /// What one pass over a factory's outbox did.
@@ -452,12 +489,17 @@ pub async fn intake<T: Tracker>(
             }
         };
         // A write begun and not seen to end may have reached GitHub.
-        let since = state
+        let begun = state
             .pending
             .get(&d.fingerprint)
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
             .map(|at| at.timestamp());
         let asked = clock();
+        // A time ahead of the clock says nothing of when the write began:
+        // the look has no start to narrow by, and the wait begins now.
+        let ahead = begun.is_some_and(|at| at > asked);
+        let since = begun.filter(|_| !ahead);
+        let waits = may_still_land(begun.map(|at| at.min(asked)), asked);
         if state.pending.contains_key(&d.fingerprint) && !state.issues.contains_key(&d.fingerprint)
         {
             match tracker.find(&d.fingerprint, since).await {
@@ -472,15 +514,18 @@ pub async fn intake<T: Tracker>(
                         return r;
                     }
                 }
-                Ok(None) => {
-                    if let Some(why) = may_still_land(since, asked) {
+                looked => {
+                    if ahead && looked.as_ref().err().is_none_or(Failed::cut) {
+                        state.pending.insert(d.fingerprint.clone(), stamp(asked));
+                        if let Err(why) = save_state(state) {
+                            r.problems.push(why);
+                            return r;
+                        }
+                    }
+                    if let Some(why) = looked.err().map(|f| f.why).or(waits.clone()) {
                         r.problems.push(format!("{}: {why}", e.name));
                         continue;
                     }
-                }
-                Err(why) => {
-                    r.problems.push(format!("{}: {why}", e.name));
-                    continue;
                 }
             }
         }
@@ -505,15 +550,26 @@ pub async fn intake<T: Tracker>(
                     }
                     continue;
                 }
-                Ok(false) => {
-                    if let Some(why) = may_still_land(since, asked) {
+                looked => {
+                    let cut = looked.as_ref().is_err_and(Failed::cut);
+                    if ahead && (cut || looked.is_ok()) {
+                        state.pending.insert(d.fingerprint.clone(), stamp(asked));
+                        if let Err(why) = save_state(state) {
+                            r.problems.push(why);
+                            return r;
+                        }
+                    }
+                    if cut && waits.is_none() {
+                        // Newer comments never get fewer: one that is there
+                        // twice is better than one that never comes.
+                        r.problems.push(format!(
+                            "{}: the look for its comment could not see all comments of #{n}; it is sent again and may stand there twice",
+                            e.name
+                        ));
+                    } else if let Some(why) = looked.err().map(|f| f.why).or(waits) {
                         r.problems.push(format!("{}: {why}", e.name));
                         continue;
                     }
-                }
-                Err(why) => {
-                    r.problems.push(format!("{}: {why}", e.name));
-                    continue;
                 }
             }
         }
@@ -543,8 +599,14 @@ pub async fn intake<T: Tracker>(
                 state.files.insert(e.name.clone(), e.digest.clone());
                 state.pending.remove(&d.fingerprint);
             }
-            // Pending stays: the next pass looks for the write first.
-            Err(why) => r.problems.push(format!("{}: {why}", e.name)),
+            // Pending stays when the write may have landed: the next pass
+            // looks for it first.
+            Err(failed) => {
+                if failed.refused() {
+                    state.pending.remove(&d.fingerprint);
+                }
+                r.problems.push(format!("{}: {}", e.name, failed.why));
+            }
         }
         if let Err(why) = save_state(state) {
             r.problems.push(why);
@@ -675,6 +737,14 @@ fn number_of(key: &TicketKey) -> Option<u64> {
     }
 }
 
+/// `o` in om's words after `what`.
+fn said(what: &str, o: Outcome) -> Failed {
+    Failed {
+        why: format!("{what}: {}", o.line()),
+        outcome: Some(o),
+    }
+}
+
 /// GitHub as the industry's App, on one repository: the adapter's site of
 /// it, the App's agent acting (I4 slice 21).
 pub struct OnPorts {
@@ -694,10 +764,10 @@ impl OnPorts {
 
     /// Reads the App's bot account and gives its id to the sites, since only
     /// what it wrote is ours and the site tells it by that id.
-    async fn know_ours(&self, what: &'static str) -> Result<(), String> {
+    async fn know_ours(&self, what: &'static str) -> Result<(), Failed> {
         let (id, _) = pass::bot_id_as(&self.site, callers::OM, by())
             .await
-            .map_err(|o| format!("{what}: {}", o.line()))?;
+            .map_err(|o| said(what, o))?;
         self.sites.bot(id);
         Ok(())
     }
@@ -707,10 +777,10 @@ impl OnPorts {
         &self,
         what: &'static str,
         run: impl FnOnce(&pass::Handles) -> Got<T> + Send + 'static,
-    ) -> Result<T, String> {
+    ) -> Result<T, Failed> {
         pass::blocking(&self.site, callers::OM, run)
             .await
-            .map_err(|o| format!("{what}: {}", o.line()))
+            .map_err(|o| said(what, o))
     }
 }
 
@@ -719,7 +789,8 @@ impl Tracker for OnPorts {
         self.pass("the address of the project's page", |h| {
             h.read_page(&SitePage::Project)
         })
-        .await?
+        .await
+        .map_err(|f| f.why)?
         .ok_or_else(|| "the site gives no address of the project's page".to_owned())
     }
 
@@ -748,10 +819,12 @@ impl Tracker for OnPorts {
     /// marker, escaped by the neutral pass, as 1.0's bodies hold it). The
     /// lowest number is the one filed first. Any failure is an error, and
     /// nothing is filed.
-    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, String> {
+    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, Failed> {
         let om = mark_of(LABEL)?;
         let marker = marker(fingerprint)?;
-        let key = marker.key().ok_or("om's marker has no key")?;
+        let key = marker
+            .key()
+            .ok_or_else(|| "om's marker has no key".to_owned())?;
         let kind = marker.kind();
         let words = fingerprint.to_owned();
         let seen = format!(
@@ -801,7 +874,7 @@ impl Tracker for OnPorts {
         body: &str,
         labels: &[String],
         fingerprint: &str,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, Failed> {
         let marks = labels
             .iter()
             .map(|l| mark_of(l))
@@ -825,7 +898,8 @@ impl Tracker for OnPorts {
                 w.file(&new)
             })
             .await?;
-        number_of(&posted.id).ok_or_else(|| "the adapter's answer has no issue number".to_owned())
+        number_of(&posted.id)
+            .ok_or_else(|| "the adapter's answer has no issue number".to_owned().into())
     }
 
     /// Read from the issue's newest comments. The labels are asked for too,
@@ -840,9 +914,9 @@ impl Tracker for OnPorts {
         labels: &[String],
         fingerprint: &str,
         since: Option<i64>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, Failed> {
         let key = key_of(issue)?;
-        let no = BlueprintNo::new(issue).ok_or("issue 0 is no issue")?;
+        let no = BlueprintNo::new(issue).ok_or_else(|| "issue 0 is no issue".to_owned())?;
         let marks = labels
             .iter()
             .map(|l| mark_of(l))
@@ -892,7 +966,7 @@ impl Tracker for OnPorts {
         comment: &str,
         labels: &[String],
         fingerprint: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), Failed> {
         let key = key_of(issue)?;
         let marks = labels
             .iter()
@@ -1050,7 +1124,7 @@ mod tests {
             &self,
             _fingerprint: &str,
             _since: Option<i64>,
-        ) -> Result<Option<u64>, String> {
+        ) -> Result<Option<u64>, Failed> {
             Ok(self.found)
         }
         async fn open(
@@ -1059,9 +1133,9 @@ mod tests {
             body: &str,
             labels: &[String],
             _fingerprint: &str,
-        ) -> Result<u64, String> {
+        ) -> Result<u64, Failed> {
             if self.fail_open {
-                return Err("GitHub answered 502 to open the issue".into());
+                return Err("GitHub answered 502 to open the issue".to_owned().into());
             }
             *self.next.borrow_mut() += 1;
             self.opened
@@ -1076,7 +1150,7 @@ mod tests {
             _labels: &[String],
             _fingerprint: &str,
             _since: Option<i64>,
-        ) -> Result<bool, String> {
+        ) -> Result<bool, Failed> {
             Ok(false)
         }
         async fn raise(
@@ -1085,7 +1159,7 @@ mod tests {
             _c: &str,
             labels: &[String],
             _fingerprint: &str,
-        ) -> Result<(), String> {
+        ) -> Result<(), Failed> {
             self.raised.borrow_mut().push((issue, labels.to_vec()));
             Ok(())
         }
