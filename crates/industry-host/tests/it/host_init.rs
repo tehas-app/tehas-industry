@@ -3979,7 +3979,14 @@ fn doctor_names_the_container_that_is_down(there: bool, exit: i32) {
     h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
     let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
     let s = with_workshop(&l, env, false);
-    let on = NoneRuns(&h, provision::NoneRuns { there, exit });
+    let on = NoneRuns(
+        &h,
+        provision::NoneRuns {
+            there,
+            reads: true,
+            exit,
+        },
+    );
     let mut said = Vec::new();
     let done = doctor(&on, &l, &s, &mut |x: &str| said.push(x.to_owned()));
     assert_eq!(done, Ok(()), "{said:#?}");
@@ -4034,4 +4041,49 @@ fn an_init_before_the_first_workshop_create_ends_well() {
     assert_eq!(done.unwrap(), Outcome::Done, "{said:#?}");
     let ends = said.iter().any(|x| x.starts_with("the check passed"));
     assert!(ends, "{said:#?}");
+}
+
+/// Where the container's state does not read, Incus's refusal of a command in it
+/// tells all the same: the check that `init` and an upgrade end with names the
+/// command and does not end as where all is well.
+fn the_check_goes_by_the_refusal(there: bool, exit: i32) {
+    let (_r, l, h) = ready();
+    let app = "INDUSTRY_ADAPTER_CLIENT_ID=d\nINDUSTRY_ADAPTER_CLIENT_SECRET=e\n";
+    h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    let s = with_workshop(&l, env, false);
+    let reads = false;
+    let on = NoneRuns(&h, provision::NoneRuns { there, reads, exit });
+    let mut said = Vec::new();
+    let done = check_run(&on, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    assert_eq!(done, Ok(()), "{said:#?}");
+    let line = said.iter().any(|t| {
+        t.starts_with("nobody answers people: ")
+            && t.ends_with("this starts it: sudo industry workshop create")
+    });
+    assert!(line, "nothing says it: {said:#?}");
+    assert_eq!(
+        said.last().unwrap(),
+        "the check passed, but for what it says of the workshop above"
+    );
+}
+
+#[test]
+fn the_check_names_a_stopped_workshop_whose_state_does_not_read_with_1() {
+    the_check_goes_by_the_refusal(true, 1);
+}
+
+#[test]
+fn the_check_names_a_stopped_workshop_whose_state_does_not_read_with_255() {
+    the_check_goes_by_the_refusal(true, 255);
+}
+
+#[test]
+fn the_check_names_a_missing_workshop_whose_state_does_not_read_with_1() {
+    the_check_goes_by_the_refusal(false, 1);
+}
+
+#[test]
+fn the_check_names_a_missing_workshop_whose_state_does_not_read_with_255() {
+    the_check_goes_by_the_refusal(false, 255);
 }

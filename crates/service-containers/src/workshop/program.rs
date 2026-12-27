@@ -19,7 +19,7 @@ use super::{
 };
 use crate::machine::{self, Built, root, step, unless};
 use provision::create::{Runner, Step, run_steps};
-use provision::{Ended, MachineState as _, Machines, Presence, STEP_BOUND, Target};
+use provision::{Ended, Fault, Machines, STEP_BOUND, Target};
 use settings::bridge::ANNEXES_PORT;
 
 /// Who answers people at `[workshop] listen`.
@@ -610,16 +610,19 @@ pub enum NobodyAnswers {
 
 /// Why nobody answers people now, where `by` has their address, on `port`. None
 /// where somebody does, or where nobody can tell. A container that is stopped or
-/// not there is not asked: `workshop create` starts or makes it. The program is
-/// asked only where the workshop is handed its sockets.
+/// not there answers none of the questions: `workshop create` starts or makes it.
 pub fn nobody_answers<R: Runner>(r: &R, by: ServedBy, port: u16) -> Option<NobodyAnswers> {
+    container_says(r, by, port)
+        .or_else(|| container_is_down(r).then_some(NobodyAnswers::CreateStarts))
+}
+
+/// [`nobody_answers`], as far as the container says it. The program is asked only
+/// where the workshop is handed its sockets.
+fn container_says<R: Runner>(r: &R, by: ServedBy, port: u16) -> Option<NobodyAnswers> {
     let ask = |args: &[&str]| {
         let ask = root(args).ok()?;
         r.machines().exec(&Target::Service(ON), &ask).ok()
     };
-    if container_is_down(r) {
-        return Some(NobodyAnswers::CreateStarts);
-    }
     if workshop_is_down(r) {
         let applied = ask(&["test", "-e", APPLIED])?.ended.ok();
         return Some(match by {
@@ -962,12 +965,11 @@ fn leads_to_the_port(l: &provision::layout::Layout) -> bool {
 /// in a container that is down either. False where it cannot be asked.
 pub fn annexes_unheard<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool {
     leads_to_the_port(l)
-        && (container_is_down(r)
-            || root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")]).is_ok_and(|ask| {
-                r.machines()
-                    .exec(&Target::Service(ON), &ask)
-                    .is_ok_and(|out| !out.ended.ok())
-            }))
+        && (root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")]).is_ok_and(|ask| {
+            r.machines()
+                .exec(&Target::Service(ON), &ask)
+                .is_ok_and(|out| !out.ended.ok())
+        }) || container_is_down(r))
 }
 
 /// Whether the workshop has its sockets while Caddy's names on this host do not
@@ -978,12 +980,15 @@ pub fn annexes_led_past<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool
     super::names_of_init(l).is_some() && !leads_to_the_port(l) && is_handed(r) == Ok(true)
 }
 
-/// Whether the workshop's container is stopped or not there, so that nothing in
-/// it can say that the workshop does not run ([`workshop_is_down`]). False where
-/// its state does not read.
+/// Whether a command in the workshop's container is refused since the container is
+/// not running or not there, so that nothing in it can say that the workshop does
+/// not run ([`workshop_is_down`]). It is for what a person is told. False where
+/// there is no answer.
 pub fn container_is_down<R: Runner>(r: &R) -> bool {
-    let state = r.machines().state(&Target::Service(ON));
-    matches!(state, Ok(Presence::Stopped | Presence::Missing))
+    root(&["true"]).is_ok_and(|ask| {
+        let ran = r.machines().exec(&Target::Service(ON), &ask);
+        matches!(ran, Err(Fault::NotRunning(_) | Fault::NotFound(_)))
+    })
 }
 
 /// Whether the workshop's container says that the workshop does not run.

@@ -2195,16 +2195,16 @@ fn who_does_not_answer_people_is_named_for_doctor() {
     };
     // Who has the address; exit codes: the workshop runs, its applied mark,
     // the drop-in that hands it its sockets, the program answers. Last,
-    // how many questions, the container's state the first.
+    // how many questions: where none says it, one more whether the container is down.
     for (by, runs, applied, handed, answers, says, asked) in [
         (Program, 0, 0, 0, 0, None, 4),
-        (Program, 0, 0, 0, 1, named(), 5),
+        (Program, 0, 0, 0, 1, named(), 4),
         (Program, 0, 0, 1, 1, None, 3),
-        (Program, 3, 0, 0, 1, Some(CreateStarts), 3),
-        (Program, 3, 1, 1, 1, Some(CreateStarts), 3),
+        (Program, 3, 0, 0, 1, Some(CreateStarts), 2),
+        (Program, 3, 1, 1, 1, Some(CreateStarts), 2),
         (Workshop, 0, 0, 1, 1, None, 3),
-        (Workshop, 3, 0, 1, 1, Some(SystemdStarts), 3),
-        (Workshop, 3, 1, 1, 1, Some(CreateStarts), 3),
+        (Workshop, 3, 0, 1, 1, Some(SystemdStarts), 2),
+        (Workshop, 3, 1, 1, 1, Some(CreateStarts), 2),
     ] {
         let f = fake();
         f.running(Service::Workshop);
@@ -2228,10 +2228,55 @@ fn who_does_not_answer_people_is_named_for_doctor() {
         assert_eq!(nobody_answers(&f, by, 8490), says, "{what}");
         assert_eq!(f.asked().len(), asked, "{what}: {:#?}", f.asked());
     }
-    // No container is asked nothing: `create` makes it.
-    let none = fake();
-    assert_eq!(nobody_answers(&none, Program, 8490), Some(CreateStarts));
-    assert_eq!(none.asked().len(), 1, "{:#?}", none.asked());
+    // No container: `create` makes it.
+    assert_eq!(nobody_answers(&fake(), Program, 8490), Some(CreateStarts));
+}
+
+/// A state that does not read is no word that the container is down, and neither
+/// is a command in it that gets no answer: only one that is refused, since the
+/// container is not running or not there, is.
+#[test]
+fn a_container_that_nobody_can_tell_of_is_not_said_to_be_down() {
+    use provision::{Fault, Op, Said, Times, odd, times_out};
+    let running = || {
+        let f = fake();
+        f.running(Service::Workshop);
+        f
+    };
+    let says = |f: &Fake| {
+        let w = full_world();
+        caddy_leads_to_the_port(&w);
+        let down = workshop::container_is_down(f);
+        let unheard = workshop::annexes_unheard(f, &w.l);
+        (nobody_answers(f, ServedBy::Program, 8490), down, unheard)
+    };
+    let nothing = (None, false, false);
+    for state in [odd(Op::State, "Error"), times_out(Op::State)] {
+        let f = running();
+        f.port().fail(Op::State, Times::Always, state);
+        assert_eq!(says(&f), nothing, "the state alone");
+        let lost = Fault::Unreachable(Said::new("the machine host: not found"));
+        for exec in [times_out(Op::Exec), lost] {
+            let what = format!("{exec:?}");
+            f.port().fail(Op::Exec, Times::Always, exec);
+            assert_eq!(says(&f), nothing, "{what}");
+        }
+        // The same state, and a refusal.
+        let f = fake();
+        f.there(Service::Workshop, Presence::Stopped);
+        f.port()
+            .fail(Op::State, Times::Always, odd(Op::State, "Error"));
+        let down = (Some(NobodyAnswers::CreateStarts), true, true);
+        assert_eq!(says(&f), down);
+    }
+}
+
+/// Caddy's file of a run that gave the annexes their port.
+fn caddy_leads_to_the_port(w: &World) {
+    let at = w.l.root.join("etc/caddy/Caddyfile");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let names = "reverse_proxy {\n name workshop.incus\n port 811\n}\n";
+    std::fs::write(at, names).unwrap();
 }
 
 /// What doctor names for a workshop that does not run starts it: `create`
@@ -2307,23 +2352,26 @@ fn a_stopped_container_is_named_and_create_starts_it() {
 
 /// Where Caddy sends the annexes to their port already and the container is
 /// stopped or not there, a run says once, before it brings the container up,
-/// what gets no answer until the workshop runs.
+/// what gets no answer until the workshop runs. With names it could say so again
+/// before it writes them.
 #[test]
 fn a_run_over_a_container_that_is_down_says_what_gets_no_answer() {
-    for there in [true, false] {
-        let w = full_world();
-        let at = w.l.root.join("etc/caddy/Caddyfile");
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        let names = "reverse_proxy {\n name workshop.incus\n port 811\n}\n";
-        std::fs::write(at, names).unwrap();
-        let f = first(&w);
+    for (there, names) in [(true, false), (false, false), (true, true), (false, true)] {
+        let (w, f) = if names {
+            older_names()
+        } else {
+            let w = full_world();
+            let f = first(&w);
+            (w, f)
+        };
+        caddy_leads_to_the_port(&w);
         if there {
             f.there(Service::Workshop, Presence::Stopped);
         }
         let said = run_on(&f, &w).unwrap();
         let notice = "Caddy changes before the workshop does: until the workshop has started again";
         let times = said.iter().filter(|l| l.starts_with(notice)).count();
-        assert_eq!(times, 1, "there {there}: {said:#?}");
+        assert_eq!(times, 1, "there {there}, names {names}: {said:#?}");
         let at = |words: &str| said.iter().position(|l| l.contains(words));
         assert!(at(notice) < at("start it"), "there {there}: {said:#?}");
     }
