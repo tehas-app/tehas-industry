@@ -14,7 +14,7 @@ use tehas_ports::{At, NotValid, StableId, WorkOrderId};
 
 use crate::error::{Error, Stop};
 use crate::id::{Name, Prefix, Short, new_id, secs};
-use crate::remote::{HeldRef, RemoteRef, Role};
+use crate::remote::{HeldRef, RemoteRef, Role, Site};
 use crate::rules::{Relation, State};
 use crate::schema;
 
@@ -218,7 +218,6 @@ fn full(text: &str, what: &'static str) -> Result<(), Error> {
 
 fn check(remote: &RemoteRef) -> Result<(), Error> {
     full(&remote.system, "system")?;
-    full(&remote.site, "site")?;
     full(&remote.display_key, "display key")
 }
 
@@ -257,7 +256,7 @@ fn held(r: &Row<'_>) -> rusqlite::Result<Held> {
 /// decides. A row kept by its key alone answers for an object with the same
 /// key, and a read that has no id asks by the key.
 fn find(db: &Connection, remote: &RemoteRef) -> Result<Option<Held>, Stop> {
-    let site = (&remote.system, &remote.site);
+    let site = (&remote.system, remote.site.as_str());
     let key = &remote.display_key;
     if let Some(stable) = &remote.stable_id {
         let one = |stable: bool, id: &str| {
@@ -276,11 +275,45 @@ fn find(db: &Connection, remote: &RemoteRef) -> Result<Option<Held>, Stop> {
     // Two objects of one work order have one answer. Two work orders do not:
     // one of the keys is stale, and which one is not known here.
     if rows.windows(2).any(|w| w[0].work_order != w[1].work_order) {
-        let display_key = key.clone();
-        return Err(Error::Ambiguous { display_key }.into());
+        return Err(ambiguous(
+            key,
+            rows.into_iter().map(|r| r.work_order).collect(),
+        ));
+    }
+    if rows.is_empty() {
+        let left = left_behind(db, remote)?;
+        if !left.is_empty() {
+            return Err(ambiguous(key, left));
+        }
     }
     rows.truncate(1);
     Ok(rows.pop())
+}
+
+/// `work_orders` in order and each once.
+fn ambiguous(key: &str, mut work_orders: Vec<WorkOrderId>) -> Stop {
+    work_orders.sort();
+    work_orders.dedup();
+    let display_key = key.to_owned();
+    Stop::Answer(Error::Ambiguous {
+        display_key,
+        work_orders,
+    })
+}
+
+/// The work orders of the objects that had this key and have another now.
+/// The key may still be used for one of them, or for a new object in a
+/// project that took the old name.
+fn left_behind(db: &Connection, remote: &RemoteRef) -> Result<Vec<WorkOrderId>, Stop> {
+    all(
+        db,
+        "SELECT work_order FROM work_order_log
+         WHERE what = 'key-changed' AND source_key IS NULL
+           AND json_extract(detail, '$.system') = ?1 AND json_extract(detail, '$.site') = ?2
+           AND json_extract(detail, '$.from') = ?3",
+        [&remote.system, remote.site.as_str(), &remote.display_key],
+        |r| id(r, "work_order"),
+    )
 }
 
 /// Brings a reference up to this read of its object, and says its key then.
@@ -318,13 +351,13 @@ fn refresh(tx: &Transaction<'_>, held: &Held, read: &RemoteRef, at: i64) -> Resu
     )?;
     if *key != held.display_key {
         let detail = json!({
-            "system": read.system, "site": read.site, "from": held.display_key, "to": key,
+            "system": read.system, "site": read.site.as_str(), "from": held.display_key, "to": key,
         });
         write_line(tx, &held.work_order, at, "key-changed", &detail.to_string())?;
     }
     if let Some(stable) = gained {
         let detail = json!({
-            "system": read.system, "site": read.site, "display_key": key,
+            "system": read.system, "site": read.site.as_str(), "display_key": key,
             "stable_id": stable.as_str(),
         });
         write_line(tx, &held.work_order, at, "id-learned", &detail.to_string())?;
@@ -346,9 +379,10 @@ fn twin(
              WHERE system = ?1 AND site = ?2 AND stable = 0 AND stable_id = ?3
                AND work_order <> ?4",
         )?
-        .query_row([&remote.system, &remote.site, key, but.as_str()], |r| {
-            id(r, "work_order")
-        })
+        .query_row(
+            [&remote.system, remote.site.as_str(), key, but.as_str()],
+            |r| id(r, "work_order"),
+        )
         .optional()?;
     Ok(found)
 }
@@ -393,7 +427,7 @@ fn make(
             id.as_str(),
             Role::Origin.as_str(),
             origin.system,
-            origin.site,
+            origin.site.as_str(),
             origin.kind.as_str(),
             stable.unwrap_or(&origin.display_key),
             stable.is_some(),
@@ -406,7 +440,7 @@ fn make(
         "type": typed.name,
         "word": typed.word,
         "origin": {
-            "system": origin.system, "site": origin.site, "kind": origin.kind.as_str(),
+            "system": origin.system, "site": origin.site.as_str(), "kind": origin.kind.as_str(),
             "stable_id": stable, "display_key": origin.display_key,
         },
     });
@@ -489,7 +523,7 @@ fn held_ref(r: &Row<'_>) -> rusqlite::Result<HeldRef> {
     Ok(HeldRef {
         remote: RemoteRef {
             system: r.get("system")?,
-            site: r.get("site")?,
+            site: site(r)?,
             kind: word(r, "kind")?,
             stable_id,
             display_key: r.get("display_key")?,
@@ -525,6 +559,11 @@ fn word<T: FromStr<Err = NotValid>>(r: &Row<'_>, column: &str) -> rusqlite::Resu
 fn id(r: &Row<'_>, column: &str) -> rusqlite::Result<WorkOrderId> {
     let text: String = r.get(column)?;
     WorkOrderId::new(text).map_err(|e| unreadable(r, column, e))
+}
+
+fn site(r: &Row<'_>) -> rusqlite::Result<Site> {
+    let text: String = r.get("site")?;
+    Site::new(&text).map_err(|e| unreadable(r, "site", e))
 }
 
 fn number(r: &Row<'_>, column: &str) -> rusqlite::Result<u64> {

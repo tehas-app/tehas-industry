@@ -1,6 +1,8 @@
 //! A reference from a work order to an object in another system.
 
-use tehas_ports::{At, StableId};
+use std::fmt;
+
+use tehas_ports::{At, NotValid, StableId};
 
 use crate::words::words;
 
@@ -29,13 +31,39 @@ words!(
     Linked = "linked",
 );
 
+/// A site's host. Hosts are the same in capital and small letters, so it is
+/// held in small ones, whatever it was made from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Site(String);
+
+impl Site {
+    /// The site at `host`, which may not be empty.
+    pub fn new(host: &str) -> Result<Site, NotValid> {
+        if host.is_empty() {
+            return Err(NotValid { what: "site" });
+        }
+        Ok(Site(host.to_ascii_lowercase()))
+    }
+
+    /// The host, in small letters.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Site {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// An object in another system, as a read of it said.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RemoteRef {
     /// The adapter's name for the system.
     pub system: String,
-    /// The site's host.
-    pub site: String,
+    /// The site.
+    pub site: Site,
     /// What the object is.
     pub kind: Kind,
     /// The site's own id of the object, which stays when it moves. None when
@@ -45,10 +73,10 @@ pub struct RemoteRef {
     /// bare `12` is another ticket in each project of a site, and this crate
     /// cannot tell them apart.
     ///
-    /// `system`, `site` and this key are compared as they are written. Whether
+    /// `system` and this key are compared as they are written. Whether
     /// `Owner/Name` and `owner/name` are one project is the site's own rule,
-    /// which only its adapter knows, so the caller hands in one spelling of
-    /// each. Without a stable id, two spellings are two objects.
+    /// which only its adapter knows, so the caller hands in one spelling.
+    /// Without a stable id, two spellings are two objects.
     pub display_key: String,
     /// The object's page.
     pub url: Option<String>,

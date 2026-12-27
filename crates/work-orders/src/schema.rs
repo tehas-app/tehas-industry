@@ -23,6 +23,10 @@ const VERSION: i64 = 1;
 /// in `stable_id` too. A line's `source_key` is null when the store wrote
 /// it: such a line is written with the change it tells of, so it is never
 /// written twice.
+///
+/// `INSERT OR REPLACE` takes a row out without its delete trigger, unless the
+/// connection asks for it, so an insert over a row has a trigger of its own.
+/// A key that an object left behind is found in the log.
 const TABLES: &str = "
     CREATE TABLE work_order_store (
       id         INTEGER PRIMARY KEY CHECK (id = 1),
@@ -53,7 +57,7 @@ const TABLES: &str = "
       work_order  TEXT NOT NULL REFERENCES work_orders (id),
       role        TEXT NOT NULL CHECK (role IN ('origin','linked')),
       system      TEXT NOT NULL CHECK (system <> ''),
-      site        TEXT NOT NULL CHECK (site <> ''),
+      site        TEXT NOT NULL CHECK (site <> '' AND site = lower(site)),
       kind        TEXT NOT NULL CHECK (kind <> ''),
       stable_id   TEXT NOT NULL CHECK (stable_id <> ''),
       stable      INTEGER NOT NULL CHECK (stable IN (0, 1)),
@@ -74,6 +78,19 @@ const TABLES: &str = "
       detail     TEXT NOT NULL CHECK (json_valid(detail)),
       PRIMARY KEY (work_order, seq)
     );
+    CREATE INDEX work_order_log_left_keys ON work_order_log
+      (json_extract(detail, '$.system'), json_extract(detail, '$.site'), json_extract(detail, '$.from'))
+      WHERE what = 'key-changed' AND source_key IS NULL;
+    CREATE TRIGGER work_orders_new BEFORE INSERT ON work_orders
+      WHEN EXISTS (SELECT 1 FROM work_orders WHERE id = NEW.id OR short = NEW.short)
+      BEGIN SELECT RAISE(ABORT, 'an id and a number are used once'); END;
+    CREATE TRIGGER work_order_store_new BEFORE INSERT ON work_order_store
+      WHEN EXISTS (SELECT 1 FROM work_order_store)
+      BEGIN SELECT RAISE(ABORT, 'the counter is made once'); END;
+    CREATE TRIGGER work_order_log_new BEFORE INSERT ON work_order_log
+      WHEN EXISTS (SELECT 1 FROM work_order_log
+        WHERE work_order = NEW.work_order AND seq = NEW.seq OR source_key = NEW.source_key)
+      BEGIN SELECT RAISE(ABORT, 'the log is append only'); END;
     CREATE TRIGGER work_orders_kept BEFORE DELETE ON work_orders
       BEGIN SELECT RAISE(ABORT, 'a work order is never deleted'); END;
     CREATE TRIGGER work_orders_named BEFORE UPDATE OF id, short, made_at ON work_orders
@@ -262,7 +279,7 @@ fn connect(path: &Path) -> Result<Connection, Stop> {
         started.elapsed() < BUSY
     }))?;
     db.pragma_update(None, "foreign_keys", true)?;
-    // Without it `INSERT OR REPLACE` takes a row out past its trigger.
+    // A row that a `REPLACE` takes out meets its delete trigger too.
     db.pragma_update(None, "recursive_triggers", true)?;
     // A number that was given out outlives a power cut.
     db.pragma_update(None, "synchronous", "FULL")?;

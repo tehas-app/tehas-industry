@@ -3,7 +3,7 @@
 use std::num::NonZeroU64;
 
 use tehas_ports::{At, StableId, WorkOrderId};
-use work_orders::{Error, HeldRef, Kind, Minted, Name, Role, State, Store, Typed, WorkOrder};
+use work_orders::{Error, HeldRef, Kind, Minted, Name, Role, Site, State, Store, Typed, WorkOrder};
 
 use crate::support::{dir, made, mint_at, new, now, side, ta, task, ticket, whats};
 
@@ -128,7 +128,7 @@ fn two_repositories_same_number_are_two() {
     assert_eq!((x.short.number, y.short.number), (1, 2));
     // The same key on another site, or in another system, is another object.
     let mut elsewhere = ticket("a/x#12", None);
-    elsewhere.site = "other.example".into();
+    elsewhere.site = Site::new("other.example").unwrap();
     assert_eq!(new(&mut store, &elsewhere).short.number, 3);
     elsewhere.system = "other".into();
     assert_eq!(new(&mut store, &elsewhere).short.number, 4);
@@ -151,6 +151,44 @@ fn two_spellings_of_a_key_are_two_objects_without_an_id() {
 }
 
 #[test]
+fn a_host_is_one_site_however_it_is_written() {
+    let d = dir();
+    let mut store = made(&d);
+    for origin in [ticket("a/x#12", Some("I_12")), ticket("a/x#13", None)] {
+        let first = new(&mut store, &origin);
+        let mut other = origin.clone();
+        other.site = Site::new("Tickets.Example").unwrap();
+        assert_eq!(known(mint_at(&mut store, &other, 5)).0, first);
+        assert_eq!(one_ref(&store, &first.id).remote, origin);
+    }
+}
+
+/// The key may name the ticket that left it, or a new one in a project that
+/// took the old name. Only the site's id says which.
+#[test]
+fn a_key_that_was_left_behind_is_not_guessed() {
+    let d = dir();
+    let mut store = made(&d);
+    let first = new(&mut store, &ticket("a/x#12", Some("I_12")));
+    mint_at(&mut store, &ticket("b/y#3", Some("I_12")), 5);
+    let asked = ticket("a/x#12", None);
+    for answer in [
+        store.mint(&asked, &task(), now()).err(),
+        store.holder(&asked).err(),
+    ] {
+        let left = Error::Ambiguous {
+            display_key: "a/x#12".into(),
+            work_orders: vec![first.id.clone()],
+        };
+        assert_eq!(answer, Some(left));
+    }
+    let taken = new(&mut store, &ticket("a/x#12", Some("I_99")));
+    assert_ne!(taken.id, first.id);
+    // Now a work order has the key, and has it since a later read.
+    assert_eq!(known(mint_at(&mut store, &asked, 9)).0, taken);
+}
+
+#[test]
 fn a_twin_is_named_and_left() {
     let d = dir();
     let mut store = made(&d);
@@ -160,12 +198,15 @@ fn a_twin_is_named_and_left() {
     // The ticket moved to a key the store holds already, for another one.
     let moved = ticket("b/y#3", Some("I_12"));
     let answer = known(mint_at(&mut store, &moved, 5));
-    assert_eq!(answer, (by_id, Some(by_key.id.clone())));
+    assert_eq!(answer, (by_id.clone(), Some(by_key.id.clone())));
     assert_eq!(store.refs(&by_key.id).unwrap(), before);
     assert_eq!(whats(&store.log(&by_key.id).unwrap()), ["minted"]);
     // From here the key alone fits two, and nothing is guessed.
+    let mut both = vec![by_key.id, by_id.id];
+    both.sort();
     let unsure = Error::Ambiguous {
         display_key: "b/y#3".into(),
+        work_orders: both,
     };
     let asked = ticket("b/y#3", None);
     assert_eq!(store.mint(&asked, &task(), now()), Err(unsure.clone()));
@@ -205,11 +246,11 @@ fn a_value_that_cannot_be_kept_makes_nothing() {
     let d = dir();
     let mut store = made(&d);
     let good = ticket("a/x#12", None);
-    let mut bad = [good.clone(), good.clone(), good.clone()];
+    let mut bad = [good.clone(), good.clone()];
     bad[0].system.clear();
-    bad[1].site.clear();
-    bad[2].display_key.clear();
-    for (origin, what) in bad.iter().zip(["system", "site", "display key"]) {
+    assert!(Site::new("").is_err());
+    bad[1].display_key.clear();
+    for (origin, what) in bad.iter().zip(["system", "display key"]) {
         assert_eq!(
             store.mint(origin, &task(), now()),
             Err(Error::BadValue(what))

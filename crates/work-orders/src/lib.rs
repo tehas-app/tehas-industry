@@ -20,6 +20,6 @@ mod words;
 
 pub use error::Error;
 pub use id::{Name, Prefix, Short};
-pub use remote::{HeldRef, Kind, RemoteRef, Role};
+pub use remote::{HeldRef, Kind, RemoteRef, Role, Site};
 pub use rules::{OnSet, Relation, State};
 pub use store::{Entry, Minted, Resolved, Store, Typed, WorkOrder};

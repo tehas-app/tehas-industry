@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use tehas_ports::{At, StableId};
 use testing::TestDir;
-use work_orders::{Entry, Kind, Minted, Prefix, RemoteRef, Store, Typed, WorkOrder};
+use work_orders::{Entry, Kind, Minted, Prefix, RemoteRef, Site, Store, Typed, WorkOrder};
 
 pub fn now() -> At {
     At::new(1_800_000_000)
@@ -25,19 +25,17 @@ pub fn made(d: &Path) -> Store {
     Store::create(&d.join("w.db"), &ta(), NonZeroU64::MIN, now()).unwrap()
 }
 
-/// A connection beside the store, set as the store sets its own.
+/// A connection beside the store with no setting of the store's own, as a
+/// shell opens one: what it cannot do, the file refuses.
 pub fn side(d: &Path) -> Connection {
-    let db = Connection::open(d.join("w.db")).unwrap();
-    db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON;")
-        .unwrap();
-    db
+    Connection::open(d.join("w.db")).unwrap()
 }
 
 /// A ticket as a read gave it, with the site's id of it when it was asked.
 pub fn ticket(key: &str, stable: Option<&str>) -> RemoteRef {
     RemoteRef {
         system: "made-up".into(),
-        site: "tickets.example".into(),
+        site: Site::new("tickets.example").unwrap(),
         kind: Kind::Ticket,
         stable_id: stable.map(|id| StableId::new(id).unwrap()),
         display_key: key.into(),

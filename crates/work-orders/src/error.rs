@@ -46,11 +46,13 @@ pub enum Error {
     },
     /// No work order has this id.
     Unknown(WorkOrderId),
-    /// The object was named by its key alone, and work orders hold more than
-    /// one object with that key.
+    /// The object was named by its key alone, and the key does not say which
+    /// object it is: more than one has it, or one had it and left it.
     Ambiguous {
         /// The key.
         display_key: String,
+        /// The work orders that hold such an object.
+        work_orders: Vec<WorkOrderId>,
     },
     /// A value that cannot be kept, by its name.
     BadValue(&'static str),
@@ -92,8 +94,14 @@ impl fmt::Display for Error {
                 "the work orders have the prefix {kept}, and it cannot become {asked}"
             ),
             Error::Unknown(id) => write!(f, "no work order has the id {}", id.as_str()),
-            Error::Ambiguous { display_key } => {
-                write!(f, "more than one object is known as {display_key}")
+            Error::Ambiguous {
+                display_key,
+                work_orders,
+            } => {
+                write!(f, "{display_key} alone does not say which object it is:")?;
+                work_orders
+                    .iter()
+                    .try_for_each(|id| write!(f, " {}", id.as_str()))
             }
             Error::BadValue(what) => write!(f, "not a valid {what}"),
             Error::NoRandom => f.write_str("the system gave no random bytes"),

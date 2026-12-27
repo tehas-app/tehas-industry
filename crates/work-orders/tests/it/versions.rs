@@ -118,7 +118,7 @@ fn the_schema_refuses_a_delete_a_new_number_and_a_counter_going_back() {
         (
             "INSERT OR REPLACE INTO work_orders (id, short, type, state, made_at)
                VALUES ('0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2c', 3, 'task', 'open', 0)",
-            "never deleted",
+            "used once",
         ),
         (
             "UPDATE work_orders SET short = 9 WHERE short = 3",
@@ -129,6 +129,15 @@ fn the_schema_refuses_a_delete_a_new_number_and_a_counter_going_back() {
             "keeps its id, number and time",
         ),
         ("DELETE FROM work_order_store", "counter is never deleted"),
+        (
+            "INSERT OR REPLACE INTO work_orders (id, short, type, state, made_at)
+               VALUES ('0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b', 9, 'task', 'open', 0)",
+            "used once",
+        ),
+        (
+            "INSERT OR REPLACE INTO work_order_store VALUES (1, 'TA', 1, 0)",
+            "made once",
+        ),
         (
             "UPDATE work_order_store SET next_short = 2",
             "counter never goes back",
