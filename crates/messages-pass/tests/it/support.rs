@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use messages::{
     Agents, Body, DoneWhen, FactoryName, Id, Inbox, Kind, Login, OnDone, Policy, Press,
-    PrivateLine, Put, Receiver, Request, RequestLimits, Rights, Seconds, Sender, TextSum,
+    PrivateLine, Put, Receiver, Request, RequestLimits, Rights, Seconds, Sender, State, TextSum,
     TicketRef, Visibility,
 };
 use messages_pass::{Clock, Factory, OnQueue, Queue, Report, Waits, World, once};
 use messages_store::{Errand, Error, Fate, Notice, Placed, Pressed, Store, Writing};
 use tehas_ports::fake::{FakeSite, Faulty, World as Site};
 use tehas_ports::{
-    AccountId, AccountKind, Actor, At, Caller, Realm, Scope, Site as _, Standing, Ticket, TicketKey,
+    AccountId, AccountKind, Actor, At, BoardAsk, Caller, CloseReason, Depth, Realm, Scope,
+    Site as _, Standing, Ticket, TicketKey,
 };
 use testing::TestDir;
 
@@ -86,6 +87,28 @@ impl Side {
         self.site = Arc::new(faults(Faulty::new(FakeSite::new(&self.world))));
     }
 
+    /// What its queue says of ticket `n` from now on.
+    pub fn queued(&self, n: u64, on: OnQueue) {
+        self.queue.lock().unwrap().insert(self.world.key(n), on);
+    }
+
+    /// Closes ticket `n`.
+    pub fn close(&self, n: u64, why: &CloseReason) {
+        let site = FakeSite::new(&self.world);
+        let mut tickets = site.ticket_writes(&US, CALLER).unwrap();
+        tickets.close(&self.world.key(n), why).unwrap();
+    }
+
+    /// The comments on ticket `n`, the oldest first.
+    pub fn comments(&self, n: u64) -> Vec<String> {
+        let site = FakeSite::new(&self.world);
+        let ask = BoardAsk::new(Depth::All);
+        let mut board = site.board(&US, CALLER).unwrap();
+        let item = board.work_item(&self.world.key(n), &ask).unwrap();
+        let all = &item.ticket_comments().items;
+        all.iter().map(|c| c.body.clone()).collect()
+    }
+
     /// The ticket as anybody reads it now, past every fault.
     pub fn ticket(&self, key: &TicketKey) -> Ticket {
         let site = FakeSite::new(&self.world);
@@ -123,6 +146,7 @@ pub struct Industry {
     pub kit: Option<Side>,
     /// web was taken out of the settings.
     pub web_gone: bool,
+    pub blocked: Vec<(TicketRef, TicketRef)>,
 }
 
 impl Industry {
@@ -159,6 +183,7 @@ impl Industry {
             web_takes: None,
             kit: None,
             web_gone: false,
+            blocked: vec![],
         }
     }
 
@@ -187,7 +212,10 @@ impl Industry {
         if let Some(kit) = &self.kit {
             factories.push(factory("kit", kit, None));
         }
-        World { factories }
+        World {
+            factories,
+            blocked: self.blocked.clone(),
+        }
     }
 
     pub fn try_pass(&mut self) -> Result<Report, Error> {
@@ -240,6 +268,26 @@ impl Industry {
 
     pub fn writes(&self) -> Vec<Writing> {
         self.store().writes().unwrap().read
+    }
+
+    pub fn errands(&self) -> Vec<Errand> {
+        self.writes().into_iter().map(|w| w.errand).collect()
+    }
+
+    /// Request `n` of web, filed as an issue of port. Gives its number.
+    pub fn filed(&mut self, n: u64) -> u64 {
+        let id = self.put(&request(n));
+        self.pass();
+        let all = self.requests();
+        let of = all.iter().find(|r| r.id == id).expect("it is filed");
+        let TicketKey::Number(no) = &of.issue else {
+            panic!("{of:?}");
+        };
+        no.get()
+    }
+
+    pub fn state(&self) -> State {
+        self.requests()[0].state.clone()
     }
 
     pub fn notices(&self) -> Vec<Notice> {

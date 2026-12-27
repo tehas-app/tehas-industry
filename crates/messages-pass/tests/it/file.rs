@@ -4,6 +4,7 @@ use messages::{
     Agents, Body, FactoryName, OnDone, Policy, PrivateLine, Put, Refusal, RequestLimits, Sender,
     Stop, Why, Write,
 };
+use messages_pass::Unread;
 use messages_store::{Fate, Notice, Placed};
 use rusqlite::Connection;
 use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op, TicketsOp, World as Site};
@@ -526,7 +527,7 @@ fn a_message_that_does_not_read_holds_up_no_other() {
         db.execute_batch("UPDATE message_puts SET fate = '\"new-word\"' WHERE id = 1")
             .unwrap();
         for _ in 0..3 {
-            assert_eq!(all.pass().unread, [1]);
+            assert_eq!(all.pass().unread, [Unread::Write(1)]);
             all.later(1);
         }
         let filed = all.port.filed();

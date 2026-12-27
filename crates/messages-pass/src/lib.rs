@@ -5,10 +5,11 @@
 //! it on the blocking pool. A caller that gives it up does not stop it, and
 //! the store's lock stays with it until its last answer is saved.
 
+mod answers;
 mod file;
 mod look;
 mod pass;
 mod world;
 
-pub use pass::{Report, Waits, once};
+pub use pass::{Report, Unread, Waits, once};
 pub use world::{Clock, Factory, OnQueue, Queue, World};

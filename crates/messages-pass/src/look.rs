@@ -39,7 +39,7 @@ impl Pass<'_> {
                 let title = request_title(&m.put, &at.home());
                 Ok(Some(hits(w, filed, title.as_deref(), known)))
             }
-            _ => Ok(None),
+            _ => self.comments(w, by, since),
         }
     }
 

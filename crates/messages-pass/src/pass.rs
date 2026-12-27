@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use messages::{
-    CALL, Came, Do, FactoryName, Id, Look, Made, Policy, Seconds, Visibility, Write, came,
-    kept_out, next,
+    CALL, Came, Do, FactoryName, Id, Look, Made, Policy, Seconds, TicketRef, Visibility, Write,
+    came, kept_out, next,
 };
 use messages_store::{Errand, Error, Lock, Store, WriteNo, Writing};
 use tehas_ports::{Actor, At, Caller, Got, Outcome, Scope, Site, TicketKey, TicketWrites, Tickets};
@@ -24,6 +24,10 @@ pub struct Waits {
     kept_out: Option<(Duration, bool)>,
     /// Until when a factory's site is asked nothing.
     spent: HashMap<FactoryName, Seconds>,
+    /// When each request was last read, by the steady clock.
+    pub(crate) read: HashMap<Id, Duration>,
+    /// The circle that was told last.
+    pub(crate) circle: Option<Vec<TicketRef>>,
 }
 
 /// What a pass did, for the log. What a person is to be told is among the
@@ -33,9 +37,18 @@ pub struct Report {
     /// Another process has had the lock for very long. Said once.
     pub kept_out: bool,
     pub filed: Vec<(Id, TicketKey)>,
-    /// The writes that nothing was done with, as their row or another one of
-    /// their message does not read.
-    pub unread: Vec<i64>,
+    /// What nothing was done with, as its row or another one of its message
+    /// does not read.
+    pub unread: Vec<Unread>,
+    /// Tickets that wait on each other in a circle. Said once.
+    pub circle: Option<Vec<TicketRef>>,
+}
+
+/// A row that does not read, by its number in the store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    Write(i64),
+    Request(i64),
 }
 
 /// One pass. An error is the store's, and ends it: what was begun stays so,
@@ -71,6 +84,7 @@ pub fn once(
         report: Report::default(),
     };
     let again = pass.settle()?;
+    pass.follow()?;
     pass.send(&again)?;
     Ok(pass.report)
 }
@@ -106,7 +120,9 @@ impl Pass<'_> {
     /// made, and may go again.
     fn settle(&mut self) -> Result<HashSet<WriteNo>, Error> {
         let writes = self.store.writes()?;
-        self.report.unread = writes.unread;
+        for no in writes.unread {
+            self.unread(Unread::Write(no));
+        }
         let steady = self.clock.steady();
         let mut again = HashSet::new();
         let mut begun = HashMap::new();
@@ -122,7 +138,9 @@ impl Pass<'_> {
             let look = Look {
                 waited: seconds(steady.saturating_sub(since)),
                 // What does not read proves nothing.
-                found: self.reads(&w, |pass| pass.look(&w))?.flatten(),
+                found: self
+                    .reads(Unread::Write(w.no.0), |pass| pass.look(&w))?
+                    .flatten(),
             };
             let now = self.clock.now();
             let what = next(now, &w.write, Some(&look));
@@ -138,20 +156,24 @@ impl Pass<'_> {
         Ok(again)
     }
 
-    /// What was done for `w`, or None when a row of its message does not
+    pub fn unread(&mut self, row: Unread) {
+        if !self.report.unread.contains(&row) {
+            self.report.unread.push(row);
+        }
+    }
+
+    /// What was done for `row`, or None when a row of its message does not
     /// read. That is not taken for a row that is not there, and it does not
     /// end the pass for the others.
-    fn reads<T>(
+    pub fn reads<T>(
         &mut self,
-        w: &Writing,
+        row: Unread,
         what: impl FnOnce(&mut Self) -> Result<T, Error>,
     ) -> Result<Option<T>, Error> {
         match what(self) {
             Ok(got) => Ok(Some(got)),
             Err(Error::Unreadable(_)) => {
-                if !self.report.unread.contains(&w.no.0) {
-                    self.report.unread.push(w.no.0);
-                }
+                self.unread(row);
                 Ok(None)
             }
             Err(e) => Err(e),
@@ -165,9 +187,9 @@ impl Pass<'_> {
             if !waits && !again.contains(&w.no) {
                 continue;
             }
-            let went = self.reads(&w, |pass| match w.errand {
+            let went = self.reads(Unread::Write(w.no.0), |pass| match w.errand {
                 Errand::Issue => pass.file(&w),
-                _ => Ok(Went::Later),
+                _ => pass.comment(&w),
             })?;
             if matches!(went, Some(Went::Not))
                 && let Some(new) = w.write.unsent(self.clock.now())

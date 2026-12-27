@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use messages::{FactoryName, Inbox, Read, Seconds};
+use messages::{FactoryName, Inbox, Read, Seconds, TicketRef};
 use tehas_ports::{ProjectName, Site, TicketKey};
 use ticket_text::Home;
 
@@ -12,6 +12,8 @@ use ticket_text::Home;
 /// read make no world, and no pass.
 pub struct World {
     pub factories: Vec<Factory>,
+    /// Each blocked ticket with one that blocks it, as the queues know them.
+    pub blocked: Vec<(TicketRef, TicketRef)>,
 }
 
 pub struct Factory {
