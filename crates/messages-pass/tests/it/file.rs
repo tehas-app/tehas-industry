@@ -1,0 +1,506 @@
+//! What is filed, and what has to wait for a person or never goes.
+
+use messages::{
+    Agents, Body, FactoryName, OnDone, Policy, PrivateLine, Put, Refusal, RequestLimits, Sender,
+    Stop, Why, Write,
+};
+use messages_store::{Fate, Notice, Placed};
+use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op, TicketsOp, World as Site};
+use tehas_ports::{AccountKind, CloseReason, Priority, Standing, TicketState};
+
+use crate::support::{Industry, LOOSEST, PERSON, Side, request, saying};
+
+const DAY: i64 = 24 * 60 * 60;
+
+/// Every policy there can be, but for the numbers.
+fn policies() -> Vec<Policy> {
+    let mut all = Vec::new();
+    for agents in [Agents::AfterPress, Agents::Alone] {
+        for private in [
+            PrivateLine::EveryCrossingAsks,
+            PrivateLine::RequestsAsWritten,
+            PrivateLine::AsWritten,
+        ] {
+            for done in [OnDone::Comment, OnDone::Release] {
+                let limits = RequestLimits { open: 1, a_day: 2 };
+                all.push(Policy {
+                    agents,
+                    private,
+                    done,
+                    limits,
+                });
+            }
+        }
+    }
+    all
+}
+
+/// The issue waits for approval as any other: no label, no type, no parent,
+/// and its text tells the factory nothing it acts on.
+#[test]
+fn a_request_is_filed_and_starts_nothing() {
+    let mut all = Industry::new();
+    all.policy = Policy::OWNER_ANSWERS;
+    let id = all.put(&request(1));
+    let report = all.pass();
+    let filed = all.port.filed();
+    assert_eq!(filed.len(), 1);
+    let issue = &filed[0];
+    assert_eq!(report.filed, [(id, issue.digest.key.clone())]);
+    assert_eq!(issue.digest.title, "Add a flag for the port");
+    assert_eq!(issue.digest.state, TicketState::Open);
+    assert_eq!(
+        (&issue.digest.marks, &issue.digest.labels),
+        (&vec![], &vec![])
+    );
+    assert_eq!((&issue.digest.parent, &issue.digest.kind), (&None, &None));
+    assert_eq!(issue.digest.priority, Priority::Normal);
+    assert_eq!((&issue.markers, &issue.digest.target), (&vec![], &None));
+    let r = &all.requests()[0];
+    assert_eq!((r.id, &r.issue), (id, &issue.digest.key));
+    assert_eq!(all.fate(id), Fate::Taken);
+    // And once.
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+}
+
+#[test]
+fn only_one_issue_goes_to_a_factory_in_a_pass() {
+    let mut all = Industry::new();
+    all.put(&request(1));
+    all.put(&request(2));
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+    all.pass();
+    assert_eq!(all.port.filed().len(), 2);
+    assert_eq!(all.notices(), []);
+}
+
+/// From private to public, under every policy: never alone, and with a press
+/// only for the text that is filed.
+#[test]
+fn private_to_public_is_filed_only_after_a_person_saw_it() {
+    for policy in policies() {
+        let mut all = Industry::of(Site::private, |port| port);
+        all.policy = policy;
+        let id = all.put(&request(1));
+        all.pass();
+        assert_eq!(all.port.filed(), []);
+        assert_eq!(all.fate(id), Fate::Asks(Why::PrivateToPublic));
+        all.press(id, all.person());
+        all.pass();
+        let filed = all.port.filed();
+        assert_eq!(filed.len(), 1);
+        assert!(filed[0].text.contains("Asked by another factory."));
+        assert!(!filed[0].text.contains("acme/web"), "{}", filed[0].text);
+    }
+}
+
+#[test]
+fn a_press_for_another_text_files_nothing() {
+    let mut all = Industry::of(Site::private, |port| port);
+    let one = all.put(&request(1));
+    let two = all.put(&saying(request(2), "something else"));
+    let mut store = all.store();
+    all.press(one, all.person());
+    let other = store.pressed(one).unwrap().unwrap();
+    store.press(two, &other.press, &other.account).unwrap();
+    all.pass();
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+    assert_eq!(all.fate(two), Fate::Asks(Why::PrivateToPublic));
+}
+
+/// What no answer of the owner's opens, for a request that goes alone.
+#[test]
+fn no_policy_files_past_the_rules() {
+    let unlisted = |all: &mut Industry| all.inbox.as_mut().unwrap().from.clear();
+    let unset = |all: &mut Industry| all.inbox = None;
+    let nothing = |_: &mut Industry| {};
+    type Change = fn(&mut Industry);
+    let cases: [(&str, Put, Change); 4] = [
+        ("not listed", request(1), unlisted),
+        ("nothing set", request(1), unset),
+        (
+            "a secret",
+            saying(request(1), &format!("use ghp_{}", "a1B2".repeat(9))),
+            nothing,
+        ),
+        (
+            "its own factory",
+            Put {
+                to: messages::Receiver::Factory(FactoryName::new("web")),
+                ..request(1)
+            },
+            nothing,
+        ),
+    ];
+    for policy in policies() {
+        for (what, put, change) in &cases {
+            let mut all = Industry::new();
+            all.policy = policy;
+            change(&mut all);
+            let id = all.put(put);
+            all.pass();
+            assert_eq!(all.port.filed(), [], "{what}");
+            assert_eq!(all.web.filed(), [], "{what}");
+            assert!(matches!(all.fate(id), Fate::Refused(_)), "{what}");
+            assert!(all.writes().is_empty(), "{what}");
+        }
+        // Public to private, for a person who pressed too.
+        let mut all = Industry::of(|web| web, Site::private);
+        all.policy = policy;
+        let id = all.put(&request(1));
+        all.press(id, all.person());
+        all.pass();
+        assert_eq!(all.port.filed(), []);
+        assert_eq!(all.fate(id), Fate::Refused(Refusal::NotTaken));
+        // The numbers.
+        let all = {
+            let mut all = Industry::new();
+            all.policy = policy;
+            all
+        };
+        all.put(&request(1));
+        let now = crate::support::NOW;
+        let got = all.store().put(&request(2), &policy.limits, now).unwrap();
+        assert!(matches!(got, Placed::Refused { .. }), "{got:?}");
+    }
+}
+
+/// A chain that comes back needs a person, under every policy.
+#[test]
+fn a_request_that_comes_back_is_not_filed_alone() {
+    for policy in policies() {
+        let mut all = Industry::new();
+        all.policy = Policy {
+            limits: LOOSEST.limits,
+            ..policy
+        };
+        let id = all.put(&request(1));
+        if policy.agents == Agents::AfterPress {
+            all.press(id, all.person());
+        }
+        all.pass();
+        let issue = all.requests()[0].filed();
+        // port's cycle on that issue asks web.
+        let back = Put {
+            by: Sender::Cycle(issue.clone()),
+            to: messages::Receiver::Factory(FactoryName::new("web")),
+            about: Some(issue),
+            ..request(1)
+        };
+        let id = all.put(&back);
+        all.web_takes = Some(messages::Inbox {
+            from: vec![FactoryName::new("port")],
+            kinds: vec![messages::Kind::Request],
+            express: false,
+        });
+        all.pass();
+        assert_eq!(all.web.filed(), []);
+        assert_eq!(all.fate(id), Fate::Asks(Why::ComesBack));
+    }
+}
+
+/// A side whose visibility the site does not tell may be the worse one.
+#[test]
+fn a_side_that_was_not_read_is_never_taken_as_the_better_one() {
+    for policy in policies() {
+        for (web_private, web_reads, port_reads) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, true),
+            (false, false, true),
+            (true, false, false),
+        ] {
+            let site = |site: Site| if web_private { site.private() } else { site };
+            let mut all = Industry::of(site, |port| port);
+            all.policy = policy;
+            let facts = Op::CodeHost(CodeHostOp::Facts);
+            if !web_reads {
+                all.web.faulty(|f| f.on(facts, Fault::Forbidden));
+            }
+            if !port_reads {
+                all.port.faulty(|f| f.on(facts, Fault::Forbidden));
+            }
+            all.put(&request(1));
+            all.pass();
+            let case = (web_private, web_reads, port_reads);
+            assert_eq!(all.port.filed(), [], "{case:?} {policy:?}");
+        }
+    }
+}
+
+/// Another factory's private name, and one that is not known to be public.
+#[test]
+fn a_public_issue_names_no_private_repository() {
+    let words = "as in https://code.example/Acme/Web/pull/3";
+    for policy in policies() {
+        let mut all = Industry::of(Site::private, |port| port);
+        all.policy = policy;
+        let id = all.put(&saying(request(1), words));
+        all.press(id, all.person());
+        all.pass();
+        assert_eq!(all.port.filed(), []);
+        assert_eq!(all.fate(id), Fate::Refused(Refusal::NamesPrivate));
+    }
+    // Between two private ones it may stand.
+    let mut all = Industry::of(Site::private, Site::private);
+    all.put(&saying(request(1), words));
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+}
+
+#[test]
+fn a_draft_of_a_closed_ticket_is_dropped() {
+    let close = |web: Site| web.ticket(1, |t| t.closed(CloseReason::Done));
+    let mut all = Industry::new();
+    let id = all.put(&request(1));
+    all.web.world = close(all.web.world.clone());
+    all.pass();
+    assert_eq!(all.port.filed(), []);
+    assert_eq!(all.fate(id), Fate::Dropped);
+    assert!(all.writes().is_empty());
+}
+
+/// An app may have a person's name, and a login may change hands.
+#[test]
+fn a_press_by_an_app_gives_nothing() {
+    let pressed = |all: &mut Industry, account| {
+        let id = all.put(&request(1));
+        all.press(id, account);
+        all.pass();
+        (all.port.filed().len(), all.fate(id))
+    };
+    let asks = Fate::Asks(Why::PrivateToPublic);
+    let app = |web: Site| {
+        web.private()
+            .with_account(PERSON, AccountKind::Bot, Standing::Write)
+    };
+    let mut all = Industry::of(app, |port| port);
+    let account = all.person();
+    assert_eq!(pressed(&mut all, account), (0, asks.clone()));
+    let mut all = Industry::of(Site::private, |port| port);
+    let other = tehas_ports::AccountId::new("another");
+    assert_eq!(pressed(&mut all, other), (0, asks));
+    let mut all = Industry::of(Site::private, |port| port);
+    let account = all.person();
+    assert_eq!(pressed(&mut all, account), (1, Fate::Taken));
+}
+
+/// A person's own request is not refused for good because their account could
+/// not be read.
+#[test]
+fn a_person_that_was_not_read_is_asked_again() {
+    let mut all = Industry::new();
+    let put = Put {
+        by: Sender::Person {
+            login: messages::Login::new(PERSON).unwrap(),
+            at: FactoryName::new("web"),
+        },
+        ..request(1)
+    };
+    let id = all.put(&put);
+    all.press(id, all.person());
+    let by_login = Op::Identity(IdentityOp::AccountByLogin);
+    all.web.faulty(|f| f.on(by_login, Fault::Timeout).times(1));
+    all.pass();
+    assert_eq!((all.port.filed().len(), all.fate(id)), (0, Fate::Open));
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+}
+
+#[test]
+fn an_account_not_read_sends_nothing() {
+    let reads = [
+        (true, Op::Identity(IdentityOp::Me)),
+        (true, Op::Tickets(TicketsOp::Recent)),
+        (true, Op::CodeHost(CodeHostOp::Facts)),
+        (false, Op::CodeHost(CodeHostOp::Facts)),
+        (false, Op::Tickets(TicketsOp::Several)),
+    ];
+    for (at_port, op) in reads {
+        let mut all = Industry::new();
+        let side = if at_port { &mut all.port } else { &mut all.web };
+        side.faulty(|f| f.on(op, Fault::Timeout));
+        all.put(&request(1));
+        all.pass();
+        assert_eq!(all.port.filed(), [], "{op:?}");
+        let Write::Waiting { since: Some(_), .. } = all.writes()[0].write else {
+            panic!("{op:?}: {:?}", all.writes());
+        };
+        // And that does not go on unsaid.
+        all.later(DAY);
+        all.pass();
+        let no = all.store().notices().unwrap().read[0].what;
+        assert!(matches!(no, Notice::Stopped(_, Stop::NotSent)), "{op:?}");
+    }
+}
+
+/// While a person has it, no time is counted.
+#[test]
+fn a_draft_that_waits_for_a_person_does_not_run_out() {
+    let mut all = Industry::of(Site::private, |port| port);
+    let facts = Op::CodeHost(CodeHostOp::Facts);
+    all.port.faulty(|f| f.on(facts, Fault::Timeout).times(1));
+    let id = all.put(&request(1));
+    all.pass();
+    for _ in 0..3 {
+        all.later(DAY);
+        all.pass();
+        assert_eq!(all.fate(id), Fate::Asks(Why::PrivateToPublic));
+    }
+    all.press(id, all.person());
+    all.port.faulty(|f| f.on(facts, Fault::Timeout).times(1));
+    all.pass();
+    assert_eq!((all.port.filed().len(), all.notices()), (0, vec![]));
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+}
+
+/// The asking side turned private while the rest was read.
+#[test]
+fn visibility_is_read_last() {
+    let mut all = Industry::new();
+    let web = all.web.world.clone();
+    let recent = Op::Tickets(TicketsOp::Recent);
+    all.port.faulty(|f| {
+        f.when(recent, 1, move |_| {
+            let _ = web.clone().private();
+        })
+    });
+    let id = all.put(&request(1));
+    all.pass();
+    assert_eq!(all.port.filed(), []);
+    assert_eq!(all.fate(id), Fate::Asks(Why::PrivateToPublic));
+}
+
+#[test]
+fn a_site_whose_budget_is_spent_is_left_alone() {
+    let mut all = Industry::new();
+    let until = tehas_ports::At::new(crate::support::NOW + 600);
+    let spent = Fault::Spent {
+        pool: tehas_ports::Pool::Calls,
+        until,
+    };
+    let me = Op::Identity(IdentityOp::Me);
+    all.port.faulty(|f| f.on(me, spent).times(1));
+    all.put(&request(1));
+    all.pass();
+    let asked = all.port.site.requests();
+    all.later(120);
+    all.pass();
+    assert_eq!(all.port.site.requests(), asked);
+    all.later(600);
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+}
+
+#[test]
+fn a_site_that_takes_no_issue_is_told_once() {
+    let mut all = Industry::new();
+    let file = Op::Tickets(TicketsOp::File);
+    all.port.faulty(|f| f.on(file, Fault::Forbidden));
+    all.put(&request(1));
+    all.pass();
+    all.pass();
+    assert_eq!(all.port.site.calls(file), 1);
+    let [Notice::Stopped(_, Stop::Refused)] = all.notices()[..] else {
+        panic!("{:?}", all.notices());
+    };
+}
+
+/// A note is none of this pass's.
+#[test]
+fn a_note_is_no_issue() {
+    let mut all = Industry::new();
+    all.put(&Put {
+        about: None,
+        body: Body::Note {
+            text: "hello".into(),
+        },
+        ..request(1)
+    });
+    all.pass();
+    assert_eq!(all.port.filed(), []);
+}
+
+/// Two factories on one repository are one another's own.
+#[test]
+fn a_factory_on_the_same_repository_is_not_asked() {
+    let mut all = Industry::of(|web| web, |port| port.named("Acme/Web"));
+    let id = all.put(&request(1));
+    all.pass();
+    assert_eq!(all.port.filed(), []);
+    assert_eq!(all.fate(id), Fate::Refused(Refusal::OwnFactory));
+}
+
+#[test]
+fn a_draft_of_a_factory_that_is_gone_is_dropped() {
+    let mut all = Industry::new();
+    let id = all.put(&request(1));
+    all.web_gone = true;
+    all.pass();
+    assert_eq!((all.port.filed().len(), all.fate(id)), (0, Fate::Dropped));
+}
+
+/// A third repository that is named in the text and was not read may be a
+/// private one. That refuses nothing for good.
+#[test]
+fn a_name_that_was_not_read_waits() {
+    let mut all = Industry::new();
+    let mut kit = Side::new(Site::same_item().named("acme/kit"));
+    kit.faulty(|f| {
+        let facts = Op::CodeHost(CodeHostOp::Facts);
+        f.on(facts, Fault::Timeout).times(1)
+    });
+    all.kit = Some(kit);
+    let id = all.put(&saying(request(1), "as acme/kit does it"));
+    all.pass();
+    assert_eq!((all.port.filed().len(), all.fate(id)), (0, Fate::Open));
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+}
+
+/// A side that was not read is asked again, and decides nothing for good.
+#[test]
+fn a_side_that_is_read_later_lets_it_go() {
+    let mut all = Industry::new();
+    let facts = Op::CodeHost(CodeHostOp::Facts);
+    all.port.faulty(|f| f.on(facts, Fault::Forbidden).times(1));
+    let id = all.put(&request(1));
+    all.pass();
+    assert_eq!((all.port.filed().len(), all.fate(id)), (0, Fate::Open));
+    all.pass();
+    assert_eq!((all.port.filed().len(), all.fate(id)), (1, Fate::Taken));
+}
+
+/// The site would read a mark of the factory's in it. That is said, and
+/// nothing is filed.
+#[test]
+fn a_text_with_a_marker_is_not_filed() {
+    let mut all = Industry::new();
+    all.put(&saying(request(1), "what does Blocked { mean?"));
+    all.pass();
+    all.later(DAY);
+    all.pass();
+    assert_eq!(all.port.filed(), []);
+    let [Notice::Stopped(_, Stop::NotSent)] = all.notices()[..] else {
+        panic!("{:?}", all.notices());
+    };
+}
+
+/// A side that the site never tells of: a person hears of it.
+#[test]
+fn a_side_that_is_never_told_does_not_wait_unsaid() {
+    let mut all = Industry::new();
+    let facts = Op::CodeHost(CodeHostOp::Facts);
+    all.port.faulty(|f| f.on(facts, Fault::Forbidden));
+    all.put(&request(1));
+    all.pass();
+    all.later(DAY);
+    all.pass();
+    let [Notice::Stopped(_, Stop::NotSent)] = all.notices()[..] else {
+        panic!("{:?}", all.notices());
+    };
+}
