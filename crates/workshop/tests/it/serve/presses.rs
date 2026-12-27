@@ -52,13 +52,19 @@ impl Answers {
     }
 }
 
-async fn send(
+/// One call as Caddy sends it on: to the annexes' port for an annex's door, and else
+/// to the people's address.
+pub(super) async fn send(
     s: &Setup,
     (method, host, path): (&str, &str, &str),
     headers: &[(&str, &str)],
     body: Option<Value>,
 ) -> (u16, String) {
-    let stream = TcpStream::connect(("127.0.0.1", s.port())).await.unwrap();
+    let at = match path.starts_with("/annex/") {
+        true => s.door.at(),
+        false => s.port.at(),
+    };
+    let stream = TcpStream::connect(at).await.unwrap();
     let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .unwrap();
@@ -136,7 +142,7 @@ async fn pressed_by(who: Who) -> Answers {
         FactoryTool::Status.name(),
         json!({"status": "pass", "cycles": []}),
     ));
-    let s = setup(&mcp.url);
+    let s = setup_with_door(&mcp.url);
     append(
         &s.repo.join("industry.toml"),
         &format!(
@@ -209,6 +215,9 @@ async fn pressed_by(who: Who) -> Answers {
     let page = [
         ("cookie", cookie.as_str()),
         ("origin", "http://industry.tehas"),
+        ("content-type", "application/json"),
+        // Whom the page was drawn for.
+        (settings::view::annex::LOGIN_HEADER, LOGIN),
     ];
     let door = [annex[0], annex[1], ("x-industry-session", session.as_str())];
     let act = format!("{TICKET}/act");
@@ -337,6 +346,9 @@ fn first(order: &queue::Order) -> bool {
 /// press taken.
 #[tokio::test]
 async fn each_press_of_a_person_with_every_right_is_taken() {
+    if no_sandbox_or_address() {
+        return;
+    }
     let who = Who {
         reads: true,
         works: true,
@@ -354,6 +366,9 @@ async fn each_press_of_a_person_with_every_right_is_taken() {
 /// factory's list or not, and nothing is kept or written.
 #[tokio::test]
 async fn each_press_of_a_person_who_may_not_read_is_refused() {
+    if no_sandbox_or_address() {
+        return;
+    }
     let who = Who {
         reads: false,
         works: true,
@@ -372,6 +387,9 @@ async fn each_press_of_a_person_who_may_not_read_is_refused() {
 /// release nothing, and hear what is missing.
 #[tokio::test]
 async fn a_reader_notes_on_the_ticket_and_moves_and_releases_nothing() {
+    if no_sandbox_or_address() {
+        return;
+    }
     let who = Who {
         reads: true,
         works: false,

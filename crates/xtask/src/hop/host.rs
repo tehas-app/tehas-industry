@@ -18,12 +18,14 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use testing::units::{signal, until_said};
 use testing::{Port, fake_mcp};
-use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::browser::Browser;
 use super::units::{self, Units};
 use super::{copy, read, unpack};
+
+pub(super) use testing::units::WITHIN;
 
 /// The loop's file of what it holds of each pool and factory.
 pub(super) const LOOP: &str = "loop.json";
@@ -35,9 +37,6 @@ pub(super) const LOOP: &str = "loop.json";
 /// the kernel refuses the TCP connection before anything is sent. In the hop from
 /// 2.2 this tree's workshop has another in its place ([`Host::address`]).
 pub(super) const NOWHERE: &str = "233.252.0.1";
-
-/// How long one thing may take to come about.
-pub(super) const WITHIN: Duration = Duration::from_secs(30);
 
 /// How long a workshop whose session is down may take to end by itself.
 pub(super) const ENDS_WITHIN: Duration = Duration::from_secs(5);
@@ -776,41 +775,6 @@ impl Served {
             .as_ref()
             .map_or(Ok(()), Units::settings_are_as_given)
     }
-}
-
-/// Sends the process `pid` the signal `name`.
-pub(super) fn signal(name: &str, pid: u32) -> Result<(), String> {
-    Command::new("sh")
-        .args(["-c", "kill -\"$0\" \"$1\"", name, &pid.to_string()])
-        .status()
-        .map(|_| ())
-        .map_err(|e| format!("sh: {e}"))
-}
-
-/// Waits until `child` says a line that begins with `sign` on its stderr, which is
-/// then read on, so that it never waits on a full pipe. Err: all it said instead.
-pub(super) async fn until_said(
-    child: &mut tokio::process::Child,
-    sign: &str,
-) -> Result<(), String> {
-    let stderr = child.stderr.take().ok_or("its stderr is not read")?;
-    let mut lines = BufReader::new(stderr).lines();
-    let mut said = String::new();
-    let says = async {
-        while let Ok(Some(line)) = lines.next_line().await {
-            said.push_str(&line);
-            said.push('\n');
-            if line.starts_with(sign) {
-                return true;
-            }
-        }
-        false
-    };
-    if !tokio::time::timeout(WITHIN, says).await.unwrap_or(false) {
-        return Err(said);
-    }
-    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    Ok(())
 }
 
 pub(super) fn json_of<T: DeserializeOwned>(text: &str) -> Result<T, String> {

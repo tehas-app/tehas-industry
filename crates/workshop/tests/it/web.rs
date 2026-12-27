@@ -1239,12 +1239,16 @@ async fn say_with_a_bad_viewer_is_400() {
 
 #[tokio::test]
 async fn queue_cli_posts_move() {
+    if crate::program::no_sandbox() {
+        return;
+    }
     let s = server().await;
-    let home = testing::TestDir::new("workshop-home");
-    let queue = || tokio::process::Command::from(crate::program::queue(&home));
-    let out = queue()
-        .args(["queue", FACTORY, &pin9(0).to_string()])
-        .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
+    let session = crate::program::Session::new();
+    let socket = session.socket(FACTORY);
+    tokio::spawn(workshop::serve_mill(Arc::clone(&s.app), socket));
+    let out = session
+        .queue()
+        .args([FACTORY, &pin9(0).to_string()])
         .output()
         .await
         .unwrap();
@@ -1270,9 +1274,9 @@ async fn queue_cli_posts_move() {
     assert_eq!(printed["order"]["priority"], json!([{"issue": 9}]));
 
     // A refused move: its reason, and exit 1.
-    let out = queue()
-        .args(["queue", FACTORY, r#"{"kind":"loose","issue":2,"at":0}"#])
-        .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
+    let out = session
+        .queue()
+        .args([FACTORY, r#"{"kind":"loose","issue":2,"at":0}"#])
         .output()
         .await
         .unwrap();
@@ -1280,12 +1284,7 @@ async fn queue_cli_posts_move() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("keeps its chain order"));
 
     // With no move, the queue as it stands.
-    let out = queue()
-        .args(["queue", FACTORY])
-        .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
-        .output()
-        .await
-        .unwrap();
+    let out = session.queue().arg(FACTORY).output().await.unwrap();
     assert!(out.status.success());
     let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(printed["next"], json!([2]));
@@ -1296,8 +1295,13 @@ async fn queue_cli_posts_move() {
 #[tokio::test]
 async fn queue_cli_says_a_refusal_s_title() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    if crate::program::no_sandbox() {
+        return;
+    }
+    let session = crate::program::Session::new();
+    let listener = session.socket(FACTORY).listener;
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::UnixListener::from_std(listener).unwrap();
     let server = tokio::spawn(async move {
         let (mut s, _) = listener.accept().await.unwrap();
         let mut buf = vec![0u8; 8192];
@@ -1310,10 +1314,9 @@ async fn queue_cli_says_a_refusal_s_title() {
         );
         s.write_all(answer.as_bytes()).await.unwrap();
     });
-    let home = testing::TestDir::new("workshop-home");
-    let out = tokio::process::Command::from(crate::program::queue(&home))
-        .args(["queue", FACTORY, &pin9(0).to_string()])
-        .env("INDUSTRY_WORKSHOP_LISTEN", addr.to_string())
+    let out = session
+        .queue()
+        .args([FACTORY, &pin9(0).to_string()])
         .output()
         .await
         .unwrap();

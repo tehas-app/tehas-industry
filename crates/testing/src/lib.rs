@@ -4,8 +4,9 @@
 //! scripts' Node tests, the way to a real Caddy, and the reading of a directory's files for a pure
 //! crate. With
 //! the `fakes` feature, the fake servers too: a factory's MCP server and a
-//! plain server that answers each path what the test gives it, and a paused
-//! clock that stands while real sockets are at work. One of each,
+//! plain server that answers each path what the test gives it, a paused
+//! clock that stands while real sockets are at work, and what stands round a
+//! workshop on a host ([`units`]). One of each,
 //! so a test of any crate stands them in the same way. The fake GitHub is
 //! the adapter's own, `github_client::fake` behind its `fake` feature (I4
 //! slice 23); the host's commands meet tehas's fake site over a `World`
@@ -38,6 +39,8 @@ pub mod node;
 mod port;
 #[cfg(feature = "schema")]
 mod schema;
+#[cfg(feature = "fakes")]
+pub mod units;
 #[cfg(feature = "fakes")]
 pub use port::Port;
 #[cfg(feature = "schema")]
