@@ -1,7 +1,6 @@
 # Running industry on one machine
 
-This is the text of 2.3, which is a release candidate. The text of the newest
-release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-industry/blob/v2.2.3/deploy/README.md).
+> This is the text of 2.3, which is a release candidate. The text of the newest release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-industry/blob/v2.2.3/deploy/README.md).
 
 `industry init` sets a host up: Incus 7.7 or newer, the `industry` user, the
 settings checkout, the secrets and the system units below. Industry's settings
@@ -2192,6 +2191,13 @@ the steps again. On any other system take Incus from the system's own packages, 
 as https://linuxcontainers.org/incus/docs/main/installing/ says for it.
 
 ## Upgrading industry
+
+A host that runs 2.0 or 2.1 goes to v2.2.3 first, and from there to this release.
+Follow "From an older release" on the page of
+[v2.2.3](https://github.com/tehas-app/tehas-industry/releases/tag/v2.2.3) from its
+first step, and do not run `industry upgrade` before it: without a version that
+command takes the newest stable release, which can be a later one than v2.2.3. This
+release is tried on a real host from v2.2.3 only.
 
 An upgrade starts from 1.0.x: `docs/upgrade-2.0.md` is the guide from 1.0.x
 to 2.0, with the order to run it in. A host on an older release moves to the

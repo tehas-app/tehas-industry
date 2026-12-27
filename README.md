@@ -1,7 +1,6 @@
 # tehas-industry
 
-This is the text of 2.3, which is a release candidate. The text of the newest
-release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-industry/tree/v2.2.3).
+> This is the text of 2.3, which is a release candidate. The text of the newest release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-industry/blob/v2.2.3/README.md).
 
 tehas-industry (industry for short) owns several tehas factories, one per
 project. Together they form an industry.
