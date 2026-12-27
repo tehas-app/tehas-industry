@@ -227,8 +227,8 @@ fn bwrap() -> Result<PathBuf, String> {
         .ok_or_else(|| "bwrap is not on the PATH".to_owned())
 }
 
-/// The words that start a program in a sandbox with what is in `run`. It ends when
-/// whoever started it does.
+/// The words that start a program in a sandbox with what is in `run`. `bwrap` ends
+/// when whoever started it does.
 fn in_sandbox(bwrap: &Path, run: &Path) -> Vec<OsString> {
     let uid = PROGRAM_UID.to_string();
     let mut words: Vec<OsString> = vec![bwrap.into()];
@@ -330,13 +330,16 @@ fn script(host: &Host, part: &str, run: &Path) -> std::process::Command {
     c
 }
 
-/// `c`, a sandbox, with the start of `unit` in it, whose own words come next.
+/// `c`, a sandbox, with the start of `unit` in it, whose own words come next. It is
+/// killed when its `bwrap` ends: `--die-with-parent` is over once `bwrap` has
+/// started it.
 fn started<'a>(
     c: &'a mut std::process::Command,
     unit: &str,
     run: &Path,
 ) -> &'a mut std::process::Command {
-    c.args(["python3", "-I", "-c", UNITS, "start"])
+    c.args(["setpriv", "--pdeathsig", "KILL"])
+        .args(["python3", "-I", "-c", UNITS, "start"])
         .arg(run)
         .arg(unit)
 }
