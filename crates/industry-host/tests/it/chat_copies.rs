@@ -44,6 +44,9 @@ fn sum(key: &str) -> String {
 /// How the workshop's container answers what it is asked of a key.
 type Answer = Arc<Mutex<Option<(i32, String)>>>;
 
+/// What stands in the place of a copy, and what puts it there.
+type Odd<'a> = (&'a str, &'a dyn Fn(&Path));
+
 /// A host with two factories in the chat, each with the key of now, which
 /// its machine has too, from an install that ended.
 struct Chats {
@@ -383,7 +386,7 @@ fn a_link_or_an_odd_file_in_the_place_of_a_key_is_not_read() {
     };
     let folder = |at: &Path| std::fs::create_dir(at).unwrap();
     let empty = |at: &Path| std::fs::write(at, "").unwrap();
-    let odd: [(&str, &dyn Fn(&Path)); 5] = [
+    let odd: [Odd; 5] = [
         ("a link", &link),
         ("a link to nothing", &nowhere),
         ("a pipe", &fifo),
