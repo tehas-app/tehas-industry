@@ -902,6 +902,37 @@ mod tests {
         assert!(read.reach.check().is_ok(), "the shipped reach stands");
     }
 
+    /// A label row is a chosen row that carries no figure and ends in a
+    /// variable, and a name with an escaped slash fits there alone. The
+    /// entry says no kind for that variable, so the two rows of a label
+    /// are held here by name (tehas-app/tehas-factory#5752).
+    #[test]
+    fn the_shipped_entrys_label_rows_are_the_two_of_a_label() {
+        let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .expect("the shipped list, pin and world read as the adapter");
+        let [root] = read.reach.roots.as_slice() else {
+            panic!("one root");
+        };
+        let rows: Vec<(&str, &str)> = read
+            .reach
+            .chosen
+            .iter()
+            .filter(|row| row.carried.is_none() && row.path.ends_with('}'))
+            .map(|row| {
+                let past = row.path.strip_prefix(&root.path);
+                (row.method.as_str(), past.expect("a row under the root"))
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("PATCH", "/labels/{name}"),
+                ("DELETE", "/issues/{no}/labels/{name}"),
+            ],
+            "the label rows of the shipped entry"
+        );
+    }
+
     /// The release's own tests speaking for the entry is not opinion:
     /// an entry that was not passed is refused by name.
     #[test]

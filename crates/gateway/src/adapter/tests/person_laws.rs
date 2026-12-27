@@ -330,3 +330,117 @@ async fn a_person_changes_nothing_at_the_root_itself() {
     ];
     refused(&sup, &run, "c", &asks).await;
 }
+
+/// A `verb` of `path` in `class` by the client that may ask it: the factory
+/// under its whole scope, or the person of the workshop.
+async fn sent_in(run: &Running, class: &str, verb: &'static str, path: &str) -> String {
+    if class == "person" {
+        let asked = ask("ticket-writes.apply", verb, path.to_owned());
+        return send_as(run, "c", &as_person(&asked)).await;
+    }
+    let target = format!("{}{path}", shipped_api());
+    let text = request_v2(verb, class, &target, "Tehas-Scope: full\r\n", "", FAR);
+    send_as(run, "a", &text).await
+}
+
+/// A label whose name holds a slash is taken off, and is read, as the factory
+/// and as a person: the path goes out as it came, and the record names it so
+/// (tehas-app/tehas-factory#5752).
+#[tokio::test]
+async fn a_label_whose_name_holds_a_slash_is_taken_off() {
+    let (sup, run) = start_persons().await;
+    let own = own_project();
+    let mut sent = Vec::new();
+    for class in ["adapter", "person"] {
+        for (verb, past) in [
+            ("DELETE", "issues/7/labels/kind%2Fbug"),
+            ("DELETE", "issues/7/labels/my%20kind%2Fv2.2"),
+            ("GET", "issues/7/labels/kind%2Fbug"),
+            ("GET", "labels/kind%2Fbug"),
+        ] {
+            let path = format!("{own}/{past}");
+            let got = sent_in(&run, class, verb, &path).await;
+            let out = forwarded(&sup);
+            sup.got.lock().unwrap().clear();
+            assert_eq!(status_of(&got), 200, "{class} {verb} {path}: {got}");
+            assert_eq!(out.len(), 1, "{class} {verb} {path}");
+            assert_eq!(
+                (out[0].method.as_str(), out[0].target.as_str()),
+                (verb, path.as_str())
+            );
+            // Each line is waited for, so they stand in the order sent.
+            sent.push((class.to_owned(), path));
+            lines(&run.records, sent.len()).await;
+        }
+    }
+    let kept: Vec<_> = lines(&run.records, sent.len())
+        .await
+        .into_iter()
+        .map(|(seen, _)| (seen.class.unwrap(), seen.path.unwrap()))
+        .collect();
+    assert_eq!(kept, sent, "the record names each path as it was sent");
+}
+
+/// A path with an escaped slash that is no label row, or not in the one
+/// spelling of a name, is refused by the path rules: nothing is minted for
+/// it and nothing goes out.
+#[tokio::test]
+async fn a_path_with_an_escaped_slash_goes_out_on_a_label_row_alone() {
+    let (sup, run) = start_persons().await;
+    let own = own_project();
+    let mark = |name: &str| ("DELETE", format!("{own}/issues/7/labels/{name}"));
+    let long = format!("{}%2Fb", "l".repeat(49));
+    let mut asks: Vec<(&'static str, String)> = [
+        "kind%2fbug",
+        "kind%252Fbug",
+        "%6Bind%2Fbug",
+        "%2Fx",
+        "x%2F",
+        "a%2F%2Fb",
+        "a%2F.%2Fb",
+        "a%2F..%2Fb",
+        "a%2F%2E%2E%2Fb",
+        "a%5Cb%2Fc",
+        "a%2Fb/c",
+        "a%2Fb/",
+        "/a%2Fb",
+        "a%2Fb?x=1",
+        "a%2Fb?",
+        long.as_str(),
+    ]
+    .into_iter()
+    .map(mark)
+    .collect();
+    asks.extend([
+        ("PATCH", format!("{own}/labels/kind%2Fbug")),
+        ("POST", format!("{own}/issues/7/labels/kind%2Fbug")),
+        ("PUT", format!("{own}/issues/7/labels/kind%2Fbug")),
+        ("DELETE", format!("{own}/labels/kind%2Fbug")),
+        ("DELETE", format!("{own}/issues/7%2F8/labels/bug")),
+        ("DELETE", format!("{own}/issues/7/labels%2Fbug")),
+        ("DELETE", format!("{own}/issues//labels/kind%2Fbug")),
+        ("DELETE", format!("{own}/issues/../labels/kind%2Fbug")),
+        (
+            "DELETE",
+            format!("{own}/issues/7/dependencies/blocked_by/1%2F2"),
+        ),
+        (
+            "DELETE",
+            format!("{}/issues/7/labels/kind%2Fbug", another()),
+        ),
+        ("GET", format!("{own}/contents/a%2Fb")),
+        ("GET", format!("{own}%2Fissues")),
+        ("GET", format!("{}%2F7", user_path())),
+    ]);
+    for class in ["adapter", "person"] {
+        for (verb, path) in &asks {
+            let got = sent_in(&run, class, verb, path).await;
+            let left = std::mem::take(&mut *sup.got.lock().unwrap()).len();
+            assert_eq!(
+                (status_of(&got), header_of(&got, UPSTREAM_ERROR), left),
+                (400, Some("protocol"), 0),
+                "{class} {verb} {path}"
+            );
+        }
+    }
+}
