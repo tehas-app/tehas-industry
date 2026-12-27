@@ -124,8 +124,8 @@ fn stamp_of(body: &Body, serve: sockets::Serve) -> Result<Stamp, p::Outcome> {
         None => Vec::new(),
         Some(item) => resolved_of(&item).ok_or_else(invalid)?,
     };
-    match serve {
-        sockets::Serve::Caller(socket) => {
+    match serve.caller() {
+        Some(socket) => {
             let writes = sockets::serves(socket, Port::TicketWrites);
             if !writes
                 && scope.is_some_and(|scope| !matches!(scope, p::Scope::Read | p::Scope::Files))
@@ -136,7 +136,7 @@ fn stamp_of(body: &Body, serve: sockets::Serve) -> Result<Stamp, p::Outcome> {
         // The agent's two words are held at the reading of the frame,
         // before any credential of it is read; the stamp keeps what
         // passed, and nothing else ever becomes one.
-        sockets::Serve::Agent => {
+        None => {
             if scope.is_some_and(|scope| !matches!(scope, p::Scope::Agent | p::Scope::Read)) {
                 return Err(p::Outcome::Forbidden);
             }
@@ -1328,7 +1328,7 @@ impl Peer<'_> {
             .and_then(Port::parse)
             .ok_or_else(invalid)?;
         let method = body.text("method").unwrap_or_default();
-        if self.socket != sockets::Serve::Caller(Socket::Console) {
+        if self.socket.caller() != Some(Socket::Console) {
             return Err(p::Outcome::Forbidden);
         }
         if method == PERSON_OPEN {
@@ -1555,7 +1555,7 @@ impl Peer<'_> {
         let refused = |r| Err(p::Outcome::Refused(r));
         // The agent's socket holds no answer to the credential port: the
         // port is not its table's, and the host gives this peer no desk.
-        let sockets::Serve::Caller(socket) = self.socket else {
+        let Some(socket) = self.socket.caller() else {
             return Err(p::Outcome::Forbidden);
         };
         let Some(host) = self.credential else {
@@ -1772,6 +1772,28 @@ pub fn answer_credentials(
     answer_at(
         stream,
         sockets::Serve::Caller(socket),
+        site,
+        desk,
+        mint,
+        credential,
+    );
+}
+
+/// As [`answer_credentials`], on the one socket of a child host: its
+/// caller is the command that started it, which reads whole lists on
+/// whichever socket the child bound ([`sockets::Serve::Child`]). The
+/// service never answers by this.
+pub fn answer_child(
+    stream: UnixStream,
+    socket: Socket,
+    site: &dyn p::Site,
+    desk: &Desk,
+    mint: Option<&dyn crate::credential::Minter>,
+    credential: Option<&dyn crate::credential::CredentialHost>,
+) {
+    answer_at(
+        stream,
+        sockets::Serve::Child(socket),
         site,
         desk,
         mint,

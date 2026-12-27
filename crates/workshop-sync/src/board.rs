@@ -17,7 +17,7 @@ use wire::{Answer, LIVE_SECONDS, LiveLine};
 use crate::activity;
 use crate::failure::Failure;
 use crate::holders::Judged;
-use crate::store::Store;
+use crate::store::{Store, Whose};
 use crate::whose_text::{self, Epics};
 use net::now;
 use workshop_auth::presence::Presence;
@@ -327,16 +327,16 @@ impl Board {
         }
     }
 
-    /// [`Board::append`] of `login`'s message under `key`, once
+    /// [`Board::append`] of `who`'s message under `key`, once
     /// ([`Store::append_once`]).
     pub fn append_once(
         &self,
         store: &Store,
         factory: &str,
         line: &Line,
-        (login, key): (&str, &str),
+        (who, key): (Whose<'_>, &str),
     ) -> Result<Option<i64>, String> {
-        let seq = store.append_once(factory, line, login, key, line.at)?;
+        let seq = store.append_once(factory, line, who, key, line.at)?;
         if let Some(seq) = seq {
             let _ = self.notify.send((factory.to_owned(), seq));
         }

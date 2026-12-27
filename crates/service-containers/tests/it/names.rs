@@ -586,6 +586,42 @@ fn a_changed_drop_in_alone_starts_caddy() {
     assert!(h.ran("systemctl restart caddy"));
 }
 
+/// What systemd goes by for `key` of `[Service]`: the last word on it, over the
+/// texts in the order in which it reads them.
+fn service_says(texts: &[&str], key: &str) -> Option<String> {
+    let mut last = None;
+    for text in texts {
+        let mut section = "";
+        for line in text.lines() {
+            if line.starts_with('[') {
+                section = line;
+            }
+            let value = line.strip_prefix(key).and_then(|v| v.strip_prefix('='));
+            if let Some(value) = value.filter(|_| section == "[Service]") {
+                last = Some(value.to_owned());
+            }
+        }
+    }
+    last
+}
+
+/// A Caddy that is told to end takes nobody new, and waits for each open stream.
+/// So the time it has is industry's, over a longer one of the package's unit and
+/// where that names none, which is 90 seconds.
+#[test]
+fn caddy_has_five_seconds_to_end_whatever_its_package_says() {
+    let l = Layout::under(&root());
+    names_written(&Host::default(), &l).unwrap();
+    let ours = std::fs::read_to_string(l.units().join("caddy.service.d/industry.conf")).unwrap();
+    for package in [
+        "[Service]\nType=notify\nTimeoutStopSec=90s\n",
+        "[Service]\nType=notify\n",
+    ] {
+        let time = service_says(&[package, &ours], "TimeoutStopSec");
+        assert_eq!(time.as_deref(), Some("5s"), "{ours}");
+    }
+}
+
 /// Caddy has started with the files when the record is written: what fails
 /// after that does not start it again at each run.
 #[test]

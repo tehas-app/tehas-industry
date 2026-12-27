@@ -3724,7 +3724,11 @@ mod tests {
         let root = testing::TestDir::new("industry-gate-key");
         let (l, host) = keyed_host(&root, "");
         std::fs::create_dir_all(l.bin()).unwrap();
-        for program in service_containers::workshop::PROGRAMS {
+        let interface = service_containers::workshop::PROGRAM;
+        for program in service_containers::workshop::PROGRAMS
+            .into_iter()
+            .chain([interface])
+        {
             std::fs::write(l.bin().join(program), "a program").unwrap();
         }
         for skill in service_containers::workshop::skill_names() {

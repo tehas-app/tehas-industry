@@ -9,16 +9,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use workshop::web::LOG_MAX;
 use workshop_sync::CommentKey;
 
-const KEY: &str = "log-5d2410efe3d07d3cb37acfe43bb6e494";
+pub(super) const KEY: &str = "log-5d2410efe3d07d3cb37acfe43bb6e494";
 const TEXT: &str = "First line\n\nsecond";
 
-fn boxed(text: &str, key: &str) -> Value {
+pub(super) fn boxed(text: &str, key: &str) -> Value {
     json!({"kind": "log", "text": text, "key": key})
 }
 
 /// The key as the store keeps it beside Obeya's. A press waits on a key kept
 /// before an update of the workshop, so its form stays.
-fn kept(key: &str, text: &str) -> String {
+pub(super) fn kept(key: &str, text: &str) -> String {
     use sha2::Digest;
     let sum = sha2::Sha256::digest(text.as_bytes());
     let sum: String = sum.iter().map(|b| format!("{b:02x}")).collect();
@@ -28,14 +28,14 @@ fn kept(key: &str, text: &str) -> String {
 impl Rig {
     /// A cookie of `login`, signed in on the landing site.
     fn cookie_of(&self, login: &str) -> String {
-        let p = Person::new(login.into(), TOKEN.into());
+        let p = person(login, TOKEN);
         self.tracker.sign_in(&p);
         let id = self.auth.session_for(p, now()).unwrap();
         format!("industry_session={id}")
     }
 
     /// `body` pressed on ticket `n`'s page as whoever `cookie` signs in.
-    async fn act(&self, cookie: &str, n: u64, body: Value) -> (u16, Value) {
+    pub(super) async fn act(&self, cookie: &str, n: u64, body: Value) -> (u16, Value) {
         let origin = format!("http://{LANDING}");
         let headers = [("cookie", cookie), ("origin", origin.as_str())];
         let path = format!("/api/{FACTORY}/ticket/{n}/act");
@@ -60,7 +60,7 @@ impl Rig {
     }
 
     /// Who posted `text` on `n`, once for each time.
-    fn posted(&self, n: u64, text: &str) -> Vec<String> {
+    pub(super) fn posted(&self, n: u64, text: &str) -> Vec<String> {
         let writes = self.tracker.writes().into_iter();
         writes
             .filter(|(at, w, _)| *at == n && w.comment == text)
@@ -72,29 +72,29 @@ impl Rig {
     fn key_of(&self, n: u64, text: &str) -> CommentKey {
         let key = kept(KEY, text);
         self.store
-            .claim(FACTORY, n, "jules", &key, now(), true)
+            .claim(FACTORY, n, JULES, &key, now(), true)
             .unwrap()
     }
 
-    fn hold(&self, held: bool) {
+    pub(super) fn hold(&self, held: bool) {
         let state = &self.tracker.shaped.state;
         state.holding.store(held, Ordering::SeqCst);
     }
 
     /// Waits until one press stands before GitHub.
-    async fn arrived(&self) {
+    pub(super) async fn arrived(&self) {
         until(|| self.tracker.shaped.state.arrived.load(Ordering::SeqCst) > 0).await;
     }
 
     /// GitHub answers the next note as `loss` has it. A lost note is looked
     /// for by when it was posted, so the World's clock is ours.
-    fn lose(&self, loss: Loss) {
+    pub(super) fn lose(&self, loss: Loss) {
         self.tracker.world.set_now(tehas_ports::At::new(now()));
         *self.tracker.shaped.state.lose.lock().unwrap() = Some(loss);
     }
 
     /// GitHub answers every write of a person with `o`.
-    fn refuse(&self, o: Option<Outcome>) {
+    pub(super) fn refuse(&self, o: Option<Outcome>) {
         *self.tracker.refuse.lock().unwrap() = o;
     }
 }
@@ -111,7 +111,7 @@ async fn until(done: impl Fn() -> bool) {
 
 /// The answer the box takes as posted: 200 with the page's four parts.
 #[track_caller]
-fn whole((status, body): &(u16, Value)) {
+pub(super) fn whole((status, body): &(u16, Value)) {
     assert_eq!(*status, 200, "{body}");
     for part in ["head", "progress", "chat", "logbook"] {
         assert!(body["parts"][part].is_string(), "{part}: {body}");
@@ -209,7 +209,7 @@ async fn two_presses_at_once_post_one_comment() {
 async fn a_press_whose_key_is_held_posts_nothing() {
     let r = rig().await;
     let held = kept(KEY, TEXT);
-    let claim = r.store.claim(FACTORY, 432, "jules", &held, now(), false);
+    let claim = r.store.claim(FACTORY, 432, JULES, &held, now(), false);
     claim.unwrap();
     let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
     // The first one's comment may be out by now, so this is no refusal.
@@ -428,7 +428,7 @@ async fn a_key_nothing_was_heard_of_posts_again_after_half_an_hour() {
     for (text, ago) in [(TEXT, stale - 60), ("Older", stale + 1)] {
         let got = r
             .store
-            .claim(FACTORY, 432, "jules", &kept(KEY, text), now() - ago, false);
+            .claim(FACTORY, 432, JULES, &kept(KEY, text), now() - ago, false);
         assert_eq!(got, Ok(CommentKey::Claimed));
     }
     let (status, _) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
@@ -473,9 +473,9 @@ async fn nothing_after_a_posted_comment_reads_as_not_posted() {
     assert_eq!(r.posted(432, TEXT).len(), 1);
     // A ticket that is gone since is a 404 to every reader.
     let key = kept(KEY, TEXT);
-    let claim = r.store.claim(FACTORY, 987, "jules", &key, now(), false);
+    let claim = r.store.claim(FACTORY, 987, JULES, &key, now(), false);
     assert_eq!(claim, Ok(CommentKey::Claimed));
-    r.store.record(FACTORY, 987, "jules", &key, "").unwrap();
+    r.store.record(FACTORY, 987, JULES, &key, "").unwrap();
     let (status, body) = r.act(&r.cookie, 987, boxed(TEXT, KEY)).await;
     assert_eq!((status, &body["title"]), (502, &unseen), "{body}");
 }
@@ -486,9 +486,9 @@ async fn nothing_after_a_posted_comment_reads_as_not_posted() {
 async fn a_posted_key_shows_nothing_to_who_may_no_longer_read() {
     let r = rig().await;
     let key = kept(KEY, TEXT);
-    let claim = r.store.claim(FACTORY, 432, "jules", &key, now(), false);
+    let claim = r.store.claim(FACTORY, 432, JULES, &key, now(), false);
     assert_eq!(claim, Ok(CommentKey::Claimed));
-    r.store.record(FACTORY, 432, "jules", &key, "").unwrap();
+    r.store.record(FACTORY, 432, JULES, &key, "").unwrap();
     r.tracker.person.hide(true);
     let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
     assert_eq!(status, 403, "{body}");

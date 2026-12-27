@@ -124,6 +124,17 @@ fn no_test_declares_its_own_free_port() {
     assert!(copies.is_empty(), "use testing::Port: {copies:?}");
 }
 
+#[test]
+fn no_test_finds_a_real_caddy_by_itself() {
+    let by_hand = concat!("Command::new(", "\"caddy\")");
+    let copies: Vec<String> = test_sources()
+        .iter()
+        .filter(|(_, text)| text.contains(by_hand))
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    assert!(copies.is_empty(), "use testing::real_caddy: {copies:?}");
+}
+
 /// A line that pulls in a test file of another crate, the way the fakes were
 /// shared before they lived here.
 fn includes_another_crate_s_test(line: &str) -> bool {

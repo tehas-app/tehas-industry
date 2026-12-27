@@ -676,11 +676,19 @@ fn a_container_that_lost_its_filter_loses_its_way_in() {
 
 /// `init` writes the names for who has the people's address in this release, as
 /// `workshop create` does: with the program there the annexes have their port.
+/// Not before `workshop create` has handed the workshop its sockets: until then
+/// nobody hears that port, and the workshop answers the annexes at its own.
 #[test]
 fn the_names_go_by_who_has_the_address_in_this_release() {
     let (d, _) = settings_with(&[("sample", 1)]);
     let l = Layout::under(&d.join("root"));
     let (site, _) = written(&Fake::default(), &l, &d);
+    assert!(!site.contains("port 811\n"), "{site}");
+    let f = Fake::default();
+    f.made(Service::Workshop, provision::create::ISOLATED);
+    let hands_over = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
+    f.seed(Service::Workshop, hands_over, "[Service]\n");
+    let (site, _) = written(&f, &l, &d);
     let own_port = site.contains("port 811\n");
     assert_eq!(own_port, SERVED_BY == ServedBy::Program, "{site}");
 }
@@ -908,23 +916,17 @@ fn stand_in(name: &'static str) -> u16 {
 /// are put in as addresses, since no container answers here.
 #[test]
 fn a_real_caddy_sends_each_where_the_file_says() {
-    if no_caddy() {
+    let Some(real) = looked_for() else {
         return;
-    }
+    };
     for suffix in ["tehas", "people.example.org"] {
-        sent_where_the_file_says(suffix);
+        sent_where_the_file_says(&real, suffix);
     }
 }
 
-fn no_caddy() -> bool {
-    let is_none = std::process::Command::new("caddy")
-        .arg("version")
-        .output()
-        .is_err();
-    if is_none {
-        eprintln!("NOT RUN: no caddy in PATH, so the file is held by its text alone");
-    }
-    is_none
+/// A real Caddy, where there is one.
+fn looked_for() -> Option<testing::RealCaddy> {
+    testing::real_caddy(&[], "the file is held by its text alone")
 }
 
 /// A Caddy that runs on loopback, and its folder with its `log`.
@@ -938,7 +940,7 @@ struct Caddy {
 impl Caddy {
     /// Starts it with the file `text` of a bridge at 127.0.0.1, the
     /// workshop's own port at `people` and the annexes' at `keyed`.
-    fn start(text: &str, people: u16, keyed: u16) -> Caddy {
+    fn start(real: &testing::RealCaddy, text: &str, people: u16, keyed: u16) -> Caddy {
         let held = testing::Port::hold();
         let http = held.number();
         let mut text = text.replace(
@@ -959,7 +961,8 @@ impl Caddy {
         let at = dir.join("Caddyfile");
         std::fs::write(&at, &text).unwrap();
         std::fs::write(dir.join("industry-workshop.word"), line_of(KEPT)).unwrap();
-        let child = std::process::Command::new("caddy")
+        let child = real
+            .command()
             .args(["run", "--adapter", "caddyfile", "--config"])
             .arg(&at)
             .env("HOME", dir.path())
@@ -1029,9 +1032,9 @@ fn cuts_off() -> u16 {
 /// its lines. Without the file's `log` the word is there, so the law sees it.
 #[test]
 fn a_real_caddy_writes_the_word_in_no_line() {
-    if no_caddy() {
+    let Some(real) = looked_for() else {
         return;
-    }
+    };
     let (_d, s) = settings_with(&[("memo", 2)]);
     let ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
     let ours = split_file_under(&s, ip, &["memo"], "away", "tehas");
@@ -1042,7 +1045,7 @@ fn a_real_caddy_writes_the_word_in_no_line() {
         None => debug.clone(),
     };
     for (text, has) in [(&ours, false), (&debug, false), (&without, true)] {
-        let caddy = Caddy::start(text, cuts_off(), cuts_off());
+        let caddy = Caddy::start(&real, text, cuts_off(), cuts_off());
         if caddy.up {
             for path in ["cut", "none", "events"] {
                 let url = format!("http://127.0.0.1:{}/{path}", caddy.http);
@@ -1051,7 +1054,7 @@ fn a_real_caddy_writes_the_word_in_no_line() {
                     .args(["--interface", "127.0.1.1", "-H", "Host: industry.tehas"])
                     .args(["-H", "X-Other: stays", &url])
                     .status()
-                    .unwrap();
+                    .expect("curl runs");
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
@@ -1063,13 +1066,13 @@ fn a_real_caddy_writes_the_word_in_no_line() {
     }
 }
 
-fn sent_where_the_file_says(suffix: &str) {
+fn sent_where_the_file_says(real: &testing::RealCaddy, suffix: &str) {
     let (_d, s) = settings_with(&[("memo", 2), ("sample", 1)]);
     let ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
     let text = split_file_under(&s, ip, &["memo"], "away", suffix);
     let people = stand_in("people");
     let keyed = stand_in("keyed");
-    let caddy = Caddy::start(&text, people, keyed);
+    let caddy = Caddy::start(real, &text, people, keyed);
     let (http, up) = (caddy.http, caddy.up);
     let ask = |from: &str, host: &str, method: &str, path: &str| {
         let out = std::process::Command::new("curl")
@@ -1093,7 +1096,7 @@ fn sent_where_the_file_says(suffix: &str) {
                 &format!("http://127.0.0.1:{http}{path}"),
             ])
             .output()
-            .unwrap();
+            .expect("curl runs");
         String::from_utf8(out.stdout).unwrap()
     };
     let memo = Annex::of(&s, ip)[0].address.to_string();

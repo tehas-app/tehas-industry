@@ -703,10 +703,10 @@ The standard has a candidate and a final tagged on the default branch, patches
 too (std5 `repository.md`, section 7, "Where a tag stands").
 
 Here a patch of an older minor may be tagged on that minor's branch, named
-`vX.Y`, once the default branch holds a release candidate or a final of a later
-minor. A fix for the older minor then has no other place to stand. The patch has
-the last published final of its minor among its ancestors, and its fixes are on
-the default branch too where they apply. The branch is protected as the default
+`vX.Y`, once the default branch holds a tag of a later minor, an alpha too. A
+fix for the older minor then has no other place to stand. The patch has the last
+published final of its minor among its ancestors, and its fixes are on the
+default branch too where they apply. The branch is protected as the default
 branch is: changes by reviewed pull request, no force push, no deletion. No
 patch is released from a branch that is not protected in this way.
 

@@ -1,7 +1,7 @@
-//! The made-up adapter host this tree's workshop reaches in the hop from
-//! 2.1: the code host behind the sockets of its rows, where 2.1's programs
-//! ask the made-up GitHub ([`super::fake_github`]). It holds the same issue
-//! and signs in the same person.
+//! The made-up adapter host that a workshop reaches: the code host behind the
+//! sockets of its rows. In the hop from 2.1 this tree's asks it, where 2.1's
+//! programs ask the made-up GitHub ([`super::fake_github`]), and it holds the
+//! same issue and signs in the same person. In the hop from 2.2 both ask it.
 
 use std::sync::Arc;
 
@@ -23,25 +23,44 @@ use super::fake_github::{LOGIN, TOKEN, USER_TOKEN};
 /// When a token this host gives ends: far past any run.
 const ENDS: i64 = 4_000_000_000;
 
-/// The adapter host of a host whose one factory is of `repo`, `private` or
-/// public, with `issue` there, ready to start, titled `title`.
-pub(super) fn start(repo: &str, private: bool, issue: u64, title: &str) -> Hosts {
-    let world = World::new()
-        .named(repo)
-        .with_account(LOGIN, AccountKind::Person, Standing::Write)
-        .ticket(issue, |t| t.title(title).author(LOGIN));
-    let world = if private { world.private() } else { world };
-    FakeSite::new(&world)
-        .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("industry-hop"))
-        .expect("the made-up host writes its own ticket")
-        .mark(&world.key(issue), &Mark::Act(Act::Approve))
-        .expect("the made-up ticket is ready");
+/// A repository behind the adapter host: `private` or public, with `issue`
+/// there, ready to start, titled `title`.
+pub(super) struct Repo<'a> {
+    pub(super) name: &'a str,
+    pub(super) private: bool,
+    pub(super) issue: u64,
+    pub(super) title: &'a str,
+}
+
+/// The adapter host of a host whose factories are of `repos`. What is written
+/// there stays as long as it lives, whichever workshop asks.
+pub(super) fn start(repos: &[Repo]) -> Hosts {
+    let mut worlds: Vec<(&str, World)> = repos.iter().map(|r| (r.name, r.world())).collect();
+    // The same credential for every row: a sign-in names no repository.
+    let keys = worlds.first().expect("a host has a factory").1.clone();
     let report = World::new().named(workshop::report::REPO);
-    let row = |w: &World| -> Arc<dyn Site> { Arc::new(OnePerson::new(w)) };
-    Hosts::with_credential(
-        &[(repo, row(&world)), (workshop::report::REPO, row(&report))],
-        Arc::new(Keys(world)),
-    )
+    worlds.push((workshop::report::REPO, report));
+    let rows: Vec<(&str, Arc<dyn Site>)> = worlds
+        .iter()
+        .map(|(name, w)| (*name, Arc::new(OnePerson::new(w)) as Arc<dyn Site>))
+        .collect();
+    Hosts::with_credential(&rows, Arc::new(Keys(keys)))
+}
+
+impl Repo<'_> {
+    fn world(&self) -> World {
+        let world = World::new()
+            .named(self.name)
+            .with_account(LOGIN, AccountKind::Person, Standing::Write)
+            .ticket(self.issue, |t| t.title(self.title).author(LOGIN));
+        let world = if self.private { world.private() } else { world };
+        FakeSite::new(&world)
+            .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("industry-hop"))
+            .expect("the made-up host writes its own ticket")
+            .mark(&world.key(self.issue), &Mark::Act(Act::Approve))
+            .expect("the made-up ticket is ready");
+        world
+    }
 }
 
 /// What the rows answer the credential port with.

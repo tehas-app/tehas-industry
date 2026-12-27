@@ -11,7 +11,7 @@
 //! the pin compiled into this program. The rows file is written whole and
 //! renamed into place; keys it does not know are refused, never kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use provision::create::{Runner, Step};
@@ -250,6 +250,36 @@ fn folder_endures(dir: &Path, pin: &Pin) -> bool {
     })
 }
 
+/// Open the folders the adapter hosts' users go through to the program of
+/// `pin`, whatever mode an earlier run left them with. They are industry's own,
+/// from `/usr/local/lib/industry` down; what is not a folder there, a link
+/// too, is left as it is.
+pub fn open_program_folders(l: &Layout, pin: &Pin) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = program_dir(l, &pin.tag);
+    let mut own: BTreeSet<PathBuf> = [lib(l), lib(l).join("adapter")].into();
+    for member in pin.files.keys() {
+        let at = dir.join(member);
+        let above = at.ancestors().skip(1);
+        own.extend(
+            above
+                .take_while(|p| p.starts_with(&dir))
+                .map(Path::to_owned),
+        );
+    }
+    for at in own {
+        let Ok(meta) = std::fs::symlink_metadata(&at) else {
+            continue;
+        };
+        let mode = meta.permissions().mode() & 0o7777;
+        if meta.is_dir() && mode & 0o055 != 0o055 {
+            std::fs::set_permissions(&at, PermissionsExt::from_mode(mode | 0o055))
+                .map_err(|e| format!("{}: {e}", at.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Stand the program folder of the pinned release, taking the members from
 /// `src` when given (the package's `adapter/` folder or its adapter tar), else from
 /// what this host keeps ([`members_here`]). True when the folder was made
@@ -299,7 +329,7 @@ pub fn place_program(
     for (member, bytes) in &members {
         let at = fresh.join(member);
         if let Some(p) = at.parent() {
-            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            files::make_open_folders(p).map_err(|e| format!("{}: {e}", p.display()))?;
         }
         std::fs::write(&at, bytes).map_err(|e| format!("{}: {e}", at.display()))?;
         // Hash on the copy that will run, not on the bytes that came in.
@@ -324,7 +354,7 @@ pub fn place_program(
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     if let Some(p) = dir.parent() {
-        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        files::make_open_folders(p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     std::fs::rename(&fresh, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     say(&format!(

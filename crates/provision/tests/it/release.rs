@@ -4712,6 +4712,39 @@ fn an_install_marks_the_gateway_that_runs_as_stale() {
     );
 }
 
+/// Each adapter host goes through both folders as a user of its own, so the
+/// script opens them whatever the umask of root's shell, also where they stand
+/// closed. The folder above them is not industry's and keeps its mode.
+#[test]
+fn the_adapter_install_opens_its_two_folders_under_a_strict_umask() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let install = install_text();
+    let block = install_block(&install, "# adapter-install begin", "# adapter-install end");
+    let script = format!(
+        "set -eu\numask 077\ndie() {{ echo \"$1\" >&2; exit 1; }}\n\
+         ADAPTER=$1\nname=n\ntop=t\nversion=v9.9.9\nsrc=$2\narch=x86_64\n{block}\n"
+    );
+    for stands in [false, true] {
+        let dir = testing::TestDir::new("industry-provision-adapter-umask");
+        let lib = dir.join("lib");
+        let adapter = lib.join("industry/adapter");
+        std::fs::create_dir_all(dir.join("src/adapter")).unwrap();
+        std::fs::create_dir_all(if stands { &adapter } else { &lib }).unwrap();
+        let closed = || std::fs::Permissions::from_mode(0o700);
+        for at in [&lib, adapter.parent().unwrap(), &adapter] {
+            if at.exists() {
+                std::fs::set_permissions(at, closed()).unwrap();
+            }
+        }
+        let src = dir.join("src");
+        let (rc, _, err) = run_sh(&script, &[adapter.to_str().unwrap(), src.to_str().unwrap()]);
+        assert_eq!(rc, 0, "{err}");
+        let modes = [&lib, adapter.parent().unwrap(), &adapter]
+            .map(|at| std::fs::metadata(at).unwrap().permissions().mode() & 0o777);
+        assert_eq!(modes, [0o700, 0o755, 0o755], "{modes:?}, stood: {stands}");
+    }
+}
+
 /// The adapter install of the installer's new shape: the block between
 /// the adapter markers of `deploy/install` runs under the host's `sh`
 /// as the installer runs it, and moves the package's adapter folder to

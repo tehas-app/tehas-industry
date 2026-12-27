@@ -2,7 +2,9 @@
 //! A test file of its own would link a program of its own, with every
 //! dependency in it again.
 
+mod caddy;
 mod fake_host;
+mod group;
 mod node;
 mod one_of_each;
 #[cfg(feature = "fakes")]

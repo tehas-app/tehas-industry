@@ -93,6 +93,31 @@ fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }
 
+/// What another user than root reads of a first init is open to it under a
+/// strict umask too: the answers, the rows file and the folder of both.
+#[test]
+fn a_first_init_under_a_strict_umask_leaves_its_files_readable() {
+    use std::os::unix::fs::PermissionsExt;
+    if !testing::under_umask(
+        "077",
+        "host_init::a_first_init_under_a_strict_umask_leaves_its_files_readable",
+    ) {
+        return;
+    }
+    let (_r, l, h) = ready();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let mode = |at: &Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o777;
+    let rows = provision::rows_file(&l);
+    assert_eq!(mode(&l.answers()), 0o644, "init's answers");
+    assert_eq!(mode(l.answers().parent().unwrap()), 0o755, "their folder");
+    assert_eq!(
+        mode(rows.parent().unwrap()),
+        0o755,
+        "the folder of the rows"
+    );
+    assert_eq!(mode(&rows), 0o644, "the rows file");
+}
+
 #[test]
 fn init_twice_changes_nothing() {
     let (_r, l, h) = ready();
@@ -2302,6 +2327,34 @@ const READY: Asked = Asked {
     folder: true,
     account: true,
 };
+
+/// The folders of the program are industry's own, and `init` opens them where
+/// they stand closed: with the program to put there, and with it there already.
+/// The folder above them keeps its mode.
+#[test]
+fn init_opens_the_folders_of_the_program_that_stand_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_r, l, h) = new_host("v9.9.9");
+    let lib = industry_host::adapter::lib(&l);
+    let adapter = lib.join("adapter");
+    let pinned = adapter.join("v9.9.9");
+    let folders = [lib.parent().unwrap().to_owned(), lib, adapter, pinned];
+    for there in [false, true] {
+        assert_eq!(folders[3].exists(), there);
+        for at in folders.iter().filter(|at| at.exists()) {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap();
+        let modes = folders
+            .each_ref()
+            .map(|at| std::fs::metadata(at).unwrap().permissions().mode() & 0o777);
+        assert_eq!(
+            modes,
+            [0o700, 0o755, 0o755, 0o755],
+            "{modes:?}, the program there: {there}"
+        );
+    }
+}
 
 #[test]
 fn one_init_puts_the_tehas_command_on_a_new_host() {

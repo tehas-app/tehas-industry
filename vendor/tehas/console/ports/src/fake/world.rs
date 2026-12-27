@@ -246,6 +246,18 @@ impl World {
         self.lock().held_from = None;
     }
 
+    /// The three deltas hold back what is touched from now on, as a site does
+    /// in the seconds after it, until `minute_over`.
+    pub fn hold_touched(&self) {
+        let mut s = self.lock();
+        s.touched_from = Some(s.seq + 1);
+    }
+
+    /// The minute after the last touch is over: the deltas give it.
+    pub fn minute_over(&self) {
+        self.lock().touched_from = None;
+    }
+
     /// `CodeHost::delta` goes on past change `no` where it meets it: that read
     /// and the next `reads - 1` that get to the end of the list say `more`
     /// and do not give it, its number stands in the cursor, and the read after

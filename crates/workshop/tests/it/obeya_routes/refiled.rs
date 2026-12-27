@@ -49,7 +49,7 @@ fn moved(r: &Rig, n: u64, milestone: u64) {
 fn made(r: &Rig, draft: &str, n: u64) {
     let url = format!("https://github.example/{REPO}/issues/{n}");
     let row = workshop_sync::Filed::Issue { number: n, url };
-    r.store.set_filed(FACTORY, "jules", draft, &row).unwrap();
+    r.store.set_filed(FACTORY, JULES, draft, &row).unwrap();
 }
 
 fn stays(n: u64, title: &str) -> Value {

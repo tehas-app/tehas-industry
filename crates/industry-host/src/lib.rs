@@ -62,7 +62,7 @@ use std::io;
 use std::path::Path;
 
 use provision::Output;
-use provision::create::{Runner, System};
+use provision::create::{OnProject, Runner, System};
 use provision::layout::Layout;
 use provision::{
     BridgeProbe, GuestPath, IncusMachines, Local, MachineHost, Machines, Service, Target,
@@ -95,6 +95,16 @@ pub trait HostRunner: Runner {
         adapter::parse_pin(adapter::ADAPTER_PIN)
     }
 
+    /// The runner for the machines of the settings `s`, where it is not this
+    /// one: `init`'s own names no Incus project, since it starts before there
+    /// are settings.
+    fn on_project_of(&self, _: &Settings) -> Option<impl Runner + '_>
+    where
+        Self: Sized,
+    {
+        None::<OnProject>
+    }
+
     /// Put the `tehas` command in place, read through the adapter files
     /// that stand on `l`. A test gives its own release in place of the
     /// child host and the network.
@@ -104,12 +114,17 @@ pub trait HostRunner: Runner {
 }
 
 impl HostRunner for System {
+    fn on_project_of(&self, s: &Settings) -> Option<impl Runner + '_> {
+        let settings::Backend::Incus { project, .. } = &s.backend;
+        Some(OnProject::new(project.clone()))
+    }
+
     fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
         IncusMachines::new(Local)
     }
 }
 
-impl HostRunner for provision::create::OnProject {
+impl HostRunner for OnProject {
     fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
         IncusMachines::new(Local).with_project(self.project.clone())
     }

@@ -848,7 +848,7 @@ pub fn read_mark(path: &Path, now: i64) -> i64 {
 
 /// Keeps `mark` in `path`, moved into place whole.
 pub fn write_mark(path: &Path, mark: i64) -> std::io::Result<()> {
-    settings::write_atomic(path, format!("{mark}\n").as_bytes(), 0o666)
+    settings::write_atomic(path, format!("{mark}\n").as_bytes(), 0o644)
 }
 
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A

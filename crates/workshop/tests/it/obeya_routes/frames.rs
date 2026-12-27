@@ -99,7 +99,7 @@ impl Rig {
 async fn a_frame_s_stream_has_a_place_of_its_person_s() {
     testing::needs_files(2048);
     let r = rig().await;
-    let one = r.framed(&r.handle("jules", "1", true)).await;
+    let one = r.framed(&r.handle("jules", "id-jules", true)).await;
     let other = r.framed(&r.handle("kim", "2", true)).await;
     let path = format!("/annex/obeya/f/{FACTORY}/events");
     let ask = async |way, session: &str| {
@@ -124,7 +124,7 @@ async fn a_frame_s_stream_has_a_place_of_its_person_s() {
 #[tokio::test]
 async fn a_frame_of_the_program_s_person_is_answered_at_the_door() {
     let r = rig().await;
-    let handle = r.handle("jules", "1", true);
+    let handle = r.handle("jules", "id-jules", true);
     let session = r.framed(&handle).await;
     let headers = [DOOR[0], DOOR[1], ("x-industry-session", session.as_str())];
     let who = r.send("GET", "/annex/obeya/who", &headers, None).await;
@@ -132,7 +132,7 @@ async fn a_frame_of_the_program_s_person_is_answered_at_the_door() {
         who,
         (
             200,
-            json!({"account": "1", "code_host": "github.com", "login": "jules"})
+            json!({"account": "id-jules", "code_host": "github.com", "login": "jules"})
         )
     );
     let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
@@ -153,7 +153,7 @@ async fn a_frame_of_the_program_s_person_is_answered_at_the_door() {
 #[tokio::test]
 async fn a_room_of_the_program_s_person_goes_on() {
     let r = rig().await;
-    let handle = r.handle("jules", "1", true);
+    let handle = r.handle("jules", "id-jules", true);
     let mut room = r.room(r.framed(&handle).await).await;
     for _ in 0..3 {
         // Each change has the stream look at its sign-in again.
@@ -171,9 +171,9 @@ async fn a_room_of_the_program_s_person_goes_on() {
 #[tokio::test]
 async fn who_gives_one_account_whichever_way_the_person_signed_in() {
     let r = rig().await;
-    let handle = r.handle("jules", "1", true);
+    let handle = r.handle("jules", "id-jules", true);
     let sessions = [r.session().await, r.framed(&handle).await];
-    let whose = r#""account":"1","code_host":"github.com""#;
+    let whose = r#""account":"id-jules","code_host":"github.com""#;
     for query in ["", "?factory=acme-web"] {
         let path = format!("/annex/obeya/who{query}");
         let mut first = None;
@@ -254,7 +254,10 @@ async fn who_answers_nobody_without_an_account() {
 #[tokio::test]
 async fn a_sign_out_ends_the_rooms_of_its_own_sign_in() {
     let r = rig().await;
-    let (one, two) = (r.handle("jules", "1", true), r.handle("jules", "1", true));
+    let (one, two) = (
+        r.handle("jules", "id-jules", true),
+        r.handle("jules", "id-jules", true),
+    );
     let mut first = r.room(r.framed(&one).await).await;
     let mut again = r.room(r.framed(&one).await).await;
     let mut second = r.room(r.framed(&two).await).await;
@@ -277,7 +280,11 @@ async fn a_sign_out_ends_the_rooms_of_its_own_sign_in() {
 #[tokio::test]
 async fn a_refused_token_ends_every_room_of_its_person() {
     let r = rig().await;
-    let handles = [("jules", "1"), ("jules", "1"), ("teammate", "2")];
+    let handles = [
+        ("jules", "id-jules"),
+        ("jules", "id-jules"),
+        ("teammate", "2"),
+    ];
     let [one, two, other] = handles.map(|(login, account)| r.handle(login, account, true));
     let mut first = r.room(r.framed(&one).await).await;
     let mut second = r.room(r.framed(&two).await).await;
@@ -376,7 +383,10 @@ async fn a_question_begun_after_a_sign_in_ends_it_by_its_refusal() {
 async fn a_token_refused_on_a_question_ends_its_person_s_sessions() {
     let r = rig().await;
     // The code host does not know the first one's token.
-    let (one, two) = (r.handle("jules", "1", false), r.handle("jules", "1", true));
+    let (one, two) = (
+        r.handle("jules", "id-jules", false),
+        r.handle("jules", "id-jules", true),
+    );
     let (first, second) = (r.framed(&one).await, r.framed(&two).await);
     let who = |session: String, query: &'static str| {
         let r = &r;

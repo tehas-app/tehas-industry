@@ -1,7 +1,7 @@
 [package]
 name = "xtask"
 version = "0.1.0"
-description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite, `hop` runs the signed 2.0 release on the settings of the guide from 2.0 and the signed 2.1 release before this tree on the same settings and state"
+description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite, `hop` runs the signed 2.0 release on the settings of the guide from 2.0 and the signed 2.1 and 2.2 releases before this tree on the same settings and state"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -35,16 +35,17 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 mcp = { path = "../mcp" }
-# The made-up adapter host the hop from 2.1 gives this tree's workshop.
+# The made-up adapter host the hops from 2.1 and 2.2 give the workshops.
 port-site = { path = "../port-site", features = ["testing"] }
 queue = { path = "../queue" }
-# The hop from 2.1 writes a row into the store 2.1 made.
+# The hop from 2.1 writes a row into the store 2.1 made, and the one from 2.2
+# reads the store and the memories.
 rusqlite.workspace = true
 tehas-adapter-api.workspace = true
 tehas-ports.workspace = true
 # The made-up GitHub of the hop from 2.1 encodes what it hands out.
 base64.workspace = true
-# The made-up factory the hop from 2.1 gives both releases.
+# The made-up factory the hops from 2.1 and 2.2 give the releases.
 testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true
 wire = { path = "../wire" }

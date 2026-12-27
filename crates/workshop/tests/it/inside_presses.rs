@@ -23,7 +23,7 @@ use workshop_auth::presence::Window;
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Input, Keep, Kind};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
-use workshop_sync::{AnswerFault, Answering, Floor, GatePlace as Place, Known};
+use workshop_sync::{AnswerFault, Answering, Floor, GatePlace as Place, Known, Whose};
 
 use crate::inside::{Workshop, own_uid};
 use crate::inside_public::{line_on, send, send_on};
@@ -35,6 +35,8 @@ use crate::support::{FACTORY, LANDING, REPO, item, post_late};
 use crate::web::{managed, milestones_world, report};
 
 mod alike;
+mod cut_by_the_proxy;
+mod whose;
 
 #[path = "inside_presses_by_the_program.rs"]
 mod by_the_program;
@@ -42,6 +44,11 @@ mod by_the_program;
 const CHAT: &str = "chat.example.org";
 /// Writes to the repository, and is an operator of the factory.
 const PERSON: &str = "person-1";
+/// The same, as the store keeps what a press of theirs leaves.
+const FIRST: Whose<'_> = Whose {
+    login: PERSON,
+    account: "id-person-1",
+};
 /// Reads the repository and is no operator.
 const READER: &str = "person-2";
 /// Another who may press everything.
@@ -182,8 +189,8 @@ async fn rig_at(
     let auth = Arc::new(auth.with_host_sites(true));
     w.app.sign_in_with(Arc::clone(&auth));
     let person = |login: &str| {
-        let account = if login == READER { "2" } else { "1" };
-        Person::signed_in(login.to_owned(), account.into(), "made-up".into(), i64::MAX)
+        // The number the World gives the account.
+        account(login, &format!("id-{login}"))
     };
     let first = person(who);
     let key = first.key().to_owned();
@@ -503,7 +510,7 @@ async fn a_press_is_kept_with_the_account_of_either_way() {
             .iter()
             .map(|p| (&*p.login, p.account.as_deref()))
             .collect();
-        assert_eq!(of, [(PERSON, Some("1"))], "{by_program}");
+        assert_eq!(of, [(PERSON, Some(FIRST.account))], "{by_program}");
     }
 }
 
@@ -1433,11 +1440,11 @@ async fn control_is_a_persons_and_not_a_windows() {
             p
         };
         assert_eq!(r.by(web, &at(24)).await.0, 200);
-        r.next_signs_in(PERSON, "1");
+        r.next_signs_in(PERSON, FIRST.account);
         let (status, v) = r.by(web, &at(21)).await;
         assert_eq!(status, 200, "{web}: {v}");
 
-        let first = Window::of(OTHER, Some(&account(PERSON, "1")));
+        let first = Window::of(OTHER, Some(&account(PERSON, FIRST.account)));
         let second = Window::of(OTHER, Some(&account(SECOND, "3")));
         r.next_signs_in(SECOND, "3");
         let _open = r.stream_of(web, OTHER).await;
@@ -2310,7 +2317,7 @@ async fn a_note_sent_again_in_doubt_is_told_that_the_first_is_on_its_way() {
     })
     .await;
     let persons = persons.unwrap();
-    let claimed = r.w.store.claim(FACTORY, 9, PERSON, &key, net::now(), false);
+    let claimed = r.w.store.claim(FACTORY, 9, FIRST, &key, net::now(), false);
     claimed.unwrap();
     let before = r.all();
     let other = press(20).with(json!({"kind": "log", "text": "Another.", "key": "log-1"}));
@@ -2417,7 +2424,7 @@ async fn a_key_sent_in_doubt_is_free_after_it() {
         .await;
         let persons = persons.unwrap();
         if aged {
-            let claimed = r.w.store.claim(FACTORY, 9, PERSON, &key, past, false);
+            let claimed = r.w.store.claim(FACTORY, 9, FIRST, &key, past, false);
             claimed.unwrap();
         }
         persons.facts_fail(Some(Fault::Timeout.outcome()));
@@ -2583,9 +2590,9 @@ async fn a_press_that_is_done_and_not_shown_is_no_refusal() {
     })
     .await;
     let (store, now) = (&r.w.store, net::now());
-    store.claim(FACTORY, 9, PERSON, &key, now, false).unwrap();
+    store.claim(FACTORY, 9, FIRST, &key, now, false).unwrap();
     store
-        .record(FACTORY, 9, PERSON, &key, "https://code.example/9")
+        .record(FACTORY, 9, FIRST, &key, "https://code.example/9")
         .unwrap();
     let persons = persons.unwrap();
     persons.facts_fail(Some(Fault::Timeout.outcome()));
@@ -2790,7 +2797,7 @@ async fn a_refusal_after_a_late_body_counts_from_the_question_after_it() {
             let opens = {
                 let (auth, people) = (Arc::clone(&r.auth), r.w.app.people());
                 move || {
-                    let person = Person::new(PERSON.to_owned(), "made-up".into());
+                    let person = account(PERSON, FIRST.account);
                     match web {
                         true => {
                             let id = auth.session_for(person, net::now()).unwrap();
@@ -2872,7 +2879,7 @@ async fn a_refused_press_on_the_milestones_spares_the_sign_in_after_it() {
         let opens = {
             let (auth, people) = (Arc::clone(&r.auth), r.w.app.people());
             move || {
-                let person = Person::new(PERSON.to_owned(), "made-up".into());
+                let person = account(PERSON, FIRST.account);
                 if web {
                     let id = auth.session_for(person, net::now()).unwrap();
                     return format!("industry_session={id}");

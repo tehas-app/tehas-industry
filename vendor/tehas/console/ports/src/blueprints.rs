@@ -38,7 +38,8 @@ pub struct Blueprint {
     /// the item; None where the site does not say.
     #[serde(default)]
     pub author_relation: Option<Relation>,
-    /// The last account to edit the body; None when unedited.
+    /// The last account to edit the body; None when unedited. Where the site
+    /// names nobody any more: ghost, with no id.
     pub editor: Option<Account>,
     /// When it was opened.
     pub created: At,
@@ -83,7 +84,9 @@ pub struct Comment {
     pub id: CommentId,
     /// Who wrote it; None where the site names nobody.
     pub author: Option<Account>,
-    /// None when unedited. An answer or a marker counts from this account.
+    /// None when unedited. Where the site names nobody any more: ghost, with
+    /// no id. None with a time in `edited` where no version of the edit shows
+    /// this text. An answer or a marker counts from this account.
     pub editor: Option<Account>,
     /// When it was written.
     pub created: At,
@@ -322,7 +325,15 @@ pub trait Blueprints: Reports + Cites {
     /// at most `bound` changes. It may hold fewer, or none: where the next
     /// change is held back, or where all that was read is passed over. Its
     /// `next` may then be where the read began or another. A change held back
-    /// comes with a later read, also after newer ones.
+    /// comes with a later read, also after newer ones. A change is held back
+    /// for less than a minute after it was last touched, by the site's clock.
+    /// A caller that asks again at once may get the same answer until then;
+    /// it leaves it to its next run. A change that the site does not answer
+    /// for in full waits by reads and not by time. The later ones are given
+    /// meanwhile where they can be, and a page given while it waits says
+    /// `more`; where nothing can be given, the read may fail instead. It may
+    /// be left out, at once or after a few reads. While the sign-in is over
+    /// or a limit is spent it waits as long as that lasts.
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta>;
 }
 

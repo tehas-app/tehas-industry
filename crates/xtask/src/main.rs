@@ -54,9 +54,10 @@
 //! `cargo xtask hop` runs industry's signed releases, kept in
 //! `~/.cache/tehas-industry-hop` by tag: the 2.0 one on the settings of each
 //! state of deploy/README.md, "Obeya from 2.0", which it must read as the
-//! guide says (#2335), and the 2.1 one on a host's settings, whose state
-//! this tree's programs then go on from (tehas-app/tehas-interface#24).
-//! `cargo xtask hop 2.0` and `cargo xtask hop 2.1` run one of them. Each
+//! guide says (#2335), the 2.1 one on a host's settings, whose state
+//! this tree's programs then go on from (tehas-app/tehas-interface#24), and
+//! the 2.2 one the same with two factories, and then back to 2.2 and forward
+//! again. `cargo xtask hop 2.1 2.2` runs those it names, side by side. Each
 //! needs the network the first time.
 //! `cargo xtask pins` is a check before a release is tagged: whatever this
 //! tree pins holds the newest published patch of the line before it, asked
@@ -107,7 +108,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask surface [check]
        cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
-       cargo xtask hop [2.0 | 2.1]
+       cargo xtask hop [2.0] [2.1] [2.2]
        cargo xtask pins [<checkout>]
        cargo xtask quick [base]
        cargo xtask changed <base>
@@ -137,8 +138,7 @@ fn main() -> ExitCode {
         ["api-versions"] => api_versions(false),
         ["api-versions", "--rewrite"] => api_versions(true),
         ["api-versions", "check"] => api_versions_check(),
-        ["hop"] => hop::run(None),
-        ["hop", from @ ("2.0" | "2.1")] => hop::run(Some(from)),
+        ["hop", from @ ..] if from.iter().all(|f| hop::HOPS.contains(f)) => hop::run(from),
         ["pins"] => pins::run(&root()),
         ["pins", checkout] => pins::run(std::path::Path::new(checkout)),
         ["quick"] => quick("origin/main"),

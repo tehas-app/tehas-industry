@@ -1760,6 +1760,117 @@ mod tests {
         }
     }
 
+    /// `who` of a factory waits in the line of the person's questions and ends in
+    /// its time. By a word that is kept it answers at once, whoever has the turn.
+    #[tokio::test(start_paused = true)]
+    async fn who_waits_for_a_question_in_its_time_and_for_no_turn_with_a_word() {
+        use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Gate, Op, World};
+        let r = rig(json_answer(200, "{}", "")).await;
+        let grants = workshop_sync::obeya::Grants::of_words(&["person"]);
+        let keys = workshop_sync::obeya::AnnexKeys::new();
+        let obeya = settings::view::annex::NAME;
+        let keys = keys.with_key(obeya.to_owned(), KEY.to_owned());
+        r.app
+            .annex_keys_with(keys.with_grants(obeya.to_owned(), grants));
+        r.app.set_known(workshop_sync::Known {
+            factories: ["acme-web".to_owned()].into(),
+            repos: [("acme-web".to_owned(), "acme/acme-web".to_owned())].into(),
+            endpoints: Vec::new(),
+        });
+        let person = r.auth.person(Some(&r.cookie), now()).unwrap();
+        let world = World::new().private().person(person.key(), "jules");
+        let gate = Gate::new();
+        let held = Fault::Held(gate);
+        let site = Faulty::new(FakeSite::new(&world)).on(Op::CodeHost(CodeHostOp::Facts), held);
+        let site: Arc<dyn tehas_ports::Site> = Arc::new(site);
+        r.app
+            .keep_tickets(Vec::new(), [("acme-web".to_owned(), site)].into());
+        let session = relayed_as(&r, obeya, &r.heard).await;
+        let who = || {
+            let who = Request::builder()
+                .uri("/annex/obeya/who?factory=acme-web")
+                .header(header::HOST, "industry.tehas")
+                .header(settings::view::annex::ANNEX_HEADER, obeya)
+                .header(settings::view::annex::ANNEX_KEY_HEADER, KEY)
+                .header(SESSION_HEADER, &session);
+            let app = Arc::clone(&r.app);
+            let who = who.body(Out::from(Vec::new())).unwrap();
+            tokio::spawn(async move { app.ask_door(who).await })
+        };
+        let slow = who();
+        tokio::task::spawn_blocking(move || gate.arrived())
+            .await
+            .unwrap();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        let ended = slow.is_finished();
+        gate.open();
+        assert!(ended, "it waits longer than its time");
+        let slow = slow.await.unwrap();
+        assert_eq!(slow.status(), StatusCode::GATEWAY_TIMEOUT);
+        let said: serde_json::Value = serde_json::from_str(&text(slow).await).unwrap();
+        assert_eq!(said["status"], 504, "{said}");
+        assert!(said["title"].is_string(), "{said}");
+        r.app.obeya_kept.let_in("acme-web", person.key());
+        let _turn = r.app.rights.turn("acme-web", &person).await;
+        let kept = tokio::time::timeout(Duration::from_secs(5), who()).await;
+        let kept = kept.expect("it waits for the turn").unwrap();
+        assert_eq!(kept.status(), StatusCode::OK);
+    }
+
+    /// The word that `who` waited for may be over when it comes. Then it asks
+    /// again, and that answer counts from the second question.
+    #[tokio::test]
+    async fn a_second_question_of_who_counts_from_its_own_time() {
+        use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Gate, Op, World};
+        let r = rig(json_answer(200, "{}", "")).await;
+        let obeya = settings::view::annex::NAME;
+        let grants = workshop_sync::obeya::Grants::of_words(&["person"]);
+        let keys = workshop_sync::obeya::AnnexKeys::new();
+        let keys = keys.with_key(obeya.to_owned(), KEY.to_owned());
+        r.app
+            .annex_keys_with(keys.with_grants(obeya.to_owned(), grants));
+        r.app.set_known(workshop_sync::Known {
+            factories: ["acme-web".to_owned()].into(),
+            repos: [("acme-web".to_owned(), "acme/acme-web".to_owned())].into(),
+            endpoints: Vec::new(),
+        });
+        let person = r.auth.person(Some(&r.cookie), now()).unwrap();
+        let world = World::new().private().person(person.key(), "jules");
+        let gate = Gate::new();
+        let facts = Op::CodeHost(CodeHostOp::Facts);
+        let site = Faulty::new(FakeSite::new(&world)).on(facts, Fault::Held(gate));
+        let port: Arc<dyn tehas_ports::Site> = Arc::new(site.clone());
+        r.app
+            .keep_tickets(Vec::new(), [("acme-web".to_owned(), port)].into());
+        let session = relayed_as(&r, obeya, &r.heard).await;
+        // The first question's word is over as soon as it is here.
+        super::super::reader::tests::set_now(now() - 2 * ticket_acts::KEEP);
+        let who = Request::builder()
+            .uri("/annex/obeya/who?factory=acme-web")
+            .header(header::HOST, "industry.tehas")
+            .header(settings::view::annex::ANNEX_HEADER, obeya)
+            .header(settings::view::annex::ANNEX_KEY_HEADER, KEY)
+            .header(SESSION_HEADER, &session);
+        let (app, who) = (Arc::clone(&r.app), who.body(Out::from(Vec::new())).unwrap());
+        let asked = tokio::spawn(async move { app.ask_door(who).await });
+        tokio::task::spawn_blocking(move || gate.arrived())
+            .await
+            .unwrap();
+        let first = now();
+        while now() == first {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let second = now();
+        gate.open();
+        assert_eq!(asked.await.unwrap().status(), StatusCode::OK);
+        assert_eq!(site.calls(facts), 2);
+        let (at, may) = r.app.obeya_kept.may_read("acme-web", person.key()).unwrap();
+        assert!(may && at >= second, "{at} is before {second}");
+    }
+
     fn heads(heard: &Heard) -> Vec<String> {
         let heard = heard.lock().unwrap();
         heard.iter().map(|(head, _)| head.clone()).collect()

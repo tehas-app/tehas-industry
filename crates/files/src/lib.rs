@@ -14,11 +14,13 @@
 
 mod atomic;
 mod clock;
+mod folders;
 mod left;
 mod lock;
 
 pub use atomic::{TRIES, write_atomic, write_atomic_counted, write_atomic_owned};
 #[cfg(any(test, feature = "fakes"))]
 pub use clock::paused;
+pub use folders::make_open_folders;
 pub use left::{clear_left, clear_left_in, effective_uid, hold_folder};
 pub use lock::{Held, Lock, Locked, holder, lock_as};

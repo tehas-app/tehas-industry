@@ -254,7 +254,7 @@ pub fn render(
 /// never sees half of one.
 pub async fn write_once(path: &Path, text: &str) -> io::Result<()> {
     let (path, text) = (path.to_owned(), text.to_owned());
-    tokio::task::spawn_blocking(move || settings::write_atomic(&path, text.as_bytes(), 0o666))
+    tokio::task::spawn_blocking(move || settings::write_atomic(&path, text.as_bytes(), 0o644))
         .await
         .map_err(io::Error::other)?
 }

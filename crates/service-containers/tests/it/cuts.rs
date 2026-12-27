@@ -14,8 +14,9 @@ use provision::{Fault, Op, Refusal, Times};
 use service_containers::names;
 use service_containers::workshop::{
     Alone, Mill, PROGRAM, PROGRAM_USER, SECRETS, ServedBy, Stop, alone, annexes_led_past,
-    annexes_unheard, nobody_answers, people_wait, program_units,
+    annexes_unheard, nobody_answers, people_wait, program_units, workshop_is_down,
 };
+use sha2::Digest as _;
 
 use crate::common::Fake;
 use crate::common::fake::{exec_text, shown};
@@ -37,6 +38,9 @@ const TO_THE_PORT: &str = "port 811\n";
 /// What a run says of the time until the workshop has its sockets.
 const AMISS: &str =
     "annexes and senders get no answer, everyone shares the sign-ins of one address";
+/// How a run says it after one that ended past Caddy's change, while the workshop
+/// of before still runs: until Caddy has the names of now again.
+const AMISS_YET: &str = "until Caddy has started again, annexes and senders get no answer";
 /// The line by which Caddy sends the word.
 const CADDYS_WORD: &str = "import industry-workshop.word";
 /// The step in which Caddy starts with the names.
@@ -375,10 +379,21 @@ fn runs(
     acts(state, w, cut, |f| creates(f, w, by))
 }
 
+/// [`runs`], with nothing held of the order in which the run goes.
+fn only_runs(
+    state: &mut State,
+    w: &World,
+    by: ServedBy,
+    cut: Option<&Cut>,
+) -> (Result<(), String>, Vec<Cut>) {
+    acts(state, w, cut, |f| run_served_by(by, f, w).map(|_| ()))
+}
+
 /// One run of `create`. Where it hands the workshop its sockets, people are
 /// answered as before until the stop: Caddy changes right before it. The run
-/// says what is amiss until the workshop is back, before Caddy changes, and
-/// before anything else where Caddy has changed already.
+/// says what is amiss until the workshop is back, before Caddy changes. Where
+/// Caddy has changed already it says so before anything else, and once more at
+/// the turn where a workshop that runs has the annexes again in between.
 fn creates(f: &Fake, w: &World, by: ServedBy) -> Result<(), Stop> {
     let changes = || {
         let calls = f.port().calls();
@@ -395,29 +410,53 @@ fn creates(f: &Fake, w: &World, by: ServedBy) -> Result<(), Stop> {
         .files(&Target::Service(Service::Workshop))
         .is_empty();
     let amiss = turns && caddy_leads(w) && there;
-    let names = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile"));
-    let logs = names.is_ok_and(|names| names.contains(CADDYS_WORD) && its_log(&names).is_none());
+    let twice = amiss && !workshop_is_down(f);
     let mut said: Vec<(String, usize)> = Vec::new();
+    // The line of each start of Caddy, and whether it is with the program's names.
+    let mut starts: Vec<(usize, bool)> = Vec::new();
     let done = run_saying(by, f, w, &mut |line| {
+        if line.contains(CADDY_STARTS) {
+            starts.push((said.len(), caddy_leads(w)));
+        }
         said.push((line.to_owned(), changes()));
     });
     let at = |what: &str| said.iter().position(|(line, _)| line.contains(what));
     let told = said.iter().filter(|(line, _)| line.contains(AMISS));
-    assert!(told.count() <= usize::from(turns), "{said:#?}");
+    let told: Vec<bool> = told.map(|(line, _)| line.contains(AMISS_YET)).collect();
+    let all: &[bool] = match (turns, twice) {
+        (false, _) => &[],
+        (true, false) => &[false],
+        (true, true) => &[true, false],
+    };
+    assert!(all.starts_with(&told), "{said:#?}");
+    assert!(!twice || done.is_err() || told == all, "{said:#?}");
+    if told == [true, false] {
+        // By the second Caddy has the names of now back, and not yet the program's.
+        let second = said.iter().rposition(|(line, _)| line.contains(AMISS));
+        let before = starts.iter().filter(|(at, _)| Some(*at) < second);
+        assert!(before.map(|(_, leads)| *leads).eq([false]), "{said:#?}");
+    }
     if amiss {
         let (_, changed) = &said[at(AMISS).expect("it says what is amiss")];
         assert_eq!(*changed, 0, "{said:#?}");
     }
-    let starts = |line: &str| line.contains(CADDY_STARTS);
-    // A log that leaves the word out comes before a new word, with the names of
-    // before, and no answer changes by it.
-    let started = said.iter().filter(|(line, _)| starts(line)).count();
-    assert!(started <= 1 + usize::from(turns && logs), "{said:#?}");
-    let last = said.iter().rposition(|(line, _)| starts(line));
-    if turns && let Some(caddy) = last.filter(|_| !logs || started == 2) {
-        let next = said[caddy + 1..].iter().find(|(l, _)| !l.contains("Caddy"));
-        let stops = next.is_none_or(|(line, _)| line.contains("stop the workshop"));
-        assert!(stops, "{said:#?}");
+    if turns {
+        // The names of now come first, where Caddy does not run with them and
+        // with the word: the program's come once, and right before the stop.
+        let kinds: Vec<bool> = starts.iter().map(|(_, leads)| *leads).collect();
+        let whole: &[bool] = if amiss { &[false, true] } else { &[true] };
+        assert!(
+            [false, true].starts_with(&kinds) || kinds == [true],
+            "{said:#?}"
+        );
+        assert!(done.is_err() || kinds.ends_with(whole), "{said:#?}");
+        if let Some((caddy, true)) = starts.last() {
+            let next = said[caddy + 1..].iter().find(|(l, _)| !l.contains("Caddy"));
+            let stops = next.is_none_or(|(line, _)| line.contains("stop the workshop"));
+            assert!(stops, "{said:#?}");
+        }
+    } else {
+        assert!(starts.len() <= 1, "{said:#?}");
     }
     done
 }
@@ -534,10 +573,48 @@ fn the_word_holds(state: &State, w: &World, what: &str) {
     );
 }
 
+/// Also where the workshop starts again by itself, as after a crash, and where
+/// the whole host boots.
+fn the_word_holds_over_a_start(state: &State, w: &World, what: &str) {
+    let apart = words_apart_after_a_start(state, w);
+    assert!(apart.is_empty(), "{what}: {apart:?}");
+}
+
+/// The starts after which the workshop asks for a word that Caddy does not send:
+/// it goes by its file then, and Caddy, at a boot, by its own.
+fn words_apart_after_a_start(state: &State, w: &World) -> Vec<&'static str> {
+    let mut apart = Vec::new();
+    let mut now = state.clone();
+    if now.shop != Shop::Down {
+        now.systemctl(&["restart", WORKSHOP]);
+        if now.asks.is_some() && now.asks != now.sends {
+            apart.push("the workshop starts again and asks for a word that Caddy does not send");
+        }
+    }
+    let read = |at: &str| std::fs::read_to_string(w.l.root.join(at)).ok();
+    let sent = read("etc/caddy/Caddyfile").is_some_and(|names| names.contains(CADDYS_WORD));
+    let line = read(CADDYS);
+    if sent && line.is_none() {
+        // Without that file Caddy does not start, so nobody comes through it.
+        return apart;
+    }
+    let sends = line.filter(|_| sent);
+    let sends = sends.map(|line| line.trim_end().rsplit(' ').next().unwrap().to_owned());
+    // It starts with the host, once its unit is there.
+    let asks = state
+        .word()
+        .filter(|_| state.has(&format!("{UNITS}/{WORKSHOP}")));
+    if asks.is_some() && asks != sends {
+        apart.push("the host boots and the workshop asks for a word that Caddy does not send");
+    }
+    apart
+}
+
 /// What holds at every moment between two steps.
 fn holds(state: &State, w: &World, by: ServedBy, what: &str) {
     assert!(state.wrong.is_empty(), "{what}: {:?}", state.wrong);
     the_word_holds(state, w, what);
+    the_word_holds_over_a_start(state, w, what);
     let leads = state
         .caddy
         .as_ref()
@@ -554,8 +631,16 @@ fn holds(state: &State, w: &World, by: ServedBy, what: &str) {
     let waits = people_wait(&f);
     assert_eq!(waits, state.held && state.unit == Unit::Sleeps, "{what}");
     let said = waits || nobody_answers(&f, by, 8490).is_some();
+    // A Caddy that has not started with the file it has now may lead there still,
+    // where a run gives it the names of now back: the doctor says that by the
+    // record of its start, and nothing else that it says of the word counts here.
+    let s = provision::layout::load_settings(&w.l, &w.repo).unwrap();
+    let old_names = by == ON
+        && !caddy_leads(w)
+        && names::word_off(&f, &w.l, &s.settings)
+            .is_some_and(|why| why.contains("no record that Caddy started"));
     assert!(
-        !leads || state.shop == Shop::Handed || said || annexes_unheard(&f, &w.l),
+        !leads || state.shop == Shop::Handed || said || annexes_unheard(&f, &w.l) || old_names,
         "{what}: nobody hears the annexes, and nothing says so"
     );
     assert!(
@@ -729,6 +814,289 @@ fn a_run_that_makes_a_logged_word_new_cut_anywhere() {
         assert_eq!(state.word(), word);
         put_back(&w.l.root, &host);
         cut_from(&w, start, &format!("a logged word, to {to:?}"), to, true);
+    }
+}
+
+/// The host as a release leaves it that knows no word: Caddy sends none, and its
+/// log is Caddy's own.
+fn without_the_word(w: &World) -> State {
+    let mut state = after(w, &[OFF]);
+    let at = w.l.root.join("etc/caddy/Caddyfile");
+    let names = std::fs::read_to_string(&at).unwrap();
+    let names = names.replace(its_log(&names).unwrap(), "");
+    let names = names.replace(CADDYS_WORD, "");
+    std::fs::write(at, &names).unwrap();
+    std::fs::remove_file(w.l.root.join(CADDYS)).unwrap();
+    std::fs::remove_file(w.l.caddy_started()).unwrap();
+    state.files.remove(&GuestPath::new(WORKSHOPS).unwrap());
+    state.caddy = Some(names);
+    (state.sends, state.asks) = (None, None);
+    state
+}
+
+/// The host whose word file for Caddy is gone, while Caddy runs on with the word
+/// it read there.
+fn with_caddys_word_lost(w: &World) -> State {
+    let state = after(w, &[OFF]);
+    std::fs::remove_file(w.l.root.join(CADDYS)).unwrap();
+    state
+}
+
+/// The whole host starts anew: what was running is gone, what is on its disks is
+/// read again, and the workshop starts where it had been started before
+/// (`enabled`). None where Caddy does not start, for want of its word's file.
+fn booted(state: &State, w: &World, enabled: bool) -> Option<State> {
+    let read = |at: &str| std::fs::read_to_string(w.l.root.join(at)).ok();
+    let mut now = state.clone();
+    now.files
+        .retain(|path, _| !path.as_str().starts_with("/run/"));
+    (now.held, now.unit) = (false, Unit::Down);
+    (now.shop, now.asks) = (Shop::Down, None);
+    if let Some(names) = read("etc/caddy/Caddyfile") {
+        now.sends = None;
+        if names.contains(CADDYS_WORD) {
+            let line = read(CADDYS)?;
+            now.sends = Some(line.trim_end().rsplit(' ').next().unwrap().to_owned());
+        }
+        now.caddy = Some(names);
+    }
+    if enabled && now.has(&format!("{UNITS}/{WORKSHOP}")) {
+        // The workshop's unit wants the people's socket where it is handed it.
+        now.held = now.has(HANDS_OVER) && now.has(&format!("{UNITS}/{PEOPLE}"));
+        now.systemctl(&["restart", WORKSHOP]);
+    }
+    Some(now)
+}
+
+/// A run ends before any of its steps, and then the workshop starts again by
+/// itself, as after a crash, or the whole host does. The workshop never asks for
+/// a word that Caddy does not send. After a boot somebody answers people where
+/// somebody did before the run, and what holds between two steps holds. The next
+/// run goes through and leaves the host whole.
+fn starts_again_after_each_cut(name: &str, host: fn(&World) -> State) {
+    let mut bad = Vec::new();
+    for to in [OFF, ON] {
+        let w = named_world();
+        let start = host(&w);
+        let was = tree(&w.l.root);
+        let (done, cuts) = only_runs(&mut start.clone(), &w, to, None);
+        done.unwrap_or_else(|e| panic!("{name}, to {to:?}: {e}"));
+        let mut seen = None;
+        for cut in &cuts {
+            put_back(&w.l.root, &was);
+            let what = format!("{name}, to {to:?}, cut before {cut:?}");
+            let mut at = start.clone();
+            let _ = only_runs(&mut at, &w, to, Some(cut));
+            let left = tree(&w.l.root);
+            if seen.as_ref().is_some_and(|(s, l)| *s == at && *l == left) {
+                continue;
+            }
+            let apart = words_apart_after_a_start(&at, &w);
+            bad.extend(apart.iter().map(|why| format!("{what}: {why}")));
+            // One that a run stopped to let go of the people's address stays down.
+            let mut crashed = at.clone();
+            if at.shop != Shop::Down || !at.held {
+                crashed.systemctl(&["restart", WORKSHOP]);
+            }
+            let boot = booted(&at, &w, start.answers());
+            if let Some(boot) = boot.as_ref().filter(|_| apart.is_empty()) {
+                holds(boot, &w, to, &format!("{what}, then a boot"));
+                assert!(boot.answers() || !start.answers(), "{what}, then a boot");
+            }
+            for (then, state) in [("a crash", Some(crashed)), ("a boot", boot)] {
+                let Some(mut again) = state else { continue };
+                put_back(&w.l.root, &left);
+                let what = format!("{what}, then {then}");
+                match only_runs(&mut again, &w, to, None).0 {
+                    Ok(()) => is_whole(&again, to, &what),
+                    Err(why) => bad.push(format!("{what}: {why}")),
+                }
+            }
+            seen = Some((at, left));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn a_new_host_starts_again_after_each_cut() {
+    starts_again_after_each_cut("a new host", |_| State::new());
+}
+
+#[test]
+fn a_whole_host_starts_again_after_each_cut() {
+    starts_again_after_each_cut("off", |w| after(w, &[OFF]));
+    starts_again_after_each_cut("on", |w| after(w, &[OFF, ON]));
+    starts_again_after_each_cut("on, then off", |w| after(w, &[OFF, ON, OFF]));
+}
+
+#[test]
+fn a_host_without_the_word_starts_again_after_each_cut() {
+    starts_again_after_each_cut("a release without the word", without_the_word);
+}
+
+#[test]
+fn a_host_with_a_logged_word_starts_again_after_each_cut() {
+    starts_again_after_each_cut("a logged word", with_a_logged_word);
+}
+
+#[test]
+fn a_host_that_lost_caddys_word_starts_again_after_each_cut() {
+    starts_again_after_each_cut("Caddy's word file lost", with_caddys_word_lost);
+}
+
+/// A run that finds the container stopped, on a host whose program has the
+/// people's address: it starts the container and has nothing to turn, so neither
+/// Caddy nor the workshop starts again.
+#[test]
+fn a_stopped_container_that_has_its_sockets_is_started_and_nothing_else() {
+    use provision::Machines as _;
+    let w = named_world();
+    let state = after(&w, &[OFF, ON]);
+    let f = host_of(&state, &w);
+    let workshop = Target::Service(Service::Workshop);
+    f.port().stop(&workshop).unwrap();
+    run_served_by(ON, &f, &w).unwrap();
+    let ran = f.ran();
+    for not in ["restart caddy".to_owned(), format!("restart {WORKSHOP}")] {
+        assert!(!ran.iter().any(|line| line.contains(&not)), "{ran:#?}");
+    }
+}
+
+/// A host whose drop-in for Caddy is of a build that names no time for its end:
+/// the first run starts Caddy once for it, and the run that turns it on once more
+/// at the turn. The workshop is left as it is but for the turn, and the run after
+/// it starts neither.
+#[test]
+fn a_changed_drop_in_starts_caddy_once_and_nothing_at_the_next_run() {
+    for (before, to, first) in [
+        (&[OFF][..], OFF, [1, 0]),
+        (&[OFF, ON], ON, [1, 0]),
+        (&[OFF], ON, [2, 1]),
+    ] {
+        let w = named_world();
+        let mut state = after(&w, before);
+        let dropin = w.l.units().join("caddy.service.d/industry.conf");
+        let text = std::fs::read_to_string(&dropin).unwrap();
+        let old = text.replace("TimeoutStopSec=5s\n", "");
+        assert_ne!(old, text);
+        std::fs::write(&dropin, &old).unwrap();
+        let read = |at: &str| std::fs::read_to_string(w.l.root.join(at)).unwrap();
+        let word = state.sends.clone().unwrap();
+        let with = format!("{}{old}{word}", read("etc/caddy/Caddyfile"));
+        let record = format!("{:x}\n", sha2::Sha256::digest(with));
+        std::fs::write(w.l.caddy_started(), record).unwrap();
+        for starts in [first, [0, 0]] {
+            let mut ran = Vec::new();
+            let (done, _) = acts(&mut state, &w, None, |f| {
+                run_served_by(to, f, &w)?;
+                ran = f.ran();
+                Ok(())
+            });
+            done.unwrap();
+            let of = |what: &str| ran.iter().filter(|l| l.ends_with(what)).count();
+            let got = [of("restart caddy"), of(&format!("restart {WORKSHOP}"))];
+            assert_eq!(got, starts, "{before:?} to {to:?}: {ran:#?}");
+            is_whole(&state, to, "a changed drop-in");
+        }
+    }
+}
+
+/// Where the container does not answer whether the workshop has its sockets, the
+/// run stops there and says what it could not ask: Caddy keeps its names and the
+/// workshop runs on, whoever has the people's address. `test` writes nothing, so
+/// a 1 with words is of whoever ran it. A 1 without is "no": the runs that turn it
+/// on go by that.
+#[test]
+fn a_run_that_cannot_ask_for_the_sockets_stops_before_caddy() {
+    let question = format!("test -e {HANDS_OVER}");
+    for before in [&[OFF][..], &[OFF, ON]] {
+        for ended in [None, Some(Ended::Signal), Some(Ended::Exit(1))] {
+            let w = named_world();
+            let state = after(&w, before);
+            let was = tree(&w.l.root);
+            let f = host_of(&state, &w);
+            run_served_by(ON, &f, &w).unwrap();
+            let calls = f.port().calls();
+            let execs = calls.iter().filter(|c| matches!(c, Call::Exec(..)));
+            let asked: Vec<String> = execs.map(|c| shown(c).1).collect();
+            let nth = asked.iter().rposition(|line| line.ends_with(&question));
+            let nth = nth.expect("the run asks for the sockets");
+            put_back(&w.l.root, &was);
+
+            let f = host_of(&state, &w);
+            if let Some(ended) = ended {
+                let question = question.clone();
+                f.port().guest(move |t, run, _, _| {
+                    let ours = exec_text(t, run).ends_with(&question);
+                    ours.then(|| Ran {
+                        ended,
+                        stdout: Vec::new(),
+                        said: "Error: no answer".to_owned(),
+                    })
+                });
+            } else {
+                let fault = Fault::Refused(Refusal::Invalid, Said::new("Error: no answer"));
+                f.port().fail(Op::Exec, Times::Nth(nth), fault);
+            }
+            let what = format!("{before:?}, {ended:?}");
+            let Err(Stop::Failed(why)) = run_served_by(ON, &f, &w) else {
+                panic!("{what}: the run went on: {:#?}", f.ran());
+            };
+            for words in [
+                "whether the workshop has its sockets",
+                "Error: no answer",
+                "Caddy was not changed",
+            ] {
+                assert!(why.contains(words), "{what}: {why}");
+            }
+            let ran = f.ran();
+            for not in ["restart caddy".to_owned(), format!("stop {WORKSHOP}")] {
+                assert!(!ran.iter().any(|l| l.contains(&not)), "{what}: {ran:#?}");
+            }
+            assert!(tree(&w.l.root) == was, "{what}: a file of the host changed");
+        }
+    }
+}
+
+/// A run ended after Caddy had the program's names, before or after the stop of
+/// the workshop. The next one gives Caddy the names of now first: from there to
+/// its own turn the annexes are led to the workshop, and one that answers people
+/// goes on doing so. That run may be cut anywhere too.
+#[test]
+fn a_run_after_one_that_ended_past_caddys_change_cut_anywhere() {
+    let stop = format!("systemctl stop {WORKSHOP}");
+    for ends in [stop.as_str(), "let-go"] {
+        let w = named_world();
+        let mut start = after(&w, &[OFF]);
+        let was = tree(&w.l.root);
+        let (_, cuts) = only_runs(&mut start.clone(), &w, ON, None);
+        put_back(&w.l.root, &was);
+        let is = |c: &&Cut| matches!(c, Cut::Command(_, line) if line.contains(ends));
+        let end = cuts.iter().rfind(is).expect("the run gets there").clone();
+        assert!(only_runs(&mut start, &w, ON, Some(&end)).0.is_err());
+        let up = ends == stop;
+        assert!(caddy_leads(&w) && !start.has(HANDS_OVER), "{ends}");
+        assert_eq!(start.shop, if up { Shop::Alone } else { Shop::Down });
+
+        let left = tree(&w.l.root);
+        let (done, cuts) = only_runs(&mut start.clone(), &w, ON, None);
+        done.unwrap();
+        let mut back = 0;
+        for cut in &cuts {
+            put_back(&w.l.root, &left);
+            let mut at = start.clone();
+            let _ = only_runs(&mut at, &w, ON, Some(cut));
+            let leads = at.caddy.as_ref().unwrap().contains(TO_THE_PORT);
+            if !leads {
+                back += 1;
+                assert_eq!(at.shop, start.shop, "{ends}, then {cut:?}");
+                assert_eq!(at.answers(), up, "{ends}, then {cut:?}");
+            }
+        }
+        assert!(back > 30, "{ends}: the names of now for {back} steps alone");
+        put_back(&w.l.root, &left);
+        cut_from(&w, start, &format!("ended before {ends}"), ON, false);
     }
 }
 

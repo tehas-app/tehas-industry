@@ -1035,27 +1035,36 @@ pub mod code_host {
         Ok(())
     }
 
-    /// `recent_tags` and `recent_releases` hold the newest `first`, with
-    /// `more` exact, each as `tags` and `releases` give it; tags by the date
-    /// of the commit each names. The fixture holds more tags and releases
-    /// than `first`, within `bound`, on commits of dates apart; `tagged`
-    /// names its first tags in that order, `first` of them, and `newest` the
-    /// release made last.
-    pub fn recent_tags_and_releases_are_newest_first(
+    /// `recent_tags` holds the newest `first`, with `more` exact, each as
+    /// `tags` gives it, by the date of the commit each names. The fixture
+    /// holds more tags than `first`, within `bound`, on commits of dates
+    /// apart; `tagged` names the first of them in that order, `first` of them.
+    pub fn recent_tags_are_newest_first(
         h: &mut dyn crate::CodeHost,
         first: std::num::NonZeroU32,
         bound: crate::Bound,
         tagged: &[crate::TagName],
-        newest: &crate::TagName,
     ) -> Law {
-        const LAW: &str = "code_host::recent_tags_and_releases_are_newest_first";
+        const LAW: &str = "code_host::recent_tags_are_newest_first";
         let tags = got(LAW, "tags", h.tags(bound))?.into_items();
         let recent = got(LAW, "recent_tags", h.recent_tags(first))?;
         a_page_of(LAW, &recent, &tags, first)?;
         let named: Vec<_> = recent.items.iter().map(|t| &t.name).collect();
         hold(named == tagged.iter().collect::<Vec<_>>(), LAW, || {
             format!("the tags {named:?} are not by the dates of their commits, {tagged:?}")
-        })?;
+        })
+    }
+
+    /// `recent_releases` holds the newest `first`, with `more` exact, each as
+    /// `releases` gives it. The fixture holds more releases than `first`,
+    /// within `bound`; `newest` is the one made last.
+    pub fn recent_releases_are_newest_first(
+        h: &mut dyn crate::CodeHost,
+        first: std::num::NonZeroU32,
+        bound: crate::Bound,
+        newest: &crate::TagName,
+    ) -> Law {
+        const LAW: &str = "code_host::recent_releases_are_newest_first";
         let releases = got(LAW, "releases", h.releases(bound))?.into_items();
         let recent = got(LAW, "recent_releases", h.recent_releases(first))?;
         a_page_of(LAW, &recent, &releases, first)?;
@@ -3173,8 +3182,8 @@ pub mod delta {
 
     use super::{got, hold, Law};
     use crate::{
-        Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, TicketKey, Tickets,
-        ALL_MAX,
+        BlueprintNo, Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, TicketKey,
+        Tickets, ALL_MAX,
     };
 
     /// A ticket in the delta carries its parts, whole: the `parts` of
@@ -3307,6 +3316,87 @@ pub mod delta {
         hold(ra.is_empty() && rb.is_empty() && !more, law, || {
             format!("after the last page read {ra:?} and {rb:?}")
         })
+    }
+
+    /// A change touched in the site's last seconds is held back, and comes once
+    /// a minute is over: the first read is without it and says `more`, and
+    /// after `minute` the read from that answer's `next` gives it once and
+    /// says that nothing waits.
+    fn waits_a_minute<A: Debug, B: Debug>(
+        law: &str,
+        mut read: impl FnMut(Option<&Cursor>) -> Got<Page<A, B>>,
+        touched: impl Fn(&A) -> bool,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        let (held, _, next, more) = got(law, "the read in the seconds", read(None))?;
+        hold(more && !held.iter().any(&touched), law, || {
+            format!("in the change's own seconds it says more {more} and gives {held:?}")
+        })?;
+        minute();
+        let (given, _, next, more) = got(law, "the read a minute on", read(Some(&next)))?;
+        hold(
+            !more && given.iter().filter(|a| touched(a)).count() == 1,
+            law,
+            || format!("a minute on it says more {more} and gives {given:?}"),
+        )?;
+        let (again, _, _, more) = got(law, "the read after", read(Some(&next)))?;
+        hold(!more && !again.iter().any(&touched), law, || {
+            format!("after that it says more {more} and gives {again:?}")
+        })
+    }
+
+    /// `Tickets::delta` holds the ticket `key` back, touched in the site's
+    /// last seconds, until `minute` let a minute pass.
+    pub fn a_touched_ticket_waits_a_minute(
+        h: &mut dyn Tickets,
+        key: &TicketKey,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        waits_a_minute(
+            "delta::a_touched_ticket_waits_a_minute",
+            |f| {
+                h.delta(f, ALL_MAX)
+                    .map(|d| (d.tickets, d.notes, d.next, d.more))
+            },
+            |c| c.digest.key == *key,
+            minute,
+        )
+    }
+
+    /// As [`a_touched_ticket_waits_a_minute`], of `Blueprints::delta` and the
+    /// blueprint `no`.
+    pub fn a_touched_blueprint_waits_a_minute(
+        h: &mut dyn Blueprints,
+        no: BlueprintNo,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        waits_a_minute(
+            "delta::a_touched_blueprint_waits_a_minute",
+            |f| {
+                h.delta(f, ALL_MAX)
+                    .map(|d| (d.blueprints, d.comments, d.next, d.more))
+            },
+            |c| c.no == no,
+            minute,
+        )
+    }
+
+    /// As [`a_touched_ticket_waits_a_minute`], of `CodeHost::delta` and the
+    /// change `no`.
+    pub fn a_touched_change_waits_a_minute(
+        h: &mut dyn CodeHost,
+        no: ChangeNo,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        waits_a_minute(
+            "delta::a_touched_change_waits_a_minute",
+            |f| {
+                h.delta(f, ALL_MAX)
+                    .map(|d| (d.changes, d.comments, d.next, d.more))
+            },
+            |c| c.no == no,
+            minute,
+        )
     }
 
     /// `Tickets::delta` pages from `from`, `page` changes at a time.

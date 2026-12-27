@@ -131,6 +131,15 @@ pub struct Person {
 /// ended. Sessions are in memory only, so both begin anew with the process.
 pub(crate) static SIGN_INS: AtomicU64 = AtomicU64::new(0);
 
+/// [`Person::counted_as`], of a login and the number of its account; the
+/// number is empty where it is not known.
+pub fn counted_as(login: &str, account: &str) -> String {
+    match account {
+        "" => format!("login {}", login.to_ascii_lowercase()),
+        number => format!("account {number}"),
+    }
+}
+
 impl Person {
     /// A person with a token, for a test and for the hand-offs of one
     /// already signed in: account "1", an account of the test's own, and
@@ -233,10 +242,7 @@ impl Person {
     /// and by the login, in lower case, where the number is not known. The word
     /// before it keeps the two apart: a login may be all digits.
     pub fn counted_as(&self) -> String {
-        match self.account() {
-            "" => format!("login {}", self.login.to_ascii_lowercase()),
-            number => format!("account {number}"),
-        }
+        counted_as(&self.login, self.account())
     }
 
     /// Whether a refusal of the token now is its end, which says nothing of the

@@ -1,6 +1,6 @@
 //! How long a call of the port may take when its caller gives it no bound:
 //! a question, and each write the adapter carries within a bound of its
-//! own (a launch, the bridge probe's launch, a resize, a stop in any case, a change of the
+//! own (a launch, the bridge probe's launch, a resize, a stop in any case, a delete, a change of the
 //! network device, a push, a put of a user's file and a program's push and
 //! move). The one owner of these figures: the adapter carries each call within its bound, the fake
 //! world names the same bound when a call gets no answer, and create's
@@ -10,7 +10,7 @@
 //! world can name them and still depend on nothing outside the port.
 //!
 //! The write figures are not measured. A launch and a push keep the 30 min
-//! the runner's flat bound gave them; the others are sized from what each
+//! the runner's flat bound gave them, and a delete has the same; the others are sized from what each
 //! write does. IND-B1 measures them.
 
 use std::time::Duration;
@@ -78,6 +78,14 @@ pub(crate) const SHUTDOWN: Duration = Duration::from_secs(60);
 pub(crate) const STOP_BOUND: WriteBound = WriteBound {
     within: Duration::from_secs(2 * 60),
     of: "a stop",
+};
+
+/// A machine deleted, its disk and each snapshot of it with it: the host's
+/// storage takes them away before Incus answers, which takes minutes for a big
+/// disk.
+pub(crate) const DELETE_BOUND: WriteBound = WriteBound {
+    within: Duration::from_secs(30 * 60),
+    of: "a delete",
 };
 
 /// A machine's network device overridden or set: a config write, as a

@@ -485,8 +485,13 @@ impl CodeHost for Handle {
                     }
                 }
             }
-            let (changes, comments, next, more) =
-                page(s, (after, s.held_from), changes, comments, bound);
+            let (changes, comments, next, more) = page(
+                s,
+                (after, s.held_from.or(s.touched_from)),
+                changes,
+                comments,
+                bound,
+            );
             let last = seq_of(Some(&next));
             let (mut found, mut late) = (Vec::new(), Vec::new());
             for (no, asked) in late_in(from) {

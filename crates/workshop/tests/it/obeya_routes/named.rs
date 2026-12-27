@@ -253,7 +253,7 @@ async fn an_annexs_call_is_not_compared() {
     for named in [false, true] {
         let r = rig().await;
         let session = r.session().await;
-        let other = Person::new("teammate".into(), "tok-teammate".into());
+        let other = person("teammate", "tok-teammate");
         let other = r.auth.session_for(other, now()).unwrap();
         let other = format!("industry_session={other}");
         let mut riding = vec![

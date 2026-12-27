@@ -25,7 +25,7 @@ use workshop_auth::Served as _;
 use workshop_sync::CommentKey;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
-use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
+use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES};
 use workshop_sync::open_work::Speaker;
 
 /// What a comment on a ticket with an open millwright ask is told first:
@@ -182,11 +182,16 @@ fn tickets_said(n: usize) -> String {
 impl App {
     /// Refused unless Obeya is on for `f` and the person may read its
     /// repository.
-    async fn obeya_open(&self, f: &str, person: &auth::Person) -> Result<(), Box<Response<Out>>> {
+    async fn obeya_open(
+        self: &Arc<Self>,
+        f: &str,
+        person: &auth::Person,
+    ) -> Result<(), Box<Response<Out>>> {
         let Some(o) = self.obeya.get() else {
             return Err(refuse(StatusCode::UNAUTHORIZED, KEY_REFUSED));
         };
-        if !o.serves(f) || !self.board.tabs.contains_key(f) {
+        let has_repo = lock(&self.board.known).repos.contains_key(f);
+        if !o.serves(f) || !self.board.tabs.contains_key(f) || !has_repo {
             return Err(refuse(StatusCode::NOT_FOUND, o.not_on()));
         }
         self.obeya_reader(person, f).await
@@ -197,7 +202,7 @@ impl App {
     /// caller asks it all again after ([`App::obeya_factory`]), so that no
     /// press goes on by an answer older than its body.
     pub(super) async fn obeya_whole<B>(
-        &self,
+        self: &Arc<Self>,
         rest: &str,
         person: &auth::Person,
         req: Request<B>,
@@ -356,36 +361,12 @@ impl App {
     /// for a repository the person cannot see. What GitHub cannot tell
     /// refuses as well, and a sign-in it no longer takes ends
     /// ([`Auth::end_sign_in`]), as `/annex/obeya/who` does.
-    async fn obeya_reader(&self, person: &auth::Person, f: &str) -> Result<(), Box<Response<Out>>> {
-        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
-            return Err(Box::new(error(StatusCode::UNAUTHORIZED, KEY_REFUSED)));
-        };
-        let repos = lock(&self.board.known).repos.clone();
-        let env = ticket_acts::Env {
-            kept: &self.obeya_kept,
-            store: &self.store,
-            board: &self.board,
-            repos: &repos,
-            sites: self.tickets.get().map(|t| &t.sites),
-            access: o,
-            now: now(),
-        };
-        // No wait between the look-up and this note; one that comes in needs a test.
-        let person = &person.looked_up();
-        match ticket_acts::triage(&env, person, f).await {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => Err(Box::new(error(StatusCode::FORBIDDEN, NOT_A_READER))),
-            Err(r) => {
-                if r.signed_out {
-                    self.refused_by_provider(auth, person);
-                }
-                Err(Box::new(replied(
-                    r.status,
-                    StatusCode::BAD_GATEWAY,
-                    &r.body,
-                )))
-            }
-        }
+    async fn obeya_reader(
+        self: &Arc<Self>,
+        person: &auth::Person,
+        f: &str,
+    ) -> Result<(), Box<Response<Out>>> {
+        Self::shown(self.right_to(person, f).await)
     }
 
     /// Whether a comment of `login` on `repo` would be taken as the answer to
@@ -1813,7 +1794,10 @@ impl App {
             // guard or wall, whatever the ticket state or the sign-in has
             // since become, as the contract says. A row with no url yet
             // answers nothing here.
-            match self.store.claim(f, number, login, key, now(), true) {
+            match self
+                .store
+                .claim(f, number, super::whose(person), key, now(), true)
+            {
                 Ok(CommentKey::Posted(url)) => {
                     return json_answer(StatusCode::OK, &json!({ "url": url }));
                 }
@@ -1837,7 +1821,7 @@ impl App {
             // its own ending and the state is not asked of it, and the
             // Pending answer below is decided by this same cut. The press
             // below acts on this read, never a second one.
-            let cut = match self.cut_of(f, number, login, &action) {
+            let cut = match self.cut_of(f, number, super::whose(person), &action) {
                 Ok(c) => c,
                 Err(r) => return *r,
             };
@@ -1853,11 +1837,18 @@ impl App {
             // A thread that ends in a panic answers as a store error.
             let store = Arc::clone(&self.store);
             let factory = f.to_owned();
-            let commenter = login.to_owned();
+            let commenter = person.clone();
             let comment_key = key.clone();
             let at = now();
             let claimed = tokio::task::spawn_blocking(move || {
-                store.claim(&factory, number, &commenter, &comment_key, at, false)
+                store.claim(
+                    &factory,
+                    number,
+                    super::whose(&commenter),
+                    &comment_key,
+                    at,
+                    false,
+                )
             })
             .await
             .unwrap_or_else(|e| Err(format!("store: the comment key: {e}")));
@@ -1899,7 +1890,7 @@ impl App {
                 if let Some(key) = &key
                     && let Err(e) = self
                         .store
-                        .record(f, number, person.login.as_str(), key, &url)
+                        .record(f, number, super::whose(person), key, &url)
                 {
                     eprintln!("industry-workshop: {f}: #{number}: the comment key: {e}");
                 }

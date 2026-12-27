@@ -13,16 +13,16 @@ const SITES: [&str; 3] = [LANDING, CHAT, HOST];
 
 /// Which program a page is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum By {
+pub(super) enum By {
     Workshop,
     Program,
 }
 
 /// Where a page of [`PERSON`] presses, with their cookie on each site.
-struct Page {
+pub(super) struct Page {
     r: Rig,
     program: Option<Program>,
-    cookies: BTreeMap<&'static str, String>,
+    pub(super) cookies: BTreeMap<&'static str, String>,
 }
 
 /// An answer: its status, its headers but for those of the connection, and its
@@ -30,7 +30,7 @@ struct Page {
 type Whole = (u16, BTreeMap<String, String>, Value);
 
 impl Page {
-    async fn by(by: By) -> Page {
+    pub(super) async fn by(by: By) -> Page {
         let site = |site| -> Arc<dyn Site> { Arc::new(site) };
         let r = rig_at("https", PERSON, false, &[FACTORY], site).await;
         let nine = tehas_ports::TicketKey::Number(9.try_into().unwrap());
@@ -72,13 +72,18 @@ impl Page {
         }
     }
 
+    /// The people's address.
+    pub(super) fn addr(&self) -> std::net::SocketAddr {
+        self.program.as_ref().map_or(self.r.w.addr, |p| p.addr)
+    }
+
     /// `p` with these headers beside the cookie.
     async fn send(&self, p: &Press, headers: &[(&str, &str)]) -> Whole {
         self.ask("POST", p, headers).await
     }
 
     async fn ask(&self, method: &str, p: &Press, headers: &[(&str, &str)]) -> Whole {
-        let addr = self.program.as_ref().map_or(self.r.w.addr, |p| p.addr);
+        let addr = self.addr();
         let mut with = vec![("cookie", &*self.cookies[p.web.0])];
         with.extend(headers);
         let stream = TcpStream::connect(addr).await.unwrap();
@@ -106,13 +111,13 @@ impl Page {
     }
 
     /// Everything a press can leave behind, without the time.
-    fn left(&self) -> Value {
+    pub(super) fn left(&self) -> Value {
         let mut all = json!([self.r.all()]);
         still(&mut all);
         all
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         if let Some(program) = self.program {
             program.stop().await;
         }

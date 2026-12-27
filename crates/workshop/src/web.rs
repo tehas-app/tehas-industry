@@ -3788,7 +3788,7 @@ impl App {
             (&Method::GET, "who") => {
                 let query = req.uri().query().unwrap_or("").to_owned();
                 let repos = lock(&self.board.known).repos.clone();
-                let env = ticket_acts::Env {
+                let mut env = ticket_acts::Env {
                     kept: &self.obeya_kept,
                     store: &self.store,
                     board: &self.board,
@@ -3797,6 +3797,14 @@ impl App {
                     access: door.access,
                     now: now(),
                 };
+                // In the one line of the person's questions. The answer below is
+                // by the word it leaves.
+                if let Some(f) = ticket_acts::who_asks(&env, &query, &person) {
+                    if let Err(r) = self.right_to(&person, f).await {
+                        return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
+                    }
+                    env.now = now();
+                }
                 // No wait between the look-up and this note; one that comes in needs a test.
                 let person = person.looked_up();
                 let mut r = ticket_acts::who(&env, &query, &person).await;
@@ -5697,7 +5705,7 @@ impl App {
     /// a sign-out can come during that question: whoever lends the token may not
     /// know of it. `last` is the press before it.
     async fn may_still_press(
-        &self,
+        self: &Arc<Self>,
         f: &str,
         what: &What,
         a: &Asker,
@@ -5783,7 +5791,7 @@ impl App {
         // that is written already is only brought to its end.
         if shown.is_some()
             && matches!(action, queue::ticket::Action::Reply { .. })
-            && self.cut_of(f, n, &person.login, &action)?.is_none()
+            && self.cut_of(f, n, whose(person), &action)?.is_none()
         {
             let by = By::person(person.counted_as());
             let now_asked = self.question_now(&by, f, n).await?;
@@ -5842,7 +5850,7 @@ impl App {
         // fresh press of the same comment.
         let cut = match gate_cut {
             Some(cut) => cut,
-            None => self.cut_of(f, n, login, action)?,
+            None => self.cut_of(f, n, whose(person), action)?,
         };
         let moves = matches!(action, queue::ticket::Action::Top);
         if let Some(cut) = cut {
@@ -5850,7 +5858,8 @@ impl App {
             if moves && !setup.takes_from(login) {
                 return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_ALLOWED));
             }
-            self.take_cut(f, n, login, &cut).map_err(logbook::begun)?;
+            self.take_cut(f, n, whose(person), &cut)
+                .map_err(logbook::begun)?;
             let url = self.finish_cut(t, setup, n, person, &cut, &issue).await?;
             if moves {
                 self.to_top(f, n).await.map_err(logbook::begun)?;
@@ -6074,8 +6083,8 @@ impl App {
         };
         // A close GitHub took part of is finished first, as any press, and
         // by the one press that takes its cut.
-        if let Some(cut) = self.cut_of(f, n, &person.login, action)? {
-            self.take_cut(f, n, &person.login, &cut)
+        if let Some(cut) = self.cut_of(f, n, whose(person), action)? {
+            self.take_cut(f, n, whose(person), &cut)
                 .map_err(logbook::begun)?;
             let url = self.finish_cut(t, setup, n, person, &cut, &issue).await?;
             return Ok((url, ticket_chat::pressed(action, &person.login)));
@@ -6174,23 +6183,24 @@ impl App {
             .await
     }
 
-    /// `login`'s cut press of `action` on `n` that a press of the same
+    /// `who`'s cut press of `action` on `n` that a press of the same
     /// action finishes (`ticket_chat::Cut`); None when there is none, or it
     /// is stale, and then it is dropped.
     fn cut_of(
         &self,
         f: &str,
         n: u64,
-        login: &str,
+        who: Whose<'_>,
         action: &queue::ticket::Action,
     ) -> Result<Option<ticket_chat::Cut>, Box<Response<Out>>> {
+        let at = now();
         let cut = self
             .store
-            .cut(f, n, login)
+            .cut(f, n, who)
             .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         match cut {
-            Some(c) if c.stale(now()) => {
-                if let Err(e) = self.store.clear_cut(f, n, login) {
+            Some(c) if c.stale(at) => {
+                if let Err(e) = self.store.clear_stale_cuts(f, n, who, at) {
                     eprintln!("industry-workshop: {f}: #{n}: {e}");
                 }
                 Ok(None)
@@ -6207,12 +6217,12 @@ impl App {
         &self,
         f: &str,
         n: u64,
-        login: &str,
+        who: Whose<'_>,
         cut: &ticket_chat::Cut,
     ) -> Result<(), Box<Response<Out>>> {
         let taken = self
             .store
-            .take_cut(f, n, login, cut.at)
+            .take_cut(f, n, who, cut.at)
             .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         if taken {
             Ok(())
@@ -6235,7 +6245,7 @@ impl App {
         cut: &ticket_chat::Cut,
         issue: &WorkItem,
     ) -> Result<String, Box<Response<Out>>> {
-        let noted = cut.noted(issue, &person.login);
+        let noted = cut.noted(issue, whose(person));
         let step = if noted { cut.finish() } else { cut.again() };
         let done = self
             .send_press(t, setup, n, person, &cut.action, step, Some(cut))
@@ -6261,13 +6271,12 @@ impl App {
         base: Option<&ticket_chat::Cut>,
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
-        let login = person.login.as_str();
         // The cut this finishes was taken before the press (`take_cut`). A
         // press that applied nothing puts it back, or the next one would
         // not know the note and post it again.
         let put_back = || {
             if let Some(b) = base
-                && let Err(e) = self.store.set_cut(f, n, login, b)
+                && let Err(e) = self.store.set_cut(f, n, whose(person), b, now())
             {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
             }
@@ -6297,7 +6306,7 @@ impl App {
                 cut.markers.clone_from(&b.markers);
                 cut.posted = cut.posted.or_else(|| b.posted.clone());
             }
-            if let Err(e) = self.store.set_cut(f, n, login, &cut) {
+            if let Err(e) = self.store.set_cut(f, n, whose(person), &cut, now()) {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
             }
         };
@@ -6339,7 +6348,7 @@ impl App {
                 )));
             }
         };
-        if let Err(e) = self.store.clear_cut(f, n, login) {
+        if let Err(e) = self.store.clear_cut(f, n, whose(person)) {
             eprintln!("industry-workshop: {f}: #{n}: {e}");
         }
         self.keep_press(
@@ -7138,17 +7147,18 @@ impl App {
             Err(r) => return *r,
         };
         let window = Window::of(&viewer, person.as_ref());
-        self.say_as(f, tab, person.map(|p| p.login), &window, &body)
+        self.say_as(f, tab, person.as_ref(), &window, &body)
     }
 
-    /// The message `body` of the operator `login`, from their `window`.
+    /// The message `body` of the operator `person`, from their `window`; None
+    /// where nobody signs in.
     /// One whose text was said under the same `key` before is answered as it
     /// was then, and nothing more is said: not even who has control matters.
     fn say_as(
         &self,
         f: &str,
         tab: &Tab,
-        login: Option<String>,
+        person: Option<&auth::Person>,
         window: &Window,
         body: &[u8],
     ) -> Response<Out> {
@@ -7166,9 +7176,13 @@ impl App {
             _ => return error(StatusCode::BAD_REQUEST, "The message key is not a word."),
         };
         let said = || json_answer(StatusCode::OK, &json!({"ok": true}));
-        let by = login.clone().unwrap_or_default();
+        let nobody = Whose {
+            login: "",
+            account: "",
+        };
+        let who = person.map_or(nobody, whose);
         if let Some(key) = &key {
-            match self.store.was_said(f, &by, key) {
+            match self.store.was_said(f, who, key) {
                 Ok(true) => return said(),
                 Ok(false) => {}
                 Err(e) => return not_said(f, &e),
@@ -7182,15 +7196,14 @@ impl App {
             text: text.clone(),
             links: Vec::new(),
             at: now(),
-            from: login,
+            from: person.map(|p| p.login.clone()),
         };
         match &key {
             None => {
                 self.append(f, &line);
             }
             Some(key) => {
-                let once = (by.as_str(), key.as_str());
-                match self.board.append_once(&self.store, f, &line, once) {
+                match self.board.append_once(&self.store, f, &line, (who, key)) {
                     Ok(Some(_)) => {}
                     // The same press came a moment before this one.
                     Ok(None) => return said(),

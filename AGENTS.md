@@ -32,8 +32,8 @@ priority between them. tehas is a separate product in its own repository.
 
 A release of industry is a tag `vX.Y.Z` on a commit of main. An alpha or a beta
 may be on a commit of its minor's branch, `vX.Y`, and so may the candidate and
-the final of a patch, once main holds a candidate or a final of a later minor
-and the patch holds the last published final of its own. Keep the branch until
+the final of a patch, once main holds a tag of a later minor, an alpha too, and
+the patch holds the last published final of its own. Keep the branch until
 the release is out: without it the tag is refused. An admin of the repository
 pushes the tag, which runs `.github/workflows/release.yml`: its job `gate` runs the checks, `build`
 builds the programs and packs them, and `release` signs the packs and publishes

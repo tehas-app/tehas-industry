@@ -361,6 +361,8 @@ fn a_fence_that_does_not_hold_starts_no_session() {
 
 /// Nothing changed on the host, and the container's table is gone: the next
 /// run loads it again, before the socket, and the one after changes nothing.
+/// With the program in the people's address the run also asks, each time, whether
+/// the users are apart, which writes nothing: that one line and no other.
 #[test]
 fn a_run_with_nothing_new_still_looks_at_the_live_fence() {
     let w = rows_world();
@@ -368,7 +370,7 @@ fn a_run_with_nothing_new_still_looks_at_the_live_fence() {
     run(&one, &w).unwrap();
     let two = next(&one, &w);
     run(&two, &w).unwrap();
-    assert!(two.ran().is_empty(), "{:#?}", two.ran());
+    changed_nothing(&two.ran());
     for user in ["mill-96de3724".to_owned(), format!("tehas-ad-{}", id(API))] {
         let gone = next(&one, &w);
         gone.answer(&[&format!("exec workshop as {user} "), PROBE], 78, "");
@@ -408,6 +410,8 @@ fn without_nftables_a_run_stops_before_it_changes_anything() {
 
 /// The names of the factories' records stand in the container's own hosts
 /// file, in a block of their own. What else stands there is kept.
+/// With the program in the people's address the run also asks, each time, whether
+/// the users are apart, which writes nothing: that one line and no other.
 #[test]
 fn the_factories_names_stand_in_the_containers_hosts_file() {
     let w = full_world();
@@ -431,7 +435,7 @@ fn the_factories_names_stand_in_the_containers_hosts_file() {
 
     let again = standing_after(&f, &w);
     run(&again, &w).unwrap();
-    assert!(again.ran().is_empty(), "{:#?}", again.ran());
+    changed_nothing(&again.ran());
 
     let edited = standing_after(&f, &w);
     edited.seed(ON, "/etc/hosts", "127.0.0.1 localhost\n10 kept\n");

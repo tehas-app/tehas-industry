@@ -56,9 +56,17 @@ pub(crate) const LIMIT: i64 = 28;
 const PRESS_LOST: i64 = 300;
 const TITLE_MAX: usize = 256;
 const BODY_MAX: usize = 60_000;
+/// How far back a press whose time is not known is looked for, in seconds: a
+/// page holds a draft no longer than some days.
+const PRESS_LOOK_BACK: i64 = 7 * 24 * 60 * 60;
 /// The most issues of one person since a lost press that are looked
 /// through for it. More is a failure to read, never a short list.
 const FILED_MAX: u32 = 100;
+/// A filing whose last press cannot be looked for: the person filed more than
+/// [`FILED_MAX`] since.
+const TOO_MANY_TO_LOOK: &str = "This draft may be filed already, and you filed too many tickets \
+     since to look for it here. Look for it in your tickets. If it is not there, file it from a \
+     new draft.";
 /// Who a person's standing on a repository is read as: the factory's App,
 /// for reading. GitHub tells a collaborator's permission only to one who
 /// may push, so the person's own token would not do for a reader.
@@ -795,6 +803,14 @@ fn account_of(person: &Person) -> Option<(&str, &'static str)> {
     known.then_some((id, host))
 }
 
+/// The factory whose repository [`who`] asks the code host about for `person`:
+/// None where it answers without a question.
+pub(crate) fn who_asks<'a>(env: &Env<'_>, query: &'a str, person: &Person) -> Option<&'a str> {
+    account_of(person)?;
+    let factory = param(query, "factory").filter(|f| !f.is_empty())?;
+    repo_of(env, factory).is_ok().then_some(factory)
+}
+
 /// `GET /annex/<name>/who`: the person's login and account, and with `factory`
 /// what they may do there. A person whose account is not known is told to sign
 /// in, with `factory` or without.
@@ -964,9 +980,12 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         return fail(403, &format!("you cannot open issues on {repo}"));
     }
     let _filing = env.kept.filing.lock().await;
-    let login = person.login.as_str();
+    let who = workshop_sync::Whose {
+        login: person.login.as_str(),
+        account: person.account(),
+    };
     let body = format!("{SHAPED}\n\n{}", body.trim_start());
-    match env.store.filed(factory, login, draft) {
+    match env.store.filed(factory, who, draft) {
         Ok(Some(Filed::Issue { number, url })) => return found_again(number, &url),
         Ok(Some(Filed::Pending { at })) => {
             // A press began and nothing was recorded: GitHub may have made
@@ -977,7 +996,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
                         number,
                         url: url.clone(),
                     };
-                    return match env.store.set_filed(factory, login, draft, &row) {
+                    return match env.store.set_filed(factory, who, draft, &row) {
                         Ok(()) => found_again(number, &url),
                         Err(e) => fail(500, &e),
                     };
@@ -996,9 +1015,9 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         Err(e) => return fail(500, &e),
     }
     // Written before the call, so no failure after it can lose the press.
-    if let Err(e) =
-        env.store
-            .set_filed(factory, login, draft, &Filed::Pending { at: Some(env.now) })
+    if let Err(e) = env
+        .store
+        .set_filed(factory, who, draft, &Filed::Pending { at: Some(env.now) })
     {
         return fail(500, &e);
     }
@@ -1030,7 +1049,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         Err(o) if may_have_filed(&o) => return refused(&o, "open the issue"),
         // GitHub made nothing.
         Err(o) => {
-            if let Err(e) = env.store.forget_filed(factory, login, draft) {
+            if let Err(e) = env.store.forget_filed(factory, who, draft) {
                 return fail(500, &e);
             }
             return refused(&o, "open the issue");
@@ -1050,7 +1069,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         number,
         url: url.to_owned(),
     };
-    if let Err(e) = env.store.set_filed(factory, login, draft, &first) {
+    if let Err(e) = env.store.set_filed(factory, who, draft, &first) {
         return fail(
             500,
             &format!("issue #{number} was filed but the workshop could not record it: {e}"),
@@ -1070,7 +1089,8 @@ fn found_again(number: u64, url: &str) -> Reply {
 }
 
 /// The issue a press that never answered did make: the newest of the person's
-/// since `since` with this title and this first line that no draft has
+/// since `since`, or in the last [`PRESS_LOOK_BACK`] where that is not known,
+/// with this title and this first line that no draft has
 /// recorded as its own, if GitHub lists one. Every filing's first line is the
 /// same, so another draft's issue of the title would match. The reading is the
 /// App's, once `standing` has said the person may read the repository: the
@@ -1083,9 +1103,10 @@ async fn found(
     body: &str,
     since: Option<i64>,
 ) -> Result<Option<(u64, String)>, Reply> {
-    let (Some(since), Some(id)) = (since, s.id.clone()) else {
+    let Some(id) = s.id.clone() else {
         return Ok(None);
     };
+    let since = since.unwrap_or(env.now - PRESS_LOOK_BACK);
     let site = site_of(env, factory)?;
     let filed = pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
         h.tickets(&READER)?.filed_by(
@@ -1095,7 +1116,12 @@ async fn found(
         )
     })
     .await
-    .map_err(|o| unread(&o, "look for the issue"))?;
+    .map_err(|o| match o {
+        // Of a press whose time is known a later look reads no less. Of one
+        // with no time the seven days move on, and a later look may do.
+        Outcome::Unread(Unread::Cut) => fail(502, TOO_MANY_TO_LOOK),
+        o => unread(&o, "look for the issue"),
+    })?;
     let first = body.lines().next().unwrap_or("");
     let others = env
         .store

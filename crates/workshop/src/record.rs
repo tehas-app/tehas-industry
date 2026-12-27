@@ -46,7 +46,7 @@ pub fn write(state: &Path, r: &Record) -> io::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let text = text(r)?;
     let path = dir.join(format!("{}.json", r.factory));
-    settings::write_atomic(&path, format!("{text}\n").as_bytes(), 0o666)?;
+    settings::write_atomic(&path, format!("{text}\n").as_bytes(), 0o644)?;
     let mut history = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

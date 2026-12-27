@@ -573,24 +573,28 @@ fn guard_holds_are_counted_by_factory_and_day_and_survive_a_reopen() {
     assert_eq!(s.guard_holds("lab", "2026-11-04").unwrap(), 1);
 }
 
-/// A filed draft's row, under the key 2.0 kept it by, as `Store` and as
-/// the store kept it before the rows were typed: the JSON text is the same, so a kept row still reads.
+/// A filed draft's row, as `Store` and as the store kept it before the rows
+/// were typed: the JSON text is the same, so a kept row still reads.
 #[test]
 fn a_filed_draft_keeps_its_row_as_before() {
     let d = dir();
     let p = d.path().join("chat.db");
     let s = open(&p);
-    assert_eq!(s.filed("acme-web", "Jules", "d1").unwrap(), None);
+    assert_eq!(s.filed("acme-web", who("Jules"), "d1").unwrap(), None);
     let pending = Filed::Pending { at: Some(1_700) };
-    s.set_filed("acme-web", "Jules", "d1", &pending).unwrap();
-    assert_eq!(s.filed("acme-web", "jules", "d1").unwrap(), Some(pending));
+    s.set_filed("acme-web", who("Jules"), "d1", &pending)
+        .unwrap();
+    assert_eq!(
+        s.filed("acme-web", who("jules"), "d1").unwrap(),
+        Some(pending)
+    );
     let made = |number| Filed::Issue {
         number,
         url: format!("https://github.com/acme/acme-web/issues/{number}"),
     };
     let issue = made(42);
-    s.set_filed("acme-web", "jules", "d2", &issue).unwrap();
-    s.set_filed("acme-web", "jules", "d3", &Filed::Pending { at: None })
+    s.set_filed("acme-web", who("jules"), "d2", &issue).unwrap();
+    s.set_filed("acme-web", who("jules"), "d3", &Filed::Pending { at: None })
         .unwrap();
     let kept = |key: &str| -> String {
         rusqlite::Connection::open(&p)
@@ -603,26 +607,32 @@ fn a_filed_draft_keeps_its_row_as_before() {
             .unwrap()
     };
     assert_eq!(
-        kept("wizard-draft:jules:d1"),
+        kept("wizard-draft:login jules:d1"),
         r#"{"pending":true,"at":1700}"#
     );
     assert_eq!(
-        kept("wizard-draft:jules:d2"),
+        kept("wizard-draft:login jules:d2"),
         r#"{"number":42,"url":"https://github.com/acme/acme-web/issues/42"}"#
     );
-    assert_eq!(kept("wizard-draft:jules:d3"), r#"{"pending":true}"#);
-    assert_eq!(s.filed("acme-web", "jules", "d2").unwrap(), Some(issue));
+    assert_eq!(kept("wizard-draft:login jules:d3"), r#"{"pending":true}"#);
+    assert_eq!(
+        s.filed("acme-web", who("jules"), "d2").unwrap(),
+        Some(issue)
+    );
     // The numbers of every person's drafts on the factory, and no pending
     // press, other factory's row or other key.
-    s.set_filed("acme-web", "Amy", "d2", &made(43)).unwrap();
-    s.set_filed("lab", "jules", "d2", &made(44)).unwrap();
+    s.set_filed("acme-web", who("Amy"), "d2", &made(43))
+        .unwrap();
+    s.set_filed("lab", who("jules"), "d2", &made(44)).unwrap();
     let other = r#"{"number":45,"url":"https://code.example/45"}"#;
     s.set_cursor("acme-web", other).unwrap();
     assert_eq!(s.filed_numbers("acme-web").unwrap(), [42, 43].into());
     assert_eq!(s.filed_numbers("none").unwrap(), [].into());
-    s.forget_filed("acme-web", "jules", "d2").unwrap();
-    assert_eq!(s.filed_numbers("acme-web").unwrap(), [43].into());
-    assert_eq!(s.filed("acme-web", "jules", "d2").unwrap(), None);
+    // A press that waits is dropped, and an issue that was filed stays.
+    s.forget_filed("acme-web", who("jules"), "d1").unwrap();
+    s.forget_filed("acme-web", who("jules"), "d2").unwrap();
+    assert_eq!(s.filed("acme-web", who("jules"), "d1").unwrap(), None);
+    assert_eq!(s.filed_numbers("acme-web").unwrap(), [42, 43].into());
 }
 
 /// A kept row of neither shape reads as a press that recorded no issue,
@@ -648,7 +658,7 @@ fn a_filed_row_of_neither_shape_is_a_lost_press() {
         )
         .unwrap();
         assert_eq!(
-            s.filed("acme-web", "jules", draft).unwrap(),
+            s.filed("acme-web", who("jules"), draft).unwrap(),
             Some(Filed::Pending { at }),
             "{row}"
         );
@@ -856,26 +866,32 @@ fn a_cut_press_is_taken_by_one_finisher_only() {
         ..tehas_ports::Step::default()
     };
     let first = workshop_sync::ticket_chat::Cut::of(&action, &step, &[], None, 1_000_000);
-    store.set_cut("alpha", 7, "ann", &first).unwrap();
+    store
+        .set_cut("alpha", 7, who("ann"), &first, 1_000_100)
+        .unwrap();
     // The press that takes it finishes it; the next finds nothing to take.
-    assert!(store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
-    assert!(!store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
-    assert!(store.cut("alpha", 7, "ann").unwrap().is_none());
+    assert!(store.take_cut("alpha", 7, who("ann"), 1_000_000).unwrap());
+    assert!(!store.take_cut("alpha", 7, who("ann"), 1_000_000).unwrap());
+    assert!(store.cut("alpha", 7, who("ann")).unwrap().is_none());
     // A cut of a later press is that press's alone: a take of another
     // press's beginning leaves it, and its own take takes it.
     let second = workshop_sync::ticket_chat::Cut::of(&action, &step, &[], None, 1_000_100);
-    store.set_cut("alpha", 7, "ann", &second).unwrap();
-    assert!(!store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
+    store
+        .set_cut("alpha", 7, who("ann"), &second, 1_000_100)
+        .unwrap();
+    assert!(!store.take_cut("alpha", 7, who("ann"), 1_000_000).unwrap());
     assert_eq!(
-        store.cut("alpha", 7, "ann").unwrap().as_ref(),
+        store.cut("alpha", 7, who("ann")).unwrap().as_ref(),
         Some(&second)
     );
-    assert!(store.take_cut("alpha", 7, "ann", 1_000_100).unwrap());
-    assert!(store.cut("alpha", 7, "ann").unwrap().is_none());
+    assert!(store.take_cut("alpha", 7, who("ann"), 1_000_100).unwrap());
+    assert!(store.cut("alpha", 7, who("ann")).unwrap().is_none());
     // Another person's press is not this person's to take.
-    store.set_cut("alpha", 7, "bob", &second).unwrap();
-    assert!(!store.take_cut("alpha", 7, "ann", 1_000_100).unwrap());
-    assert!(store.cut("alpha", 7, "bob").unwrap().is_some());
+    store
+        .set_cut("alpha", 7, who("bob"), &second, 1_000_100)
+        .unwrap();
+    assert!(!store.take_cut("alpha", 7, who("ann"), 1_000_100).unwrap());
+    assert!(store.cut("alpha", 7, who("bob")).unwrap().is_some());
 }
 
 /// One Obeya comment key: claimed once, held while its press is on its
@@ -886,17 +902,23 @@ fn a_comment_key_is_claimed_once_and_recorded() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Pending
     );
     let url = "https://example.com/acme/acme-web/issues/7#issuecomment-1";
-    store.record("alpha", 7, "ann", "chat-9", url).unwrap();
+    store.record("alpha", 7, who("ann"), "chat-9", url).unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Posted(url.into())
     );
 }
@@ -909,12 +931,21 @@ fn a_comment_key_pending_ages_out_past_the_pending_window() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE - 1, false)
+            .claim(
+                "alpha",
+                7,
+                who("ann"),
+                "chat-9",
+                t + PENDING_STALE - 1,
+                false
+            )
             .unwrap(),
         CommentKey::Pending
     );
@@ -924,22 +955,29 @@ fn a_comment_key_pending_ages_out_past_the_pending_window() {
         (t + PENDING_STALE, CommentKey::Claimed),
         (t + PENDING_STALE, CommentKey::Claimed),
     ] {
-        let peek = store.claim("alpha", 7, "ann", "chat-9", at, true);
+        let peek = store.claim("alpha", 7, who("ann"), "chat-9", at, true);
         assert_eq!(peek.unwrap(), seen, "{at}");
     }
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE, false)
+            .claim("alpha", 7, who("ann"), "chat-9", t + PENDING_STALE, false)
             .unwrap(),
         CommentKey::Claimed
     );
     // The reclaimed key presses and records as its own fresh claim.
     store
-        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#2")
+        .record("alpha", 7, who("ann"), "chat-9", "https://example.com/a#2")
         .unwrap();
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE + 1, false)
+            .claim(
+                "alpha",
+                7,
+                who("ann"),
+                "chat-9",
+                t + PENDING_STALE + 1,
+                false
+            )
             .unwrap(),
         CommentKey::Posted("https://example.com/a#2".into())
     );
@@ -954,13 +992,15 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
     let store = open(&d.join("chat.db"));
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Claimed
     );
     for (factory, issue, login) in [("beta", 7, "ann"), ("alpha", 8, "ann"), ("alpha", 7, "bob")] {
         assert_eq!(
             store
-                .claim(factory, issue, login, "chat-9", t, false)
+                .claim(factory, issue, who(login), "chat-9", t, false)
                 .unwrap(),
             CommentKey::Claimed,
             "{factory} #{issue} {login}"
@@ -968,14 +1008,18 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
     }
     // Each stays its own entry: a record reaches only its own row.
     store
-        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
+        .record("alpha", 7, who("ann"), "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("beta", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("beta", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Pending
     );
     assert_eq!(
-        store.claim("alpha", 7, "bob", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("bob"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Pending
     );
 }
@@ -1253,7 +1297,7 @@ fn racing_reclaims(
                             match handle.claim(
                                 "alpha",
                                 7,
-                                "ann",
+                                who("ann"),
                                 &format!("chat-{step}"),
                                 t + PENDING_STALE,
                                 false,
@@ -1300,7 +1344,7 @@ fn racing_reclaims(
             }
             // Each step's key is new: its fresh claim must be Claimed.
             // Any other answer is a failure of the seam, named as one.
-            match store.claim("alpha", 7, "ann", &format!("chat-{step}"), t, false) {
+            match store.claim("alpha", 7, who("ann"), &format!("chat-{step}"), t, false) {
                 Ok(CommentKey::Claimed) => {
                     // The break may have landed mid-claim: the check's law reads it.
                     if meeting.state().broken {
@@ -1557,22 +1601,28 @@ fn a_comment_key_folds_the_login() {
     let t = 1_000_000;
     assert_eq!(
         store
-            .claim("alpha", 7, "JuleS", "chat-9", t, false)
+            .claim("alpha", 7, who("JuleS"), "chat-9", t, false)
             .unwrap(),
         CommentKey::Claimed
     );
     assert_eq!(
         store
-            .claim("alpha", 7, "jules", "chat-9", t, false)
+            .claim("alpha", 7, who("jules"), "chat-9", t, false)
             .unwrap(),
         CommentKey::Pending
     );
     store
-        .record("alpha", 7, "JULES", "chat-9", "https://example.com/a#1")
+        .record(
+            "alpha",
+            7,
+            who("JULES"),
+            "chat-9",
+            "https://example.com/a#1",
+        )
         .unwrap();
     assert_eq!(
         store
-            .claim("alpha", 7, "jules", "chat-9", t, false)
+            .claim("alpha", 7, who("jules"), "chat-9", t, false)
             .unwrap(),
         CommentKey::Posted("https://example.com/a#1".into())
     );
@@ -1596,14 +1646,18 @@ fn an_older_store_opens_and_gains_the_comment_keys_table() {
     let store = Store::open(&d.join("chat.db")).unwrap();
     let t = 1_000_000;
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Claimed
     );
     store
-        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
+        .record("alpha", 7, who("ann"), "chat-9", "https://example.com/a#1")
         .unwrap();
     assert_eq!(
-        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        store
+            .claim("alpha", 7, who("ann"), "chat-9", t, false)
+            .unwrap(),
         CommentKey::Posted("https://example.com/a#1".into())
     );
     let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
@@ -1630,7 +1684,7 @@ fn a_store_from_before_the_claim_time_gains_the_column() {
     let store = Store::open(&d.join("chat.db")).unwrap();
     assert_eq!(
         store
-            .claim("alpha", 7, "ann", "chat-9", 1_000_000, false)
+            .claim("alpha", 7, who("ann"), "chat-9", 1_000_000, false)
             .unwrap(),
         CommentKey::Claimed,
         "the old row reads as aged and the press may go"
@@ -1696,7 +1750,7 @@ fn a_claim_waits_out_a_writer_that_holds_the_database_for_six_seconds() {
             std::process::abort();
         }
     });
-    let got = s.claim("alpha", 7, "ann", "chat-held", 1_000_000, false);
+    let got = s.claim("alpha", 7, who("ann"), "chat-held", 1_000_000, false);
     let waited = held_at.elapsed();
     let _ = done_tx.send(());
     watchdog.join().unwrap();
@@ -1762,13 +1816,13 @@ fn a_read_answers_while_a_claim_waits() {
     // workshop's threads press it there.
     let claiming = {
         let s = std::sync::Arc::clone(&s);
-        std::thread::spawn(move || s.claim("alpha", 7, "ann", "chat-paged", 1_000_000, false))
+        std::thread::spawn(move || s.claim("alpha", 7, who("ann"), "chat-paged", 1_000_000, false))
     };
     // A moment for the claim to reach the lock the writer holds, so the
     // reads below ask their question while it is really waiting.
     std::thread::sleep(std::time::Duration::from_millis(500));
     let started = std::time::Instant::now();
-    let peek = s.claim("alpha", 7, "ann", "chat-paged", 1_000_000, true);
+    let peek = s.claim("alpha", 7, who("ann"), "chat-paged", 1_000_000, true);
     let peeked = started.elapsed();
     let started = std::time::Instant::now();
     let seq = s.last_seq("alpha");
@@ -1799,7 +1853,7 @@ fn a_read_answers_while_a_claim_waits() {
     }
 }
 
-/// A message's key is its login's in one factory's chat, holds over a
+/// A message's key is its person's in one factory's chat, holds over a
 /// restart, and goes with its age or when many newer ones came.
 #[test]
 fn a_said_key_is_kept_for_its_time() {
@@ -1815,14 +1869,16 @@ fn a_said_key_is_kept_for_its_time() {
     };
     let store = open(&path);
     let say = |s: &Store, f: &str, login: &str, key: &str, at: i64| {
-        s.append_once(f, &line, login, key, at).unwrap().is_some()
+        s.append_once(f, &line, who(login), key, at)
+            .unwrap()
+            .is_some()
     };
     assert!(say(&store, "alpha", "ann", "k", t));
     drop(store);
     let store = open(&path);
     assert!(!say(&store, "alpha", "Ann", "k", t + SAID_KEPT - 1));
-    assert!(store.was_said("alpha", "ANN", "k").unwrap());
-    assert!(!store.was_said("beta", "ann", "k").unwrap());
+    assert!(store.was_said("alpha", who("ANN"), "k").unwrap());
+    assert!(!store.was_said("beta", who("ann"), "k").unwrap());
     assert!(say(&store, "alpha", "ben", "k", t));
     assert!(say(&store, "beta", "ann", "k", t));
     assert_eq!(store.since("alpha", 0, 10).unwrap().len(), 2);
@@ -1834,11 +1890,11 @@ fn a_said_key_is_kept_for_its_time() {
     for n in 0..SAID_KEYS_MAX - 1 {
         assert!(say(&store, "alpha", "ann", &format!("n{n}"), at));
     }
-    assert!(!store.was_said("alpha", "ann", "new").unwrap());
-    assert!(store.was_said("alpha", "ann", "k").unwrap());
+    assert!(!store.was_said("alpha", who("ann"), "new").unwrap());
+    assert!(store.was_said("alpha", who("ann"), "k").unwrap());
     assert!(say(&store, "alpha", "ann", "last", at));
-    assert!(!store.was_said("alpha", "ann", "k").unwrap());
-    assert!(store.was_said("alpha", "ann", "n0").unwrap());
+    assert!(!store.was_said("alpha", who("ann"), "k").unwrap());
+    assert!(store.was_said("alpha", who("ann"), "n0").unwrap());
 }
 
 /// A sender's key is its own in one factory's chat, for its time and over a

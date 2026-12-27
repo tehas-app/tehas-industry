@@ -628,7 +628,8 @@ impl Tickets for Handle {
                     }
                 }
             }
-            let (tickets, notes, next, more) = page(s, (after, None), tickets, notes, bound);
+            let (tickets, notes, next, more) =
+                page(s, (after, s.touched_from), tickets, notes, bound);
             let mut delta = TicketDelta::new(next);
             delta.tickets = tickets;
             delta.notes = notes;

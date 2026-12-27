@@ -63,7 +63,7 @@ impl From {
     /// The sign-in the rig's frame is of: a cookie, or a handle.
     pub(super) fn own(self, r: &Rig) -> String {
         match self.program {
-            true => r.handle("jules", "1", true),
+            true => r.handle("jules", "id-jules", true),
             false => r.cookie.clone(),
         }
     }
@@ -83,11 +83,11 @@ impl From {
             let token = "gho_later".to_owned();
             if self.program {
                 let ends = now() + 3600;
-                let person = Person::signed_in("jules".into(), "1".into(), token, ends);
+                let person = Person::signed_in("jules".into(), "id-jules".into(), token, ends);
                 let handle = people.open(person, frames::this_moment()).unwrap();
                 return handle.expose().to_owned();
             }
-            let id = auth.session_for(Person::new("jules".into(), token), now());
+            let id = auth.session_for(person("jules", &token), now());
             format!("industry_session={}", id.unwrap())
         }
     }
@@ -97,8 +97,8 @@ impl From {
         let (auth, people) = (Arc::clone(&r.auth), r.app.people());
         let (login, ends) = ("jules".to_owned(), now() + 3600);
         let person = match self.program {
-            true => Person::signed_in(login, "1".into(), TOKEN.into(), ends),
-            false => Person::new(login, TOKEN.into()),
+            true => Person::signed_in(login, "id-jules".into(), TOKEN.into(), ends),
+            false => person(&login, TOKEN),
         };
         r.tracker.sign_in(&person);
         move || match self.program {

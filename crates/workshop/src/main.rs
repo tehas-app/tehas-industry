@@ -1188,7 +1188,7 @@ async fn serve(
     let at = s.state.join(wire::SHUT_DOORS_FILE);
     let written = serde_json::to_vec(&r.shut)
         .map_err(|e| e.to_string())
-        .and_then(|body| settings::write_atomic(&at, &body, 0o666).map_err(|e| e.to_string()));
+        .and_then(|body| settings::write_atomic(&at, &body, 0o644).map_err(|e| e.to_string()));
     if let Err(e) = written {
         eprintln!("industry-workshop: {}: {e}", at.display());
     }

@@ -1,5 +1,5 @@
-//! The model relay: it adds the gateway key, which only it holds, and
-//! passes everything else through as it comes.
+//! The model relay: it adds the gateway key, which only it holds, passes on
+//! the calls of its list as they come, and refuses all else.
 
 use std::os::unix::fs::PermissionsExt;
 
@@ -224,7 +224,7 @@ async fn a_gateway_that_cannot_be_reached_is_a_502_without_the_key() {
     assert!(!answer.contains(KEY), "{answer}");
 }
 
-/// A target that is no path (`*`, a CONNECT's host) has no place behind the
+/// A target that has no path (`*`, a host alone) has no place behind the
 /// gateway's address, and a TRACE or a CONNECT is no call to a model.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_no_call_to_a_model_is_refused_and_nothing_is_asked() {
@@ -237,6 +237,7 @@ async fn what_is_no_call_to_a_model_is_refused_and_nothing_is_asked() {
     );
     for (line, why) in [
         ("OPTIONS *", path),
+        ("GET gw.example:443", path),
         ("CONNECT gw.example:443", method),
         ("CONNECT /main/v1/models", method),
         ("TRACE /main/v1/models", method),
@@ -264,7 +265,7 @@ async fn what_is_no_call_to_a_model_is_refused_and_nothing_is_asked() {
 /// The form of a call is judged first, then the list of what the relay passes
 /// on. A caller's key changes neither answer, and the gateway hears nothing.
 /// The list compares the path whole and as it was written. Nobody judges the
-/// query of a model call, neither here nor at the gateway: it goes on as sent.
+/// query of a model call, neither here nor at the gateway.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_form_is_judged_before_the_list_and_whoever_calls() {
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -283,6 +284,11 @@ async fn the_form_is_judged_before_the_list_and_whoever_calls() {
         ("OPTIONS *".to_owned(), "400", path),
         // Right in its form, and not on the list.
         ("GET /main/admin".to_owned(), "404", unlisted),
+        // On the list with another method. A HEAD's answer has no body.
+        ("GET /v1/completions".to_owned(), "404", unlisted),
+        ("GET /main/v1/chat/completions".to_owned(), "404", unlisted),
+        ("POST /main/v1/models".to_owned(), "404", unlisted),
+        ("HEAD /main/v1/models".to_owned(), "404", ""),
         ("GET /v1/v1/models".to_owned(), "404", unlisted),
         ("GET /a/b/v1/models".to_owned(), "404", unlisted),
         ("GET /MAIN/v1/models".to_owned(), "404", unlisted),
@@ -354,8 +360,9 @@ async fn the_form_is_judged_before_the_list_and_whoever_calls() {
     }
 }
 
-/// What the caller's `Connection` names is for the relay alone. The key the
-/// relay adds goes on whatever is named.
+/// What the caller's `Connection` names is for the relay alone, a name behind
+/// one that is empty or no name and one between tabs too. The key the relay
+/// adds goes on whatever is named.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_connection_names_stays_here_and_the_key_goes_on() {
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -364,8 +371,9 @@ async fn what_connection_names_stays_here_and_the_key_goes_on() {
     let mut pi = TcpStream::connect(relay).await.unwrap();
     pi.write_all(
         b"GET /main/v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nX-One: 1\r\nX-Two: 2\r\n\
-          X-Three: 3\r\nConnection: close, X-One\r\n\
-          Connection: authorization, host,x-two\r\n\r\n",
+          X-Three: 3\r\nX-Four: 4\r\nX-Five: 5\r\nX-Six: 6\r\nConnection: close, X-One\r\n\
+          Connection: authorization, host,x-two\r\nConnection: no name, x-four\r\n\
+          Connection: , ,x-five\r\nConnection: close,\tx-six\t\r\n\r\n",
     )
     .await
     .unwrap();

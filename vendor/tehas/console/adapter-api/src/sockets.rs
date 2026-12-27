@@ -268,14 +268,21 @@ pub fn serves_agent(port: Port) -> bool {
 }
 
 /// Which socket of the host answers a connection: one of the five caller
-/// sockets, or the agent's own. The socket decides the port set, never
-/// the frame text (10.5). The agent's socket is no [`Socket`] of the
-/// five: a caller dials it by this name, in the folder of the agent's
-/// own, and the host's peer check says who may stand on it.
+/// sockets of the service, the one socket of a child host, or the agent's
+/// own. The socket decides the port set, never the frame text (10.5). The
+/// agent's socket is no [`Socket`] of the five: a caller dials it by this
+/// name, in the folder of the agent's own, and the host's peer check says
+/// who may stand on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Serve {
-    /// One of the five caller sockets.
+    /// One of the five caller sockets of the service.
     Caller(Socket),
+    /// The one socket of a child host, for the command that started it. It
+    /// serves the ports of the service's socket of that name; only its
+    /// longest answer is its own ([`Serve::most`]). A host answers as a
+    /// child by [`crate::serve::answer_child`] alone: a caller that takes
+    /// the service's socket for a child's gets no longer answer from it.
+    Child(Socket),
     /// The agent's socket, in the folder of the agent's own.
     Agent,
 }
@@ -287,20 +294,30 @@ impl From<Socket> for Serve {
 }
 
 impl Serve {
-    /// The socket's file name.
-    pub fn name(self) -> &'static str {
+    /// The row of the socket table this socket is held to; none for the
+    /// agent's, which has a table of its own ([`serves_agent`]).
+    pub fn caller(self) -> Option<Socket> {
         match self {
-            Serve::Caller(socket) => socket.name(),
-            Serve::Agent => AGENT_NAME,
+            Serve::Caller(socket) | Serve::Child(socket) => Some(socket),
+            Serve::Agent => None,
         }
     }
 
+    /// The socket's file name.
+    pub fn name(self) -> &'static str {
+        self.caller().map_or(AGENT_NAME, Socket::name)
+    }
+
     /// The most bytes of one `end` on this socket (10.2). The dispatcher,
-    /// a cycle and the console read whole lists and may ask for a long one;
-    /// the others are answered within one frame, whatever their call names.
+    /// a cycle and the console read whole lists and may ask for a long one.
+    /// So may the command that started a child host, on whichever socket it
+    /// bound: it reads all releases of a project with their texts. The
+    /// others are answered within one frame, whatever their call names.
     pub fn most(self) -> usize {
         match self {
-            Serve::Caller(Socket::Dispatch | Socket::Cycle | Socket::Console) => MAX_END,
+            Serve::Caller(Socket::Dispatch | Socket::Cycle | Socket::Console) | Serve::Child(_) => {
+                MAX_END
+            }
             Serve::Caller(Socket::Mcp | Socket::PluginGate) | Serve::Agent => MAX_FRAME,
         }
     }
@@ -308,9 +325,9 @@ impl Serve {
     /// Whether this socket serves `port`: the table of 10.5 for the
     /// callers, [`serves_agent`] for the agent.
     pub fn serves(self, port: Port) -> bool {
-        match self {
-            Serve::Caller(socket) => serves(socket, port),
-            Serve::Agent => serves_agent(port),
+        match self.caller() {
+            Some(socket) => serves(socket, port),
+            None => serves_agent(port),
         }
     }
 

@@ -25,7 +25,7 @@ use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
 use tehas_ports::{
-    Account, ChangeDigest, ChangeState, CloseReason, Comment, Happened, Mark, Marker,
+    Account, AccountId, ChangeDigest, ChangeState, CloseReason, Comment, Happened, Mark, Marker,
     Step as PortStep, StepPart, TicketKey, TicketState, WorkItem,
 };
 
@@ -254,19 +254,29 @@ impl Cut {
     }
 
     /// Whether the cut's note is on `item`: by its id when GitHub gave one,
-    /// or a comment by `login`, posted since the press began (give or take
-    /// [`CLOCKS_APART`]), with the same text and markers: all a note whose
-    /// answer was lost leaves.
-    pub fn noted(&self, item: &WorkItem, login: &str) -> bool {
+    /// or a comment posted since the press began (give or take
+    /// [`CLOCKS_APART`]) with the same text and markers: all a note whose
+    /// answer was lost leaves. Either way it is `who`'s: where the number of
+    /// its author and that of `who` are both there and not empty, they
+    /// decide. Else the kept id does, and without one the login.
+    pub fn noted(&self, item: &WorkItem, who: Whose<'_>) -> bool {
+        let theirs = |by: Option<&Account>, kept: bool| {
+            let number = by.and_then(|a| a.id.as_ref()).map(AccountId::as_str);
+            match number.filter(|n| !n.is_empty() && !who.account.is_empty()) {
+                Some(n) => n == who.account,
+                None => {
+                    kept || by.is_some_and(|a| a.login.as_str().eq_ignore_ascii_case(who.login))
+                }
+            }
+        };
         item.ticket_comments().items.iter().any(|c| {
-            self.posted.as_deref() == Some(c.id.as_str())
-                || (c
-                    .author
-                    .as_ref()
-                    .is_some_and(|a| a.login.as_str().eq_ignore_ascii_case(login))
-                    && c.created.secs() >= self.at - CLOCKS_APART
-                    && c.body.trim() == self.note.as_deref().unwrap_or("").trim()
-                    && (c.markers == self.markers || c.markers == ticket::uncounted(&self.markers)))
+            let kept = self.posted.as_deref() == Some(c.id.as_str());
+            theirs(c.author.as_ref(), kept)
+                && (kept
+                    || c.created.secs() >= self.at - CLOCKS_APART
+                        && c.body.trim() == self.note.as_deref().unwrap_or("").trim()
+                        && (c.markers == self.markers
+                            || c.markers == ticket::uncounted(&self.markers)))
         })
     }
 

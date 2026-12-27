@@ -286,6 +286,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/events:
     parameters:
       - name: factory
@@ -318,6 +321,9 @@ paths:
         "503":
           description: The read was not ready, or too many live streams
             are open, of the person or of everybody.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/queue:
     parameters:
       - name: factory
@@ -352,6 +358,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
     post:
       operationId: postObeyaFactoryQueue
       summary: Apply a named move in the factory's queue.
@@ -382,6 +391,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/releases:
     parameters:
       - name: factory
@@ -416,6 +428,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/releases/apply:
     parameters:
       - name: factory
@@ -453,6 +468,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/releases/move:
     parameters:
       - name: factory
@@ -490,6 +508,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/releases/plan:
     parameters:
       - name: factory
@@ -523,6 +544,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/releases/prepare:
     parameters:
       - name: factory
@@ -560,6 +584,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/releases/release:
     parameters:
       - name: factory
@@ -597,6 +624,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/report:
     parameters:
       - name: factory
@@ -628,6 +658,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
     post:
       operationId: postObeyaFactoryReport
       summary: File the debug output as an issue.
@@ -656,6 +689,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/skills:
     parameters:
       - name: factory
@@ -687,6 +723,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/ticket/{n}:
     parameters:
       - name: factory
@@ -727,6 +766,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/ticket/{n}/act:
     parameters:
       - name: factory
@@ -813,6 +855,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/ticket/{n}/comment:
     parameters:
       - name: factory
@@ -855,6 +900,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/ticket/{n}/debug:
     parameters:
       - name: factory
@@ -893,6 +941,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/ticket/{n}/entry/{id}:
     parameters:
       - name: factory
@@ -936,6 +987,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/ticket/{n}/session:
     parameters:
       - name: factory
@@ -1018,6 +1072,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/ticket/{n}/withdraw:
     parameters:
       - name: factory
@@ -1058,6 +1115,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/tickets:
     parameters:
       - name: factory
@@ -1092,6 +1152,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/f/{factory}/file:
     parameters:
       - name: factory
@@ -1129,6 +1192,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
   /annex/obeya/serves:
     get:
       operationId: getObeyaServes
@@ -1201,6 +1267,9 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
+        "504":
+          description: The code host did not say in time whether the person may
+            read the factory.
 components:
   securitySchemes:
     senderKey:

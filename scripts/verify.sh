@@ -12,8 +12,9 @@
 #                        (skills/millwright/scripts/test.sh) and the
 #                        signed v2.0.0 release on the settings of
 #                        deploy/README.md, "Obeya from 2.0", and
-#                        this tree after the signed v2.1.0 release on
-#                        its settings, secrets and state
+#                        this tree after the signed v2.1.0 release and
+#                        after the signed v2.2.3 one, with a way back to
+#                        it, on their settings, secrets and state
 #                        (cargo xtask hop)
 #   scripts/verify.sh --changed
 #                        the light check of a pull request: the steps up
@@ -24,8 +25,9 @@
 #                        (cargo xtask changed), and always xtask's, whose
 #                        checks scan the whole tree. The millwright scripts'
 #                        cases and the hops run when the change reaches a
-#                        package they run (millwright; xtask, and for the
-#                        hop from 2.1 industry too) through its normal
+#                        package they run (millwright; xtask, for the
+#                        hops from 2.1 and 2.2 industry too, and for the
+#                        one from 2.2 millwright) through its normal
 #                        dependencies. A change outside crates/ and
 #                        docs/ tests everything. It stops at the first step
 #                        that fails and names on a "note" line what it left
@@ -41,8 +43,8 @@
 # line says so, except under CI, where that fails. Needs cargo with rustfmt
 # and clippy, git and python3. Any other missing tool is a failure, not a
 # skip. Cargo fetches the crates the first time it builds, and the hop steps
-# download the v2.0.0 and v2.1.0 releases the first time they run, keeping
-# them in ~/.cache/tehas-industry-hop by tag: without the network and with
+# download the v2.0.0, v2.1.0 and v2.2.3 releases the first time they run,
+# keeping them in ~/.cache/tehas-industry-hop by tag: without the network and with
 # nothing kept, a step fails and says why. Prints one line per step.
 #
 # Exit: 0 everything passed, 1 a step failed.
@@ -280,13 +282,20 @@ else
     step "the 2.0 release on the guide from 2.0 (cargo xtask hop)" \
       cargo run -q -p xtask --locked -- hop 2.0
   fi
-  # What 2.1 wrote on a host, this tree goes on from, with a private and with
-  # a public repository (tehas-app/tehas-industry#3199). It starts this tree's
-  # industry, which xtask is not built from, and its industry-workshop, which
-  # is of a package xtask is built from.
+  # What 2.1 and 2.2 wrote on a host, this tree goes on from
+  # (tehas-app/tehas-industry#3199), side by side in one run. Both hops start
+  # this tree's industry, which xtask is not built from, and its
+  # industry-workshop, which is of a package xtask is built from. The one from
+  # 2.2 starts its industry-millwright too.
+  hops=()
   if reaches xtask || reaches industry; then
-    step "this tree on the settings and the state of 2.1 (cargo xtask hop)" \
-      cargo run -q -p xtask --locked -- hop 2.1
+    hops=(2.1 2.2)
+  elif reaches millwright; then
+    hops=(2.2)
+  fi
+  if [ "${#hops[@]}" -gt 0 ]; then
+    step "this tree on the settings and the state of ${hops[*]} (cargo xtask hop)" \
+      cargo run -q -p xtask --locked -- hop "${hops[@]}"
   fi
 fi
 if [ "${#left[@]}" -gt 0 ]; then

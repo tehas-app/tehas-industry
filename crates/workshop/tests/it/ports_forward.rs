@@ -236,21 +236,44 @@ impl Board for PassBoard {
 /// except `mark`, and `set_target` where it is told so, which it answers
 /// with one outcome: as the adapter host refuses a person's mark, as GitHub
 /// sets nothing for a person below triage, and as a test makes the App's
-/// mark fail.
+/// mark fail. One that names answers these too, and gives a note's id as
+/// the site reads it.
 pub(crate) struct PassWrites {
     inner: Box<dyn TicketWrites + Send>,
-    said: Outcome,
+    said: Option<Outcome>,
     target_too: bool,
+    names: Option<NoteName>,
 }
+
+/// The id a note the World wrote is read by.
+pub(crate) type NoteName = Box<dyn Fn(CommentId) -> CommentId + Send>;
 
 impl PassWrites {
     /// Over `inner`, with every `mark` answered by `said`.
     pub(crate) fn marking(inner: Box<dyn TicketWrites + Send>, said: Outcome) -> PassWrites {
         PassWrites {
             inner,
-            said,
+            said: Some(said),
             target_too: false,
+            names: None,
         }
+    }
+
+    /// Over `inner`, with the id of each note it writes given by `names`.
+    pub(crate) fn naming(inner: Box<dyn TicketWrites + Send>, names: NoteName) -> PassWrites {
+        PassWrites {
+            inner,
+            said: None,
+            target_too: false,
+            names: Some(names),
+        }
+    }
+
+    fn named(&self, mut posted: Posted<CommentId>) -> Posted<CommentId> {
+        if let Some(names) = &self.names {
+            posted.id = names(posted.id);
+        }
+        posted
     }
 
     /// Over `inner`, as for a person below triage: GitHub drops the label
@@ -259,8 +282,9 @@ impl PassWrites {
     pub(crate) fn below_triage(inner: Box<dyn TicketWrites + Send>) -> PassWrites {
         PassWrites {
             inner,
-            said: Outcome::Forbidden,
+            said: Some(Outcome::Forbidden),
             target_too: true,
+            names: None,
         }
     }
 }
@@ -377,7 +401,8 @@ impl TicketWrites for PassWrites {
         key: &TicketKey,
         step: &Step,
     ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
-        self.inner.apply(key, step)
+        let (applied, posted) = self.inner.apply(key, step);
+        (applied, posted.map(|p| self.named(p)))
     }
     fn prepare(&mut self) -> Result<(), Unprepared> {
         self.inner.prepare()
@@ -388,8 +413,11 @@ impl TicketWrites for PassWrites {
     fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
         self.inner.ensure_mark(spec)
     }
-    fn mark(&mut self, _key: &TicketKey, _mark: &Mark) -> Did {
-        Err(self.said.clone())
+    fn mark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        match &self.said {
+            Some(o) => Err(o.clone()),
+            None => self.inner.mark(key, mark),
+        }
     }
     fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
         self.inner.unmark(key, mark)
@@ -401,7 +429,8 @@ impl TicketWrites for PassWrites {
         self.inner.close_at(key, reason)
     }
     fn note(&mut self, key: &TicketKey, body: &str, markers: &[Marker]) -> Got<Posted<CommentId>> {
-        self.inner.note(key, body, markers)
+        let posted = self.inner.note(key, body, markers)?;
+        Ok(self.named(posted))
     }
     fn file(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>> {
         self.inner.file(new)
@@ -438,8 +467,8 @@ impl TicketWrites for PassWrites {
         self.inner.edit_target(id, edit)
     }
     fn set_target(&mut self, key: &TicketKey, target: Option<&TargetId>) -> Did {
-        if self.target_too {
-            return Err(self.said.clone());
+        if let Some(o) = self.said.as_ref().filter(|_| self.target_too) {
+            return Err(o.clone());
         }
         self.inner.set_target(key, target)
     }

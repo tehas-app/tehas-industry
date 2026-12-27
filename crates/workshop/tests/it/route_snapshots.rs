@@ -15,9 +15,8 @@
 //! answer against a made-up GitHub app, as web.rs does, and the 303s they
 //! give are pinned. The relay's pass-through cases are inline asserts
 //! below, through the Relay server the workshop's relay command runs;
-//! its 400 has no case because none can reach it through hyper, and
-//! `tests/fixtures/README.md` names it, as #2116 does for the gateway's
-//! forwarder.
+//! what it refuses is asserted beside its code, in workshop-sessions, as
+//! `tests/fixtures/README.md` says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -2146,13 +2145,9 @@ fn cases() -> Vec<Case> {
 /// The workshop binary's second HTTP surface: `industry-workshop relay`,
 /// the key-holder in front of the model gateway (main.rs). Its two arms
 /// are a pass-through, so the snapshot pins what the gateway is shown and
-/// what the caller is given back. Its 400, "not a path the gateway can
-/// take", has no case because no request reaches it: hyper's own parser
-/// takes the request apart before the relay sees it, and nothing hyper
-/// admits as a request leaves a target the URI builder cannot make, the
-/// same narrowing as the gateway's forwarder in #2116. workshop-sessions'
-/// own tests/it/relay.rs pins the same server beside the code and stays
-/// as it is.
+/// what the caller is given back. What it refuses, its 400s and its 404,
+/// has its cases in workshop-sessions' own tests/it/relay.rs, which pins
+/// the same server beside the code.
 const GATEWAY_KEY: &str = "gateway-key-not-real";
 
 async fn relay_in_front_of(gateway: &str) -> SocketAddr {

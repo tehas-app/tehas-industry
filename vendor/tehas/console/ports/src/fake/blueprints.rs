@@ -192,7 +192,7 @@ impl Blueprints for Handle {
                 }
             }
             let (blueprints, comments, next, more) =
-                page(s, (after, None), blueprints, comments, bound);
+                page(s, (after, s.touched_from), blueprints, comments, bound);
             let mut delta = BlueprintDelta::new(next);
             delta.blueprints = blueprints;
             delta.comments = comments;

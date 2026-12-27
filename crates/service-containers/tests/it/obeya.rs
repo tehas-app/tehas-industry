@@ -1632,18 +1632,28 @@ fn on_a_host_with_names_the_workshop_and_obeya_must_be_on_them() {
     assert_eq!(names_problems(&o, "example.org").len(), 2);
 }
 
+/// Where the program has the people's address the annexes have a port of their
+/// own, but only once `workshop create` has handed the workshop its sockets:
+/// until then nobody hears that port.
 #[test]
 fn on_a_host_whose_names_match_caddy_gets_obeyas_site() {
-    let w = world();
-    with_names(&w, "tehas");
-    let f = fake();
-    fresh(&f);
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
-    assert!(caddy.contains("http://obeya.tehas {"), "{caddy}");
-    assert!(caddy.contains("path_regexp ^/annex/obeya/"), "{caddy}");
-    let on = SERVED_BY == ServedBy::Program;
-    assert_eq!(caddy.contains("port 811\n"), on, "{caddy}");
+    for handed in [false, true] {
+        let w = world();
+        with_names(&w, "tehas");
+        let f = fake();
+        fresh(&f);
+        if handed {
+            f.made(Service::Workshop, provision::create::ISOLATED);
+            let hands_over = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
+            f.seed(Service::Workshop, hands_over, "[Service]\n");
+        }
+        run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+        let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
+        assert!(caddy.contains("http://obeya.tehas {"), "{caddy}");
+        assert!(caddy.contains("path_regexp ^/annex/obeya/"), "{caddy}");
+        let on = handed && SERVED_BY == ServedBy::Program;
+        assert_eq!(caddy.contains("port 811\n"), on, "{caddy}");
+    }
 }
 
 /// The workshop is asked whom it serves where it answers annexes in this

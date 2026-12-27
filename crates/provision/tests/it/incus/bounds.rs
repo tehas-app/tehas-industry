@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use provision::Output;
 use provision::{
-    BridgeProbe, FakeMachines, Fault, GuestCommand, GuestFile, GuestPath, HostName, HostPath, How,
-    IncusMachines, Keep, Kind, Line, LostAs, MachineName, MachineSpec, Machines, Mode, Nic, Op,
-    Owner, Presence, ProgramName, PutFile, Reach, Run, Secret, Sent, Size, Target, Times,
-    Transport, UserName, Who, times_out,
+    BridgeProbe, FakeMachines, Fault, Force, GuestCommand, GuestFile, GuestPath, HostName,
+    HostPath, How, IncusMachines, Keep, Kind, Line, LostAs, MachineName, MachineSpec, Machines,
+    Mode, Nic, Op, Owner, Presence, ProgramName, PutFile, Reach, Run, Secret, Sent, Size, Target,
+    Times, Transport, UserName, Who, times_out,
 };
 
 /// Never answers a line that holds `wedge`; answers every other one, a
@@ -114,6 +114,19 @@ fn a_run_read_to_a_bound_is_asked_with_the_bound() {
     m.exec(&beta(), &run).unwrap();
     let hows = m.transport().hows.lock().unwrap();
     assert_eq!(hows.last().unwrap().1, How::AskUpTo(within, 1000));
+}
+
+/// The disk and its snapshots go with the machine, which takes minutes. Its
+/// words are kept, so it is asked and not run.
+#[test]
+fn a_delete_is_cut_at_its_own_bound() {
+    let m = Wedged::new(" delete ", 0);
+    let e = m.delete(&beta(), Force::No).unwrap_err();
+    cut_at(&e, Op::Delete, 1800, "a delete");
+    as_the_fake_says(&e, Op::Delete);
+    let hows = m.transport().hows.lock().unwrap();
+    let within = Duration::from_secs(1800);
+    assert_eq!(hows.last().unwrap().1, How::AskWithin(within));
 }
 
 #[test]

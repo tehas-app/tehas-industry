@@ -7,7 +7,6 @@ use settings::envfile::{problems, sets, value_of};
 
 use provision::create::Runner;
 use provision::layout::{Layout, USER};
-use provision::{Install, MachineState as _};
 use service_containers::workshop::{Alone, Stop};
 use std::path::Path;
 
@@ -463,33 +462,20 @@ pub fn renew<R: Runner>(
         ));
     };
     let name = settings::mcp_key_env(factory);
-    // Both are read over industry's own, which would then change nothing.
-    for over in [layer(Some(factory)), layer(Some(settings::MILLWRIGHT))] {
-        if value_of(&read(r, l, &over)?, &name).is_some() {
-            return Err(format!(
-                "{over} sets {name} over the one of industry.env: take it out there first (sudo industry secrets unset {name} --factory {})",
-                over.trim_end_matches(".env")
-            ));
-        }
+    if let Some(over) = mcp_key_over(r, l, factory)? {
+        return Err(format!(
+            "{over} sets {name} over the one of industry.env: take it out there first (sudo industry secrets unset {name} --factory {})",
+            over.trim_end_matches(".env")
+        ));
     }
     // Held to the end: an install at work has read the key it gives.
-    let _lock = provision::lifecycle::change_lock(l, factory).map_err(|e| match e {
+    let begun = provision::lifecycle::begin_again(r, l, factory, &f.tag);
+    let (_lock, there) = begun.map_err(|e| match e {
         settings::Locked::Held(_) => {
             format!("a create or upgrade of {factory} runs: this changed nothing")
         }
         settings::Locked::Failed(e) => e,
     })?;
-    let machine = provision::Target::Factory(
-        provision::MachineName::new(factory).map_err(|e| e.to_string())?,
-    );
-    let there = r.machines().exists(&machine).map_err(|e| e.to_string())?;
-    if there {
-        let begun = match provision::install_read(r, factory)? {
-            Some(Install::Begun(tag) | Install::Done(tag)) => tag,
-            None => f.tag.clone(),
-        };
-        provision::install_write(r, factory, &Install::Begun(begun))?;
-    }
     store(
         r,
         l,
@@ -514,6 +500,22 @@ pub fn renew<R: Runner>(
          after the other"
     ));
     Ok(())
+}
+
+/// The layer that sets the MCP key of `factory` over the one of industry's own:
+/// while there is one, another key in industry's own changes nothing.
+pub(crate) fn mcp_key_over<R: Runner>(
+    r: &R,
+    l: &Layout,
+    factory: &str,
+) -> Result<Option<String>, String> {
+    let name = settings::mcp_key_env(factory);
+    for over in [layer(Some(factory)), layer(Some(settings::MILLWRIGHT))] {
+        if value_of(&read(r, l, &over)?, &name).is_some() {
+            return Ok(Some(over));
+        }
+    }
+    Ok(None)
 }
 
 /// Write `name` as `value` in `layer`, and restart nothing. Where the copy of

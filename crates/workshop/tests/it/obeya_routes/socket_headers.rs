@@ -197,7 +197,7 @@ impl Rig {
 }
 
 fn teammate() -> Person {
-    Person::new("teammate".into(), "tok-teammate".into())
+    person("teammate", "tok-teammate")
 }
 
 /// The window a header names was never one of the chat's.
@@ -528,7 +528,7 @@ async fn an_annex_is_sent_neither_header() {
                 .with_door(door),
         );
         app.view_list_annexes(ViewListAnnexes::of(&settings, &repo));
-        let jules = Person::new("jules".into(), TOKEN.into());
+        let jules = person("jules", TOKEN);
         let id = auth.session_for(jules, now()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
