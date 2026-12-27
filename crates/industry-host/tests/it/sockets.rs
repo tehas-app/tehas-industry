@@ -1,0 +1,279 @@
+//! A host whose workshop is not handed its sockets, at the settings check that
+//! an upgrade asks before it changes anything, and at `init`.
+
+use std::path::PathBuf;
+
+use industry_host::init::{Outcome, Stop, run};
+use industry_host::{LAST_2_3, Never, workshop_refused};
+use provision::layout::Layout;
+use provision::{Call, Ended, FakeMachines, Fault, Op, Presence, Ran, Refusal, Said, Service};
+use provision::{Target, Times};
+
+use crate::common::Host;
+use crate::host_init::ready;
+use crate::host_settings::answers;
+
+const ON: Target = Target::Service(Service::Workshop);
+const HANDS_OVER: &str = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
+const START: &str = "sudo incus start industry-workshop";
+
+/// A host with names and a [workshop].
+fn with_workshop() -> (testing::TestDir, Layout, Host) {
+    let (r, l, h) = ready();
+    let at = l.settings().join("industry.toml");
+    let had = std::fs::read_to_string(&at).unwrap();
+    let workshop = "[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+        model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+    std::fs::write(at, format!("{had}\n{workshop}")).unwrap();
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), env).unwrap();
+    (r, l, h)
+}
+
+/// The container runs, and the question for the drop-in ends as `ended` says,
+/// with `said` as its words.
+fn asked(port: &FakeMachines, ended: Ended, said: &'static str) {
+    port.machine(&ON, Presence::Running);
+    port.guest(move |_, run, _, _| {
+        let args = run.cmd.args();
+        (args == ["-e", HANDS_OVER]).then(|| Ran {
+            ended,
+            stdout: Vec::new(),
+            said: said.to_owned(),
+        })
+    });
+}
+
+fn handed(port: &FakeMachines) {
+    asked(port, Ended::Exit(0), "");
+}
+
+fn unhandled(port: &FakeMachines) {
+    asked(port, Ended::Exit(1), "");
+}
+
+/// The program that the upgrade of an older release unpacked.
+fn unpacked(l: &Layout) -> PathBuf {
+    let at = l.upgrade().join("release/new/x/bin");
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(at.join("industry"), "").unwrap();
+    at.join("industry")
+}
+
+/// What the check of an upgrade says on `h`, whose program in place is of the
+/// release `is`. It asks and changes nothing.
+fn check(l: &Layout, h: &Host, is: &str) -> Option<String> {
+    h.answer_containing("industry version", 0, &format!("{is}\n"));
+    let s = settings::load(&l.settings()).unwrap();
+    let said = workshop_refused(h, l, &s, &unpacked(l));
+    let fetches = |c: &Call| matches!(c, Call::Exec(_, run, _) if run.cmd.program() == "sh");
+    let calls = h.port().calls();
+    assert!(calls.iter().all(|c| c.is_read() || matches!(c, Call::Exec(..))));
+    if said.is_some() {
+        assert!(!calls.iter().any(fetches), "it fetches nothing: {calls:#?}");
+    }
+    said
+}
+
+/// A host of 2.2, 2.1 or 2.0 goes to this release through 2.3, by its exact
+/// tag; one that has a 2.3 already runs its `create`.
+#[test]
+fn an_upgrade_of_a_host_without_the_sockets_names_the_way() {
+    let through = format!("sudo industry upgrade --version {LAST_2_3}");
+    let create = "sudo industry workshop create";
+    for (is, way) in [
+        ("v2.0.0", through.as_str()),
+        ("v2.1.0", &through),
+        ("v2.2.3", &through),
+        ("v2.3.0-alpha.1", &through),
+        (LAST_2_3, create),
+        ("v2.3.0", create),
+        ("v2.3.1", create),
+        ("v2.4.0", create),
+    ] {
+        let (_r, l, h) = with_workshop();
+        unhandled(h.port());
+        let want = format!(
+            "the workshop: it is not handed its sockets, without which this release answers \
+             nobody. Nothing was changed: first run {way}, then run the upgrade again"
+        );
+        assert_eq!(check(&l, &h, is), Some(want), "{is}");
+    }
+}
+
+/// Where the release in place cannot be read there is no way to name, and the
+/// upgrade stops all the same.
+#[test]
+fn a_release_in_place_that_cannot_be_read_stops_the_upgrade() {
+    for (code, says) in [(1, "v2.3.0"), (0, "industry"), (0, "")] {
+        let (_r, l, h) = with_workshop();
+        unhandled(h.port());
+        h.answer_containing("industry version", code, says);
+        let s = settings::load(&l.settings()).unwrap();
+        let why = workshop_refused(&h, &l, &s, &unpacked(&l)).expect("it stops");
+        for words in [
+            "and the release in place cannot be read: ",
+            "Nothing was changed: first see that ",
+            "/usr/local/bin/industry version prints a release, then run the upgrade again",
+        ] {
+            assert!(why.contains(words), "{why}");
+        }
+        assert!(!why.contains('\n') && !why.contains("--version"), "{why}");
+    }
+}
+
+/// No answer is no yes: a question that fails, one whose answer is somebody
+/// else's, and a host that does not say what it has. A container that is
+/// stopped is said to be, with its start in the project of the run.
+#[test]
+fn an_upgrade_that_gets_no_answer_of_the_sockets_stops() {
+    let refused = || Fault::Refused(Refusal::Invalid, Said::new("no\nanswer"));
+    let faults: [fn(&FakeMachines); 5] = [
+        |port| asked(port, Ended::Signal, ""),
+        |port| asked(port, Ended::Exit(1), "Error: no answer"),
+        |port| asked(port, Ended::Exit(127), ""),
+        |port| handed(port),
+        |port| handed(port),
+    ];
+    for (i, set) in faults.into_iter().enumerate() {
+        let (_r, l, h) = with_workshop();
+        set(h.port());
+        if let Some(op) = [None, None, None, Some(Op::Exec), Some(Op::State)][i] {
+            h.port().fail(op, Times::Always, refused());
+        }
+        let why = check(&l, &h, "v2.3.0").unwrap_or_else(|| panic!("{i}: it goes on"));
+        assert!(
+            why.starts_with("the workshop: its container does not say whether it is handed"),
+            "{why}"
+        );
+        let ends = ". Nothing was changed: first see with sudo incus list industry-workshop that \
+                    it runs, then run the upgrade again";
+        assert!(why.ends_with(ends) && !why.contains('\n'), "{why}");
+    }
+    for project in [None, Some("shop")] {
+        let (_r, l, h) = with_workshop();
+        h.port().machine(&ON, Presence::Stopped);
+        let mut start = START.to_owned();
+        if let Some(name) = project {
+            h.on_project(name);
+            start = format!("sudo incus --project {name} start industry-workshop");
+        }
+        let want = format!(
+            "the workshop: its container is stopped, so it cannot be asked whether it is handed \
+             its sockets. Nothing was changed: first start it with {start}, then run the upgrade \
+             again"
+        );
+        assert_eq!(check(&l, &h, "v2.2.3"), Some(want));
+    }
+}
+
+/// A host whose workshop has its sockets goes on, whichever release asks, and
+/// is asked for nftables next. So does one that has no container yet, one
+/// without a [workshop], and a person's own check, which asks nothing.
+#[test]
+fn an_upgrade_of_a_host_with_the_sockets_or_without_a_workshop_goes_on() {
+    for is in ["v2.3.0", "v2.3.1", "v2.4.0", "v2.2.3"] {
+        let (_r, l, h) = with_workshop();
+        handed(h.port());
+        assert_eq!(check(&l, &h, is), None, "{is}");
+        let calls = h.port().calls();
+        let nftables = |c: &Call| {
+            matches!(c, Call::Exec(_, run, _)
+                if run.cmd.args().iter().any(|a| a.contains("nftables")))
+        };
+        assert!(calls.iter().any(nftables), "{calls:#?}");
+    }
+    let (_r, l, h) = with_workshop();
+    h.port().machine(&ON, Presence::Missing);
+    assert_eq!(check(&l, &h, "v2.2.3"), None, "no container yet");
+
+    let (_r, l, h) = with_workshop();
+    unhandled(h.port());
+    let mut s = settings::load(&l.settings()).unwrap();
+    let place = l.bin().join("industry");
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(&place, "").unwrap();
+    assert_eq!(workshop_refused(&h, &l, &s, &place), None, "a person's");
+    s.workshop = None;
+    assert_eq!(workshop_refused(&h, &l, &s, &unpacked(&l)), None);
+    assert_eq!(h.port().calls(), []);
+}
+
+/// An `init` on `h`, whose program in place is of 2.4, what it said, and whether
+/// it wrote names for Caddy.
+fn init(l: &Layout, h: &Host) -> (Result<Outcome, Stop>, Vec<String>, bool) {
+    let secrets = "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\n\
+        INDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+        INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n\
+        INDUSTRY_GATEWAY_KEY_MILLWRIGHT=value-of-millwright-0123456789abcd\n";
+    h.answer("systemd-creds decrypt", 0, secrets);
+    h.answer_containing("industry version", 0, "v2.4.0\n");
+    let mut a = answers();
+    a.names = Some("tehas".to_owned());
+    let mut said = Vec::new();
+    let done = run(h, l, None, Some(a), &mut Never, &mut |line: &str| {
+        said.push(line.to_owned());
+    });
+    let names = l.root.join("etc/caddy/Caddyfile").exists();
+    assert_eq!(h.count("systemctl restart caddy") > 0, names);
+    (done, said, names)
+}
+
+/// `init` writes no names where the workshop is not handed its sockets, or
+/// nobody can tell: it says what comes first, starts the host's units all the
+/// same, and does not end well. The settings' own project is the one it asks.
+#[test]
+fn init_writes_no_names_for_a_workshop_without_its_sockets() {
+    let cases: [(fn(&FakeMachines), &str); 3] = [
+        (unhandled, "first run sudo industry workshop create"),
+        (
+            |port| asked(port, Ended::Signal, ""),
+            "first see with sudo incus list industry-workshop that it runs",
+        ),
+        (
+            |port| {
+                port.machine(&ON, Presence::Stopped);
+            },
+            "first start it with sudo incus start industry-workshop",
+        ),
+    ];
+    for elsewhere in [false, true] {
+        for (set, way) in cases {
+            let (_r, l, h) = with_workshop();
+            if elsewhere {
+                handed(h.port());
+                set(h.elsewhere());
+            } else {
+                set(h.port());
+            }
+            let (done, said, names) = init(&l, &h);
+            assert!(!names, "{way}: {said:#?}");
+            let ends =
+                format!("Caddy's names were not written: {way}, then run sudo industry init again");
+            let told = said.iter().filter(|line| line.ends_with(&ends)).count();
+            assert_eq!(told, 1, "{said:#?}");
+            let Err(Stop::Failed(why)) = done else {
+                panic!("{way}: {done:?}");
+            };
+            assert!(why.starts_with("all but Caddy's names is done"), "{why}");
+            assert!(h.count("systemctl enable --now") > 0, "{way}");
+        }
+    }
+}
+
+/// It writes them where the workshop has its sockets, and on a new host, which
+/// has no container yet.
+#[test]
+fn init_writes_the_names_of_a_new_host_and_of_a_whole_one() {
+    let sets: [fn(&FakeMachines); 2] = [handed, |port| {
+        port.machine(&ON, Presence::Missing);
+    }];
+    for set in sets {
+        let (_r, l, h) = with_workshop();
+        set(h.port());
+        let (done, said, names) = init(&l, &h);
+        assert_eq!(done.unwrap(), Outcome::Done, "{said:#?}");
+        assert!(names, "{said:#?}");
+        assert!(!said.iter().any(|line| line.contains("sockets")), "{said:#?}");
+    }
+}

@@ -190,6 +190,40 @@ fn an_apply_stops_what_the_settings_no_longer_run() {
     }
 }
 
+/// The names that such an apply writes are those of a workshop with its sockets:
+/// one without them stops first, and where nobody can tell nothing changes. On a
+/// host with no names nothing is asked.
+#[test]
+fn an_apply_that_writes_the_names_stops_a_workshop_without_its_sockets_first() {
+    let question = "test -e /etc/systemd/system/industry-workshop.service.d/interface.conf";
+    let stops = "systemctl stop industry-workshop.service";
+    for (names, code, words) in [(true, 1, ""), (true, 1, "no answer"), (false, 1, "")] {
+        let h = host(taken_out);
+        h.f.running(Service::Workshop);
+        h.f.answer_error(&[question], code, "", words);
+        h.f.answer(&["test ! -e"], 1, "");
+        let answers = Answers {
+            settings_url: "https://git.example.org/acme/settings".to_owned(),
+            settings_dir: None,
+            names: names.then(|| "tehas".to_owned()),
+        };
+        provision::layout::save(&h.l, &answers).unwrap();
+        let (from, was) = (h.f.ran().len(), caddyfile(&h.l));
+        let loaded = loaded(&h.l, &h.d);
+        let done =
+            service_containers::annex_gone(&h.f, &h.l, &held(&h.l), &loaded, &mut |_| ());
+        let ran = h.f.ran().split_off(from);
+        let what = format!("{names} {words:?}: {ran:#?}");
+        assert_eq!(done.is_ok(), words.is_empty(), "{what}");
+        if done.is_err() {
+            assert!(ran.is_empty() && caddyfile(&h.l) == was, "{what}");
+        } else {
+            assert_eq!(ran[0].ends_with(stops), names, "{what}");
+            assert_eq!(ran.iter().any(|l| l.ends_with(stops)), names, "{what}");
+        }
+    }
+}
+
 /// Which containers there are of annexes is asked only when a record names one
 /// that is not to run. A host that never had one, with none in its settings,
 /// is asked nothing at all.

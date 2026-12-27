@@ -333,3 +333,44 @@ fn an_obeya_of_no_factory_that_still_runs_is_told_of() {
     assert_eq!(did.said.iter().find(told), None);
     assert_eq!(doctor(&state, &w), None);
 }
+
+/// An apply on a workshop that is not handed its sockets stops it before it
+/// changes anything else, and says so in one line. One that gets no answer
+/// changes nothing.
+#[test]
+fn an_apply_stops_a_workshop_without_its_sockets_first() {
+    let (w, mut state) = upgraded();
+    state.files.remove(&GuestPath::new(HANDS_OVER).unwrap());
+    let was = tree(&w.l.root);
+    let mut at = state.clone();
+    let did = apply(&mut at, &w, &Ends::No);
+    let stop = format!("systemctl stop {WORKSHOP}");
+    let first = &did.cuts[0];
+    assert!(
+        matches!(first, Cut::Command(0, line) if line.ends_with(&stop)),
+        "{first:?} comes first"
+    );
+    let told = did.said.iter().filter(|l| *l == super::super::doors::TOLD);
+    assert_eq!(told.count(), 1, "{:#?}", did.said);
+    assert_eq!(at.shop, Shop::Down);
+
+    put_back(&w.l.root, &was);
+    let mut calls = Vec::new();
+    let (done, _) = acts(&mut state.clone(), &w, None, |f| {
+        f.port().guest(|t, run, _, _| {
+            let ours = exec_text(t, run).ends_with(&format!("test -e {HANDS_OVER}"));
+            ours.then(|| Ran {
+                ended: Ended::Exit(1),
+                stdout: Vec::new(),
+                said: "Error: no answer".to_owned(),
+            })
+        });
+        let done = applies(f, &w.l, (&w.repo, &w.secrets), &mut |_| ());
+        calls = f.port().calls();
+        done
+    });
+    let why = done.unwrap_err();
+    assert!(why.contains("The workshop was not changed"), "{why}");
+    let changed: Vec<_> = calls.iter().map(shown).filter(|c| !c.0).collect();
+    assert!(changed.is_empty(), "{changed:#?}");
+}

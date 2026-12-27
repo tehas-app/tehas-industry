@@ -19,6 +19,7 @@ use service_containers::workshop::{
 use sha2::Digest as _;
 
 mod annex_key;
+mod doors;
 
 use crate::common::Fake;
 use crate::common::fake::{exec_text, shown};
@@ -310,6 +311,7 @@ fn does(s: &mut State, line: &str, args: &[String], program: &str) -> Option<boo
         ("test", ["-e", path]) if path.contains("systemd/system") || path.ends_with(".applied") => {
             s.has(path)
         }
+        ("test", ["!", "-e", path]) => !s.has(path),
         ("systemctl", ["is-active", .., PEOPLE]) => s.held,
         ("systemctl", ["is-active", .., WORKSHOP]) => s.shop != Shop::Down,
         ("systemctl", all) => {
