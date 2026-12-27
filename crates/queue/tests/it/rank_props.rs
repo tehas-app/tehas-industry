@@ -7,7 +7,9 @@ use proptest::collection::{btree_map, btree_set, vec};
 use proptest::prelude::*;
 use proptest::sample::select;
 use queue::milestone::Version;
-use queue::{MOST, Order, Picked, Pin, State, Unnamed, View, awaiting, meets, places, rank};
+use queue::{
+    By, Hard, MOST, Order, Picked, Pin, State, Unnamed, View, awaiting, meets, places, rank,
+};
 
 use crate::graph::walk;
 use crate::rank_before;
@@ -76,14 +78,17 @@ impl Asked {
         all
     }
 
-    /// Who waits on whom.
+    /// Who waits on whom, and each epic on its parts.
     fn waits(&self) -> Vec<(u64, u64)> {
         let on = |n: u64| match self.view.state(n) {
             Some(State::Waits(on)) => on.clone(),
             _ => Vec::new(),
         };
+        let epics = self.view.epics.iter();
+        let parts = epics.flat_map(|(&e, epic)| epic.parts.iter().map(move |p| (e, p.issue)));
         ISSUES
             .flat_map(|n| on(n).into_iter().map(move |on| (n, on)))
+            .chain(parts)
             .collect()
     }
 
@@ -160,7 +165,7 @@ impl Asked {
 fn state() -> impl Strategy<Value = State> {
     prop_oneof![
         6 => Just(State::CanStart),
-        2 => vec(1..=UNKNOWN, 1..3).prop_map(State::Waits),
+        2 => vec(prop_oneof![4 => 1..=UNKNOWN, 1 => EPICS], 1..3).prop_map(State::Waits),
         1 => Just(State::Running),
         1 => select(vec![
             State::Planning,
@@ -401,6 +406,47 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(fixed())]
+
+    /// Where nothing waits on an epic, following epics adds nothing. Else it
+    /// adds the list of each epic that is reached, and of no other.
+    #[test]
+    fn an_epic_s_list_is_an_edge_only_when_something_waits_on_it(a in asked()) {
+        let edge = |(from, on)| Hard { from, on, by: By::UnknownLink };
+        let waits = a.waits().into_iter().filter(|(from, _)| ISSUES.contains(from));
+        let waits: Vec<Hard> = waits.map(edge).collect();
+        let reached = |e: &u64| waits.iter().any(|w| w.on == *e);
+        let want: BTreeSet<Hard> = a
+            .waits()
+            .into_iter()
+            .filter(|(from, _)| reached(from) && !ISSUES.contains(from))
+            .map(|(from, on)| Hard { from, on, by: By::Part })
+            .chain(waits.iter().copied())
+            .collect();
+        let got: BTreeSet<Hard> = a.view.follow_epics(waits.clone()).into_iter().collect();
+        prop_assert_eq!(got, want);
+    }
+}
+
+/// An issue under the epic that did not read holds as its parts do, and an
+/// epic under an epic is followed too.
+#[test]
+fn what_did_not_read_under_an_epic_is_an_edge() {
+    let mut v = view(vec![(21, vec![(6, State::CanStart)])], vec![]);
+    v.unread = [(7, Some(21)), (8, None), (21, Some(22))].into();
+    let wait = |from, on, by| Hard { from, on, by };
+    let edges = vec![wait(1, 22, By::Marker)];
+    let got: BTreeSet<Hard> = v.follow_epics(edges).into_iter().collect();
+    let want = [
+        wait(1, 22, By::Marker),
+        wait(22, 21, By::Part),
+        wait(21, 6, By::Part),
+        wait(21, 7, By::Part),
+    ];
+    assert_eq!(got, want.into());
+}
+
 /// Ranks loose issues in the order they are given, with these pins.
 fn ranked(pins: &[u64], lanes: u32, v: &View, loose: &[u64]) -> Vec<u64> {
     let order = Order {
@@ -429,6 +475,42 @@ fn a_blocker_at_the_bottom_is_ranked_where_what_waits_on_it_stands() {
         vec![(1, Free), (2, on(7)), (3, Free), (4, on(5)), (5, Free)],
     );
     assert_eq!(ranked(&[2], 1, &v, &[1, 2, 3, 4, 5]), [5, 6, 1, 3]);
+}
+
+#[test]
+fn the_parts_of_an_epic_are_ranked_where_what_waits_on_it_stands() {
+    use State::CanStart as Free;
+    let v = view(
+        vec![(20, vec![(1, Free)]), (21, vec![(6, Free), (7, Free)])],
+        vec![(5, on(21)), (3, Free)],
+    );
+    assert_eq!(ranked(&[5], 1, &v, &[5, 3]), [6, 7, 1, 3]);
+}
+
+/// The lists of epics take from no queue what it had: over the limit with
+/// them, the edges alone still say who comes first.
+#[test]
+fn epics_that_pass_the_limit_are_not_followed() {
+    use State::CanStart as Free;
+    let waits = vec![(1, on(9000)), (2, on(4)), (3, Free), (4, Free)];
+    let parts = |n: u64| (1000..1000 + n).map(|p| (p, State::NeedsApproval));
+    let rest = MOST as u64 - 4;
+    let v = |n: u64| {
+        let parts = parts(n - 1).chain([(8000, Free)]).collect();
+        view(vec![(9000, parts)], waits.clone())
+    };
+    // #1, #2, #4 and the epic, and so many parts: at the limit both blockers
+    // go first, and one part more takes only the epic's away.
+    let order = Order {
+        priority: vec![Pin::Issue(3)],
+        epics: vec![],
+        loose: vec![1, 2, 4],
+    };
+    let places = |n| places(&order, &v(n));
+    let at = places(rest);
+    assert!(at[&8000] < at[&1] && at[&4] < at[&2]);
+    let over = places(rest + 1);
+    assert!(over[&8000] > over[&1] && over[&4] < over[&2]);
 }
 
 #[test]

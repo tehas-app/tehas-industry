@@ -159,6 +159,31 @@ impl View {
             .collect()
     }
 
+    /// `edges`, and one from each epic that they wait on to each open issue
+    /// under it: its parts, and those that name it and did not read. An issue
+    /// that waits on an epic waits until all of these close, and the epic is
+    /// no item that could say so. An epic that nothing waits on gets none.
+    pub fn follow_epics(&self, mut edges: Vec<Hard>) -> Vec<Hard> {
+        let mut followed = BTreeSet::new();
+        let mut at = 0;
+        // The edges that this adds are gone through too: a part can be an
+        // epic itself.
+        while let Some(epic) = edges.get(at).map(|e| e.on) {
+            at += 1;
+            if !followed.insert(epic) {
+                continue;
+            }
+            let unread = self.unread.iter().filter(|(_, of)| **of == Some(epic));
+            let under = self.parts(epic).map(|i| i.issue);
+            edges.extend(under.chain(unread.map(|(&n, _)| n)).map(|on| Hard {
+                from: epic,
+                on,
+                by: By::Part,
+            }));
+        }
+        edges
+    }
+
     fn parts(&self, epic: u64) -> impl Iterator<Item = &Item> {
         self.epics.get(&epic).into_iter().flat_map(|e| &e.parts)
     }
@@ -397,7 +422,7 @@ pub struct Standing {
     /// The best place among its own and those of all that wait on it,
     /// directly or through others.
     pub best: u32,
-    /// How many issues it waits on, directly or through others.
+    /// How many issues it waits on, directly or through others, epics too.
     pub waits_on: u32,
     /// Its place in the order, counted from 0, as if every issue could start.
     pub own: u32,
@@ -406,10 +431,12 @@ pub struct Standing {
 /// Where each open issue stands, whether it can start or not. The order is
 /// read as [`rank`] reads it: the Priority pins, then the epics' parts and
 /// the loose issues in release order. An issue the order lacks comes after
-/// those, the lowest number first. An epic has no place, only its parts have.
+/// those, the lowest number first. An epic has no place, only its parts have:
+/// what waits on the epic waits on each of them ([`View::follow_epics`]).
 ///
-/// When more issues wait or are waited on than the graph takes
-/// ([`crate::MOST`]), nobody inherits: each stands at its own place.
+/// When the epics' parts make it more issues than the graph takes
+/// ([`crate::MOST`]), epics are not followed. When more wait or are waited on
+/// without them, nobody inherits: each stands at its own place.
 pub fn places(order: &Order, view: &View) -> BTreeMap<u64, Standing> {
     let order = &view.by_release(order);
     let pinned = order.priority.iter().flat_map(|pin| match *pin {
@@ -430,7 +457,10 @@ pub fn places(order: &Order, view: &View) -> BTreeMap<u64, Standing> {
             next - 1
         });
     }
-    let holds = Holds::build(&view.waits()).ok();
+    let waits = view.waits();
+    let holds = Holds::build(&view.follow_epics(waits.clone()))
+        .or_else(|_| Holds::build(&waits))
+        .ok();
     let best = holds.as_ref().map(|h| h.inherited(&own));
     own.into_iter()
         .map(|(n, own)| {

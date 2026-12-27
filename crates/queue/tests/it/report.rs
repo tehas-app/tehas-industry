@@ -294,6 +294,31 @@ fn of_view(view: &View, edges: &[Hard]) -> Report {
     report("shop", TWELVE, &BTreeSet::new(), plan)
 }
 
+/// A part that needs approval holds what waits on its epic, and nobody when
+/// nothing does: an epic itself is not held up.
+#[test]
+fn an_approval_under_an_epic_holds_what_waits_on_the_epic() {
+    let part = (10, vec![(11, State::NeedsApproval), (12, State::CanStart)]);
+    let queue = view(vec![part], vec![(5, State::Waits(vec![10]))]);
+    let r = of_view(&queue, &queue.follow_epics(by(By::Marker, &[(5, 10)])));
+    assert_eq!(r.verdict, Verdict::DeadEnds);
+    let roots: Vec<(u64, &[u64])> = r.roots.iter().map(|r| (r.issue, &r.holds[..])).collect();
+    assert_eq!(roots, [(11, &[5][..])]);
+
+    let alone = of_view(&queue, &by(By::Part, &[(10, 11), (10, 12)]));
+    assert_eq!(alone.verdict, Verdict::Moving);
+}
+
+#[test]
+fn a_cycle_through_an_epic_names_no_epic_behind_it() {
+    let edges = [
+        by(By::Part, &[(10, 11), (20, 11)]),
+        by(By::PersonLink, &[(11, 10), (5, 20)]),
+    ];
+    let r = of(&edges.concat(), &BTreeMap::new());
+    assert_eq!(r.cycles[0].holds, [5]);
+}
+
 /// Every state in which an issue has started.
 fn at_work() -> Vec<State> {
     vec![

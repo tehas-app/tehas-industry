@@ -261,6 +261,7 @@ fn writer(by: By) -> &'static str {
         By::PersonLink => "a person's link",
         By::AppLink => "industry's link",
         By::UnknownLink => "a link of an unknown author",
+        By::Part => "the epic's own list",
     }
 }
 

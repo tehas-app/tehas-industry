@@ -95,6 +95,10 @@ pub enum By {
     /// A link whose writer was not read. It counts as a person's (AGENTS.md
     /// rule 2).
     UnknownLink,
+    /// An epic's own list: `from` is an epic, which is open until its part
+    /// `on` closes. It is no link, so nobody takes it away
+    /// ([`crate::View::follow_epics`]).
+    Part,
 }
 
 /// A hard edge: `from` waits on `on`, an open issue. A closed one holds

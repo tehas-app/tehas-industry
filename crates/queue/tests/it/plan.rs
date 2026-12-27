@@ -41,8 +41,15 @@ fn pair(from: u64, on: u64) -> Pair {
 
 /// The edges that `p` leaves.
 fn left(edges: &[Hard], p: &Plan) -> Vec<Hard> {
-    let stays = |e: &&Hard| !p.take_back.contains(&pair(e.from, e.on));
+    let back = |e: &Hard| e.by == By::AppLink && p.take_back.contains(&pair(e.from, e.on));
+    let stays = |e: &&Hard| !back(e);
     edges.iter().filter(stays).copied().collect()
+}
+
+/// The numbers that have a list of parts.
+fn epics(edges: &[Hard]) -> BTreeSet<u64> {
+    let parts = edges.iter().filter(|e| e.by == By::Part);
+    parts.map(|e| e.from).collect()
 }
 
 fn pairs(edges: &[Hard]) -> Vec<(u64, u64)> {
@@ -86,6 +93,38 @@ fn of_two_cycles_as_short_the_one_through_the_lowest_issue_is_asked() {
         by: vec![By::Marker],
     };
     assert_eq!(plan(&edges, &FREE).unwrap().asks, [ask]);
+}
+
+/// Part 11 is linked as blocked by its own epic. "#10 waits on #11" is no
+/// link, so to ask for that one would ask for what nobody can do.
+#[test]
+fn the_edge_to_cut_is_no_list_of_an_epic_while_there_is_another() {
+    let mut edges = by(By::Part, &[(10, 11), (10, 12)]);
+    edges.extend(by(By::PersonLink, &[(11, 10)]));
+    let p = plan(&edges, &FREE).unwrap();
+    assert_eq!(p.asks[0].cut, pair(11, 10));
+    assert_eq!(p.asks[0].by, [By::PersonLink]);
+    // Without the link the list still stands, so the link is not the one.
+    edges.extend(by(By::PersonLink, &[(10, 11)]));
+    assert_eq!(plan(&edges, &FREE).unwrap().asks[0].cut, pair(11, 10));
+    // Two epics that list each other: there is nothing else.
+    let p = plan(&by(By::Part, &[(10, 11), (11, 10)]), &FREE).unwrap();
+    assert_eq!(p.asks[0].cut, pair(10, 11));
+    assert_eq!(p.asks[0].by, [By::Part]);
+}
+
+#[test]
+fn a_link_of_the_app_beside_an_epic_s_list_is_taken_back() {
+    let mut edges = by(By::Part, &[(10, 11)]);
+    edges.extend(by(By::AppLink, &[(10, 11)]));
+    edges.extend(by(By::Marker, &[(5, 10)]));
+    let p = plan(&edges, &[(11, Why::Person)].into()).unwrap();
+    assert_eq!(p.take_back, [pair(10, 11)]);
+    assert_eq!(
+        p.roots[0].holds,
+        [5],
+        "the list still holds, and names no epic"
+    );
 }
 
 #[test]
@@ -145,15 +184,18 @@ proptest! {
         let p = plan(&edges, &held).unwrap();
         let others: BTreeSet<Pair> = edges
             .iter()
-            .filter(|e| e.by != By::AppLink)
+            .filter(|e| !matches!(e.by, By::AppLink | By::Part))
             .map(|e| pair(e.from, e.on))
             .collect();
-        let all: BTreeSet<Pair> = edges.iter().map(|e| pair(e.from, e.on)).collect();
+        let links = edges.iter().filter(|e| e.by == By::AppLink);
+        let all: BTreeSet<Pair> = links.map(|e| pair(e.from, e.on)).collect();
         let want: Vec<Pair> = all.difference(&others).copied().collect();
         prop_assert_eq!(&p.take_back, &want);
         let after = plan(&left(&edges, &p), &held).unwrap();
         for step in after.asks.iter().flat_map(|a| a.cycle.windows(2)) {
-            prop_assert!(others.contains(&pair(step[0], step[1])), "{:?}", step);
+            let step = pair(step[0], step[1]);
+            let part = edges.iter().any(|e| e.by == By::Part && pair(e.from, e.on) == step);
+            prop_assert!(part || others.contains(&step), "{:?}", step);
         }
     }
 
@@ -187,8 +229,14 @@ proptest! {
             asked.insert(group.clone());
             let shortest = group.iter().filter_map(|&n| round(&ways, n)).min();
             prop_assert_eq!(Some(steps.len()), shortest, "{:?}", a);
-            let widest = steps.iter().filter_map(|(from, on)| on.checked_sub(*from)).max();
-            prop_assert_eq!(a.cut.on.checked_sub(a.cut.from), widest, "{:?}", a);
+            // No edge of an epic's list while there is another, and of the
+            // rest the widest that goes up.
+            let listed = |from: u64, on: u64| {
+                left.iter().any(|e| e.by == By::Part && pair(e.from, e.on) == pair(from, on))
+            };
+            let value = |from: u64, on: u64| (!listed(from, on), from <= on, from.abs_diff(on));
+            let best = steps.iter().map(|&(from, on)| value(from, on)).max();
+            prop_assert_eq!(Some(value(a.cut.from, a.cut.on)), best, "{:?}", a);
             let wrote: BTreeSet<By> = left
                 .iter()
                 .filter(|e| pair(e.from, e.on) == a.cut)
@@ -236,7 +284,13 @@ proptest! {
         let p = plan(&edges, &held).unwrap();
         let ways = pairs(&left(&edges, &p));
         let issues = (0..N).map(number).chain([1]);
+        let epics: BTreeSet<u64> = epics(&edges);
         for n in issues.clone() {
+            if epics.contains(&n) {
+                let own = held.contains_key(&n).then(|| vec![Until::Root(n)]);
+                prop_assert_eq!(p.dead_ends.get(&n), own.as_ref(), "epic #{}", n);
+                continue;
+            }
             let on = walk(&ways, n);
             let mut want: Vec<Until> = held
                 .keys()
@@ -252,7 +306,9 @@ proptest! {
         let roots: BTreeMap<u64, Why> = p.roots.iter().map(|r| (r.issue, r.why)).collect();
         prop_assert_eq!(roots, held);
         for r in &p.roots {
-            let waits = |n: &u64| *n != r.issue && walk(&ways, *n).contains(&r.issue);
+            let waits = |n: &u64| {
+                *n != r.issue && !epics.contains(n) && walk(&ways, *n).contains(&r.issue)
+            };
             let want: BTreeSet<u64> = issues.clone().filter(waits).collect();
             prop_assert_eq!(&r.holds, &want.into_iter().collect::<Vec<_>>());
         }

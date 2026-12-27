@@ -44,7 +44,8 @@ pub struct Ask {
     pub cycle: Vec<u64>,
     /// The edge to cut: of those in the cycle where a lower number waits on a
     /// higher one, the widest. Later issues mostly build on earlier ones, so
-    /// it is most often the odd one.
+    /// it is most often the odd one. An epic's list is no link that a person
+    /// could cut, so it is one only when the cycle has nothing else.
     pub cut: Pair,
     /// Who wrote that edge, each once.
     pub by: Vec<By>,
@@ -55,7 +56,8 @@ pub struct Ask {
 pub struct Root {
     pub issue: u64,
     pub why: Why,
-    /// All that wait on it, directly or through others, sorted.
+    /// All issues that wait on it, directly or through others, sorted. An
+    /// epic is none of them.
     pub holds: Vec<u64>,
 }
 
@@ -80,7 +82,7 @@ pub struct Plan {
     /// The held issues, by number.
     pub roots: Vec<Root>,
     /// Each issue that only a person can free, a held one too, and what it
-    /// waits for. An issue that is not here may still wait on open work.
+    /// waits for. An epic is not here for its parts. An issue that is not here may still wait on open work.
     pub dead_ends: BTreeMap<u64, Vec<Until>>,
 }
 
@@ -104,11 +106,13 @@ pub fn plan(
     }
     let mut take_back = Vec::new();
     stay.retain(|&pair, by| {
-        let ours = by.iter().all(|by| *by == By::AppLink);
-        if ours {
+        // An epic's list is no link: it neither keeps one nor goes with it.
+        let mut links = by.iter().filter(|by| **by != By::Part).peekable();
+        if links.peek().is_some() && links.all(|by| *by == By::AppLink) {
             take_back.push(pair);
+            by.retain(|by| *by == By::Part);
         }
-        !ours && !started.contains(&pair.from)
+        !by.is_empty() && !started.contains(&pair.from)
     });
     let left: Vec<Hard> = stay
         .iter()
@@ -121,6 +125,8 @@ pub fn plan(
         })
         .collect();
     let holds = Holds::build(&left)?;
+    let parts = left.iter().filter(|e| e.by == By::Part);
+    let epics: BTreeSet<u64> = parts.map(|e| e.from).collect();
 
     let asks: Vec<Ask> = groups(&holds)
         .iter()
@@ -131,7 +137,9 @@ pub fn plan(
         .map(|(&issue, &why)| Root {
             issue,
             why,
-            holds: waiting_on(&holds, issue).filter(|n| *n != issue).collect(),
+            holds: waiting_on(&holds, &epics, issue)
+                .filter(|n| *n != issue)
+                .collect(),
         })
         .collect();
     let mut dead_ends: BTreeMap<u64, Vec<Until>> = BTreeMap::new();
@@ -141,7 +149,7 @@ pub fn plan(
         }
     }
     for a in &asks {
-        for n in waiting_on(&holds, a.cut.from) {
+        for n in waiting_on(&holds, &epics, a.cut.from) {
             let until = Until::Cycle(a.cut.from);
             dead_ends.entry(n).or_default().push(until);
         }
@@ -154,10 +162,15 @@ pub fn plan(
     })
 }
 
-/// All that wait on `issue`, itself too when it is on a cycle, sorted.
-fn waiting_on(holds: &Holds, issue: u64) -> impl Iterator<Item = u64> + '_ {
+/// All that wait on `issue`, itself too when it is on a cycle, sorted. Not
+/// the `epics`: they stay open for their parts and are not held up by them.
+fn waiting_on<'a>(
+    holds: &'a Holds,
+    epics: &'a BTreeSet<u64>,
+    issue: u64,
+) -> impl Iterator<Item = u64> + 'a {
     let all = holds.issues().iter().copied();
-    all.filter(move |&n| holds.reaches(n, issue))
+    all.filter(move |&n| holds.reaches(n, issue) && !epics.contains(&n))
 }
 
 /// The issues that wait on each other, each group sorted.
@@ -180,13 +193,16 @@ fn ask(group: &[u64], edges: &BTreeMap<Pair, Vec<By>>) -> Option<Ask> {
         .filter_map(|&n| shortest(n, edges))
         .min_by_key(Vec::len)?;
     // An issue that waits on itself has that one edge, of no width.
+    let link = |p: &Pair| edges.get(p).is_some_and(|by| !by.contains(&By::Part));
     let (at, cut) = cycle
         .iter()
         .zip(cycle.iter().cycle().skip(1))
         .map(|(&from, &on)| Pair { from, on })
         .enumerate()
-        .filter(|(_, p)| p.from <= p.on)
-        .max_by_key(|(_, p)| (p.on - p.from, Reverse(p.from)))?;
+        .max_by_key(|(_, p)| {
+            let wide = p.from.abs_diff(p.on);
+            (link(p), p.from <= p.on, wide, Reverse(p.from))
+        })?;
     cycle.rotate_left(at);
     cycle.push(cut.from);
     Some(Ask {

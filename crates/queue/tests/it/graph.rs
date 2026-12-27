@@ -231,6 +231,7 @@ fn any_by() -> impl Strategy<Value = By> {
         By::PersonLink,
         By::AppLink,
         By::UnknownLink,
+        By::Part,
     ])
 }
 
