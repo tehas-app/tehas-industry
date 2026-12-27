@@ -5519,6 +5519,10 @@ impl provision::create::Runner for Standing<'_> {
         self.h.machines()
     }
 
+    fn project(&self) -> Option<&str> {
+        self.h.project()
+    }
+
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
         self.h.machine_host()
     }

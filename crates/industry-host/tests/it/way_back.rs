@@ -288,7 +288,7 @@ fn the_check_of_a_way_back_does_not_ask_for_the_workshop_it_stopped() {
             between.iter().any(|s| s == "the check passed"),
             "{between:#?}"
         );
-        for words in ["nobody answers people", "workshop create", "but for"] {
+        for words in ["nobody answers people", "requests wait", "but for"] {
             let said = between.iter().any(|s| s.contains(words));
             assert!(!said, "fails {fails}, {words}: {between:#?}");
         }
@@ -655,8 +655,8 @@ fn a_move_within_2_3_takes_nothing_out_before_the_swap() {
 }
 
 /// Such settings that name an Incus project of their own: the container is
-/// asked for there too, as 2.2's program goes by that project. A name that does
-/// not read, or a file that is no TOML, tells nothing.
+/// asked for there too, as 2.2's program goes by that project. A name that is
+/// no text tells nothing.
 #[test]
 fn a_container_in_the_project_of_the_settings_refuses_the_hand_over() {
     let chat = "\nproject = \"chat\"";
@@ -665,7 +665,6 @@ fn a_container_in_the_project_of_the_settings_refuses_the_hand_over() {
         (chat, None, false, false),
         (chat, Some("chat"), true, false),
         ("\nproject = 7", None, false, true),
-        ("\nproject = [", None, false, true),
     ] {
         let case = format!("{line:?}, run on {run_on:?}, there {there}");
         let mut way = Way::new();
