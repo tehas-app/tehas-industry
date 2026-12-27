@@ -434,3 +434,36 @@ async fn a_press_that_waited_behind_no_equal_one_is_made() {
         tokio::join!(slow, rest);
     }
 }
+
+/// Equal presses of two people are two presses: at once neither is refused for
+/// the other's, and one that is half done is not finished by the other's.
+#[tokio::test]
+async fn equal_presses_of_two_people_are_each_made() {
+    let hold = json!({"kind": "hold", "reason": "Wait."});
+    for at_once in [true, false] {
+        let r = rig_filing_now().await;
+        let session = r.session().await;
+        r.tracker.writer("teammate");
+        let mate = r.signed_in("teammate", TOKEN).await;
+        let _goes = Goes(Arc::clone(&r.tracker.shaped.state));
+        if at_once {
+            r.hold(true);
+            let go = async {
+                have_arrived(&r, 2).await;
+                r.hold(false);
+            };
+            let (one, two) = (act(&r, &session, 407, &hold), act(&r, &mate, 407, &hold));
+            let (one, two, ()) = tokio::join!(one, two, go);
+            assert_eq!((one.0, two.0), (200, 200), "{one:?} {two:?}");
+        } else {
+            r.lose(Loss::Posted);
+            assert_eq!(act(&r, &session, 407, &hold).await.0, 502);
+            let (status, said) = act(&r, &mate, 407, &hold).await;
+            assert_eq!(status, 200, "{said}");
+        }
+        let wrote = r.tracker.writes();
+        let mut by: Vec<&str> = wrote.iter().map(|w| w.2.as_str()).collect();
+        by.sort_unstable();
+        assert_eq!(by, ["jules", "teammate"], "{at_once}: {wrote:?}");
+    }
+}
