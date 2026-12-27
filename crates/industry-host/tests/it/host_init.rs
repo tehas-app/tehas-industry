@@ -3636,6 +3636,13 @@ fn a_key_is_not_renewed_while_the_factory_changes() {
     assert_eq!(provision::install_read(&h, "acme-web").unwrap(), Some(done));
 
     drop(held);
+    let held = provision::lifecycle::drain_lock(&l, "acme-web").unwrap();
+    let e = creds::renew(&h, &l, &s, "acme-web", &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        "a drain or undrain of acme-web runs: this changed nothing"
+    );
+    drop(held);
     creds::renew(&h, &l, &s, "acme-web", &mut quiet()).unwrap();
     assert_eq!(wrote(), before + 1);
 }

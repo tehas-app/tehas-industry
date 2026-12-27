@@ -1310,6 +1310,7 @@ async fn a_drain_with_a_reason_is_held_until_undrain() {
         "a",
         &asked(Some("the owner keeps it down for the move")),
         DRAIN_FOR,
+        None,
         &mut |l: &str| said.push(l.to_owned()),
     )
     .await
@@ -1323,7 +1324,7 @@ async fn a_drain_with_a_reason_is_held_until_undrain() {
 
     f.answer("tehas@a limit --json", &[a_drain()]);
     let mut said = Vec::new();
-    undrain_held(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain_held(&f, &f, "a", None, &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert_eq!(f.held("a"), None, "undrain clears the note");
@@ -1336,7 +1337,7 @@ async fn a_drain_without_a_reason_says_so() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[drain_answer(&[])]);
-    drain_held(&f, &f, "a", &asked(None), DRAIN_FOR, &mut quiet())
+    drain_held(&f, &f, "a", &asked(None), DRAIN_FOR, None, &mut quiet())
         .await
         .unwrap();
     assert_eq!(
@@ -1357,6 +1358,7 @@ async fn a_drain_that_stops_waiting_keeps_its_note() {
         "a",
         &asked(Some("move")),
         bound,
+        None,
         &mut quiet(),
     )
     .await
@@ -1368,9 +1370,17 @@ async fn a_drain_that_stops_waiting_keeps_its_note() {
 async fn a_refused_drain_leaves_no_note() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
-    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
-        .await
-        .unwrap_err();
+    drain_held(
+        &f,
+        &f,
+        "a",
+        &asked(Some("move")),
+        DRAIN_FOR,
+        None,
+        &mut quiet(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(f.held("a"), None);
     assert!(f.port().never(|c| matches!(c, Call::SetNote(..))));
 }
@@ -1391,6 +1401,7 @@ async fn a_note_write_that_times_out_leaves_the_drain() {
         "a",
         &asked(Some("move")),
         DRAIN_FOR,
+        None,
         &mut |l: &str| said.push(l.to_owned()),
     )
     .await
@@ -1413,12 +1424,22 @@ async fn an_undrain_that_fails_keeps_the_note() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[drain_answer(&[])]);
-    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
-        .await
-        .unwrap();
+    drain_held(
+        &f,
+        &f,
+        "a",
+        &asked(Some("move")),
+        DRAIN_FOR,
+        None,
+        &mut quiet(),
+    )
+    .await
+    .unwrap();
     f.answer("tehas@a limit --json", &[a_drain()]);
     f.answer("tehas@a limit clear", &[out(1, "", "tehas: no")]);
-    undrain_held(&f, &f, "a", &mut quiet()).await.unwrap_err();
+    undrain_held(&f, &f, "a", None, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(f.held("a").is_some());
 }
 
@@ -1432,13 +1453,23 @@ async fn an_undrain_whose_wait_fails_still_clears_the_note() {
         let f = Fake::default();
         f.answer("tehas@a limit --json", &[no_limit()]);
         f.answer("tehas@a drain", &[drain_answer(&[])]);
-        drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
-            .await
-            .unwrap();
+        drain_held(
+            &f,
+            &f,
+            "a",
+            &asked(Some("move")),
+            DRAIN_FOR,
+            None,
+            &mut quiet(),
+        )
+        .await
+        .unwrap();
         assert!(f.held("a").is_some());
         f.answer("tehas@a limit --json", &[a_drain()]);
         f.answer("tehas@a status --json", &[status]);
-        let e = undrain_held(&f, &f, "a", &mut quiet()).await.unwrap_err();
+        let e = undrain_held(&f, &f, "a", None, &mut quiet())
+            .await
+            .unwrap_err();
         names_the_timer(&e);
         assert_eq!(f.held("a"), None, "the note went with the drain: {e}");
     }
@@ -1453,7 +1484,9 @@ async fn a_persons_undrain_clears_the_upgrade_mark_then_the_drain() {
     let f = Fake::default();
     f.drain_note("upgrade");
     f.answer("tehas@a limit --json", &[a_drain()]);
-    undrain_asked(&f, &f, "a", &mut quiet()).await.unwrap();
+    undrain_asked(&f, &f, "a", None, &mut quiet())
+        .await
+        .unwrap();
     in_order(
         &f.calls(),
         &["port clear note a Drain", "tehas@a limit clear"],
@@ -1474,7 +1507,9 @@ async fn a_persons_undrain_whose_mark_does_not_clear_keeps_the_drain() {
         Times::Once,
         Fault::Unreachable(Said::new("permission denied")),
     );
-    let e = undrain_asked(&f, &f, "a", &mut quiet()).await.unwrap_err();
+    let e = undrain_asked(&f, &f, "a", None, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("permission denied"), "{e}");
     assert!(e.contains("the drain is kept"), "{e}");
     assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
@@ -1493,7 +1528,9 @@ async fn a_persons_undrain_whose_mark_does_not_read_keeps_the_drain() {
         Times::Once,
         Fault::Unreachable(Said::new("permission denied")),
     );
-    let e = undrain_asked(&f, &f, "a", &mut quiet()).await.unwrap_err();
+    let e = undrain_asked(&f, &f, "a", None, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("permission denied"), "{e}");
     assert!(e.contains("did not read"), "{e}");
     assert!(e.contains("the drain is kept"), "{e}");
@@ -1512,12 +1549,20 @@ async fn a_persons_undrain_with_no_mark_is_the_plain_undrain() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[drain_answer(&[])]);
-    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
-        .await
-        .unwrap();
+    drain_held(
+        &f,
+        &f,
+        "a",
+        &asked(Some("move")),
+        DRAIN_FOR,
+        None,
+        &mut quiet(),
+    )
+    .await
+    .unwrap();
     f.answer("tehas@a limit --json", &[a_drain()]);
     let mut said = Vec::new();
-    undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain_asked(&f, &f, "a", None, &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert!(f.ran("tehas@a limit clear"), "{:#?}", f.calls());
@@ -1534,9 +1579,17 @@ async fn a_stop_marks_the_drains_note_stopped_and_a_start_unmarks_it() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[drain_answer(&[])]);
-    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
-        .await
-        .unwrap();
+    drain_held(
+        &f,
+        &f,
+        "a",
+        &asked(Some("move")),
+        DRAIN_FOR,
+        None,
+        &mut quiet(),
+    )
+    .await
+    .unwrap();
     f.answer("tehas@a status --json", &[status(drained_limit())]);
     f.answer("tehas@a limit --json", &[a_drain()]);
     let later = Hold {
@@ -1564,9 +1617,17 @@ async fn a_stop_with_a_reason_replaces_the_drains() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[drain_answer(&[])]);
-    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
-        .await
-        .unwrap();
+    drain_held(
+        &f,
+        &f,
+        "a",
+        &asked(Some("move")),
+        DRAIN_FOR,
+        None,
+        &mut quiet(),
+    )
+    .await
+    .unwrap();
     f.at(Presence::Stopped);
     stop(&f, &f, "a", asked(Some("down for the night")), &mut quiet())
         .await
@@ -1938,6 +1999,7 @@ async fn drain_passes_on_a_machine_that_holds_no_instance() {
         "a",
         &asked(Some("first boot broke")),
         DRAIN_FOR,
+        None,
         &mut |l: &str| said.push(l.to_owned()),
     )
     .await
@@ -2292,7 +2354,7 @@ async fn a_drain_of_a_machine_whose_create_was_cut_before_setup_says_so() {
     for f in cut_before_setup() {
         let mut said = Vec::new();
         let note = asked(None);
-        drain_held(&f, &f, "a", &note, DRAIN_FOR, &mut |l: &str| {
+        drain_held(&f, &f, "a", &note, DRAIN_FOR, None, &mut |l: &str| {
             said.push(l.to_owned())
         })
         .await
@@ -2332,7 +2394,7 @@ async fn a_factory_without_its_program_is_kept_while_a_cycle_may_run() {
         };
         let f = lost();
         let note = asked(None);
-        let e = drain_held(&f, &f, "a", &note, DRAIN_FOR, &mut quiet())
+        let e = drain_held(&f, &f, "a", &note, DRAIN_FOR, None, &mut quiet())
             .await
             .unwrap_err();
         assert!(e.contains(says), "{e}");
@@ -3352,7 +3414,7 @@ async fn an_undrain_says_that_the_install_did_not_finish() {
         words.push(factory_api::PLUGIN_FLEET);
         *f.words.lock().unwrap() = Some(words);
         let mut said = Vec::new();
-        let done = undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned())).await;
+        let done = undrain_asked(&f, &f, "a", None, &mut |l: &str| said.push(l.to_owned())).await;
         assert_eq!(done.is_ok(), waits, "{done:?}");
         let told = said.iter().any(|l| {
             l.contains("install of v2.31.0")
@@ -3586,6 +3648,75 @@ fn one_change_of_a_factory_at_a_time() {
     std::fs::rename(dir, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, dir).unwrap();
     assert!(matches!(lock("a"), Err(settings::Locked::Failed(_))));
+}
+
+/// A backend that says at each factory command whether the lock of factory `a`
+/// is free.
+struct Locks<'a> {
+    f: &'a Fake,
+    l: provision::layout::Layout,
+    seen: std::sync::Mutex<Vec<(String, bool)>>,
+}
+
+impl Locks<'_> {
+    fn free(&self) -> bool {
+        files::Lock::new().take(&self.l.factory_lock("a")).is_ok()
+    }
+
+    /// Whether the lock was free at each command that begins with `word`.
+    fn at(&self, word: &str) -> Vec<bool> {
+        let seen = self.seen.lock().unwrap();
+        let at = seen.iter().filter(|(c, _)| c.starts_with(word));
+        at.map(|(_, free)| *free).collect()
+    }
+}
+
+impl Backend for Locks<'_> {
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        let seen = (args.join(" "), self.free());
+        self.seen.lock().unwrap().push(seen);
+        Slow(self.f).run(factory, args).await
+    }
+}
+
+/// A drain and an undrain have the factory's lock until the drain and its note
+/// stand, or are gone, and not for the wait after it: an undrain can end a
+/// drain that waits for a cycle. A create or upgrade that comes meanwhile is
+/// told what has the lock.
+#[tokio::test(start_paused = true)]
+async fn a_drain_and_an_undrain_hold_the_lock_until_the_drain_has_changed() {
+    let root = testing::TestDir::new("drain-lock");
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[12]), drain_answer(&[])]);
+    let l = provision::layout::Layout::under(root.path());
+    let on = Locks {
+        f: &f,
+        l: l.clone(),
+        seen: std::sync::Mutex::default(),
+    };
+    let lock = provision::lifecycle::drain_lock(&l, "a").unwrap();
+    assert!(lock.is_some());
+    let Err(settings::Locked::Held(by)) = provision::lifecycle::change_lock(&l, "a") else {
+        panic!("an upgrade began beside a drain");
+    };
+    let said = provision::lifecycle::at_work(&by);
+    assert_eq!(said, "a drain or undrain of it has just begun");
+    drain_held(&f, &on, "a", &asked(None), DRAIN_FOR, lock, &mut quiet())
+        .await
+        .unwrap();
+    assert_eq!(on.at("limit"), [false], "held before the drain");
+    assert_eq!(on.at("drain"), [false, true], "free once the drain stands");
+
+    f.answer("tehas@a limit --json", &[a_drain(), no_limit()]);
+    on.seen.lock().unwrap().clear();
+    let lock = provision::lifecycle::drain_lock(&l, "a").unwrap();
+    undrain_asked(&f, &on, "a", lock, &mut quiet())
+        .await
+        .unwrap();
+    assert_eq!(on.at("limit clear"), [false], "held until the clear");
+    assert_eq!(on.at("wake"), [true], "free for the wait for a poll");
+    assert!(on.free());
 }
 
 /// A drain that stands and only runs out of its wait keeps its mark, so
@@ -4056,7 +4187,9 @@ async fn a_stopped_upgrade_is_remembered_over_a_persons_drain_and_undrain() {
         stopped_in_the_install(&f, &d).await;
         assert_eq!(upgrade_marked(&f, "a"), Ok(true));
         if undrains {
-            undrain_asked(&f, &f, "a", &mut quiet()).await.unwrap();
+            undrain_asked(&f, &f, "a", None, &mut quiet())
+                .await
+                .unwrap();
             f.answer("tehas@a limit --json", &[no_limit(), no_limit(), a_drain()]);
         } else {
             forget_upgrade_drain(&f, "a", &mut quiet());
@@ -6660,7 +6793,7 @@ async fn after_a_cut_the_next_run_or_the_way_back_switches_the_plugins_on() {
     // Its mark is on the drain, and this factory's undrain starts nothing.
     let mut said = Vec::new();
     f.answer("tehas@a limit --json", &[a_drain(), no_limit()]);
-    undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain_asked(&f, &f, "a", None, &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     assert!(said.iter().any(|l| l.contains(WAIT)), "{said:#?}");
@@ -9705,7 +9838,7 @@ impl Cut {
         self.f
             .answer("tehas@a limit --json", &[a_drain(), no_limit()]);
         let mut said = Vec::new();
-        undrain_asked(&self.f, &self.f, "a", &mut |l: &str| {
+        undrain_asked(&self.f, &self.f, "a", None, &mut |l: &str| {
             said.push(l.to_owned())
         })
         .await
@@ -10131,7 +10264,7 @@ async fn an_undrain_of_an_upgrade_stopped_in_its_drain_names_no_other_command() 
             assert!(pushed_envs(&f).is_empty(), "{case}");
             f.answer("tehas@a limit --json", &[a_drain(), no_limit()]);
             let mut told = Vec::new();
-            undrain_asked(&f, &f, "a", &mut |l: &str| told.push(l.to_owned()))
+            undrain_asked(&f, &f, "a", None, &mut |l: &str| told.push(l.to_owned()))
                 .await
                 .unwrap();
             assert_eq!(upgrade_marked(&f, "a"), Ok(false), "{case}");
@@ -10521,7 +10654,7 @@ async fn the_second_run_of_a_cut_way_back_names_no_undrain() {
                 assert!(begun || !moved, "{case}");
                 let mut said = Vec::new();
                 let mut say = |l: &str| said.push(l.to_owned());
-                undrain_asked(&f, &f, "a", &mut say).await.unwrap();
+                undrain_asked(&f, &f, "a", None, &mut say).await.unwrap();
                 let ends = "sudo industry factory upgrade a --tag v2.1.8 finishes it";
                 let told = said.iter().any(|l| l.contains(ends));
                 assert_eq!(told, begun, "{case}: {said:?}");

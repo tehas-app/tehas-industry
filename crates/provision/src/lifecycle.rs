@@ -508,13 +508,16 @@ async fn drain_then<B: Backend>(
 
 /// A person's drain: `drain`, and the factory keeps `note` from the moment
 /// it holds the drain, so the sweep shows it held on purpose. A note that
-/// cannot be kept is said; the drain stands either way.
+/// cannot be kept is said; the drain stands either way. `lock` is the
+/// factory's ([`drain_lock`]), let go once the drain and its note stand: the
+/// wait for the cycles keeps nobody out.
 pub async fn drain_held<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
     note: &Hold,
     bound: Duration,
+    mut lock: Option<settings::Held>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let mut kept = None;
@@ -526,6 +529,7 @@ pub async fn drain_held<R: Runner, B: Backend>(
         |f| idle(runner, name, f),
         &mut || {
             kept = Some(hold::write(runner, name, note));
+            drop(lock.take());
         },
         &mut || {},
     )
@@ -541,14 +545,17 @@ pub async fn drain_held<R: Runner, B: Backend>(
 
 /// A person's undrain: `undrain`, and the hold note goes as soon as the
 /// clear of the drain is confirmed, before the wait for a poll, so an
-/// undrain whose wait fails leaves no note of a drain that is gone.
+/// undrain whose wait fails leaves no note of a drain that is gone. `lock` is
+/// the factory's ([`drain_lock`]), let go with that note.
 pub async fn undrain_held<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
+    lock: Option<settings::Held>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    undrain_then(runner, backend, name, say, || {
+    undrain_then(runner, backend, name, say, move || {
+        let _until_the_note_is_gone = lock;
         match hold::read(runner, name) {
             Ok(None) => Ok(None),
             // A note that does not read is no use to anyone either.
@@ -568,11 +575,12 @@ pub async fn undrain_held<R: Runner, B: Backend>(
 /// again. A mark that cannot be read or cleared stops the undrain before
 /// anything else, and the drain is kept. The record of an install that did
 /// not end stays, and is said: a factory that runs is not one whose upgrade
-/// was finished.
+/// was finished. `lock` is the factory's, as [`undrain_held`] has it.
 pub async fn undrain_asked<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
+    lock: Option<settings::Held>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let marked = match upgrade_marked(runner, name) {
@@ -590,7 +598,7 @@ pub async fn undrain_asked<R: Runner, B: Backend>(
             ));
         }
     };
-    let undrained = undrain_held(runner, backend, name, say).await;
+    let undrained = undrain_held(runner, backend, name, lock, say).await;
     // An upgrade that was killed could not say it itself.
     let plugins_off =
         undrained.is_ok() && marked && runner.kit_words().contains(&factory_api::PLUGIN_FLEET);
@@ -3426,6 +3434,41 @@ pub fn change_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, 
     })?;
     std::fs::write(&at, mine).map_err(|e| Locked::Failed(format!("{}: {e}", at.display())))?;
     Ok(Some(held))
+}
+
+/// What the lock file says while a drain or an undrain has it, where a create
+/// or an upgrade names its unit.
+const A_DRAIN: &str = "drain";
+
+/// [`change_lock`] for a person's drain or undrain of `project`. A create or an
+/// upgrade sets and clears the factory's drain itself, so while one has the
+/// lock neither may change it.
+pub fn drain_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, Locked> {
+    let lock = change_lock(l, project)?;
+    if lock.is_some() {
+        let at = l.factory_lock(project);
+        std::fs::write(&at, A_DRAIN)
+            .map_err(|e| Locked::Failed(format!("{}: {e}", at.display())))?;
+    }
+    Ok(lock)
+}
+
+/// Whether the lock is held by a drain or an undrain, by what [`change_lock`]
+/// answered. It is free again in moments.
+pub fn by_a_drain(held: &str) -> bool {
+    held == A_DRAIN
+}
+
+/// What is at work on a factory whose lock is held, by what [`change_lock`]
+/// answered: as a line says it.
+pub fn at_work(held: &str) -> String {
+    match held {
+        A_DRAIN => "a drain or undrain of it has just begun".to_owned(),
+        "" => "a create or upgrade of it runs, its unit not known (systemctl list-units \
+               'industry-factory-*' shows them)"
+            .to_owned(),
+        unit => format!("a create or upgrade of it runs in {unit}"),
+    }
 }
 
 /// Take the staged checkout out of `home`, the factory user's in `name`'s

@@ -616,8 +616,13 @@ pub fn renew<R: Runner>(
     // Held to the end: an install at work has read the key it gives.
     let begun = provision::lifecycle::begin_again(r, l, factory, &f.tag);
     let (_lock, there) = begun.map_err(|e| match e {
-        settings::Locked::Held(_) => {
-            format!("a create or upgrade of {factory} runs: this changed nothing")
+        settings::Locked::Held(held) => {
+            let what = if provision::lifecycle::by_a_drain(&held) {
+                "drain or undrain"
+            } else {
+                "create or upgrade"
+            };
+            format!("a {what} of {factory} runs: this changed nothing")
         }
         settings::Locked::Failed(e) => e,
     })?;
