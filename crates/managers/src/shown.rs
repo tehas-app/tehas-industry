@@ -19,6 +19,18 @@ pub enum Reads {
     Unread,
 }
 
+/// A question, with what the caller read of the thing it is about.
+#[derive(Clone, Copy, Debug)]
+pub struct Asking<'a> {
+    pub question: &'a Question,
+    /// The matter it is about, when it is about one.
+    pub matter: Option<&'a Matter>,
+    /// The factories that the message, the record or the plan it is about
+    /// names, at least one. The question holds only a number or a sum of
+    /// those, so without them it is not shown.
+    pub also: Option<&'a BTreeSet<FactoryName>>,
+}
+
 /// A right was not read, so nothing can be said of the question. That is no
 /// refusal of the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +39,8 @@ pub struct Unread;
 /// What a page gets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Shown {
-    /// The questions that wait, with the one that is shown.
+    /// The questions that wait and that the person may read, with the one
+    /// that is shown.
     pub waiting: usize,
     /// Whether the person may press a choice now.
     pub may_answer: bool,
@@ -64,21 +77,41 @@ pub fn candidate(
     next(&open, to).cloned()
 }
 
-/// How many questions wait for `to`, with the one of [`candidate`].
-pub fn waiting(open: &[Question], to: &Audience, aside: &HashSet<QuestionNo>) -> usize {
-    open.iter().filter(|q| waits(q, to, aside)).count()
+/// How many questions wait for `to` that the person may read, by the rule of
+/// [`shown`]. One that is kept back or not read is left out: the count would
+/// tell of it.
+pub fn waiting(
+    open: &[Asking<'_>],
+    to: &Audience,
+    aside: &HashSet<QuestionNo>,
+    reads: &BTreeMap<FactoryName, Reads>,
+) -> usize {
+    let mine = open.iter().filter(|a| waits(a.question, to, aside));
+    mine.filter(|a| kept_back(a, reads) == Ok(None)).count()
 }
 
 fn waits(q: &Question, to: &Audience, aside: &HashSet<QuestionNo>) -> bool {
     q.to == *to && q.ended.is_none() && !aside.contains(&q.no)
 }
 
-/// The factories that `q`, and the matter it is about, name. The caller reads
-/// for each whether the person may read its repository. A factory that only
-/// the words of the question name is not among them, nor one that only a
-/// message or a record it is about names.
-pub fn factories(q: &Question, matter: Option<&Matter>) -> BTreeSet<FactoryName> {
-    let mut all: BTreeSet<FactoryName> = q.blocks.iter().map(|t| t.factory.clone()).collect();
+/// The factories that a question and what it is about name. The caller reads
+/// for each whether the person may read its repository. [`Unread`] when some
+/// cannot be known: the matter is missing, or what [`Asking::also`] is for,
+/// or no factory is named at all. A factory that only the words of the
+/// question name is not among them.
+pub fn factories(asking: &Asking<'_>) -> Result<BTreeSet<FactoryName>, Unread> {
+    let (q, matter) = (asking.question, asking.matter);
+    if let About::Matter(no) = q.about
+        && matter.is_none_or(|m| m.no != no)
+    {
+        return Err(Unread);
+    }
+    let also = asking.also.filter(|also| !also.is_empty());
+    if also.is_none() && (names_more(&q.about) || matter.is_some_and(|m| holds_a_sum(&m.on))) {
+        return Err(Unread);
+    }
+    let mut all = also.cloned().unwrap_or_default();
+    all.extend(q.blocks.iter().map(|t| t.factory.clone()));
     if let Audience::Factory(factory) = &q.to {
         all.insert(factory.clone());
     }
@@ -88,7 +121,31 @@ pub fn factories(q: &Question, matter: Option<&Matter>) -> BTreeSet<FactoryName>
         all.extend(of_manager(&m.manager));
         all.extend(of_subject(&m.on));
     }
-    all
+    if all.is_empty() {
+        return Err(Unread);
+    }
+    Ok(all)
+}
+
+/// Whether this is about a message or a record, which name factories that
+/// only the caller can read.
+fn names_more(about: &About) -> bool {
+    match about {
+        About::Overdue(_) | About::Rounds(_) | About::Refused { .. } => true,
+        About::Matter(_) => false,
+    }
+}
+
+/// Whether the subject says less than the thing it stands for: a plan is only
+/// a sum here, and another question's subject is what that one is about.
+fn holds_a_sum(on: &Subject) -> bool {
+    match on {
+        Subject::Between { .. } | Subject::About(_) => true,
+        Subject::Ticket { .. }
+        | Subject::Change { .. }
+        | Subject::Order { .. }
+        | Subject::Mode { .. } => false,
+    }
 }
 
 fn of_manager(who: &Manager) -> Option<FactoryName> {
@@ -115,41 +172,33 @@ fn of_subject(on: &Subject) -> Option<FactoryName> {
     }
 }
 
-/// What a person gets of `q`, one of `waiting`. `matter` is the one it is
-/// about, and `reads` has every factory of [`factories`]: without either,
-/// nothing can be said. `may_answer` is whether the person may answer it at
-/// all.
+/// What a person gets of a question. `waiting` is the count of [`waiting`],
+/// and `may_answer` whether the person may answer the question at all.
+/// `reads` has every factory of [`factories`].
 pub fn shown(
-    q: &Question,
-    matter: Option<&Matter>,
+    asking: &Asking<'_>,
     waiting: usize,
     may_answer: bool,
     reads: &BTreeMap<FactoryName, Reads>,
 ) -> Result<Shown, Unread> {
-    if let About::Matter(no) = q.about
-        && matter.is_none_or(|m| m.no != no)
-    {
-        return Err(Unread);
-    }
-    let kept = kept_back(&factories(q, matter), reads)?;
+    let kept = kept_back(asking, reads)?;
     Ok(Shown {
         waiting,
         may_answer: may_answer && kept.is_none(),
-        question: kept.is_none().then(|| in_words(q)),
+        question: kept.is_none().then(|| in_words(asking.question)),
         kept_back: kept,
     })
 }
 
-/// Why a question that names these factories is not shown to one who `reads`
-/// so. This is the one place that says who may see a question of more than
+/// Why a question is not shown to one who `reads` the factories so. This is the one place that says who may see a question of more than
 /// one factory: only who may read them all.
 fn kept_back(
-    named: &BTreeSet<FactoryName>,
+    asking: &Asking<'_>,
     reads: &BTreeMap<FactoryName, Reads>,
 ) -> Result<Option<&'static str>, Unread> {
     let mut kept = None;
-    for factory in named {
-        match reads.get(factory) {
+    for factory in factories(asking)? {
+        match reads.get(&factory) {
             Some(Reads::Yes) => {}
             Some(Reads::No) => kept = Some("This question names a factory you may not read."),
             Some(Reads::Unread) | None => return Err(Unread),
