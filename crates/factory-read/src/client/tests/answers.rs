@@ -189,21 +189,20 @@ async fn a_connection_closed_without_an_answer_is_not_reached() {
     .await;
 }
 
-/// The head's bound to the byte, its last empty line in it.
+/// The head's bound to the byte. All of the head but its last byte comes
+/// first, so the client has to go on with that much of it.
 #[tokio::test]
 async fn a_head_of_16_kib_is_read_and_no_larger_one() {
     let head = |size: usize| {
-        let start = "HTTP/1.1 200 OK\nContent-Length: 2\nX-A: ";
-        // Seven line ends of one byte here are of two on the wire.
-        raw(&format!(
-            "{start}{}\n\nab",
-            "a".repeat(size - start.len() - 6)
-        ))
+        let start = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-A: ";
+        let mut first = format!("{start}{}\r\n\r\nab", "a".repeat(size - start.len() - 4));
+        let rest = first.split_off(size - 1);
+        vec![
+            Say::Bytes(first.into_bytes()),
+            Say::Pause(Duration::from_millis(100)),
+            Say::Bytes(rest.into_bytes()),
+        ]
     };
-    let Say::Bytes(bytes) = &head(16 << 10)[0] else {
-        panic!("no bytes")
-    };
-    assert_eq!(bytes.len(), (16 << 10) + 2);
     assert_eq!(told(head(16 << 10)).await.0.unwrap(), "ab");
     let (got, _) = told(head((16 << 10) + 1)).await;
     assert_eq!(got, Err(Failure::TooLarge));
