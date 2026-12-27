@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, SubsecRound, Utc};
 
-use factory_api::factory::ReadFailure;
+use factory_api::factory::{ReadFailure, quote};
 use factory_api::{Limit, LimitState};
+use industry_loop::control::{ReadFrom, Stands};
 
 use crate::archive;
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
@@ -344,6 +345,90 @@ fn idle<R: Runner>(runner: &R, name: &str, f: &ReadFailure) -> Result<Idle, Stri
     ))
 }
 
+/// A time as tehas writes and takes it.
+fn stamp(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// What a drain says before it replaces `limit`, as `tehas limit` showed it at
+/// `now`: which limit that is, where the loop would leave it alone, and what
+/// sets it again. None for a limit of the loop's own, an expired one or none.
+fn replaces(limit: &Limit, now: DateTime<Utc>) -> Option<String> {
+    match industry_loop::control::stands(limit, ReadFrom::Factory, now.timestamp())? {
+        Stands::Until(until) => Some(with_end(limit, until)),
+        Stands::Unreadable => Some(
+            "the factory cannot read its limit, so which one it is cannot be told; the drain replaces it".to_owned(),
+        ),
+        // Until cleared or in an unknown state: a drain is there already, or
+        // is refused.
+        Stands::Cleared | Stands::Unknown => None,
+    }
+}
+
+/// The most characters of a reason that `tehas limit` keeps
+/// (`vendor/tehas/host/docs/api.md`, "tehas limit").
+const LIMIT_REASON_MAX: usize = 200;
+
+/// [`replaces`] of a limit that ends at `until`. A person wrote its reason:
+/// one that hides something is shown in plain characters, and one longer than
+/// [`LIMIT_REASON_MAX`] is cut. Neither is in the line that sets the limit
+/// again, which would write it back changed.
+fn with_end(limit: &Limit, until: DateTime<Utc>) -> String {
+    let until = stamp(until);
+    let cycles = match limit.cycles {
+        Some(1) => "1 cycle".to_owned(),
+        Some(n) => format!("{n} cycles"),
+        None => "cycles not said".to_owned(),
+    };
+    let (reason, aside, option) = match limit.reason.as_deref().filter(|r| !r.is_empty()) {
+        None => ("no reason".to_owned(), "", String::new()),
+        Some(r) if wire::view_list::hides(r) || r.chars().count() > LIMIT_REASON_MAX => {
+            let kept: String = r.chars().take(LIMIT_REASON_MAX).collect();
+            let cut = match kept.len() < r.len() {
+                true => " (cut after 200 characters)",
+                false => "",
+            };
+            let shown = match wire::view_list::hides(&kept) {
+                true => crate::releases::plain(&kept),
+                false => kept,
+            };
+            (
+                format!("reason {}{cut}", quote(&shown)),
+                " (its reason stands above and is not in the line)",
+                String::new(),
+            )
+        }
+        Some(r) => (
+            format!("reason {}", quote(r)),
+            "",
+            format!(" --reason {}", quote(r)),
+        ),
+    };
+    let again = limit.cycles.map_or_else(String::new, |cycles| {
+        let plan = match limit.plan {
+            Some(true) => " --plan on",
+            Some(false) => " --plan off",
+            None => "",
+        };
+        format!(
+            ". To set it again after the undrain, run as the factory's user{aside}: tehas limit set --cycles {cycles}{plan} --until {until}{option}"
+        )
+    });
+    format!(
+        "it holds a limit industry did not set: {cycles} until {until}, {reason}; the drain replaces it, and an undrain does not put it back{again}"
+    )
+}
+
+/// What the undrain of an upgrade says at `now` of the limit its drain
+/// replaced and [`replaces`] named: None once that limit would have ended.
+fn not_put_back(limit: &Limit, now: DateTime<Utc>) -> Option<String> {
+    let until = limit.until.filter(|until| *until > now)?;
+    Some(format!(
+        "the limit until {} that the drain replaced is not put back, as said above",
+        stamp(until)
+    ))
+}
+
 /// The limit as a line says it: its state, and when it ends if it does.
 fn told(limit: &Limit) -> String {
     let state = match limit.state {
@@ -354,7 +439,7 @@ fn told(limit: &Limit) -> String {
         _ => "unknown",
     };
     match limit.until {
-        Some(until) => format!("{state} until {}", until.format("%Y-%m-%dT%H:%M:%SZ")),
+        Some(until) => format!("{state} until {}", stamp(until)),
         None => state.to_owned(),
     }
 }
@@ -383,6 +468,7 @@ pub async fn drain<B: Backend>(
     };
     drain_then(backend, name, bound, say, idle, &mut || {}, &mut || {})
         .await
+        .map(|_| ())
         .map_err(|e| e.undrain_named(name))
 }
 
@@ -422,7 +508,9 @@ impl From<String> for DrainStopped {
 /// runs, and `placed` once the factory holds the drain, before any wait:
 /// a drain cut off while it waits is still in place. Between the two the
 /// drain may stand or not: a run that failed or did not answer may have
-/// written the limit all the same.
+/// written the limit all the same. A limit that the loop would leave alone is
+/// named before that ([`replaces`]); the answer is the one with an end time
+/// that the drain replaced, for the undrain to name.
 async fn drain_then<B: Backend>(
     backend: &B,
     name: &str,
@@ -431,12 +519,12 @@ async fn drain_then<B: Backend>(
     idle: impl Fn(&ReadFailure) -> Result<Idle, String>,
     placed: &mut impl FnMut(),
     asked: &mut impl FnMut(),
-) -> Result<(), DrainStopped> {
+) -> Result<Option<Limit>, DrainStopped> {
     // The limit read says both who holds the factory and whether the
     // factory ever came up: a machine whose create stopped before the
     // instance was pushed answers with its own words for it, and has no
     // cycle to drain. Any other answer that does not read keeps failing.
-    match Factory::new(backend, name).limit_read().await {
+    let replaced = match Factory::new(backend, name).limit_read().await {
         Err(f) if never_ran(&f) => {
             say(match idle(&f)? {
                 Idle::NoInstance => {
@@ -448,15 +536,18 @@ async fn drain_then<B: Backend>(
                      drain; create it again, or stop and destroy it"
                 }
             });
-            return Ok(());
+            return Ok(None);
         }
         Err(f) => return Err(f.to_string().into()),
         Ok(shown) => match held_by(&shown.limit) {
             Held::Person(reason) => return Err(person(&reason).into()),
             Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned().into()),
-            Held::No | Held::Drain => {}
+            Held::No | Held::Drain => replaces(&shown.limit, Utc::now()).and_then(|line| {
+                say(&line);
+                (shown.limit.state == LimitState::Ok).then_some(shown.limit)
+            }),
         },
-    }
+    };
     let began = tokio::time::Instant::now();
     let mut last: Option<Vec<u64>> = None;
     let mut said_at = began;
@@ -480,7 +571,7 @@ async fn drain_then<B: Backend>(
         }
         if d.drained {
             say("drained: no cycle runs, and none starts until undrain");
-            return Ok(());
+            return Ok(replaced);
         }
         let now = tokio::time::Instant::now();
         let waited = now - began;
@@ -538,6 +629,7 @@ pub async fn drain_held<R: Runner, B: Backend>(
         &mut || {},
     )
     .await
+    .map(|_| ())
     .map_err(|e| e.undrain_named(name));
     if let Some(Err(e)) = kept {
         say(&format!(
@@ -2890,6 +2982,8 @@ async fn move_at<R: Runner, B: Backend>(
             from.as_deref().unwrap_or("an untagged checkout"),
         ));
     }
+    // The limit that this run's drain replaced, for its undrain to name.
+    let mut replaced = None;
     if !no_drain {
         // The mark goes on before the drain, so the loop never meets this
         // upgrade's drain unmarked: it sends no limit to a marked factory,
@@ -2923,7 +3017,7 @@ async fn move_at<R: Runner, B: Backend>(
                 Err(DrainStopped::Waiting(why))
             }
         };
-        if let Err(e) = drained {
+        if let Err(e) = drained.map(|limit| replaced = limit) {
             let e = if pushed_before && (asked || before == Held::Drain) {
                 format!(
                     "{}; leave the factory drained, and run the same command again once the cause is gone",
@@ -3340,6 +3434,11 @@ async fn move_at<R: Runner, B: Backend>(
             return Err(drained(e, &mut *say));
         }
     };
+    if matches!(cleared, Cleared::Drain { .. })
+        && let Some(line) = replaced.and_then(|limit| not_put_back(&limit, Utc::now()))
+    {
+        say(&line);
+    }
     // The undrain comes before the timers and paths start, so the first
     // poll after them finds no drain (tehas-app/tehas-industry#3197). Then
     // a poll is asked, and the factory is undrained once a status written
