@@ -45,6 +45,7 @@ pub fn lock_as(dir: &Path, name: &str) -> Result<Held, Locked> {
 pub struct Lock {
     mode: u32,
     refuse_links: bool,
+    may_only_read: bool,
     wait: Option<Wait>,
 }
 
@@ -74,6 +75,7 @@ impl Lock {
         Lock {
             mode: 0o666,
             refuse_links: false,
+            may_only_read: false,
             wait: None,
         }
     }
@@ -89,6 +91,14 @@ impl Lock {
     pub const fn refuse_links(self) -> Lock {
         Lock {
             refuse_links: true,
+            ..self
+        }
+    }
+
+    /// Take the lock on a file that this user may read and not write, too.
+    pub const fn may_only_read(self) -> Lock {
+        Lock {
+            may_only_read: true,
             ..self
         }
     }
@@ -136,6 +146,10 @@ impl Lock {
             .write(true)
             .mode(self.mode)
             .open(path)
+            .or_else(|e| match e.kind() {
+                std::io::ErrorKind::PermissionDenied if self.may_only_read => File::open(path),
+                _ => Err(e),
+            })
             .map_err(failed)?;
         let started = clock::now();
         loop {
@@ -210,6 +224,30 @@ mod options_tests {
         let dir = testing::TestDir::new("files-lock-0600");
         let _held = Lock::new().mode(0o600).take(&dir.join("x.lock")).unwrap();
         assert_eq!(mode_of(&dir.join("x.lock")), 0o600);
+    }
+
+    /// Only a lock that says so is taken on a file that may only be read, and
+    /// it keeps others out as any does. (Root may write any file.)
+    #[test]
+    fn a_file_that_may_only_be_read_is_locked_where_the_lock_says_so() {
+        let dir = testing::TestDir::new("files-lock-read");
+        let path = dir.join("x.lock");
+        fs::write(&path, "").unwrap();
+        let mode = |m| fs::set_permissions(&path, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o444);
+        if OpenOptions::new().write(true).open(&path).is_err() {
+            assert!(matches!(Lock::new().take(&path), Err(Locked::Failed(_))));
+        }
+        let held = Lock::new().may_only_read().take(&path);
+        assert!(held.is_ok(), "{held:?}");
+        let second = Lock::new().may_only_read().take(&path);
+        assert!(matches!(second, Err(Locked::Held(_))), "{second:?}");
+        drop(held);
+        mode(0o000);
+        if File::open(&path).is_err() {
+            let unread = Lock::new().may_only_read().take(&path);
+            assert!(matches!(unread, Err(Locked::Failed(_))), "{unread:?}");
+        }
     }
 
     #[test]

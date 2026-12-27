@@ -131,7 +131,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   The factory keeps a hold note from the moment it holds the
                   drain: since when, who asked, and --reason, at most 200
                   characters on one line. industry status and the
-                  millwright's sweep show it as held
+                  millwright's sweep show it as held. While a create or an
+                  upgrade of the same factory runs, it changes nothing and
+                  exits 75
   factory grow    every factory whose size is larger than its running
                   machine: give the machine the new CPUs and memory while it
                   runs, reload systemd so tehas.slice takes 75% of it, and
@@ -140,7 +142,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   at the next factory create, which is said too. The
                   settings pull runs it after every pull
   factory undrain clear the drain and its hold note; the loop sets the
-                  factory's limits again
+                  factory's limits again. While a create or an upgrade of
+                  the same factory runs, it changes nothing and exits 75
   factory start   start the factory's machine; a drain and its note still
                   hold, no longer marked stopped
   factory stop    stop the machine of a drained factory with no cycle
@@ -1249,7 +1252,7 @@ struct Flags<'a> {
 }
 
 /// Why a command did not get the lock of its factory, and its exit. `drains`
-/// for a drain or an undrain, which a person may think goes with an upgrade.
+/// for a drain or an undrain.
 fn locked_out(e: settings::Locked, drains: bool) -> (String, u8) {
     let held = match e {
         settings::Locked::Failed(e) => return (e, EX_FAILED),
@@ -1260,8 +1263,8 @@ fn locked_out(e: settings::Locked, drains: bool) -> (String, u8) {
         format!("{at_work}: this one changed nothing. Run it again")
     } else if drains {
         format!(
-            "{at_work}, and it drains and undrains the factory itself: this one changed nothing. \
-             Run it again once that has ended"
+            "{at_work}, and nothing else changes the factory's drain beside it: this one changed \
+             nothing. Run it again once that has ended"
         )
     } else {
         format!(
@@ -4066,8 +4069,9 @@ mod tests {
                 let said = run(gate, op);
                 assert!(said.contains(&code(EX_BUSY)), "{at}: {said}");
                 let why = format!(
-                    "a create or upgrade of it runs in {unit}, and it drains and undrains the \
-                     factory itself: this one changed nothing. Run it again once that has ended"
+                    "a create or upgrade of it runs in {unit}, and nothing else changes the \
+                     factory's drain beside it: this one changed nothing. Run it again once that \
+                     has ended"
                 );
                 assert!(said.contains(&why), "{at}: {said}");
                 assert!(!asked(&said), "{at}: the machine was asked: {said}");

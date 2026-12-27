@@ -1798,6 +1798,37 @@ async fn stop_waits_for_a_poll_and_then_stops_the_machine() {
     assert!(f.did(&Call::Stop(a())));
 }
 
+/// A factory that answers at once that it is not drained and runs no cycle is
+/// not asked without a pause.
+#[tokio::test(start_paused = true)]
+async fn a_stop_pauses_between_two_asks_that_are_answered_at_once() {
+    struct AtOnce<'a>(&'a Fake, std::sync::atomic::AtomicUsize);
+    impl Backend for AtOnce<'_> {
+        async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+            let asked = self.1.fetch_add(1, Ordering::Relaxed);
+            assert!(asked < 1000, "asked again and again without a pause");
+            Backend::run(self.0, factory, args).await
+        }
+    }
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[status(drained_limit())]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.answer("tehas@a drain --wait", &[a_poll_runs()]);
+    let on = AtOnce(&f, 0.into());
+    let e = stop(&f, &on, "a", asked(None), &mut quiet())
+        .await
+        .unwrap_err();
+    assert!(e.contains("still runs after 10m"), "{e}");
+    let asks = provision::lifecycle::POLL_FOR.as_secs() / u64::from(DRAIN_WAIT) + 1;
+    assert_eq!(
+        f.calls()
+            .iter()
+            .filter(|c| c.contains("drain --wait"))
+            .count() as u64,
+        asks
+    );
+}
+
 /// A poll that outlasts the bound: the machine is not stopped, no cycle is, and
 /// the words say that the factory stays drained. A cycle that the poll started
 /// refuses the stop at once.
@@ -3723,8 +3754,8 @@ fn one_change_of_a_factory_at_a_time() {
     assert!(matches!(lock("a"), Err(settings::Locked::Failed(_))));
 }
 
-/// A backend that says at each factory command whether the lock of factory `a`
-/// is free.
+/// A backend and a runner that say at each factory command, and at each ask of
+/// the machines (`machines`), whether the lock of factory `a` is free.
 struct Locks<'a> {
     f: &'a Fake,
     l: provision::layout::Layout,
@@ -3741,6 +3772,30 @@ impl Locks<'_> {
         let seen = self.seen.lock().unwrap();
         let at = seen.iter().filter(|(c, _)| c.starts_with(word));
         at.map(|(_, free)| *free).collect()
+    }
+}
+
+impl Runner for Locks<'_> {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.f.ask(program, args)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        Runner::run(self.f, program, args)
+    }
+
+    fn input(&self, program: &str, args: &[String], given: &[u8]) -> io::Result<Output> {
+        self.f.input(program, args, given)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        self.f.machine_host()
+    }
+
+    fn machines(&self) -> impl Machines + '_ {
+        let seen = ("machines".to_owned(), self.free());
+        self.seen.lock().unwrap().push(seen);
+        self.f.machines()
     }
 }
 
@@ -3775,20 +3830,24 @@ async fn a_drain_and_an_undrain_hold_the_lock_until_the_drain_has_changed() {
     };
     let said = provision::lifecycle::at_work(&by);
     assert_eq!(said, "a drain or undrain of it has just begun");
-    drain_held(&f, &on, "a", &asked(None), DRAIN_FOR, lock, &mut quiet())
+    drain_held(&on, &on, "a", &asked(None), DRAIN_FOR, lock, &mut quiet())
         .await
         .unwrap();
     assert_eq!(on.at("limit"), [false], "held before the drain");
     assert_eq!(on.at("drain"), [false, true], "free once the drain stands");
+    assert_eq!(on.at("machines"), [false], "held for the hold note");
 
     f.answer("tehas@a limit --json", &[a_drain(), no_limit()]);
     on.seen.lock().unwrap().clear();
     let lock = provision::lifecycle::drain_lock(&l, "a").unwrap();
-    undrain_asked(&f, &on, "a", lock, &mut quiet())
+    undrain_asked(&on, &on, "a", lock, &mut quiet())
         .await
         .unwrap();
     assert_eq!(on.at("limit clear"), [false], "held until the clear");
     assert_eq!(on.at("wake"), [true], "free for the wait for a poll");
+    // The mark, the hold note and its clear, and then the install's record.
+    let machines = on.at("machines");
+    assert_eq!(machines, [false, false, false, true], "held for the note");
     assert!(on.free());
 }
 

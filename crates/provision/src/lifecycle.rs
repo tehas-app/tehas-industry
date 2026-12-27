@@ -3410,6 +3410,17 @@ pub fn begin_again<R: Runner>(
 /// names none. None for a user who is not root, where root has made no place
 /// for it ([`lock_place`]).
 pub fn change_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, Locked> {
+    take_lock(l, project, None)
+}
+
+/// [`change_lock`], with `word` in the file in the place of the unit. A user
+/// who may only read the file takes the lock with a `word` all the same, and
+/// writes nothing.
+fn take_lock(
+    l: &Layout,
+    project: &str,
+    word: Option<&str>,
+) -> Result<Option<settings::Held>, Locked> {
     if as_root(l) {
         lock_place(l, project).map_err(Locked::Failed)?;
     }
@@ -3426,7 +3437,15 @@ pub fn change_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, 
             Ok(None)
         };
     }
-    let held = files::Lock::new().take(&at).map_err(|e| match e {
+    lock_file(&at, mine, word).map(Some)
+}
+
+fn lock_file(at: &Path, mine: &str, word: Option<&str>) -> Result<settings::Held, Locked> {
+    let lock = match word {
+        Some(_) => files::Lock::new().may_only_read(),
+        None => files::Lock::new(),
+    };
+    let held = lock.take(at).map_err(|e| match e {
         Locked::Held(at) => {
             let mut unit = std::fs::read_to_string(at).unwrap_or_default();
             // industry's user writes the file, and root shows it.
@@ -3438,8 +3457,11 @@ pub fn change_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, 
         }
         failed => failed,
     })?;
-    std::fs::write(&at, mine).map_err(|e| Locked::Failed(format!("{}: {e}", at.display())))?;
-    Ok(Some(held))
+    match std::fs::write(at, word.unwrap_or(mine)) {
+        Err(e) if word.is_some() && e.kind() == std::io::ErrorKind::PermissionDenied => {}
+        done => done.map_err(|e| Locked::Failed(format!("{}: {e}", at.display())))?,
+    }
+    Ok(held)
 }
 
 /// What the lock file says while a drain or an undrain has it, where a create
@@ -3448,15 +3470,10 @@ const A_DRAIN: &str = "drain";
 
 /// [`change_lock`] for a person's drain or undrain of `project`. A create or an
 /// upgrade sets and clears the factory's drain itself, so while one has the
-/// lock neither may change it.
+/// lock neither may change it. A user who may only read the lock's file, as
+/// one with settings of their own, takes it too.
 pub fn drain_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, Locked> {
-    let lock = change_lock(l, project)?;
-    if lock.is_some() {
-        let at = l.factory_lock(project);
-        std::fs::write(&at, A_DRAIN)
-            .map_err(|e| Locked::Failed(format!("{}: {e}", at.display())))?;
-    }
-    Ok(lock)
+    take_lock(l, project, Some(A_DRAIN))
 }
 
 /// Whether the lock is held by a drain or an undrain, by what [`change_lock`]
@@ -3589,6 +3606,7 @@ async fn drained<R: Runner, B: Backend>(
     let began = tokio::time::Instant::now();
     let mut told = false;
     loop {
+        let asked = tokio::time::Instant::now();
         let d = Factory::new(backend, name)
             .drain_wait_read(DRAIN_WAIT)
             .await
@@ -3613,6 +3631,9 @@ async fn drained<R: Runner, B: Backend>(
                 say("a poll of the factory runs; waiting for it to end");
                 told = true;
             }
+            // tehas may answer at once, as where it cannot ask for the lock.
+            let next = asked + Duration::from_secs(DRAIN_WAIT.into());
+            tokio::time::sleep_until(next).await;
             continue;
         };
         return Err(NotDrained::Poll(format!(
@@ -3824,5 +3845,33 @@ pub async fn destroy<R: Runner, B: Backend>(
             let did = delete(runner, &t, Force::No, say);
             deleted(did, name, &w, say)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A user who may only read a factory's lock file drains and undrains
+    /// while nothing has the lock, and is refused with what has it otherwise.
+    /// A create or an upgrade writes its unit there, or does not begin. (Root
+    /// may write any file.)
+    #[test]
+    fn a_drain_takes_a_lock_whose_file_may_only_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = testing::TestDir::new("lock-read-only");
+        let at = dir.join("a.lock");
+        std::fs::write(&at, "x.service").unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let drain = || lock_file(&at, "", Some(A_DRAIN));
+        let root = std::fs::OpenOptions::new().write(true).open(&at).is_ok();
+        assert_eq!(lock_file(&at, "x.service", None).is_ok(), root);
+        let upgrade = files::Lock::new().may_only_read().take(&at).unwrap();
+        assert!(matches!(drain(), Err(Locked::Held(unit)) if unit == "x.service"));
+        drop(upgrade);
+        let held = drain();
+        assert!(held.is_ok(), "{held:?}");
+        let second = files::Lock::new().may_only_read().take(&at);
+        assert!(matches!(second, Err(Locked::Held(_))), "{second:?}");
     }
 }
