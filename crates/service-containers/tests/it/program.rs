@@ -496,9 +496,20 @@ fn doctor_says_where_the_word_is_off() {
             "{said}"
         );
         if case == "a run cut short" {
-            let _at_work = workshop::alone(&w.l, "workshop create").unwrap();
+            let at_work = workshop::alone(&w.l, "workshop create").unwrap();
             let said = service_containers::names::word_off(&f, &w.l, &s.settings);
             assert_eq!(said, None, "a run is at work");
+            drop(at_work);
+            // A run leaves no record while the checkouts are apart.
+            f.answer(&["git -C", "rev-parse HEAD"], 0, "0123\n");
+            f.answer(
+                &["runuser -u industry -- git -C", "rev-parse HEAD"],
+                0,
+                "ab\n",
+            );
+            let said = service_containers::names::word_off(&f, &w.l, &s.settings).unwrap();
+            let pull = "sudo systemctl start industry-pull && sudo industry workshop create";
+            assert!(said.ends_with(pull), "{said}");
         }
         f.there(Service::Workshop, Presence::Stopped);
         assert!(!workshop::create_did_not_end(&f, &w.l), "{case}");

@@ -9,6 +9,7 @@
 use service_containers::workshop::{
     NobodyAnswers, PastProxy, SERVED_BY, ServedBy, annexes_led_past, annexes_unheard,
     came_past_the_proxy, create_did_not_end, nobody_answers, sockets_not_open,
+    what_leaves_the_record,
 };
 use settings::bridge::ANNEXES_PORT;
 use std::collections::BTreeSet;
@@ -1032,13 +1033,12 @@ fn check<R: HostRunner>(
         && !failed.iter().chain(&proxy).chain(&amiss).any(named)
         && create_did_not_end(r, l);
     if cut {
-        say(
-            "there is no record that an industry workshop create ended: one was cut off, or the \
-             settings checkout in the workshop's container was at another commit than the \
-             host's. So people may be answered by the programs of before while newer files wait \
-             for the workshop's next start. If none runs now, run it again: sudo industry \
-             workshop create",
-        );
+        say(&format!(
+            "there is no record of a whole run of industry workshop create, as after one that was \
+             cut off. So people may be answered by the programs of before while newer files wait \
+             for the workshop's next start. {}",
+            what_leaves_the_record(r, l)
+        ));
     }
     if failed.is_empty() {
         say(if amiss.is_none() && proxy.is_empty() && !cut {

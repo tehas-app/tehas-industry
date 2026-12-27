@@ -4094,10 +4094,48 @@ fn the_doctor_names_a_workshop_create_that_did_not_end() {
         assert_eq!(last, if named { BUT } else { PASSED }, "{case}: {said:#?}");
         assert_eq!(said.len(), usize::from(named), "{case}: {said:#?}");
         for line in &said {
-            let starts = "there is no record that an industry workshop create ended: ";
+            let starts = "there is no record of a whole run of industry workshop create, ";
             assert!(line.starts_with(starts), "{case}: {line}");
-            assert!(line.ends_with(&format!("run it again: {CREATE}")), "{line}");
+            assert!(
+                line.ends_with(&format!("If none runs now, this makes one: {CREATE}")),
+                "{line}"
+            );
         }
+    }
+}
+
+/// While the two checkouts of the settings are at different commits a run leaves
+/// no record, so the doctor names the pull before it.
+#[test]
+fn the_doctor_names_the_settings_pull_where_the_checkouts_are_apart() {
+    for (theirs, apart) in [("abcd\n", true), ("0123\n", false)] {
+        let amiss = |h: &Host| {
+            people_wait(h, 1);
+            h.answer_containing("rev-parse HEAD", 0, "0123\n");
+            let theirs = theirs.to_owned();
+            h.port().guest(move |_, run, _, _| {
+                let head = run
+                    .cmd
+                    .args()
+                    .ends_with(&["rev-parse".into(), "HEAD".into()]);
+                head.then(|| provision::Ran {
+                    ended: provision::Ended::Exit(0),
+                    stdout: theirs.clone().into(),
+                    said: String::new(),
+                })
+            });
+        };
+        let (said, _) = told_of_the_workshop(Presence::Running, &[], amiss, true, false);
+        let [line] = said.as_slice() else {
+            panic!("{said:#?}");
+        };
+        let pull = format!("if none runs now: sudo systemctl start industry-pull && {CREATE}");
+        assert_eq!(line.ends_with(&pull), apart, "{line}");
+        assert_eq!(
+            line.contains("at another commit than the host's"),
+            apart,
+            "{line}"
+        );
     }
 }
 

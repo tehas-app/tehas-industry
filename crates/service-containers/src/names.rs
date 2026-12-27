@@ -650,8 +650,8 @@ pub fn word_off<R: Runner>(r: &R, l: &Layout, s: &Settings) -> Option<String> {
     crate::workshop::create_did_not_end(r, l).then(|| {
         format!(
             "there is no record of a whole run of industry workshop create, so the workshop may \
-             ask for another word than Caddy sends, or for none. If none runs now, this makes \
-             one: {CREATES}"
+             ask for another word than Caddy sends, or for none. {}",
+            crate::workshop::what_leaves_the_record(r, l)
         )
     })
 }
