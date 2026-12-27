@@ -220,13 +220,23 @@ fn a_write_that_cannot_be_sent_is_told_to_a_person() {
     }
     // It is tried again each time until then.
     assert_eq!(next(FIRST + GIVE_UP, &waiting(since), None), Do::Send);
-    for other in [
-        begun(0),
-        Write::Made(issue(5)),
-        Write::Stopped(Stop::Refused),
-    ] {
+    for other in [Write::Made(issue(5)), Write::Stopped(Stop::Refused)] {
         assert_eq!(other.unsent(FIRST + GIVE_UP), None);
     }
+}
+
+/// It was looked for in vain and was to go again, and now it cannot.
+#[test]
+fn a_lost_write_that_cannot_go_again_waits_as_any_other() {
+    let waits = Write::Waiting {
+        first: Some(START),
+        tries: 1,
+        lost: 1,
+        since: Some(9_000),
+    };
+    assert_eq!(begun(0).unsent(9_000), Some(waits.clone()));
+    let not_sent = Write::Stopped(Stop::NotSent);
+    assert_eq!(waits.unsent(9_000 + GIVE_UP), Some(not_sent));
 }
 
 /// Reading the site before it works, and the call itself fails each time.
@@ -368,6 +378,8 @@ enum Site {
     Mostly,
     /// We lost the right to it, or it is away for good.
     Never,
+    /// It can be read, and nothing may be sent any more: a rule refuses it.
+    OnlyRead,
 }
 
 /// One write, a site, and two processes on one store. The time as it passes
@@ -451,7 +463,11 @@ impl World {
         }
         self.holder = Some(p);
         self.processes[p].kept = None;
-        let works = site == Site::Mostly && dice.below(4) > 0;
+        let works = match site {
+            Site::Mostly => dice.below(4) > 0,
+            Site::Never => false,
+            Site::OnlyRead => true,
+        };
         let mut what = next(self.clock(p), &self.write, None);
         if what == Do::Look {
             let look = self.look(p, works);
@@ -500,7 +516,7 @@ impl World {
     /// The call as the site has it. It keeps its word: what was made shows by
     /// the settle time.
     fn call(&mut self, site: Site, dice: &mut Dice) -> Came {
-        if site == Site::Never {
+        if site != Site::Mostly {
             return Came::NotSent;
         }
         match dice.below(8) {
@@ -589,7 +605,7 @@ fn a_write_is_made_once_whatever_is_lost() {
         if dice.below(4) > 0 {
             world.kill(1 - p);
         }
-        let site = dice.of(&[Site::Mostly, Site::Never]);
+        let site = dice.of(&[Site::Mostly, Site::Never, Site::OnlyRead]);
         let took = world.ends(p, site, &mut dice);
         assert!(took <= GIVE_UP + 3 * LATE, "{took}: {world:?}");
         world.holds();

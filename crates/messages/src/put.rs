@@ -23,6 +23,19 @@ pub enum Sender {
     Industry,
 }
 
+impl Sender {
+    /// The factory it speaks from.
+    pub fn factory(&self) -> Option<&FactoryName> {
+        match self {
+            Sender::Cycle(TicketRef { factory, .. })
+            | Sender::Millwright(factory)
+            | Sender::ProjectManager(factory)
+            | Sender::Person { at: factory, .. } => Some(factory),
+            Sender::ProgramManager | Sender::Operator | Sender::Industry => None,
+        }
+    }
+}
+
 /// Who a message is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Receiver {

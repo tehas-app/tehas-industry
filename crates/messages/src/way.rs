@@ -176,7 +176,7 @@ pub fn may_put(a: &Sending) -> Result<(), Refusal> {
             matches!(a.put.by, Sender::ProjectManager(_))
         }
         (Body::Request { done, .. }, Receiver::Factory(to)) => {
-            let (Some(own), Some(ticket)) = (home(&a.put.by), &a.put.about) else {
+            let (Some(own), Some(ticket)) = (a.put.by.factory(), &a.put.about) else {
                 return Err(Refusal::NotTaken);
             };
             let of_own = match &a.put.by {
@@ -258,21 +258,10 @@ pub fn may_cross(
     }
 }
 
-/// The factory a sender speaks from.
-fn home(by: &Sender) -> Option<&FactoryName> {
-    match by {
-        Sender::Cycle(TicketRef { factory, .. })
-        | Sender::Millwright(factory)
-        | Sender::ProjectManager(factory)
-        | Sender::Person { at: factory, .. } => Some(factory),
-        Sender::ProgramManager | Sender::Operator | Sender::Industry => None,
-    }
-}
-
 /// Whether a message leaves the factory it was put in.
 fn crosses(put: &Put) -> bool {
     match &put.to {
-        Receiver::Factory(to) => home(&put.by) != Some(to),
+        Receiver::Factory(to) => put.by.factory() != Some(to),
         Receiver::Ticket(_) => true,
         Receiver::ProgramManager | Receiver::Operator => false,
     }

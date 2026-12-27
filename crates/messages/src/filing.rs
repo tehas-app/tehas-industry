@@ -233,28 +233,37 @@ impl Write {
 
     /// The write after a pass that wanted to send it at `now` and could not,
     /// whatever stood in the way: the site was not reached, a right is
-    /// missing, a side was not read. None when nothing changes.
+    /// missing, a side was not read, a rule refuses it now. Only once
+    /// [`next`] said to send it: one that was begun is known as not made
+    /// then. None when nothing changes.
     pub fn unsent(&self, now: Seconds) -> Option<Write> {
-        let Write::Waiting {
-            first,
-            tries,
-            lost,
-            since: before,
-        } = *self
-        else {
-            return None;
+        let (first, tries, lost, before) = match *self {
+            Write::Waiting {
+                first,
+                tries,
+                lost,
+                since,
+            } => (first, tries, lost, since),
+            Write::Begun {
+                first,
+                tries,
+                lost,
+                since,
+            } => (Some(first), tries, lost.saturating_add(1), since),
+            Write::Made(_) | Write::Stopped(_) => return None,
         };
         // One from a clock that was put back is counted anew.
         let since = before.filter(|since| *since <= now).unwrap_or(now);
         if now.saturating_sub(since) >= GIVE_UP {
             return Some(Write::Stopped(Stop::NotSent));
         }
-        (before != Some(since)).then_some(Write::Waiting {
+        let waits = Write::Waiting {
             first,
             tries,
             lost,
             since: Some(since),
-        })
+        };
+        (waits != *self).then_some(waits)
     }
 
     /// From when on, by the site's clock, to look for it. None: with no lower
