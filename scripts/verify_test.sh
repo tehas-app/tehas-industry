@@ -29,6 +29,7 @@ case "$*" in
   "nextest --version") [ ! -e "$T/on.no-nextest" ] ;;
   *" -- changed "*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.sel-fails" ] || { echo "no merge base" >&2; exit 1; }; cat "$T/selection" ;;
   "tree "*" -p millwright "*) cat "$T/deps.millwright" 2>/dev/null || cat "$T/deps" 2>/dev/null ;;
+  "tree "*" -p interface "*) cat "$T/deps.interface" 2>/dev/null || cat "$T/deps" 2>/dev/null ;;
   "tree "*" -p industry "*) cat "$T/deps.industry" 2>/dev/null || cat "$T/deps" 2>/dev/null ;;
   tree*) cat "$T/deps" 2>/dev/null ;;
   fmt*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.fmt" ] ;;
@@ -43,6 +44,7 @@ case "$*" in
     echo "$*" >>"$T/calls"
     [ ! -e "$T/redtest" ] || { cat "$T/redtest"; exit 100; }
     ;;
+  *"-- hop 2.1"*) echo "$*" >>"$T/calls"; cat "$T/hop-says" 2>/dev/null; [ ! -e "$T/on.hop" ] ;;
   *) echo "$*" >>"$T/calls" ;;
 esac
 EOF
@@ -55,7 +57,7 @@ run() { # args...: runs the gate in the scratch copy, sets out and rc
   calls=$(cat "$T/calls" 2>/dev/null)
 }
 fresh() {
-  rm -f "$T"/on.* "$T/deps" "$T/deps.industry" "$T/deps.millwright" "$T/reds" "$T/redtest" "$T/before"
+  rm -f "$T"/on.* "$T/deps" "$T/deps.industry" "$T/deps.interface" "$T/deps.millwright" "$T/hop-says" "$T/reds" "$T/redtest" "$T/before"
   rm -rf "$tree/.tehas"
   echo all >"$T/selection"
   unset CI
@@ -88,6 +90,23 @@ check "the whole gate runs no property step: the Interface's gate runs them" lac
 check "the whole gate runs the millwright cases" has "$calls" "ran skills/millwright/scripts/test.sh"
 check "the whole gate filters no test" lacks "$(grep '^nextest run' <<<"$calls")" " -E "
 check "the whole gate runs every test after a failure" has "$(grep '^nextest run' <<<"$calls")" "--no-fail-fast"
+
+hops="this tree on the settings and the state of 2.1 2.2 (cargo xtask hop)"
+check "a step that ran whole is ok" has "$out" "ok    $hops"
+
+# A step that could not run here is told from one that passed.
+fresh
+printf '%s\n' "SKIPPED the hop from 2.1, nothing of it was run: no sandbox" "ok a part of 2.2" >"$T/hop-says"
+run
+check "a step that left something out is no failure" [ "$rc" = 0 ]
+check "it is a skip" has "$out" "skip  $hops"
+check "and never ok" lacks "$out" "ok    $hops"
+check "what it left out is told" has "$out" "      SKIPPED the hop from 2.1, nothing of it was run: no sandbox"
+check "and the rest is not" lacks "$out" "a part of 2.2"
+touch "$T/on.hop"
+run
+check "a failure stays one, whatever else was left out" [ "$rc" = 1 ]
+check "and is told as one" has "$out" "FAIL  $hops"
 
 fresh
 touch "$T/on.fmt"
@@ -132,8 +151,14 @@ printf '%s\n' millwright odd.name >"$T/deps"
 run --changed
 check "a package name with a dot is read, not passed over" has "$calls" "ran skills/millwright/scripts/test.sh"
 
-# The hops from 2.1 and 2.2 start this tree's industry, which xtask is not built
-# from, and the one from 2.2 its industry-millwright.
+# The hops from 2.1 and 2.2 start this tree's industry and industry-interface, which
+# xtask is not built from, and the one from 2.2 its industry-millwright.
+fresh
+echo "filter rdeps(=interface)" >"$T/selection"
+printf '%s\n' serde >"$T/deps"
+printf '%s\n' interface >"$T/deps.interface"
+run --changed
+check "a change of the Interface's program alone runs both" has "$calls" "-- hop 2.1 2.2"
 fresh
 echo "filter rdeps(=industry-host)" >"$T/selection"
 printf '%s\n' xtask workshop >"$T/deps"
