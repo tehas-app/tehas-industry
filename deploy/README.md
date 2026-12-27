@@ -464,8 +464,9 @@ still from there to the next `industry workshop create`. Until that create has
 run, `sudo industry doctor` ends with 1 and says, for each factory whose chat
 does not have the new key, `its new MCP key is installed, and its chat does not
 have it`, with that command. Where it says `whether the chat of <factory> has
-its factory's MCP key is not known`, the container did not tell, and the line
-fails nothing: when the container runs, a link, a folder or an empty file may
+its factory's MCP key is not known`, the container or the factory did not tell:
+the line ends with which, and fails nothing. Where it is the factory, start its
+machine and run doctor again. Where it is the container and it runs, a link, a folder or an empty file may
 stand in the place of a copy of the key, at the places in the table below. Take
 that away in the container and run the create. On a host that comes from 2.1, or
 that went back to it and up again, `industry doctor` may name no factory whose
@@ -849,12 +850,14 @@ first create there is nothing to put back: the files pushed are removed, so
 nothing half-made is left. Once setup has taken the files the copies are
 removed. A failure after that, such as `install.sh --check`, leaves the new
 files, since tehas has accepted them. A copy left by a `create` or an `upgrade`
-that was killed, or that could not put the files back, stops the next one before
-it changes the files. Where that run said to put them back, or where they are
-not all in place, put them back from the copy, which may hold the only key of
-the factory; else compare the two first. Then remove the folder and run the
-command again. Of a factory behind the gateway, `sudo industry doctor` names a
-key of the adapter's app in that folder.
+that was killed, or that could not put the files back, stops the next `create`
+before it changes the files. An `upgrade` stops at it only at its install, when
+it has drained the factory, pushed new files and moved it: see to the folder
+before you run an upgrade. Where the run that left it said to put the files
+back, or where they are not all in place, put them back from the copy, which may
+hold the only key of the factory; else compare the two first. Then remove the
+folder and run the command again. Of a factory behind the gateway, `sudo
+industry doctor` names a key of the adapter's app in that folder.
 
 `industry factory upgrade` is
 `tehas update --to <tag>` on the machine, then the same install again. A tag
@@ -2208,11 +2211,14 @@ runs: it changes nothing, names the unit of the first and exits 75. A `drain` or
 an `undrain` is refused in the same way, also through the chat's gate. While one
 of these two begins, a create or an upgrade exits 75 too: run it again. The lock
 is a file of `/run/industry-factory`, free again when the work ends in any way:
-there is nothing to delete. To end the first, `sudo systemctl stop <unit>` with
-the unit it names, and run the command again. Where no unit is named, `sudo
-fuser -v /run/industry-factory/<project>.lock` shows the process. `destroy`,
-`stop` and the other factory commands do not take the lock: do not run them on a
-factory while it is created or upgraded.
+there is nothing to delete. To end the first where the unit it names begins with
+`industry-factory-`, `sudo systemctl stop <unit>`, and run the command again. Do
+not stop a unit of another name, which may be a person's login: wait and run the
+command again. `sudo industry secrets renew`, and a `sudo industry init` that
+makes a factory's MCP key, hold the lock for a moment too. Where no unit is
+named, `sudo fuser -v /run/industry-factory/<project>.lock` shows the process.
+`destroy`, `stop` and the other factory commands do not take the lock: do not
+run them on a factory while it is created or upgraded.
 
 A `tehas setup` at work holds a lock on `/home` in the factory's machine; the
 factory's own user can hold it too, and a create or upgrade is refused as long
@@ -2696,8 +2702,10 @@ the upgrade ends with 1 and names `sudo industry workshop create`. An upgrade
 that meets another `workshop create` ends with 1 before it changes anything: run
 it again when that one has ended.
 
-Where the way back was cut, run the same command again, which `sudo industry
-doctor` names. `sudo industry workshop create` alone starts the workshop too,
+Where the way back was cut, the older release's `workshop create` may still be at
+work in a unit of its own: first `sudo systemctl stop
+industry-upgrade-workshop.service`. Then run the same command again, which `sudo
+industry doctor` names. `sudo industry workshop create` alone starts the workshop too,
 but leaves the mark of the cut upgrade: an upgrade forward whose check fails
 later then puts back the 2.3 from before the way back. The doctor of 2.2.2 and
 older names no cut upgrade: there `sudo industry workshop create` starts the
@@ -2715,8 +2723,10 @@ sudo incus exec workshop -- sh -c 'set -eu; cd -- "$1"; any=; for f in industry-
 
 ### Sign-ins on the way back to 2.2.2
 
-On the way back to 2.2.2 or an older release, some sign-ins may be refused
-for a few minutes: Caddy is changed before the workshop is, and until the
+This holds only where 2.3.0 or a prerelease of it runs the way back; this
+release stops the workshop first, and nobody signs in until the command has
+ended. On such a way back to 2.2.2 or an older release, some sign-ins may be
+refused for a few minutes: Caddy is changed before the workshop is, and until the
 workshop is replaced too, everyone shares the places of one address. A
 refused sign-in reads `The sign-in did not finish. Try again.` Load that page
 again, or sign in again once the command has ended. Where the answer `names`
@@ -3306,10 +3316,11 @@ Off until the settings' `industry.toml` has `[millwright]` (see
 `journalctl -u industry-millwright` shows each run: one line per factory, how
 many issues waited, what the model was given and decided, and why the others
 were skipped. Of the comments of its own account and of the factory's bot it
-goes by the words that account wrote. Where an account that may not start an
-issue may have edited one that says how the issue stopped, or that it was
-started, millwright starts nothing on that issue by itself: a person's
-`tehas:ready` does. The first run reads every issue and comment of the
+goes by the words that account wrote. Where another account than its writer may
+have edited one that says how the issue stopped, or an account that may not
+start an issue one that may have said that it was started, millwright starts
+nothing on that issue by itself: a person's `tehas:ready` does, and in the first
+case a person's answer to its question too. The first run reads every issue and comment of the
 repository into the tickets index; later runs read only what changed.
 
 ## Workshop
@@ -3521,8 +3532,8 @@ container gets a new industry release or a changed secret:
   `sudo industry workshop create` says "already applied", it leaves a unit or a
   drop-in changed by hand as it is. To have both written again, remove
   `/var/lib/industry-workshop.applied` in the container and run it once more; it
-  restarts the workshop, and a drop-in of another name stays. Until that run has
-  ended, `sudo industry doctor` says that there is no record of one. Where a
+  restarts the workshop, and a drop-in of another name stays. Until you run it,
+  `sudo industry doctor` says that there is no record of one. Where a
   copy of a factory's MCP key in the container is gone or is another key, a run
   names the factory and applies all again by itself. A session reaches the
   projects through the `agent.sock` of each project's adapter host, at the scope
