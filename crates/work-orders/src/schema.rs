@@ -25,8 +25,11 @@ const VERSION: i64 = 1;
 /// it: such a line is written with the change it tells of, so it is never
 /// written twice.
 ///
-/// `origin_at` is null for an object that was only ever linked. It stays when
-/// the ticket moves on, so an old address of the ticket is told from the rest.
+/// An item is one outside object, under every address it has had: the item
+/// belongs to a work order and may be its origin, and an address belongs to
+/// an item. `claimed_at` is the latest time somebody said that the item had
+/// moved to this address, and null when nobody did. The live address is the
+/// one with the latest claim, and is worked out by each read.
 ///
 /// `INSERT OR REPLACE` takes a row out without its delete trigger, unless the
 /// connection asks for it, and so does `UPDATE OR REPLACE`. So a write over a
@@ -58,10 +61,16 @@ const TABLES: &str = "
     ) WITHOUT ROWID;
     CREATE INDEX work_orders_parent ON work_orders (parent) WHERE parent IS NOT NULL;
     CREATE INDEX work_orders_merged ON work_orders (merged_into) WHERE merged_into IS NOT NULL;
+    CREATE TABLE work_order_items (
+      id         INTEGER PRIMARY KEY,
+      work_order TEXT NOT NULL REFERENCES work_orders (id),
+      origin     INTEGER NOT NULL CHECK (origin IN (0, 1))
+    );
+    CREATE UNIQUE INDEX work_order_items_one_origin ON work_order_items (work_order) WHERE origin = 1;
+    CREATE INDEX work_order_items_of ON work_order_items (work_order);
     CREATE TABLE work_order_refs (
       id          INTEGER PRIMARY KEY,
-      work_order  TEXT NOT NULL REFERENCES work_orders (id),
-      role        TEXT NOT NULL CHECK (role IN ('origin','linked')),
+      item        INTEGER NOT NULL REFERENCES work_order_items (id),
       system      TEXT NOT NULL CHECK (system <> ''),
       site        TEXT NOT NULL CHECK (site <> '' AND site = lower(site)),
       kind        TEXT NOT NULL CHECK (kind <> ''),
@@ -70,11 +79,10 @@ const TABLES: &str = "
       display_key TEXT NOT NULL CHECK (display_key <> ''),
       url         TEXT,
       verified_at INTEGER NOT NULL,
-      origin_at   INTEGER CHECK (role <> 'origin' OR origin_at IS NOT NULL),
+      claimed_at  INTEGER,
       UNIQUE (system, site, stable, stable_id)
     );
-    CREATE UNIQUE INDEX work_order_refs_one_origin ON work_order_refs (work_order) WHERE role = 'origin';
-    CREATE INDEX work_order_refs_of ON work_order_refs (work_order);
+    CREATE INDEX work_order_refs_of ON work_order_refs (item, claimed_at);
     CREATE INDEX work_order_refs_display ON work_order_refs (system, site, display_key);
     CREATE TABLE work_order_log (
       work_order TEXT NOT NULL REFERENCES work_orders (id),
@@ -94,16 +102,22 @@ const TABLES: &str = "
     CREATE TRIGGER work_order_store_new BEFORE INSERT ON work_order_store
       WHEN EXISTS (SELECT 1 FROM work_order_store)
       BEGIN SELECT RAISE(ABORT, 'the counter is made once'); END;
+    CREATE TRIGGER work_order_items_new BEFORE INSERT ON work_order_items
+      WHEN EXISTS (SELECT 1 FROM work_order_items WHERE id = NEW.id
+        OR origin = 1 AND NEW.origin = 1 AND work_order = NEW.work_order)
+      BEGIN SELECT RAISE(ABORT, 'a work order has one origin'); END;
+    CREATE TRIGGER work_order_items_changed BEFORE UPDATE ON work_order_items
+      WHEN EXISTS (SELECT 1 FROM work_order_items WHERE id <> OLD.id AND (id = NEW.id
+        OR origin = 1 AND NEW.origin = 1 AND work_order = NEW.work_order))
+      BEGIN SELECT RAISE(ABORT, 'a work order has one origin'); END;
     CREATE TRIGGER work_order_refs_new BEFORE INSERT ON work_order_refs
-      WHEN EXISTS (SELECT 1 FROM work_order_refs WHERE (
-        system = NEW.system AND site = NEW.site AND stable = NEW.stable AND stable_id = NEW.stable_id
-        OR role = 'origin' AND NEW.role = 'origin' AND work_order = NEW.work_order OR id = NEW.id))
-      BEGIN SELECT RAISE(ABORT, 'an object has one work order, and that one origin'); END;
+      WHEN EXISTS (SELECT 1 FROM work_order_refs WHERE id = NEW.id
+        OR system = NEW.system AND site = NEW.site AND stable = NEW.stable AND stable_id = NEW.stable_id)
+      BEGIN SELECT RAISE(ABORT, 'an object has one work order'); END;
     CREATE TRIGGER work_order_refs_changed BEFORE UPDATE ON work_order_refs
-      WHEN EXISTS (SELECT 1 FROM work_order_refs WHERE id <> OLD.id AND (
-        system = NEW.system AND site = NEW.site AND stable = NEW.stable AND stable_id = NEW.stable_id
-        OR role = 'origin' AND NEW.role = 'origin' AND work_order = NEW.work_order OR id = NEW.id))
-      BEGIN SELECT RAISE(ABORT, 'an object has one work order, and that one origin'); END;
+      WHEN EXISTS (SELECT 1 FROM work_order_refs WHERE id <> OLD.id AND (id = NEW.id
+        OR system = NEW.system AND site = NEW.site AND stable = NEW.stable AND stable_id = NEW.stable_id))
+      BEGIN SELECT RAISE(ABORT, 'an object has one work order'); END;
     CREATE TRIGGER work_order_log_new BEFORE INSERT ON work_order_log
       WHEN EXISTS (SELECT 1 FROM work_order_log
         WHERE work_order = NEW.work_order AND seq = NEW.seq OR source_key = NEW.source_key)

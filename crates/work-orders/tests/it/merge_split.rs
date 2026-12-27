@@ -52,7 +52,13 @@ fn a_merge_moves_every_reference_and_keeps_one_origin() {
         let log = store.log(id).unwrap();
         let line = log.last().unwrap();
         assert_eq!((line.what.as_str(), line.at), ("merged", at(5)));
-        for says in [a.as_str(), b.as_str(), "a/x#2", "ann"] {
+        for says in [
+            a.as_str(),
+            b.as_str(),
+            "a/x#2",
+            "ann",
+            r#""origin_taken":false"#,
+        ] {
             assert!(line.detail.contains(says), "{says}: {}", line.detail);
         }
     }
@@ -226,12 +232,20 @@ fn a_split_makes_new_numbers_and_keeps_the_parent() {
     assert_eq!(state(&store, &a), State::Split);
     assert_eq!(store.refs(&a).unwrap().len(), 1);
 
-    // A link makes no origin on a part, and neither does a merge.
+    // A link makes no origin on a part. A merge brings one, and says so.
     let part = &made[0].id;
     store.link(part, &ticket("a/x#9", None), now()).unwrap();
+    let roles =
+        |store: &Store| -> Vec<Role> { store.refs(part).unwrap().iter().map(|r| r.role).collect() };
+    assert_eq!(roles(&store), [Role::Linked]);
     store.merge(part, &[b], "ann", now()).unwrap();
-    let roles: Vec<Role> = store.refs(part).unwrap().iter().map(|r| r.role).collect();
-    assert_eq!(roles, [Role::Linked, Role::Linked]);
+    let line = store.log(part).unwrap().pop().unwrap();
+    assert!(
+        line.detail.contains(r#""origin_taken":true"#),
+        "{}",
+        line.detail
+    );
+    assert_eq!(roles(&store), [Role::Origin, Role::Linked]);
 }
 
 #[test]
@@ -266,6 +280,6 @@ fn a_move_that_names_two_work_orders_ends_in_a_merge() {
     store.merge(&a, &[b], "ann", at(2)).unwrap();
     // Asked again it makes the live ticket the origin.
     let answer = store.follow(&old, &moved, "ann", at(3));
-    assert_eq!(answer, Ok(Followed::Origin));
+    assert_eq!(answer, Ok(Followed::Changed));
     assert_eq!(store.refs(&a).unwrap()[0].remote, moved);
 }

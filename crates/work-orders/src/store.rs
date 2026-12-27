@@ -1,7 +1,7 @@
 //! The store of work orders. Each write is one transaction that takes the
 //! lock before it reads, so two programs never decide on the same past.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU8, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -90,8 +90,9 @@ pub enum Linked {
 pub enum Followed {
     /// The work order holds the new object.
     New,
-    /// It held the new object already, which is its origin now.
-    Origin,
+    /// It held the new object already, and now knows that the two are one, or
+    /// that this address is the live one.
+    Changed,
     /// It knew of the move.
     Already,
 }
@@ -159,7 +160,7 @@ impl Store {
                 return Ok(Minted::New(make(tx, origin, typed, at)?));
             };
             let key = refresh(tx, &held, origin, secs)?;
-            if held.role == Role::Origin && secs >= held.verified_at {
+            if held.origin && held.live && secs >= held.verified_at {
                 retype(tx, &held.work_order, typed, secs)?;
             }
             Ok(Minted::Known {
@@ -195,8 +196,7 @@ impl Store {
             known(db, id)?;
             all(
                 db,
-                "SELECT role AS held_as, system, site, kind, stable_id, stable, display_key, url, verified_at
-                 FROM work_order_refs WHERE work_order = ?1 ORDER BY role = 'origin' DESC, id",
+                &format!("{HELD} WHERE work_order = ?1 ORDER BY origin AND live DESC, id"),
                 [id.as_str()],
                 held_ref,
             )
@@ -248,14 +248,16 @@ impl Store {
                 refresh(tx, &held, remote, at)?;
                 return Ok(Linked::Already);
             }
-            add_ref(tx, id, Role::Linked, remote, at)?;
+            let item = add_item(tx, id, false)?;
+            add_ref(tx, item, remote, at, None)?;
             let detail = json!({ "object": object(remote) });
             write_line(tx, id, at, "linked", &detail)?;
             Ok(Linked::New)
         })
     }
 
-    /// Moves a linked object to another work order, as the person `by` said.
+    /// Moves a linked object to another work order, as the person `by` said,
+    /// with every address it has had.
     pub fn move_ref(
         &mut self,
         remote: &RemoteRef,
@@ -273,12 +275,12 @@ impl Store {
             if from == *to {
                 return Ok(());
             }
-            if held.role == Role::Origin {
+            if held.origin {
                 return Err(Error::OriginStays(from).into());
             }
             tx.execute(
-                "UPDATE work_order_refs SET work_order = ?1, origin_at = NULL WHERE id = ?2",
-                params![to.as_str(), held.row],
+                "UPDATE work_order_items SET work_order = ?1 WHERE id = ?2",
+                params![to.as_str(), held.item],
             )?;
             let detail = json!({
                 "object": object(remote), "from": from.as_str(), "to": to.as_str(), "by": by,
@@ -289,14 +291,15 @@ impl Store {
     }
 
     /// Says that the object `old` is `new` now, for a site that gives a moved
-    /// item another id and another key. The work order of `old` keeps it and
-    /// holds `new` too. If `old` is the origin, or was before an earlier
-    /// move, `new` is the origin from here, so the live object is the one that
-    /// gives the type. An object that was only ever linked stays linked. A
-    /// claim older than the one that made the present origin moves nothing.
+    /// item another id and another key. From here the two are addresses of one
+    /// object, which is the origin if either was. Its live address is the one
+    /// with the latest claim, whatever the order the claims come in; of two
+    /// claims of the same second, the address that the store got to know last.
+    /// Only the live address of the origin gives the type.
     ///
     /// Where `new` has a work order of its own nothing is joined, since only
-    /// a person can say that two are one: the answer names both.
+    /// a person can say that two are one: the answer names both. After a merge
+    /// the same claim is asked again.
     pub fn follow(
         &mut self,
         old: &RemoteRef,
@@ -319,26 +322,25 @@ impl Store {
                 }
                 .into());
             }
-            let leads = from.origin_at.is_some() && at >= origin_since(tx, id)?;
-            let done = match &there {
-                None => Followed::New,
-                Some(there) if leads && there.role != Role::Origin => Followed::Origin,
+            let (row, done) = match &there {
+                None => {
+                    let row = add_ref(tx, from.item, new, at, Some(at))?;
+                    (row, Followed::New)
+                }
+                // One address is no move.
+                Some(there) if there.row == from.row => return Ok(Followed::Already),
                 Some(there) => {
-                    if leads {
-                        make_origin(tx, id, there.row, at)?;
-                    }
-                    return Ok(Followed::Already);
+                    one_item(tx, &from, there)?;
+                    claim(tx, there.row, at)?;
+                    (there.row, Followed::Changed)
                 }
             };
-            let row = match there {
-                Some(there) => there.row,
-                None => add_ref(tx, id, Role::Linked, new, at)?,
-            };
-            if leads {
-                make_origin(tx, id, row, at)?;
+            let live = is_live(tx, row)?;
+            if there.is_some_and(|there| there.item == from.item && there.live == live) {
+                return Ok(Followed::Already);
             }
             let detail = json!({
-                "from": object(old), "to": object(new), "origin": leads, "by": by,
+                "from": object(old), "to": object(new), "live": live, "by": by,
             });
             write_line(tx, id, at, "moved", &detail)?;
             Ok(done)
@@ -435,8 +437,10 @@ impl Store {
 
     /// Joins `others` to `survivor`, as the person `by` said: all of them or
     /// none. Their objects and parts go to the survivor, and their ids and
-    /// numbers name it from here. One that was joined to it before is passed
-    /// over, so a caller that died after the commit asks again.
+    /// numbers name it from here. A survivor with no origin takes the one of
+    /// the lowest number that has one. One that was joined to it before is
+    /// passed over, so a caller that died after the commit asks again. The
+    /// answer is the work order that stands for them all.
     pub fn merge(
         &mut self,
         survivor: &WorkOrderId,
@@ -451,15 +455,16 @@ impl Store {
         let at = secs(at)?;
         self.write(|tx| {
             let is = known(tx, survivor)?.state;
-            let mut left = BTreeSet::new();
+            let last = standing(tx, survivor)?;
+            let mut left = BTreeMap::new();
             for id in others {
                 if id == survivor {
                     return Err(Error::Itself(id.clone()).into());
                 }
                 let other = known(tx, id)?;
                 if other.state.may_be_merged() {
-                    left.insert(id);
-                } else if standing(tx, id)?.id != *survivor {
+                    left.insert(other.short.number, id);
+                } else if other.state != State::Merged || standing(tx, id)?.id != last.id {
                     return Err(refused(id, other.state).into());
                 }
             }
@@ -467,15 +472,15 @@ impl Store {
                 return Err(refused(survivor, is).into());
             }
             // Before the first change, so the order of the list says nothing.
-            for id in &left {
+            for id in left.values() {
                 if is_above(tx, survivor, id)? || is_above(tx, id, survivor)? {
                     return Err(Error::Related(survivor.clone(), (*id).clone()).into());
                 }
             }
-            for id in left {
+            for id in left.into_values() {
                 join(tx, survivor, id, by, at)?;
             }
-            known(tx, survivor)
+            Ok(last)
         })
     }
 
@@ -679,26 +684,33 @@ fn object(remote: &RemoteRef) -> Object<'_> {
 /// A reference as the store has it.
 struct Held {
     row: i64,
+    item: i64,
     work_order: WorkOrderId,
-    role: Role,
-    /// When it became the origin, also if it is that no more.
-    origin_at: Option<i64>,
+    /// Whether its item is the origin, at this address or another.
+    origin: bool,
+    live: bool,
     stable: bool,
     display_key: String,
     url: Option<String>,
     verified_at: i64,
 }
 
+/// Each address with its item. A claim of no time comes last, and the row's
+/// number decides between equal times.
 const HELD: &str =
-    "SELECT id, work_order, role AS held_as, origin_at, stable, display_key, url, verified_at
-    FROM work_order_refs WHERE system = ?1 AND site = ?2";
+    "SELECT r.id AS id, item, work_order, origin, system, site, kind, stable_id, stable,
+      display_key, url, verified_at,
+      r.id = (SELECT o.id FROM work_order_refs o WHERE o.item = r.item
+              ORDER BY o.claimed_at DESC, o.id DESC LIMIT 1) AS live
+    FROM work_order_refs r JOIN work_order_items i ON i.id = r.item";
 
 fn held(r: &Row<'_>) -> rusqlite::Result<Held> {
     Ok(Held {
         row: r.get("id")?,
+        item: r.get("item")?,
         work_order: id(r, "work_order")?,
-        role: word(r, "held_as")?,
-        origin_at: r.get("origin_at")?,
+        origin: r.get("origin")?,
+        live: r.get("live")?,
         stable: r.get("stable")?,
         display_key: r.get("display_key")?,
         url: r.get("url")?,
@@ -711,10 +723,11 @@ fn held(r: &Row<'_>) -> rusqlite::Result<Held> {
 /// key, and a read that has no id asks by the key.
 fn find(db: &Connection, remote: &RemoteRef) -> Result<Option<Held>, Stop> {
     let site = (&remote.system, remote.site.as_str());
+    let of_site = "system = ?1 AND site = ?2";
     let key = &remote.display_key;
     if let Some(stable) = &remote.stable_id {
         let one = |stable: bool, id: &str| {
-            let sql = format!("{HELD} AND stable = ?3 AND stable_id = ?4");
+            let sql = format!("{HELD} WHERE {of_site} AND stable = ?3 AND stable_id = ?4");
             db.prepare_cached(&sql)?
                 .query_row(params![site.0, site.1, stable, id], held)
                 .optional()
@@ -724,7 +737,7 @@ fn find(db: &Connection, remote: &RemoteRef) -> Result<Option<Held>, Stop> {
             None => one(false, key)?,
         });
     }
-    let sql = format!("{HELD} AND display_key = ?3 ORDER BY stable DESC, id");
+    let sql = format!("{HELD} WHERE {of_site} AND display_key = ?3 ORDER BY stable DESC, id");
     let mut rows = all(db, &sql, params![site.0, site.1, key], held)?;
     // Two objects of one work order have one answer. Two work orders do not:
     // one of the keys is stale, and which one is not known here.
@@ -831,7 +844,7 @@ fn twin(
 ) -> Result<Option<WorkOrderId>, Stop> {
     let found = db
         .prepare_cached(
-            "SELECT work_order FROM work_order_refs
+            "SELECT work_order FROM work_order_refs r JOIN work_order_items i ON i.id = r.item
              WHERE system = ?1 AND site = ?2 AND stable = 0 AND stable_id = ?3
                AND work_order <> ?4",
         )?
@@ -852,7 +865,8 @@ fn make(
 ) -> Result<WorkOrder, Stop> {
     let id = number_one(tx, typed, None, at)?;
     let at = at.secs();
-    add_ref(tx, &id, Role::Origin, origin, at)?;
+    let item = add_item(tx, &id, true)?;
+    add_ref(tx, item, origin, at, None)?;
     let detail = json!({ "type": typed.name, "word": typed.word, "origin": object(origin) });
     write_line(tx, &id, at, "minted", &detail)?;
     known(tx, &id)
@@ -901,19 +915,16 @@ fn join(
     by: &str,
     at: i64,
 ) -> Result<(), Stop> {
-    let origin = all(
-        tx,
-        "SELECT role AS held_as, system, site, kind, stable_id, stable, display_key, url, verified_at
-         FROM work_order_refs WHERE work_order = ?1 AND role = 'origin'",
-        [other.as_str()],
-        held_ref,
-    )?;
+    let origin_of = |id: &WorkOrderId| {
+        let sql = format!("{HELD} WHERE work_order = ?1 AND origin AND live");
+        all(tx, &sql, [id.as_str()], held_ref)
+    };
+    let origin = origin_of(other)?;
+    let taken = !origin.is_empty() && origin_of(survivor)?.is_empty();
     let both = [survivor.as_str(), other.as_str()];
-    // The survivor has an origin of its own, so none comes with them.
     tx.execute(
-        "UPDATE work_order_refs SET work_order = ?1, role = 'linked', origin_at = NULL
-         WHERE work_order = ?2",
-        both,
+        "UPDATE work_order_items SET work_order = ?1, origin = origin AND ?3 WHERE work_order = ?2",
+        params![both[0], both[1], taken],
     )?;
     tx.execute("UPDATE work_orders SET parent = ?1 WHERE parent = ?2", both)?;
     tx.execute(
@@ -922,29 +933,36 @@ fn join(
     )?;
     let detail = json!({
         "from": other.as_str(), "into": survivor.as_str(),
-        "origin": origin.first().map(|held| object(&held.remote)), "by": by,
+        "origin": origin.first().map(|held| object(&held.remote)), "origin_taken": taken, "by": by,
     });
     write_line(tx, other, at, "merged", &detail)?;
     write_line(tx, survivor, at, "merged", &detail)
 }
 
-/// Gives a work order an object that none holds, and says its row.
+/// A new item of a work order, which has no address yet.
+fn add_item(tx: &Transaction<'_>, id: &WorkOrderId, origin: bool) -> Result<i64, Stop> {
+    tx.execute(
+        "INSERT INTO work_order_items (work_order, origin) VALUES (?1, ?2)",
+        params![id.as_str(), origin],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// Gives an item an address that none has, and says its row.
 fn add_ref(
     tx: &Transaction<'_>,
-    id: &WorkOrderId,
-    role: Role,
+    item: i64,
     remote: &RemoteRef,
     at: i64,
+    claimed_at: Option<i64>,
 ) -> Result<i64, Stop> {
     let stable = remote.stable_id.as_ref().map(StableId::as_str);
     tx.execute(
         "INSERT INTO work_order_refs
-           (work_order, role, system, site, kind, stable_id, stable, display_key, url, verified_at,
-            origin_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+           (item, system, site, kind, stable_id, stable, display_key, url, verified_at, claimed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
-            id.as_str(),
-            role.as_str(),
+            item,
             remote.system,
             remote.site.as_str(),
             remote.kind.as_str(),
@@ -953,34 +971,41 @@ fn add_ref(
             remote.display_key,
             remote.url,
             at,
-            (role == Role::Origin).then_some(at),
+            claimed_at,
         ],
     )?;
     Ok(tx.last_insert_rowid())
 }
 
-/// When the present origin became that; 0 for a work order that has none.
-fn origin_since(tx: &Transaction<'_>, id: &WorkOrderId) -> Result<i64, Stop> {
-    let since = tx
-        .prepare_cached(
-            "SELECT origin_at FROM work_order_refs WHERE work_order = ?1 AND role = 'origin'",
-        )?
-        .query_row([id.as_str()], |r| r.get(0))
-        .optional()?;
-    Ok(since.unwrap_or(0))
+/// Makes the items of two references of one work order one, which is the
+/// origin if either was.
+fn one_item(tx: &Transaction<'_>, a: &Held, b: &Held) -> Result<(), Stop> {
+    if a.item == b.item {
+        return Ok(());
+    }
+    let (stays, goes) = if b.origin { (b, a) } else { (a, b) };
+    tx.execute(
+        "UPDATE work_order_refs SET item = ?1 WHERE item = ?2",
+        [stays.item, goes.item],
+    )?;
+    tx.execute("DELETE FROM work_order_items WHERE id = ?1", [goes.item])?;
+    Ok(())
 }
 
-/// Makes the reference in `row` the one origin of its work order.
-fn make_origin(tx: &Transaction<'_>, id: &WorkOrderId, row: i64, at: i64) -> Result<(), Stop> {
+/// Notes that an item was said to be at this address. The latest time stays.
+fn claim(tx: &Transaction<'_>, row: i64, at: i64) -> Result<(), Stop> {
     tx.execute(
-        "UPDATE work_order_refs SET role = 'linked' WHERE work_order = ?1 AND role = 'origin'",
-        [id.as_str()],
-    )?;
-    tx.execute(
-        "UPDATE work_order_refs SET role = 'origin', origin_at = ?1 WHERE id = ?2",
+        "UPDATE work_order_refs SET claimed_at = MAX(COALESCE(claimed_at, ?1), ?1) WHERE id = ?2",
         [at, row],
     )?;
     Ok(())
+}
+
+fn is_live(tx: &Transaction<'_>, row: i64) -> Result<bool, Stop> {
+    let sql = format!("{HELD} WHERE r.id = ?1");
+    Ok(tx
+        .prepare_cached(&sql)?
+        .query_row([row], |r| r.get("live"))?)
 }
 
 /// Takes the type a read of the origin gave. A type that a person set stays,
@@ -1105,6 +1130,7 @@ fn held_ref(r: &Row<'_>) -> rusqlite::Result<HeldRef> {
     } else {
         None
     };
+    let live = r.get("live")?;
     Ok(HeldRef {
         remote: RemoteRef {
             system: r.get("system")?,
@@ -1114,7 +1140,12 @@ fn held_ref(r: &Row<'_>) -> rusqlite::Result<HeldRef> {
             display_key: r.get("display_key")?,
             url: r.get("url")?,
         },
-        role: word(r, "held_as")?,
+        role: if live && r.get("origin")? {
+            Role::Origin
+        } else {
+            Role::Linked
+        },
+        live,
         verified_at: At::new(r.get("verified_at")?),
     })
 }

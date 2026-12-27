@@ -37,6 +37,7 @@ fn a_new_ticket_is_a_new_work_order_with_one_origin() {
     let held = HeldRef {
         remote: origin,
         role: Role::Origin,
+        live: true,
         verified_at: now(),
     };
     assert_eq!(store.refs(&work_order.id).unwrap(), [held]);

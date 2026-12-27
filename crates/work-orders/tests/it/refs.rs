@@ -199,16 +199,18 @@ fn an_older_claim_moves_no_origin() {
         ("b/y#2".into(), Role::Linked),
     ];
     assert_eq!(holds(&store, &first), held);
-    // The same move told again later counts from then.
+    // The same move told again later counts from then, and of two moves in
+    // one second the address that came last is the live one.
     assert_eq!(store.follow(&a, &c, "ann", at(9)), Ok(Followed::Already));
     assert_eq!(store.follow(&a, &b, "ann", at(7)), Ok(Followed::Already));
+    assert_eq!(store.follow(&c, &a, "ann", at(9)), Ok(Followed::Already));
     assert_eq!(holds(&store, &first), held);
-    assert_eq!(store.follow(&c, &a, "ann", at(9)), Ok(Followed::Origin));
+    assert_eq!(store.follow(&c, &a, "ann", at(10)), Ok(Followed::Changed));
     assert_eq!(holds(&store, &first)[0], ("a/x#1".into(), Role::Origin));
 }
 
-/// A change is no ticket, wherever it goes, and a former origin that a person
-/// moved to another work order is only linked there.
+/// A change is no ticket, wherever it goes. An old address of the origin is
+/// the origin, so it stays, and a linked object moves with all its addresses.
 #[test]
 fn a_linked_object_never_becomes_the_origin() {
     let d = dir();
@@ -223,9 +225,17 @@ fn a_linked_object_never_becomes_the_origin() {
 
     store.follow(&a, &b, "ann", at(3)).unwrap();
     let second = new(&mut store, &ticket("a/x#5", None));
-    store.move_ref(&a, &second.id, "ann", at(4)).unwrap();
-    store
-        .follow(&a, &ticket("c/z#6", None), "ann", at(5))
-        .unwrap();
-    assert_eq!(holds(&store, &second)[0], ("a/x#5".into(), Role::Origin));
+    let answer = store.move_ref(&a, &second.id, "ann", at(4));
+    assert_eq!(answer, Err(Error::OriginStays(first.id.clone())));
+    store.move_ref(&change, &second.id, "ann", at(5)).unwrap();
+    let keys = |of| holds(&store, of).into_iter().map(|(key, _)| key);
+    assert!(keys(&first).eq(["b/y#2", "a/x#1"]));
+    assert!(keys(&second).eq(["a/x#5", "a/x#3", "b/y#4"]));
+    let live: Vec<bool> = store
+        .refs(&second.id)
+        .unwrap()
+        .iter()
+        .map(|r| r.live)
+        .collect();
+    assert_eq!(live, [true, false, true]);
 }

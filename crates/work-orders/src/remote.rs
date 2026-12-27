@@ -25,9 +25,10 @@ words!(
     /// What the outside object is to its work order.
     Role,
     "role of a reference",
-    /// The object that defined the work order. It has one at most.
+    /// The object that defined the work order, at its live address. It has one
+    /// at most.
     Origin = "origin",
-    /// Any other object that belongs to it.
+    /// Any other object that belongs to it, and an old address of the origin.
     Linked = "linked",
 );
 
@@ -89,6 +90,8 @@ pub struct HeldRef {
     pub remote: RemoteRef,
     /// What it is to the work order.
     pub role: Role,
+    /// False for an old address of an object that moved on.
+    pub live: bool,
     /// When that read was.
     pub verified_at: At,
 }

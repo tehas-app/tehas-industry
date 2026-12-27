@@ -43,7 +43,7 @@ pub fn side(d: &Path) -> Connection {
 pub fn dump(d: &Path) -> Vec<String> {
     let side = side(d);
     let mut rows = Vec::new();
-    for table in ["_store", "s", "_refs", "_log"] {
+    for table in ["_store", "s", "_items", "_refs", "_log"] {
         let mut all = side
             .prepare(&format!("SELECT * FROM work_order{table}"))
             .unwrap();

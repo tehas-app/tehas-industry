@@ -162,8 +162,9 @@ fn no_row_is_written_over() {
     store.append(&a, "k-2", "ran", &"", now()).unwrap();
     let before = dump(&d);
     let order = "INTO work_orders (id, short, type, state, made_at) SELECT";
-    let refs = "INTO work_order_refs (id, work_order, role, system, site, kind, stable_id, stable,
-        display_key, verified_at, origin_at) SELECT";
+    let items = "INTO work_order_items (id, work_order, origin) SELECT";
+    let refs = "INTO work_order_refs (id, item, system, site, kind, stable_id, stable,
+        display_key, verified_at) SELECT";
     let log = "INTO work_order_log (work_order, seq, at, what, source_key, detail) SELECT";
     let id = "'0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b'";
     let of_a = "FROM work_orders WHERE short = 1";
@@ -180,19 +181,14 @@ fn no_row_is_written_over() {
         format!(
             "INTO work_orders (rowid, id, short, type, state, made_at) SELECT 1, {id}, 9, 'task', 'open', 0"
         ),
-        // A reference: by its number, its object and the one origin.
-        format!(
-            "{refs} id, work_order, 'linked', system, site, kind, 'new', 0, 'new', 0, 0 {first}"
-        ),
-        format!(
-            "{refs} 9, work_order, 'linked', system, site, kind, stable_id, 0, 'new', 0, 0 {second}"
-        ),
-        format!(
-            "{refs} NULL, work_order, 'linked', system, site, kind, stable_id, 0, 'new', 0, 0 {second}"
-        ),
-        format!(
-            "{refs} 9, work_order, 'origin', system, site, kind, 'new', 0, 'new', 0, 0 {first}"
-        ),
+        // An item: by its number and the one origin.
+        format!("{items} 1, id, 0 {of_a}"),
+        format!("{items} 9, id, 1 {of_a}"),
+        format!("{items} NULL, id, 1 {of_a}"),
+        // A reference: by its number and its object.
+        format!("{refs} id, item, system, site, kind, 'new', 0, 'new', 0 {first}"),
+        format!("{refs} 9, item, system, site, kind, stable_id, 0, 'new', 0 {second}"),
+        format!("{refs} NULL, item, system, site, kind, stable_id, 0, 'new', 0 {second}"),
         // A line: by its place, its key and its row's number.
         format!("{log} work_order, seq, 0, 'new', NULL, '1' {line}"),
         format!("{log} work_order, 9, 0, 'new', source_key, '1' {line}"),
@@ -209,7 +205,9 @@ fn no_row_is_written_over() {
         "work_order_refs SET id = 1 WHERE id = 2",
         "work_order_refs SET rowid = 1 WHERE id = 2",
         "work_order_refs SET stable_id = 'a/x#1' WHERE id = 2",
-        "work_order_refs SET work_order = (SELECT id FROM work_orders WHERE short = 1) WHERE id = 2",
+        "work_order_items SET id = 1 WHERE id = 2",
+        "work_order_items SET rowid = 1 WHERE id = 2",
+        "work_order_items SET work_order = (SELECT id FROM work_orders WHERE short = 1) WHERE id = 2",
         "work_order_log SET seq = 2 WHERE source_key = 'k-2'",
         "work_order_log SET source_key = 'k-1' WHERE source_key = 'k-2'",
         "work_order_log SET rowid = 1 WHERE source_key = 'k-2'",
@@ -229,18 +227,13 @@ fn a_work_order_has_one_origin_and_more_objects() {
     let d = dir();
     let mut store = made(&d);
     let id = new(&mut store, &ticket("a/x#12", None)).id;
-    let insert = |role: &str| {
+    let insert = |origin: bool| {
         side(&d).execute(
-            "INSERT INTO work_order_refs
-               (work_order, role, system, site, kind, stable_id, stable, display_key, verified_at,
-                origin_at)
-             SELECT work_order, ?1, system, site, kind, 'a/x#13', 0, 'a/x#13', 0, 0
-             FROM work_order_refs",
-            [role],
+            "INSERT INTO work_order_items (work_order, origin) VALUES (?1, ?2)",
+            rusqlite::params![id.as_str(), origin],
         )
     };
-    let e = insert("origin").unwrap_err().to_string();
+    let e = insert(true).unwrap_err().to_string();
     assert!(e.contains("one origin"), "{e}");
-    insert("linked").unwrap();
-    assert_eq!(store.refs(&id).unwrap().len(), 2);
+    insert(false).unwrap();
 }
