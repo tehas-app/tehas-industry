@@ -185,10 +185,10 @@ struct Place {
     _there: There,
 }
 
-/// The place of a press from Obeya among those on ticket `n` of `f`, or the refusal of one that is on its way already:
-/// both would find the ticket without the comment. It has the ticket's turn
-/// where that is free, so a press of the pages waits for it, and waits for
-/// none itself.
+/// The place of a press from Obeya among those on ticket `n` of `f`, or the
+/// refusal of one that is on its way already: both would find the ticket
+/// without the comment. It has the ticket's turn where that is free, so a press
+/// of the pages waits for it, and waits for none itself.
 fn place_of(
     t: &Tickets,
     f: &str,
