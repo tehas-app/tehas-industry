@@ -1,0 +1,79 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "The events always give `next`, and `more` says whether to ask again at once.",
+  "answer": {
+    "api": 1,
+    "events": [
+      {
+        "time": "2026-10-20T08:40:12Z",
+        "kind": "skip",
+        "issue": 316,
+        "log": "dispatch",
+        "text": "skip #316: its question is not among the last 100 comments"
+      },
+      {
+        "time": "2026-10-20T08:40:13Z",
+        "kind": "start",
+        "issue": 41,
+        "log": "dispatch",
+        "text": "start #41 (labelled by alice)"
+      },
+      {
+        "kind": "warn",
+        "log": "refresh",
+        "text": "a line of no known shape"
+      },
+      {
+        "time": "2026-10-20T08:52:20Z",
+        "kind": "done",
+        "issue": 41,
+        "log": "dispatch",
+        "text": "done #41"
+      }
+    ],
+    "next": "1.1311.420.0.00f1e2d3c4b5a697.1312.96.0.8796a5b4c3d2e1f0",
+    "gaps": [
+      "refresh"
+    ],
+    "more": true
+  },
+  "mcp": {
+    "api": 1,
+    "events": [
+      {
+        "time": "2026-10-20T08:40:12Z",
+        "kind": "skip",
+        "issue": 316,
+        "log": "dispatch",
+        "text": "skip #316: its question is not among the last 100 comments"
+      },
+      {
+        "time": "2026-10-20T08:40:13Z",
+        "kind": "start",
+        "issue": 41,
+        "log": "dispatch",
+        "text": "start #41 (labelled by alice)"
+      },
+      {
+        "kind": "warn",
+        "log": "refresh",
+        "text": "a line of no known shape"
+      },
+      {
+        "time": "2026-10-20T08:52:20Z",
+        "kind": "done",
+        "issue": 41,
+        "log": "dispatch",
+        "text": "done #41"
+      }
+    ],
+    "next": "1.1311.420.0.00f1e2d3c4b5a697.1312.96.0.8796a5b4c3d2e1f0",
+    "gaps": [
+      "refresh"
+    ],
+    "more": true
+  },
+  "mcpFrom": "made from the schema of factory_events of the same commit"
+}

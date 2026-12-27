@@ -1,0 +1,12 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "The row 400 `bad-parameter` of the table under \"Refusals\".",
+  "answer": {
+    "type": "urn:tehas:factory:bad-parameter",
+    "title": "A parameter is unknown, given twice or out of range.",
+    "status": 400,
+    "parameter": "limit"
+  }
+}

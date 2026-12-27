@@ -1,0 +1,31 @@
+{
+  "api": 1,
+  "keys": [
+    {
+      "state": "good",
+      "id": "0a1b2c3d",
+      "name": "industry-1",
+      "rights": [
+        "status",
+        "events"
+      ],
+      "made": "2026-12-27T22:30:00Z",
+      "ends": "2027-03-27T22:30:00Z"
+    },
+    {
+      "state": "ended",
+      "id": "4e4e4e4e",
+      "name": "dashboard",
+      "rights": [
+        "status"
+      ],
+      "made": "2026-09-18T22:30:00Z",
+      "ends": "2026-12-17T22:30:00Z"
+    },
+    {
+      "state": "unknown",
+      "id": "5f5f5f5f",
+      "name": "industry-1"
+    }
+  ]
+}

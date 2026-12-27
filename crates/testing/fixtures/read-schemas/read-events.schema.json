@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-events.schema.json",
+  "title": "GET /v1/events",
+  "description": "What GET /v1/events of the read interface answers, version 1. The lines of the dispatcher and the refresh, oldest first. The fields are those of the MCP tool factory_events, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
+  "type": "object",
+  "required": [
+    "api",
+    "events",
+    "next",
+    "more"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "events": {
+      "description": "The events, oldest first. Each log keeps its own order; the two are merged by time.",
+      "items": {
+        "properties": {
+          "issue": {
+            "description": "The issue the line names among its first words. Left out when it names none.",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "The closest kind: start, done, wait, skip, drop, tidy, refresh, warn or error. A line of no known shape is a warn.",
+            "enum": [
+              "start",
+              "done",
+              "wait",
+              "skip",
+              "drop",
+              "tidy",
+              "refresh",
+              "warn",
+              "error"
+            ],
+            "type": "string"
+          },
+          "log": {
+            "description": "The log it is from.",
+            "enum": [
+              "dispatch",
+              "refresh"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "description": "The line after its time, masked, cut to 1000 characters.",
+            "type": "string"
+          },
+          "time": {
+            "description": "When it was written, UTC. Left out for a line with no time, such as a tool's own error output.",
+            "type": "string"
+          },
+          "workOrder": {
+            "description": "The work order of the cycle, given by the program that ordered the work. Left out when there is none; the feature work-orders is still being built and nothing fills it yet.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "log",
+          "text"
+        ]
+      },
+      "type": "array"
+    },
+    "gaps": {
+      "description": "The logs that were replaced or truncated with no rotated copy of what was read: their events since the last answer may be missing. Left out when there is none.",
+      "items": {
+        "enum": [
+          "dispatch",
+          "refresh"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "more": {
+      "description": "True when the call stopped early and more can be read now.",
+      "type": "boolean"
+    },
+    "next": {
+      "description": "The cursor to pass as after: just past the last event returned, or just past what was read when there is none. Always there.",
+      "type": "string"
+    }
+  }
+}
