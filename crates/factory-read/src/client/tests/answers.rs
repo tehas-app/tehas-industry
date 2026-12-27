@@ -5,8 +5,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 
-use super::super::{ANSWER_MOST, REFUSAL_MOST, Said};
+use super::super::Said;
 use super::*;
+
+/// The bounds, written out here so that a change of theirs is seen.
+const ANSWER_MOST: usize = 8 << 20;
+const REFUSAL_MOST: usize = 64 << 10;
 
 /// `text` with the line ends of HTTP.
 fn raw(text: &str) -> Vec<Say> {
@@ -34,6 +38,14 @@ async fn whole_answers_are_read() {
         let (got, _) = told(vec![Say::Bytes(answer("200 OK", &vec![b'x'; length]))]).await;
         assert_eq!(got.unwrap().len(), length);
     }
+}
+
+#[tokio::test]
+async fn a_refusal_of_64_kib_is_read() {
+    let body = vec![b'x'; REFUSAL_MOST];
+    let (got, _) = told(vec![Say::Bytes(answer("404 No", &body))]).await;
+    let body = Bytes::from(body);
+    assert_eq!(got, Err(Failure::Declined(Said { status: 404, body })));
 }
 
 /// A factory that leaves the connection open has answered.
@@ -185,7 +197,13 @@ async fn an_endless_answer_is_too_large() {
     };
     let line = format!("X-A: {}\r\n", "a".repeat(100));
     let chunk = format!("1000\r\n{}\r\n", "a".repeat(4096));
-    let (chunks, large) = ("Transfer-Encoding: chunked\n\n", ANSWER_MOST + 1);
+    let chunks = "Transfer-Encoding: chunked\n\n";
+    // A length over the bound is enough: none of the body comes.
+    let named = |status: &str, length: usize| {
+        let mut say = raw(&format!("HTTP/1.1 {status}\nContent-Length: {length}\n\n"));
+        say.push(Say::Hold);
+        say
+    };
     for (what, say, most) in [
         ("headers", endless("HTTP/1.1 200 OK\n", line.as_bytes()), 0),
         (
@@ -198,22 +216,11 @@ async fn an_endless_answer_is_too_large() {
             endless(&format!("HTTP/1.1 200 OK\n{chunks}"), chunk.as_bytes()),
             ANSWER_MOST,
         ),
-        (
-            "a length",
-            endless(
-                &format!("HTTP/1.1 200 OK\nContent-Length: {large}\n\n"),
-                &[b'a'; 4096],
-            ),
-            0,
-        ),
+        ("a length", named("200 OK", ANSWER_MOST + 1), 0),
+        ("a refusal's length", named("401 No", REFUSAL_MOST + 1), 0),
         (
             "a refusal's chunks",
             endless(&format!("HTTP/1.1 404 No\n{chunks}"), chunk.as_bytes()),
-            REFUSAL_MOST,
-        ),
-        (
-            "a refusal's length",
-            vec![Say::Bytes(answer("401 No", &vec![b'a'; REFUSAL_MOST + 1]))],
             REFUSAL_MOST,
         ),
     ] {
