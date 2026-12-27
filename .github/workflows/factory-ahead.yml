@@ -17,10 +17,10 @@
 # The tests are the workspace's, under the pinned cargo nextest as
 # scripts/verify.sh runs them, each tried up to three times, but for
 # xtask's vendored:: tests, which hold the folder to a signed pin and so
-# always fail on a trial. CI is unset for them, so the page tests that need a
-# browser, node or tsc skip as they do on a laptop: those test industry's
-# own pages, which verify.yml covers. Cargo.lock may move with the vendored
-# crates, so the build is not --locked; the summary says when it moved.
+# always fail on a trial. CI is unset for them, so the test that runs a
+# script in Node skips as it does on a laptop: verify.yml covers it.
+# Cargo.lock may move with the vendored crates, so the build is not
+# --locked; the summary says when it moved.
 name: factory-ahead
 on:
   schedule:
@@ -61,7 +61,7 @@ jobs:
           # is checked before anything is unpacked, and only the program is.
           dir=$RUNNER_TEMP/nextest
           rm -rf "$dir" && mkdir -p "$dir"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
             -o "$dir/nextest.tar.gz" \
             "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
           echo "$NEXTEST_SHA256  $dir/nextest.tar.gz" | sha256sum -c -
