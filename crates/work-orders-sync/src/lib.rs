@@ -7,6 +7,8 @@
 //! It has the store and the values it is given. It reads no settings, asks no
 //! site and has no clock.
 
+mod moves;
 mod take;
 
+pub use moves::{Answer, Question, Settled, questions, settle};
 pub use take::{Parent, Report, Seen, key, take_in};

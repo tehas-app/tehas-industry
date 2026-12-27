@@ -1,6 +1,6 @@
 //! Taking the tickets of one project in.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use tehas_ports::{At, WorkOrderId};
 use work_orders::{
@@ -90,26 +90,15 @@ pub fn take_in(
     let mut made = BTreeSet::new();
     // The tickets that speak for their work orders, with what those are now.
     let mut speak = Vec::new();
-    // The newest read of each ticket, and whether the ticket has to wait.
-    let mut newest: HashMap<_, (usize, bool)> = HashMap::new();
-    for (n, read) in seen.iter().enumerate() {
-        let remote = &read.remote;
-        let Some(id) = &remote.stable_id else {
-            report.without_id += 1;
-            continue;
-        };
-        let waits = held_back.contains(&n);
-        let newest = newest.entry((&remote.system, &remote.site, id));
-        let (latest, wait) = newest.or_insert((n, waits));
-        if read.read_at.secs() >= seen[*latest].read_at.secs() {
-            *latest = n;
-        }
-        *wait |= waits;
-    }
-    let mut order: Vec<(usize, bool)> = newest.into_values().collect();
-    order.sort_by_key(|&(n, _)| (seen[n].created.secs(), n));
-    for (n, waits) in order {
-        if waits {
+    report.without_id = seen.iter().filter(|read| ticket(read).is_none()).count();
+    let waits: HashSet<Ticket<'_>> = held_back
+        .iter()
+        .filter_map(|&n| ticket(seen.get(n)?))
+        .collect();
+    let mut order: Vec<(Ticket<'_>, usize)> = newest(seen).into_iter().collect();
+    order.sort_by_key(|&(_, n)| (seen[n].created.secs(), n));
+    for (ticket, n) in order {
+        if waits.contains(&ticket) {
             report.held_back += 1;
         } else {
             let took = one(store, &seen[n], by, now);
@@ -161,19 +150,48 @@ pub fn take_in(
     Ok(report)
 }
 
+/// What names one ticket: its system, its site and the site's id of it.
+type Ticket<'a> = (&'a str, &'a str, &'a str);
+
+fn ticket(read: &Seen) -> Option<Ticket<'_>> {
+    let remote = &read.remote;
+    let id = remote.stable_id.as_ref()?;
+    Some((&remote.system, remote.site.as_str(), id.as_str()))
+}
+
+/// The newest read of each ticket that has an id, by its place in the list.
+pub(crate) fn newest(seen: &[Seen]) -> HashMap<Ticket<'_>, usize> {
+    let mut newest = HashMap::new();
+    for (n, read) in seen.iter().enumerate() {
+        let Some(ticket) = ticket(read) else { continue };
+        let latest = newest.entry(ticket).or_insert(n);
+        if read.read_at.secs() >= seen[*latest].read_at.secs() {
+            *latest = n;
+        }
+    }
+    newest
+}
+
+/// Whether an error is the store's own trouble, which the next ticket would
+/// meet too, and not something that is wrong with one ticket.
+pub(crate) fn stops(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Busy { .. }
+            | Error::Sql { .. }
+            | Error::NotOurs { .. }
+            | Error::NoRandom
+            | Error::Damaged(_)
+    )
+}
+
 impl Report {
     /// What the store gave for ticket `n`, or nothing when it refused it.
     /// Only an error that the next ticket would meet too goes on.
     fn or_refused<T>(&mut self, n: usize, gave: Result<T, Error>) -> Result<Option<T>, Error> {
         match gave {
             Ok(gave) => Ok(Some(gave)),
-            Err(
-                e @ (Error::Busy { .. }
-                | Error::Sql { .. }
-                | Error::NotOurs { .. }
-                | Error::NoRandom
-                | Error::Damaged(_)),
-            ) => Err(e),
+            Err(e) if stops(&e) => Err(e),
             Err(e) => {
                 self.refused.push((n, e));
                 Ok(None)

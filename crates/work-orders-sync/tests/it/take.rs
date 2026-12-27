@@ -88,7 +88,10 @@ fn a_ticket_without_an_id_is_counted() {
 fn a_ticket_that_waits_is_left() {
     let d = dir();
     let mut store = made(&d);
-    let tickets = [seen(1), seen(2)];
+    // A ticket waits whichever of its rows is named.
+    let mut again = seen(1);
+    again.read_at = at(5);
+    let tickets = [seen(1), seen(2), again];
     let none = BTreeSet::new();
     let wait = BTreeSet::from([0]);
     let report = take_in(&mut store, &tickets, &wait, &none, "made-up", at(9)).unwrap();
