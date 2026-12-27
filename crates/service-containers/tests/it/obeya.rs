@@ -704,7 +704,7 @@ fn a_kept_sha256_changed_since_is_downloaded_again() {
 /// Whether `call` asks no more than whether the workshop's container is there and
 /// runs, which an apply does before it asks for the release.
 fn looks_for_the_workshop(call: &provision::Call) -> bool {
-    *call == provision::Call::State(Target::Service(Service::Workshop))
+    *call == provision::Call::State(provision::Target::Service(Service::Workshop))
 }
 
 fn refused_before_any_container(f: &Fake, w: &World) -> String {
