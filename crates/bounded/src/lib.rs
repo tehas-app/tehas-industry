@@ -21,6 +21,7 @@
 //! And [`missing_fence`], what a process's own status says of the fence a
 //! program it starts runs under.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -180,8 +181,24 @@ pub fn run(
     kill: Kill,
     out: Out,
 ) -> Result<Ran, Fail> {
+    run_while(name, command, input, bound, &|| None, kill, out)
+}
+
+/// [`run`] for a caller that may be told to end while the program runs:
+/// `left` says how long is left then, None while nothing was told. It is asked
+/// about once a second, and what it says ends the run when that is before
+/// `bound`, as the bound does.
+pub fn run_while(
+    name: &str,
+    command: &mut Command,
+    input: Option<&[u8]>,
+    bound: Duration,
+    left: &dyn Fn() -> Option<Duration>,
+    kill: Kill,
+    out: Out,
+) -> Result<Ran, Fail> {
     let grouped = kill == Kill::Group && !on_a_terminal();
-    run_with_group(name, command, input, bound, kill, out, grouped)
+    run_grouped(name, command, input, (bound, left), kill, out, grouped)
 }
 
 /// The run behind [`run`], with the tty question answered instead of
@@ -201,7 +218,64 @@ pub fn run_with_group(
     out: Out,
     grouped: bool,
 ) -> Result<Ran, Fail> {
-    let began = Instant::now();
+    run_grouped(name, command, input, (bound, &|| None), kill, out, grouped)
+}
+
+/// When a run is ended: at its bound, or sooner when `left` says so meanwhile.
+struct End<'a> {
+    began: Instant,
+    bound: Duration,
+    /// How long after `began` it ends as `left` last said.
+    sooner: Cell<Duration>,
+    left: &'a dyn Fn() -> Option<Duration>,
+    asked: Cell<Option<Instant>>,
+}
+
+impl End<'_> {
+    /// How often `left` is asked.
+    const ASK: Duration = Duration::from_secs(1);
+
+    fn at(&self) -> Instant {
+        let asked = self.asked.get();
+        if asked.is_none_or(|at| at.elapsed() >= End::ASK) {
+            self.asked.set(Some(Instant::now()));
+            if let Some(left) = (self.left)() {
+                let sooner = self.began.elapsed() + left;
+                self.sooner.set(sooner.min(self.sooner.get()));
+            }
+        }
+        self.began + self.sooner.get()
+    }
+
+    /// The time it had, as [`no_answer`] says it: in whole seconds where it is
+    /// not the bound.
+    fn had(&self) -> Duration {
+        let had = self.sooner.get();
+        if had < self.bound && had.as_secs() > 0 {
+            Duration::from_secs(had.as_secs())
+        } else {
+            had
+        }
+    }
+}
+
+fn run_grouped(
+    name: &str,
+    command: &mut Command,
+    input: Option<&[u8]>,
+    (bound, left): (Duration, &dyn Fn() -> Option<Duration>),
+    kill: Kill,
+    out: Out,
+    grouped: bool,
+) -> Result<Ran, Fail> {
+    let end = End {
+        began: Instant::now(),
+        bound,
+        sooner: Cell::new(bound),
+        left,
+        asked: Cell::new(None),
+    };
+    let until = || end.at();
     command.stdin(if input.is_some() {
         Stdio::piped()
     } else {
@@ -256,7 +330,7 @@ pub fn run_with_group(
         Out::LastLine => vec![Some(show(child.stdout.take(), io::stdout()))],
         Out::Capture(_) => Vec::new(),
     };
-    let left = || bound.saturating_sub(began.elapsed());
+    let left = || until().saturating_duration_since(Instant::now());
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -284,7 +358,7 @@ pub fn run_with_group(
                 let (stdout, stderr, last_line) =
                     kept(&mut captured, &mut last_line, Instant::now() + READER_GRACE);
                 return Err(Fail {
-                    why: no_answer(name, bound),
+                    why: no_answer(name, end.had()),
                     timed_out: true,
                     kind: io::ErrorKind::TimedOut,
                     stdout,
@@ -312,11 +386,11 @@ pub fn run_with_group(
     // id may name another group. What it started can still hold its output
     // open: the readers have what is left of the bound, and past it the run
     // has no answer.
-    let until = began + bound;
     // What was shown is no answer, so a program it left behind that holds the
     // output open is waited for a moment alone.
     for lines in &mut shown {
-        let _ = finished_by(lines, until.min(Instant::now() + READER_GRACE));
+        let grace = Instant::now() + READER_GRACE;
+        let _ = finished_by(lines, || until().min(grace));
     }
     match (&mut captured, &mut last_line) {
         (Some((o, e)), _) => {
@@ -328,7 +402,7 @@ pub fn run_with_group(
             if !ended {
                 let (stdout, stderr) = (take(&o.bytes), take(&e.bytes));
                 return Err(Fail {
-                    why: no_answer(name, bound),
+                    why: no_answer(name, end.had()),
                     timed_out: true,
                     kind: io::ErrorKind::TimedOut,
                     stdout,
@@ -370,7 +444,7 @@ pub fn run_with_group(
                 }
                 None => {
                     return Err(Fail {
-                        why: no_answer(name, bound),
+                        why: no_answer(name, end.had()),
                         timed_out: true,
                         kind: io::ErrorKind::TimedOut,
                         stdout: Vec::new(),
@@ -418,7 +492,7 @@ pub fn run_with_group(
 /// breaks the pipe, and its exit status is then the answer.
 fn write_failed(
     wrote: Option<thread::JoinHandle<io::Result<()>>>,
-    until: Instant,
+    until: impl Fn() -> Instant,
     status: &ExitStatus,
 ) -> Option<io::Error> {
     if !status.success() {
@@ -524,28 +598,28 @@ fn kept(
 ) -> (Vec<u8>, Vec<u8>, Option<String>) {
     let (stdout, stderr) = match captured {
         Some((o, e)) => {
-            let _ = finished_by(&mut o.handle, grace);
-            let _ = finished_by(&mut e.handle, grace);
+            let _ = finished_by(&mut o.handle, || grace);
+            let _ = finished_by(&mut e.handle, || grace);
             (take(&o.bytes), take(&e.bytes))
         }
         None => (Vec::new(), Vec::new()),
     };
-    let last = finished_by(last_line, grace)
+    let last = finished_by(last_line, || grace)
         .and_then(|joined| joined.ok())
         .and_then(|said| said.ok())
         .flatten();
     (stdout, stderr, last)
 }
 
-/// What the thread `h` returned, if it ends by `until`; past that it is
-/// left to end on its own.
+/// What the thread `h` returned, if it ends by `until`, asked again while it
+/// runs; past that it is left to end on its own.
 fn finished_by<T>(
     h: &mut Option<thread::JoinHandle<T>>,
-    until: Instant,
+    until: impl Fn() -> Instant,
 ) -> Option<thread::Result<T>> {
     let alive = h.as_ref()?;
     while !alive.is_finished() {
-        if Instant::now() >= until {
+        if Instant::now() >= until() {
             return None;
         }
         thread::sleep(POLL);

@@ -158,12 +158,17 @@ pub async fn press_as(
     let Some(key) = ticket_chat::key(n) else {
         return Pressed::Failed(Outcome::NotFound);
     };
+    let noted = step.note.is_some();
     let got = pass::blocking(site, caller, move |h| {
         Ok(h.ticket_writes(&Actor::Person(person))?.apply(&key, &step))
     })
     .await;
     match got {
         Ok(applied) => of_applied(applied),
+        // A pass that was dropped may have sent its note.
+        Err(o @ Outcome::Unavailable { sent, .. }) if noted && sent != Sent::No => {
+            Pressed::Unsure(o)
+        }
         Err(o) => Pressed::Failed(o),
     }
 }

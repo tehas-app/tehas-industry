@@ -30,12 +30,12 @@ use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force,
     GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
-    Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk,
-    Run, Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
+    Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, Run,
+    Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
 };
 use crate::machines::{
     DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND,
-    PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, USER_PUT_BOUND, WriteBound,
+    PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, WriteBound, put_bound,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -111,6 +111,29 @@ fn note_what(m: &MachineName, n: Note, verb: &str) -> What {
 
 fn invalid(text: &str) -> Fault {
     Fault::Refused(Refusal::Invalid, Said::new(text))
+}
+
+/// A step on a factory's files in `t` that waited for another one until its
+/// own time was nearly over.
+fn held(t: &Target) -> Fault {
+    Fault::Refused(
+        Refusal::Held,
+        Said::new(&format!(
+            "another step on these files has not ended on {}",
+            t.name()
+        )),
+    )
+}
+
+/// A run that was refused in `t` while a `tehas setup` is at work there.
+fn setup_at_work(t: &Target) -> Fault {
+    Fault::Refused(
+        Refusal::Setup,
+        Said::new(&format!(
+            "a `tehas setup` that an earlier run began is still at work in {}",
+            t.name()
+        )),
+    )
 }
 
 /// A write's lack of an answer names the bound it was carried within by the
@@ -232,6 +255,20 @@ impl<T: Transport> IncusMachines<T> {
         self.must(op, what, line, None, how).map(|_| ())
     }
 
+    /// A write that may wait in `t` for another step on the same files.
+    fn write_alone(&self, t: &Target, alone: bool, out: Got<Output>) -> Did {
+        let out = out?;
+        match out.status {
+            Some(0) => Ok(()),
+            Some(argv::HELD) if alone => Err(held(t)),
+            Some(c) if alone && TIMED_OUT.contains(&c) => Err(Fault::Refused(
+                Refusal::Invalid,
+                Said::new("ended by its limit"),
+            )),
+            _ => Err(What::none().failed(&out)),
+        }
+    }
+
     /// A write that streams, within a bound of its own.
     fn write(&self, op: Op, line: &Line, b: WriteBound) -> Did {
         let how = How::RunWithin(b.within);
@@ -241,13 +278,26 @@ impl<T: Transport> IncusMachines<T> {
 
     /// A run in a machine: a guest that exits non-zero is an answer, Incus
     /// refusing the exec is not.
-    fn ran(&self, op: Op, line: Option<Line>, run: &Run, input: Option<&[u8]>) -> Got<Ran> {
+    fn ran(
+        &self,
+        op: Op,
+        t: &Target,
+        line: Option<Line>,
+        run: &Run,
+        input: Option<&[u8]>,
+    ) -> Got<Ran> {
         let line = line.ok_or_else(|| invalid("a limit in the machine is at least one second"))?;
         let how = how(run, input.is_some())?;
         let what = What::none();
         let out = self.answer(op, &what, &line, input, how)?;
         if let Some(fault) = classify::exec_refused(&out, None) {
             return Err(fault);
+        }
+        if run.alone && out.status == Some(argv::HELD) {
+            return Err(held(t));
+        }
+        if run.setup.is_some() && out.status == Some(argv::SETUP_HELD) {
+            return Err(setup_at_work(t));
         }
         let ended = match out.status {
             Some(c) if run.guest_limit.is_some() && TIMED_OUT.contains(&c) => Ended::GuestLimit,
@@ -619,6 +669,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let input = run.stdin.as_ref().map(|s| s.expose().as_bytes());
         self.ran(
             Op::Exec,
+            t,
             argv::exec(&self.project, t.name(), run),
             run,
             input,
@@ -631,6 +682,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         }
         self.ran(
             Op::Exec,
+            t,
             argv::exec(&self.project, t.name(), run),
             run,
             Some(input),
@@ -643,6 +695,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
         }
         self.ran(
             Op::RunFed,
+            t,
             argv::run_fed(&self.project, feed, t.name(), run),
             run,
             None,
@@ -652,21 +705,28 @@ impl<T: Transport> Machines for IncusMachines<T> {
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
         let line = argv::push(&self.project, t.name(), from, to, tree)
             .ok_or_else(|| invalid("a push is root's, or a user's with a mode"))?;
-        self.write(Op::Push, &line, PUSH_BOUND)
+        let how = How::RunWithin(PUSH_BOUND.within);
+        let out = self.answer(Op::Push, &What::none(), &line, None, how);
+        let out = out.map_err(|f| named(f, PUSH_BOUND))?;
+        if to.after_setup && out.status == Some(argv::SETUP_HELD) {
+            return Err(setup_at_work(t));
+        }
+        self.write_alone(t, to.alone, Ok(out))
     }
 
     fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did {
         let line = argv::put(&self.project, t.name(), to, body.expose().len());
         let what = What::none();
-        let done = match to.owner {
-            Owner::User(_) => {
-                let how = How::InputWithin(USER_PUT_BOUND.within);
-                self.must(Op::Put, &what, &line, Some(body), how)
-                    .map_err(|f| named(f, USER_PUT_BOUND))
+        let body = Some(body.expose().as_bytes());
+        let out = match put_bound(t, &to.owner) {
+            Some(b) => {
+                let how = How::InputWithin(b.within);
+                self.answer(Op::Put, &what, &line, body, how)
+                    .map_err(|f| named(f, b))
             }
-            _ => self.must(Op::Put, &what, &line, Some(body), How::Input),
+            None => self.answer(Op::Put, &what, &line, body, How::Input),
         };
-        done.map(|_| ())
+        self.write_alone(t, to.alone, out)
     }
 
     fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {

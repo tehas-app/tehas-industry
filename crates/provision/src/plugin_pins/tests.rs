@@ -84,18 +84,22 @@ fn entry(commit: &str) -> settings::Plugin {
     }
 }
 
+/// The lines that a factory with a plugin has of its own.
+const LINES: &str = "\nTEHAS_PLUGIN=on\nTEHAS_DOMAIN=web.example.org\nTEHAS_PLUGIN_ACCESS=read\n";
+
 /// The example's settings with `p` as its one plugin.
 fn settings_of(p: &settings::Plugin) -> (testing::TestDir, crate::layout::Loaded) {
+    settings_with(p, LINES)
+}
+
+/// [`settings_of`] with `lines` in the factory's own settings.
+fn settings_with(p: &settings::Plugin, lines: &str) -> (testing::TestDir, crate::layout::Loaded) {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let dir = testing::TestDir::new("plugin-pins");
     testing::copy_example(&example, &dir, settings::adapter_cert_set);
     let file = dir.join("factories/acme-web/instance.env");
     let env = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(
-        file,
-        format!("{env}\nTEHAS_PLUGIN=on\nTEHAS_DOMAIN=web.example.org\nTEHAS_PLUGIN_ACCESS=read\n"),
-    )
-    .unwrap();
+    std::fs::write(file, format!("{env}{lines}")).unwrap();
     let mut s = crate::layout::load_settings(&crate::layout::Layout::system(), &dir).unwrap();
     s.settings.plugins = vec![p.clone()];
     (dir, s)
@@ -122,17 +126,103 @@ fn check(records: &Path, said: Result<String, String>, p: &settings::Plugin) -> 
 
 /// The same of a push to `acme-web`.
 fn push(records: &Path, said: Result<String, String>, p: &settings::Plugin) -> (String, String) {
+    push_at(records, said, p, &[])
+}
+
+/// The same where `releases` read what is pushed.
+fn push_at(
+    records: &Path,
+    said: Result<String, String>,
+    p: &settings::Plugin,
+    releases: &[&str],
+) -> (String, String) {
     let (_dir, s) = settings_of(p);
+    push_of(s, records, said, releases)
+}
+
+/// [`push_at`] of the settings `s`.
+fn push_of(
+    s: crate::layout::Loaded,
+    records: &Path,
+    said: Result<String, String>,
+    releases: &[&str],
+) -> (String, String) {
     let mut told = Vec::new();
     let r = hold(
         &git(records, said),
         (&s.settings, Path::new(AT)),
         &s.settings.factories["acme-web"],
         &[factory_api::PLUGIN_FLEET],
-        &[],
+        releases,
         &mut |l: &str| told.push(l.to_owned()),
     );
     (r.err().unwrap_or_default(), told.join("\n"))
+}
+
+/// A push is held by every release that reads its grants. A word that no
+/// release is known to take is refused at each, and a branch is let through.
+#[test]
+fn a_push_is_refused_at_a_release_that_does_not_take_a_grant() {
+    let records = testing::TestDir::new("plugin-pins-words");
+    let mut p = entry(C1);
+    let greet = "does not take these grants: plugin notes: skill:greet2 (from tehas 2.3.0-alpha.3 on). Take each of these plugins off";
+    let nobody =
+        "no release of tehas is known to take these grants: plugin notes: cycle-lend. Correct them";
+    for (grants, releases, refused) in [
+        (
+            "view skill:greet2",
+            &["v2.2.1", "v2.3.0"][..],
+            Some(["acme-web: tehas v2.2.1 ", greet]),
+        ),
+        (
+            "view skill:greet2",
+            &["v2.3.0", "v2.2.1"],
+            Some(["acme-web: tehas v2.2.1 ", greet]),
+        ),
+        (
+            "view skill:greet2",
+            &["v2.3.0-alpha.2"],
+            Some(["acme-web: tehas v2.3.0-alpha.2 ", greet]),
+        ),
+        ("view skill:greet2", &["v2.3.0-alpha.3", "v2.3.0"], None),
+        ("view skill:greet2", &["a-branch"], None),
+        ("view skill:greet", &["v2.1.0", "v2.2.1"], None),
+        (
+            "view cycle-lend",
+            &["v99.0.0"],
+            Some(["acme-web: ", nobody]),
+        ),
+        ("view cycle-lend", &["a-branch"], None),
+    ] {
+        p.grants = Some(grants.to_owned());
+        let got = push_at(&records, at(C1), &p, releases).0;
+        match refused {
+            Some(why) => assert!(got.starts_with(&why.concat()), "{releases:?}: {got}"),
+            None => assert_eq!(got, "", "{grants} at {releases:?}"),
+        }
+    }
+    // Each kind with its own way out.
+    p.grants = Some("skill:greet2 cycle-lend".to_owned());
+    let got = push_at(&records, at(C1), &p, &["v2.2.1"]).0;
+    assert!(got.contains(greet) && got.contains(nobody), "{got}");
+}
+
+/// A factory that is given no plugin goes on as before at any release, one
+/// older than plugins and one that no comparison can read, whatever the
+/// plugins of another factory are granted (#3382).
+#[test]
+fn a_factory_with_no_plugin_goes_on_at_any_release() {
+    let records = testing::TestDir::new("plugin-pins-none");
+    let mut p = entry(C1);
+    p.factories = vec!["acme-api".to_owned()];
+    for grants in ["view", "skill:greet2", "cycle-lend"] {
+        p.grants = Some(grants.to_owned());
+        for release in ["v2.0.0-rc.1", "v2.0.1", "v2.2.1", "a-branch", C1] {
+            let (_dir, s) = settings_with(&p, "");
+            let (why, told) = push_of(s, &records, at(C1), &[release]);
+            assert_eq!((&*why, &*told), ("", ""), "{grants} at {release}");
+        }
+    }
 }
 
 type Judge = fn(&Path, Result<String, String>, &settings::Plugin) -> (String, String);

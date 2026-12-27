@@ -157,6 +157,10 @@ pub enum Cause {
     /// The gate alone says it, of such a query (`http::upstream_fault`):
     /// [`Cause::named`] reads the word as `Other`.
     Query,
+    /// The industry does not know a stored query the host has just held to
+    /// its own release (`unknown-query`): it is of an older release. The gate
+    /// alone says it, as [`Cause::Query`].
+    UnknownQuery,
     /// The upstream is busy.
     Busy,
     /// The upstream could not reach the supplier.
@@ -222,6 +226,12 @@ impl Cause {
         })
     }
 
+    /// Whether the cause is a stored query that the upstream did not take:
+    /// updating the industry mends it, and nothing else does.
+    pub(crate) fn of_a_query(self) -> bool {
+        matches!(self, Cause::Query | Cause::UnknownQuery)
+    }
+
     /// Whether the cause is a refusal of the ask and no failure of the
     /// way out: the App is not installed on the project, may not do
     /// this, or the upstream does not know the scope word. A call that
@@ -254,6 +264,7 @@ impl fmt::Display for Cause {
             Cause::Query => {
                 "industry's gateway does not take a query of this release: update industry"
             }
+            Cause::UnknownQuery => tehas_ports::UNKNOWN_QUERY,
             Cause::Busy => "upstream busy",
             Cause::Supplier => "upstream could not reach the supplier",
             Cause::MintFailed => "mint failed",

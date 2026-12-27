@@ -1117,6 +1117,42 @@ pub(crate) fn no_milestones(side: usize) -> Got {
     [nothing(PRIVATE), refusal(404, PRIVATE, "not-found", title)][side].clone()
 }
 
+/// Whether the program says one of its answers to who asks what a factory holds for
+/// a person, where the workshop has no such address.
+fn held_by_the_program(ours: &mut Got, theirs: &Got) -> bool {
+    let kept = ours.header("cache-control").unwrap_or_default().to_owned();
+    let was = refusal(
+        404,
+        &kept,
+        "not-found",
+        "There is nothing here by that name.",
+    );
+    let told = |said: &str| {
+        let body = serde_json::json!({"held": null, "said": said}).to_string();
+        answer(200, PRIVATE, "application/json", body)
+    };
+    // What a cache may keep is the same of both.
+    let refused = |status, kind, title| refusal(status, &kept, kind, title);
+    let all = [
+        told("What this factory holds for a person was not read."),
+        told("What waits for a person is shown for a factory with a chat."),
+        refused(
+            403,
+            "forbidden",
+            "Only the factory's allowed labellers may ask this.",
+        ),
+        refused(
+            403,
+            "forbidden",
+            "GitHub does not let you read the repository",
+        ),
+        refused(403, "not-a-reader", EVERY_FACTORY),
+        refused(503, "unavailable", NOT_REACHED),
+        still_checked(),
+    ];
+    all.into_iter().any(|is| instead(ours, theirs, &was, is))
+}
+
 /// How the program may answer otherwise than the workshop. A difference that is
 /// not here fails the test, and so does one here that is gone.
 const KNOWN: &[Known] = &[
@@ -1251,6 +1287,16 @@ const KNOWN: &[Known] = &[
                 }
             }
             met
+        },
+    },
+    Known {
+        name: "what a factory holds for a person",
+        why: "the page of a factory asks for it, and the program alone has the \
+              address; the workshop's page, without an answer, shows no such part. \
+              What industry says to the program's call is held by inside_held.rs",
+        on: &[Handler::FactoryHeld],
+        undo: |asked, ours, theirs| {
+            asked.handler == Handler::FactoryHeld && held_by_the_program(ours, theirs)
         },
     },
     Known {
@@ -1930,7 +1976,9 @@ async fn every_route_is_answered_the_same_by_both() {
 /// repository shows to anybody, both show.
 #[tokio::test]
 async fn the_chat_of_a_public_repository_wants_a_sign_in_of_both() {
-    use Handler::{ChatPage, ChatRedirect, Events, Lines, Queue, TicketEvents, TicketJson, Waits};
+    use Handler::{
+        ChatPage, ChatRedirect, Events, FactoryHeld, Lines, Queue, TicketEvents, TicketJson, Waits,
+    };
     let rigs = [Both::of(Who::Visitor).await, Both::of(Who::Nobody).await];
     let (mut wrong, mut shut, mut open) = (BTreeSet::new(), 0, 0);
     for site in Site::ALL {
@@ -1942,7 +1990,7 @@ async fn the_chat_of_a_public_repository_wants_a_sign_in_of_both() {
                 route.handler,
                 ChatPage | ChatRedirect | Lines | Events | Queue | Waits
             );
-            let persons = chat || matches!(route.handler, TicketJson | TicketEvents);
+            let persons = chat || matches!(route.handler, FactoryHeld | TicketJson | TicketEvents);
             *if persons { &mut shut } else { &mut open } += 1;
             let at = host(site, FACTORY);
             let (method, path) = request_of(&route, FACTORY);
@@ -1962,7 +2010,7 @@ async fn the_chat_of_a_public_repository_wants_a_sign_in_of_both() {
         both.program.stop().await;
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!((shut, open), (12, 10));
+    assert_eq!((shut, open), (13, 10));
 }
 
 /// The chat's site and the way there tell nobody signed in which names are

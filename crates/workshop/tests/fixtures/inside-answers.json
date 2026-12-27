@@ -1,0 +1,3320 @@
+{
+  "about": "What industry answers the Interface's program, as its own tests saw it, and not the whole of it. crates/workshop/tests/it/inside_answers.rs says how to read this and how it is written.",
+  "headers_not_read": {
+    "cache-control": "the program says itself what may be kept",
+    "content-length": "of the one connection",
+    "content-security-policy": "the program sets its own",
+    "date": "of the moment",
+    "transfer-encoding": "of the one connection",
+    "x-content-type-options": "the program sets its own"
+  },
+  "not_seen_here": {
+    "about": "Answers that are known to be missing in this book: the calls by their numbers, the status and the kind, what it says, and the test beside the book that holds the status of such an answer, not always its sentence. What stands in brackets is no sentence of industry's, and the book is not searched for it, but for a field that is named. This list is not complete: an answer that is neither in the book nor here may come all the same.",
+    "all": [
+      "none | 404 no-such-call | There is no such call. | inside_calls::a_call_that_is_not_there_says_so",
+      "none | 405 no-such-call | This call has no such method. | inside_calls::a_call_that_is_not_there_says_so",
+      "the annexes' port | 403 forbidden | This address may not ask here. | inside_public::a_good_key_does_not_let_a_stranger_in",
+      "the annexes' port | 503 unavailable | Too many of your calls are open here. Try again later. | inside_public::no_annex_takes_the_places_of_others",
+      "the annexes' port | 503 unavailable | Too many of your event streams are open here. Try again later. | inside_public::no_annex_takes_the_places_of_others",
+      "2 | pools[].factories[].limit_at | (a factory that was told of its limit) | inside_state_boards::the_status_is_drawn_the_same_by_both_in_each_state",
+      "2 | 500 internal | The status does not read. | none",
+      "4 10-15 17 | 403 forbidden | Only this factory's labellers may see its page here: ask one of them. | inside_presses::both_doors_say_the_same_of_a_factory_without_a_chat",
+      "16 | 403 forbidden | Only this factory's labellers may see its page here: ask one of them. | none",
+      "4 27 | 503 unavailable | the workshop does not reach GitHub for this factory | inside_people::a_factory_that_is_not_reached_is_told_to_a_person",
+      "14 | 503 unavailable | the workshop does not reach GitHub for this factory | inside_presses::alike::a_press_does_not_say_why_where_a_read_does",
+      "10-13 15-17 | 503 unavailable | the workshop does not reach GitHub for this factory | none",
+      "10-17 | 503 unsure | GitHub was asked to read the repository: GitHub does not allow it | inside_reads::a_code_host_that_does_not_answer_lets_nobody_in",
+      "10-17 | 503 unsure | GitHub was asked to read the repository: it changed meanwhile | inside_reads::a_code_host_that_does_not_answer_lets_nobody_in",
+      "10-17 | 503 unsure | GitHub would not read the repository | inside_reads::a_code_host_that_does_not_answer_lets_nobody_in",
+      "12-17 | 503 unsure | GitHub was asked to read the repository: GitHub no longer takes the adapter's app's token | inside_reads::a_code_host_that_does_not_answer_lets_nobody_in",
+      "14 | 503 no-way-to-tell | There is nothing here by that name. | inside_presses::alike::a_press_does_not_say_why_where_a_read_does",
+      "12 | 502 bad-gateway | (what the code host said to the read of the ticket) | none",
+      "12 | 503 unavailable | There is no place to read the factory just now. Try again in a moment. | none",
+      "14-17 | 500 internal | (what the store said) | none",
+      "14 | 400 bad-request | after is not a number | inside_reads::the_lines_begin_after_the_one_named",
+      "15 | 400 bad-request | after is not a number | none",
+      "15 | 400 bad-request | tail is not a number | none",
+      "15 | 400 bad-request | viewer is missing or not a viewer id | inside_reads::two_windows_are_none",
+      "18 20-24 | 401 sign-in | sign in first | inside_presses::a_press_is_for_one_person_who_is_signed_in",
+      "18 20-24 | 408 bad-request | The press took too long. | inside_presses::a_call_whose_body_stays_away_is_let_go",
+      "18 20-24 | 400 bad-request | The press does not read. | none",
+      "18 | 504 internal | It is not known whether this was done. Look before you press again. | inside_presses::a_slow_press_is_not_known_and_goes_on",
+      "20 | 504 internal | It is not known whether this was done. Look before you press again. | inside_presses::a_press_that_waited_and_had_its_turn_is_not_known",
+      "21-24 | 504 internal | It is not known whether this was done. Look before you press again. | none",
+      "20 | 502 bad-gateway | It is not known whether this was done. Look before you press again. | inside_presses::an_answer_that_may_be_kept_is_not_known",
+      "18 21-24 | 502 bad-gateway | It is not known whether this was done. Look before you press again. | none",
+      "21-24 | 400 bad-request | The call names no window. | inside_presses::a_press_of_the_chat_names_its_window",
+      "24 | 413 too-large | The press is too long. | inside_presses::a_press_is_as_long_as_its_kind_may_be",
+      "18 | 400 bad-request | The page did not say which version it showed. Load it again. | inside_presses::a_release_names_the_version_the_page_showed",
+      "18 | 409 conflict | The page showed <n>.<n>.<n>, but the next release is <n>.<n>.<n>. Load the page again. | inside_presses::a_release_names_the_version_the_page_showed",
+      "18 | 409 conflict | The page showed another version, but the next release is <n>.<n>.<n>. Load the page again. | inside_presses::a_release_names_the_version_the_page_showed",
+      "18 | 409 conflict | Your account cannot write to this repository. | inside_presses::a_pull_over_the_socket_is_of_a_person_on_the_list_who_may_write",
+      "18 | 409 conflict | only a milestone between next and the backlog can be dropped | inside_presses::a_press_is_the_same_by_both_ways",
+      "18 | 409 conflict | (another no of a press on the milestones: of their state) | none",
+      "18 | 502 bad-gateway | (how much was done is not known, and what the code host said) | inside_presses::a_token_the_code_host_refuses_ends_the_sign_in",
+      "18 | 503 unavailable | the milestone of #<n>: GitHub could not be reached | inside_presses::a_failure_before_the_first_write_says_that_nothing_was_done",
+      "18 | 503 unavailable | GitHub is not set up here | inside_states::whom_the_code_host_answers_again_presses_by_both",
+      "18 | 503 unavailable | Nobody signs in here. | none",
+      "20 | 400 bad-request | There is nothing to add to the logbook. | inside_presses::by_the_program::a_press_that_is_refused_is_the_same_from_both",
+      "20 | 400 bad-request | the issue number is not a number from <n> to <n> | none",
+      "20 | 400 bad-request | the question is not a number | none",
+      "20 | 400 bad-request | the body is not a close | none",
+      "20 | 400 bad-request | This page is from before an update. Load it again, then write to the logbook in its box. | none",
+      "20 | 403 forbidden | An answer is given as the account signed in, not as another. | none",
+      "20 | 409 conflict | There is no ticket #<n> here. | inside_presses::a_close_whose_app_is_refused_names_the_factorys_sign_in",
+      "20 | 409 conflict | (another no of a press on a ticket: of its state, or of who may press) | none",
+      "20 | 413 too-large | the request is too big | inside_presses::a_press_is_as_long_as_its_kind_may_be",
+      "20 | 502 bad-gateway | It is not known whether the factory has the answer. Look at the ticket before you press again. | inside_presses::an_answer_that_may_be_kept_is_not_known",
+      "20 | 502 bad-gateway | It is not known yet whether the comment is posted: it is still on its way. Look at the logbook before you add it again. | inside_presses::a_note_sent_again_in_doubt_is_told_that_the_first_is_on_its_way",
+      "20 | 502 bad-gateway | The comment is posted, but the ticket could not be shown again. | inside_presses::a_press_that_is_done_and_not_shown_is_no_refusal",
+      "20 | 502 bad-gateway | GitHub was asked to read the repository: GitHub could not be reached | inside_presses::a_press_whose_right_ends_while_it_waits_is_not_made",
+      "20 | 502 bad-gateway | (the code host stopped in the middle, and what it said) | inside_presses::a_hold_that_may_be_written_is_never_told_as_not_done",
+      "20 | 503 unavailable | GitHub could not be reached just now. Look again in a minute. | inside_presses::a_failure_before_the_first_write_says_that_nothing_was_done",
+      "20 | 503 unavailable | GitHub does not take the factory's own sign-in. Look again in a minute. | inside_presses::a_close_whose_app_is_refused_names_the_factorys_sign_in",
+      "20 | 503 unavailable | The factory could not keep the answer. Try again. | inside_presses::an_answer_that_may_be_kept_is_not_known",
+      "20 | 503 unavailable | This was not done: an earlier press on this ticket is still under way. Wait a little, look at the ticket, and press again. | inside_presses::a_press_that_never_had_its_turn_was_not_done",
+      "20 | 503 unavailable | There is no place to read the factory just now. Nothing was sent. Try again in a moment. | none",
+      "20 | 503 unavailable | The factory's question could not be read just now. Look again in a minute. | none",
+      "20 | 504 internal | An earlier press on this ticket is still under way. Load the page again and look before you press again. | inside_presses::by_the_program::a_press_whose_turn_does_not_come_is_the_same_from_both",
+      "20 | 504 internal | The factory did not say in time whether it has the answer. The ticket shows it on its next look. | none",
+      "21 | 400 bad-request | That is too long for one message key. | inside_presses::a_press_is_the_same_by_both_ways",
+      "21 | 400 bad-request | The message key is not a word. | inside_presses::by_the_program::a_press_that_is_refused_is_the_same_from_both",
+      "21 | 503 unavailable | The message was not sent. Send it again. | none",
+      "22 | 400 bad-request | the question is not a text | none",
+      "22 | 503 unavailable | What waits could not be read just now. Nothing was sent. Try again. | none",
+      "23 | 409 conflict | (there is no order of the work yet) | none",
+      "23 | 502 bad-gateway | The move is kept, but the queue could not be shown again. | inside_presses::a_press_that_is_done_and_not_shown_is_no_refusal",
+      "23 | 503 unavailable | (what the store said) | none",
+      "25 | 400 bad-request | The state is not one. | inside_people::a_sign_in_begins_on_its_own_sites_alone",
+      "25 | 503 unavailable | The sign-in is starting. Try again in a minute. | inside_people::a_sign_in_waits_for_its_row",
+      "25 | 503 unavailable | Nobody can sign in yet: this workshop has no factory. | inside_people::a_workshop_with_no_factory_says_so",
+      "25 | 503 unavailable | The sign-in did not finish. Try again. | none",
+      "26 | 400 bad-request | The code is not one. | inside_people::a_sign_in_begins_on_its_own_sites_alone",
+      "26 | 400 bad-request | This site signs nobody in. | inside_people::a_sign_in_begins_on_its_own_sites_alone",
+      "26 | 503 unavailable | The sign-in did not finish. Try again. | inside_people::a_trade_is_waited_for_in_its_time",
+      "26 | 503 unavailable | There is no room for another sign-in now. Try again later. | inside_people::a_full_house_keeps_the_code",
+      "26 | 503 unavailable | Many sign-ins are under way. Try again in a moment. | inside_people::the_program_trades_in_the_places_of_the_web",
+      "29 | 400 bad-request | The sign-in of this page does not read. Open it again. | inside_frame::a_page_that_may_not_ask_gets_no_code",
+      "29 | 401 sign-in | sign in first | inside_frame::without_a_good_handle_nothing_is_read",
+      "29 | 404 not-found | There is nothing to sign in to here. | inside_frame::with_no_open_door_there_is_nothing_to_sign_in_to",
+      "29 | 408 bad-request | The call took too long. | inside_frame::a_body_that_is_none_is_refused",
+      "29 | 503 unavailable | The sign-in could not go on. Try again. | none",
+      "32 | all its answers | (handed on as they are: the public API's own document has them) | inside_public::every_public_route_is_passed_on_or_says_why_not",
+      "33 | 400 bad-request | a relay header named twice | inside_relay::a_call_that_may_not_be_made_asks_nobody",
+      "33 | 400 bad-request | not a method the relay sends | inside_relay::a_call_that_may_not_be_made_asks_nobody",
+      "33 | 400 bad-request | not a path the relay sends | inside_relay::a_call_that_may_not_be_made_asks_nobody",
+      "33 | 400 bad-request | not a version the relay sends | inside_relay::a_call_that_may_not_be_made_asks_nobody",
+      "33 | 400 bad-request | the call's body is not JSON | inside_relay::a_call_that_may_not_be_made_asks_nobody",
+      "33 | 400 bad-request | the call took too long to arrive | inside_relay::a_body_that_does_not_come_ends_the_call",
+      "33 | 400 bad-request | the call did not read | none",
+      "33 | 413 too-large | the call is too big | inside_relay::a_call_is_as_long_as_the_relay_s_at_the_most",
+      "33 | 502 bad-gateway | the annex's answer is not a final one | inside_relay::an_answer_that_does_not_come_is_told_by_what_is_known",
+      "33 | 502 bad-gateway | the annex's answer is too large | inside_relay::an_answer_that_does_not_come_is_told_by_what_is_known",
+      "33 | 502 bad-gateway | the annex's answer has no status the relay passes on | inside_relay::an_answer_that_does_not_come_is_told_by_what_is_known",
+      "33 | 503 unavailable | the annex cannot be reached | inside_relay::a_call_that_may_not_be_made_asks_nobody",
+      "33 | 503 unavailable | whether the person may read the factory is not known now | inside_relay::a_doubt_about_a_right_is_no_refusal",
+      "33 | 503 unavailable | no session can be made | none",
+      "33 | 504 internal | the annex did not answer in time | inside_relay::an_answer_that_does_not_come_is_told_by_what_is_known"
+    ]
+  },
+  "not_judged": {
+    "about": "Whether the program reads these answers rightly is not said by this book.",
+    "all": [
+      [
+        "28 people sign-out",
+        "what the program makes of the answer"
+      ],
+      [
+        "9 to 17",
+        "the good answers, which the program hands on to the page unread"
+      ],
+      [
+        "18 to 24",
+        "the good answers, which the program hands on to the page unread"
+      ],
+      [
+        "34 held",
+        "the good answers, which the program hands on to the page unread"
+      ]
+    ]
+  },
+  "calls": {
+    "1 hello": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "adapter": "object",
+          "adapter.label": "text",
+          "adapter.web_host": "text",
+          "api": "whole number",
+          "factories": "list",
+          "factories[]": "text",
+          "industry": "text",
+          "interface": "text",
+          "listen": "text",
+          "milestones": "list",
+          "milestones[]": "text",
+          "origins": "list",
+          "origins[]": "object",
+          "origins[].factory": "text, sometimes",
+          "origins[].host": "text",
+          "origins[].origin": "text",
+          "origins[].site": "chat or factory or host or landing"
+        }
+      },
+      "nothing is read yet": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-read-yet",
+        "problem title": "The sign-in has not been read yet.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "10 milestones": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "view": "object",
+          "view.backlog": "null",
+          "view.buttons": "object",
+          "view.buttons.minor": "text",
+          "view.buttons.patch": "text",
+          "view.current": "object",
+          "view.current.closed_issues": "whole number",
+          "view.current.epics": "list",
+          "view.current.number": "whole number",
+          "view.current.open_issues": "whole number",
+          "view.current.title": "text",
+          "view.current.version": "text",
+          "view.epics": "list",
+          "view.hand": "yes or no",
+          "view.later": "list",
+          "view.latest": "text",
+          "view.next": "object",
+          "view.next.closed_issues": "whole number",
+          "view.next.epics": "list",
+          "view.next.number": "whole number",
+          "view.next.open_issues": "whole number",
+          "view.next.title": "text",
+          "view.next.version": "text",
+          "view.own_releases": "yes or no",
+          "view.patch_holds": "list",
+          "view.pending": "null",
+          "view.repo": "text",
+          "view.target": "null"
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "GitHub was asked to read the repository: GitHub could not be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "11 releases": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "view": "object",
+          "view.backlog": "null",
+          "view.buttons": "object",
+          "view.buttons.minor": "null",
+          "view.buttons.patch": "null",
+          "view.current": "object",
+          "view.current.closed_issues": "whole number",
+          "view.current.epics": "list",
+          "view.current.number": "whole number",
+          "view.current.open_issues": "whole number",
+          "view.current.title": "text",
+          "view.current.version": "text",
+          "view.epics": "list",
+          "view.hand": "yes or no",
+          "view.later": "list",
+          "view.latest": "text",
+          "view.next": "object",
+          "view.next.closed_issues": "whole number",
+          "view.next.epics": "list",
+          "view.next.number": "whole number",
+          "view.next.open_issues": "whole number",
+          "view.next.title": "text",
+          "view.next.version": "text",
+          "view.own_releases": "yes or no",
+          "view.patch_holds": "list",
+          "view.pending": "null",
+          "view.repo": "text",
+          "view.target": "null"
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "GitHub was asked to read the repository: GitHub could not be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "12 ticket": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "actions": "list",
+          "actions[]": "object",
+          "actions[].enabled": "yes or no",
+          "actions[].kind": "text",
+          "actions[].text": "text",
+          "actions[].why": "null or text",
+          "assistant": "object",
+          "assistant.on": "yes or no",
+          "assistant.thinking": "yes or no",
+          "changes_unread": "yes or no",
+          "chat": "list",
+          "factory": "text",
+          "issue": "whole number",
+          "lock": "null",
+          "logbook": "list",
+          "logbook[]": "object",
+          "logbook[].at": "whole number",
+          "logbook[].html": "text",
+          "logbook[].id": "text",
+          "logbook[].kind": "text",
+          "logbook[].more": "whole number",
+          "logbook[].text": "text",
+          "logbook[].url": "text",
+          "logbook[].who": "text",
+          "managed": "yes or no",
+          "pending": "null",
+          "progress": "object",
+          "progress.detail": "object",
+          "progress.detail.ask": "yes or no",
+          "progress.detail.at": "whole number",
+          "progress.detail.rows": "list",
+          "progress.detail.rows[]": "list",
+          "progress.detail.rows[][]": "object",
+          "progress.detail.rows[][].kind": "text",
+          "progress.detail.rows[][].text": "text",
+          "progress.detail.ticks": "null",
+          "progress.detail.tone": "text",
+          "progress.stages": "list",
+          "progress.stages[]": "object",
+          "progress.stages[].fact": "object",
+          "progress.stages[].fact.text": "text",
+          "progress.stages[].key": "text",
+          "progress.stages[].mark": "text",
+          "progress.stages[].name": "text",
+          "question": "null",
+          "state": "object",
+          "state.says": "text",
+          "state.tone": "text",
+          "stop": "null",
+          "title": "text",
+          "url": "text",
+          "waits": "null",
+          "you": "text"
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "GitHub was asked to read the repository: GitHub could not be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such ticket": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "13 ticket events": {
+      "good": {
+        "status": 200,
+        "type": "text/event-stream",
+        "events": {
+          "chat": {
+            "id": false,
+            "data": {
+              "(all)": "text"
+            }
+          },
+          "head": {
+            "id": false,
+            "data": {
+              "(all)": "text"
+            }
+          },
+          "logbook": {
+            "id": false,
+            "data": {
+              "(all)": "text"
+            }
+          },
+          "progress": {
+            "id": false,
+            "data": {
+              "(all)": "text"
+            }
+          }
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "GitHub was asked to read the repository: GitHub could not be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such ticket": {
+        "status": 200,
+        "type": "text/event-stream",
+        "events": {
+          "failed": {
+            "id": false,
+            "data": {
+              "(all)": "object",
+              "error": "text",
+              "status": "whole number"
+            }
+          }
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "14 lines": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "list",
+          "[]": "object",
+          "[].line": "object",
+          "[].line.at": "whole number",
+          "[].line.kind": "text",
+          "[].line.links": "list",
+          "[].line.text": "text",
+          "[].seq": "whole number"
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "GitHub was asked to read the repository: GitHub could not be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "15 events": {
+      "good": {
+        "status": 200,
+        "type": "text/event-stream",
+        "events": {
+          "activity": {
+            "id": false,
+            "data": {
+              "(all)": "object",
+              "issues": "object"
+            }
+          },
+          "line": {
+            "id": true,
+            "data": {
+              "(all)": "object",
+              "line": "object",
+              "line.at": "whole number",
+              "line.kind": "text",
+              "line.links": "list",
+              "line.text": "text",
+              "seq": "whole number"
+            }
+          },
+          "presence": {
+            "id": false,
+            "data": {
+              "(all)": "object",
+              "here": "whole number",
+              "holder": "null",
+              "you": "text"
+            }
+          },
+          "queue": {
+            "id": false,
+            "data": {
+              "(all)": "object",
+              "age": "whole number",
+              "generatedAt": "text of a time",
+              "held": "object",
+              "next": "list",
+              "next[]": "whole number",
+              "order": "object",
+              "order.epics": "list",
+              "order.loose": "list",
+              "order.loose[]": "whole number",
+              "order.priority": "list",
+              "paused": "null",
+              "view": "object",
+              "view.epics": "object",
+              "view.loose": "object",
+              "view.loose.*": "object",
+              "view.loose.*.issue": "whole number",
+              "view.loose.*.state": "text",
+              "view.loose.*.title": "text"
+            }
+          },
+          "waits": {
+            "id": false,
+            "data": {
+              "(all)": "list",
+              "[]": "object",
+              "[].issue": "whole number",
+              "[].link": "text",
+              "[].options": "list",
+              "[].options[]": "text",
+              "[].question": "text",
+              "[].waiting": "whole number"
+            }
+          }
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "GitHub was asked to read the repository: GitHub could not be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "16 queue": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "age": "whole number",
+          "generatedAt": "text of a time",
+          "held": "object",
+          "next": "list",
+          "next[]": "whole number",
+          "order": "object",
+          "order.epics": "list",
+          "order.loose": "list",
+          "order.loose[]": "whole number",
+          "order.priority": "list",
+          "paused": "null",
+          "view": "object",
+          "view.epics": "object",
+          "view.loose": "object",
+          "view.loose.*": "object",
+          "view.loose.*.issue": "whole number",
+          "view.loose.*.state": "text",
+          "view.loose.*.title": "text"
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "GitHub was asked to read the repository: GitHub could not be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "17 waits": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "list",
+          "[]": "object",
+          "[].issue": "whole number",
+          "[].link": "text",
+          "[].options": "list",
+          "[].options[]": "text",
+          "[].question": "text",
+          "[].waiting": "whole number"
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "GitHub was asked to read the repository: GitHub could not be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "18 milestone press": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "ok": "yes or no",
+          "said": "text"
+        }
+      },
+      "it is not so any more": {
+        "status": 409,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:conflict",
+        "problem title": "#<n> is not an open epic",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press does not read": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "not a press of this view",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press is too long": {
+        "status": 413,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:too-large",
+        "problem title": "The press is too long.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory, and no right of theirs is known": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may read and not press": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "Only the people this factory takes work from may change the order of its work. Ask someone who may assign work here.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "2 status": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "annexes": "list",
+          "api": "whole number",
+          "at": "whole number",
+          "disk": "null",
+          "features": "list",
+          "lines": "list",
+          "lines[]": "object",
+          "lines[].factory": "text",
+          "lines[].problem": "null",
+          "lines[].record": "object",
+          "lines[].record.at": "whole number",
+          "lines[].record.factory": "text",
+          "lines[].record.fresh_for": "whole number",
+          "lines[].record.holds": "object",
+          "lines[].record.holds.count": "whole number",
+          "lines[].record.holds.day": "text",
+          "lines[].record.queue": "object",
+          "lines[].record.queue.counts": "object",
+          "lines[].record.queue.counts.can_start": "whole number",
+          "lines[].record.queue.counts.held": "whole number",
+          "lines[].record.queue.counts.in_review": "whole number",
+          "lines[].record.queue.counts.needs_approval": "whole number",
+          "lines[].record.queue.counts.running": "whole number",
+          "lines[].record.queue.counts.stuck": "whole number",
+          "lines[].record.queue.counts.waits": "whole number",
+          "lines[].record.queue.oldest_approval": "whole number",
+          "lines[].record.queue.read_at": "whole number",
+          "lines[].record.queue.slots": "object",
+          "lines[].record.queue.slots.allowed": "whole number",
+          "lines[].record.queue.slots.busy": "whole number",
+          "lines[].record.queue.slots.lanes": "whole number",
+          "lines[].record.shift": "object",
+          "lines[].record.shift.last_end": "text",
+          "lines[].record.shift.minutes": "whole number",
+          "lines[].record.shift.peak": "whole number",
+          "lines[].record.shift.start_context": "whole number",
+          "lines[].record.shift.started": "whole number",
+          "liveness": "list",
+          "pools": "list",
+          "pools[]": "object",
+          "pools[].ceiling": "whole number",
+          "pools[].factories": "list",
+          "pools[].factories[]": "object",
+          "pools[].factories[].alerts": "list",
+          "pools[].factories[].blockers": "list",
+          "pools[].factories[].cycles": "whole number",
+          "pools[].factories[].held": "whole number",
+          "pools[].factories[].installed": "text",
+          "pools[].factories[].name": "text",
+          "pools[].factories[].plan": "yes or no",
+          "pools[].factories[].priority": "text",
+          "pools[].factories[].problem": "null",
+          "pools[].factories[].running": "whole number",
+          "pools[].factories[].stuck": "yes or no",
+          "pools[].factories[].stuck_for": "whole number",
+          "pools[].factories[].tag": "text",
+          "pools[].factories[].why": "text",
+          "pools[].max_wait": "whole number",
+          "pools[].name": "text",
+          "pools[].running": "whole number"
+        }
+      },
+      "nobody is signed in": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "annexes": "list",
+          "api": "whole number",
+          "at": "whole number",
+          "disk": "null",
+          "features": "list",
+          "lines": "list",
+          "liveness": "list",
+          "pools": "list"
+        }
+      },
+      "nothing is read yet": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-read-yet",
+        "problem title": "The status has not been read yet.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "20 ticket act": {
+      "done, and not shown": {
+        "status": 502,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-gateway",
+        "problem title": "The press is done, but the ticket could not be shown again. Load the page again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "actions": "list",
+          "actions[]": "object",
+          "actions[].enabled": "yes or no",
+          "actions[].kind": "text",
+          "actions[].text": "text",
+          "actions[].why": "null or text",
+          "assistant": "object",
+          "assistant.on": "yes or no",
+          "assistant.thinking": "yes or no",
+          "changes_unread": "yes or no",
+          "chat": "list",
+          "chat[]": "object",
+          "chat[].at": "whole number",
+          "chat[].id": "whole number",
+          "chat[].kind": "text",
+          "chat[].logged": "text",
+          "chat[].text": "text",
+          "chat[].who": "text",
+          "factory": "text",
+          "issue": "whole number",
+          "lock": "null",
+          "logbook": "list",
+          "logbook[]": "object",
+          "logbook[].at": "whole number",
+          "logbook[].html": "text, sometimes",
+          "logbook[].id": "text",
+          "logbook[].kind": "text",
+          "logbook[].more": "whole number",
+          "logbook[].text": "text",
+          "logbook[].url": "text",
+          "logbook[].who": "text",
+          "managed": "yes or no",
+          "parts": "object",
+          "parts.chat": "text",
+          "parts.head": "text",
+          "parts.logbook": "text",
+          "parts.progress": "text",
+          "pending": "null",
+          "progress": "object",
+          "progress.detail": "object",
+          "progress.detail.ask": "yes or no",
+          "progress.detail.at": "whole number",
+          "progress.detail.rows": "list",
+          "progress.detail.rows[]": "list",
+          "progress.detail.rows[][]": "object",
+          "progress.detail.rows[][].kind": "text",
+          "progress.detail.rows[][].text": "text",
+          "progress.detail.ticks": "null",
+          "progress.detail.tone": "text",
+          "progress.stages": "list",
+          "progress.stages[]": "object",
+          "progress.stages[].fact": "object",
+          "progress.stages[].fact.text": "text",
+          "progress.stages[].key": "text",
+          "progress.stages[].mark": "text",
+          "progress.stages[].name": "text",
+          "question": "null",
+          "state": "object",
+          "state.says": "text",
+          "state.tone": "text",
+          "stop": "null",
+          "title": "text",
+          "url": "text",
+          "waits": "null",
+          "you": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press does not read": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "the body is not a press",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press is too long": {
+        "status": 413,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:too-large",
+        "problem title": "The press is too long.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory, and no right of theirs is known": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "21 say": {
+      "another window has control": {
+        "status": 423,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "Viewer <n> has control of this chat.",
+        "fields": {
+          "(all)": "object",
+          "holder": "text",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "ok": "yes or no"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press does not read": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "the message has no text",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press is too long": {
+        "status": 413,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:too-large",
+        "problem title": "The press is too long.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory, and no right of theirs is known": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may read and not press": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "Only the factory's allowed labellers may act in its chat. Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "22 wait press": {
+      "another window has control": {
+        "status": 423,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "Viewer <n> has control of this chat.",
+        "fields": {
+          "(all)": "object",
+          "holder": "text",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "ok": "yes or no"
+        }
+      },
+      "it is not so any more": {
+        "status": 409,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:conflict",
+        "problem title": "This ticket's row asks something else now than the page showed. Nothing was sent. Load the page again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press does not read": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "the wait has no issue",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press is too long": {
+        "status": 413,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:too-large",
+        "problem title": "The press is too long.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory, and no right of theirs is known": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may read and not press": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "Only the factory's allowed labellers may act in its chat. Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "23 queue move": {
+      "another window has control": {
+        "status": 423,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "Viewer <n> has control of this chat.",
+        "fields": {
+          "(all)": "object",
+          "holder": "text",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "age": "whole number",
+          "generatedAt": "text of a time",
+          "held": "object",
+          "next": "list",
+          "next[]": "whole number",
+          "order": "object",
+          "order.epics": "list",
+          "order.loose": "list",
+          "order.loose[]": "whole number",
+          "order.priority": "list",
+          "order.priority[]": "object",
+          "order.priority[].issue": "whole number",
+          "paused": "null",
+          "view": "object",
+          "view.epics": "object",
+          "view.loose": "object",
+          "view.loose.*": "object",
+          "view.loose.*.issue": "whole number",
+          "view.loose.*.state": "text",
+          "view.loose.*.title": "text"
+        }
+      },
+      "it is not so any more": {
+        "status": 409,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:conflict",
+        "problem title": "#<n> is not open, or the factory does not have it.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press does not read": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "the body is not a queue move",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the press is too long": {
+        "status": 413,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:too-large",
+        "problem title": "The press is too long.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory, and no right of theirs is known": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may read and not press": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "Only the factory's allowed labellers may act in its chat. Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "24 control": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "holder": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory, and no right of theirs is known": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "What your account may do could not be checked. Try again in a moment.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-a-reader",
+        "problem title": "Your account cannot read this factory's repository.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may read and not press": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "Only the factory's allowed labellers may act in its chat. Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "25 people link": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "url": "text"
+        }
+      },
+      "the call does not read": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "The call does not read.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the site signs nobody in": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "This site signs nobody in.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "26 people exchange": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "account": "text",
+          "ends_at": "whole number",
+          "handle": "text",
+          "login": "text"
+        }
+      },
+      "the call does not read": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "The call does not read.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses the code": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "The sign-in did not finish. Try again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "27 people reads": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "reads": "yes"
+        }
+      },
+      "nobody is signed in": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "reads": "no"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "reads": "unsure"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "reads": "none"
+        }
+      },
+      "they may not read it": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "reads": "no"
+        }
+      }
+    },
+    "28 people sign-out": {
+      "good": {
+        "status": 204
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "29 people frame": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "code": "text"
+        }
+      },
+      "the call does not read": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "The call does not read.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the call is too long": {
+        "status": 413,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:too-large",
+        "problem title": "The call is too long.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the page is no annex's": {
+        "status": 400,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "This page may not ask for a sign-in.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "3 usage": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "age": "whole seconds",
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "at": "text of a time",
+          "behind_bytes": "whole number",
+          "by_issue": "object",
+          "by_issue.*": "object",
+          "by_issue.*.*": "object",
+          "by_issue.*.*.input": "whole number",
+          "by_issue.*.*.output": "whole number",
+          "colours": "object",
+          "colours.large": "whole number",
+          "colours.m": "whole number",
+          "days": "list",
+          "days[]": "object",
+          "days[].at": "text",
+          "days[].cached": "whole number",
+          "days[].factory": "text",
+          "days[].input": "whole number",
+          "days[].issue": "null",
+          "days[].model": "text",
+          "days[].output": "whole number",
+          "days[].person": "text",
+          "days[].pool": "text",
+          "days[].rate_sum": "whole number",
+          "days[].requests": "whole number",
+          "days[].timed": "whole number",
+          "days[].unknown": "whole number",
+          "first_error": "null",
+          "hours": "list",
+          "hours[]": "object",
+          "hours[].at": "text",
+          "hours[].cached": "whole number",
+          "hours[].factory": "text",
+          "hours[].input": "whole number",
+          "hours[].issue": "null",
+          "hours[].model": "text",
+          "hours[].output": "whole number",
+          "hours[].person": "text",
+          "hours[].pool": "text",
+          "hours[].rate_sum": "whole number",
+          "hours[].requests": "whole number",
+          "hours[].timed": "whole number",
+          "hours[].unknown": "whole number",
+          "in_flight": "list",
+          "in_flight[]": "object",
+          "in_flight[].factory": "text",
+          "in_flight[].model": "text",
+          "in_flight[].person": "text",
+          "in_flight[].pool": "text",
+          "in_flight[].requests": "whole number",
+          "last_5m": "list",
+          "last_5m[]": "object",
+          "last_5m[].cached": "whole number",
+          "last_5m[].factory": "text",
+          "last_5m[].input": "whole number",
+          "last_5m[].model": "text",
+          "last_5m[].output": "whole number",
+          "last_5m[].person": "text",
+          "last_5m[].pool": "text",
+          "last_5m[].rate_sum": "whole number",
+          "last_5m[].requests": "whole number",
+          "last_5m[].timed": "whole number",
+          "last_5m[].unknown": "whole number",
+          "last_60m": "list",
+          "last_60m[]": "object",
+          "last_60m[].cached": "whole number",
+          "last_60m[].factory": "text",
+          "last_60m[].input": "whole number",
+          "last_60m[].model": "text",
+          "last_60m[].output": "whole number",
+          "last_60m[].person": "text",
+          "last_60m[].pool": "text",
+          "last_60m[].rate_sum": "whole number",
+          "last_60m[].requests": "whole number",
+          "last_60m[].timed": "whole number",
+          "last_60m[].unknown": "whole number",
+          "live_at": "text of a time",
+          "live_line": "object",
+          "live_line.at": "text of a time",
+          "live_line.in_flight": "list",
+          "live_line.in_flight[]": "object",
+          "live_line.in_flight[].factory": "text",
+          "live_line.in_flight[].model": "text",
+          "live_line.in_flight[].person": "text",
+          "live_line.in_flight[].pool": "text",
+          "live_line.in_flight[].requests": "whole number",
+          "live_line.live_at": "text of a time",
+          "live_line.seconds": "object",
+          "live_line.seconds.end": "text of a time",
+          "live_line.seconds.rows": "list",
+          "live_line.seconds.rows[]": "object",
+          "live_line.seconds.rows[].factory": "text",
+          "live_line.seconds.rows[].model": "text",
+          "live_line.seconds.rows[].person": "text",
+          "live_line.seconds.rows[].pool": "text",
+          "live_line.seconds.rows[].tokens": "list",
+          "live_line.seconds.rows[].tokens[]": "whole number",
+          "minutes": "list",
+          "unreadable": "whole number"
+        }
+      },
+      "it was never read, and the last try failed": {
+        "status": 503,
+        "type": "application/problem+json",
+        "headers": {
+          "x-industry-read-failed": "{at: whole number, kind: no-answer}"
+        },
+        "problem type": "urn:tehas:industry:not-read-yet",
+        "problem title": "There is no good read of the token use yet.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "nobody is signed in": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "age": "whole seconds",
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "at": "text of a time",
+          "behind_bytes": "whole number",
+          "by_issue": "object",
+          "colours": "object",
+          "colours.large": "whole number",
+          "colours.m": "whole number",
+          "days": "list",
+          "days[]": "object",
+          "days[].at": "text",
+          "days[].cached": "whole number",
+          "days[].factory": "text",
+          "days[].input": "whole number",
+          "days[].issue": "null",
+          "days[].model": "text",
+          "days[].output": "whole number",
+          "days[].person": "text",
+          "days[].pool": "text",
+          "days[].rate_sum": "whole number",
+          "days[].requests": "whole number",
+          "days[].timed": "whole number",
+          "days[].unknown": "whole number",
+          "first_error": "null",
+          "hours": "list",
+          "hours[]": "object",
+          "hours[].at": "text",
+          "hours[].cached": "whole number",
+          "hours[].factory": "text",
+          "hours[].input": "whole number",
+          "hours[].issue": "null",
+          "hours[].model": "text",
+          "hours[].output": "whole number",
+          "hours[].person": "text",
+          "hours[].pool": "text",
+          "hours[].rate_sum": "whole number",
+          "hours[].requests": "whole number",
+          "hours[].timed": "whole number",
+          "hours[].unknown": "whole number",
+          "in_flight": "list",
+          "in_flight[]": "object",
+          "in_flight[].factory": "text",
+          "in_flight[].model": "text",
+          "in_flight[].person": "text",
+          "in_flight[].pool": "text",
+          "in_flight[].requests": "whole number",
+          "last_5m": "list",
+          "last_5m[]": "object",
+          "last_5m[].cached": "whole number",
+          "last_5m[].factory": "text",
+          "last_5m[].input": "whole number",
+          "last_5m[].model": "text",
+          "last_5m[].output": "whole number",
+          "last_5m[].person": "text",
+          "last_5m[].pool": "text",
+          "last_5m[].rate_sum": "whole number",
+          "last_5m[].requests": "whole number",
+          "last_5m[].timed": "whole number",
+          "last_5m[].unknown": "whole number",
+          "last_60m": "list",
+          "last_60m[]": "object",
+          "last_60m[].cached": "whole number",
+          "last_60m[].factory": "text",
+          "last_60m[].input": "whole number",
+          "last_60m[].model": "text",
+          "last_60m[].output": "whole number",
+          "last_60m[].person": "text",
+          "last_60m[].pool": "text",
+          "last_60m[].rate_sum": "whole number",
+          "last_60m[].requests": "whole number",
+          "last_60m[].timed": "whole number",
+          "last_60m[].unknown": "whole number",
+          "live_at": "text of a time",
+          "live_line": "object",
+          "live_line.at": "text of a time",
+          "live_line.in_flight": "list",
+          "live_line.in_flight[]": "object",
+          "live_line.in_flight[].factory": "text",
+          "live_line.in_flight[].model": "text",
+          "live_line.in_flight[].person": "text",
+          "live_line.in_flight[].pool": "text",
+          "live_line.in_flight[].requests": "whole number",
+          "live_line.live_at": "text of a time",
+          "live_line.seconds": "object",
+          "live_line.seconds.end": "text of a time",
+          "live_line.seconds.rows": "list",
+          "live_line.seconds.rows[]": "object",
+          "live_line.seconds.rows[].factory": "text",
+          "live_line.seconds.rows[].model": "text",
+          "live_line.seconds.rows[].person": "text",
+          "live_line.seconds.rows[].pool": "text",
+          "live_line.seconds.rows[].tokens": "list",
+          "live_line.seconds.rows[].tokens[]": "whole number",
+          "minutes": "list",
+          "unreadable": "whole number"
+        }
+      },
+      "nothing is read yet": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-read-yet",
+        "problem title": "There is no good read of the token use yet.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the last try failed": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "age": "whole seconds",
+          "x-industry-read-failed": "{at: whole number, kind: no-answer}",
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "at": "text of a time",
+          "behind_bytes": "whole number",
+          "by_issue": "object",
+          "colours": "object",
+          "colours.large": "whole number",
+          "colours.m": "whole number",
+          "days": "list",
+          "days[]": "object",
+          "days[].at": "text",
+          "days[].cached": "whole number",
+          "days[].factory": "text",
+          "days[].input": "whole number",
+          "days[].issue": "null",
+          "days[].model": "text",
+          "days[].output": "whole number",
+          "days[].person": "text",
+          "days[].pool": "text",
+          "days[].rate_sum": "whole number",
+          "days[].requests": "whole number",
+          "days[].timed": "whole number",
+          "days[].unknown": "whole number",
+          "first_error": "null",
+          "hours": "list",
+          "hours[]": "object",
+          "hours[].at": "text",
+          "hours[].cached": "whole number",
+          "hours[].factory": "text",
+          "hours[].input": "whole number",
+          "hours[].issue": "null",
+          "hours[].model": "text",
+          "hours[].output": "whole number",
+          "hours[].person": "text",
+          "hours[].pool": "text",
+          "hours[].rate_sum": "whole number",
+          "hours[].requests": "whole number",
+          "hours[].timed": "whole number",
+          "hours[].unknown": "whole number",
+          "in_flight": "list",
+          "in_flight[]": "object",
+          "in_flight[].factory": "text",
+          "in_flight[].model": "text",
+          "in_flight[].person": "text",
+          "in_flight[].pool": "text",
+          "in_flight[].requests": "whole number",
+          "last_5m": "list",
+          "last_5m[]": "object",
+          "last_5m[].cached": "whole number",
+          "last_5m[].factory": "text",
+          "last_5m[].input": "whole number",
+          "last_5m[].model": "text",
+          "last_5m[].output": "whole number",
+          "last_5m[].person": "text",
+          "last_5m[].pool": "text",
+          "last_5m[].rate_sum": "whole number",
+          "last_5m[].requests": "whole number",
+          "last_5m[].timed": "whole number",
+          "last_5m[].unknown": "whole number",
+          "last_60m": "list",
+          "last_60m[]": "object",
+          "last_60m[].cached": "whole number",
+          "last_60m[].factory": "text",
+          "last_60m[].input": "whole number",
+          "last_60m[].model": "text",
+          "last_60m[].output": "whole number",
+          "last_60m[].person": "text",
+          "last_60m[].pool": "text",
+          "last_60m[].rate_sum": "whole number",
+          "last_60m[].requests": "whole number",
+          "last_60m[].timed": "whole number",
+          "last_60m[].unknown": "whole number",
+          "live_at": "text of a time",
+          "minutes": "list",
+          "unreadable": "whole number"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "30 annexes": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "annexes": "list",
+          "annexes[]": "object",
+          "annexes[].factories": "list",
+          "annexes[].factories[]": "text",
+          "annexes[].menu": "list",
+          "annexes[].name": "text",
+          "annexes[].origin": "text",
+          "annexes[].page": "null",
+          "annexes[].pinned": "null",
+          "annexes[].served": "yes or no",
+          "annexes[].view_origin": "text"
+        }
+      },
+      "nobody is signed in": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "annexes": "list",
+          "annexes[]": "object",
+          "annexes[].factories": "list",
+          "annexes[].menu": "list",
+          "annexes[].name": "text",
+          "annexes[].origin": "text",
+          "annexes[].page": "null",
+          "annexes[].pinned": "null",
+          "annexes[].served": "yes or no",
+          "annexes[].view_origin": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "33 relay": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-annex-status": "200"
+        },
+        "fields": {
+          "(all)": "object"
+        }
+      },
+      "good, a stream": {
+        "status": 200,
+        "type": "text/event-stream",
+        "headers": {
+          "x-industry-annex-status": "200"
+        },
+        "events": {
+          "message": {
+            "id": false,
+            "data": "text that is no JSON"
+          }
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "headers": {
+          "x-industry-relay": "refused"
+        },
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the annex answers what no view may have": {
+        "status": 502,
+        "type": "application/problem+json",
+        "headers": {
+          "x-industry-relay": "failed"
+        },
+        "problem type": "urn:tehas:industry:bad-gateway",
+        "problem title": "the annex answered a type the relay does not pass on",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the annex closes with no answer": {
+        "status": 502,
+        "type": "application/problem+json",
+        "headers": {
+          "x-industry-relay": "down"
+        },
+        "problem type": "urn:tehas:industry:bad-gateway",
+        "problem title": "the annex cannot be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the annex does not serve the version": {
+        "status": 409,
+        "type": "application/problem+json",
+        "headers": {
+          "x-industry-relay": "reload"
+        },
+        "problem type": "urn:tehas:industry:conflict",
+        "problem title": "the annex does not serve this version",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the annex refuses": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-annex-status": "409"
+        },
+        "fields": {
+          "(all)": "object"
+        }
+      },
+      "the path is not a plain one": {
+        "status": 400,
+        "type": "application/problem+json",
+        "headers": {
+          "x-industry-relay": "refused"
+        },
+        "problem type": "urn:tehas:industry:bad-request",
+        "problem title": "the path is not a plain one",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such annex": {
+        "status": 404,
+        "type": "application/problem+json",
+        "headers": {
+          "x-industry-relay": "refused"
+        },
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 404,
+        "type": "application/problem+json",
+        "headers": {
+          "x-industry-relay": "refused"
+        },
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "34 held": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "age": "whole number",
+          "held": "list",
+          "held[]": "object",
+          "held[].clear": "text",
+          "held[].cut": "yes or no, sometimes",
+          "held[].issue": "whole number",
+          "held[].text": "text",
+          "held[].why": "text"
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "nothing is held": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "age": "whole number",
+          "held": "list"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "GitHub was asked to read the repository: GitHub could not be reached",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the factory has no chat": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "held": "null",
+          "said": "text"
+        }
+      },
+      "the list was not read": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "held": "null",
+          "said": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is nothing here by that name.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may read and are no labeller": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "Only the factory's allowed labellers may ask this.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "4 live": {
+      "good": {
+        "status": 200,
+        "type": "text/event-stream",
+        "events": {
+          "second": {
+            "id": false,
+            "data": {
+              "(all)": "object",
+              "at": "text of a time",
+              "in_flight": "list",
+              "in_flight[]": "object",
+              "in_flight[].factory": "text",
+              "in_flight[].model": "text",
+              "in_flight[].person": "text",
+              "in_flight[].pool": "text",
+              "in_flight[].requests": "whole number",
+              "live_at": "text of a time",
+              "seconds": "object",
+              "seconds.end": "text of a time",
+              "seconds.rows": "list",
+              "seconds.rows[]": "object",
+              "seconds.rows[].factory": "text",
+              "seconds.rows[].model": "text",
+              "seconds.rows[].person": "text",
+              "seconds.rows[].pool": "text",
+              "seconds.rows[].tokens": "list",
+              "seconds.rows[].tokens[]": "whole number"
+            }
+          }
+        }
+      },
+      "good, of all factories": {
+        "status": 200,
+        "type": "text/event-stream",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "events": {
+          "second": {
+            "id": false,
+            "data": {
+              "(all)": "object",
+              "at": "text of a time",
+              "in_flight": "list",
+              "in_flight[]": "object",
+              "in_flight[].factory": "text",
+              "in_flight[].model": "text",
+              "in_flight[].person": "text",
+              "in_flight[].pool": "text",
+              "in_flight[].requests": "whole number",
+              "live_at": "text of a time",
+              "seconds": "object",
+              "seconds.end": "text of a time",
+              "seconds.rows": "list",
+              "seconds.rows[]": "object",
+              "seconds.rows[].factory": "text",
+              "seconds.rows[].model": "text",
+              "seconds.rows[].person": "text",
+              "seconds.rows[].pool": "text",
+              "seconds.rows[].tokens": "list",
+              "seconds.rows[].tokens[]": "whole number"
+            }
+          },
+          "seen": {
+            "id": false,
+            "data": {
+              "(all)": "object",
+              "seen": "whole <16 hex digits>"
+            }
+          }
+        }
+      },
+      "nobody is signed in": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is no such factory.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host has no such account": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:no-way-to-tell",
+        "problem title": "GitHub finds no account for your sign-in",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host is away": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:unsure",
+        "problem title": "Industry could not find out who may read this factory. Try again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the code host refuses them": {
+        "status": 403,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:forbidden",
+        "problem title": "GitHub does not let you read the repository",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "there is no such factory": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is no such factory.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "they may not read it": {
+        "status": 404,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-found",
+        "problem title": "There is no such factory.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "5 known": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "endpoints": "list",
+          "factories": "list",
+          "factories[]": "text",
+          "repos": "object",
+          "repos.*": "text"
+        }
+      },
+      "nobody is signed in": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "endpoints": "list",
+          "factories": "list",
+          "repos": "object"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "6 activity": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "age": "whole seconds",
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "list",
+          "[]": "object",
+          "[].at": "whole number",
+          "[].detail": "text",
+          "[].factory": "text",
+          "[].issue": "whole number",
+          "[].seq": "whole number",
+          "[].verb": "text"
+        }
+      },
+      "it was never read, and the last try failed": {
+        "status": 503,
+        "type": "application/problem+json",
+        "headers": {
+          "x-industry-read-failed": "{at: whole number, kind: locked}"
+        },
+        "problem type": "urn:tehas:industry:not-read-yet",
+        "problem title": "There is no good read of millwright's activity yet.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "nobody is signed in": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "age": "whole seconds",
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "list"
+        }
+      },
+      "nothing is read yet": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-read-yet",
+        "problem title": "There is no good read of millwright's activity yet.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the last try failed": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "age": "whole seconds",
+          "x-industry-read-failed": "{at: whole number, kind: locked}",
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "list"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "8 line": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "columns": "list",
+          "columns[]": "text",
+          "head": "text",
+          "rows": "list",
+          "rows[]": "list",
+          "rows[][]": "list or text",
+          "rows[][][]": "list",
+          "rows[][][][]": "text or yes or no"
+        }
+      },
+      "nobody is signed in": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "object",
+          "columns": "list",
+          "head": "text",
+          "rows": "list",
+          "rows[]": "list",
+          "rows[][]": "list or text"
+        }
+      },
+      "nothing is read yet": {
+        "status": 503,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:not-read-yet",
+        "problem title": "The status has not been read yet.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    },
+    "9 factories": {
+      "good": {
+        "status": 200,
+        "type": "application/json",
+        "headers": {
+          "x-industry-seen": "whole <16 hex digits>"
+        },
+        "fields": {
+          "(all)": "list",
+          "[]": "object",
+          "[].name": "text",
+          "[].origin": "text",
+          "[].repo": "text",
+          "[].tickets": "text",
+          "[].waiting": "yes or no"
+        }
+      },
+      "nobody is signed in": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:sign-in",
+        "problem title": "sign in first",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      },
+      "the sign-in is over": {
+        "status": 401,
+        "type": "application/problem+json",
+        "problem type": "urn:tehas:industry:signed-out",
+        "problem title": "Your sign-in has ended. Sign in again.",
+        "fields": {
+          "(all)": "object",
+          "status": "whole number",
+          "title": "text",
+          "type": "text"
+        }
+      }
+    }
+  }
+}

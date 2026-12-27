@@ -71,7 +71,7 @@ fn of_factories(mut usage: Value) -> Value {
 
 /// The status, with the line's records of the published sample in it, as if
 /// they were made now: one factory's 100 s ago, and no record of the other.
-fn status() -> Value {
+pub(crate) fn status() -> Value {
     let sample = include_str!("../../../../api/status.sample.json");
     let sample: Value = serde_json::from_str(sample).unwrap();
     let later = NOW - sample["at"].as_i64().unwrap();
@@ -153,7 +153,7 @@ pub(crate) struct Workshop {
 
 impl Workshop {
     /// One with nothing set or read, whose socket answers `uid`.
-    async fn bare(uid: u32) -> Workshop {
+    pub(crate) async fn bare(uid: u32) -> Workshop {
         Workshop::bare_of(uid, &[FACTORY]).await
     }
 
@@ -474,7 +474,7 @@ pub(crate) fn live_line(seconds: bool) -> Value {
 }
 
 /// Gives [`FACTORY`] a Milestones view, and no other factory.
-fn keep_milestones(app: &App) {
+pub(crate) fn keep_milestones(app: &App) {
     app.keep_milestones(
         vec![workshop_sync::milestones::Setup {
             factory: FACTORY.to_owned(),

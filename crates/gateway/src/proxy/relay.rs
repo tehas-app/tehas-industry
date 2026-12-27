@@ -6,14 +6,16 @@
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body::{Body, Frame};
 use http_body_util::Full;
 use hyper::body::Incoming;
-use hyper::header::{self, HeaderMap};
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::config::{Caller, Server};
 use crate::live::Open;
@@ -21,8 +23,8 @@ use crate::records::{Record, Tokens, Unread};
 use crate::usage::{self, Events};
 
 use super::{
-    CALLER_GONE, Gateway, HEAD, Out, USAGE_READ_MAX, bearer, copy_headers, refuse, unsendable,
-    upstream_headers,
+    CALLER_GONE, Gateway, HEAD, Out, USAGE_READ_MAX, WHOLE, bearer, copy_headers, refuse,
+    unsendable, upstream_headers,
 };
 
 /// One call to relay, read out of the request by the handler, the one
@@ -41,6 +43,21 @@ pub(crate) struct Call<'a> {
     pub body: Bytes,
 }
 
+/// How long a call waits for its answer's head: `WHOLE` for a model's turn
+/// asked for without a stream, `HEAD` for every other. The turns are the
+/// paths on which a model writes text, where a caller may ask for a stream.
+fn head_bound(method: &Method, rest: &str, prepared: &usage::Prepared) -> Duration {
+    let turn = matches!(
+        rest.strip_suffix('/').unwrap_or(rest),
+        "chat/completions" | "completions" | "responses" | "messages"
+    );
+    if turn && *method == Method::POST && prepared.whole {
+        WHOLE
+    } else {
+        HEAD
+    }
+}
+
 /// The loop: each server in turn, until one answers or none is
 /// reached. Answers that may have run are never tried twice.
 pub(crate) async fn run(gw: &Gateway, call: &Call<'_>) -> Response<Out> {
@@ -54,6 +71,10 @@ pub(crate) async fn run(gw: &Gateway, call: &Call<'_>) -> Response<Out> {
     );
     let rest = call.rest;
     let query = call.query.as_str();
+    // One end for every server together. It may fall while a later one is still
+    // being connected to: the record says `unknown` then too, though no model
+    // was asked.
+    let end = Instant::now() + head_bound(&call.method, rest, call.prepared);
     let mut answer = None;
     let last = call.servers.len() - 1;
     for (i, server) in call.servers.iter().enumerate() {
@@ -89,23 +110,29 @@ pub(crate) async fn run(gw: &Gateway, call: &Call<'_>) -> Response<Out> {
             prepared: call.prepared,
             issue: call.issue,
         };
-        let result = match tokio::time::timeout(HEAD, gw.client_of(server).request(out)).await {
+        let result = match tokio::time::timeout_at(end, gw.client_of(server).request(out)).await {
             Ok(result) => {
                 waiting.answered();
                 result
             }
-            // No head within `HEAD`: a 502, and the request's one record.
+            // No head by the end: a 502, and the request's one record,
+            // its usage unknown, as the model may have done the whole turn.
             // No next server is tried: the request may have been served,
             // so trying again would run it twice, as for `Err(_)` below.
             // Only the head is bounded; once it has come the body streams
-            // as long as it likes.
+            // as long as it likes. The caller's client is told not to try
+            // again: each try would wait as long and count against a budget.
             Err(_) => {
                 waiting.answered();
-                gw.record(call.caller, call.prepared, call.issue, 502, Tokens::None);
-                return refuse(
+                let unknown = Tokens::Unknown { reason: None };
+                gw.record(call.caller, call.prepared, call.issue, 502, unknown);
+                let mut late = refuse(
                     StatusCode::BAD_GATEWAY,
                     "the model server did not answer in time",
                 );
+                let no = HeaderValue::from_static("false");
+                late.headers_mut().insert("x-should-retry", no);
+                return late;
             }
         };
         match result {
@@ -459,6 +486,39 @@ mod tests {
                 .expect("the answer head")
                 .into_body()
         })
+    }
+
+    /// What a call asks for says how long its answer's head may take.
+    #[test]
+    fn only_a_turn_without_a_stream_has_the_long_bound_on_its_head() {
+        let whole = r#"{"model":"m"}"#;
+        let bound = |method, rest, body: &str| {
+            head_bound(&method, rest, &usage::prepare(body.as_bytes())).as_secs()
+        };
+        for rest in [
+            "chat/completions",
+            "chat/completions/",
+            "completions",
+            "responses",
+            "messages",
+        ] {
+            for body in [whole, "{}", r#"{"model":"m","stream":false}"#] {
+                assert_eq!(bound(Method::POST, rest, body), 1740, "{rest} {body}");
+            }
+            for body in [
+                r#"{"model":"m","stream":true}"#,
+                r#"{"stream":true,"stream_options":{"include_usage":true}}"#,
+                "not JSON",
+                "[]",
+                "",
+            ] {
+                assert_eq!(bound(Method::POST, rest, body), 110, "{rest} {body}");
+            }
+            assert_eq!(bound(Method::GET, rest, whole), 110, "GET {rest}");
+        }
+        for rest in ["embeddings", "models", "rerank", "chat", "x/completions"] {
+            assert_eq!(bound(Method::POST, rest, whole), 110, "{rest}");
+        }
     }
 
     /// A stream body that records on drop, as the proxy makes it.

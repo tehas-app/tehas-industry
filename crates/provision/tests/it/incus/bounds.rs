@@ -14,8 +14,8 @@ use provision::Output;
 use provision::{
     BridgeProbe, FakeMachines, Fault, Force, GuestCommand, GuestFile, GuestPath, HostName,
     HostPath, How, IncusMachines, Keep, Kind, Line, LostAs, MachineName, MachineSpec, Machines,
-    Mode, Nic, Op, Owner, Presence, ProgramName, PutFile, Reach, Run, Secret, Sent, Size, Target,
-    Times, Transport, UserName, Who, times_out,
+    Mode, Nic, Op, Owner, Presence, ProgramName, PutFile, Reach, Run, Secret, Sent, Service, Size,
+    Target, Times, Transport, UserName, Who, times_out,
 };
 
 /// Never answers a line that holds `wedge`; answers every other one, a
@@ -201,6 +201,8 @@ fn a_push_is_cut_at_its_own_bound() {
     let m = Wedged::new(" file push ", 0);
     let from = HostPath::new(std::path::Path::new("/tmp/release")).unwrap();
     let to = GuestFile {
+        alone: false,
+        after_setup: false,
         path: GuestPath::new("/var/tmp/").unwrap(),
         owner: None,
         mode: None,
@@ -212,32 +214,42 @@ fn a_push_is_cut_at_its_own_bound() {
     as_the_fake_says(&e, Op::Push);
 }
 
-/// A user's file has two minutes, the time of a short step for the factory's
-/// user, and the fake says the same; root's keeps the bound on a question.
+/// A user's file and a file of root's in a factory's machine have two minutes,
+/// the time of a short step for the factory's user, and the fake says the same;
+/// root's in a service's container keeps the bound on a question.
 #[test]
-fn a_put_of_a_user_s_file_has_two_minutes() {
+fn a_put_of_a_user_s_file_and_one_into_a_factory_have_two_minutes() {
     let user = Owner::User(UserName::new("tehas").unwrap());
-    for (owner, how, says) in [
+    let service = Target::Service(Service::Workshop);
+    for (on, owner, how, says) in [
         (
+            beta(),
+            Owner::Root,
+            How::InputWithin(provision::create::USER_BOUND),
+            "incus: no answer in 120s, the bound on a put of a file of root's",
+        ),
+        (
+            beta(),
             user,
             How::InputWithin(provision::create::USER_BOUND),
             "incus: no answer in 120s, the bound on a put of a user's file",
         ),
-        (Owner::Root, How::Input, "incus: no answer in 25s"),
+        (service, Owner::Root, How::Input, "incus: no answer in 25s"),
     ] {
         let to = PutFile {
+            alone: false,
             path: GuestPath::new("/etc/key").unwrap(),
             owner,
             mode: Mode::new(0o600).unwrap(),
         };
         let m = Wedged::new("/etc/key", 0);
-        let e = m.put(&beta(), &to, &Secret::new("k")).unwrap_err();
+        let e = m.put(&on, &to, &Secret::new("k")).unwrap_err();
         assert_eq!(e.to_string(), says);
         assert_eq!(m.transport().hows.lock().unwrap()[0].1, how);
         let fake = FakeMachines::new();
-        fake.machine(&beta(), Presence::Running);
+        fake.machine(&on, Presence::Running);
         fake.lose_answer(Op::Put, Times::Once, LostAs::NoAnswer);
-        assert_eq!(fake.put(&beta(), &to, &Secret::new("k")), Err(e));
+        assert_eq!(fake.put(&on, &to, &Secret::new("k")), Err(e));
     }
 }
 

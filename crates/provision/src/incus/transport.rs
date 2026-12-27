@@ -5,11 +5,12 @@
 //! contract tests.
 
 use std::io;
+use std::process::Command;
 use std::time::Duration;
 
 use super::argv::Line;
 use super::factory::Output;
-use crate::create::{ASK_BOUND, Runner, System};
+use crate::create::{ANSWER_MAX, ASK_BOUND, Runner, System, asked, last_error, to_terminal};
 
 /// Which of today's ways of running a command a call takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +114,42 @@ impl Transport for Local {
 
     fn pause(&self, time: Duration) {
         System.pause(time);
+    }
+}
+
+/// This host for a command that can be interrupted: `.0` says how long is left
+/// then ([`Runner::left`]). No call goes on past it, one that ran already when
+/// the interrupt came among them, and with nothing left none is made.
+pub struct Ending<F: Fn() -> Option<Duration>>(pub F);
+
+impl<F: Fn() -> Option<Duration>> Transport for Ending<F> {
+    fn call(&self, line: &Line, stdin: Option<&[u8]>, how: How) -> io::Result<Output> {
+        if (self.0)().is_some_and(|left| left.is_zero()) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "not asked: the time after the interrupt is over",
+            ));
+        }
+        if stdin.is_some() != matches!(how, How::Input | How::InputWithin(_)) {
+            return Err(input_mismatch());
+        }
+        let (program, bound) = (line.program, how.bound());
+        let mut command = Command::new(program);
+        command.args(&line.args);
+        match how {
+            How::RunWithin(_) => to_terminal(program, command, bound, &self.0),
+            How::RunLastErrorWithin(_) => last_error(program, command, bound, &self.0),
+            How::AskUpTo(_, cap) => asked(program, command, stdin, (bound, &self.0), cap),
+            _ => asked(program, command, stdin, (bound, &self.0), ANSWER_MAX),
+        }
+    }
+
+    fn ask_capped(&self, line: &Line, cap: usize) -> io::Result<Output> {
+        self.call(line, None, How::AskUpTo(ASK_BOUND, cap))
+    }
+
+    fn pause(&self, time: Duration) {
+        Local.pause(time);
     }
 }
 
@@ -290,6 +327,82 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert_eq!(e.to_string(), "sleep: no answer in 200ms");
         assert!(began.elapsed() < Duration::from_secs(4));
+    }
+
+    /// After an interrupt each way of a call ends with what is left, and one
+    /// with nothing left is not made. Without one it has its own bound.
+    #[test]
+    fn a_call_after_an_interrupt_ends_with_what_is_left() {
+        let (short, long) = (Duration::from_millis(200), Duration::from_secs(20));
+        let line = |program, arg: &str| Line {
+            program,
+            args: vec![arg.to_owned()],
+        };
+        let began = std::time::Instant::now();
+        for (how, stdin) in [
+            (How::Ask, None),
+            (How::AskWithin(long), None),
+            (How::AskUpTo(long, 7), None),
+            (How::RunWithin(long), None),
+            (How::RunLastErrorWithin(long), None),
+            (How::Input, Some(&b"x"[..])),
+            (How::InputWithin(long), Some(&b"x"[..])),
+        ] {
+            let sleep = line("sleep", "19");
+            let left = Ending(|| Some(short)).call(&sleep, stdin, how);
+            let e = left.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{how:?}: {e}");
+            let over = Ending(|| Some(Duration::ZERO)).call(&line("no-program", ""), stdin, how);
+            assert_eq!(
+                over.unwrap_err().to_string(),
+                "not asked: the time after the interrupt is over"
+            );
+            let done = Ending(|| None).call(&line("cat", "-"), stdin, how);
+            assert_eq!(done.unwrap().status, Some(0), "{how:?}");
+        }
+        assert!(began.elapsed() < Duration::from_secs(18));
+        let e = Ending(|| None)
+            .call(&line("sleep", "19"), None, How::RunWithin(short))
+            .unwrap_err();
+        assert_eq!(e.to_string(), "sleep: no answer in 200ms");
+    }
+
+    /// A call that runs when the interrupt comes ends with what is left then,
+    /// asked about once a second; one that ends by itself before that is
+    /// answered as it ended.
+    #[test]
+    fn a_call_at_work_when_the_interrupt_comes_ends_with_what_is_left() {
+        let script = |text: &str| Line {
+            program: "sh",
+            args: vec!["-c".to_owned(), text.to_owned()],
+        };
+        for how in [
+            How::RunWithin(Duration::from_secs(60)),
+            How::RunLastErrorWithin(Duration::from_secs(60)),
+            How::AskWithin(Duration::from_secs(60)),
+        ] {
+            let asks = std::cell::Cell::new(0);
+            // The interrupt comes after the first two looks.
+            let end = Ending(|| {
+                asks.set(asks.get() + 1);
+                (asks.get() > 2).then_some(Duration::from_millis(300))
+            });
+            let began = std::time::Instant::now();
+            let e = end.call(&script("exec sleep 50"), None, how).unwrap_err();
+            let took = began.elapsed();
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+            let said = e.to_string();
+            let secs = said.strip_prefix("sh: no answer in ").unwrap();
+            assert!(secs.trim_end_matches('s').parse::<u8>().is_ok(), "{said}");
+            assert!(took < Duration::from_secs(20), "{took:?}");
+            assert!(asks.get() <= 2 + took.as_secs(), "{} asks", asks.get());
+        }
+        let after = Ending(|| Some(Duration::from_secs(30)));
+        let how = How::RunLastErrorWithin(Duration::from_secs(60));
+        let out = after
+            .call(&script("echo stopped >&2; exit 143"), None, how)
+            .unwrap();
+        assert_eq!((out.status, &*out.stderr), (Some(143), "stopped"));
     }
 
     /// The cap reads as the answer arrives: a stub that prints past it and

@@ -1284,10 +1284,14 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
     notes(&target, &installed, &from_note, &list);
 
     let current = host.current();
+    let tree = host.home.join("versions").join(&target);
     plan.tree = host.checkout().display().to_string();
     if check {
         if target != installed {
             say(&format!("release: would switch to {target}"));
+            if let Some(words) = super::ahead::warning(&from_note, &target, &tree) {
+                say(&words);
+            }
             plan.found = true;
         }
         // What is installed is checked by the install.sh it came from.
@@ -1321,7 +1325,6 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
         tell(&words);
         return 78;
     }
-    let tree = host.home.join("versions").join(&target);
     if first_line(&tree.join("VERSION")) == target {
         say(&format!(
             "release: {target} is on this host from before; it is not downloaded again"
@@ -1331,6 +1334,10 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
         if rc != 0 {
             return rc;
         }
+    }
+    if let Some(words) = super::ahead::refusal(&from_note, &target, &tree) {
+        tell(&words);
+        return 78;
     }
     match settings_hold(&tree, SETTINGS_LIMIT) {
         Held::Yes => {}

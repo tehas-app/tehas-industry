@@ -21,6 +21,11 @@ pub(crate) trait Floor {
     fn code(&mut self, p: &settings::Plugin) -> Result<Option<Vec<u8>>, String>;
     /// Writes the factory's settings with `lines` for its plugins.
     fn write(&mut self, lines: &Lines) -> Result<(), String>;
+    /// [`Floor::write`], also once the command is interrupted: no line may
+    /// name a commit whose code the factory does not have.
+    fn put_back(&mut self, lines: &Lines) -> Result<(), String> {
+        self.write(lines)
+    }
     /// Hands `pack`, the code of `p`, to the factory.
     fn take(&mut self, p: &settings::Plugin, pack: &[u8]) -> Result<(), String>;
     /// Runs the factory's whole update at the version it has.
@@ -117,7 +122,17 @@ pub(crate) fn finish(
         }
     }
     let mut now = settle(s, &f.name, running, &missed);
-    floor.write(&lines(&now.settings, f)?)?;
+    if let Err(why) = floor.write(&lines(&now.settings, f)?) {
+        // It may have reached the machine all the same.
+        let before = match updated {
+            true => as_it_moves(s, f, running.to_vec())?,
+            false => as_it_runs(s, f, running)?,
+        };
+        return Err(match floor.put_back(&before) {
+            Ok(()) => why,
+            Err(e) => format!("{why}; {e}"),
+        });
+    }
     // `take` reads which commit is wanted from the settings just written.
     let before = missed.len();
     for (p, pack) in packs {
@@ -130,7 +145,7 @@ pub(crate) fn finish(
         // clears away the code of a commit that no line names, so the lines
         // are put right before it runs.
         now = settle(s, &f.name, running, &missed);
-        floor.write(&lines(&now.settings, f)?)?;
+        floor.put_back(&lines(&now.settings, f)?)?;
     }
     let Settled { says, .. } = &now;
     says.iter().for_each(|line| floor.say(line));

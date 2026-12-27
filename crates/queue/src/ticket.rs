@@ -643,6 +643,48 @@ pub fn read(marks: &[Mark], waits: &[u64], unnamed: bool, hold: Option<&Hold>) -
     }
 }
 
+/// The words a press writes after the login of the person who pressed, where
+/// its comment is a sentence of industry's own with none of the person's
+/// words. None for the others: a hold's comment is known by its marker
+/// ([`is_hold`]), and the rest are the person's words or are written nowhere.
+fn press_words(a: &Action) -> Option<&'static str> {
+    match a {
+        Action::Start => Some("assigned this to be worked on."),
+        Action::Release => Some("released the hold."),
+        Action::Top => Some("moved this to the top of the queue."),
+        Action::Retry => Some("asked the factory to try again."),
+        Action::Plan => Some("asked for a blueprint."),
+        Action::Refine => Some("asked to refine this."),
+        Action::Hold { .. }
+        | Action::Answer { .. }
+        | Action::Reply { .. }
+        | Action::Log { .. }
+        | Action::Close { .. } => None,
+    }
+}
+
+/// The presses with a sentence of their own ([`press_words`]).
+const PRESSES: [Action; 6] = [
+    Action::Start,
+    Action::Release,
+    Action::Top,
+    Action::Retry,
+    Action::Plan,
+    Action::Refine,
+];
+
+/// Whether `text`, a comment `author` wrote, is a press in the workshop and no
+/// words of theirs: the whole of it is a sentence [`act`] writes, with the
+/// author's own login in it. A hold is known by its marker ([`is_hold`]).
+pub fn is_press(author: &str, text: &str) -> bool {
+    PRESSES.iter().filter_map(press_words).any(|words| {
+        text.trim()
+            .strip_suffix(words)
+            .and_then(|by| by.strip_suffix(' '))
+            .is_some_and(|by| crate::login::same_login(by, author))
+    })
+}
+
 /// What `action` by `by` does to a ticket that stands at `now`, or the plain
 /// sentence the page shows when it may not.
 ///
@@ -672,6 +714,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
             close: None,
         })
     };
+    let pressed = || format!("{by} {}", press_words(action).unwrap_or_default());
     match action {
         Action::Log { text } => {
             let text = text.trim();
@@ -683,11 +726,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
         Action::Close { .. } => unreachable!("decided above"),
         Action::Top => match now {
             Ticket::Done => Err("This ticket is done.".into()),
-            _ => step(
-                vec![],
-                vec![],
-                format!("{by} moved this to the top of the queue."),
-            ),
+            _ => step(vec![], vec![], pressed()),
         },
         Action::Answer { .. } => Err(ANSWER_UNWRITTEN.into()),
         Action::Reply { text } => {
@@ -743,7 +782,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 } else {
                     vec![READY, BLOCKED]
                 };
-                step(add, vec![], format!("{by} released the hold."))
+                step(add, vec![], pressed())
             }
             _ => Err("It is not held.".into()),
         },
@@ -758,23 +797,15 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 return Err(BLOCKED_WHY.into());
             }
             match (action, now) {
-                (Action::Start, Ticket::NotReady) => step(
-                    vec![READY],
-                    vec![],
-                    format!("{by} assigned this to be worked on."),
-                ),
+                (Action::Start, Ticket::NotReady) => step(vec![READY], vec![], pressed()),
                 (Action::Start, Ticket::Queued) => Err("It is assigned already.".into()),
-                (Action::Retry, Ticket::NeedsPerson) => step(
-                    vec![READY],
-                    vec![],
-                    format!("{by} asked the factory to try again."),
-                ),
+                (Action::Retry, Ticket::NeedsPerson) => step(vec![READY], vec![], pressed()),
                 (Action::Retry, _) => Err("Only a stopped ticket can be tried again.".into()),
                 (Action::Plan, Ticket::NotReady | Ticket::Queued) => {
-                    step(vec![PLAN], vec![], format!("{by} asked for a blueprint."))
+                    step(vec![PLAN], vec![], pressed())
                 }
                 (Action::Refine, Ticket::NotReady | Ticket::Queued) => {
-                    step(vec![REFINE], vec![], format!("{by} asked to refine this."))
+                    step(vec![REFINE], vec![], pressed())
                 }
                 (_, Ticket::Held(_)) => Err("It is held. Release it first.".into()),
                 (_, Ticket::Question) => Err("A question waits for an answer first.".into()),

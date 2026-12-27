@@ -33,6 +33,7 @@ mod connections;
 mod door;
 mod frame;
 mod handed;
+mod held;
 mod live;
 mod mill;
 mod paced;
@@ -121,6 +122,7 @@ fn router(state: Arc<Inside>) -> Router {
             get(plans::h_milestones).post(presses::h_milestones),
         )
         .route("/v1/f/{f}/releases", get(plans::h_releases))
+        .route("/v1/f/{f}/held", get(held::h_held))
         .route("/v1/f/{f}/ticket/{n}", get(tickets::h_ticket))
         .route("/v1/f/{f}/ticket/{n}/events", get(tickets::h_events))
         .route("/v1/f/{f}/ticket/{n}/act", post(presses::h_act))

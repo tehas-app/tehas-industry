@@ -34,7 +34,32 @@ pub struct AppFacts {
     /// Whether the upstream that answered knows the scope words of a
     /// container's calls ([`read_app`]); false where no upstream did.
     pub container_words: bool,
+    /// The factory release whose stored queries the upstream that answered
+    /// knows; None where no upstream did or it did not say so readably.
+    pub knows: Option<Knows>,
 }
+
+/// The factory release an industry holds the adapter of: it passes on the
+/// stored queries of that release and refuses any other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Knows {
+    /// The release, as its tag reads.
+    pub release: String,
+    /// The sha256 of the bytes of that release's list of stored queries, in
+    /// lower case hex.
+    pub operations: String,
+}
+
+new!(Knows {
+    release: String,
+    operations: String
+});
+
+/// What a person is told where the industry refused a stored query it does
+/// not know: the one text of it.
+pub const UNKNOWN_QUERY: &str =
+    "industry does not know a question of this release: update industry first";
 
 new!(
     AppFacts {
@@ -43,7 +68,8 @@ new!(
         on: Vec<Login>
     },
     here,
-    container_words
+    container_words,
+    knows
 );
 
 /// The form of the host's `/v2/app` answer: the protocol between the
@@ -133,11 +159,13 @@ pub fn read_app(body: &[u8], own: &str) -> Got<AppFacts> {
         Some("not-installed") => false,
         _ => return Err(unread()),
     };
-    facts.container_words = object(entries, "adapter").is_some_and(|adapter| {
-        ["release", "operations"]
-            .iter()
-            .all(|name| text(adapter, name).is_some())
+    facts.knows = object(entries, "adapter").and_then(|a| {
+        Some(Knows::new(
+            text(a, "release")?.into(),
+            text(a, "operations")?.into(),
+        ))
     });
+    facts.container_words = facts.knows.is_some();
     Ok(facts)
 }
 
@@ -497,6 +525,15 @@ mod tests {
         assert!(with(
             r#""adapter":{"release":"v2.1.0","operations":"ab12"}"#
         ));
+        let whole = sample_with(
+            "{",
+            r#"{"adapter":{"release":"v2.1.0","operations":"ab12"},"#,
+        );
+        assert_eq!(
+            read(&whole).expect("the answer reads").knows,
+            Some(Knows::new("v2.1.0".into(), "ab12".into()))
+        );
+        assert_eq!(read(APP_ANSWER).expect("the sample reads").knows, None);
         for other in [
             r#""adapter":{}"#,
             r#""adapter":"v2.1.0""#,

@@ -50,6 +50,8 @@ pub struct State {
     /// While it holds one, the next read of the board for a page is answered
     /// with it.
     pub fail_board: Mutex<Option<Outcome>>,
+    /// Runs once as that read fails, before its answer.
+    pub as_failed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// While it holds one, the debug output's read answers it.
     pub debug: Mutex<Option<WorkItem>>,
     /// While it is set, a ticket reads with no author, as one of a deleted
@@ -103,6 +105,7 @@ impl Shaped {
             key_file: AtomicBool::new(false),
             fail_look: Mutex::default(),
             fail_board: Mutex::default(),
+            as_failed: Mutex::default(),
             debug: Mutex::default(),
             no_author: AtomicBool::new(false),
             no_numbers: AtomicBool::new(false),
@@ -143,10 +146,15 @@ impl Shaped {
         {
             let state = Arc::clone(&state);
             hooks.board = Some(Arc::new(move |site: &dyn Site, by, c| {
-                if c == port_site::callers::WORKSHOP_PAGE
-                    && let Some(o) = state.fail_board.lock().unwrap().take()
-                {
-                    return Err(o);
+                if c == port_site::callers::WORKSHOP_PAGE {
+                    let fails = state.fail_board.lock().unwrap().take();
+                    if let Some(o) = fails {
+                        let once = state.as_failed.lock().unwrap().take();
+                        if let Some(f) = once {
+                            f();
+                        }
+                        return Err(o);
+                    }
                 }
                 let inner = site.board(by, c)?;
                 if state.unread.load(Ordering::SeqCst) {

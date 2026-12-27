@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
@@ -76,7 +75,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   create with its reason; a release without the feature
                   settings-rules is refused, and so is a tag older than
                   tehas v1.0.0 or than the release the factory
-                  runs, with 78. What
+                  runs, with 78, and one newer than the tehas industry
+                  carries, unless the factory runs it already. What
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. When
                   install.sh --check does not pass, the release's
@@ -98,7 +98,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   and a factory.toml with changes that are not committed,
                   other than that tag, exit 78 before anything is
                   written, and the new tag is left for you to commit and
-                  open a pull request for. --no-drain,
+                  open a pull request for. A move to a tehas newer than
+                  the one industry carries exits 78 and changes nothing:
+                  industry upgrade comes first. At the release it runs
+                  already the factory is not moved, and an install that
+                  did not finish is finished. --no-drain,
                   for a release only, skips the drain, the undrain and the
                   install: just the archive, tehas update --to and the tag
                   check, any limit left as it is. Instance or token changes
@@ -1351,7 +1355,7 @@ async fn factory(
                 let interrupted = runner.interrupted.clone();
                 tokio::spawn(async move {
                     asked.recv().await;
-                    interrupted.store(true, Ordering::Relaxed);
+                    let _ = interrupted.set(std::time::Instant::now());
                 });
             }
         }
@@ -1732,11 +1736,23 @@ fn workshop_create<R: provision::create::Runner>(
     let credentials = credentials_folder();
     let read =
         || industry_host::creds::keys_now(runner, &l, &repo, secrets, credentials.as_deref());
+    let renews = industry_host::creds::renews(runner, &l, secrets, credentials.as_deref());
+    let renews = match renews {
+        Ok(renews) => renews,
+        Err(e) => {
+            say(&e);
+            return ExitCode::from(EX_CONFIG);
+        }
+    };
+    let keys = service_containers::workshop::Keys::under(&alone, &read);
     let given = service_containers::workshop::FromHost {
         l: &l,
         loaded: &loaded,
         repo: &repo,
-        keys: service_containers::workshop::Keys::under(&alone, &read),
+        keys: match &renews {
+            Some(renew) => keys.renewed_by(&**renew),
+            None => keys,
+        },
         skills,
         new_gate_key,
     };
@@ -1978,6 +1994,7 @@ fn annex_apply_one<R: provision::create::Runner>(
             industry_version: industry::version(),
             served_apis: industry::SERVED_APIS,
             plugin_list: &plugin_list,
+            answer_retries: service_containers::ANNEX_ANSWER_RETRIES,
         },
         spec,
         &mut say,
@@ -3544,6 +3561,12 @@ mod tests {
                     }
                     self.reads.set(self.reads.get() + 1);
                     Ok(said(0, &layer(at).unwrap()))
+                }
+                ("mv", [.., from, to]) => {
+                    let mut layers = self.layers.lock().unwrap();
+                    let text = layers.remove(&Keystore::named(from)).unwrap();
+                    layers.insert(Keystore::named(to), text);
+                    Ok(said(0, ""))
                 }
                 ("getent", [_, user]) if user == provision::layout::GATE_USER => Ok(said(
                     0,

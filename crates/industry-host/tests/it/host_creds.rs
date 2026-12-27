@@ -3,9 +3,8 @@
 
 use std::cell::RefCell;
 use std::io;
-use std::path::Path;
 
-use industry_host::creds::{doubts, layer, list, names, set, set_value};
+use industry_host::creds::{change, doubts, layer, list, names, set, set_value};
 use provision::create::Runner;
 use provision::layout::Layout;
 use provision::{
@@ -174,8 +173,42 @@ impl Runner for Fake {
 
 const SECRET: &str = "ghp_not_a_real_token_0123456789";
 
+thread_local! {
+    /// The root of the test's host, where the locks are.
+    static ROOT: testing::TestDir = testing::TestDir::new("industry-secrets");
+}
+
 fn host() -> Layout {
-    Layout::under(Path::new("/nonexistent-host"))
+    ROOT.with(|root| Layout::under(root))
+}
+
+/// The file of `industry.env` in the credstore of [`host`].
+fn shared() -> String {
+    host()
+        .credstore()
+        .join("industry.env")
+        .display()
+        .to_string()
+}
+
+/// The copy of the one before beside it, and what a person is told it is.
+fn kept() -> String {
+    format!("{}.previous", shared())
+}
+
+/// What a write that failed says of the layer and of the copy.
+fn not_changed() -> String {
+    format!(
+        "; industry.env was not changed, and {} is a copy of it",
+        kept()
+    )
+}
+
+fn held_before() -> String {
+    format!(
+        "{} holds industry.env as it was before its last change",
+        kept()
+    )
 }
 
 /// [`industry_host::creds::unset`] on `l`, whose run holds the container of a
@@ -268,7 +301,10 @@ fn secret_never_in_argv() {
     assert!(r.stored.borrow().contains(&format!("GH_TOKEN={SECRET}")));
     let argv = r.argv.borrow().join("\n");
     assert!(
-        argv.contains("systemd-creds encrypt --name=industry.env - /nonexistent-host/etc/credstore.encrypted/industry.env"),
+        argv.contains(&format!(
+            "systemd-creds encrypt --name=industry.env - {}.new",
+            shared()
+        )),
         "{argv}"
     );
 }
@@ -327,11 +363,7 @@ fn unset_removes_one_name_and_keeps_the_others() {
     })
     .unwrap();
     assert_eq!(*r.stored.borrow(), "INDUSTRY_MODEL_TOKEN_MAIN=m\nB=2\n");
-    assert_eq!(
-        said[0],
-        "the previous industry.env is kept at \
-         /nonexistent-host/etc/credstore.encrypted/industry.env.previous"
-    );
+    assert_eq!(said[0], held_before());
     assert_eq!(said[2], "GH_CYCLE_TOKEN removed from industry.env");
     // The units that read the shared layer start again to see it, as for set.
     for unit in ["industry-gateway.service", "industry-loop.service"] {
@@ -583,6 +615,8 @@ fn a_unit_at_its_start_limit_is_reset_and_tried_once_more() {
     assert_eq!(
         systemctl,
         [
+            "systemctl list-units --plain --no-legend --full \
+             industry-factory-create-*-[0-9]*.service industry-factory-upgrade-*-[0-9]*.service",
             "systemctl try-restart industry-gateway.service",
             "systemctl reset-failed industry-gateway.service",
             "systemctl try-restart industry-gateway.service",
@@ -770,7 +804,7 @@ fn unset_line_takes_out_a_line_by_its_number_and_shows_nothing_of_it() {
         assert!(
             said.last()
                 .unwrap()
-                .contains("still holds the removed line;")
+                .contains(", the removed line too unless")
         );
         let argv = r.argv.borrow();
         let shown = said.iter().chain(argv.iter());
@@ -1234,8 +1268,6 @@ fn a_key_for_someone_the_settings_do_not_name_is_not_made() {
     assert!(r.argv.borrow().is_empty(), "nothing touched");
 }
 
-const KEPT: &str = "/nonexistent-host/etc/credstore.encrypted/industry.env.previous";
-
 /// Whether anything was written or restarted.
 fn touched(r: &Fake) -> bool {
     r.argv
@@ -1323,19 +1355,14 @@ fn an_existing_layer_is_kept_before_it_is_replaced() {
     let argv = r.argv.borrow();
     let cp = argv
         .iter()
-        .position(|a| {
-            *a == format!("cp -p -- /nonexistent-host/etc/credstore.encrypted/industry.env {KEPT}")
-        })
+        .position(|a| *a == format!("cp -p -- {} {}", shared(), kept()))
         .unwrap_or_else(|| panic!("{argv:?}"));
     let encrypt = argv
         .iter()
         .position(|a| a.starts_with("systemd-creds encrypt"))
         .unwrap();
     assert!(cp < encrypt, "{argv:?}");
-    assert!(
-        said.contains(&format!("the previous industry.env is kept at {KEPT}")),
-        "{said:?}"
-    );
+    assert!(said.contains(&held_before()), "{said:?}");
 }
 
 #[test]
@@ -1371,7 +1398,7 @@ fn a_write_or_restart_that_fails_after_the_copy_names_it() {
     *r.stored.borrow_mut() = "A=1\n".to_owned();
     let e = set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |_| {}).unwrap_err();
     assert!(
-        e.starts_with("cannot encrypt industry.env") && e.ends_with(KEPT),
+        e.starts_with("cannot encrypt industry.env") && e.ends_with(&not_changed()),
         "{e}"
     );
     assert!(
@@ -1386,7 +1413,10 @@ fn a_write_or_restart_that_fails_after_the_copy_names_it() {
         .borrow_mut()
         .push_back((1, "Job for industry-gateway.service failed: exit-code"));
     let e = unset(&r, &host(), None, &["A"], &mut |_| {}).unwrap_err();
-    assert!(e.contains("did not restart") && e.ends_with(KEPT), "{e}");
+    assert!(
+        e.contains("did not restart") && e.ends_with(&held_before()),
+        "{e}"
+    );
 }
 
 #[test]
@@ -1398,7 +1428,7 @@ fn an_unset_whose_write_fails_after_the_copy_names_it_and_restarts_nothing() {
     *r.stored.borrow_mut() = "A=1\nB=2\n".to_owned();
     let e = unset(&r, &host(), None, &["A"], &mut |_| {}).unwrap_err();
     assert!(
-        e.starts_with("cannot encrypt industry.env") && e.ends_with(KEPT),
+        e.starts_with("cannot encrypt industry.env") && e.ends_with(&not_changed()),
         "{e}"
     );
     assert!(
@@ -1417,13 +1447,14 @@ fn the_kept_copy_says_how_to_read_it_and_put_it_back() {
         said.push(l.to_owned())
     })
     .unwrap();
-    assert!(
-        said.iter().any(|l| l.contains(&format!(
-            "systemd-creds decrypt --name=industry.env {KEPT} -"
-        )) && l.contains(&format!(
-            "mv {KEPT} /nonexistent-host/etc/credstore.encrypted/industry.env"
-        )) && l.contains("industry-gateway.service and industry-loop.service")),
-        "{said:?}"
+    let (at, kept) = (shared(), kept());
+    assert_eq!(
+        said[1],
+        format!(
+            "to read it: systemd-creds decrypt --name=industry.env {kept} -; to put it back, \
+             while no other command of industry runs: mv {kept} {at}, then restart \
+             industry-gateway.service and industry-loop.service"
+        )
     );
 }
 
@@ -1436,29 +1467,33 @@ fn an_unset_says_the_kept_copy_still_holds_the_removed_names() {
     assert_eq!(
         said.last().unwrap(),
         &format!(
-            "{KEPT} still holds the removed names; delete it with rm {KEPT} once the units run"
+            "{}, the removed names too unless another change came since: delete that file with \
+             rm {} once the units run",
+            held_before(),
+            kept()
         )
     );
 }
 
-/// `write`, which the GitHub App setup and `industry init` call after they
-/// read and change a layer, keeps the previous layer first as `set` does
-/// (#1462).
+/// [`change`] of the shared layer to `text`, whatever it holds.
+fn written(r: &Fake, text: &str, say: &mut impl FnMut(&str)) -> Result<Option<String>, String> {
+    change(r, &host(), "industry.env", None, say, |_| {
+        Ok(Some(text.to_owned()))
+    })
+}
+
+/// `change`, which the GitHub App setup and `industry init` call with what they
+/// have to add, keeps the previous layer first as `set` does (#1462).
 #[test]
 fn a_direct_write_keeps_the_previous_layer_first() {
     let r = Fake::default();
     *r.stored.borrow_mut() = "A=1\n".to_owned();
     let mut said = Vec::new();
-    industry_host::creds::write(&r, &host(), "industry.env", "A=2\n", &mut |m| {
-        said.push(m.to_owned())
-    })
-    .unwrap();
+    written(&r, "A=2\n", &mut |m| said.push(m.to_owned())).unwrap();
     let argv = r.argv.borrow();
     let cp = argv
         .iter()
-        .position(|a| {
-            *a == format!("cp -p -- /nonexistent-host/etc/credstore.encrypted/industry.env {KEPT}")
-        })
+        .position(|a| *a == format!("cp -p -- {} {}", shared(), kept()))
         .unwrap_or_else(|| panic!("{argv:?}"));
     let encrypt = argv
         .iter()
@@ -1467,14 +1502,11 @@ fn a_direct_write_keeps_the_previous_layer_first() {
     assert!(cp < encrypt, "{argv:?}");
     assert_eq!(*r.stored.borrow(), "A=2\n");
     // Where the copy is and how to put it back reach the caller's output.
-    assert!(
-        said.contains(&format!("the previous industry.env is kept at {KEPT}")),
-        "{said:?}"
-    );
+    assert!(said.contains(&held_before()), "{said:?}");
     assert!(
         said.iter().any(
             |m| m.starts_with("to read it: systemd-creds decrypt --name=industry.env")
-                && m.contains(&format!("mv {KEPT} "))
+                && m.contains(&format!("mv {} ", kept()))
         ),
         "{said:?}"
     );
@@ -1486,7 +1518,7 @@ fn a_direct_write_of_a_new_layer_keeps_nothing() {
         probe: Some(Some(1)),
         ..Fake::default()
     };
-    industry_host::creds::write(&r, &host(), "industry.env", "A=1\n", &mut |_| {}).unwrap();
+    written(&r, "A=1\n", &mut |_| {}).unwrap();
     assert!(
         !r.argv.borrow().iter().any(|a| a.starts_with("cp ")),
         "{:?}",
@@ -1502,8 +1534,7 @@ fn a_direct_write_stops_when_the_copy_or_the_probe_fails() {
         ..Fake::default()
     };
     *r.stored.borrow_mut() = "A=1\n".to_owned();
-    let e =
-        industry_host::creds::write(&r, &host(), "industry.env", "A=2\n", &mut |_| {}).unwrap_err();
+    let e = written(&r, "A=2\n", &mut |_| {}).unwrap_err();
     assert!(
         e.contains("cannot keep the previous industry.env") && e.contains("No space left"),
         "{e}"
@@ -1519,8 +1550,7 @@ fn a_direct_write_stops_when_the_copy_or_the_probe_fails() {
             ..Fake::default()
         };
         *r.stored.borrow_mut() = "A=1\n".to_owned();
-        let e = industry_host::creds::write(&r, &host(), "industry.env", "A=2\n", &mut |_| {})
-            .unwrap_err();
+        let e = written(&r, "A=2\n", &mut |_| {}).unwrap_err();
         assert!(e.contains("cannot tell whether"), "{probe:?}: {e}");
         assert!(
             !r.argv
@@ -1541,10 +1571,9 @@ fn a_direct_write_that_fails_after_the_copy_names_it() {
         ..Fake::default()
     };
     *r.stored.borrow_mut() = "A=1\n".to_owned();
-    let e =
-        industry_host::creds::write(&r, &host(), "industry.env", "A=2\n", &mut |_| {}).unwrap_err();
+    let e = written(&r, "A=2\n", &mut |_| {}).unwrap_err();
     assert!(
-        e.starts_with("cannot encrypt industry.env") && e.ends_with(KEPT),
+        e.starts_with("cannot encrypt industry.env") && e.ends_with(&not_changed()),
         "{e}"
     );
 }
@@ -2856,7 +2885,7 @@ fn an_unset_of_a_secret_a_layer_still_gives_asks_for_a_create_alone() {
         assert!(
             !said
                 .iter()
-                .any(|l| l.contains("78") || l.contains("new value")),
+                .any(|l| l.contains("stops with 78") || l.contains("new value")),
             "{said:?}"
         );
     }

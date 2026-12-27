@@ -726,7 +726,7 @@ fn the_workshop_is_applied_by_these_steps() {
             )
         }),
         r##"say the gate's sudoers rule, beside the one in use
-host input: sh -c $PUT_SH put /etc/sudoers.d/.industry-gate.new root:root 0440 <<< "# Written by industry workshop create: the workshop's gate key logs in as\n# industry-gate, which may run the gate as industry and nothing else.\nDefaults:industry-gate env_keep = \"SSH_ORIGINAL_COMMAND\"\nindustry-gate ALL = (industry) NOPASSWD: /opt/industry/bin/industry millwright-gate\n"
+host input: sh -c $PUT_SH put /etc/sudoers.d/.industry-gate.new root:root 0440 285 <<< "# Written by industry workshop create: the workshop's gate key logs in as\n# industry-gate, which may run the gate as industry and nothing else.\nDefaults:industry-gate env_keep = \"SSH_ORIGINAL_COMMAND\"\nindustry-gate ALL = (industry) NOPASSWD: /opt/industry/bin/industry millwright-gate\n"
 say check the gate's sudoers rule
 host run: visudo -cf /etc/sudoers.d/.industry-gate.new
 say put the gate's sudoers rule in place
@@ -735,7 +735,7 @@ host ask: test -d /home/industry-gate/.ssh
 say make the gate user's .ssh
 host run: install -d -m 0755 -o root -g root /home/industry-gate/.ssh
 say let the gate's key run the gate, and nothing else
-host input: sh -c $PUT_SH put /home/industry-gate/.ssh/authorized_keys root:root 0644 <<< "restrict,command=\"sudo -n -u industry /opt/industry/bin/industry millwright-gate\" ssh-ed25519 AAAAgate industry-workshop-gate\n"
+host input: sh -c $PUT_SH put /home/industry-gate/.ssh/authorized_keys root:root 0644 126 <<< "restrict,command=\"sudo -n -u industry /opt/industry/bin/industry millwright-gate\" ssh-ed25519 AAAAgate industry-workshop-gate\n"
 say take the gate's key off the industry user
 host run: sed -i -e / industry-workshop-gate[[:space:]]*$/d /home/industry/.ssh/authorized_keys
 say forget what was applied before

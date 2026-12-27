@@ -3462,7 +3462,6 @@ mod tests {
     /// one that is not interrupted lasts its time.
     #[test]
     fn a_wait_between_tries_hears_the_interrupt() {
-        use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
         let r = crate::create::OnProject::new(None);
         let short = Duration::from_millis(300);
@@ -3474,7 +3473,7 @@ mod tests {
         let (began, mut tries) = (Instant::now(), 0);
         let presses = std::thread::spawn(move || {
             std::thread::sleep(short);
-            stop.store(true, Ordering::Relaxed);
+            stop.set(Instant::now()).unwrap();
         });
         let e = super::FirstReads::of_a_create(&r)
             .ask(&mut |_: &str| {}, || -> Result<(), _> {

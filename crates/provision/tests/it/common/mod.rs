@@ -193,6 +193,13 @@ pub fn alone(name: &str) -> bool {
     false
 }
 
+/// The key of [`ClientFiles`].
+pub const CLIENT_KEY_PEM: &str =
+    include_str!("../../../../settings/tests/fixtures/adapter-upstream/keys/p256.key");
+
+/// A token of a factory's own, long enough for [`holds_key`].
+pub const TOKEN: &str = "tk-0b4c1d7e52f94a68b3c05d1e7f8a2946c0b4e1d7a52f94b68b3c05d1e7f8a2947d1c5e2f8b63a05c79d4e16f8b03a5c";
+
 /// Whether `bytes` hold a part of the key `pem`: a line of it, or the start
 /// of its base64.
 pub fn holds_key(bytes: &[u8], pem: &str) -> bool {
@@ -234,7 +241,7 @@ pub fn look_for_key(
     port.guest(move |_, run, stdin, files| {
         let mut looks = looks.lock().unwrap();
         looks.0 += 1;
-        looks.1 += usize::from(files.values().any(|b| b == pem.as_bytes()));
+        looks.1 += usize::from(files.values().any(|b| holds_key(b, pem)));
         let line = format!("{} {}", run.cmd.program(), run.cmd.args().join(" "));
         for at in files_with_key(&std::env::temp_dir(), &but, pem) {
             looks.2.push(format!("{at}, at {line}"));

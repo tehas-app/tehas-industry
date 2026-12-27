@@ -6,10 +6,11 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use crate::create::{BOOT_ASK, BOOT_KILL, HostLine};
+use crate::create::{BOOT_ASK, BOOT_KILL, HostLine, WAIT_FIRST};
 use crate::machines::{
-    BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
-    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Run, Size, UserName, Who,
+    Bound, BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
+    MachineSpec, NameSuffix, Nic, Note, OfSetup, Owner, PUSH_BOUND, ProgramName, PutFile, Run,
+    Size, USER_BOUND, UserName, Who,
 };
 
 /// The one spelling of the program.
@@ -38,24 +39,106 @@ profiles:
 ";
 
 /// Writes standard input to `$1`, owned by `$2` (`user:group`) with mode
-/// `$3`: beside it first, then renamed over it. It reads fd 0 with cat
-/// because under `incus exec` fd 0 is the host's pipe, which a process in
+/// `$3`: beside it first, then renamed over it. `$4` is how many bytes there
+/// are: a pipe that breaks ends as one that is done does. A run that fails
+/// leaves the file that was there, and nothing beside it. A folder at `$1` is
+/// refused, and so is a link to one: `mv -T` of coreutils replaces the link,
+/// that of busybox refuses it. It reads fd 0 with
+/// cat because under `incus exec` fd 0 is the host's pipe, which a process in
 /// an unprivileged container may read but not open again as `/dev/stdin`.
 /// The host's own files go the same way: `install /dev/stdin` failed there
 /// too, under `industry upgrade` on a host, with "No such file or directory".
 pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
-    && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"";
+    && rm -f \"$t\" && { cat > \"$t\" \
+    && { [ \"$(wc -c < \"$t\")\" -eq \"$4\" ] \
+    || { echo \"$1: not the $4 bytes expected\" >&2; false; }; } \
+    && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" \
+    && if [ -L \"$1\" ] && [ -d \"$1\" ]; then echo \"$1: a link to a folder\" >&2; false; fi \
+    && mv -fT \"$t\" \"$1\" \
+    || { rm -f \"$t\"; exit 1; }; }";
 
-/// [`PUT_SH`] for a file of a user, run as that user: `$1` is the file and
-/// `$2` its mode. What a run that was cut left beside the file goes first.
-/// `$3`, where it is given, is how many bytes there are: a process that ends
-/// early closes its pipe as one that is done does. A run that fails leaves the
-/// file that was there, and nothing beside it. A folder at `$1` is refused.
+/// [`PUT_SH`] for a file of a user, run as that user: `$1` is the file, `$2`
+/// its mode and `$3` how many bytes there are. What a run that was cut left
+/// beside the file goes first. A folder at `$1` is refused.
 pub const PUT_AS_USER_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
     && rm -f \"$t\" && { { cat > \"$t\" \
-    && { [ -z \"$3\" ] || [ \"$(wc -c < \"$t\")\" -eq \"$3\" ]; } \
-    || { echo \"$1: not the ${3:+$3 }bytes expected\" >&2; false; }; } \
+    && [ \"$(wc -c < \"$t\")\" -eq \"$3\" ] \
+    || { echo \"$1: not the $3 bytes expected\" >&2; false; }; } \
     && chmod \"$2\" \"$t\" && mv -fT \"$t\" \"$1\" || { rm -f \"$t\"; exit 1; }; }";
+
+/// Runs the words after `$1` once no other step that began so holds `$1`, a
+/// folder of this user: the lock is on the folder itself, so no file of it is
+/// made or followed. Whoever may read the folder can hold the lock too, so the
+/// home's mode says who can keep these steps waiting. The command keeps the
+/// lock for as long as it runs itself, whoever waits for it. `flock` is
+/// util-linux's, which Debian and Ubuntu always have; a machine without it runs
+/// the command as it is. After `$2` seconds of waiting it ends with [`HELD`], the command not
+/// run.
+pub const ALONE_SH: &str = "if command -v flock > /dev/null; then \
+    exec 9< \"$1\" && flock -w \"$2\" -E 75 9 || exit; fi; shift 2; exec \"$@\"";
+
+/// How [`ALONE_SH`] ends when another step still holds the folder.
+pub(crate) const HELD: i32 = 75;
+
+/// How long before its limit in the machine a step gives up its wait for the
+/// lock, so that it says so itself.
+const HELD_MARGIN: Duration = Duration::from_secs(10);
+
+/// The folder whose lock a `tehas setup` holds: root's, on every machine, open
+/// to the factory's user, and of no step's making or moving. The steps on the
+/// files lock the homes, and tehas a file of its own, never this one.
+const SETUP_LOCK: &str = "/home";
+
+/// Runs the words after `$1`, a `tehas setup`, with the lock on the folder `$1`
+/// held by the shell that waits for it: it ends with the setup, and what the
+/// setup starts does not hold it. A signal is the setup's to end by, so the
+/// shell waits on. Where another one holds it, it ends with [`SETUP_HELD`], the
+/// command not run. A machine without `flock` runs the command as it is.
+pub const SETUP_SH: &str = "if command -v flock > /dev/null; then \
+    exec 9< \"$1\" && flock -n -E 113 9 || exit; shift; trap : HUP INT TERM; \
+    \"$@\" 9<&-; exit; fi; shift; exec \"$@\"";
+
+/// Runs the words after `$1` unless a `tehas setup` holds the folder `$1`
+/// ([`SETUP_SH`]): then it ends with [`SETUP_HELD`].
+pub const AFTER_SETUP_SH: &str = "if command -v flock > /dev/null; then \
+    exec 9< \"$1\" && flock -n -s -E 113 9 || exit; exec 9<&-; fi; shift; exec \"$@\"";
+
+/// How [`SETUP_SH`] and [`AFTER_SETUP_SH`] end where a setup is at work.
+pub(crate) const SETUP_HELD: i32 = 113;
+
+/// The words in front of a command that stands so to a `tehas setup`.
+fn of_setup(setup: OfSetup) -> Vec<String> {
+    let script = match setup {
+        OfSetup::Is => SETUP_SH,
+        OfSetup::After => AFTER_SETUP_SH,
+    };
+    words(&["sh", "-c", script, "setup", SETUP_LOCK])
+}
+
+/// The words in front of a command that runs alone among the steps of `user`,
+/// or of root's for none, ended after `limit`: its home is the lock.
+fn alone(user: Option<&UserName>, limit: Duration) -> Vec<String> {
+    let home = user.map_or("/root".to_owned(), |u| format!("/home/{}", u.as_str()));
+    let mut out = words(&["sh", "-c", ALONE_SH, "alone"]);
+    out.push(home);
+    let wait = limit.saturating_sub(HELD_MARGIN).as_secs().max(1);
+    out.push(wait.to_string());
+    out
+}
+
+/// [`alone`] for a file written to a machine within `bound`, ended there
+/// before the host stops waiting: a write that waits for the lock is not
+/// carried out after its step has failed.
+fn alone_within(user: Option<&UserName>, bound: Duration) -> Vec<String> {
+    let limit = crate::bounds::guest_limit(bound).unwrap_or(GUEST_KILL_AFTER);
+    let mut out = vec![
+        "timeout".to_owned(),
+        kill_after(),
+        limit.as_secs().to_string(),
+    ];
+    out.extend(alone(user, limit));
+    out
+}
 
 /// The throwaway container the bridge probe makes and removes, and its image.
 pub(crate) const PROBE: &str = "industry-check";
@@ -448,6 +531,15 @@ pub(crate) fn exec(p: &Project, n: &str, run: &Run) -> Option<Line> {
         out.push(ENV.to_owned());
         out.extend(users_env);
     }
+    if run.alone {
+        let user = match &run.who {
+            Who::Root => None,
+            Who::User { name, .. } => Some(name),
+        };
+        let Bound::Within(bound) = run.within;
+        out.extend(alone(user, run.guest_limit.unwrap_or(bound)));
+    }
+    out.extend(run.setup.into_iter().flat_map(of_setup));
     out.push(run.cmd.program().to_owned());
     out.extend(run.cmd.args().iter().cloned());
     Some(Line::incus(p.first(out)))
@@ -469,6 +561,51 @@ pub(crate) fn users_program<S: AsRef<str>>(args: &[S]) -> Option<&str> {
         word = words.find(|w| !w.contains('='))?;
     }
     Some(word)
+}
+
+/// `words` of Incus as a person types them on the host.
+fn typed(project: Option<&str>, words: &str) -> String {
+    let project = project.map_or(String::new(), |p| format!("--project={p} "));
+    format!("sudo incus {project}{words}")
+}
+
+/// The command that shows a person what lies in `places` on machine `name`.
+pub fn look_in(project: Option<&str>, name: &str, places: &[&str]) -> String {
+    let places = places.join(" ");
+    typed(project, &format!("exec {name} -- ls -lA {places}"))
+}
+
+/// The command that shows a person which steps of industry are at work in
+/// machine `name`, a line for each, and none once all have ended: a step with
+/// a limit there runs under `timeout`, with this grace as a word of its own. A
+/// program that somebody else gave the same word shows too; the look itself
+/// does not. It asks for nothing that a machine may lack.
+pub fn at_work_in(project: Option<&str>, name: &str) -> String {
+    let grace = GUEST_KILL_AFTER.as_secs();
+    let look = format!("grep -lszx -e '--kill-[a]fter={grace}s' /proc/[0-9]*/cmdline");
+    typed(project, &format!("exec {name} -- sh -c \"{look}\""))
+}
+
+/// The command that shows a person the units that run for `user` in machine
+/// `name`.
+pub fn units_in(project: Option<&str>, name: &str, user: &str) -> String {
+    let manager = format!("--machine={user}@");
+    let list = argv_owners::systemd_user_argv("list-units", &[&manager], &["'tehas-*'"]);
+    typed(project, &format!("exec {name} -- {}", list.join(" ")))
+}
+
+/// The way out for a run that a `tehas setup` at work in `name` keeps out: how a
+/// person sees whether it still is, and what ends one that never ends, as its
+/// lock goes with its process.
+pub fn past_a_setup(project: Option<&str>, name: &str) -> String {
+    let see = typed(
+        project,
+        &format!("exec {name} -- flock -n {SETUP_LOCK} echo ended"),
+    );
+    let anew = typed(project, &format!("restart {name} --force"));
+    format!(
+        "`{see}` says ended once it has ended, and nothing before. One that never ends goes with `{anew}`, which starts the machine anew and ends every cycle that runs there; a drain stays{WAIT_FIRST}the setup has ended, then run the same command again"
+    )
 }
 
 /// A run on the host itself as `user`: `runuser -u <user> -- <cmd...>`,
@@ -558,17 +695,17 @@ pub(crate) fn host_as_user_from(
 }
 
 /// `args` as root in `n`, kept as a question is.
-fn root(p: &Project, n: &str, args: &[&str]) -> Line {
+fn root<S: AsRef<str>>(p: &Project, n: &str, args: &[S]) -> Line {
     let mut out = words(&["exec", n, "--"]);
-    out.extend(words(args));
+    out.extend(args.iter().map(|a| a.as_ref().to_owned()));
     Line::incus(p.first(out))
 }
 
 /// `args` as `user` in `n`, from a folder that every user may enter.
-fn own(p: &Project, n: &str, user: &UserName, args: &[&str]) -> Line {
+fn own<S: AsRef<str>>(p: &Project, n: &str, user: &UserName, args: &[S]) -> Line {
     let mut out = words(&["exec", n, "--cwd", "/", "--", RUNUSER, "-u"]);
     out.extend(words(&[user.as_str(), "--"]));
-    out.extend(words(args));
+    out.extend(args.iter().map(|a| a.as_ref().to_owned()));
     Line::incus(p.first(out))
 }
 
@@ -646,11 +783,19 @@ fn push_as_user(
     use factory_api::factory::quote;
     let at = to.path.as_str();
     if !tree {
-        let line = put_as_user(p, n, user, at, &format!("{:04o}", to.mode?.bits()));
+        let mode = format!("{:04o}", to.mode?.bits());
+        let mut alone = to
+            .alone
+            .then(|| alone_within(Some(user), PUSH_BOUND.within));
+        if to.after_setup {
+            let after = of_setup(OfSetup::After);
+            alone.get_or_insert_default().extend(after);
+        }
+        let line = put_as_user(p, n, user, at, &mode, alone);
         return Some(bash(format!(
-            "exec {} < {}",
-            shell_line(&line),
-            quote(from.as_str())
+            "exec < {} && exec {} \"$(stat -c %s -)\"",
+            quote(from.as_str()),
+            shell_line(&line)
         )));
     }
     let (parent, name) = (from.as_path().parent()?, from.as_path().file_name()?);
@@ -665,30 +810,44 @@ fn push_as_user(
     ))
 }
 
-/// [`PUT_AS_USER_SH`] in `n` as `user`, the body on standard input.
-fn put_as_user(p: &Project, n: &str, user: &UserName, at: &str, mode: &str) -> Line {
-    own(p, n, user, &["sh", "-c", PUT_AS_USER_SH, "put", at, mode])
+/// [`PUT_AS_USER_SH`] in `n` as `user`, the body on standard input: how many
+/// bytes that has is the last word, which the caller adds.
+fn put_as_user(
+    p: &Project,
+    n: &str,
+    user: &UserName,
+    at: &str,
+    mode: &str,
+    alone: Option<Vec<String>>,
+) -> Line {
+    let mut args = alone.unwrap_or_default();
+    args.extend(words(&["sh", "-c", PUT_AS_USER_SH, "put", at, mode]));
+    own(p, n, user, &args)
 }
 
 /// The put of `to` in `n`, its body on standard input: [`PUT_SH`] as root,
-/// or [`PUT_AS_USER_SH`] as the user it belongs to, told that the body has
-/// `len` bytes.
+/// or [`PUT_AS_USER_SH`] as the user it belongs to, each told that the body
+/// has `len` bytes.
 pub(crate) fn put(p: &Project, n: &str, to: &PutFile, len: usize) -> Line {
     let mode = format!("{:04o}", to.mode.bits());
     let owner = match &to.owner {
         Owner::Root => "root:root".to_owned(),
         Owner::Group(g) => format!("root:{}", g.as_str()),
         Owner::User(u) => {
-            let mut line = put_as_user(p, n, u, to.path.as_str(), &mode);
+            let alone = to.alone.then(|| alone_within(Some(u), USER_BOUND));
+            let mut line = put_as_user(p, n, u, to.path.as_str(), &mode, alone);
             line.args.push(len.to_string());
             return line;
         }
     };
-    root(
-        p,
-        n,
-        &["sh", "-c", PUT_SH, "put", to.path.as_str(), &owner, &mode],
-    )
+    let (at, len) = (to.path.as_str(), len.to_string());
+    let mut args = if to.alone {
+        alone_within(None, USER_BOUND)
+    } else {
+        Vec::new()
+    };
+    args.extend(words(&["sh", "-c", PUT_SH, "put", at, &owner, &mode, &len]));
+    root(p, n, &args)
 }
 
 /// Where a program is installed in a machine, and where it is pushed first.
@@ -1308,7 +1467,7 @@ pub(crate) mod tests {
     #[test]
     fn a_users_put_starts_its_root_program_by_whole_path() {
         let user = UserName::new("u").unwrap();
-        let line = put_as_user(&Project::default(), "a", &user, "/home/u/x", "0600");
+        let line = put_as_user(&Project::default(), "a", &user, "/home/u/x", "0600", None);
         assert_root_starts_by_whole_path(&line.argv(), "/home/u");
         let line = own(&Project::default(), "a", &user, &["tar", "-xpf", "-"]);
         assert_root_starts_by_whole_path(&line.argv(), "/home/u");

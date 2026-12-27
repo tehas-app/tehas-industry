@@ -675,6 +675,7 @@ fn record<W: Wire>(live: &Live<W>) {
     say("exec limit", &m.exec(&n, &slow));
     live.step("put: a body over standard input");
     let file = PutFile {
+        alone: false,
         path: GuestPath::new("/root/recorded").unwrap(),
         owner: Owner::Root,
         mode: Mode::new(0o600).unwrap(),

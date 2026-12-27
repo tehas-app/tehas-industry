@@ -25,13 +25,13 @@ use crate::support::{FACTORY, OFF, REPO};
 
 const KEY: &str = "memo-key-made-up";
 /// Longer than any of these waits takes when all is well.
-const SOON: Duration = Duration::from_secs(20);
+pub(crate) const SOON: Duration = Duration::from_secs(20);
 /// One piece of a stream.
-const PIECE: &str = "data: one\n\n";
+pub(crate) const PIECE: &str = "data: one\n\n";
 
 /// What the annex does with a call it has read.
 #[derive(Clone)]
-enum Does {
+pub(crate) enum Does {
     Say(String),
     /// Closes with no answer.
     Cut,
@@ -42,18 +42,18 @@ enum Does {
 }
 
 /// An annex at its own address, which keeps the bytes of every call.
-struct Annex {
+pub(crate) struct Annex {
     at: SocketAddr,
     does: Arc<Mutex<Does>>,
     heard: Arc<Mutex<Vec<String>>>,
     /// The connections that were closed under a stream or a wait.
     closed: Arc<AtomicUsize>,
-    pieces: broadcast::Sender<String>,
-    serves: tokio::task::JoinHandle<()>,
+    pub(crate) pieces: broadcast::Sender<String>,
+    pub(crate) serves: tokio::task::JoinHandle<()>,
 }
 
 impl Annex {
-    async fn new() -> Annex {
+    pub(crate) async fn new() -> Annex {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
         let does = Arc::new(Mutex::new(Does::Say(json(200, "{}"))));
@@ -81,23 +81,23 @@ impl Annex {
         }
     }
 
-    fn does(&self, what: Does) {
+    pub(crate) fn does(&self, what: Does) {
         *self.does.lock().unwrap() = what;
     }
 
     /// The calls since the last look.
-    fn heard(&self) -> Vec<String> {
+    pub(crate) fn heard(&self) -> Vec<String> {
         std::mem::take(&mut self.heard.lock().unwrap())
     }
 
-    async fn has_heard(&self) {
+    pub(crate) async fn has_heard(&self) {
         until("the annex to hear a call", || {
             !self.heard.lock().unwrap().is_empty()
         })
         .await;
     }
 
-    async fn has_closed(&self, n: usize) {
+    pub(crate) async fn has_closed(&self, n: usize) {
         until("the annex's connections to close", || {
             self.closed.load(Ordering::SeqCst) >= n
         })
@@ -164,7 +164,7 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
-async fn until(what: &str, is: impl Fn() -> bool) {
+pub(crate) async fn until(what: &str, is: impl Fn() -> bool) {
     let waits = async {
         while !is() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -174,7 +174,7 @@ async fn until(what: &str, is: impl Fn() -> bool) {
     came.unwrap_or_else(|_| panic!("waited too long for {what}"));
 }
 
-fn typed(status: u16, kind: &str, body: &str) -> String {
+pub(crate) fn typed(status: u16, kind: &str, body: &str) -> String {
     let length = body.len();
     format!(
         "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\n\
@@ -182,7 +182,7 @@ fn typed(status: u16, kind: &str, body: &str) -> String {
     )
 }
 
-fn json(status: u16, body: &str) -> String {
+pub(crate) fn json(status: u16, body: &str) -> String {
     typed(status, "application/json", body)
 }
 
@@ -206,8 +206,24 @@ async fn rig() -> Rig {
 async fn rig_on(on: &[&str]) -> Rig {
     let memo = Annex::new().await;
     let dir = TestDir::new("inside-relay");
+    let read = with_annexes(&memo, &dir, on).await;
+    let r = crate::inside_reads::rig_of(read, false).await;
+    let person = r.w.person.clone().unwrap();
+    let handle = open(&r, &person);
+    Rig {
+        r,
+        memo,
+        dir,
+        person,
+        handle,
+    }
+}
+
+/// The workshop of [`rig_on`], with its settings in `dir`, and the session of
+/// its person.
+pub(crate) async fn with_annexes(memo: &Annex, dir: &TestDir, on: &[&str]) -> (Workshop, String) {
     let own = ["obeya", "memo", "notes", "plans", "third"];
-    settings_with(&dir, &own[1..], Some(&own));
+    settings_with(dir, &own[1..], Some(&own));
     let repo = dir.join("repo");
     std::fs::write(repo.join("release.pub"), b"key").unwrap();
     let file = repo.join("industry.toml");
@@ -228,9 +244,8 @@ async fn rig_on(on: &[&str]) -> Rig {
     let nowhere = SocketAddr::from(([127, 0, 0, 1], 9));
     let annexes = ViewListAnnexes::of(&s, &repo);
     let read = Workshop::read_with_lists(&[FACTORY, SECOND], annexes, nowhere).await;
-    let r = crate::inside_reads::rig_of(read, false).await;
     let access = |name: &str| AnnexAccess::new(format!("http://{name}.tehas"), [FACTORY.into()]);
-    r.w.app.annexes_with(BTreeMap::from([
+    read.0.app.annexes_with(BTreeMap::from([
         (
             "memo".into(),
             AnnexAccess::new("http://memo.tehas".into(), on.iter().map(|f| (*f).into()))
@@ -242,15 +257,7 @@ async fn rig_on(on: &[&str]) -> Rig {
             access("third").with_door(memo.at, KEY.into()),
         ),
     ]));
-    let person = r.w.person.clone().unwrap();
-    let handle = open(&r, &person);
-    Rig {
-        r,
-        memo,
-        dir,
-        person,
-        handle,
-    }
+    read
 }
 
 /// Makes [`SECOND`] a factory with a repository, which the person reads too.
@@ -264,7 +271,7 @@ fn know_the_second(rig: &Rig) {
     });
 }
 
-fn open(r: &crate::inside_reads::Rig, person: &Person) -> String {
+pub(crate) fn open(r: &crate::inside_reads::Rig, person: &Person) -> String {
     let handle = r.w.app.people().open(person.clone(), Moment::now());
     handle.unwrap().expose().to_owned()
 }

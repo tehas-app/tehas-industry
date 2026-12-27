@@ -462,7 +462,7 @@ fn create_writes_an_older_caddyfile_again() {
     assert!(text.contains(&told), "{text}");
     let ran = f.ran();
     let put = position(&ran, CADDYS);
-    assert!(ran[put].ends_with("root:caddy 0640"), "{}", ran[put]);
+    assert!(ran[put].contains(" root:caddy 0640 "), "{}", ran[put]);
     let order = [
         put,
         position(&ran, "systemctl restart caddy"),
@@ -546,10 +546,84 @@ fn the_log_comes_before_a_new_word_and_a_first_word_before_its_line() {
         f.fail(CADDYS);
         run(&f, &w).unwrap_err();
         let names = std::fs::read_to_string(caddy).unwrap();
-        let logs_none = names.contains("X-Industry-Caller-Word delete");
+        let logs_none = has_all_of_now(&names);
         assert_eq!(logs_none, word.is_some(), "{names}");
         assert!(!f.ran().iter().any(|l| l.contains("restart caddy")));
     }
+}
+
+/// The word's file goes into Caddy's folder. Where that is not there the run
+/// makes it first, open to Caddy, and Caddy's own file only after the word.
+#[test]
+fn a_first_word_finds_caddys_folder() {
+    let (w, f) = with_words(None, None);
+    let etc = w.l.root.join("etc/caddy");
+    std::fs::remove_dir_all(&etc).unwrap();
+    f.fail(CADDYS);
+    run(&f, &w).unwrap_err();
+    position(&f.ran(), CADDYS);
+    let folder = std::fs::metadata(&etc).expect("no folder for the word");
+    assert_eq!(folder.permissions().mode() & 0o777, 0o755);
+    assert!(
+        !etc.join("Caddyfile").exists(),
+        "Caddy's file has no word yet"
+    );
+}
+
+/// Where the word's file is lost and the workshop still has the word, the run
+/// that puts it back starts Caddy too, though the Caddyfile and the word are
+/// those it started with. The next run starts nothing.
+#[test]
+fn a_lost_word_comes_back_and_caddy_starts_in_the_same_run() {
+    let (w, f) = with_words(Some(KEPT), Some(KEPT));
+    f.made(ON, provision::create::ISOLATED);
+    apply(&f, &w).unwrap();
+    let record = std::fs::read_to_string(w.l.caddy_started()).unwrap();
+    std::fs::remove_file(w.l.root.join(CADDYS)).unwrap();
+    for lost in [true, false] {
+        let f = fake();
+        f.made(ON, provision::create::ISOLATED);
+        f.seed(ON, WORKSHOPS, &format!("{KEPT}\n"));
+        assert_eq!(apply(&f, &w).unwrap(), lost, "lost: {lost}");
+        let back = f.input_of(CADDYS);
+        assert_eq!(back.is_some(), lost, "lost: {lost}: the word's file");
+        let starts = f.ran().iter().any(|l| l == "systemctl restart caddy");
+        assert_eq!(starts, lost, "lost: {lost}: Caddy's start");
+        if let Some(line) = back {
+            assert!(line.ends_with(&format!(" {KEPT}\n")), "another word");
+            std::fs::write(w.l.root.join(CADDYS), line).unwrap();
+        }
+        let now = std::fs::read_to_string(w.l.caddy_started()).unwrap();
+        assert_eq!(now, record, "lost: {lost}: the record of the start");
+    }
+}
+
+/// A Caddyfile that is not there is whole and open to Caddy from the first
+/// moment, under a strict umask too: so it is where the run ends right after
+/// it, at the word.
+#[test]
+fn a_missing_caddyfile_is_whole_and_open_where_the_run_ends_after_it() {
+    let name = "workshop::a_missing_caddyfile_is_whole_and_open_where_the_run_ends_after_it";
+    if !testing::under_umask("077", name) {
+        return;
+    }
+    let (w, f) = with_words(None, None);
+    let older = format!("header_up x-industry-caller-word {KEPT}\n");
+    std::fs::write(w.l.root.join(CADDYS), older).unwrap();
+    let caddyfile = w.l.root.join("etc/caddy/Caddyfile");
+    std::fs::remove_file(&caddyfile).unwrap();
+    f.fail(CADDYS);
+    run(&f, &w).unwrap_err();
+    position(&f.ran(), CADDYS);
+    let cut = std::fs::read_to_string(&caddyfile).expect("no Caddyfile before the word");
+    let mode = std::fs::metadata(&caddyfile).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        format!("{mode:o}"),
+        "644",
+        "the mode before anything opens it"
+    );
+    assert!(cut.contains("import industry-workshop.word"), "{cut}");
+    assert!(cut.ends_with("\n}\n"), "the file has no end: {cut}");
 }
 
 /// A run that gives the workshop no word, such as the init of an upgrade,
@@ -566,7 +640,7 @@ fn an_init_between_does_not_hide_a_word_that_is_to_be_made_new() {
     apply(&f, &w).unwrap();
     assert_eq!(f.input_of(CADDYS), None);
     let names = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
-    assert!(names.contains("X-Industry-Caller-Word delete"), "{names}");
+    assert!(has_all_of_now(&names), "{names}");
     let s = provision::layout::load_settings(&w.l, &w.repo).unwrap_or_else(|p| panic!("{p}"));
     let said = service_containers::names::word_off(&f, &w.l, &s.settings).unwrap();
     assert!(said.contains("is to be made new"), "{said}");
@@ -601,6 +675,33 @@ pub(crate) fn line_of(word: &str) -> String {
 /// What Caddy's file begins with where no log ever had its word.
 pub(crate) const NEVER_LOGGED: &str = "# Caddy's log leaves this word out.\n";
 
+/// The lines by which Caddy's log leaves out every header and the address
+/// behind the host.
+pub(crate) const LEFT_OUT: [&str; 5] = [
+    "request>headers delete",
+    "request>uri delete",
+    "uri delete",
+    "headers delete",
+    "resp_headers delete",
+];
+
+/// The line that leaves out the word and no other header.
+pub(crate) const WORD_LEFT_OUT: &str = "request>headers>X-Industry-Caller-Word delete";
+
+/// Whether Caddy's file `text` has all that this release writes for [`LEFT_OUT`].
+pub(crate) fn has_all_of_now(text: &str) -> bool {
+    LEFT_OUT
+        .iter()
+        .all(|line| text.lines().any(|l| l.trim() == *line))
+}
+
+/// Caddy's file `names` with a log that leaves out the word alone.
+pub(crate) fn the_word_alone(names: &str) -> String {
+    let fields = LEFT_OUT.join("\n                ");
+    assert!(names.contains(&fields), "{names}");
+    names.replacen(&fields, WORD_LEFT_OUT, 1)
+}
+
 /// The names written as `init` writes them, which gives the workshop nothing.
 pub(crate) fn apply(f: &Fake, w: &World) -> Result<bool, String> {
     let sites = settings::view::Sites {
@@ -613,6 +714,35 @@ pub(crate) fn apply(f: &Fake, w: &World) -> Result<bool, String> {
     };
     let bridge = (std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
     service_containers::names::apply(f, &w.l, "tehas", bridge, &sites, &mut |_| {})
+}
+
+/// A host whose Caddy's log leaves out the word and nothing else gets the log
+/// that leaves out all, from an `init` and from a `create`. Its word is one that
+/// no log had, so both keep it and the workshop goes on with it.
+#[test]
+fn a_log_that_leaves_out_the_word_alone_is_written_again_and_the_word_stays() {
+    for creates in [false, true] {
+        let (w, f) = with_words(Some(KEPT), Some(KEPT));
+        f.made(ON, provision::create::ISOLATED);
+        apply(&f, &w).unwrap();
+        let caddy = w.l.root.join("etc/caddy/Caddyfile");
+        let whole = std::fs::read_to_string(&caddy).unwrap();
+        std::fs::write(&caddy, the_word_alone(&whole)).unwrap();
+
+        match creates {
+            false => assert_eq!(apply(&f, &w), Ok(true)),
+            true => drop(run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"))),
+        }
+        let names = std::fs::read_to_string(&caddy).unwrap();
+        assert!(has_all_of_now(&names), "create {creates}: {names}");
+        assert!(!names.contains(WORD_LEFT_OUT), "create {creates}: {names}");
+        assert_eq!(f.input_of(CADDYS), None, "create {creates}: a new word");
+        let given = f.input_of(WORKSHOPS_PUT);
+        let given = given.as_deref().map_or(KEPT, str::trim_end);
+        assert_eq!(given, KEPT, "create {creates}");
+        let word = std::fs::read_to_string(w.l.root.join(CADDYS)).unwrap();
+        assert_eq!(word, line_of(KEPT), "create {creates}");
+    }
 }
 
 /// A way back to a release whose Caddy logs the word, and this release again.
@@ -632,7 +762,7 @@ fn a_word_is_made_new_again_after_a_way_back() {
     let log = names.find("    log {\n").unwrap();
     let end = log + names[log..].find("\n}\n").unwrap() + 1;
     let names = format!("{}{}", &names[..log], &names[end..]);
-    assert!(!names.contains("X-Industry-Caller-Word"), "{names}");
+    assert!(!names.contains(LEFT_OUT[0]), "{names}");
     std::fs::write(&caddy, names).unwrap();
     let theirs = format!("header_up x-industry-caller-word {first}\n");
     std::fs::write(w.l.root.join(CADDYS), theirs).unwrap();
@@ -2363,7 +2493,7 @@ fn gate_key_is_forced_command() {
     let install = &ran[position(&ran, &keys.display().to_string())];
     assert!(
         install.starts_with("sh -c ")
-            && install.ends_with(&format!("put {} root:root 0644", keys.display())),
+            && install.contains(&format!("put {} root:root 0644 ", keys.display())),
         "root's, so the gate's user cannot change its own key: {install}"
     );
     let dir = &ran[position(&ran, &w.l.gate_home().join(".ssh").display().to_string())];
@@ -2456,8 +2586,8 @@ fn sudo_lets_the_gate_user_run_the_gate_as_industry_and_nothing_else() {
     )];
     assert!(
         install.starts_with("sh -c ")
-            && install.ends_with(&format!(
-                "put {} root:root 0440",
+            && install.contains(&format!(
+                "put {} root:root 0440 ",
                 w.root.join(&new[1..]).display()
             )),
         "{install}"
@@ -2818,7 +2948,7 @@ fn a_senders_key_travels_on_stdin_to_workshops_secrets() {
     }
 }
 
-fn with_obeya(w: &World) {
+pub(crate) fn with_obeya(w: &World) {
     let toml = w.repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap().replace(
         "url = \"http://industry.lan\"\n",
@@ -3864,7 +3994,7 @@ fn put_writes_its_standard_input() {
         let mut child = Command::new("sh")
             .args(["-c", workshop::PUT_SH, "put"])
             .arg(&at)
-            .args([me.as_str(), "0640"])
+            .args([me.as_str(), "0640", "10"])
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
@@ -4924,11 +5054,19 @@ mod rows {
 
     /// The same, where an earlier run wrote the host's own files.
     pub(super) fn after(before: &Fake, w: &World) -> Fake {
+        after_without(before, w, "")
+    }
+
+    /// The same, without the container's file `gone`.
+    pub(super) fn after_without(before: &Fake, w: &World, gone: &str) -> Fake {
         let f = fake();
         host_answers(&f);
         rows_answers(&f, w);
         made(&f);
         for (_, path, bytes) in before.port().bodies() {
+            if path.as_str() == gone {
+                continue;
+            }
             f.seed(ON, path.as_str(), &String::from_utf8(bytes).unwrap());
         }
         f
@@ -6008,6 +6146,64 @@ mod rows {
                 *p == GuestPath::new("/etc/industry/adapter/rows.json").unwrap()
             })
         );
+    }
+
+    /// Whatever modes the host's folder has, the rows' own users can read the
+    /// container's copy and run its programs, nobody can write in it, and none
+    /// runs as its owner.
+    #[test]
+    fn the_rows_programs_can_be_run_whatever_modes_they_came_with() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let w = rows_world();
+        let f = first(&w);
+        run(&f, &w).unwrap();
+        let d = testing::TestDir::new("workshop-row-programs");
+        let folder = d.join("v1");
+        std::fs::create_dir(&folder).unwrap();
+        let set = |at: &Path, mode| {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let files = [
+            ("shut", 0o500, 0o555),
+            ("no-program", 0o600, 0o555),
+            ("read-alone", 0o644, 0o555),
+            ("as-its-owner", 0o4755, 0o555),
+            ("data.wasm", 0o600, 0o444),
+            ("data.json", 0o644, 0o444),
+        ];
+        for (name, mode, _) in files {
+            std::fs::write(folder.join(name), "").unwrap();
+            set(&folder.join(name), mode);
+        }
+        set(&folder, 0o700);
+        // The run's own steps, on this folder.
+        let at = "/usr/local/lib/industry/adapter/";
+        let ran = f.ran();
+        let steps = ran
+            .iter()
+            .filter(|l| l.contains("chmod ") && l.contains(at));
+        for line in steps {
+            let begins = ["chmod ", "find "].iter().filter_map(|c| line.find(c));
+            let step = &line[begins.min().unwrap()..];
+            let words = step.split(' ').map(|word| match word.starts_with(at) {
+                true => folder.as_os_str(),
+                false => word.as_ref(),
+            });
+            let words: Vec<_> = words.collect();
+            let done = std::process::Command::new(words[0])
+                .args(&words[1..])
+                .status()
+                .unwrap();
+            assert!(done.success(), "{line}");
+        }
+        let mode = |at: &Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o7777;
+        let got = files
+            .map(|(name, was, _)| format!("{name} of {was:o}: {:o}", mode(&folder.join(name))));
+        let folders = mode(&folder);
+        set(&folder, 0o700);
+        let want = files.map(|(name, was, ends)| format!("{name} of {was:o}: {ends:o}"));
+        assert_eq!(got, want);
+        assert_eq!(folders, 0o555);
     }
 
     /// The container's hosts dial the bridge's address, and the host's own

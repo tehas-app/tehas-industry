@@ -124,6 +124,8 @@ fn a_run_fed_any_sample_prints_none_of_it() {
 #[test]
 fn a_file_read_through_a_group_is_put_root_s_and_its_body_on_stdin() {
     let path = "/etc/tehas-obeya/key.env";
+    // The length is one of bytes: the first letter here has two.
+    let body = Secret::new(format!("# \u{e9}\nINDUSTRY_ANNEX_OBEYA_KEY={TOKEN}\n"));
     let argv: Vec<String> = [
         "incus",
         "exec",
@@ -136,12 +138,13 @@ fn a_file_read_through_a_group_is_put_root_s_and_its_body_on_stdin() {
         path,
         "root:obeya",
         "0640",
+        &body.expose().len().to_string(),
     ]
     .map(str::to_owned)
     .to_vec();
-    let body = Secret::new(format!("INDUSTRY_ANNEX_OBEYA_KEY={TOKEN}\n"));
     let m = IncusMachines::new(Replay::new(&[answering(argv.clone(), &body)]));
     let to = PutFile {
+        alone: false,
         path: GuestPath::new(path).unwrap(),
         owner: Owner::Group(UserName::new("obeya").unwrap()),
         mode: Mode::new(0o640).unwrap(),

@@ -43,26 +43,26 @@ mod by_the_program;
 
 const CHAT: &str = "chat.example.org";
 /// Writes to the repository, and is an operator of the factory.
-const PERSON: &str = "person-1";
+pub(crate) const PERSON: &str = "person-1";
 /// The same, as the store keeps what a press of theirs leaves.
 const FIRST: Whose<'_> = Whose {
     login: PERSON,
     account: "id-person-1",
 };
 /// Reads the repository and is no operator.
-const READER: &str = "person-2";
+pub(crate) const READER: &str = "person-2";
 /// Another who may press everything.
 const SECOND: &str = "person-3";
 /// The window that has control when a test starts, and another.
 const WINDOW: &str = "w0123456789abcdef01234567";
-const OTHER: &str = "wother";
+pub(crate) const OTHER: &str = "wother";
 /// Longer than any of these waits takes when all is well.
 const SOON: Duration = Duration::from_secs(10);
 const NOTE: &str = "A note for the logbook.";
 const WORD: &str = "Take 9 first.";
 
-struct Rig {
-    w: Workshop,
+pub(crate) struct Rig {
+    pub(crate) w: Workshop,
     world: World,
     /// The sign-in of each person: its handle, and its cookie on the web.
     people: BTreeMap<&'static str, (String, String)>,
@@ -75,16 +75,16 @@ struct Rig {
 /// One press: its number, its path on the socket below the factory's, its
 /// host and path on the web, its body and its window.
 #[derive(Clone, Debug)]
-struct Press {
-    n: u8,
-    path: &'static str,
+pub(crate) struct Press {
+    pub(crate) n: u8,
+    pub(crate) path: &'static str,
     web: (&'static str, String),
-    body: Value,
-    window: Option<&'static str>,
+    pub(crate) body: Value,
+    pub(crate) window: Option<&'static str>,
 }
 
 /// One good press of each call.
-fn presses() -> [Press; 6] {
+pub(crate) fn presses() -> [Press; 6] {
     let press = |n, path, body, window| Press {
         n,
         path,
@@ -114,7 +114,7 @@ fn press(n: u8) -> Press {
 }
 
 impl Press {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match &self.body {
             Value::Null => String::new(),
             body => body.to_string(),
@@ -127,13 +127,13 @@ impl Press {
     }
 }
 
-async fn rig() -> Rig {
+pub(crate) async fn rig() -> Rig {
     rig_on(false, |site| Arc::new(site)).await
 }
 
 /// A workshop with something for each press to change, whose sites `on` makes
 /// of the world's, and whose factory `releases` or not.
-async fn rig_on(releases: bool, on: impl FnOnce(FakeSite) -> Arc<dyn Site>) -> Rig {
+pub(crate) async fn rig_on(releases: bool, on: impl FnOnce(FakeSite) -> Arc<dyn Site>) -> Rig {
     rig_of(PERSON, releases, on).await
 }
 
@@ -266,7 +266,7 @@ fn kind(v: &Value) -> &str {
 }
 
 impl Rig {
-    fn handle(&self, login: &str) -> &str {
+    pub(crate) fn handle(&self, login: &str) -> &str {
         &self.people[login].0
     }
 
@@ -692,7 +692,7 @@ fn telling() -> [Press; 7] {
 }
 
 /// [`rig_on`] with the site that says who may read the repository.
-async fn rig_of_readers() -> (Rig, PersonSite) {
+pub(crate) async fn rig_of_readers() -> (Rig, PersonSite) {
     let mut persons = None;
     let r = rig_on(false, |site| {
         let site = PersonSite::new(Arc::new(site));

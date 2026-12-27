@@ -122,6 +122,8 @@ fn push_tree(what: &str, on: Service, from: &Path, to: &str, owner: Option<Owner
                 path: GuestPath::new(to).map_err(bad(what))?,
                 owner,
                 mode: None,
+                alone: false,
+                after_setup: false,
             },
             tree: true,
         },
@@ -181,6 +183,7 @@ fn put_as(on: Service, p: &Put, owner: Owner) -> Built<Step> {
         path: GuestPath::new(&p.path).map_err(bad(&p.path))?,
         owner,
         mode: Mode::new(mode).map_err(bad(&p.path))?,
+        alone: false,
     };
     Ok(Step::machine(
         &format!("write {}", p.path),

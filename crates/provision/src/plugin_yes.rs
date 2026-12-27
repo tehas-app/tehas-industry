@@ -1,11 +1,13 @@
 //! What a person is asked before a plugin is on for a factory (#3232): what
 //! the manifest at a commit asks for against what the settings have, what of
 //! it can't be given, and what a yes without a question covers. The words of
-//! the manifest are read by the factory's own reader. Nothing here opens a
-//! file or a network.
+//! the manifest are read by the factory's own reader, but for what [`terms`]
+//! compares. Nothing here opens a file or a network.
 
 use settings::Plugin;
-use tehas_plugin_manifest::face::{self, Ask, Face, Fit};
+use std::collections::{BTreeMap, BTreeSet};
+
+use tehas_plugin_manifest::face::{self, Ask, Face, Fit, Kind};
 
 use crate::releases::plain;
 
@@ -118,12 +120,100 @@ impl Weighed {
             }
             self.lines.push(line);
         }
+        self.places(read);
         self.lines
             .extend(read.warnings.iter().map(|w| format!("note: {}", plain(w))));
         self.lines.push(match &want.factories[..] {
             [] => "it is on for no factory".to_owned(),
             on => format!("it will be on for {}", on.join(", ")),
         });
+    }
+
+    /// The origins it declares, each address once. They are what the manifest
+    /// says and not all it may reach: the hosts of an adapter's container
+    /// stand elsewhere in it, and no line here says "every host".
+    fn places(&mut self, read: &Face) {
+        if read.origins.is_empty() {
+            return;
+        }
+        if read.origins.len() > ORIGINS_MAX {
+            // What can't be read in one look is no question to say yes to.
+            return self.refused.push(format!(
+                "it declares {} origins, and a person is shown {ORIGINS_MAX} at most: no setting raises that, so ask who makes the plugin for a version that declares fewer",
+                read.origins.len()
+            ));
+        }
+        for (url, credential) in places(read) {
+            let of_it = read.origins.iter().filter(|o| o.url == url);
+            let ids: Vec<String> = of_it.map(|o| plain(&o.id)).collect();
+            self.lines.push(format!(
+                "it declares the origin {} ({})",
+                place(url, credential),
+                ids.join(", ")
+            ));
+        }
+        self.lines.push(
+            "this command grants none of them: which it may reach is the factory's own rule. What it may send there is not shown".to_owned(),
+        );
+    }
+
+    /// What differs between the origins of two manifests, each with its bytes.
+    /// What is more than before takes a person, and so does an address of which
+    /// the manifest says something that it did not say before.
+    fn moved(&mut self, (old, was): (&Face, &[u8]), (read, now): (&Face, &[u8])) {
+        if read.origins.len() > ORIGINS_MAX {
+            return;
+        }
+        let (had, has) = (places(old), places(read));
+        let (mut more, mut less) = (Vec::new(), Vec::new());
+        let mut told = BTreeSet::new();
+        for (url, credential) in &has {
+            match (had.get(url), credential) {
+                (None, _) => more.push(format!(
+                    "new origin in this version: {}",
+                    place(url, *credential)
+                )),
+                (Some(false), true) => {
+                    told.insert(*url);
+                    more.push(format!(
+                        "a credential may go there from this version on: {}",
+                        plain(url)
+                    ));
+                }
+                (Some(true), false) => {
+                    less.push(format!("a credential no longer goes there: {}", plain(url)));
+                }
+                _ => {}
+            }
+        }
+        // By number: the older manifest may name more than a person can read.
+        let gone = had.keys().filter(|url| !has.contains_key(*url)).count();
+        if gone > 0 {
+            less.push(format!("origins no longer declared: {gone}"));
+        }
+        let (was, now) = (terms(was), terms(now));
+        for url in has.keys().filter(|url| had.contains_key(*url)) {
+            // A credential that goes there under the same terms as before is
+            // not new, and one that comes to other terms is. An address that is
+            // not found here is never taken for one that stands as it was.
+            let stood = |alike: &dyn Fn(bool, bool) -> bool| {
+                was.get(*url).zip(now.get(*url)).is_some_and(|(was, now)| {
+                    now.iter().all(|(terms, new)| {
+                        was.iter().any(|(t, old)| t == terms && alike(*old, *new))
+                    })
+                })
+            };
+            let terms_stood = stood(&|_, _| true);
+            let signed_stood = stood(&|old, new| old || !new) || told.contains(url);
+            if !terms_stood || !signed_stood {
+                more.push(format!(
+                    "the manifest now says something else of the origin {}, such as what may be sent there: compare the manifest at the commit your settings have with the one at the commit above",
+                    plain(url)
+                ));
+            }
+        }
+        self.lines.extend(more.iter().chain(&less).cloned());
+        self.asks_a_person.extend(more);
     }
 
     /// What differs from what the settings have.
@@ -137,6 +227,20 @@ impl Weighed {
     ) {
         let updates = before.is_some();
         if let Some(before) = before {
+            // One that doesn't read vouches for no origin, as for no ask.
+            match before
+                .clone()
+                .ok()
+                .map(|old| (old, face::read(old, &read.name)))
+            {
+                Some((bytes, Ok(old))) => self.moved((&old, bytes), (read, manifest)),
+                _ if read.origins.is_empty() => {}
+                _ => {
+                    let why = "whether its origins are new is not known: the manifest at the commit the settings have does not read".to_owned();
+                    self.lines.push(why.clone());
+                    self.asks_a_person.push(why);
+                }
+            }
             match before.and_then(|old| face::changes(old, manifest).map_err(|why| plain(&why))) {
                 Ok(c) => {
                     let list = |what: &str, words: &[String]| {
@@ -192,12 +296,21 @@ impl Weighed {
 
     /// What nobody's yes gives. `kept` are grants that stay as they are.
     fn refuse(&mut self, read: &Face, kept: Option<&str>, ceiling: Option<&[&str]>) {
+        match read.kind {
+            Kind::Plugin => {}
+            Kind::Adapter => self.refused.push(
+                "it is an adapter, by which a factory reaches a code host or a tracker: an adapter comes with a release of tehas or an entry of its own, not by this list".to_owned(),
+            ),
+            _ => self
+                .refused
+                .push("it is of a kind that this command does not know".to_owned()),
+        }
         let mut over = Vec::new();
         for ask in &read.asks {
             let lacks = |has: &[&str]| the_same(has, &ask.word).is_none();
             let why = if ask.person_path {
                 "it needs a grant of its own, which this command does not give"
-            } else if !ask.grantable {
+            } else if !ask.grantable || face::taken_since(&ask.word).is_none() {
                 "this release of tehas can't grant it"
             } else if ceiling.is_some_and(lacks) {
                 over.push(ask.word.as_str());
@@ -208,6 +321,19 @@ impl Weighed {
                 continue;
             };
             self.refused.push(format!("{}; {why}", named(ask)));
+        }
+        // Grants that stay may hold a word that nobody asks for.
+        for word in kept.map(words).unwrap_or_default() {
+            let asked = read
+                .asks
+                .iter()
+                .any(|a| the_same(&[word], &a.word).is_some());
+            if !asked && face::taken_since(word).is_none() {
+                self.refused.push(format!(
+                    "the settings' grants have {}, which no release of tehas is known to take: correct the grants, or upgrade industry if the word is of a newer tehas",
+                    plain(word)
+                ));
+            }
         }
         if let (Some(ceiling), false) = (ceiling, over.is_empty()) {
             self.refused.push(format!(
@@ -251,6 +377,59 @@ impl Weighed {
         }
     }
 }
+
+/// Each address that `read` declares, and whether a credential may go there:
+/// the reader says the same of each of its names.
+fn places(read: &Face) -> BTreeMap<&str, bool> {
+    let each = read.origins.iter();
+    each.map(|o| (o.url.as_str(), o.credential)).collect()
+}
+
+/// The address `url`, and that a credential may go there where one may.
+fn place(url: &str, credential: bool) -> String {
+    let said = if credential {
+        ", where a credential may go"
+    } else {
+        ""
+    };
+    format!("{}{said}", plain(url))
+}
+
+/// What a manifest says of each address it names as an origin: the terms of
+/// each entry, the same text for the same terms, and whether a credential may go
+/// there under them. Of the terms `face` hands on the methods and the body alone.
+/// Of a key given twice the last one counts, here as in `face`: both read the
+/// bytes as the same JSON value first.
+fn terms(manifest: &[u8]) -> BTreeMap<String, Vec<(String, bool)>> {
+    let read: serde_json::Value = serde_json::from_slice(manifest).unwrap_or_default();
+    let mut all: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
+    for (_, origin) in read["origins"].as_object().into_iter().flatten() {
+        let Some(url) = origin["url"].as_str() else {
+            continue;
+        };
+        let said: BTreeSet<String> = origin
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| *key != "credential")
+            .map(|(key, value)| {
+                let mut each: Vec<String> = match value.as_array() {
+                    Some(list) => list.iter().map(ToString::to_string).collect(),
+                    None => vec![value.to_string()],
+                };
+                each.sort();
+                format!("{key}: {}", each.join(" "))
+            })
+            .collect();
+        let said = said.into_iter().collect::<Vec<_>>().join("; ");
+        let signed = origin["credential"].as_bool() == Some(true);
+        all.entry(url.to_owned()).or_default().push((said, signed));
+    }
+    all
+}
+
+/// The most origins that are shown, by their names in the manifest.
+const ORIGINS_MAX: usize = 24;
 
 fn words(line: &str) -> Vec<&str> {
     line.split(' ').filter(|w| !w.is_empty()).collect()

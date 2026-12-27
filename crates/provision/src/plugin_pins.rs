@@ -23,6 +23,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tehas_plugin_manifest::face;
 
 use crate::create::Runner;
 use crate::plugin_pack::Lent;
@@ -83,6 +84,9 @@ pub(crate) fn hold<R: Runner + ?Sized>(
     }
     if !fleet {
         return Ok(());
+    }
+    for release in releases {
+        refuse_unread_grants(s, f, release)?;
     }
     takes_plugins(s, f)?;
     let on = s.plugins.iter().filter(|p| p.factories.contains(&f.name));
@@ -182,6 +186,91 @@ fn refuse_before_plugins(f: &settings::Factory, on: &[&str], release: &str) -> R
          First {}. Put them back once the factory runs tehas 2.1 or later",
         f.name,
         first.join(", and ")
+    ))
+}
+
+/// The words of `grants` that tehas `release` does not take in a grants line,
+/// each with the first release that takes it, and then those that no release is
+/// known to take: the reader of the kit says which that is, and such a word is
+/// never taken for a good one. A tag that is no release, as a checkout may run,
+/// is its owner's to place.
+fn unread<'a>(grants: &'a str, release: &str) -> (Vec<String>, Vec<&'a str>) {
+    let (mut late, mut unknown) = (Vec::new(), Vec::new());
+    if queue::milestone::Tag::parse(release).is_none() {
+        return (late, unknown);
+    }
+    for word in grants.split(' ').filter(|w| !w.is_empty()) {
+        match face::taken_since(word) {
+            None => unknown.push(word),
+            Some(since) if crate::create::before(release, since) => {
+                late.push(format!("{word} (from tehas {since} on)"));
+            }
+            Some(_) => {}
+        }
+    }
+    (late, unknown)
+}
+
+/// Why factory `f` can't be given a plugin with `grants`, by the release that
+/// the settings have it at. None: that release runs plugins, and no word waits
+/// for a later one. A word of no known release is refused for each factory
+/// alike, by [`crate::plugin_yes::weigh`].
+pub(crate) fn too_old(f: &settings::Factory, grants: &str) -> Option<String> {
+    let (name, tag) = (&f.name, &f.tag);
+    if crate::create::before(tag, SWITCH_SINCE) {
+        return Some(format!(
+            "factory {name} is at tehas {tag}, which runs no plugins; tehas 2.1 and later do"
+        ));
+    }
+    let (late, _) = unread(grants, tag);
+    (!late.is_empty()).then(|| {
+        format!(
+            "factory {name} is at tehas {tag}, which does not take {}: one such word stops every command of a factory",
+            late.join(", ")
+        )
+    })
+}
+
+/// Refuses factory `f` where tehas `release` reads the grants that a push
+/// writes and does not take a word of them: that stops every command of it.
+fn refuse_unread_grants(
+    s: &settings::Settings,
+    f: &settings::Factory,
+    release: &str,
+) -> Result<(), String> {
+    let (mut late, mut unknown) = (Vec::new(), Vec::new());
+    for p in s.plugins.iter().filter(|p| p.factories.contains(&f.name)) {
+        let (l, u) = unread(p.grants.as_deref().unwrap_or_default(), release);
+        if !l.is_empty() {
+            late.push(format!("plugin {}: {}", p.name, l.join(", ")));
+        }
+        if !u.is_empty() {
+            unknown.push(format!("plugin {}: {}", p.name, u.join(", ")));
+        }
+    }
+    let mut why = Vec::new();
+    if !late.is_empty() {
+        why.push(format!(
+            "tehas {release} does not take these grants: {}. Take each of these plugins off for the \
+             factory in industry.toml first, and put it on again once the factory runs a release \
+             that takes them; a version of it that runs there now goes off too",
+            late.join("; ")
+        ));
+    }
+    if !unknown.is_empty() {
+        why.push(format!(
+            "no release of tehas is known to take these grants: {}. Correct them in industry.toml, \
+             or upgrade industry if they are of a tehas that is newer than it",
+            unknown.join("; ")
+        ));
+    }
+    if why.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: {}. One word that its release does not take stops every command of a factory",
+        f.name,
+        why.join(". ")
     ))
 }
 

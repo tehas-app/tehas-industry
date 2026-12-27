@@ -18,12 +18,14 @@ use service_containers::workshop::{
 };
 use sha2::Digest as _;
 
+mod annex_key;
+
 use crate::common::Fake;
 use crate::common::fake::{exec_text, shown};
 use crate::program::{run_saying, run_served_by, stand_ins, with_a_sender};
 use crate::workshop::{
-    CADDYS, KEPT, NEVER_LOGGED, WORKSHOPS, World, fake, fix_repo_answers, fresh, full_world,
-    host_answers, made,
+    CADDYS, KEPT, NEVER_LOGGED, WORD_LEFT_OUT, WORKSHOPS, World, fix_repo_answers, fresh,
+    full_world, has_all_of_now, host_answers, made, the_word_alone,
 };
 
 const UNITS: &str = "/etc/systemd/system";
@@ -82,6 +84,9 @@ struct State {
     /// The word Caddy runs with, and the one the workshop goes by.
     sends: Option<String>,
     asks: Option<String>,
+    /// The key by which the workshop that runs knows Obeya.
+    shop_key: Option<String>,
+    obeya: annex_key::Annex,
     /// What systemd was asked for that these units cannot do.
     wrong: Vec<String>,
 }
@@ -99,6 +104,8 @@ impl State {
             caddy: None,
             sends: None,
             asks: None,
+            shop_key: None,
+            obeya: annex_key::Annex::default(),
             wrong: Vec::new(),
         }
     }
@@ -111,6 +118,12 @@ impl State {
     fn word(&self) -> Option<String> {
         let text = self.files.get(&GuestPath::new(WORKSHOPS).unwrap())?;
         Some(String::from_utf8_lossy(text).trim_end().to_owned())
+    }
+
+    /// The workshop's process read its files.
+    fn read_at_start(&mut self) {
+        self.asks = self.word();
+        self.shop_key = annex_key::in_the_workshop(&self.files);
     }
 
     /// The program's unit started: what it runs, by its files.
@@ -130,7 +143,9 @@ impl State {
             .filter(|w| !w.starts_with("--"))
             .collect();
         match words[..] {
-            ["stop", WORKSHOP] => (self.shop, self.asks) = (Shop::Down, None),
+            ["stop", WORKSHOP] => {
+                (self.shop, self.asks, self.shop_key) = (Shop::Down, None, None);
+            }
             ["stop", SERVICE] => self.unit = Unit::Down,
             ["stop", PEOPLE] => self.held = false,
             ["start", PEOPLE] => self.held = true,
@@ -147,7 +162,7 @@ impl State {
                         .push("the port opens before it is root's".to_owned());
                 }
                 self.shop = Shop::Handed;
-                self.asks = self.word();
+                self.read_at_start();
                 if self.unit == Unit::Down {
                     self.start_unit();
                 }
@@ -157,7 +172,7 @@ impl State {
                     self.wrong.push("its address is another's".to_owned());
                 }
                 self.shop = Shop::Alone;
-                self.asks = self.word();
+                self.read_at_start();
             }
             _ => {}
         }
@@ -314,7 +329,7 @@ fn does(s: &mut State, line: &str, args: &[String], program: &str) -> Option<boo
 
 /// The fake host over `state`, whose container is as it says.
 fn host(state: &Arc<Mutex<State>>, w: &World, cut: Option<&Cut>) -> Fake {
-    let f = fake();
+    let f = crate::obeya::fake();
     let on = Target::Service(Service::Workshop);
     let now = state.lock().unwrap().clone();
     fix_repo_answers(&f, w);
@@ -325,6 +340,7 @@ fn host(state: &Arc<Mutex<State>>, w: &World, cut: Option<&Cut>) -> Fake {
     } else {
         fresh(&f);
     }
+    now.obeya.stands(&f);
     let nth = match cut {
         Some(Cut::Command(n, _)) => Some(*n),
         Some(Cut::Call(n, op, _)) => {
@@ -353,6 +369,9 @@ fn host(state: &Arc<Mutex<State>>, w: &World, cut: Option<&Cut>) -> Fake {
             }
         }
         let mut s = state.lock().unwrap();
+        if *t == Target::Service(Service::Obeya) {
+            return s.obeya.does(run, files);
+        }
         s.files = files.clone();
         let line = exec_text(t, run);
         let did = does(&mut s, &line, run.cmd.args(), run.cmd.program());
@@ -505,6 +524,7 @@ fn acts(
     *state = shared.lock().unwrap().clone();
     let on = Target::Service(Service::Workshop);
     state.files = f.port().files(&on);
+    state.obeya.files = f.port().files(&Target::Service(Service::Obeya));
     state.there |= calls.iter().any(|c| {
         matches!(c, Call::Launch(..)) && !matches!(cut, Some(Cut::Call(_, op, _)) if *op == c.op())
     });
@@ -553,7 +573,7 @@ fn its_log(names: &str) -> Option<&str> {
     let from = names.find("    log {\n")?;
     let end = "\n    }\n";
     let log = &names[from..from + names[from..].find(end)? + end.len()];
-    log.contains("X-Industry-Caller-Word delete").then_some(log)
+    has_all_of_now(log).then_some(log)
 }
 
 /// The workshop goes by the word Caddy runs with, or by none. Caddy may start at
@@ -567,8 +587,9 @@ fn the_word_holds(state: &State, w: &World, what: &str) {
     let sent = names.contains(CADDYS_WORD);
     let word = read(CADDYS);
     assert!(!sent || !word.is_empty(), "{what}: Caddy does not start");
+    let left_out = its_log(&names).is_some() || names.contains(WORD_LEFT_OUT);
     assert!(
-        !sent || !word.starts_with(NEVER_LOGGED) || its_log(&names).is_some(),
+        !sent || !word.starts_with(NEVER_LOGGED) || left_out,
         "{what}: a new word is for a Caddy that logs it"
     );
 }
@@ -814,6 +835,38 @@ fn a_run_that_makes_a_logged_word_new_cut_anywhere() {
         assert_eq!(state.word(), word);
         put_back(&w.l.root, &host);
         cut_from(&w, start, &format!("a logged word, to {to:?}"), to, true);
+    }
+}
+
+/// A host whose Caddy's log leaves out the word alone gets the log that leaves
+/// out all, with each cut of the run and whoever answers people after it. The
+/// word stays: no log had it.
+#[test]
+fn a_run_from_a_log_without_the_word_alone_cut_anywhere() {
+    for to in [OFF, ON] {
+        let w = named_world();
+        let mut start = after(&w, &[OFF]);
+        let word = start.asks.clone();
+        let at = w.l.root.join("etc/caddy/Caddyfile");
+        let names = the_word_alone(&std::fs::read_to_string(&at).unwrap());
+        std::fs::write(&at, &names).unwrap();
+        std::fs::write(w.l.caddy_started(), "of that file\n").unwrap();
+        start.caddy = Some(names);
+        let host = tree(&w.l.root);
+        let mut whole = start.clone();
+        let (done, cuts) = runs(&mut whole, &w, to, None);
+        done.unwrap();
+        assert_eq!(whole.asks, word, "to {to:?}: a new word");
+        for cut in &cuts {
+            put_back(&w.l.root, &host);
+            let mut at = start.clone();
+            let _ = runs(&mut at, &w, to, Some(cut));
+            runs(&mut at, &w, to, None).0.unwrap();
+            assert_eq!(at.asks, word, "to {to:?}, cut before {cut:?}: a new word");
+        }
+        put_back(&w.l.root, &host);
+        let what = format!("a log without the word alone, to {to:?}");
+        cut_from(&w, start, &what, to, true);
     }
 }
 

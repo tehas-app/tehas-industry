@@ -37,11 +37,12 @@ type Out = BoxBody<Bytes, hyper::Error>;
 
 /// How long the relay waits for the gateway's answer to begin: the
 /// connection and the head. The body, once begun, streams as long as the
-/// model writes. The gateway bounds each model server's head at 30 s
-/// itself (`gateway::proxy::HEAD`), so a chat answer that has not begun in
-/// this long comes from a gateway that hangs. Not every answer is that
-/// quick: the gateway's `GET .../models` asks each server of the pool in
-/// turn, up to 30 s for the head and 30 s for the body each, and sends its
+/// model writes. The gateway ends a call for a stream itself when no answer
+/// has begun after 110 s, and a stream is what pi asks for, so a chat answer
+/// that has not begun in this long comes from a gateway that hangs. Not every
+/// answer is that quick: one asked for without a stream ends here when the
+/// model takes longer, and the gateway's `GET .../models` can ask each server
+/// of the pool in turn, up to 30 s for the head and 30 s for the body each, and sends its
 /// head only when all have answered or timed out. With two hung servers
 /// that can pass this bound, and pi then gets a 502 where it would have
 /// waited for the partial list.

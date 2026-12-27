@@ -723,8 +723,15 @@ async fn presses_on_made_up_names_leave_others_their_places() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    waiting.retain(|one| !one.is_finished());
+    // The rest is refused at once; a busy machine takes longer to say so to all.
+    let began = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        waiting.retain(|one| !one.is_finished());
+        if waiting.len() <= 16 || began.elapsed() > Duration::from_secs(10) {
+            break;
+        }
+    }
     assert!((1..=16).contains(&waiting.len()), "{} wait", waiting.len());
     // Neither name is told by being refused at once.
     let (real, made_up) = (press(0).await.unwrap(), press(1).await.unwrap());

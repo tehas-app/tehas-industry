@@ -7,6 +7,11 @@ are not in this repository. They are in a repository of their own, with the layo
 branch, so a merged change to the settings reaches the loop within five
 minutes and no branch someone works on does.
 
+The host is a machine or a virtual machine, not a system container such as LXC
+or Incus makes: the image of such a container may take the secrets from every
+service. Where it does, `industry doctor` names each service and the file that
+takes them.
+
 ```
 sudo apt-get install -y curl minisign
 root=https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
@@ -179,11 +184,17 @@ writes itself (`x-industry-caller`). Beside it Caddy sends a word that it
 shares with the workshop, and the workshop reads the address only with that
 word and from the bridge's own address. The word is in
 `/etc/caddy/industry-workshop.word`, which root and Caddy alone read, and in
-the workshop's secrets. The Caddyfile has a `log` of its own that leaves the word
-out of what Caddy writes to the journal, at every level, and nothing else. A
-global `log` that somebody writes into the Caddyfile beside it has the word, unless
-it has the same `format filter`; it goes when industry next writes the file. What
-`caddy adapt` prints has the word too.
+the workshop's secrets. The Caddyfile has a `log` of its own, with a workshop or
+without: of a request, what Caddy writes to the journal at its usual level has the
+host and the method, no address behind the host and no header. Beside them stand
+the time, the caller's address, the status, the upstream and what went wrong,
+which quotes a part of an answer that is not HTTP. A global `log` that somebody
+writes into the Caddyfile beside it has the headers, the word among them, and the
+whole address, unless it has the same `format filter`; it goes when industry next
+writes the file. A `log` of a site has them too where it has an `output` or a
+`format` of its own. `industry doctor` looks at none of a site, and does not
+follow an `import` in the block of global options.
+What `caddy adapt` prints has the word too.
 
 `workshop create` makes the word. It keeps one whose file in `/etc/caddy` begins
 with the line that says Caddy's log leaves it out, and gives the workshop its
@@ -206,21 +217,29 @@ sudo rm /etc/caddy/industry-workshop.word
 sudo industry workshop create
 ```
 
-This starts the workshop again, so it signs everybody out.
+This starts the workshop again, so it signs everybody out. What else it does on a
+host with Obeya, "Obeya's key" says.
 
 `sudo industry doctor` says when Caddy and the workshop do not have one word,
-when Caddy's file does not send it or has a log that does not leave it out, and
-when there is no record that the two started with the files that stand there. It
-compares files and records: neither can be asked which word it goes by.
+when Caddy's file does not send it or has a log for all sites that does not leave
+out every header and the address behind the host, and when there is no record
+that the two started with the files that stand there. It compares files and
+records: neither can be asked which word it goes by. On a host with names and no
+workshop, and where the workshop's container does not run, it looks at the log
+alone.
 
 When Caddy failed to start after its file changed, the next run of `init` or
 `workshop create` starts it again. `/etc/industry/caddy-started` is the digest
 of what Caddy last started with, its files and the word. Where it is not there,
 or is of something else, Caddy is started once more, which drops the connections
 open through it. `sudo industry upgrade` does that where the workshop stands. On
-a host with names and no workshop run `sudo industry init` once after the
-upgrade. A Caddy that does not start stops the run: `sudo journalctl -u caddy`
-says why.
+a host with names and no workshop `init --units-only` does it, which every upgrade
+and every pull of the settings run: only where the log of industry's Caddyfile has
+more than it is to have, or where there is no record that Caddy started. It writes
+all names, from the settings as they are then. For a change of the names alone run
+`sudo industry init` there. A Caddy that does not start stops the run: `sudo
+journalctl -u caddy` says why. Until it starts, each pull has the new settings and
+units but ends as failed, and what runs after `init --units-only` waits.
 
 By industry's drop-in for its unit Caddy has 5 seconds to end, unless a drop-in
 of your own with a later name, such as `override.conf`, says otherwise: nobody
@@ -357,7 +376,9 @@ write them.
 | `industry-om.timer` | `industry om intake` every five minutes: files tehas-om's field reports for each factory with `[om]`. Every host has it and `init` does not enable it. See "Field reports from tehas-om" |
 
 `sudo industry init --units-only` writes the units from this program and
-the current settings, and has systemd read them when one changed. Each pull
+the current settings, and has systemd read them when one changed. On a host with
+names and no workshop it may write Caddy's names too ("How Caddy names a
+visitor"). Each pull
 runs it, so a factory added to or removed from `[millwright] factories`
 changes millwright's credential lines within five minutes. Settings that
 do not load write nothing and fail the pull's run. `industry doctor`
@@ -621,8 +642,6 @@ secrets beside these files.
   on its way, so the unset looks at the files a second time; a write that lands
   even after that stays until the next `workshop create`. A gateway
   key that is unset is no longer good at the gateway from then on.
-- Do not run `secrets set` or `secrets renew` beside a `secrets unset`: run them
-  one after the other.
 - Only the workshop's container is cleared. Obeya's container holds
   `INDUSTRY_ANNEX_OBEYA_KEY` and `INDUSTRY_GATEWAY_KEY_MILLWRIGHT` until
   `sudo industry annex apply obeya` writes new ones
@@ -662,6 +681,78 @@ by `adapter_client_cert` and `adapter_client_key` in the factory's
 `factory.toml`, and pushed to the factory's machine only (see "The adapter
 upstream's client files" under "Factories"). The key file must be readable
 by its owner alone.
+
+### A key that changed while a factory was created or upgraded
+
+End a key that has leaked where it was given out first, before any step here:
+the app's key on the app's page, a token at the site that made it.
+
+A create or an upgrade hands out the keys as they were when it began. When one
+changed since, the command names it at its end, never with its value: a new key
+is not at work in the factory yet, and an old one, or one that was taken out,
+may still open what it opened. Follow these steps from the top, whatever
+changed, and leave out those that do not fit. `<project>` is the factory.
+
+1. If a key was taken out that the factory needs, give it a new one now, since
+   no create goes on without it:
+   - the gateway key, `INDUSTRY_GATEWAY_KEY_<PROJECT>`: `sudo industry init`
+     makes one;
+   - the MCP key, `INDUSTRY_MCP_KEY_<PROJECT>`: `sudo industry secrets renew
+     <project>` makes one;
+   - the app's key: make a new one on the app's page, which gives a `.pem` file,
+     and set it with the first of these, or with the second for an app of the
+     factory's own:
+
+     ```
+     base64 -w0 app.pem | sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY
+     base64 -w0 app.pem | sudo industry secrets set INDUSTRY_FACTORY_APP_KEY --factory <project>
+     ```
+2. If the create or the upgrade failed, do what it said and run it again until
+   it ends well. When it stops because the app's key on the machine is another
+   one, do step 3 up to its undrain, leave the factory drained, and do this step
+   again.
+3. If you changed or took out the app's key, put the new one on the machine by
+   hand, as no command replaces the copy there. "The app's key from 2.1" has the
+   commands, from the drain to the undrain; for an app of the factory's own take
+   the `.pem` file of that app. A factory that holds no key needs none of this.
+   The old key opens the site until you delete it on the app's page, and that
+   part says when it may go.
+4. If you changed or took out the gateway key, look which file you changed. The
+   gateway takes the old one as long as `industry.env` holds it, and reads no
+   other file. After a change in `<project>.env`, set the new key in
+   `industry.env` too, or take the old one out there: without a key in
+   `industry.env` the gateway refuses the factory's calls. Step 6 gives the
+   factory the new one.
+5. If you changed or took out the MCP key, run these one right after the other,
+   without the first if you ran it in step 1. `<its tag>` is the tag that the
+   factory runs: without it a newer release may come. The upgrade ends the old
+   key, and the chat of the factory stands still until the last command has
+   ended:
+
+   ```
+   sudo industry secrets renew <project>
+   sudo industry factory upgrade <project> --tag <its tag>
+   sudo industry workshop create
+   ```
+
+   Where another file sets this key over `industry.env`, `renew` changes nothing
+   and names the file and the command that takes it out there: run that, then
+   these three.
+6. For a line with no name, look first at what `sudo industry secrets list`
+   says of it, with `--factory <project>` for the factory's own file: when it is
+   a value, take it out by its number and set it under its name.
+
+   If you changed or took out the gateway key or any other name, wait after the
+   first of these until no cycle runs. The create writes the factory's keys
+   anew, and one that is no longer set is gone from the machine:
+
+   ```
+   sudo industry factory drain <project>
+   sudo industry factory create <project>
+   sudo industry factory undrain <project>
+   ```
+7. At the end, if you or a step above drained the factory and it was not
+   undrained since: `sudo industry factory undrain <project>`.
 
 ### Where a key may go
 
@@ -740,7 +831,14 @@ from it, or remove it, then run `create` again.
 `tehas update --to <tag>` on the machine, then the same install again. A tag
 older than v2.0.0-alpha.1, the lowest tehas industry manages (every v2.0.0
 prerelease and every later release is in range), is refused with 78
-before any machine is touched. From a release, the upgrade pushes the instance files and the
+before any machine is touched. A tag newer than the tehas industry carries is
+refused with 78 too, with `factory.toml` as it was: upgrade industry first, then
+its factories (`sudo industry upgrade`, then the same command again). Without
+`--tag` the same holds for the newest release that is out. Where the factory
+runs an older release than industry carries, the line names the `--tag` that
+goes to that one; where it runs that one or a newer, the `--tag` that finishes
+an install there. `create` refuses such a tag as well. A factory that runs the
+tag already is not moved, and both commands go on. From a release, the upgrade pushes the instance files and the
 factory's tokens, as `create` makes them, before `tehas update`, which
 reads both: tokens left by an older industry can hold a name the new tag
 refuses, such as `GH_CYCLE_TOKEN`. Tokens it cannot make stop
@@ -760,8 +858,9 @@ already stops the upgrade before the drain. A missing archive directory, or
 
 Without `--tag`, an upgrade from a release first asks the code host for the newest
 release of `release_repo`, with no token, so that repository must be public.
-When it is newer than the tag in `factory.toml`, the upgrade writes it into
-the file as `--tag` would, and you commit that change. A tag in the file
+When it is newer than the tag in `factory.toml`, and not newer than the tehas
+industry carries, the upgrade writes it into the file as `--tag` would, and you
+commit that change. A tag in the file
 that is the same or newer, such as a release candidate, is kept. When the code host
 cannot be asked, the upgrade stops before it touches the machine: pass
 `--tag`. A factory from a checkout still follows its file.
@@ -1249,6 +1348,10 @@ sudo industry github setup --existing --app-id 5452597 --app-key-file ~/app.pem
 sudo industry github check
 ```
 
+With `--existing` and the app that the settings name, the command replaces the
+app's key and restarts the gateway and the loop. With another app the command
+restarts nothing: once the merge has reached the host, run what it prints.
+
 The wizard asks the code host through the adapter's own program, started for that
 moment as the `industry` user, never as root. The installer lays its files; on
 a host without them the command stops with 78 and names `sudo industry init
@@ -1697,9 +1800,11 @@ The bytes checked are the bytes pushed. An upgrade reads and checks the
 files again in its install, after `tehas update`, and that read's bytes are
 the ones pushed: a file changed between the reads is pushed as it is then,
 and one that fails its check then stops the upgrade with its error, the
-factory left drained. The install stages the bytes in its own directory,
-each a new file only its owner reads, and pushes them as root to a
-directory of root's alone:
+factory left drained. A key file that is not UTF-8 text is refused, naming
+the setting and the path. The install writes the certificate to a new file
+in its own directory, which only its owner reads, and pushes it from there.
+The key goes from memory through a pipe: no file of the host's temporary
+folder holds it. Both are written as root to a directory of root's alone:
 
 | On the factory's machine | Owner | Mode | Who can read it |
 | --- | --- | --- | --- |
@@ -2046,7 +2151,8 @@ Ctrl-C ends a factory command and its work, as a `kill` of the command does.
 A create or an upgrade first puts back, or finishes, what must not stay half
 done (the factory's files that it had pushed, the timers of an upgrade), so the
 end can take up to 15 minutes, and the command waits for it. A create that is
-cut after `tehas setup` leaves the timers to the next create. Any other factory
+cut once `tehas setup` has begun leaves its timers as they are, and says how to
+see them. Any other factory
 command is cut where it stands and nothing is put back: after a `drain`
 the factory may stand drained, and `sudo industry factory undrain <project>`
 lets it go on. After a `stop` it is still drained and its machine may be
@@ -2069,6 +2175,10 @@ the unit it names, and run the command again. Where no unit is named,
 `sudo fuser -v /run/industry-factory/<project>.lock` shows the process.
 `destroy`, `stop`, `drain`, `undrain` and the other factory commands do not take
 the lock: do not run them on a factory while it is created or upgraded.
+
+A `tehas setup` at work holds a lock on `/home` in the factory's machine; the
+factory's own user can hold it too, and a create or upgrade is refused as long
+as it is held.
 
 That repository has no Incus for Ubuntu 25.10: move the host to 26.04 first.
 
@@ -2130,13 +2240,15 @@ process that is at work. Run it again when the first has ended. An `annex
 apply` has the container for all of its run, a long download too, since it
 writes the keys it read at its start. The lock is
 `/run/industry-workshop.lock`, free again when the run ends in any way: there
-is nothing to delete.
+is nothing to delete. Changes of the secrets' files wait for each other, up to a
+minute; the setup of an app waits until its turn comes.
 
 `industry init` takes the same lock while it writes Caddy's names, on a host
 that has names, so that they go by who answers people when the run at work has
 ended. It waits for that run, 30 minutes at most, and says for which one. After
 that it ends with 1, and has not started the host's units yet: run it again when
-that run has ended. `init --units-only` writes no names and waits for nobody.
+that run has ended. `init --units-only` does so only where it writes the names, on
+a host without a workshop ("How Caddy names a visitor").
 
 One `industry upgrade` runs at a time. A second one, to whatever version, ends
 with 1 before it changes anything, and names the process of the first. The
@@ -2492,7 +2604,9 @@ the one they shared, as it stood at the upgrade. Before the way back takes
 anything out it prints each hold that stands, by its factory. Set those that
 are still needed again in that factory's chat on 2.2. When you come up again,
 the holds that were set on 2.2 meanwhile are added to each factory's memory;
-what else 2.2 recorded stays in the shared one.
+what else 2.2 recorded stays in the shared one. A hold that you set again on
+2.2 then stands twice, since the factory's own memory still has the first: lift
+each of the two.
 
 A factory that joins `[workshop] factories` later begins with its part of the
 shared memory too. A hold on `all` that stood there at the upgrade holds it,
@@ -2620,11 +2734,23 @@ release.
 
 ## When something goes wrong
 
+**A command says that a tehas is newer than the newest release this industry
+knows.** Nothing was changed: a factory at work goes on, and one that was
+drained stays drained. Run `sudo industry upgrade`, then the same command again.
+Until then the line names what goes on without it: the upgrade with the `--tag`
+of the release that industry carries or that the factory runs, which also
+finishes an install that did not end, and the undrain where an upgrade that
+failed left the drain. A factory that runs a newer tehas than industry carries
+keeps its commands: `create` and `upgrade --tag` at the tag it runs, `drain`,
+`undrain`, `stop` and `start`. When its machine is stopped, the line may ask you
+to start it first.
+
 **A factory upgrade failed.** The factory stays drained, and so does one that
 was drained before the upgrade. `industry status` shows it held until
 cleared. Read the output, fix the cause, and run `sudo industry factory
-upgrade <project>` again. A factory that reached the new tag before it
-failed (a `tehas setup` that stopped) is set up again by that run, which
+upgrade <project>` again. When a newer tehas than industry carries is out by
+then, that names the `--tag` to run it with. A factory that reached the new tag
+before it failed (a `tehas setup` that stopped) is set up again by that run, which
 then undrains it. A drain of your own stays: clear it with `sudo industry
 factory undrain <project>` once the upgrade is done.
 
@@ -2649,39 +2775,50 @@ command says `already at <tag>` and that industry keeps no record of the end
 of its install: drain it with `sudo industry factory drain <project>`, run the
 upgrade, then undrain it.
 
-**A factory's way back to 2.1 stopped.** Read what `sudo industry factory
-upgrade <project> --tag <its 2.1 tag>` said last.
+**A factory's way back to an older release stopped.** Read what `sudo industry
+factory upgrade <project> --tag <its older tag>` said last.
 
-The ordinary stop is that 2.1 cannot read the store of 2.2. The factory's own
-`tehas update` then prints the steps, some of them for root. Do first what
-tehas printed. Commit the changed tag in the factory's `factory.toml`, then
-run the same command again.
+The ordinary stop is that the older release cannot read the store of the newer
+one: 2.1 not that of 2.2, and 2.2 not that of tehas v2.3.0-beta.1 or later. The
+factory's own `tehas update` then switches nothing and names the copy of the store
+in `state/backup` that an update made before it changed the store. What the factory
+recorded after that copy is not in it. Where it says that there is no copy that
+the older release reads, there is no way back to that release.
 
-It stops before its drain when one of its two reads of the code host fails.
-Before it writes the tag, it asks for a token with the key of the adapter's
-app that the factory is about to get, and lets the factory read the list of
-the releases with its own `tehas update --check`. The command says why and
-that it changed nothing, and the factory is as it was. Take the cause away,
+As the factory's user, stop its units and put the copy back as "Backups and
+restore" in the factory's manual says, as far as `tehas state check`, and leave
+the units stopped. On the way to 2.1 tehas prints steps for root too: do them
+first as well. Commit the changed tag in the factory's `factory.toml`, then run
+the same command of industry again, in place of the `tehas update --to` that
+tehas names. It starts the factory's timers, and the MCP server of a factory in
+`[workshop] factories`. On any other that uses the server, start
+`tehas-mcp.service` after it.
+
+On the way to 2.1 it stops before its drain when one of its two reads of the code
+host fails. Before it writes the tag, it asks for a token with the key of the
+adapter's app that the factory is about to get, and lets the factory read the
+list of the releases with its own `tehas update --check`. The command says why
+and that it changed nothing, and the factory is as it was. Take the cause away,
 then run the command again.
 
 When it stopped later, the tag stands in the factory's `factory.toml` and the
 factory is drained. The factory's own `tehas update` reads the code host once
 more after the drain, so this can still happen when the code host stops
-answering in between. Leave the factory drained: the settings of one that ran
-behind the gateway no longer name it by then, and undrained it would start
-work it cannot do. Commit the changed tag, then run the same command again,
+answering in between. Leave the factory drained: on the way to 2.1 the settings of
+one that ran behind the gateway no longer name it by then, and undrained it would
+start work it cannot do. Commit the changed tag, then run the same command again,
 with the same `--tag`: without it the command may take the newest release,
 which is the way up again.
 
-To stay on 2.2 instead, while the factory still runs it, put the `tag` in its
-`factory.toml` back to the 2.2 release it runs, commit that, and wait for a
-settings pull that ends well. Then run `sudo industry factory upgrade
-<project> --tag <that release>`: the factory comes up again on 2.2, and the
-drain that the way back left is cleared. If you took `adapter_client_cert` and
-`adapter_client_key` out for the way back, leave them out: the factory then
-comes up on the key of the adapter's app. Go on with step 3 of "Taking a
-factory off the gateway". Where the upgrade says `already at` and the release,
-do step 2 there first.
+To stay on the newer release instead, while the factory still runs it and before
+you put a copy of the store back, put the `tag` in its `factory.toml` back to the
+release it runs, commit that, and wait for a settings pull that ends well. Then
+run `sudo industry factory upgrade <project> --tag <that release>`: the factory
+comes up again on it, and the drain that the way back left is cleared. If you
+took `adapter_client_cert` and `adapter_client_key` out for the way back to 2.1,
+leave them out: the factory then comes up on the key of the adapter's app. Go on
+with step 3 of "Taking a factory off the gateway". Where the upgrade says
+`already at` and the release, do step 2 there first.
 
 When a wrong setting in the factory's `instance.env` stopped it, put the line
 right in the settings first. The next run brings it to the machine if tehas
@@ -2704,7 +2841,7 @@ as where the line is not there or begins with `export`:
 sudo incus exec <project> -- runuser -u tehas -- grep -E '^(export +)?<NAME>=' /home/tehas/.config/tehas/instance/instance.env
 ```
 
-It stops with 78 while the factory's `instance.env` says
+On the way to 2.1 it stops with 78 while the factory's `instance.env` says
 `TEHAS_UPDATE_FROM=git`: such a factory updates from its platform checkout
 and takes no release. Take the line out and commit that.
 
@@ -3424,7 +3561,9 @@ and no session starts until it has one again.
 `the chat of <factory> cannot start` with a sentence on `ProtectProc=` behind it
 is what that factory's agent answered: the sentence says what to do. With only
 the command behind it, nothing listens for that factory's sessions: a
-`workshop create` stopped between the fence and the sockets. Run it again.
+`workshop create` stopped between the fence and the sockets, or the socket was
+stopped later. Run it again: where all else is applied, it starts that socket
+alone.
 
 Where `workshop create` stops each time at `take its part of the memory of
 before`, the lines before say which `memory.db` does not read. On the first run
@@ -4116,6 +4255,31 @@ is on for with the one dashboard origin that may frame its pages. No secret
 is in it. A second run that would write the same files and program into a
 running unit writes nothing.
 
+`annex apply` starts Obeya and asks for its answer for about 30 seconds. When
+none has come by then, it goes by the process it started:
+
+- It still runs, under its sandbox: Obeya is still starting. The command writes
+  Obeya's name, takes away the secrets the settings dropped, and puts Obeya's
+  view into the workshop, as it does for an Obeya that answers. It ends with 1
+  and says that people see no Obeya yet. Obeya opens by itself as soon as it
+  answers. Do not run the command again meanwhile: it has recorded nothing as
+  applied, so it would start Obeya from the beginning. Obeya's log has no line
+  for its first answer, so ask its port on the host, with the command that the
+  last line names; any number but `000` is an answer:
+
+  ```
+  curl -sS -m 5 -o /dev/null -w '%{http_code}\n' http://<Obeya's address>:<port>/
+  ```
+
+- It has ended, also when systemd has started it again since: the view stays out
+  of the workshop and people have no Obeya. When no process of it runs by then,
+  its unit is turned off, and does not start at boot either. The command ends
+  with 1 and says so. Look at the log, then run the command again:
+
+  ```
+  sudo incus exec obeya -- journalctl -u tehas-obeya.service
+  ```
+
 `annex apply` asks the running workshop which
 factories it serves Obeya for (`GET /annex/obeya/serves`, with Obeya's name
 and key), names
@@ -4127,6 +4291,51 @@ left as it is.
 
 Obeya never holds the App's key or a tracker token. It acts as each person
 through the workshop's `/annex/obeya/*` routes.
+
+### Obeya's key
+
+On a host with `names`, `workshop create`, and with it an upgrade, makes
+`INDUSTRY_ANNEX_OBEYA_KEY` anew where the second line of
+`/etc/caddy/industry-workshop.word` is not the mark
+`# Obeya's key: made anew by 2.3.`. It does so once, where the settings have
+`[annex.obeya]` and Obeya's container is there, also for a key that somebody set
+by hand, and says so by the key's name:
+
+1. Caddy has started with the files of this release.
+2. The new key is written into industry's secrets, in `industry.env` and in
+   `millwright.env`, each where it was set, and the workshop starts with it.
+3. The mark is written. From then on no run makes another key.
+4. Obeya gets the key and is started again, where it runs and answers.
+
+If you delete that file, the next `workshop create` makes the key anew as well.
+
+Obeya that is stopped, or still in its first start, is left as it is. Until it has
+the key it and the workshop refuse each other, each `workshop create` tries again
+and exits 1, and `sudo industry doctor` says it too. This gives it the key:
+
+```sh
+sudo industry annex apply obeya
+```
+
+`/etc/industry/obeya-key` is a digest of the key that Obeya last started with.
+Until it has started with another, the word `anew` stands there from the moment
+a `workshop create` makes that one, or `giving` from the moment a run, `annex
+apply obeya` too, begins to give it. On a host without `names` neither
+`workshop create` nor `doctor` looks at the key, but where `anew` stands there,
+as when the `names` were taken out before Obeya had its new key. After a run
+that ended in between, the next `workshop create` starts Obeya again with the
+key. Where nothing says which key it started with, `doctor` says that this is
+not known, with the same command. With Obeya on for no factory no run fails for
+its key: while its process still runs, the run and `doctor` say that `annex
+apply obeya` turns it off.
+
+If you keep industry's secrets in a store of your own, take the new key into
+it: an old copy laid back brings the old key back, and so does the
+`<layer>.previous` that an earlier change of the secrets left beside a layer,
+which may hold it. A `workshop create` with `--secrets` of a folder of your own
+changes no key there, and says so. Do not run `secrets set` of this key beside
+a `workshop create`: the last to write wins, and the next `workshop create`
+gives that key to both.
 
 ### vipune and its model
 
@@ -4290,7 +4499,9 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    sudo industry annex apply obeya
    ```
 
-   It must end with 0. If it says that the workshop could not be asked,
+   It must end with 0. If it says that Obeya is still starting, do not run it
+   again before Obeya answers: its last line says how to see that. If it says
+   that the workshop could not be asked,
    Obeya is installed but the workshop is not running: read
    `sudo incus exec workshop -- journalctl -u industry-workshop`, fix what
    it says, and run this command again.

@@ -222,6 +222,11 @@ fn key(n: u64) -> Result<TicketKey, String> {
         .ok_or_else(|| format!("#{n} is no issue number"))
 }
 
+/// What the model reads in place of a comment's words that may be another's
+/// than its writer's ([`facts::words_of_another`]). `prompt.md` says what it
+/// means.
+const LEFT_OUT: &str = "[left out: edited by another account]";
+
 /// What one issue gives the model.
 fn input(
     site: &Arc<dyn Site>,
@@ -247,11 +252,16 @@ fn input(
     let comments: Vec<Value> = all[start..]
         .iter()
         .map(|c| {
+            let text = if facts::words_of_another(c, f) {
+                LEFT_OUT.to_owned()
+            } else {
+                cut(&c.body, 3000)
+            };
             json!({
                 "id": c.id.as_str(),
                 "by": facts::login(c.author.as_ref()),
                 "at": facts::iso(c.created),
-                "text": cut(&c.body, 3000),
+                "text": text,
             })
         })
         .collect();

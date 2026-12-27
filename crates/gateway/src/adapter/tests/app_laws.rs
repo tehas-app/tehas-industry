@@ -212,17 +212,18 @@ async fn the_app_answer_names_the_release_and_the_checksum_of_its_list() {
 /// The adapter host's own reader takes the answer with the release in it as
 /// it takes the sample of the ports, which has none: the same facts, member
 /// for member, and beside them that the gateway knows the words of the
-/// containers' calls.
+/// containers' calls, and the release it names with the sum of its list.
 #[tokio::test]
 async fn the_hosts_reader_takes_the_answer_that_names_a_release() {
-    use tehas_ports::{APP_ANSWER, read_app};
+    use tehas_ports::{APP_ANSWER, Knows, read_app};
     let (_sup, run) = shipped_over(Goes::Sample).await;
     let got = send_a(&run, &app_ask("req-a", FAR)).await;
-    assert!(read(&got).adapter.is_some(), "{got}");
+    let named = read(&got).adapter.expect("the answer names a release");
     let whole = read_app(body_of(&got).as_bytes(), "acme/web").expect("the host reads it");
     let mut sample = read_app(APP_ANSWER.as_bytes(), "acme/web").expect("the sample");
     assert!(!sample.container_words, "the sample names no release");
     sample.container_words = true;
+    sample.knows = Some(Knows::new(named.release, named.operations));
     assert_eq!(whole, sample);
 }
 

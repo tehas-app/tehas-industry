@@ -12,7 +12,7 @@ use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
 use industry_host::upgrade;
 use industry_host::{GithubOptions, GithubStop, On, RealClock};
-use industry_host::{HostRunner, Needs, Never, Terminal};
+use industry_host::{HostRunner, KeysBefore, Needs, Never, Terminal};
 use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
 use provision::layout::Loaded;
@@ -43,7 +43,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   it asks nothing and says what it waits for. Safe to run
                   again. --dump prints the answers it keeps. --units-only
                   writes only the units, from the current settings, and
-                  has systemd read them when one changed
+                  has systemd read them when one changed; with names and
+                  no workshop it also mends the log in Caddy's file
   bootstrap       from a laptop: download the release for the host, check
                   its signature, copy it over ssh and run init there,
                   asking here
@@ -1121,6 +1122,7 @@ fn check_rewritten(
         Ok(loaded) => {
             let s = &loaded.settings;
             later.extend(s.notes.iter().cloned());
+            later.extend(provision::lifecycle::unknown(s));
             let mut refused = provision::lifecycle::unsupported(s);
             refused.extend(provision::lifecycle::unset_required(s));
             refused.extend(service_containers::annex_refused(s));
@@ -1336,17 +1338,23 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
     let mut args = vec![
         format!("--setenv=INDUSTRY_BY={}", provision::who(by.as_deref())),
         format!("--unit={unit}"),
-        format!("--property=TimeoutStopSec={}", attended::END_FOR),
+        format!("--property=TimeoutStopSec={}", attended::end_for()),
     ];
     args.extend(elevate(&l, &dir, rest));
     let mut client = std::process::Command::new("systemd-run");
     client.args(args);
-    let (code, line) = attended::told(
-        attended::attend(client, &|| creds::stop_unit(&unit), &say),
-        &unit,
-        rest,
+    let before = KeysBefore::of(&System, &l, &dir, rest);
+    let how = attended::attend(client, &|| creds::stop_unit(&unit), &say);
+    // Where its unit goes on, there is nothing to say of the keys yet.
+    let ended = matches!(
+        how,
+        Ok(attended::Attended::Ended(Some(_)) | attended::Attended::Cut(Some(_)))
     );
+    let (code, line) = attended::told(how, &unit, rest);
     line.iter().for_each(|l| say(l));
+    if let Some(before) = before.filter(|_| ended) {
+        before.told(&System, &l, code != 0, &mut say);
+    }
     Some(ExitCode::from(code))
 }
 
@@ -1833,6 +1841,84 @@ mod tests {
                 assert!(words.lines().any(|w| w == word), "{word}: {words}");
             }
             assert!(l.factory_lock("acme-web").exists());
+        }
+    }
+
+    /// A key that changes between the start of the command's unit and its end is
+    /// named after the unit's own words, and the code stays the unit's. Where the
+    /// client was killed the unit goes on, and nothing is said of a key yet. Where
+    /// the secrets do not read before, the unit runs all the same.
+    #[test]
+    fn a_key_changed_while_its_unit_runs_is_named() {
+        const AT: &str = "CHANGED_AT";
+        if let Some(at) = std::env::var_os(AT) {
+            HOST.with(|h| *h.borrow_mut() = Some(Layout::under(Path::new(&at))));
+            eprintln!("{:?}", main(&args(&["factory", "upgrade", "acme-web"])));
+            return;
+        }
+        // An interrupt, and the unit asked to end puts back what it pushed.
+        let cut = "kill -INT $PPID; n=0; until [ -e stop ] || [ $n -ge 200 ]; do n=$((n+1)); \
+                   sleep 0.05; done; exit 143";
+        let changed = Some("changed while this ran: GH_X");
+        let unseen = Some("could not see whether a key changed while this ran: cannot decrypt");
+        for (reads, ends, code, tells) in [
+            (true, "exit 0", 0, changed),
+            (true, "exit 75", 75, changed),
+            (true, cut, 1, changed),
+            (true, "kill -9 $$", 1, None),
+            (false, "exit 0", 0, unseen),
+            (false, "exit 75", 75, unseen),
+        ] {
+            let root = testing::TestDir::new("industry-changed");
+            let l = Layout::under(&root);
+            example(&l);
+            let asked = provision::layout::Answers {
+                settings_url: "git@github.com:example-org/settings.git".to_owned(),
+                settings_dir: None,
+                names: None,
+            };
+            provision::layout::save(&l, &asked).unwrap();
+            std::fs::create_dir_all(l.credstore()).unwrap();
+            let layer = l.credstore().join("industry.env");
+            std::fs::write(&layer, "GH_X=value-0\n").unwrap();
+            if reads {
+                std::fs::write(root.join("reads"), "").unwrap();
+            }
+            let bin = root.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let stops = creds::stop_unit("").get_program().to_owned();
+            for (name, does) in [
+                (stops.to_str().unwrap(), "echo > stop".to_owned()),
+                (
+                    "systemd-run",
+                    format!(
+                        "echo GH_X=value-1 > '{}'\necho > reads\necho the words of the unit >&2\n{ends}",
+                        layer.display()
+                    ),
+                ),
+                // `decrypt FILE -`, of a file that is not sealed.
+                ("systemd-creds", "[ -e reads ] && cat \"$2\"".to_owned()),
+            ] {
+                let script = format!("#!/bin/sh\ncd '{}'\n{does}\n", root.display());
+                std::fs::write(bin.join(name), script).unwrap();
+                let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+                std::fs::set_permissions(bin.join(name), mode).unwrap();
+            }
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("host::cli::tests::a_key_changed_while_its_unit_runs_is_named")
+                .env(AT, root.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&ran.stderr);
+            let ended = format!("{:?}", Some(ExitCode::from(code)));
+            assert!(err.contains(&ended), "{ends}: {ended}: {err}");
+            let named = tells.map(|says| err.find(says).expect(says));
+            assert!(tells.is_some() || !err.contains("while this ran"), "{err}");
+            let words = err.find("the words of the unit").unwrap();
+            assert!(named.is_none_or(|at| words < at), "{ends}: {err}");
+            assert!(!err.contains("value-"), "{ends}: {err}");
         }
     }
 

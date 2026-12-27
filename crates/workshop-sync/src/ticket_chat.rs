@@ -159,8 +159,12 @@ impl Setup {
     /// written in, as GitHub's own labels are matched to it.
     pub fn takes_from(&self, login: &str) -> bool {
         let app = &*self.machine.millwright;
-        let mut takes = self.markers.iter().map(String::as_str).chain([app]);
-        !login.is_empty() && takes.any(|m| m.eq_ignore_ascii_case(login))
+        self.is_labeller(login) || !login.is_empty() && app.eq_ignore_ascii_case(login)
+    }
+
+    /// Whether `login` is one of `markers`, in any case.
+    pub fn is_labeller(&self, login: &str) -> bool {
+        !login.is_empty() && self.markers.iter().any(|m| m.eq_ignore_ascii_case(login))
     }
 }
 
@@ -256,18 +260,14 @@ impl Cut {
     /// Whether the cut's note is on `item`: by its id when GitHub gave one,
     /// or a comment posted since the press began (give or take
     /// [`CLOCKS_APART`]) with the same text and markers: all a note whose
-    /// answer was lost leaves. Either way it is `who`'s: where the number of
-    /// its author and that of `who` are both there and not empty, they
-    /// decide. Else the kept id does, and without one the login.
+    /// answer was lost leaves. Either way it is `who`'s, by the numbers
+    /// ([`by_number`]). Else the kept id decides, and without one the login.
+    // The sign-in's number and those of `board.work_item`'s comments are of
+    // one form; those of `tickets.notes` are not until
+    // tehas-app/tehas-plugin-github#401 is done.
     pub fn noted(&self, item: &WorkItem, who: Whose<'_>) -> bool {
         let theirs = |by: Option<&Account>, kept: bool| {
-            let number = by.and_then(|a| a.id.as_ref()).map(AccountId::as_str);
-            match number.filter(|n| !n.is_empty() && !who.account.is_empty()) {
-                Some(n) => n == who.account,
-                None => {
-                    kept || by.is_some_and(|a| a.login.as_str().eq_ignore_ascii_case(who.login))
-                }
-            }
+            by_number(by, who).unwrap_or_else(|| kept || by_login(by, who))
         };
         item.ticket_comments().items.iter().any(|c| {
             let kept = self.posted.as_deref() == Some(c.id.as_str());
@@ -298,6 +298,19 @@ impl Cut {
     pub fn stale(&self, now: i64) -> bool {
         now - self.at >= PENDING_STALE
     }
+}
+
+/// Whether `by` is the account of `who`, where the numbers of both are there
+/// and not empty: then they decide. None where one is missing.
+pub fn by_number(by: Option<&Account>, who: Whose<'_>) -> Option<bool> {
+    let number = by.and_then(|a| a.id.as_ref()).map(AccountId::as_str);
+    let number = number.filter(|n| !n.is_empty() && !who.account.is_empty());
+    number.map(|n| n == who.account)
+}
+
+/// Whether `by` has the login of `who`: what decides without the numbers.
+pub fn by_login(by: Option<&Account>, who: Whose<'_>) -> bool {
+    login(by).is_some_and(|l| l.eq_ignore_ascii_case(who.login))
 }
 
 /// The ticket's state as the page shows it, from the ticket as the board

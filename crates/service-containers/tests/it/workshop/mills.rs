@@ -1397,6 +1397,134 @@ fn a_run_that_writes_nothing_says_nothing_of_a_stopped_workshop() {
     assert_eq!(why.contains("the workshop is stopped"), on, "{why}");
 }
 
+const APPLIED_LINE: &str = "workshop's files, programs and skills: already applied";
+
+/// `mill`'s socket answers `exit` to whether it listens.
+fn listening(f: &Fake, mill: &Mill, exit: i32) {
+    let ask = format!(
+        "systemctl is-active --quiet industry-agent-{}.socket",
+        mill.id
+    );
+    f.answer(&[&ask], exit, "");
+}
+
+/// The steps of a run, but the question whether the program's user is apart.
+fn steps_of(f: &Fake) -> Vec<String> {
+    let mut ran = f.ran();
+    ran.retain(|l| !l.contains(" apart "));
+    ran
+}
+
+/// A factory's socket that does not listen is started by a run that finds the
+/// files applied, and the run names the factory. Nothing else is written,
+/// stopped or started: the workshop and the other factory's sessions go on.
+#[test]
+fn a_socket_that_does_not_listen_is_started_alone() {
+    use service_containers::workshop::ServedBy;
+    for by in [ServedBy::Program, ServedBy::Workshop] {
+        for mill in &MILLS {
+            let w = rows_world();
+            let before = with_users(first(&w));
+            crate::program::run_served_by(by, &before, &w).unwrap();
+            let f = with_users(next(&before, &w));
+            listening(&f, mill, 3);
+            let said = crate::program::run_served_by(by, &f, &w).unwrap();
+            let line = format!(
+                "the chat of {} does not listen for its sessions: its socket is started",
+                mill.factory
+            );
+            let of_chats: Vec<&String> = said
+                .iter()
+                .filter(|l| l.contains("does not listen"))
+                .collect();
+            assert_eq!(of_chats, [&line], "{said:#?}");
+            assert!(said.iter().any(|l| l == APPLIED_LINE), "{said:#?}");
+            let starts = ["enable", "restart"].map(|verb| {
+                format!(
+                    "exec workshop: systemctl {verb} industry-agent-{}.socket",
+                    mill.id
+                )
+            });
+            assert_eq!(steps_of(&f), starts, "{said:#?}");
+        }
+    }
+}
+
+/// A socket whose unit is not there cannot be started: everything is applied
+/// again, which writes the unit.
+#[test]
+fn a_socket_whose_unit_is_gone_is_written_again() {
+    let w = rows_world();
+    let before = with_users(first(&w));
+    run(&before, &w).unwrap();
+    written_on_the_host(&before, &w);
+    let unit = format!("{UNITS}/industry-agent-{}.socket", MILLS[1].id);
+    let f = with_users(super::rows::after_without(&before, &w, &unit));
+    listening(&f, &MILLS[1], 4);
+    let said = run(&f, &w).unwrap();
+    let line = "the chat of acme-api does not listen for its sessions: a unit is not there, so \
+                all is applied again";
+    assert!(said.iter().any(|l| l == line), "{said:#?}");
+    assert!(!said.iter().any(|l| l == APPLIED_LINE), "{said:#?}");
+    lines(&f, &unit);
+    let ran = f.ran();
+    let listens = format!("systemctl restart industry-agent-{}.socket", MILLS[1].id);
+    let at = |what: &str| ran.iter().filter(|l| l.contains(what)).count();
+    assert_eq!((at(&listens), at(STARTS)), (1, 1), "{ran:#?}");
+}
+
+/// A factory that the chat does not show has no socket, and that makes no run
+/// apply again: one that is out of the chat's list, and one that is out of the
+/// settings.
+#[test]
+fn a_factory_without_a_chat_makes_no_run_apply_again() {
+    for leaves_the_settings in [false, true] {
+        let w = rows_world();
+        let mut before = with_users(first(&w));
+        run(&before, &w).unwrap();
+        written_on_the_host(&before, &w);
+        shown(&w, &["acme-web"]);
+        if leaves_the_settings {
+            std::fs::remove_dir_all(w.repo.join("factories/acme-api")).unwrap();
+        }
+        for applies in [true, false, false] {
+            let f = with_users(after(&before, &w));
+            listening(&f, &MILLS[1], 3);
+            f.answer(&["is-active --quiet industry-agent.socket"], 4, "");
+            let said = run(&f, &w).unwrap();
+            let of_chats = said.iter().filter(|l| l.contains("does not listen"));
+            assert_eq!(of_chats.count(), 0, "{said:#?}");
+            assert_eq!(
+                said.iter().any(|l| l == APPLIED_LINE),
+                !applies,
+                "{said:#?}"
+            );
+            if applies {
+                before = f;
+            } else {
+                assert_eq!(steps_of(&f), [""; 0], "{said:#?}");
+            }
+        }
+    }
+}
+
+/// Where systemd does not say whether a socket listens, the run stops with the
+/// factory's name before any step, and does not say that all is applied.
+#[test]
+fn a_socket_that_is_not_known_to_listen_stops_the_run() {
+    let w = rows_world();
+    let before = with_users(first(&w));
+    run(&before, &w).unwrap();
+    let f = with_users(next(&before, &w));
+    listening(&f, &MILLS[1], 1);
+    let Err(Stop::Failed(why)) = run(&f, &w) else {
+        panic!("the run went on: {:#?}", f.ran());
+    };
+    let begins = "whether the chat of acme-api listens for its sessions is not known: ";
+    assert!(why.starts_with(begins), "{why}");
+    assert_eq!(steps_of(&f), [""; 0]);
+}
+
 /// Which keys are to be renewed is kept before the first of the steps, also
 /// where the names change in the middle of them: wherever such a run stops, the
 /// next one and the doctor have it.

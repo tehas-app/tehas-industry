@@ -616,6 +616,21 @@ fn listens<R: Runner>(r: &R, user: &str) -> Built<bool> {
     }
 }
 
+/// Those of `mills` for whose sessions nothing listens.
+pub(super) fn deaf<R: Runner>(r: &R, mills: &[Mill]) -> Built<Vec<Mill>> {
+    let mut out = Vec::new();
+    for mill in mills {
+        let listens = listens(r, &mill.user()).map_err(|why| {
+            let factory = &mill.factory;
+            format!("whether the chat of {factory} listens for its sessions is not known: {why}")
+        })?;
+        if !listens {
+            out.push(mill.clone());
+        }
+    }
+    Ok(out)
+}
+
 /// Each factory's part of the memory of before, while no session runs. Asked
 /// at every run: after a way back to an earlier release it adds the holds that
 /// were set there.

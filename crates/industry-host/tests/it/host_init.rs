@@ -66,7 +66,7 @@ fn with_servers(settings: &Path) {
 
 /// A host that is already right: Incus, the user, the bridge, the secrets,
 /// the settings checkout, units running.
-fn ready() -> (testing::TestDir, Layout, Host) {
+pub fn ready() -> (testing::TestDir, Layout, Host) {
     let r = root();
     let l = Layout::under(&r);
     copy(
@@ -230,6 +230,144 @@ fn what_an_upgrade_runs_asks_for_no_lock_of_its() {
     doctor(&h, &l, &s, &mut quiet()).unwrap();
 }
 
+/// A host with names and no [workshop]: what an upgrade and each pull run
+/// writes Caddy's names again where its log has more of a call than it is to
+/// have, starts Caddy once for it, and again only where that start failed. It
+/// asks for no lock of an upgrade's. The doctor says of such a log what writes
+/// the file.
+#[test]
+fn units_only_writes_caddys_log_where_there_is_no_workshop() {
+    const RESTART: &str = "systemctl restart caddy";
+    const LEFT_OUT: &str = "request>headers delete";
+    let (_r, l, h) = ready();
+    let mut a = answers();
+    a.names = Some("tehas".to_owned());
+    run(&h, &l, None, Some(a.clone()), &mut Never, &mut quiet()).unwrap();
+    let at = l.root.join("etc/caddy/Caddyfile");
+    let whole = std::fs::read_to_string(&at).unwrap();
+    let from = whole.find("    log {\n").expect("the log");
+    let to = from + whole[from..].find("\n    }\n").unwrap() + "\n    }\n".len();
+    let older = format!("{}{}", &whole[..from], &whole[to..]);
+    let s = settings::load(&l.settings()).unwrap();
+    assert!(s.workshop.is_none() && !older.contains(LEFT_OUT));
+    let of_the_log = || {
+        let mut said = Vec::new();
+        doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+        said.retain(|x| x.contains("has a log that does not leave out"));
+        said
+    };
+    let restarts = || {
+        let calls = h.calls.borrow();
+        calls.iter().filter(|c| c.starts_with(RESTART)).count()
+    };
+    let locks = l.names_lock();
+    let take = |name: &str| {
+        files::Lock::new()
+            .take(&locks.with_file_name(name))
+            .unwrap()
+    };
+    let _held = ["industry-upgrade.lock", "industry-upgrade-folder.lock"].map(take);
+    let units = || units_only(&h, &l, None, &mut quiet());
+    assert_eq!(of_the_log(), [""; 0]);
+
+    // As a release leaves it that has no record of Caddy's start.
+    std::fs::write(&at, &older).unwrap();
+    std::fs::remove_file(l.caddy_started()).unwrap();
+    let said = of_the_log();
+    assert!(
+        said.len() == 1 && said[0].ends_with("This puts it right: sudo industry init"),
+        "{said:?}"
+    );
+    h.calls.borrow_mut().clear();
+    units().unwrap();
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), whole, "the names");
+    assert_eq!(restarts(), 1);
+    assert_eq!(of_the_log(), [""; 0]);
+    units().unwrap();
+    assert_eq!(restarts(), 1, "the next one starts nothing");
+
+    // Caddy did not start: the run says so, and the next one starts it.
+    std::fs::write(&at, &older).unwrap();
+    h.answer(RESTART, 1, "");
+    let why = units().unwrap_err();
+    assert!(matches!(&why, Stop::Failed(e) if e.contains("journalctl -u caddy")));
+    h.answer(RESTART, 0, "");
+    units().unwrap();
+    assert_eq!(restarts(), 3);
+    units().unwrap();
+    assert_eq!(restarts(), 3);
+
+    // A file that is not industry's, and a host without names, stay.
+    let own = format!("# by hand\n{older}");
+    std::fs::write(&at, &own).unwrap();
+    units().unwrap();
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), own);
+    std::fs::write(&at, &older).unwrap();
+    save(&l, &answers()).unwrap();
+    units().unwrap();
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), older);
+    assert_eq!(restarts(), 3);
+}
+
+/// The Caddyfile as v2.2.3 wrote it, on a host with names, a gateway people
+/// call and no [workshop]: what an upgrade runs writes the file of this
+/// release, whose gateway's site ends a call when its caller leaves.
+#[test]
+fn units_only_writes_the_gateways_site_anew_over_the_file_of_2_2_3() {
+    const FLUSH: &str = "        flush_interval -1\n";
+    let (_r, l, h) = ready();
+    let mut a = answers();
+    a.names = Some("tehas".to_owned());
+    run(&h, &l, None, Some(a), &mut Never, &mut quiet()).unwrap();
+    let person = "[[developer]]\nname = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n";
+    add(&l, "industry.toml", person);
+    let at = l.root.join("etc/caddy/Caddyfile");
+    let units = || {
+        std::fs::remove_file(l.caddy_started()).unwrap();
+        units_only(&h, &l, None, &mut quiet()).unwrap();
+    };
+    units();
+    let whole = std::fs::read_to_string(&at).unwrap();
+    let from = whole.find("    log {\n").expect("the log");
+    let to = from + whole[from..].find("\n    }\n").unwrap() + "\n    }\n".len();
+    let site = whole.find("\nhttp://gateway.").expect("the gateway's site");
+    let opens = "reverse_proxy ";
+    let line = site + whole[site..].find(opens).unwrap();
+    let line = line + whole[line..].find('\n').unwrap() + 1;
+    let older = format!(
+        "{}{}{FLUSH}{}",
+        &whole[..from],
+        &whole[to..line],
+        &whole[line..]
+    );
+    assert!(!whole.contains("flush_interval"), "{whole}");
+    std::fs::write(&at, &older).unwrap();
+    units();
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), whole);
+}
+
+/// With a [workshop] its `create` writes the names, which gives the word too.
+#[test]
+fn units_only_leaves_the_names_to_the_workshops_create() {
+    let (_r, l, h) = ready();
+    let mut a = answers();
+    a.names = Some("tehas".to_owned());
+    save(&l, &a).unwrap();
+    let toml = "[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+        model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+    add(&l, "industry.toml", toml);
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), env).unwrap();
+    let at = l.root.join("etc/caddy/Caddyfile");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let older = "# Written by industry init: names\n{\n    admin off\n}\n";
+    std::fs::write(&at, older).unwrap();
+    let _create = service_containers::workshop::alone(&l, "upgrade").unwrap();
+    units_only(&h, &l, None, &mut quiet()).unwrap();
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), older);
+    assert_eq!(h.count("systemctl restart caddy"), 0);
+}
+
 /// A second factory in the settings, as a merge brings it: init makes its
 /// gateway key in the shared layer.
 fn merge_factory(l: &Layout) {
@@ -277,31 +415,42 @@ fn no_new_key_no_restart() {
     assert_eq!(h.count("systemctl try-restart"), 0);
 }
 
+/// The settings of `l` with a workshop whose chat reads the example's factory,
+/// and `h` with every secret that asks for: the layer's text.
+fn with_a_chat(l: &Layout, h: &Host) -> String {
+    crate::host_settings::with_workshop(l);
+    let layer = format!(
+        "{}INDUSTRY_GITHUB_CLIENT_ID=id-1\nINDUSTRY_GITHUB_CLIENT_SECRET=secret-1\n\
+         INDUSTRY_MCP_KEY_ACME_WEB=0123456789abcdef0123456789abcdef89ab\n",
+        with_own_key()
+    );
+    h.answer("systemd-creds decrypt", 0, &layer);
+    layer
+}
+
+/// `layer` without the MCP key of the factory, which the gateway does not read.
+fn without_mcp_key(layer: &str) -> String {
+    let kept = layer
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("INDUSTRY_MCP_KEY_"));
+    kept.collect()
+}
+
 #[test]
 fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
     let (_r, l, h) = ready();
-    // The example names the adapter listener, and a gateway with one reads
-    // the App's key; this law is about a gateway with none.
-    common::without_adapter_listener(&l.settings());
+    let had = with_a_chat(&l, &h);
     run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
-    h.answer(
-        "systemd-creds decrypt",
-        0,
-        &SECRETS.replace("INDUSTRY_GITHUB_APP_KEY=a\n", ""),
-    );
+    // The chat's key for the factory is not there: init makes it.
+    h.answer("systemd-creds decrypt", 0, &without_mcp_key(&had));
     h.calls.borrow_mut().clear();
-    let mut p = Script::default();
-    p.hidden.push_back("a-token".to_owned());
-    run(&h, &l, None, None, &mut p, &mut quiet()).unwrap();
-    assert!(h.ran("systemd-creds encrypt"), "the app key was written");
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+    assert!(h.ran("systemd-creds encrypt"), "the key was written");
     assert_eq!(h.count(GATEWAY_RESTART), 0);
-    assert_eq!(
-        h.count(LOOP_RESTART),
-        1,
-        "the loop reads the App's key, given once at its start"
-    );
+    assert_eq!(h.count(LOOP_RESTART), 1, "any change restarts the loop");
     assert_eq!(h.count("systemctl try-restart"), 1);
 
+    h.answer("systemd-creds decrypt", 0, &had);
     h.calls.borrow_mut().clear();
     run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count("systemctl try-restart"), 0, "once is enough");
@@ -337,6 +486,256 @@ fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
     h.calls.borrow_mut().clear();
     run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count(GATEWAY_RESTART), 0, "once is enough");
+}
+
+/// A host that init is done with, and nothing recorded since.
+fn settled() -> (testing::TestDir, Layout, Host) {
+    let (r, l, h) = ready();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    h.calls.borrow_mut().clear();
+    (r, l, h)
+}
+
+/// The names in industry's folder that begin as the two marks do, in order.
+fn marks(l: &Layout) -> Vec<String> {
+    let names = std::fs::read_dir(l.gateway_stale().parent().unwrap()).unwrap();
+    let mut names: Vec<String> = names
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("gateway-stale") || n.starts_with("loop-stale"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn no_marks() -> Vec<String> {
+    Vec::new()
+}
+
+/// The name an init gives the mark `mark` while it restarts the units.
+fn aside(mark: &Path) -> PathBuf {
+    let id = settings::secrets::random_id().unwrap();
+    PathBuf::from(format!("{}.taken-{id}", mark.display()))
+}
+
+/// How often the gateway and the loop were restarted since the last look.
+pub fn restarts(h: &Host) -> (usize, usize) {
+    let of = (h.count(GATEWAY_RESTART), h.count(LOOP_RESTART));
+    h.calls.borrow_mut().clear();
+    of
+}
+
+/// An init that finds the mark `mark`, while another run makes it again as
+/// `unit` is restarted: that one stays, and the next init restarts the units
+/// `again` times, the gateway's and the loop's.
+fn a_mark_made_meanwhile_stays(mark: fn(&Layout) -> PathBuf, unit: &str, again: (usize, usize)) {
+    let (_r, l, h) = settled();
+    let mark = mark(&l);
+    std::fs::write(&mark, "").unwrap();
+    let mut made = 0;
+    run(&h, &l, None, None, &mut Never, &mut |line: &str| {
+        if line.starts_with(&format!("restart {unit} ")) {
+            std::fs::write(&mark, "").unwrap();
+            made += 1;
+        }
+    })
+    .unwrap();
+    assert_eq!(made, 1, "the restart was not met");
+    assert_eq!(restarts(&h), again);
+    let name = mark.file_name().unwrap().to_str().unwrap();
+    assert_eq!(marks(&l), [name], "the mark made during the restart");
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(restarts(&h), again, "the next init restarts for it");
+    assert_eq!(marks(&l), no_marks());
+}
+
+#[test]
+fn a_gateway_mark_made_during_the_restart_is_for_the_next_init() {
+    a_mark_made_meanwhile_stays(Layout::gateway_stale, "industry-gateway.service", (1, 1));
+}
+
+#[test]
+fn a_loop_mark_made_during_the_restart_is_for_the_next_init() {
+    a_mark_made_meanwhile_stays(Layout::loop_stale, "industry-loop.service", (0, 1));
+}
+
+#[test]
+fn a_restart_that_fails_keeps_the_marks_for_the_next_init() {
+    for (marked, failing, again) in [
+        (
+            Layout::gateway_stale as fn(&Layout) -> PathBuf,
+            GATEWAY_RESTART,
+            (1, 1),
+        ),
+        (Layout::loop_stale, LOOP_RESTART, (0, 1)),
+    ] {
+        let (_r, l, h) = settled();
+        std::fs::write(marked(&l), "").unwrap();
+        h.answer(failing, 1, "");
+        match run(&h, &l, None, None, &mut Never, &mut quiet()) {
+            Err(Stop::Failed(why)) => assert!(why.starts_with("restart industry-"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            marks(&l).len(),
+            1,
+            "after {failing} failed: {:?}",
+            marks(&l)
+        );
+        h.answer(failing, 0, "");
+        restarts(&h);
+        run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert_eq!(restarts(&h), again, "the init after {failing} failed");
+        assert_eq!(marks(&l), no_marks());
+    }
+}
+
+#[test]
+fn a_mark_that_a_killed_init_took_restarts_the_units() {
+    for (marked, again) in [
+        (Layout::gateway_stale as fn(&Layout) -> PathBuf, (1, 1)),
+        (Layout::loop_stale, (0, 1)),
+    ] {
+        let (_r, l, h) = settled();
+        let left = aside(&marked(&l));
+        std::fs::write(&left, "").unwrap();
+        run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert_eq!(restarts(&h), again, "{} was left", left.display());
+        assert_eq!(marks(&l), no_marks());
+    }
+}
+
+/// One init restarts for both marks and leaves nothing of them; with no mark
+/// nothing is restarted. A file that only begins as a taken mark is a person's.
+#[test]
+fn an_init_leaves_nothing_of_the_marks_and_without_one_restarts_nothing() {
+    let (_r, l, h) = settled();
+    std::fs::write(l.gateway_stale(), "").unwrap();
+    std::fs::write(l.loop_stale(), "").unwrap();
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(restarts(&h), (1, 1));
+    assert_eq!(marks(&l), no_marks(), "what one init leaves");
+
+    let own = "gateway-stale.taken-by-hand";
+    std::fs::write(l.gateway_stale().with_file_name(own), "").unwrap();
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(restarts(&h), (0, 0), "no mark, no restart");
+    assert_eq!(marks(&l), [own], "a person's file");
+}
+
+/// A second init takes a mark of its own while the first restarts the units.
+/// Where its restart fails, the first does not remove what it took. Where it
+/// gets to its end, it restarted the units after both marks and removes both,
+/// which is no fault to the first.
+#[test]
+fn an_init_removes_no_mark_that_another_took_after_it() {
+    for fails in [true, false] {
+        let (_r, l, h) = settled();
+        std::fs::write(l.gateway_stale(), "").unwrap();
+        let mut first = no_marks();
+        let mut both = no_marks();
+        let done = run(&h, &l, None, None, &mut Never, &mut |line: &str| {
+            if !line.starts_with("restart industry-gateway.service ") {
+                return;
+            }
+            first = marks(&l);
+            std::fs::write(l.gateway_stale(), "").unwrap();
+            h.answer(GATEWAY_RESTART, i32::from(fails), "");
+            let second = run(&h, &l, None, None, &mut Never, &mut quiet());
+            h.answer(GATEWAY_RESTART, 0, "");
+            assert_eq!(second.is_err(), fails, "{second:?}");
+            both = marks(&l);
+        });
+        assert_eq!(done.unwrap(), Outcome::Done);
+        assert_eq!(first.len(), 1, "{first:?}");
+        if !fails {
+            assert_eq!(both, no_marks(), "the second restarted after both");
+            assert_eq!(marks(&l), no_marks());
+            continue;
+        }
+        assert_eq!(both.len(), 2, "{both:?}");
+        both.retain(|name| *name != first[0]);
+        assert_eq!(marks(&l), both, "what the second init took");
+        restarts(&h);
+        run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert_eq!(restarts(&h), (1, 1), "the next init restarts for it");
+        assert_eq!(marks(&l), no_marks());
+    }
+}
+
+/// Another init takes the marks of this one and removes them before the layer
+/// is written: this one has them again at its own end, and restarts the units
+/// that read what it changed.
+#[test]
+fn marks_taken_before_the_secrets_are_written_are_made_again() {
+    for gateways in [true, false] {
+        let (_r, l, h) = ready();
+        let had = with_a_chat(&l, &h);
+        run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
+        if gateways {
+            merge_factory(&l);
+        } else {
+            h.answer("systemd-creds decrypt", 0, &without_mcp_key(&had));
+        }
+        restarts(&h);
+        let made = if gateways {
+            vec![l.gateway_stale(), l.loop_stale()]
+        } else {
+            vec![l.loop_stale()]
+        };
+        h.does("systemd-creds encrypt", move || {
+            for mark in &made {
+                std::fs::remove_file(mark).expect("a mark from before the write");
+            }
+        });
+        run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert!(h.ran("systemd-creds encrypt"), "nothing was written");
+        let want = (usize::from(gateways), 1);
+        assert_eq!(restarts(&h), want, "a key of the gateway's: {gateways}");
+        assert_eq!(marks(&l), no_marks());
+    }
+}
+
+/// The marks go once the units are restarted, before the check: on a host whose
+/// check fails, each init after that restarts nothing.
+#[test]
+fn a_check_that_fails_leaves_no_mark() {
+    let (_r, l, h) = settled();
+    std::fs::write(l.gateway_stale(), "").unwrap();
+    std::fs::write(l.loop_stale(), "").unwrap();
+    h.port().reachable(&[gateway()]);
+    for want in [(1, 1), (0, 0)] {
+        match run(&h, &l, None, None, &mut Never, &mut quiet()) {
+            Err(Stop::Failed(why)) => assert!(why.contains("cannot reach"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(marks(&l), no_marks(), "after the check failed");
+        assert_eq!(restarts(&h), want);
+    }
+}
+
+/// The secrets are written and said to be, and the run stops on the mark that
+/// cannot be made after them.
+#[test]
+fn a_mark_that_cannot_be_made_after_the_write_stops_the_init() {
+    let (_r, l, h) = settled();
+    merge_factory(&l);
+    let mark = l.loop_stale();
+    h.does("systemd-creds encrypt", move || {
+        std::fs::remove_file(&mark).unwrap();
+        std::fs::create_dir(&mark).unwrap();
+    });
+    let mut said = Vec::new();
+    let done = run(&h, &l, None, None, &mut Never, &mut |line: &str| {
+        said.push(line.to_owned());
+    });
+    let why = format!("{:?}", done.expect_err("the mark was not made"));
+    let mark = l.loop_stale().display().to_string();
+    assert!(why.contains(&format!("{mark}: Is a directory")), "{why}");
+    assert!(
+        said.contains(&"the secrets: written".to_owned()),
+        "{said:?}"
+    );
+    assert_eq!(restarts(&h), (0, 0));
 }
 
 #[test]
@@ -2055,10 +2454,14 @@ fn a_stopped_run_says_it_was_stopped_and_how_to_continue() {
     use industry_host::creds::{factory_unit, killed_factory, stopped_factory, stopped_host};
     for op in ["create", "upgrade"] {
         let rest = [op, "acme", "--tag", "v9.0.0"].map(str::to_owned);
-        let again = format!("Run sudo industry factory {op} acme --tag v9.0.0 again");
+        let again = format!("sudo industry factory {op} acme --tag v9.0.0 again");
         let (stopped, killed) = (stopped_factory(&rest), killed_factory(&rest));
         assert!(stopped.contains("was stopped by a signal"), "{stopped}");
         assert!(stopped.contains("its lines above say"), "{stopped}");
+        // Those may name something to wait for first.
+        let last =
+            format!("Go on with what the last of them names; where it names nothing, run {again}");
+        assert!(stopped.ends_with(&last), "{stopped}");
         assert!(killed.contains("did not end in order"), "{killed}");
         assert!(killed.contains("may not be put back"), "{killed}");
         assert!(!killed.contains("stopped"), "{killed}");
@@ -2353,6 +2756,95 @@ fn init_opens_the_folders_of_the_program_that_stand_closed() {
             [0o700, 0o755, 0o755, 0o755],
             "{modes:?}, the program there: {there}"
         );
+    }
+}
+
+/// The gateway goes through `/etc/industry` and the folder of the rows file in
+/// it: `init` opens both where they stand closed. The folder above and all else
+/// in it, a key and the operator's folder too, keep their modes, and a link in
+/// its place is left alone. The run after a settings pull does the same.
+#[test]
+fn init_opens_the_way_to_the_rows_file_and_no_more() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |at: &std::path::Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o7777;
+    let set = |at: &std::path::Path, mode| {
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for linked in [false, true] {
+        let (_r, l, h) = new_host("v9.9.9");
+        let etc = l.root.join("etc");
+        let own = etc.join("industry");
+        if linked {
+            std::fs::create_dir_all(etc.join("elsewhere")).unwrap();
+            std::os::unix::fs::symlink("elsewhere", &own).unwrap();
+        }
+        let theirs = own.join("upstream/acme-web");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::create_dir_all(own.join("adapter")).unwrap();
+        let mut kept = vec![(etc.clone(), 0o700)];
+        for (at, closed) in [
+            (own.join("adapter/listener.key"), 0o640),
+            (own.join("adapter/key.pem"), 0o600),
+            (theirs.join("client.key"), 0o600),
+        ] {
+            std::fs::write(&at, "a key").unwrap();
+            kept.push((at, closed));
+        }
+        kept.push((theirs, 0o700));
+        kept.push((own.join("upstream"), 0o700));
+        for (at, closed) in &kept {
+            set(at, *closed);
+        }
+        for pull in [false, true] {
+            set(&own.join("adapter"), 0o700);
+            set(&own, 0o1700);
+            if pull {
+                units_only(&h, &l, Some(OWN), &mut quiet()).unwrap();
+            } else {
+                run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap();
+            }
+            let way = [mode(&own), mode(&own.join("adapter"))].map(|m| format!("{m:o}"));
+            let want = if linked { "1700" } else { "1755" };
+            assert_eq!(
+                way,
+                [want, "755"],
+                "the way in, a link: {linked}, a pull: {pull}"
+            );
+            for (at, closed) in &kept {
+                let now = mode(at);
+                assert_eq!(now, *closed, "{}: {now:o}, a link: {linked}", at.display());
+            }
+        }
+    }
+}
+
+/// `/etc/industry` given to a group is not opened to all: the gateway's own
+/// group gets in, and another's folder is left as it is.
+#[test]
+fn init_opens_a_folder_given_to_a_group_to_the_gateway_alone() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (_r, l, h) = new_host("v9.9.9");
+    let own = l.root.join("etc/industry");
+    std::fs::create_dir_all(&own).unwrap();
+    let mine = std::fs::metadata(&own).unwrap().gid();
+    let Some(group) = testing::second_group(mine) else {
+        return;
+    };
+    std::os::unix::fs::chown(&own, None, Some(group)).unwrap();
+    for (industry, had, want) in [
+        (group, 0o750, "750"),
+        (group, 0o700, "750"),
+        (group + 1, 0o700, "700"),
+        (group + 1, 0o750, "750"),
+    ] {
+        let line = format!("root:x:0:\nindustry:x:{industry}:\n");
+        std::fs::write(l.root.join("etc/group"), line).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(had)).unwrap();
+        run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap();
+        let now = std::fs::metadata(&own).unwrap();
+        let of = format!("{had:o}, the gateway's group: {}", industry == group);
+        assert_eq!(format!("{:o}", now.mode() & 0o7777), want, "{of}");
+        assert_eq!(now.gid(), group);
     }
 }
 
@@ -2727,6 +3219,148 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
     assert_eq!(kinds(&said), [false; 3], "{said:#?}");
     h.port().machine(&workshop, Presence::Stopped);
     assert_eq!(asked(ServedBy::Program), [false; 3], "it does not run");
+}
+
+/// On a host with names and no [workshop] what an upgrade runs writes Caddy's
+/// names, and makes no key, writes no word's file and no record of Obeya, and
+/// says nothing of it: also where a key and the container are left from before.
+#[test]
+fn without_a_workshop_an_upgrade_writes_the_names_and_nothing_of_obeyas_key() {
+    let (_r, l, h) = ready();
+    let mut a = answers();
+    a.names = Some("tehas".to_owned());
+    run(&h, &l, None, Some(a), &mut Never, &mut quiet()).unwrap();
+    let key = "INDUSTRY_ANNEX_OBEYA_KEY=left-key-0123456789abcdef0123456789abcdef\n";
+    h.answer("systemd-creds decrypt", 0, key);
+    for on in [provision::Service::Workshop, provision::Service::Obeya] {
+        h.port().machine(&Target::Service(on), Presence::Running);
+    }
+    std::fs::remove_file(l.caddy_started()).unwrap();
+    h.calls.borrow_mut().clear();
+    let calls = h.port().calls().len();
+    let mut said = Vec::new();
+    units_only(&h, &l, None, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    assert_eq!(h.count("systemctl restart caddy"), 1, "it writes the names");
+    assert_eq!(h.count("systemd-creds"), 0);
+    let s = settings::load(&l.settings()).unwrap();
+    assert!(s.workshop.is_none());
+    service_containers::first_annex_key(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    let done = doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    said.extend(done.err().unwrap_or_default());
+    let of_it = |x: &&String| x.to_lowercase().contains("obeya");
+    assert_eq!(said.iter().find(of_it), None);
+    assert!(!l.root.join("etc/caddy/industry-workshop.word").exists());
+    assert!(!l.root.join("etc/industry/obeya-key").exists());
+    let touched = h.port().calls().into_iter().skip(calls);
+    let writes = |c: &Call| matches!(c, Call::Put(..) | Call::Remove(..) | Call::RemoveFile(..));
+    assert_eq!(touched.filter(writes).count(), 0);
+}
+
+/// The doctor says it where Obeya goes by another key than industry's secrets
+/// have, in whichever layer the one that counts stands, and never a key. The
+/// check that an upgrade ends with does not: the upgrade gives it after that.
+#[test]
+fn the_doctor_says_that_obeya_goes_by_its_earlier_key() {
+    let (_r, l, h) = ready();
+    let mut a = answers();
+    a.names = Some("tehas".to_owned());
+    save(&l, &a).unwrap();
+    let toml = "[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+        model = \"qwen3.8-flash-next\"\npool = \"main\"\nannexes = [\"obeya\"]\n\
+        \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+        \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+    add(&l, "industry.toml", toml);
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), env).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    let word = l.root.join("etc/caddy/industry-workshop.word");
+    std::fs::create_dir_all(word.parent().unwrap()).unwrap();
+    let name = settings::view::annex::ANNEX_OBEYA_KEY;
+    let line = format!("header_up x-industry-caller-word {}\n", "ab".repeat(32));
+    let first = "# Caddy's log leaves this word out.\n";
+    let second = "# Obeya's key: made anew by 2.3.\n";
+    let key = |n: &str| format!("key-{n}-0123456789abcdef0123456789abcdef");
+    let has = |on: provision::Service, path: &str, text: String| {
+        let on = Target::Service(on);
+        h.port().machine(&on, Presence::Running);
+        let path = provision::GuestPath::new(path).unwrap();
+        h.port().file(&on, &path, text.as_bytes());
+    };
+    let theirs = format!("{}/{name}", service_containers::workshop::SECRETS);
+    let gives = |n: &str| {
+        has(
+            provision::Service::Workshop,
+            &theirs,
+            format!("{}\n", key(n)),
+        )
+    };
+    let obeyas = |n: &str| {
+        let text = format!("{name}={}\n", key(n));
+        has(provision::Service::Obeya, "/etc/tehas-obeya/key.env", text);
+    };
+    let layers = |shared: &str, own: Option<&str>| {
+        let text = |n: &str| format!("{name}={}\n", key(n));
+        h.answer("systemd-creds decrypt", 0, &text(shared));
+        h.answer_containing("/millwright.env -", 0, &own.map(text).unwrap_or_default());
+    };
+    let new = "Obeya's key is to be made new. This does it: sudo industry workshop create";
+    let earlier = "Obeya still goes by its earlier key, so it and the workshop refuse each \
+                   other. This gives it the new one: sudo industry annex apply obeya";
+    let create = "the workshop does not go by the key for Obeya that industry's secrets have. \
+                  This gives it to the workshop and to Obeya: sudo industry workshop create";
+    let says = |want: Option<&str>, what: &str| {
+        let mut said = Vec::new();
+        let done = doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+        assert!(
+            !said.iter().any(|x| x.contains("key-")),
+            "{what}: {said:#?}"
+        );
+        let failed = done.err().unwrap_or_default();
+        let of_it = |x: &&String| [new, earlier, create].contains(&x.as_str());
+        assert_eq!(
+            failed.iter().find(of_it),
+            None,
+            "{what}: it does not fail for it"
+        );
+        let told: Vec<&String> = said.iter().filter(of_it).collect();
+        assert_eq!(
+            told,
+            want.into_iter().collect::<Vec<_>>(),
+            "{what}: {said:#?}"
+        );
+        said.clear();
+        let _ = check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+        assert_eq!(said.iter().find(of_it), None, "{what}: an upgrade's check");
+    };
+    layers("one", None);
+    gives("one");
+    std::fs::write(&word, format!("{first}{line}")).unwrap();
+    says(None, "no container of Obeya");
+    obeyas("one");
+    says(Some(new), "no second line");
+    std::fs::write(&word, format!("{first}{second}{line}")).unwrap();
+    says(None, "one key");
+    obeyas("before");
+    says(Some(earlier), "Obeya has another");
+    layers("one", Some("two"));
+    says(Some(create), "millwright's layer counts");
+    gives("two");
+    says(Some(earlier), "and Obeya has another");
+    obeyas("two");
+    says(None, "one key, of millwright's layer");
+
+    // Without a workshop nothing is said of the key, whatever stands there.
+    let mut without = s.clone();
+    without.workshop = None;
+    obeyas("before");
+    for text in [format!("{first}{line}"), format!("{first}{second}{line}")] {
+        std::fs::write(&word, text).unwrap();
+        let mut said = Vec::new();
+        let done = doctor(&h, &l, &without, &mut |x: &str| said.push(x.to_owned()));
+        said.extend(done.err().unwrap_or_default());
+        let of_it = |x: &&String| [new, earlier, create].contains(&x.as_str());
+        assert_eq!(said.iter().find(of_it), None);
+    }
 }
 
 /// The doctor asks the workshop's fence as each user behind it, and fails

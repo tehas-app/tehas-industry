@@ -75,6 +75,7 @@ mod debug_output;
 mod fragments;
 mod framed;
 mod from_program;
+mod held;
 mod in_doubt;
 pub(crate) use framed::NoFrame;
 pub(crate) use from_program::{Call, LOOK_FIRST, Pressed, UNSURE};
@@ -563,7 +564,7 @@ impl Tickets {
 }
 
 /// Whose the presses of `person` are.
-fn whose(person: &auth::Person) -> Whose<'_> {
+pub(crate) fn whose(person: &auth::Person) -> Whose<'_> {
     Whose {
         login: &person.login,
         account: person.account(),
@@ -8184,6 +8185,53 @@ mod tests {
             let was = got.unwrap().unwrap().ticket.digest.title == "as it was";
             assert_eq!(was, kept, "{by}: the ticket");
         }
+    }
+
+    /// An older copy of a factory's status is not told as what it holds where
+    /// the read after it failed or had no place.
+    #[tokio::test]
+    async fn an_older_list_is_not_told_for_a_read_that_failed() {
+        let (f, d) = ("acme-web", testing::TestDir::new("workshop-held"));
+        let store = Arc::new(Store::open(&d.path().join("k.db")).unwrap());
+        let app = App::new(store, broadcast::channel(16).0, Vec::new());
+        let floor = Arc::new(Asked::default());
+        let places = Arc::<workshop_sync::Places>::default();
+        app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>, Arc::clone(&places));
+        let setup = TicketSetup {
+            factory: f.into(),
+            repo: "acme/acme-web".into(),
+            tickets: settings::Tickets::Managed,
+            markers: ["jules".to_owned()].into(),
+            machine: Default::default(),
+        };
+        app.keep_tickets(vec![setup], BTreeMap::new());
+        let jules = auth::Person::new("jules".into(), "made-up".into());
+        let status = json!({
+            "api": 1, "time": "2026-11-18T12:00:00Z", "age": 0, "stale": false,
+            "state": "pass", "reasons": [], "paused": {"local": false},
+            "limit": {"state": "none"}, "running": [], "held": [],
+        });
+        let status = factory_api::Status::parse(&status.to_string()).unwrap();
+        let mut taken = Vec::new();
+        for (ago, asked, read) in [(1, 0, true), (60, 1, false), (60, 1, false)] {
+            let entry = (now() - ago, Some(status.clone()));
+            lock(&app.board.floor_read).status.insert(f.into(), entry);
+            let got = app.held_json(f, &jules).await.into_body().collect().await;
+            let got: Value = serde_json::from_slice(&got.unwrap().to_bytes()).unwrap();
+            assert_eq!(
+                got["held"].is_array(),
+                read,
+                "{ago} s, {}: {got}",
+                taken.len()
+            );
+            assert_eq!(floor.0.load(Ordering::Relaxed), asked);
+            // The third time there is no place.
+            if asked == 1 {
+                let by = By::person(jules.counted_as());
+                taken.extend(std::iter::from_fn(|| places.take(&by, Some(f)).ok()));
+            }
+        }
+        assert!(!taken.is_empty());
     }
 
     /// A ticket the page's ask cannot read whole is read again with less,

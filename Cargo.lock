@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.3.0-beta.2"
+version = "2.3.0-beta.3"
 dependencies = [
  "chrono",
  "serde",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.3.0-beta.2"
+version = "2.3.0-beta.3"
 dependencies = [
  "base64",
  "chrono",
@@ -1943,7 +1943,7 @@ dependencies = [
 [[package]]
 name = "tehas-interface-a2ui"
 version = "0.1.0"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "serde",
  "serde_json",
@@ -1951,8 +1951,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-auth"
-version = "2.3.0-beta.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+version = "2.3.0-beta.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "axum",
  "base64",
@@ -1969,8 +1969,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-inside"
-version = "2.3.0-beta.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+version = "2.3.0-beta.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -1985,8 +1985,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-model"
-version = "2.3.0-beta.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+version = "2.3.0-beta.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "chrono",
  "serde",
@@ -1995,8 +1995,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-pages"
-version = "2.3.0-beta.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+version = "2.3.0-beta.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "askama",
  "chrono",
@@ -2009,8 +2009,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-program"
-version = "2.3.0-beta.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+version = "2.3.0-beta.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "axum",
  "base64",
@@ -2038,8 +2038,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-routes"
-version = "2.3.0-beta.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+version = "2.3.0-beta.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "serde",
  "serde_json",
@@ -2047,8 +2047,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-server"
-version = "2.3.0-beta.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+version = "2.3.0-beta.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "axum",
  "base64",
@@ -2070,8 +2070,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-site"
-version = "2.3.0-beta.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+version = "2.3.0-beta.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "askama",
  "chrono",
@@ -2081,8 +2081,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-views"
-version = "2.3.0-beta.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.1#77c8ac6c294cc17c4f0ee3a1f97803d86edf233d"
+version = "2.3.0-beta.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
 dependencies = [
  "axum",
  "bytes",
@@ -2681,6 +2681,7 @@ dependencies = [
  "tehas-interface-program",
  "tehas-ports",
  "testing",
+ "ticket-text",
  "tokio",
  "tower-service",
  "wire",

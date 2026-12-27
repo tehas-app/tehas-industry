@@ -548,12 +548,14 @@ pub async fn undrain_held<R: Runner, B: Backend>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    undrain_then(backend, name, say, || match hold::read(runner, name) {
-        Ok(None) => Ok(None),
-        // A note that does not read is no use to anyone either.
-        Ok(Some(_)) | Err(_) => {
-            hold::clear(runner, name).map_err(|e| format!("the drain is gone, but {e}"))?;
-            Ok(Some("the hold note is cleared"))
+    undrain_then(runner, backend, name, say, || {
+        match hold::read(runner, name) {
+            Ok(None) => Ok(None),
+            // A note that does not read is no use to anyone either.
+            Ok(Some(_)) | Err(_) => {
+                hold::clear(runner, name).map_err(|e| format!("the drain is gone, but {e}"))?;
+                Ok(Some("the hold note is cleared"))
+            }
         }
     })
     .await
@@ -639,8 +641,14 @@ pub async fn undrain_asked<R: Runner, B: Backend>(
 /// own program nothing, and ends the upgrade's drain.
 fn set_up_again(name: &str) -> String {
     format!(
-        "sudo industry factory create {name} does, and sudo industry factory undrain {name} then ends the drain"
+        "sudo industry factory create {name} does{}",
+        then_undrain(name)
     )
+}
+
+/// What ends the drain once a create has gone through.
+fn then_undrain(name: &str) -> String {
+    format!(", and sudo industry factory undrain {name} then ends the drain")
 }
 
 /// Whole minutes, as `12m`.
@@ -694,8 +702,10 @@ async fn wake<B: Backend>(backend: &B, name: &str, say: &mut impl FnMut(&str)) {
 /// fresh status for down, so the undrain is confirmed only by a poll
 /// (tehas-app/tehas-industry#3197). Nothing is cleared here: a drain or a
 /// person's hold placed meanwhile is kept, and said. With no such status
-/// in time it fails, naming the dispatch timer and the poll to ask.
-async fn settle<B: Backend>(
+/// in time it fails, naming the dispatch timer and the poll to ask, and so it
+/// does at an interrupt.
+async fn settle<R: Runner, B: Backend>(
+    runner: &R,
     backend: &B,
     name: &str,
     at: DateTime<Utc>,
@@ -751,7 +761,14 @@ async fn settle<B: Backend>(
                 no_poll()
             ));
         }
-        tokio::time::sleep(STATUS_EVERY).await;
+        tokio::select! {
+            biased;
+            () = interrupted(runner) => return Err(format!(
+                "interrupted while the undrain waited for a poll: `tehas limit` shows no hold, but {why}, so the undrain is not confirmed: {}",
+                no_poll()
+            )),
+            () = tokio::time::sleep(STATUS_EVERY) => {}
+        }
     }
 }
 
@@ -845,19 +862,21 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
 /// A drain cleared is undrained only once a poll since shows the factory
 /// free ([`settle`]). A factory that was not drained is asked for a poll,
 /// best-effort, and nothing is waited for.
-pub async fn undrain<B: Backend>(
+pub async fn undrain<R: Runner, B: Backend>(
+    runner: &R,
     backend: &B,
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    undrain_then(backend, name, say, || Ok(None)).await
+    undrain_then(runner, backend, name, say, || Ok(None)).await
 }
 
 /// [`undrain`], running `then` once `tehas limit` confirms the clear (or
 /// that no drain stood), before the poll is asked or waited for: what goes
 /// with the drain goes even when no poll shows the factory free in time.
 /// The line `then` gives is said last, after the undrain's own.
-async fn undrain_then<B: Backend>(
+async fn undrain_then<R: Runner, B: Backend>(
+    runner: &R,
     backend: &B,
     name: &str,
     say: &mut impl FnMut(&str),
@@ -868,7 +887,7 @@ async fn undrain_then<B: Backend>(
     match &cleared {
         Cleared::Nothing { .. } => wake(backend, name, say).await,
         Cleared::Drain { at, .. } => {
-            if let Err(e) = settle(backend, name, *at, say).await {
+            if let Err(e) = settle(runner, backend, name, *at, say).await {
                 return Err(match last {
                     Err(also) => format!("{e}; {also}"),
                     Ok(_) => e,
@@ -1179,6 +1198,121 @@ pub fn check_supported(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `tag` is a release newer than `known`, the tehas industry carries.
+/// Where one of the two is no release, a commit or a branch, there is no
+/// upper end.
+fn above_known(tag: &str, known: &str) -> bool {
+    create::at_or_past(tag, known) && !create::at_or_past(known, tag)
+}
+
+/// Refuse to move a factory to a `tag` newer than `known`, the tehas industry
+/// carries ([`Runner::kit_tag`]): the gateway answers a factory's calls by the
+/// lists of that one. Only a move asks this. A factory that runs a newer
+/// release keeps every other command, so it is no part of
+/// [`check_supported`].
+pub fn check_known(tag: &str, known: &str) -> Result<(), String> {
+    if above_known(tag, known) {
+        return Err(format!(
+            "tehas {tag} is newer than {known}, the newest release this industry knows; nothing \
+             was changed. Industry first, then its factories: run sudo industry upgrade, to a \
+             release that knows {tag}, then the same command again"
+        ));
+    }
+    Ok(())
+}
+
+/// What is known of the release a factory runs, by reads alone.
+enum Runs {
+    Release(String),
+    /// No machine, or one that names no release.
+    None,
+    /// The machine is stopped, and its record does not say the tag asked for.
+    Stopped,
+    /// The machine did not answer, in these words.
+    Unread(String),
+}
+
+/// What factory `f` runs, asked whether that is `tag`: its own answer first,
+/// then the release in use on its machine, then the record of its last install.
+/// A stopped machine has the record alone, and is not started for this.
+async fn runs_what<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    tag: &str,
+) -> Runs {
+    let done = || match installed::tell(runner, &f.name) {
+        Ok(Some(Install::Done(done))) if done == tag => Some(done),
+        _ => None,
+    };
+    match machine(runner, &f.name) {
+        Err(e) => Runs::Unread(e),
+        Ok(Machine::Missing) => Runs::None,
+        Ok(Machine::Stopped) => done().map_or(Runs::Stopped, Runs::Release),
+        Ok(Machine::Running) => {
+            if let Some(said) = installed_tag(backend, &f.name).await.ok().flatten() {
+                return Runs::Release(said);
+            }
+            match create::runs_there(runner, settings, f) {
+                Err(e) => Runs::Unread(e),
+                Ok(there) => there.or_else(done).map_or(Runs::None, Runs::Release),
+            }
+        }
+    }
+}
+
+/// [`check_known`] of a create or an upgrade of `f` to `to`. A factory that
+/// runs `to` already is not moved: both commands are its repair, and go on. The
+/// refusal names what goes on without another industry, where something does.
+async fn refuse_unknown<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    to: &str,
+) -> Result<(), String> {
+    let (name, known) = (&f.name, runner.kit_tag());
+    let Err(e) = check_known(to, known) else {
+        return Ok(());
+    };
+    let way = match runs_what(runner, backend, settings, f, to).await {
+        Runs::Release(runs) if runs == to => return Ok(()),
+        Runs::Release(runs) if create::before(&runs, known) => {
+            format!(". To go to {known} now: sudo industry factory upgrade {name} --tag {known}")
+        }
+        Runs::Release(runs) if create::at_or_past(&runs, known) => format!(
+            ". It runs {runs}: where the install of that did not finish, sudo industry factory \
+             upgrade {name} --tag {runs} finishes it"
+        ),
+        Runs::Release(_) | Runs::None => String::new(),
+        Runs::Stopped => format!(
+            ". Its machine does not run, so it does not say which release it has: if that is \
+             {to} already, run sudo industry factory start {name} first, then this command again"
+        ),
+        Runs::Unread(why) => format!(". Which release it runs could not be read: {why}"),
+    };
+    Err(format!("{name}: {e}{way}"))
+}
+
+/// What `industry settings check` notes of each factory whose tag is newer
+/// than the tehas industry carries, in name order. It refuses nothing: the
+/// factory may run that release already.
+pub fn unknown(s: &settings::Settings) -> Vec<String> {
+    s.factories
+        .iter()
+        .filter(|(_, f)| above_known(&f.tag, PULLED))
+        .map(|(name, f)| {
+            format!(
+                "factories/{name}/factory.toml: factory {name}'s tehas {tag} is newer than \
+                 {PULLED}, the newest release this industry knows; no factory is moved to {tag} \
+                 before sudo industry upgrade, to a release that knows it",
+                tag = f.tag,
+            )
+        })
+        .collect()
+}
+
 /// What `industry settings check` says of each factory whose tag is older
 /// than [`factory_api::LOWEST`], in name order. Empty when every factory is
 /// in the supported range.
@@ -1204,7 +1338,7 @@ pub fn unsupported(s: &settings::Settings) -> Vec<String> {
 /// the file says which settings an instance has to set, and the console of
 /// the factory's own release checks each value when `factory create` runs.
 const PULLED_RULES: &str = include_str!("../../../vendor/tehas/api/settings-rules.json");
-const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
+pub(crate) const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
 
 /// What `industry settings check` says of each factory whose `instance.env`,
 /// with the lines `[models]` adds, leaves out a setting the pulled release's
@@ -1250,7 +1384,9 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 
 /// `industry factory create`: [`create::create`], after the settings it
 /// cannot use are refused as [`Stop::Settings`], exit 78, before anything
-/// is asked: a tag industry does not manage ([`check_supported`]), a client
+/// is asked: a tag industry does not manage ([`check_supported`]), one newer
+/// than the tehas it carries, unless the factory runs it already, which its
+/// machine is asked ([`refuse_unknown`]), a client
 /// pair named for a release that does not run behind the gateway
 /// ([`create::refuse_pair`]), and an adapter upstream the push must write and
 /// cannot ([`create::upstream_push`]). The install stops on the last too,
@@ -1280,6 +1416,9 @@ pub async fn create_factory<R: Runner, B: Backend>(
     if let Some(f) = settings.factories.get(name) {
         let words = runner.kit_words();
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
+        refuse_unknown(runner, backend, settings, f, &f.tag)
+            .await
+            .map_err(Stop::Settings)?;
         create::refuse_pair(f, &words, &f.tag).map_err(Stop::Settings)?;
         create::upstream_push(settings, f, &words, &f.tag).map_err(Stop::Settings)?;
         refuse_going_back(runner, backend, settings, f).await?;
@@ -1635,6 +1774,12 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let f = settings.factories.get(name).ok_or_else(|| {
         Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
     })?;
+    // Before any other question: a move to a newer tag than industry knows is
+    // refused whatever else the settings lack.
+    let to = tag.unwrap_or(&f.tag);
+    refuse_unknown(runner, backend, settings, f, to)
+        .await
+        .map_err(|e| ways_out(runner, repo, name, to, e))?;
     // The upgrade pushes instance.env before the release's console can check
     // it, so a setting the rules require is looked for first.
     let unset = unset_required_of(settings, name);
@@ -1697,6 +1842,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
             match &newest {
                 Some(newest) => {
                     say(&format!("the factory says {newest} is the newest release"));
+                    refuse_unknown(runner, backend, settings, f, newest)
+                        .await
+                        .map_err(|e| ways_out(runner, repo, name, newest, e))?;
                     Some(newest.as_str())
                 }
                 None => None,
@@ -1781,35 +1929,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
         None if job.is_some() => Some(runs_now(backend, name, &mut runs).await?),
         None => runs,
     };
-    // One that an upgrade which failed left drained stays so when it is
-    // refused: the refusal then says how the drain is taken back. No undrain
-    // is a way out where a move to a release before 2.2 may have pushed its
-    // settings, whichever release the factory runs by now and wherever this
-    // run goes. A missing record says nothing here, so it is not counted.
     let from = running.as_ref().and_then(Option::as_deref);
-    let ways_out = |e: String| {
-        let drained = upgrade_drained(runner, name);
-        let to = tag.unwrap_or(&f.tag);
-        Stop::Settings(
-            if drained
-                && (cut_way_back(runner, name, None, true)
-                    || !create::crosses_2_2(to) && may_have_pushed(runner, name, true))
-            {
-                format!(
-                    "{e}\n{name} is still drained by an upgrade that failed: leave it drained, and run the same command again once the cause is gone"
-                )
-            } else if drained {
-                format!(
-                    "{e}\n{name} is still drained by an upgrade that failed: if the factory is right as it is, `sudo industry factory undrain {name} --repo {}` takes the drain back",
-                    std::path::absolute(repo)
-                        .unwrap_or_else(|_| repo.to_owned())
-                        .display()
-                )
-            } else {
-                e
-            },
-        )
-    };
+    let ways_out = |e: String| ways_out(runner, repo, name, tag.unwrap_or(&f.tag), e);
     // The plugins of the factory, still before the bump and the drain: by the
     // release it moves to, and by the one it runs now where that one's own
     // `tehas update` reads what is pushed. From a checkout nothing of the old
@@ -2102,10 +2223,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
         )
         .await
         .map_err(|e| {
-            Stop::Failed(
+            let more =
                 if plugins_off.load(Ordering::Relaxed) && same_again.load(Ordering::Relaxed) {
                     format!(
-                        "{e}; the plugins of {name} may be switched off until that has gone through"
+                        "; the plugins of {name} may be switched off until that has gone through"
                     )
                 } else if plugins_off.load(Ordering::Relaxed) {
                     let on = if older {
@@ -2119,12 +2240,29 @@ pub async fn upgrade<R: Runner, B: Backend>(
                         set_up_again(name)
                     };
                     format!(
-                        "{e}; the plugins of {name} may be switched off, and an undrain does not switch them on: {on}"
+                        "; the plugins of {name} may be switched off, and an undrain does not switch them on: {on}"
                     )
                 } else {
-                    e
-                },
-            )
+                    String::new()
+                };
+            let e = create::before_next(&e, &more);
+            let e = create::told_end(runner, name, e, "the same command again");
+            // Without its tag a way back may turn into the way up again.
+            let e = if same_again.load(Ordering::Relaxed) && target.tag.is_none() {
+                let to = tag.unwrap_or(&now.tag);
+                let tagged = format!("run sudo industry factory upgrade {name} --tag {to}");
+                e.replace("run the same command again", &tagged)
+                    .replace("run the upgrade again", &tagged)
+            } else {
+                e
+            };
+            // No cycle is to begin beside a step or a setup at work.
+            Stop::Failed(if e.contains(create::WAIT_FIRST) {
+                e.replace(&or_undrain(name), "")
+                    .replace(&then_undrain(name), "")
+            } else {
+                e
+            })
         }),
     };
     if let Some(tag) = tag.filter(|_| wrote) {
@@ -2147,6 +2285,33 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
     }
     done
+}
+
+/// The refusal `e` of an upgrade of `name` to `to`, before its bump. A factory
+/// that an upgrade which failed left drained stays so when this one is
+/// refused: the refusal then says how the drain is taken back. No undrain
+/// is a way out where a move to a release before 2.2 may have pushed its
+/// settings, whichever release the factory runs by now and wherever this
+/// run goes. A missing record says nothing here, so it is not counted.
+fn ways_out<R: Runner>(runner: &R, repo: &Path, name: &str, to: &str, e: String) -> Stop {
+    if !upgrade_drained(runner, name) {
+        return Stop::Settings(e);
+    }
+    let cut = cut_way_back(runner, name, None, true)
+        || !create::crosses_2_2(to) && may_have_pushed(runner, name, true);
+    let way = if cut {
+        "leave it drained, and run the same command again once the cause is gone".to_owned()
+    } else {
+        format!(
+            "if the factory is right as it is, `sudo industry factory undrain {name} --repo {}` takes the drain back",
+            std::path::absolute(repo)
+                .unwrap_or_else(|_| repo.to_owned())
+                .display()
+        )
+    };
+    Stop::Settings(format!(
+        "{e}\n{name} is still drained by an upgrade that failed: {way}"
+    ))
 }
 
 /// The release the factory `name` runs, asked of it once in a command and
@@ -2655,7 +2820,8 @@ async fn move_at<R: Runner, B: Backend>(
             "; the factory stays drained".to_owned()
         } else {
             format!(
-                "; the factory stays drained until an upgrade succeeds or `industry factory undrain {name}`"
+                "; the factory stays drained until an upgrade succeeds{}",
+                or_undrain(name)
             )
         }
     };
@@ -2931,7 +3097,7 @@ async fn move_at<R: Runner, B: Backend>(
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)
-            .map_err(|e| format!("{e}{stays}"))?;
+            .map_err(|e| create::before_next(&e, &stays))?;
             if late {
                 begun(to, &stays)?;
                 stays = stays_if(back);
@@ -2953,9 +3119,9 @@ async fn move_at<R: Runner, B: Backend>(
             &format!("tehas {update}"),
             &["bash", "-c", &script],
         )
-        .and_then(|s| s.within(crate::bounds::INSTALL_BOUND))
+        .and_then(|s| s.within(crate::bounds::INSTALL_BOUND)?.after_setup())
         .map_err(|e| format!("{e}{stays}"))?;
-        run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
+        run_steps(runner, &[step], say).map_err(|e| create::before_next(&e, &stays))?;
         updated = true;
         // On the way back from the 2.2 line to a release before it, the key
         // owed to a factory that left the adapter upstream's path goes up
@@ -2987,15 +3153,20 @@ async fn move_at<R: Runner, B: Backend>(
             Some(ids) => ids,
             None => ids(runner, &m)?,
         };
-        create::finish_steps(runner, &create::start_timers(&m, ids)?, &mut |l: &str| {
-            say(l)
-        })
+        Ok(create::start_steps(
+            runner,
+            &create::start_timers(&m, ids)?,
+            &mut |l: &str| say(l),
+        )?)
     };
     // The factory stays drained: its timers start all the same, and one
     // that does not is added to the words.
     let drained = |e: String, say: &mut dyn FnMut(&str)| match start(say) {
-        Ok(()) => e,
-        Err(t) => format!("{e}; its timers and paths did not start either: {t}"),
+        Ok(()) => create::before_next(&e, "; its timers and paths are started"),
+        Err(t) => {
+            let not = format!("; starting its timers and paths failed too: {t}");
+            create::before_next(&e, &not)
+        }
     };
     let missed = if no_drain {
         None
@@ -3038,7 +3209,7 @@ async fn move_at<R: Runner, B: Backend>(
             }
             // A failed install leaves the factory drained under the mark, and
             // its timers and paths are started all the same, once.
-            Err(e) => return Err(drained(format!("{e}{stays}"), &mut *say)),
+            Err(e) => return Err(drained(create::before_next(&e, &stays), &mut *say)),
         }
     };
     // After the install the factory's timers and paths are this run's to
@@ -3151,9 +3322,14 @@ async fn move_at<R: Runner, B: Backend>(
         )
     })?;
     installed::done(runner, name, to, say);
-    settle(backend, name, cleared.at(), say).await?;
+    settle(runner, backend, name, cleared.at(), say).await?;
     say(&cleared.said());
     create::whole(name, missed)
+}
+
+/// The other way out of a drained factory whose upgrade failed.
+fn or_undrain(name: &str) -> String {
+    format!(" or `industry factory undrain {name}`")
 }
 
 /// Ends once the command is interrupted.

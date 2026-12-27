@@ -489,7 +489,7 @@
    "method": "POST",
    "host": "api.github.com",
    "path": "/graphql",
-   "operation": "OpenWorkEventsChanges",
+   "operation": "OpenWorkEventsChangesCounted",
    "status": 200,
    "body": {
     "data": {
@@ -537,9 +537,16 @@
           "totalCount": 0,
           "nodes": []
          },
+         "issueDependenciesSummary": {
+          "blockedBy": 0
+         },
          "blockedBy": {
           "totalCount": 0,
           "nodes": []
+         },
+         "subIssuesSummary": {
+          "total": 0,
+          "completed": 0
          },
          "subIssues": {
           "totalCount": 0,
@@ -620,9 +627,16 @@
           "totalCount": 0,
           "nodes": []
          },
+         "issueDependenciesSummary": {
+          "blockedBy": 0
+         },
          "blockedBy": {
           "totalCount": 0,
           "nodes": []
+         },
+         "subIssuesSummary": {
+          "total": 0,
+          "completed": 0
          },
          "subIssues": {
           "totalCount": 0,

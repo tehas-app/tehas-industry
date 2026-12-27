@@ -2,13 +2,20 @@
 //! encrypted with `systemd-creds` in the layout's credstore. A value only
 //! ever travels on standard input. The `elevate` lines run a command as
 //! another user with the layers it reads loaded.
+//!
+//! A layer is changed by [`change`] alone, and by [`renew_key`], one change at a
+//! time.
 
 use settings::envfile::{problems, sets, value_of};
 
+use crate::handed;
+use files::{Held, Lock, Locked};
 use provision::create::Runner;
 use provision::layout::{Layout, USER};
 use service_containers::workshop::{Alone, Stop};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The layer a factory's own secrets are in, or the shared one.
 pub fn layer(factory: Option<&str>) -> String {
@@ -170,6 +177,22 @@ pub(crate) fn shown_names(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// What the text of `layer` sets, by what a person may be shown of it: the
+/// name, or for all the lines told by their number alone one entry that says
+/// where they are. A number is no key here, since it moves with the lines.
+pub(crate) fn shown_values(text: &str, layer: &str) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for l in text.split('\n') {
+        if unnamed(l) {
+            let at = format!("a line with no name in {layer}");
+            out.entry(at).or_default().push_str(&format!("{l}\n"));
+        } else if let Some(name) = sets(l) {
+            out.insert(name.to_owned(), value_of(l, name).unwrap_or_default());
+        }
+    }
+    out
+}
+
 /// A note for every line of `layer`'s `text` that reads and may be a value
 /// with no name, in order: its number and what can be done, with none of its
 /// text. `at` is what the reader calls the layer: its name on a host, where
@@ -250,43 +273,124 @@ pub fn read<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<String, String>
     load(r, l, layer).map(Option::unwrap_or_default)
 }
 
+/// How long a change of a layer waits for another one that is at work on it.
+const TURN: Duration = Duration::from_secs(60);
+
+/// Root's alone, as whoever can open it can hold it.
+const LOCK: Lock = Lock::new().mode(0o600).refuse_links();
+
+/// What a layer's lock names its holder by, beside the process.
+const WHO: &str = "industry";
+
+/// The file of the lock of `layer`'s changes. It stays, and only the lock on it
+/// counts.
+fn lock_file(l: &Layout, layer: &str) -> PathBuf {
+    l.names_lock()
+        .with_file_name(format!("industry-secrets-{layer}.lock"))
+}
+
+/// The lock of the changes of `layer`. This waits [`TURN`] for the change that
+/// has it, and past that is refused, or waits on where `lost` is given.
+///
+/// A command that takes more than one lock takes this one after the one of the
+/// workshop's container and before the one of the proxy's names. A factory's
+/// is refused at once and never waited for, so it has no place among them.
+fn alone_on(
+    l: &Layout,
+    layer: &str,
+    lost: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<Held, String> {
+    let at = lock_file(l, layer);
+    let turn = LOCK.wait(TURN, Duration::from_millis(200));
+    let mut taken = LOCK.take_as(&at, WHO);
+    let mut waited = false;
+    loop {
+        let path = match taken {
+            Ok(held) => return Ok(held),
+            Err(Locked::Failed(why)) => return Err(format!("{why}; {layer} was not changed")),
+            Err(Locked::Held(path)) => path,
+        };
+        let holder = match files::holder(&path).as_str() {
+            "" => String::new(),
+            named => format!(": {named}"),
+        };
+        let seconds = TURN.as_secs();
+        match lost {
+            Some(lost) => say(&format!(
+                "waiting for the change at work on {layer}{holder}. {lost}"
+            )),
+            None if waited => {
+                return Err(format!(
+                    "waited {seconds} seconds for the change at work on {layer}{holder}. This one \
+                     gave up and {layer} was not changed: run it again when that one has \
+                     ended, and leave the lock {path} where it is"
+                ));
+            }
+            None => say(&format!(
+                "waiting for the change at work on {layer}{holder}, {seconds} seconds at most"
+            )),
+        }
+        waited = true;
+        taken = turn.take_as(&at, WHO);
+    }
+}
+
+/// Change a layer, the one way there is but for [`renew_key`]: `to` is handed
+/// its text as it is now, empty where there is none yet, and gives the new one,
+/// or None to leave it.
+/// The lock is let go before this returns, so a unit is restarted, a person is
+/// asked and a machine is spoken to outside of it. The answer is where the
+/// previous layer is kept, when there was one and it was replaced.
+///
+/// `lost` is for what is given once: the wait for another change then has no
+/// end, and says each minute what goes when it is broken off.
+pub fn change<R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    lost: Option<&str>,
+    say: &mut impl FnMut(&str),
+    to: impl FnOnce(&str) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    let _held = alone_on(l, layer, lost, say)?;
+    let before = load(r, l, layer)?;
+    match to(before.as_deref().unwrap_or_default())? {
+        Some(text) => write(r, l, layer, before.is_some(), &text, say),
+        None => Ok(None),
+    }
+}
+
 /// Copy the encrypted layer to `<layer>.previous` beside it, before it is
 /// replaced, so a person can put it back. Nothing restores it on its own:
 /// a write that failed may have left the layer as it was, and restarting
 /// the units again against a guess would be worse than stopping and saying
 /// where the copy is.
-fn keep_previous<R: Runner>(
-    r: &R,
-    l: &Layout,
-    layer: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<String, String> {
+fn keep_previous<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<String, String> {
     let at = path(l, layer);
     let kept = format!("{at}.previous");
     let out = r
         .ask("cp", &["-p".to_owned(), "--".to_owned(), at, kept.clone()])
         .map_err(|e| format!("cannot keep the previous {layer}, so it is not changed: {e}"))?;
-    if !out.ok() {
-        return Err(format!(
+    if out.ok() {
+        Ok(kept)
+    } else {
+        Err(format!(
             "cannot keep the previous {layer}, so it is not changed: cp {}",
             out.failure()
-        ));
+        ))
     }
-    say(&format!("the previous {layer} is kept at {kept}"));
-    // systemd-creds checks the name inside against the file's name, so the
-    // copy is read with --name, and put back by moving it.
-    say(&format!(
-        "to read it: systemd-creds decrypt --name={layer} {kept} -; to put it back: mv {kept} {}, then restart {}",
-        path(l, layer),
-        restart_list(layer)
-    ));
-    Ok(kept)
 }
 
-/// Write `text` as the layer, keeping the previous layer first when there
-/// was one. A write that fails after the copy names it, and the caller
-/// names it with [`kept_at`] for whatever fails later.
-fn replace<R: Runner>(
+/// What the one copy beside a layer is, whichever change came last.
+fn holds(kept: &str, layer: &str) -> String {
+    format!("{kept} holds {layer} as it was before its last change")
+}
+
+/// Write `text` as the layer, for [`change`] alone, which holds its lock. The
+/// new one is made beside the layer, under a name that no unit loads, and takes
+/// its place in one step: whoever reads takes no lock and finds a whole one.
+fn write<R: Runner>(
     r: &R,
     l: &Layout,
     layer: &str,
@@ -295,12 +399,75 @@ fn replace<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<Option<String>, String> {
     let kept = if existed {
-        Some(keep_previous(r, l, layer, say)?)
+        Some(keep_previous(r, l, layer)?)
     } else {
         None
     };
-    encrypt(r, l, layer, text).map_err(|e| kept_at(e, layer, kept.as_deref()))?;
+    let new = new_beside(l, layer)?;
+    let done = encrypt(r, layer, &new, text).and_then(|()| {
+        let words = ["-f", "-T", "--", &new, &path(l, layer)].map(str::to_owned);
+        let out = r.ask("mv", &words).map_err(|e| e.to_string())?;
+        if out.ok() {
+            Ok(())
+        } else {
+            Err(format!("cannot replace {layer}: mv {}", out.failure()))
+        }
+    });
+    if let Err(e) = done {
+        let _ = remove(r, &new);
+        return Err(match kept {
+            Some(kept) => format!("{e}; {layer} was not changed, and {kept} is a copy of it"),
+            None => e,
+        });
+    }
+    if let Some(kept) = &kept {
+        say(&holds(kept, layer));
+        // systemd-creds checks the name inside against the file's name, so the
+        // copy is read with --name, and put back by moving it.
+        say(&format!(
+            "to read it: systemd-creds decrypt --name={layer} {kept} -; to put it back, while no \
+             other command of industry runs: mv {kept} {}, then restart {}",
+            path(l, layer),
+            restart_list(layer)
+        ));
+    }
     Ok(kept)
+}
+
+/// Where the new `layer` is made, for whoever holds its lock.
+fn new_beside(l: &Layout, layer: &str) -> Result<String, String> {
+    let word = format!("{layer}.new-");
+    // Tidiness alone: what a killed run left has a name that no other run uses.
+    for old in std::fs::read_dir(l.credstore())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if old.file_name().to_string_lossy().starts_with(&word) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    beside(l, &word)
+}
+
+/// A file beside the layers, under a name that is made anew each time: a
+/// process that a killed run started may still write to the one it was given.
+fn beside(l: &Layout, word: &str) -> Result<String, String> {
+    let at = path(l, &format!("{word}{}", settings::secrets::random_id()?));
+    if std::fs::symlink_metadata(&at).is_ok() {
+        return Err(format!("{at} is there already"));
+    }
+    Ok(at)
+}
+
+/// Take the file at `at` away, where there is one.
+fn remove<R: Runner>(r: &R, at: &str) -> Result<(), String> {
+    let gone = r.ask("rm", &["-f", "--", at].map(str::to_owned));
+    if gone.is_ok_and(|o| o.ok()) {
+        Ok(())
+    } else {
+        Err(format!("cannot take {at} away"))
+    }
 }
 
 /// The units to restart after a layer is put back by hand, as words.
@@ -314,35 +481,15 @@ fn restart_list(layer: &str) -> String {
 /// `e`, naming the kept copy of `layer` when there is one.
 fn kept_at(e: String, layer: &str, kept: Option<&str>) -> String {
     match kept {
-        Some(k) => format!("{e}; the previous {layer} is kept at {k}"),
+        Some(k) => format!("{e}; {}", holds(k, layer)),
         None => e,
     }
 }
 
-/// Write `text` as the layer, for a caller that read the layer with
-/// [`read`] and changed it: the GitHub App setup and `industry init`. The
-/// previous layer is kept at `<layer>.previous` first when there is one, as
-/// [`set`] and [`unset`] keep it, so a write that goes wrong can be put back
-/// by hand. A write that fails after the copy names it. Whether the layer is
-/// there is probed again, and a probe that could not run stops the write,
-/// so a layer that is there is never replaced without its copy. Where the
-/// copy is, and how to read it and put it back, go to `say`.
-pub fn write<R: Runner>(
-    r: &R,
-    l: &Layout,
-    layer: &str,
-    text: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    let existed = exists(r, &path(l, layer))
-        .map_err(|e| format!("cannot keep the previous {layer}, so it is not changed: {e}"))?;
-    replace(r, l, layer, existed, text, say).map(|_| ())
-}
-
-/// Whether [`write`] can write the layer, found out before something that
+/// Whether [`change`] can write the layer, found out before something that
 /// is given once is asked for: a harmless text is encrypted into a file
-/// beside the layer and taken away, and a layer that is there must take a
-/// write itself.
+/// beside the layer and taken away, a layer that is there must take a write
+/// itself, and its lock must be one that can be had.
 pub fn probe_write<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<(), String> {
     let at = path(l, layer);
     if exists(r, &at)? {
@@ -353,27 +500,24 @@ pub fn probe_write<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<(), Stri
             return Err(format!("{at} cannot be written"));
         }
     }
-    let probe = format!("{layer}.probe");
-    let tried = encrypt(r, l, &probe, "probe\n");
-    let gone = r
-        .ask("rm", &["-f".to_owned(), "--".to_owned(), path(l, &probe)])
-        .is_ok_and(|o| o.ok());
-    tried?;
-    if gone {
-        Ok(())
-    } else {
-        Err(format!("cannot take {} away again", path(l, &probe)))
+    if let Err(Locked::Failed(why)) = LOCK.take_as(&lock_file(l, layer), WHO) {
+        return Err(why);
     }
+    let probe = format!("{layer}.probe");
+    let at = beside(l, &format!("{probe}-"))?;
+    let tried = encrypt(r, &probe, &at, "probe\n");
+    let gone = remove(r, &at);
+    tried.and(gone)
 }
 
-/// Encrypt `text` as the layer, named so that a unit's
-/// `LoadCredentialEncrypted=<layer>` finds it.
-fn encrypt<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<(), String> {
+/// Encrypt `text` into the file at `at`, as the layer that a unit's
+/// `LoadCredentialEncrypted=<layer>` finds.
+fn encrypt<R: Runner>(r: &R, layer: &str, at: &str, text: &str) -> Result<(), String> {
     let args = [
         "encrypt".to_owned(),
         format!("--name={layer}"),
         "-".to_owned(),
-        path(l, layer),
+        at.to_owned(),
     ];
     let out = r
         .input("systemd-creds", &args, text.as_bytes())
@@ -430,6 +574,7 @@ pub fn set<R: Runner>(
     }
     let layer = layer(factory);
     let kept = store(r, l, &layer, name, value, say)?;
+    handed::at_work(r, &layer, say);
     restart_readers(r, &layer, say).map_err(|e| kept_at(e, &layer, kept.as_deref()))?;
     if workshop_reads(&layer) && !service_containers::workshop::given(&[name]).is_empty() {
         say(&format!(
@@ -528,9 +673,9 @@ fn store<R: Runner>(
     value: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<Option<String>, String> {
-    let before = load(r, l, layer)?;
-    let text = set_value(before.as_deref().unwrap_or_default(), name, value)?;
-    let kept = replace(r, l, layer, before.is_some(), &text, say)?;
+    let kept = change(r, l, layer, None, say, |now| {
+        set_value(now, name, value).map(Some)
+    })?;
     say(&format!("{name} set in {layer}"));
     Ok(kept)
 }
@@ -563,26 +708,31 @@ pub fn unset<R: Runner>(
     }
     let own = taken(l, &layer, held)?;
     let alone = held.or(own.as_ref()).filter(|_| workshop_reads(&layer));
-    let mut text = read(r, l, &layer)?;
-    let there = names(&text);
-    let mut problems = Vec::new();
     let mut absent: Vec<&str> = Vec::new();
-    for (i, name) in names_out.iter().enumerate() {
-        if names_out[..i].contains(name) {
-            continue;
-        }
-        match without(&text, name) {
-            Err(e) => problems.push(e),
-            Ok(_) if !there.iter().any(|n| n == name) => {
-                problems.push(not_set(name, &layer));
-                absent.push(name);
+    let mut none = false;
+    let kept = change(r, l, &layer, None, say, |now| {
+        let there = names(now);
+        let mut text = now.to_owned();
+        let mut problems = Vec::new();
+        for (i, name) in names_out.iter().enumerate() {
+            if names_out[..i].contains(name) {
+                continue;
             }
-            Ok(t) => text = t,
+            match without(&text, name) {
+                Err(e) => problems.push(e),
+                Ok(_) if !there.iter().any(|n| n == name) => {
+                    problems.push(not_set(name, &layer));
+                    absent.push(name);
+                }
+                Ok(t) => text = t,
+            }
         }
-    }
-    if !problems.is_empty() {
-        if names_out.iter().all(|n| absent.contains(n)) {
-            return take_what_is_left(r, l, alone, &layer, &text, &absent, say);
+        if problems.is_empty() {
+            return Ok(Some(text));
+        }
+        none = names_out.iter().all(|n| absent.contains(n));
+        if none {
+            return Ok(None);
         }
         let left = service_containers::workshop::given(&absent);
         if workshop_reads(&layer) && !left.is_empty() {
@@ -592,7 +742,10 @@ pub fn unset<R: Runner>(
                 unset_command(&left.join(" "), &layer)
             ));
         }
-        return Err(problems.join("\n"));
+        Err(problems.join("\n"))
+    })?;
+    if none {
+        return take_what_is_left(r, l, alone, &layer, &absent, say);
     }
     let mut gone: Vec<&str> = Vec::new();
     for name in names_out {
@@ -604,7 +757,7 @@ pub fn unset<R: Runner>(
         what: "names",
         each: &gone,
     };
-    take_out(r, l, alone, &layer, &text, &gone, say)
+    taken_out(r, l, alone, &layer, kept, &gone, say)
 }
 
 /// The lock of the workshop's container for a removal from `layer`, where the
@@ -636,7 +789,7 @@ pub fn keys_now<R: Runner>(
     secrets: &Path,
     credentials: Option<&Path>,
 ) -> Result<String, String> {
-    if credentials != Some(secrets) || provision::layout::load(l)?.is_none() {
+    if !reads_the_layers(l, secrets, credentials)? {
         return provision::create::tokens(secrets, repo, settings::MILLWRIGHT);
     }
     let [shared, own] = workshop_layers();
@@ -647,6 +800,97 @@ pub fn keys_now<R: Runner>(
         own.as_deref(),
         settings::MILLWRIGHT,
     )
+}
+
+/// What is said of a value that came while this ran.
+pub(crate) fn stays(name: &str, layer: &str) -> String {
+    format!("{name} has a value in {layer} by now, so it stays")
+}
+
+/// Whether [`keys_now`] decrypts the layers, so that [`renew_key`] changes what
+/// it reads.
+fn reads_the_layers(
+    l: &Layout,
+    secrets: &Path,
+    credentials: Option<&Path>,
+) -> Result<bool, String> {
+    Ok(credentials == Some(secrets) && provision::layout::load(l)?.is_some())
+}
+
+/// What makes a key anew for a run that has its keys from [`keys_now`] with the
+/// same `secrets` and `credentials`, or None where it reads them elsewhere.
+pub fn renews<'a, R: Runner>(
+    r: &'a R,
+    l: &'a Layout,
+    secrets: &Path,
+    credentials: Option<&Path>,
+) -> Result<Option<Box<service_containers::workshop::Renew<'a>>>, String> {
+    Ok(reads_the_layers(l, secrets, credentials)?.then(|| {
+        let renew = |name: &str, say: &mut dyn FnMut(&str)| renew_key(r, l, name, say);
+        Box::new(renew) as Box<service_containers::workshop::Renew<'a>>
+    }))
+}
+
+/// One new key as `name` in each layer the workshop reads that sets it, and in
+/// no other. The one that counts comes last, so a run that ends between the two
+/// has changed nothing that anybody reads. No unit is restarted: none that
+/// reads a layer goes by an annex's key.
+fn renew_key<R: Runner>(
+    r: &R,
+    l: &Layout,
+    name: &str,
+    mut say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let mut set = Vec::new();
+    for layer in workshop_layers() {
+        let text = read(r, l, &layer)?;
+        if value_of(&text, name).is_some() {
+            set.push(layer);
+        }
+    }
+    if set.is_empty() {
+        return Err(format!("{name} is not in industry's secrets"));
+    }
+    let key = crate::settings_phase::new_key()?;
+    for layer in set {
+        let as_it_was = |e| format!("{name} was not made anew in {layer}, which is as it was: {e}");
+        let _held = alone_on(l, &layer, None, &mut say).map_err(as_it_was)?;
+        // Read again under the lock, as another command may have changed
+        // another name of it meanwhile.
+        let text = set_value(&read(r, l, &layer)?, name, &key)?;
+        swap(r, l, &layer, &text).map_err(as_it_was)?;
+        say(&format!("{name} made anew in {layer}"));
+    }
+    Ok(())
+}
+
+/// Writes `text` as a layer that is there, beside it and over it by a rename,
+/// with its owner and its rights, for [`renew_key`] alone, which holds its lock.
+/// No copy of before is kept.
+fn swap<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<(), String> {
+    let at = path(l, layer);
+    let new = new_beside(l, layer)?;
+    let run = |program: &str, args: &[&str]| -> Result<(), String> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let out = r
+            .ask(program, &args)
+            .map_err(|e| format!("{program}: {e}"))?;
+        match out.ok() {
+            true => Ok(()),
+            false => Err(format!("{program}: {}", out.failure())),
+        }
+    };
+    let as_it_was = format!("--reference={at}");
+    let done = encrypt(r, layer, &new, text)
+        .and_then(|()| run("chown", &[&as_it_was, "--", &new]))
+        .and_then(|()| run("chmod", &[&as_it_was, "--", &new]))
+        .and_then(|()| run("sync", &["--", &new]))
+        .and_then(|()| run("mv", &["-f", "--", &new, &at]));
+    if done.is_err() {
+        // It holds no key that is in use.
+        let _ = run("rm", &["-f", "--", &new]);
+    }
+    done
 }
 
 fn not_set(name: &str, layer: &str) -> String {
@@ -680,7 +924,6 @@ fn still_given<'a, R: Runner>(
     r: &R,
     l: &Layout,
     layer: &str,
-    text: &str,
     names: &[&'a str],
 ) -> Result<Vec<(&'a str, String)>, String> {
     let names: Vec<&'a str> = names
@@ -688,16 +931,15 @@ fn still_given<'a, R: Runner>(
         .copied()
         .filter(|n| service_containers::workshop::given_by_create(n))
         .collect();
-    still_set(r, l, layer, text, &names)
+    still_set(r, l, layer, &names)
 }
 
-/// Those of `names` that a layer `workshop create` reads sets, each with
-/// that layer: `text` is what `layer` holds.
+/// Those of `names` that a layer `workshop create` reads sets now, each with
+/// that layer, `layer` before the other one.
 fn still_set<'a, R: Runner>(
     r: &R,
     l: &Layout,
     layer: &str,
-    text: &str,
     names: &[&'a str],
 ) -> Result<Vec<(&'a str, String)>, String> {
     if names.is_empty() {
@@ -706,7 +948,7 @@ fn still_set<'a, R: Runner>(
     let [shared, own] = workshop_layers();
     let other = if layer == shared { own } else { shared };
     let there = [
-        (self::names(text), layer.to_owned()),
+        (self::names(&read(r, l, layer)?), layer.to_owned()),
         (self::names(&read(r, l, &other)?), other),
     ];
     Ok(names
@@ -742,13 +984,12 @@ fn held<R: Runner>(
     r: &R,
     l: &Layout,
     layer: &str,
-    text: &str,
     e: &service_containers::workshop::Held,
     asked: &[&str],
 ) -> String {
     use service_containers::workshop::{files_of, given_by_create, spellings};
     let mut out = e.why.clone();
-    let set = still_set(r, l, layer, text, &e.left);
+    let set = still_set(r, l, layer, &e.left);
     if let Ok(set) = &set {
         for (n, of) in set {
             let then = if given_by_create(n) {
@@ -845,8 +1086,8 @@ fn say_what_it_waits_for(
 /// The words for a host whose workshop has no container.
 const NO_WORKSHOP: &str = "no workshop container here, so nothing was taken out of one";
 
-/// The workshop's copies of `absent` taken away, names that `layer`, which
-/// holds `text`, does not set: an unset before this one took them out of the
+/// The workshop's copies of `absent` taken away, names that `layer` did not
+/// set when it was asked: an unset before this one took them out of the
 /// layer and could not take the copies, or was an earlier release's, which
 /// left them. It ends well only when a copy of every secret was found and is
 /// gone. A name with none is the error it is anywhere, so a typo is not
@@ -857,7 +1098,6 @@ fn take_what_is_left<R: Runner>(
     l: &Layout,
     alone: Option<&Alone>,
     layer: &str,
-    text: &str,
     absent: &[&str],
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -874,11 +1114,14 @@ fn take_what_is_left<R: Runner>(
         .collect();
     let mut rest = Vec::new();
     let mut set = Vec::new();
-    match still_given(r, l, layer, text, &all_spellings(&copied)) {
+    match still_given(r, l, layer, &all_spellings(&copied)) {
         Ok(still) => {
             set = still;
             let of = |n: &str| set.iter().find(|(s, _)| *s == n);
             problems.extend(copied.iter().filter_map(|n| of(n)).map(|(n, other)| {
+                if other == layer {
+                    return stays(n, layer);
+                }
                 format!(
                     "{}, but in {other}, and the next sudo industry workshop create gives the \
                      workshop that one: if it has to go too, run {}",
@@ -891,8 +1134,8 @@ fn take_what_is_left<R: Runner>(
         Err(e) => {
             problems.extend(copied.iter().map(|n| not_set(n, layer)));
             problems.push(format!(
-                "the workshop's copies are left as they are, since it may have them from its \
-                 other layer: {e}"
+                "the workshop's copies are left as they are, since it may have them from a layer: \
+                 {e}"
             ));
         }
     }
@@ -938,7 +1181,7 @@ fn take_what_is_left<R: Runner>(
             }
             Err(e) => {
                 problems.extend(rest.iter().map(|n| not_set(n, layer)));
-                problems.push(held(r, l, layer, text, &e, &rest));
+                problems.push(held(r, l, layer, &e, &rest));
             }
         }
     }
@@ -966,24 +1209,26 @@ pub fn unset_line<R: Runner>(
     let layer = unset_layer(factory)?;
     let own = taken(l, &layer, held)?;
     let alone = held.or(own.as_ref()).filter(|_| workshop_reads(&layer));
-    let text = read(r, l, &layer)?;
-    let told = |(line, i): (&str, usize)| i == n && unnamed(line);
-    if !text.split('\n').zip(1..).any(told) {
-        return Err(format!(
-            "line {n} of {layer} is not one that industry secrets list tells by its number"
-        ));
-    }
-    let left: String = text
-        .split_inclusive('\n')
-        .zip(1..)
-        .filter(|(_, i)| *i != n)
-        .map(|(line, _)| line)
-        .collect();
+    let kept = change(r, l, &layer, None, say, |now| {
+        let told = |(line, i): (&str, usize)| i == n && unnamed(line);
+        if !now.split('\n').zip(1..).any(told) {
+            return Err(format!(
+                "line {n} of {layer} is not one that industry secrets list tells by its number"
+            ));
+        }
+        let left = now
+            .split_inclusive('\n')
+            .zip(1..)
+            .filter(|(_, i)| *i != n)
+            .map(|(line, _)| line)
+            .collect();
+        Ok(Some(left))
+    })?;
     let gone = Gone {
         what: "line",
         each: &[&format!("line {n}")],
     };
-    take_out(r, l, alone, &layer, &left, &gone, say)
+    taken_out(r, l, alone, &layer, kept, &gone, say)
 }
 
 /// The layer a removal is from, refused unless something reads it or 1.x did.
@@ -1002,27 +1247,27 @@ struct Gone<'a> {
     each: &'a [&'a str],
 }
 
-/// Write the layer, which is there, as `text`, which no longer holds `gone`,
-/// and restart its readers once. When the workshop reads the layer, its
-/// container then loses its copies of each secret that went, so none is left
-/// there (tehas-app/tehas-industry#3162, tehas-app/tehas-industry#3202), also
-/// when a reader did not restart: the error says all that went wrong.
-fn take_out<R: Runner>(
+/// What comes after a removal: `layer` no longer holds `gone`, and is `kept` as
+/// it was before. Its readers are restarted once. When the workshop reads the
+/// layer, its container then loses its copies of each secret that went, so none
+/// is left there (tehas-app/tehas-industry#3162, tehas-app/tehas-industry#3202),
+/// also when a reader did not restart: the error says all that went wrong.
+fn taken_out<R: Runner>(
     r: &R,
     l: &Layout,
     alone: Option<&Alone>,
     layer: &str,
-    text: &str,
+    kept: Option<String>,
     gone: &Gone<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let kept = replace(r, l, layer, true, text, say)?;
     for g in gone.each {
         say(&format!("{g} removed from {layer}"));
     }
+    handed::at_work(r, layer, say);
     let mut problems: Vec<String> = restart_readers(r, layer, say).err().into_iter().collect();
     if let Some(alone) = alone {
-        problems.extend(take_copies(r, l, alone, layer, text, gone.each, say).err());
+        problems.extend(take_copies(r, l, alone, layer, gone.each, say).err());
     }
     if !problems.is_empty() {
         return Err(kept_at(problems.join("\n"), layer, kept.as_deref()));
@@ -1031,14 +1276,16 @@ fn take_out<R: Runner>(
     if let Some(k) = kept {
         let what = gone.what;
         say(&format!(
-            "{k} still holds the removed {what}; delete it with rm {k} once the units run"
+            "{}, the removed {what} too unless another change came since: delete that file with \
+             rm {k} once the units run",
+            holds(&k, layer)
         ));
     }
     Ok(())
 }
 
-/// The workshop's copies of the secrets among `gone` taken away, which
-/// `layer`, holding `text` now, no longer sets: a secret with two names
+/// The workshop's copies of the secrets among `gone` taken away, which were
+/// taken out of `layer`: a secret with two names
 /// loses the copies under both. A word on each name that a layer still
 /// gives the workshop.
 fn take_copies<R: Runner>(
@@ -1046,7 +1293,6 @@ fn take_copies<R: Runner>(
     l: &Layout,
     alone: &Alone,
     layer: &str,
-    text: &str,
     gone: &[&str],
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -1071,7 +1317,7 @@ fn take_copies<R: Runner>(
         }
         Err(_) => {}
     }
-    match still_given(r, l, layer, text, &every) {
+    match still_given(r, l, layer, &every) {
         Ok(still) => {
             let (found, left, here): (&[&str], &[&str], bool) = match &done {
                 Ok(done) => (&done.found, &[], done.here),
@@ -1087,26 +1333,27 @@ fn take_copies<R: Runner>(
             }
         }
         Err(e) => say(&format!(
-            "cannot tell whether the workshop's other layer still sets {}: {e}",
+            "cannot tell whether a layer of the workshop still sets {}: {e}",
             every.join(" or ")
         )),
     }
-    done.map(|_| ())
-        .map_err(|e| held(r, l, layer, text, &e, &given))
+    done.map(|_| ()).map_err(|e| held(r, l, layer, &e, &given))
 }
 
 /// Restart the running units that read `layer`, so they see it changed.
 /// A unit that systemd refuses to start because it started too often in a
 /// short time (its start limit) is cleared with `systemctl reset-failed`
 /// and tried once more: otherwise it stays down until someone clears it.
-fn restart_readers<R: Runner>(
+/// The units it restarted.
+pub(crate) fn restart_readers<R: Runner>(
     r: &R,
     layer: &str,
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<Vec<&'static str>, String> {
     fn strs(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_owned()).collect()
     }
+    let mut restarted = Vec::new();
     for unit in readers(layer) {
         let restart = || {
             let again = argv_owners::systemd_argv("try-restart", &[], unit);
@@ -1144,8 +1391,9 @@ fn restart_readers<R: Runner>(
             return Err(format!("{unit} did not restart: {}", out.failure()));
         }
         say(&format!("{unit} restarted"));
+        restarted.push(*unit);
     }
-    Ok(())
+    Ok(restarted)
 }
 
 /// Whether systemd has no unit file of `unit`, by its load state. A
@@ -1410,7 +1658,7 @@ pub fn stopped_factory(rest: &[String]) -> String {
         return format!("the run was stopped by a signal before its end: {cut}");
     }
     format!(
-        "the run was stopped by a signal before its end; its lines above say how far it came, what it put back and whether the factory stands drained. Run sudo industry factory {} again to go on",
+        "the run was stopped by a signal before its end; its lines above say how far it came, what it put back and whether the factory stands drained. Go on with what the last of them names; where it names nothing, run sudo industry factory {} again",
         rest.join(" ")
     )
 }

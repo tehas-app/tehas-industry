@@ -374,6 +374,8 @@ pub enum Fault {
     },
     /// The site could not be reached.
     Unreachable,
+    /// The same of a request that had left.
+    UnreachableMaybe,
     /// The site failed with an error of its own after the request went
     /// out; the write made first or not, as the test says.
     Server {
@@ -430,6 +432,10 @@ impl Fault {
             Fault::Unreachable => Outcome::Unavailable {
                 why: Passing::Unreachable,
                 sent: Sent::No,
+            },
+            Fault::UnreachableMaybe => Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::Maybe,
             },
             Fault::Server { .. } => Outcome::Unavailable {
                 why: Passing::Server,

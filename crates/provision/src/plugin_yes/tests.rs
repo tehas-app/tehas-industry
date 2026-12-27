@@ -338,3 +338,229 @@ fn grants_that_do_not_all_read_are_shown_whole() {
     let w = enabled(&entry(Some(grants), grants), "product");
     assert!(said(&w.lines, grants), "{:#?}", w.lines);
 }
+
+/// `manifest` with `origins`: an id, its address, and whether a credential
+/// goes there.
+fn going(origins: &[(&str, &str, bool)]) -> Vec<u8> {
+    let all: Vec<String> = origins
+        .iter()
+        .map(|(id, url, credential)| {
+            format!(
+                r#""{id}": {{"url": "{url}", "credential": {credential}, "methods": ["GET"], "body": "none"}}"#
+            )
+        })
+        .collect();
+    let text = String::from_utf8(manifest(None, "product")).unwrap();
+    let origins = format!(r#""origins": {{{}}}, "asks""#, all.join(", "));
+    text.replace(r#""asks""#, &origins).into_bytes()
+}
+
+const API: &str = "https://api.example.com";
+const FILES: &str = "https://files.example.com";
+
+/// Each address stands once, with a credential where one of its names has it,
+/// in words that do not say these are all the places it may reach (#3383).
+#[test]
+fn the_origins_a_manifest_declares_are_shown() {
+    let both = going(&[
+        ("api", API, false),
+        ("files", FILES, false),
+        ("own", API, true),
+    ]);
+    let w = weigh(&wanted(None, "1.2.0", C1), None, None, &both).unwrap();
+    let shown: Vec<&String> = w.lines.iter().filter(|l| l.contains("origin")).collect();
+    assert_eq!(
+        shown,
+        [
+            "it declares the origin https://api.example.com, where a credential may go (api, own)",
+            "it declares the origin https://files.example.com (files)",
+        ]
+    );
+    assert!(said(&w.lines, "this command grants none of them"));
+    assert!(w.refused.is_empty(), "{:#?}", w.refused);
+    assert_eq!(w.grants, "product", "it is given nothing for them");
+    assert!(!said(&new("product").lines, "origin"));
+}
+
+/// What an update changes of the origins, and which of it takes a person.
+#[test]
+fn an_update_shows_what_changed_of_the_origins() {
+    let e = entry(Some("product"), "product");
+    let to = |old: &[u8], new: &[u8]| {
+        weigh(&wanted(Some(&e), "1.3.0", C2), Some(&e), Some(Ok(old)), new).unwrap()
+    };
+    let plain = going(&[("api", API, false)]);
+    let signed = going(&[("api", API, true)]);
+    let two = going(&[("api", API, false), ("files", FILES, false)]);
+    let none = manifest(None, "product");
+
+    let w = to(&plain, &two);
+    let line = "new origin in this version: https://files.example.com";
+    assert!(w.lines.iter().any(|l| l == line), "{:#?}", w.lines);
+    assert_eq!(w.asks_a_person, [line]);
+
+    let w = to(&plain, &signed);
+    let line = "a credential may go there from this version on: https://api.example.com";
+    assert!(w.lines.iter().any(|l| l == line), "{:#?}", w.lines);
+    assert_eq!(w.asks_a_person, [line]);
+
+    let w = to(&none, &signed);
+    let line = "new origin in this version: https://api.example.com, where a credential may go";
+    assert_eq!(w.asks_a_person, [line]);
+
+    // Of the same addresses, how they are called is not shown, so a change
+    // there takes a person too.
+    let post = String::from_utf8(plain.clone())
+        .unwrap()
+        .replace("GET", "POST");
+    let w = to(&plain, post.as_bytes());
+    let line =
+        "the manifest now says something else of the origin https://api.example.com, such as";
+    assert!(said(&w.lines, line), "{:#?}", w.lines);
+    assert!(said(&w.asks_a_person, line), "{:#?}", w.asks_a_person);
+
+    // Both commits to compare are named, as the change itself is not shown.
+    let look =
+        "compare the manifest at the commit your settings have with the one at the commit above";
+    assert!(w.asks_a_person[0].contains(look), "{:#?}", w.asks_a_person);
+    // Of a key given twice the last one counts, as it does for the factory.
+    let doubled = |last: &str| {
+        String::from_utf8(plain.clone()).unwrap().replace(
+            r#""methods": ["GET"]"#,
+            &format!(r#""methods": ["PUT"], "methods": ["{last}"]"#),
+        )
+    };
+    assert_eq!(to(&plain, doubled("GET").as_bytes()).asks_a_person, [""; 0]);
+    let w = to(&plain, doubled("POST").as_bytes());
+    assert!(said(&w.asks_a_person, line), "{:#?}", w.asks_a_person);
+
+    // Nor does one that goes away hide it.
+    let w = to(&two, post.as_bytes());
+    assert!(said(&w.lines, "origins no longer declared: 1"));
+    assert!(said(&w.asks_a_person, line), "{:#?}", w.asks_a_person);
+    // Nor does a credential that is new there.
+    let both = String::from_utf8(signed.clone())
+        .unwrap()
+        .replace("GET", "POST");
+    let w = to(&plain, both.as_bytes());
+    assert_eq!(w.asks_a_person.len(), 2, "{:#?}", w.asks_a_person);
+    assert!(said(&w.asks_a_person, line), "{:#?}", w.asks_a_person);
+    // Nor does another name of the address that a credential went to before.
+    let text = |signed: &str| {
+        let entry = |id: &str, terms: &str| {
+            let signed = signed.contains(id);
+            format!(r#""{id}": {{"url": "{API}", "credential": {signed}, {terms}}}"#)
+        };
+        let (get, post) = (
+            r#""methods": ["GET"], "body": "none""#,
+            r#""methods": ["GET", "POST"], "body": "none""#,
+        );
+        let origins = format!(
+            r#""origins": {{{}, {}}}, "asks""#,
+            entry("read", get),
+            entry("send", post)
+        );
+        let text = String::from_utf8(manifest(None, "product")).unwrap();
+        text.replace(r#""asks""#, &origins).into_bytes()
+    };
+    for now in ["send", "read send"] {
+        let w = to(&text("read"), &text(now));
+        assert!(said(&w.lines, line), "{now}: {:#?}", w.lines);
+        assert!(
+            said(&w.asks_a_person, line),
+            "{now}: {:#?}",
+            w.asks_a_person
+        );
+    }
+    let w = to(&text("read send"), &text("read"));
+    assert!(w.asks_a_person.is_empty(), "{:#?}", w.asks_a_person);
+    // The same in another order, or under another name, is no more than before.
+    let turned = String::from_utf8(text("read"))
+        .unwrap()
+        .replace(r#""GET", "POST""#, r#""POST", "GET""#)
+        .replace(
+            r#""methods": ["GET"], "body": "none""#,
+            r#""body": "none", "methods": ["GET"]"#,
+        );
+    let w = to(&text("read"), turned.as_bytes());
+    assert!(w.asks_a_person.is_empty(), "{:#?}", w.asks_a_person);
+    let w = to(&plain, &going(&[("other", API, false)]));
+    assert!(w.asks_a_person.is_empty(), "{:#?}", w.asks_a_person);
+
+    // Less than before is said, and a yes by the commit covers it.
+    for (old, new, line) in [
+        (&two, &plain, "origins no longer declared: 1"),
+        (
+            &signed,
+            &plain,
+            "a credential no longer goes there: https://api.example.com",
+        ),
+    ] {
+        let w = to(old, new);
+        assert!(w.lines.iter().any(|l| l == line), "{:#?}", w.lines);
+        assert!(w.asks_a_person.is_empty(), "{:#?}", w.asks_a_person);
+    }
+    for (old, new) in [(&two, &two), (&none, &none)] {
+        let w = to(old, new);
+        assert!(w.asks_a_person.is_empty(), "{:#?}", w.asks_a_person);
+        assert!(!said(&w.lines, "new origin"), "{:#?}", w.lines);
+    }
+
+    // An old manifest that does not read vouches for none of them.
+    for old in [&b"{"[..], &manifest(Some("no version"), "product")] {
+        let w = to(old, &plain);
+        let why = "whether its origins are new is not known";
+        assert!(said(&w.lines, why), "{:#?}", w.lines);
+        assert!(said(&w.asks_a_person, why), "{:#?}", w.asks_a_person);
+    }
+}
+
+/// More than a person can read in one look is refused and not listed.
+#[test]
+fn a_manifest_with_too_many_origins_is_refused() {
+    let many = |n: usize| {
+        let all: Vec<(String, String)> = (0..n)
+            .map(|i| (format!("o{i}"), format!("https://o{i}.example.com")))
+            .collect();
+        let all: Vec<(&str, &str, bool)> = all.iter().map(|(i, u)| (&**i, &**u, true)).collect();
+        going(&all)
+    };
+    let w = weigh(&wanted(None, "1.2.0", C1), None, None, &many(24)).unwrap();
+    assert!(w.refused.is_empty(), "{:#?}", w.refused);
+    let why = "it declares 25 origins, and a person is shown 24 at most: no setting raises that, so ask who makes the plugin for a version that declares fewer";
+    let w = weigh(&wanted(None, "1.2.0", C1), None, None, &many(25)).unwrap();
+    assert_eq!(w.refused, [why]);
+    assert!(!said(&w.lines, "https://o1."), "{:#?}", w.lines);
+    let e = entry(Some("product"), "product");
+    let old = manifest(None, "product");
+    let want = wanted(Some(&e), "1.3.0", C2);
+    let w = weigh(&want, Some(&e), Some(Ok(&old)), &many(25)).unwrap();
+    assert_eq!(w.refused, [why]);
+    assert!(!said(&w.lines, "https://o1."), "{:#?}", w.lines);
+}
+
+/// An adapter asks for nothing, so it is refused by what it is, new or in
+/// place of a plugin.
+#[test]
+fn an_adapter_is_refused_with_where_it_comes_from() {
+    let world = tehas_plugin_manifest::manifest::adapter_world("2.0.0");
+    let adapter = format!(
+        r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "notes", "label": "Notes",
+            "kind": "adapter", "runtime": "component", "asks": [],
+            "origins": {{"api": {{"url": "{API}", "credential": true, "methods": ["GET"], "body": "none"}}}},
+            "adapter": {{"world": "{world}", "component": "dist/wasm/adapter.wasm",
+                "realms": ["code-host"], "ports": ["status"], "credential": "github"}}}}"#
+    )
+    .into_bytes();
+    let why = "it is an adapter, by which a factory reaches a code host or a tracker: \
+               an adapter comes with a release of tehas or an entry of its own, not by this list";
+    let w = weigh(&wanted(None, "1.2.0", C1), None, None, &adapter).unwrap();
+    assert_eq!(w.refused, [why]);
+    assert!(said(&w.lines, API), "{:#?}", w.lines);
+
+    let e = entry(Some("product"), "product");
+    let old = manifest(None, "product");
+    let want = wanted(Some(&e), "1.3.0", C2);
+    let w = weigh(&want, Some(&e), Some(Ok(&old)), &adapter).unwrap();
+    assert_eq!(w.refused, [why]);
+}

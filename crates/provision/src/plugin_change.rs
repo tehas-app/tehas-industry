@@ -140,13 +140,20 @@ pub fn change<R: Runner + ?Sized>(
         want.ceiling.clone_from(&weighed.grants);
     }
     want.grants = Some(weighed.grants.clone());
+    weighed
+        .refused
+        .extend(too_old(&settings, &want, entry, updates));
     weighed.lines.iter().for_each(|l| say(l));
     source
         .word(&want, origin.as_ref())
         .iter()
         .for_each(|l| say(l));
-    needs(&want).iter().for_each(|l| say(l));
-    if entry == Some(&want) {
+    // Of a change that is refused no line is asked for, and settings that have
+    // it so already are no less wrong.
+    if weighed.refused.is_empty() {
+        needs(&want).iter().for_each(|l| say(l));
+    }
+    if entry == Some(&want) && weighed.refused.is_empty() {
         say(&format!(
             "plugin {name}: the settings have it so; nothing changed"
         ));
@@ -320,6 +327,34 @@ fn wanted(
     let mut want = e.clone();
     want.factories.extend(new);
     Ok(Some(want))
+}
+
+/// Why factories of `want` can't be given it, a line each, by the release that
+/// the settings have each at, and the ways out. An update gives it to all of
+/// them anew, and an enable to those that join.
+fn too_old(
+    s: &settings::Settings,
+    want: &Plugin,
+    was: Option<&Plugin>,
+    updates: bool,
+) -> Vec<String> {
+    let has = |f: &String| was.is_some_and(|e| e.factories.contains(f));
+    let grants = want.grants.as_deref().unwrap_or_default();
+    let mut lines: Vec<String> = want
+        .factories
+        .iter()
+        .filter(|f| updates || !has(f))
+        .filter_map(|f| plugin_pins::too_old(s.factories.get(f)?, grants))
+        .collect();
+    if !lines.is_empty() {
+        let other = if updates {
+            "turn the plugin off for those with `industry plugin disable`"
+        } else {
+            "leave those out: --factory names the others"
+        };
+        lines.push(format!("upgrade each factory named here first, or {other}"));
+    }
+    lines
 }
 
 /// Err where a person switched plugins off for a factory that joins. What its

@@ -205,6 +205,24 @@ fn with_the_word_a_client_the_settings_refuse_stops_the_push() {
     assert_eq!(push(&named, &closed()), Ok(None));
 }
 
+/// A client key whose file holds a byte that is no text stops the push, which
+/// names the file and shows nothing of it.
+#[test]
+fn a_client_key_that_is_no_text_stops_the_push() {
+    use std::io::Write as _;
+    let [named, ..] = every_gateway();
+    let f = named.factories.values().next().unwrap();
+    let key = f.adapter_client_key.as_deref().unwrap();
+    let mut file = std::fs::OpenOptions::new().append(true).open(key).unwrap();
+    file.write_all(b"# a caf\xe9\n").unwrap();
+    let why = format!(
+        "{}: adapter_client_key {} is not UTF-8 text",
+        f.name,
+        key.display()
+    );
+    assert_eq!(push(&named, &open()), Err(why));
+}
+
 /// The paths on the machine hold the backend's user, so a user the
 /// factory's path rule refuses stops the push before anything, naming the
 /// line it would be: never a path the factory refuses.

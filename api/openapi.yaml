@@ -2,7 +2,8 @@ openapi: 3.1.0
 info:
   title: tehas industry
   version: 2.0.0
-  description: The external routes of the industry workshop. The routes are
+  description: >-
+    The external routes of the industry workshop. The routes are
     those the surface's ROUTES table lists as public
     (crates/xtask/src/surface/mod.rs); the test in
     crates/xtask/tests/it/openapi.rs fails when this document and the

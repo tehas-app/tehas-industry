@@ -3,7 +3,8 @@
 //! bridge reaches the code host and the gateway, and the loop has written what it
 //! decided. Millwright's last run and a secret that is asked for and not set
 //! fail only `doctor`: `init` and `upgrade` say them, since they were so
-//! before them and a failed upgrade check puts the old release back.
+//! before them and a failed upgrade check puts the old release back. Only
+//! `doctor` asks whether systemd gives each service its secrets.
 
 use service_containers::workshop::{
     NobodyAnswers, PastProxy, SERVED_BY, ServedBy, annexes_led_past, annexes_unheard,
@@ -146,7 +147,8 @@ pub fn running(s: &Settings) -> Vec<&'static str> {
 
 const MILLWRIGHT: &str = "industry-millwright.service";
 
-fn credentials(unit: &str) -> BTreeSet<&str> {
+/// The lines of a unit's text that name a layer of the secrets.
+pub(crate) fn credentials(unit: &str) -> BTreeSet<&str> {
     unit.lines()
         .filter(|l| l.starts_with("LoadCredentialEncrypted="))
         .collect()
@@ -621,6 +623,21 @@ fn chat_keys<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Vec<String> {
     service_containers::chat_keys_left(r, l, s, secrets)
 }
 
+/// Whether the workshop and Obeya go by the key that industry's secrets have:
+/// millwright's layer lies over the shared one.
+fn annex_key<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Option<String> {
+    let of = |layer: Option<&str>| {
+        let text = creds::read(r, l, &creds::layer(layer))?;
+        let name = settings::view::annex::ANNEX_OBEYA_KEY;
+        Ok::<_, String>(settings::envfile::value_of(&text, name))
+    };
+    let key = of(Some(settings::MILLWRIGHT)).and_then(|own| match own {
+        Some(own) => Ok(Some(own)),
+        None => of(None),
+    });
+    service_containers::annex_key_off(r, l, s, key)
+}
+
 /// The settings' own repository, or no name on a host with no answers.
 fn settings_repo(l: &Layout) -> String {
     let answers = provision::layout::load(l).ok().flatten();
@@ -901,6 +918,10 @@ fn check<R: HostRunner>(
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
     // First, so a cause stands before the unit that does not run for it.
+    // Not in the check of `init` and `upgrade`: the host was so before them.
+    if matches!(last, LastRun::Fails) {
+        super::given::check(r, l, s, &mut failed, say);
+    }
     let shared = secrets(r, l, s, |line| match last {
         LastRun::Fails => failed.push(line),
         LastRun::Said => say(&line),
@@ -962,11 +983,15 @@ fn check<R: HostRunner>(
         let mut proxy: Vec<String> = proxy_elsewhere(by, have, want).into_iter().collect();
         if asks {
             proxy.extend(service_containers::names::word_off(r, l, s));
+            proxy.extend(annex_key(r, l, s));
             proxy.extend(past_the_proxy(&came_past_the_proxy(r, by), names.is_some()));
         }
         proxy
     });
-    let proxy: Vec<String> = proxy.collect();
+    let mut proxy: Vec<String> = proxy.collect();
+    if s.workshop.is_none() && matches!(last, LastRun::Fails) {
+        proxy.extend(service_containers::names::word_off(r, l, s));
+    }
     proxy.iter().for_each(|line| say(line));
     let amiss = s.workshop.as_ref().and_then(|chat| {
         if service_containers::workshop::people_wait(r) {

@@ -181,11 +181,16 @@ fn each_end_is_told_as_what_it_is() {
         (Attended::Ended(None), "goes on in", true),
         (Attended::Cut(None), "goes on in", true),
     ] {
+        let how_ends = how == Attended::Ending;
         let (code, line) = of(how);
         let line = line.unwrap();
         assert_eq!(code, 1, "{line}");
         assert!(line.contains(part), "{part}: {line}");
         assert_eq!(line.contains(unit), names, "{line}");
+        if how_ends {
+            let shows = format!("sudo journalctl -u {unit} says whether it has ended, and how");
+            assert!(line.ends_with(&shows), "{line}");
+        }
         assert_eq!(line.contains("stopped"), part.contains("stopped"), "{line}");
     }
 }

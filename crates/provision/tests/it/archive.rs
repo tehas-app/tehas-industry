@@ -85,6 +85,8 @@ struct Fake {
     /// The bound each `input_within` call was given: the fake has no clock,
     /// so a test reads what the real runner would wait.
     bounds: RefCell<Vec<Duration>>,
+    /// The host's command that an interrupt meets, by a part of its line.
+    cut_at: RefCell<Option<&'static str>>,
 }
 
 /// What the host says of its Incus client.
@@ -157,6 +159,7 @@ impl Fake {
             said: RefCell::default(),
             stdin: RefCell::default(),
             bounds: RefCell::default(),
+            cut_at: RefCell::default(),
         }
     }
 
@@ -292,6 +295,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn interrupted(&self) -> bool {
+        self.cut_at.borrow().is_some_and(|part| self.ran(part))
+    }
+
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
         &self.port
     }
@@ -2357,6 +2364,24 @@ fn a_warehouse_that_is_down_leaves_the_copies_waiting() {
         provision::read_state(d.path(), "acme-web").unwrap().refused,
         None
     );
+}
+
+/// An interrupt that meets one copy on its way to the warehouse begins no other:
+/// the rest waits for the next run.
+#[test]
+fn an_interrupt_sends_no_further_copy() {
+    let d = dir();
+    waiting(d.path(), "acme-web", 1_792_000_000);
+    waiting(d.path(), "acme-web", 1_792_000_001);
+    let f = Fake::new();
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
+    f.containing("curl", warehouse(200, "{}"));
+    *f.cut_at.borrow_mut() = Some("curl");
+    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
+    assert_eq!(f.lines("curl").len(), 1, "{:?}", f.calls());
+    assert_eq!(provision::pending(d.path(), "acme-web").unwrap().len(), 2);
+    let words = "analytics: interrupted; 2 copies wait for the next run";
+    assert!(f.said().iter().any(|l| l == words), "{:?}", f.said());
 }
 
 /// Only this factory's copies, by their exact name, are posted or deleted.

@@ -534,7 +534,7 @@ fn a_fresh_host_is_asked_for_the_new_names_alone() {
 
 /// Settings with Obeya in 2.1's names: its entry, its plant table and
 /// the workshop's annex list.
-fn obeya_in_2_1_names(l: &Layout) {
+pub fn obeya_in_2_1_names(l: &Layout) {
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
@@ -546,6 +546,12 @@ fn obeya_in_2_1_names(l: &Layout) {
     );
     std::fs::write(&toml, text).unwrap();
     std::fs::write(dir.join("factories/acme-web/millwright.env"), "").unwrap();
+}
+
+/// The settings' part of an `init` on `l`.
+pub fn init(h: &Host, l: &Layout, a: &Answers, say: &mut dyn FnMut(&str)) {
+    absent_bridge(h);
+    run(h, l, a, &facts(), &mut Never, &mut |m| say(m)).unwrap();
 }
 
 #[test]
@@ -955,41 +961,36 @@ fn gateway_stale_after(l: &Layout, secrets: &str, given: &[&str]) -> bool {
 }
 
 #[test]
-fn the_apps_key_changed_marks_the_gateway_stale_when_its_adapter_listener_reads_it() {
-    let (_root, l) = host();
-    common::without_adapter_listener(&l.settings());
+fn the_apps_key_changed_marks_the_gateway_stale_whatever_the_settings_say_of_its_listener() {
     let without = secrets_but(&["INDUSTRY_GITHUB_APP_KEY"]);
-    assert!(
-        !gateway_stale_after(&l, &without, &["a"]),
-        "without the adapter listener the gateway reads no App key"
-    );
-    // The example as shipped names the listener, so the gateway reads the
-    // App's key at its start.
-    let (_root, l) = host();
-    assert!(gateway_stale_after(&l, &without, &["a"]));
+    for named in [true, false] {
+        let (_root, l) = host();
+        if !named {
+            common::without_adapter_listener(&l.settings());
+        }
+        assert!(
+            gateway_stale_after(&l, &without, &["a"]),
+            "every gateway reads the App's key; the listener is named: {named}"
+        );
+    }
 }
 
 #[test]
-fn the_sign_in_client_changed_marks_the_gateway_stale_when_its_adapter_listener_reads_it() {
-    let (_root, l) = host();
-    with_workshop(&l);
-    common::without_adapter_listener(&l.settings());
-    let without = secrets_but(&["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]);
-    assert!(
-        !gateway_stale_after(&l, &without, &["id-2", "secret-2"]),
-        "without the adapter listener the gateway reads no sign-in client"
-    );
+fn the_sign_in_client_changed_marks_the_gateway_stale_whatever_the_settings_say_of_its_listener() {
     for (name, given) in [
         ("INDUSTRY_GITHUB_CLIENT_ID", "id-2"),
         ("INDUSTRY_GITHUB_CLIENT_SECRET", "secret-2"),
     ] {
-        // The example as shipped names the listener, so the gateway reads
-        // the sign-in client at its start.
-        let (_root, l) = host();
-        with_workshop(&l);
-        assert!(
-            gateway_stale_after(&l, &secrets_but(&[name]), &[given]),
-            "{name}"
-        );
+        for named in [true, false] {
+            let (_root, l) = host();
+            with_workshop(&l);
+            if !named {
+                common::without_adapter_listener(&l.settings());
+            }
+            assert!(
+                gateway_stale_after(&l, &secrets_but(&[name]), &[given]),
+                "every gateway reads {name}; the listener is named: {named}"
+            );
+        }
     }
 }

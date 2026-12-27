@@ -6,8 +6,14 @@ use std::process::{Command, Output};
 use testing::TestDir;
 
 /// A clone of the example's settings with `notes`, on for `acme-web`, and
-/// `memo`, held by its commit alone and on for none.
+/// `memo`, held by its commit alone and on for none. The factory is at a
+/// release that runs plugins.
 fn clone() -> TestDir {
+    clone_at("v2.2.1")
+}
+
+/// [`clone`] with the factory at the release `tag`.
+fn clone_at(tag: &str) -> TestDir {
     let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let dir = TestDir::new("industry-plugin-command");
     testing::copy_example(&example, &dir, settings::adapter_cert_set);
@@ -33,6 +39,11 @@ ceiling = "view"
 "#
         );
     std::fs::write(&toml, text).unwrap();
+    let change = settings::FactoryChange {
+        tag: Some(tag.to_owned()),
+        ..Default::default()
+    };
+    settings::set(&dir, "acme-web", &change).unwrap();
     dir
 }
 
@@ -320,6 +331,22 @@ fn on_a_terminal(
     }
     let code = child.wait().unwrap().code();
     (code, String::from_utf8(said).unwrap())
+}
+
+/// A factory at a release before plugins is given none, whatever is answered,
+/// and is named with its release and the ways out (#3382).
+#[test]
+fn a_factory_before_plugins_is_given_none() {
+    let repo = clone_at("v2.0.0-rc.1");
+    let was = std::fs::read(repo.join("industry.toml")).unwrap();
+    let (code, err) = on_a_terminal(&repo, (true, true), "", "yes\n");
+    assert_eq!(code, Some(1), "{err}");
+    let why = "industry: nothing is written, as this cannot be given:\n\
+         industry: factory acme-web is at tehas v2.0.0-rc.1, which runs no plugins; tehas 2.1 and later do\n\
+         industry: upgrade each factory named here first, or leave those out: --factory names the others";
+    assert!(err.replace('\r', "").contains(why), "{err}");
+    assert!(!err.contains("changed in industry.toml"), "{err}");
+    assert_eq!(std::fs::read(repo.join("industry.toml")).unwrap(), was);
 }
 
 /// Where nobody can see what is shown, or nobody types, a `yes` is nobody's:

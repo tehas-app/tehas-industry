@@ -9,6 +9,7 @@
 //! are `settings::bridge`'s, since the workshop reads them too.
 
 mod answers;
+mod open;
 mod release;
 mod root_settings;
 mod units;
@@ -17,6 +18,7 @@ mod units;
 /// system units: their modules are this one's own, and the items their
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
+pub use open::{mode_to_open, open_to};
 pub use release::{
     EntryRefusal, INDUSTRY_MEMBER_MAX, INDUSTRY_RELEASE_BYTES_MAX, INDUSTRY_RELEASE_ENTRIES_MAX,
     ROOT, ReleaseEntry, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, Unpacked, annex_files,
@@ -193,7 +195,8 @@ impl Layout {
     }
 
     /// There while the secrets hold what the running gateway has not read,
-    /// or `deploy/install` put a newer program in its place.
+    /// or `deploy/install` put a newer program in its place. An init that
+    /// restarts the units calls it, and the loop's, `.taken-<id>` until then.
     pub fn gateway_stale(&self) -> PathBuf {
         self.at("etc/industry/gateway-stale")
     }

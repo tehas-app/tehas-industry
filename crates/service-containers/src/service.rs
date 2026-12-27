@@ -38,11 +38,16 @@ const BOOT_WAIT: &str = "180";
 /// it to set by hand: Caddy trusts it.
 const FILTERED: &str = "security.ipv4_filtering=true";
 
+/// How often the wait for a service's answer asks again, two seconds apart.
+pub const ANSWER_RETRIES: u16 = 15;
+
 /// What a service has of its own, passed whole: names, paths, words and
 /// the units table. Every message the recipe completes says the words as
 /// this service's own file gives them, so nothing here rewords a refusal.
 pub(crate) struct Recipe<'a> {
     pub service: Service,
+    /// What the service is called in a sentence a person reads.
+    pub guide: &'a str,
     pub user: &'a str,
     /// The service's state directory, and the mode it is made with: Obeya
     /// keeps its own 0700.
@@ -178,7 +183,7 @@ pub(crate) fn container_steps(r: &Recipe, image: &str, address: Ipv4Addr) -> Bui
 }
 
 /// `p`, root's, read through the service's group.
-fn put_read(r: &Recipe, p: &Put) -> Built<Step> {
+pub(crate) fn put_read(r: &Recipe, p: &Put) -> Built<Step> {
     machine::put_read(r.service, p, r.user)
 }
 
@@ -225,21 +230,27 @@ pub(crate) fn steps(r: &Recipe, bin: &Path, puts: &[Put]) -> Built<Vec<Step>> {
     Ok(steps)
 }
 
-/// The unit on, a restart, its answer on its port asked from the host, and
-/// only then the secrets that are no longer wanted.
+/// Exits 0 on the host once the service answers, asked again `retries` times.
+/// Any status is an answer: the service is up and serving.
+pub(crate) fn answers_sh(address: Ipv4Addr, port: u16, retries: u16) -> String {
+    let url = format!("http://{address}:{port}/");
+    format!(
+        "test \"$(curl -q -sS --max-time 5 --retry {retries} --retry-connrefused --retry-delay 2 \
+         -o /dev/null -w '%{{http_code}}' {url})\" != 000"
+    )
+}
+
+/// The unit on, a restart, its answer on its port asked from the host, again
+/// `retries` times, and only then the secrets that are no longer wanted.
 pub(crate) fn start_steps(
     r: &Recipe,
     puts: &[Put],
     address: Ipv4Addr,
     port: u16,
-) -> Built<Vec<Step>> {
-    let url = format!("http://{address}:{port}/");
-    // Any status is an answer: the service is up and serving.
-    let answers = format!(
-        "test \"$(curl -q -sS --max-time 5 --retry 15 --retry-connrefused --retry-delay 2 \
-         -o /dev/null -w '%{{http_code}}' {url})\" != 000"
-    );
-    Ok(vec![
+    retries: u16,
+) -> Built<[Step; 4]> {
+    let answers = answers_sh(address, port, retries);
+    Ok([
         in_root(
             r.enable_words,
             r.service,
@@ -325,6 +336,16 @@ pub(crate) fn service_secrets(
     }
 }
 
+/// The file the service's environment has its key from.
+pub(crate) fn key_put(r: &Recipe, key: &str) -> Put {
+    Put {
+        path: r.key_file.to_owned(),
+        owner: "root".to_owned(),
+        mode: "0600",
+        text: format!("{}={key}\n", r.key_env),
+    }
+}
+
 /// The files the container gets, in the order they are written. `units` are
 /// the service's, as its own table fills them: (name under
 /// `/etc/systemd/system`, contents).
@@ -344,12 +365,7 @@ pub(crate) fn puts(
             text: format!("{}\n", value.trim_end()),
         })
         .collect();
-    out.push(Put {
-        path: r.key_file.to_owned(),
-        owner: "root".to_owned(),
-        mode: "0600",
-        text: format!("{}={key}\n", r.key_env),
-    });
+    out.push(key_put(r, key));
     out.push(Put {
         path: r.config.to_owned(),
         owner: "root".to_owned(),
@@ -387,7 +403,7 @@ pub(crate) fn digest(r: &Recipe, puts: &[Put], bin: &Path) -> Result<String, Str
 }
 
 /// The digest of what the last run wrote, last of all.
-fn applied(r: &Recipe) -> String {
+pub(crate) fn applied(r: &Recipe) -> String {
     format!("{}.applied", r.state)
 }
 
@@ -493,8 +509,211 @@ fn check_sandbox<R: Runner>(r: &Recipe, run: &R, say: &mut impl FnMut(&str)) -> 
     Err(r.no_sandbox_words.to_owned())
 }
 
+/// The process systemd runs for the unit, 0 for none, and how often systemd
+/// has started the unit anew by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Process {
+    pub pid: u32,
+    restarts: u32,
+}
+
+/// The unit's process now; None when the container does not say.
+pub(crate) fn process<R: Runner>(r: &Recipe, run: &R) -> Option<Process> {
+    let ask = systemd_argv("show", &["-p", "MainPID", "-p", "NRestarts"], r.unit);
+    let shown = machine::asked(run, r.service, &root(&ask).ok()?)?;
+    let of = |name: &str| {
+        shown
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+            .and_then(|n| n.parse().ok())
+    };
+    Some(Process {
+        pid: of("MainPID")?,
+        restarts: of("NRestarts")?,
+    })
+}
+
+/// What became of the process that a run started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fate {
+    Runs,
+    /// It ended, whether systemd has started another since or not.
+    Ended,
+    /// The container does not say.
+    Unknown,
+}
+
+/// What became of `started`, the unit's process right after the restart. A
+/// unit that systemd starts again and again is active for a moment each time,
+/// so its state is not asked: only the same process still runs.
+pub(crate) fn fate<R: Runner>(r: &Recipe, run: &R, started: Option<Process>) -> Fate {
+    match (started, process(r, run)) {
+        (_, None) => Fate::Unknown,
+        (_, Some(now)) if now.pid == 0 => Fate::Ended,
+        (None, Some(_)) => Fate::Unknown,
+        (Some(started), Some(now)) if started == now => Fate::Runs,
+        _ => Fate::Ended,
+    }
+}
+
+/// The last words of a run whose service has no process to wait for: what
+/// people see now, and what to do. `off` when the run turned its unit off.
+fn ended_words(r: &Recipe, fate: Fate, off: bool) -> String {
+    let guide = r.guide;
+    let what = match fate {
+        Fate::Unknown => {
+            format!("{guide} did not answer, and its container does not say whether it still runs")
+        }
+        Fate::Ended | Fate::Runs => format!("{guide} ended before it answered"),
+    };
+    let off = if off {
+        ", so it is turned off and does not start at boot"
+    } else {
+        ""
+    };
+    let log = ["journalctl", "-u", r.unit].join(" ");
+    format!(
+        "{what}{off}. People have no {guide} now. Look at its log with sudo incus exec {} -- {log}, \
+         then run this again",
+        r.service.name()
+    )
+}
+
+/// A service that did not answer in the time a run waits, while the process
+/// that the run started still ran under its sandbox.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Slow {
+    started: Process,
+    address: Ipv4Addr,
+    port: u16,
+}
+
+impl Slow {
+    /// Refused, with the run's last words, unless the process the run started
+    /// still runs. It was seen under its sandbox, and a process that can gain
+    /// nothing never leaves it, so the same process is under it still.
+    pub fn still_runs<R: Runner>(&self, r: &Recipe, run: &R) -> Result<(), String> {
+        match fate(r, run, Some(self.started)) {
+            Fate::Runs => Ok(()),
+            fate => Err(ended_words(r, fate, false)),
+        }
+    }
+
+    /// The last words of the run: what people see now, and what to do. With
+    /// `problems` of the rest of the run, those come first, and the run is
+    /// needed again.
+    pub fn words(&self, r: &Recipe, problems: &str) -> String {
+        let guide = r.guide;
+        let see = format!(
+            "To see whether it answers, run curl -sS -m 5 -o /dev/null -w '%{{http_code}}\\n' \
+             http://{}:{}/ on this host: any number but 000 is an answer",
+            self.address, self.port
+        );
+        if problems.is_empty() {
+            format!(
+                "this command waits no longer for {guide}, which is still starting. People see \
+                 no {guide} yet; it opens by itself as soon as it answers. Do not run this again \
+                 meanwhile: that starts {guide} from the beginning. {see}"
+            )
+        } else {
+            format!(
+                "{problems}. And {guide} is still starting, so people see no {guide} yet. Do \
+                 what is said above, but run this again only once {guide} answers. {see}"
+            )
+        }
+    }
+}
+
+/// What [`bring_up`] tells its caller of the service's files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Files {
+    /// They change from here on.
+    Change,
+    /// The service was started with them, whether it answers or not.
+    Started,
+}
+
+/// The unit started with what was written, and its answer waited for. A
+/// service that does not answer in that time is [`Slow`] while the process
+/// this run started runs under its sandbox, and the run goes on with it; any
+/// other fails the run.
+fn start<R: Runner>(
+    r: &Recipe,
+    run: &R,
+    puts: &[Put],
+    (address, port): (Ipv4Addr, u16),
+    retries: u16,
+    tell: &impl Fn(Files) -> Result<(), String>,
+    say: &mut impl FnMut(&str),
+) -> Result<Option<Slow>, String> {
+    let [enable, restart, answer, drop_secrets] = start_steps(r, puts, address, port, retries)?;
+    let mut begun = run_steps(run, &[enable, restart], say).and_then(|()| tell(Files::Started));
+    if begun.is_ok() {
+        // Asked before the wait, so what ends in it is not taken for what
+        // systemd starts after it.
+        let started = process(r, run);
+        match run_steps(run, &[answer], say) {
+            Ok(()) => begun = run_steps(run, &[drop_secrets], say),
+            Err(no_answer) => {
+                say(&no_answer);
+                let started = under_its_sandbox(r, run, started, say)?;
+                run_steps(run, &[drop_secrets], say)?;
+                return Ok(Some(Slow {
+                    started,
+                    address,
+                    port,
+                }));
+            }
+        }
+    }
+    let sandbox = check_sandbox(r, run, say);
+    let failed: Vec<String> = [begun, sandbox]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    if failed.is_empty() {
+        Ok(None)
+    } else {
+        Err(failed.join("; "))
+    }
+}
+
+/// `started`, when that process still runs and holds the sandbox; else why
+/// the run ends. A unit that shows no process under its sandbox is turned
+/// off, as [`check_sandbox`] does. The sandbox is read first: the same process
+/// before and after that read is the one it was read of.
+fn under_its_sandbox<R: Runner>(
+    r: &Recipe,
+    run: &R,
+    started: Option<Process>,
+    say: &mut impl FnMut(&str),
+) -> Result<Process, String> {
+    let status = machine::asked(run, r.service, &root(&["sh", "-c", r.status_sh])?);
+    let holds = status.as_deref().is_some_and(sandbox_holds);
+    let fate = fate(r, run, started);
+    if let (true, Fate::Runs, Some(started)) = (holds, fate, started) {
+        return Ok(started);
+    }
+    let off = match holds {
+        true => Ok(()),
+        false => run_steps(run, &[turn_off(r)?], say),
+    };
+    let words = if !holds && (status.is_some() || fate == Fate::Runs) {
+        r.no_sandbox_words.to_owned()
+    } else {
+        ended_words(r, fate, !holds && off.is_ok())
+    };
+    Err(match off {
+        Ok(()) => words,
+        Err(e) => format!("{e}; {words}"),
+    })
+}
+
 /// The service's container up to date: its files, its program, its unit
-/// started under its sandbox, and Caddy's names.
+/// started under its sandbox, and Caddy's names. A service that is [`Slow`] to
+/// answer gets its names too, and is not recorded as applied, so the next run
+/// starts it anew. `tell` hears of the files before the first of them changes and
+/// as soon as the service was started with them; where it fails, so does the run.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bring_up<R: Runner>(
     r: &Recipe,
@@ -505,10 +724,12 @@ pub(crate) fn bring_up<R: Runner>(
     image: &str,
     address: Ipv4Addr,
     port: u16,
+    retries: u16,
     files: Vec<Put>,
     bin: &Path,
+    tell: &impl Fn(Files) -> Result<(), String>,
     say: &mut impl FnMut(&str),
-) -> Result<(), Stop> {
+) -> Result<Option<Slow>, Stop> {
     let digest = digest(r, &files, bin).map_err(Stop::Failed)?;
     let made = container_steps(r, image, address).map_err(Stop::Failed)?;
     run_steps(run, &made, say).map_err(Stop::Failed)?;
@@ -516,18 +737,20 @@ pub(crate) fn bring_up<R: Runner>(
     let was = machine::read(run, r.service, &applied(r)).ok().flatten();
     if was.as_deref() == Some(digest.as_str()) && running(r, run) {
         say(r.applied_words);
+        tell(Files::Started).map_err(Stop::Failed)?;
     } else {
         let put = steps(r, bin, &files).map_err(Stop::Failed)?;
+        tell(Files::Change).map_err(Stop::Failed)?;
         run_steps(run, &put, say).map_err(Stop::Failed)?;
-        let started =
-            start_steps(r, &files, address, port).and_then(|start| run_steps(run, &start, say));
-        let sandbox = check_sandbox(r, run, say);
-        let failed: Vec<String> = [started, sandbox]
-            .into_iter()
-            .filter_map(Result::err)
-            .collect();
-        if !failed.is_empty() {
-            return Err(Stop::Failed(failed.join("; ")));
+        let at = (address, port);
+        let slow = start(r, run, &files, at, retries, tell, say).map_err(Stop::Failed)?;
+        if let Some(slow) = slow {
+            slow.still_runs(r, run).map_err(Stop::Failed)?;
+            return match crate::workshop::names_again(run, l, held, loaded, say) {
+                Ok(()) => Ok(Some(slow)),
+                Err(Stop::Failed(e)) => Err(Stop::Failed(slow.words(r, &e))),
+                Err(settings) => Err(settings),
+            };
         }
         let done = Put {
             path: applied(r),
@@ -538,7 +761,7 @@ pub(crate) fn bring_up<R: Runner>(
         let done = machine::put_in(r.service, &done).map_err(Stop::Failed)?;
         run_steps(run, &[done], say).map_err(Stop::Failed)?;
     }
-    crate::workshop::names_again(run, l, held, loaded, say)
+    crate::workshop::names_again(run, l, held, loaded, say).map(|()| None)
 }
 
 /// Where root in the workshop's container asks the workshop with an annex's

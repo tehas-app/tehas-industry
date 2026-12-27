@@ -73,6 +73,8 @@ pub(crate) struct ItemRec {
     /// What the site records of its own links to its parents.
     pub part_record: PartRecord,
     pub blockers: Vec<Item>,
+    /// How many open parts and blockers the handle may not see.
+    pub unseen: (usize, usize),
     pub assignees: Vec<Account>,
     pub mentioned_by: Vec<ChangeNo>,
     /// The tickets this one names in its text, as its site's reader
@@ -1140,6 +1142,7 @@ impl State {
             parts: Vec::new(),
             part_record: PartRecord::default(),
             blockers: Vec::new(),
+            unseen: (0, 0),
             assignees: Vec::new(),
             mentioned_by: Vec::new(),
             mentions: Vec::new(),

@@ -7,6 +7,7 @@
 //! of its own.
 
 mod annex;
+mod annex_key;
 mod chat_keys;
 mod fence;
 mod gone;
@@ -19,6 +20,7 @@ pub mod toolchain;
 mod whose;
 pub mod workshop;
 
+pub use annex_key::{first as first_annex_key, off as annex_key_off};
 pub use chat_keys::chat_keys_left;
 pub use fence::{
     fence_problem, nftables_first, nftables_unavailable, records_shut, runs as workshop_runs,
@@ -28,8 +30,8 @@ pub use fence::{
 // these items at the root, by a named list and no glob, and read the entry
 // of the registry beside them (#2527 A2).
 pub use annex::{
-    KeptPlugin as AnnexKeptPlugin, Machine as AnnexMachine, Pair as AnnexPair,
-    clear_kept as annex_clear_kept, clear_view as annex_clear_view,
+    ANSWER_RETRIES as ANNEX_ANSWER_RETRIES, KeptPlugin as AnnexKeptPlugin, Machine as AnnexMachine,
+    Pair as AnnexPair, clear_kept as annex_clear_kept, clear_view as annex_clear_view,
     container_steps as annex_container_steps, create as annex_create,
     kept_plugins as annex_kept_plugins, listed_refused as annex_listed_refused,
     names_problems as annex_names_problems, not_run as annex_not_run, refused as annex_refused,
