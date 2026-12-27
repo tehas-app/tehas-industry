@@ -286,17 +286,22 @@ fn object_or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
 }
 
 /// A count the server gives as a whole number or as a list of what it
-/// counts; none when left out. Anything else is an error naming `field`.
+/// counts; none when left out. Anything else is an error that names `field`
+/// and the kind of the value, and quotes nothing of it: the error is
+/// printed, and a text may hold control signs.
 pub(crate) fn count(v: &Value, field: &str) -> Result<Option<u64>, String> {
-    match v {
-        Value::Null => Ok(None),
-        Value::Number(n) => n
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| format!("{field} is {n}, not a whole number")),
-        Value::Array(a) => Ok(Some(a.len() as u64)),
-        other => Err(format!("{field} is {other}, not a number or a list")),
-    }
+    let kind = match v {
+        Value::Null => return Ok(None),
+        Value::Number(n) => match n.as_u64() {
+            Some(n) => return Ok(Some(n)),
+            None => return Err(format!("{field} is not a whole number")),
+        },
+        Value::Array(a) => return Ok(Some(a.len() as u64)),
+        Value::Bool(_) => "true or false",
+        Value::String(_) => "a text",
+        Value::Object(_) => "an object",
+    };
+    Err(format!("{field} is {kind}, not a number or a list"))
 }
 
 fn count_of<'de, D: Deserializer<'de>>(d: D, field: &str) -> Result<Option<u64>, D::Error> {
