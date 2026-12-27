@@ -34,12 +34,9 @@ use provision::{
 };
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{
-    AppFacts, AppMade, Credentials, Got, Login, Minted, Outcome, Reports, Scope, SetupCode,
-    SignInCode, SignedIn, Site, WebLink,
-};
+use tehas_ports::{Credentials, Outcome, Site};
 
-use crate::create::CredRefused;
+use crate::create::{CredLogged, CredRefused};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
@@ -379,7 +376,7 @@ impl Runner for Fake {
             .unwrap()
             .clone()
             .ok_or_else(|| "this law gives no credential world".to_owned())?;
-        Ok(Box::new(CredRecorded {
+        Ok(Box::new(CredLogged {
             inner: FakeSite::new(&world),
             log: Arc::clone(&self.cred_calls),
         }))
@@ -404,46 +401,6 @@ impl Runner for Fake {
             return Ok(self.labels.site(repo, "app"));
         }
         Err(format!("{repo}: no row stands for it here"))
-    }
-}
-
-/// The fake world's site, logging the credential calls it answers, in
-/// their order.
-struct CredRecorded {
-    inner: FakeSite,
-    log: Arc<Mutex<Vec<String>>>,
-}
-
-impl Reports for CredRecorded {
-    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
-        self.inner.take_reports()
-    }
-}
-
-impl Credentials for CredRecorded {
-    fn app(&mut self) -> Got<AppFacts> {
-        self.log.lock().unwrap().push("app".to_owned());
-        self.inner.app()
-    }
-
-    fn is_group(&mut self, name: &Login) -> Got<bool> {
-        self.log.lock().unwrap().push("is_group".to_owned());
-        self.inner.is_group(name)
-    }
-
-    fn mint(&mut self, scope: Scope) -> Got<Minted> {
-        self.log.lock().unwrap().push("mint".to_owned());
-        self.inner.mint(scope)
-    }
-
-    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
-        self.log.lock().unwrap().push("signed_in".to_owned());
-        self.inner.signed_in(code, back)
-    }
-
-    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
-        self.log.lock().unwrap().push("app_made".to_owned());
-        self.inner.app_made(code)
     }
 }
 
