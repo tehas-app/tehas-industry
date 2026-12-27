@@ -3,6 +3,8 @@
 //! a factory's machine and the host's layout provision's, and the services'
 //! containers service-containers'.
 
+#[cfg(test)]
+mod annex_example;
 pub mod gate;
 pub mod host;
 pub mod millwright;

@@ -1171,7 +1171,7 @@ pub fn adapter_unit_name(id: &str) -> String {
     provision::layout::adapter_unit_name(id)
 }
 
-use crate::machine::put;
+use service_containers::names::put;
 
 /// Whether a socket answers: someone has bound it. The check opens every
 /// row this way and says which do not answer.

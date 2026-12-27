@@ -7,7 +7,7 @@
   "crates/factory-api": 28,
   "crates/files": 2,
   "crates/gateway": 742,
-  "crates/industry": 81,
+  "crates/industry": 80,
   "crates/industry-host": 384,
   "crates/industry-loop": 31,
   "crates/mcp": 1,
@@ -24,12 +24,11 @@
   "crates/workshop": 756,
   "crates/workshop-auth": 53,
   "crates/workshop-sessions": 131,
-  "crates/workshop-sync": 443,
+  "crates/workshop-sync": 442,
   "crates/xtask": 175,
   "deploy": 88,
-  "docs": 429,
+  "docs": 428,
   "docs/gateway-check": 1,
-  "outputs": 2,
   "prototype": 45,
   "scripts": 29,
   "skills/millwright": 16,
@@ -41,10 +40,10 @@
   "gh_call": 389,
   "gh_ident": 308,
   "graphql": 608,
-  "host": 821,
-  "name": 3895,
+  "host": 820,
+  "name": 3890,
   "path": 3,
   "token": 332,
-  "total": 5303
+  "total": 5298
  }
 }

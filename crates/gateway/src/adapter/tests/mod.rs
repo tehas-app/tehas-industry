@@ -17,7 +17,7 @@ use rustls::crypto::{WebPkiSupportedAlgorithms, ring};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, HandshakeKind, SignatureScheme, version};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::TlsConnector;
 
 use super::*;
@@ -1289,6 +1289,75 @@ fn ok_json() -> Script {
     )
 }
 
+/// Answers each request of one connection as `script` says, once it is kept in
+/// `seen`.
+async fn answer_as(
+    io: impl AsyncRead + AsyncWrite + Unpin,
+    seen: Arc<Mutex<Vec<Got>>>,
+    script: Script,
+) {
+    let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+        let (seen, script) = (Arc::clone(&seen), script.clone());
+        async move {
+            let (head, body) = req.into_parts();
+            let body = body.collect().await.unwrap().to_bytes().to_vec();
+            let got = Got {
+                method: head.method.to_string(),
+                target: head.uri.to_string(),
+                headers: head
+                    .headers
+                    .iter()
+                    .map(|(n, v)| (n.as_str().to_owned(), v.as_bytes().to_vec()))
+                    .collect(),
+                body,
+            };
+            seen.lock().unwrap().push(got.clone());
+            if let Script::Stream(headers, steps) = &script {
+                let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+                let steps = steps.clone();
+                tokio::spawn(async move {
+                    for (bytes, delay) in steps {
+                        tokio::time::sleep(delay).await;
+                        if tx.send(Ok(Bytes::from(bytes))).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+                let mut resp = Response::new(boxed_body(StreamBody { rx }));
+                *resp.status_mut() = StatusCode::OK;
+                for (n, v) in headers {
+                    resp.headers_mut()
+                        .append(*n, HeaderValue::from_str(v).unwrap());
+                }
+                return Ok::<_, Infallible>(resp);
+            }
+            let (status, headers, body) = match script {
+                Script::Answer(s, h, b) => (s, h, b),
+                Script::Slow(d) => {
+                    tokio::time::sleep(d).await;
+                    (200, Vec::new(), b"late".to_vec())
+                }
+                Script::Route(route) => {
+                    let (s, h, b, d) = route(&got);
+                    tokio::time::sleep(d).await;
+                    (s, h, b)
+                }
+                Script::Close | Script::Stream(..) => unreachable!(),
+            };
+            let mut resp = Response::new(boxed_body(Full::new(Bytes::from(body))));
+            *resp.status_mut() = StatusCode::from_u16(status).unwrap();
+            for (n, v) in headers {
+                resp.headers_mut()
+                    .append(n, HeaderValue::from_str(&v).unwrap());
+            }
+            Ok::<_, Infallible>(resp)
+        }
+    });
+    let _ = http1::Builder::new()
+        .serve_connection(TokioIo::new(io), service)
+        .await;
+}
+
 /// A fake supplier on loopback with certificate `cert` (`supplier` or
 /// `supplier-rogue`), and what it saw.
 struct Fake {
@@ -1333,66 +1402,7 @@ async fn fake(cert: &str, script: Script) -> Fake {
                     });
                     return;
                 }
-                let service = service_fn(move |req: Request<hyper::body::Incoming>| {
-                    let (seen, script) = (Arc::clone(&seen), script.clone());
-                    async move {
-                        let (head, body) = req.into_parts();
-                        let body = body.collect().await.unwrap().to_bytes().to_vec();
-                        let got = Got {
-                            method: head.method.to_string(),
-                            target: head.uri.to_string(),
-                            headers: head
-                                .headers
-                                .iter()
-                                .map(|(n, v)| (n.as_str().to_owned(), v.as_bytes().to_vec()))
-                                .collect(),
-                            body,
-                        };
-                        seen.lock().unwrap().push(got.clone());
-                        if let Script::Stream(headers, steps) = &script {
-                            let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(4);
-                            let steps = steps.clone();
-                            tokio::spawn(async move {
-                                for (bytes, delay) in steps {
-                                    tokio::time::sleep(delay).await;
-                                    if tx.send(Ok(Bytes::from(bytes))).await.is_err() {
-                                        return;
-                                    }
-                                }
-                            });
-                            let mut resp = Response::new(boxed_body(StreamBody { rx }));
-                            *resp.status_mut() = StatusCode::OK;
-                            for (n, v) in headers {
-                                resp.headers_mut()
-                                    .append(*n, HeaderValue::from_str(v).unwrap());
-                            }
-                            return Ok::<_, Infallible>(resp);
-                        }
-                        let (status, headers, body) = match script {
-                            Script::Answer(s, h, b) => (s, h, b),
-                            Script::Slow(d) => {
-                                tokio::time::sleep(d).await;
-                                (200, Vec::new(), b"late".to_vec())
-                            }
-                            Script::Route(route) => {
-                                let (s, h, b, d) = route(&got);
-                                tokio::time::sleep(d).await;
-                                (s, h, b)
-                            }
-                            Script::Close | Script::Stream(..) => unreachable!(),
-                        };
-                        let mut resp = Response::new(boxed_body(Full::new(Bytes::from(body))));
-                        *resp.status_mut() = StatusCode::from_u16(status).unwrap();
-                        for (n, v) in headers {
-                            resp.headers_mut()
-                                .append(n, HeaderValue::from_str(&v).unwrap());
-                        }
-                        Ok::<_, Infallible>(resp)
-                    }
-                });
-                let _ = http1::Builder::new()
-                    .serve_connection(TokioIo::new(tls), service)
-                    .await;
+                answer_as(tls, seen, script).await;
             });
         }
     });
@@ -1415,66 +1425,7 @@ async fn webfake(script: Script) -> Fake {
             };
             let (seen, script) = (Arc::clone(&seen), script.clone());
             tokio::spawn(async move {
-                let service = service_fn(move |req: Request<hyper::body::Incoming>| {
-                    let (seen, script) = (Arc::clone(&seen), script.clone());
-                    async move {
-                        let (head, body) = req.into_parts();
-                        let body = body.collect().await.unwrap().to_bytes().to_vec();
-                        let got = Got {
-                            method: head.method.to_string(),
-                            target: head.uri.to_string(),
-                            headers: head
-                                .headers
-                                .iter()
-                                .map(|(n, v)| (n.as_str().to_owned(), v.as_bytes().to_vec()))
-                                .collect(),
-                            body,
-                        };
-                        seen.lock().unwrap().push(got.clone());
-                        if let Script::Stream(headers, steps) = &script {
-                            let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(4);
-                            let steps = steps.clone();
-                            tokio::spawn(async move {
-                                for (bytes, delay) in steps {
-                                    tokio::time::sleep(delay).await;
-                                    if tx.send(Ok(Bytes::from(bytes))).await.is_err() {
-                                        return;
-                                    }
-                                }
-                            });
-                            let mut resp = Response::new(boxed_body(StreamBody { rx }));
-                            *resp.status_mut() = StatusCode::OK;
-                            for (n, v) in headers {
-                                resp.headers_mut()
-                                    .append(*n, HeaderValue::from_str(v).unwrap());
-                            }
-                            return Ok::<_, Infallible>(resp);
-                        }
-                        let (status, headers, body) = match script {
-                            Script::Answer(s, h, b) => (s, h, b),
-                            Script::Slow(d) => {
-                                tokio::time::sleep(d).await;
-                                (200, Vec::new(), b"late".to_vec())
-                            }
-                            Script::Route(route) => {
-                                let (s, h, b, d) = route(&got);
-                                tokio::time::sleep(d).await;
-                                (s, h, b)
-                            }
-                            Script::Close | Script::Stream(..) => unreachable!(),
-                        };
-                        let mut resp = Response::new(boxed_body(Full::new(Bytes::from(body))));
-                        *resp.status_mut() = StatusCode::from_u16(status).unwrap();
-                        for (n, v) in headers {
-                            resp.headers_mut()
-                                .append(n, HeaderValue::from_str(&v).unwrap());
-                        }
-                        Ok::<_, Infallible>(resp)
-                    }
-                });
-                let _ = http1::Builder::new()
-                    .serve_connection(TokioIo::new(tcp), service)
-                    .await;
+                answer_as(tcp, seen, script).await;
             });
         }
     });

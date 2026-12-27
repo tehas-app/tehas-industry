@@ -4,6 +4,23 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.3.0-rc.2 (2026-12-27)
+
+### Changes
+
+- More code that nothing called is out, and nothing that a person or a program meets changes by it. No command, setting or page goes with it.
+- Industry carries the kit, the adapter host and the front of tehas v2.3.0-rc.2, which has the GitHub plugin v2.1.0-rc.2. For a new factory, name that release with `--tag`.
+- The Interface's program and its pages are of v2.3.0-rc.2; what they show and answer is as before.
+- The contract names v2.0.0-rc.1 as the lowest tehas release that industry manages, as the program has done before (tehas-app/tehas-industry#3467).
+
+### Adopter action
+
+- Name the version: `sudo industry upgrade --version v2.3.0-rc.2`. Without it the command takes the newest stable release and no candidate.
+- Upgrade industry first, then the factories behind it. To move a factory, run `sudo industry factory upgrade <project> --tag v2.3.0-rc.2`. Then make the same change of `tag` in the settings repository, as the command says.
+- From v2.2.3, where the chat has two factories or more, one round is enough: for each factory `sudo industry secrets renew <factory>` and then its upgrade with the tag, and after the last one `sudo industry workshop create`. From a factory's upgrade to that last command its chat does not read its records.
+- To go back to v2.3.0-rc.1, take the factories back to tehas v2.3.0-rc.1 first, then see that `sudo industry doctor` ends with code 0, then run `sudo industry upgrade --version v2.3.0-rc.1 --force`.
+- To take a factory back to v2.2.3, first stop its units and put back the copy of its state store that the update made before it. Follow "Backups and restore" in the factory's manual only as far as `tehas state check`, and leave the units stopped: the rest of that part starts the factory again. Then run `sudo industry factory upgrade <project> --tag v2.2.3`, which starts it on the older version. Where it ends with "it was drained before, so it stays drained", run `sudo industry factory undrain <project>`. What the factory recorded after the copy is lost.
+
 ## v2.3.0-rc.1 (2026-12-27)
 
 ### Changes

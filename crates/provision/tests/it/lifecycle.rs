@@ -34,12 +34,9 @@ use provision::{
 };
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{
-    AppFacts, AppMade, Credentials, Got, Login, Minted, Outcome, Reports, Scope, SetupCode,
-    SignInCode, SignedIn, Site, WebLink,
-};
+use tehas_ports::{Credentials, Outcome, Site};
 
-use crate::create::CredRefused;
+use crate::create::{CredLogged, CredRefused};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
@@ -379,7 +376,7 @@ impl Runner for Fake {
             .unwrap()
             .clone()
             .ok_or_else(|| "this law gives no credential world".to_owned())?;
-        Ok(Box::new(CredRecorded {
+        Ok(Box::new(CredLogged {
             inner: FakeSite::new(&world),
             log: Arc::clone(&self.cred_calls),
         }))
@@ -404,46 +401,6 @@ impl Runner for Fake {
             return Ok(self.labels.site(repo, "app"));
         }
         Err(format!("{repo}: no row stands for it here"))
-    }
-}
-
-/// The fake world's site, logging the credential calls it answers, in
-/// their order.
-struct CredRecorded {
-    inner: FakeSite,
-    log: Arc<Mutex<Vec<String>>>,
-}
-
-impl Reports for CredRecorded {
-    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
-        self.inner.take_reports()
-    }
-}
-
-impl Credentials for CredRecorded {
-    fn app(&mut self) -> Got<AppFacts> {
-        self.log.lock().unwrap().push("app".to_owned());
-        self.inner.app()
-    }
-
-    fn is_group(&mut self, name: &Login) -> Got<bool> {
-        self.log.lock().unwrap().push("is_group".to_owned());
-        self.inner.is_group(name)
-    }
-
-    fn mint(&mut self, scope: Scope) -> Got<Minted> {
-        self.log.lock().unwrap().push("mint".to_owned());
-        self.inner.mint(scope)
-    }
-
-    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
-        self.log.lock().unwrap().push("signed_in".to_owned());
-        self.inner.signed_in(code, back)
-    }
-
-    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
-        self.log.lock().unwrap().push("app_made".to_owned());
-        self.inner.app_made(code)
     }
 }
 
@@ -7238,6 +7195,19 @@ async fn the_push_before_the_update_writes_a_decoded_app_key() {
     );
 }
 
+/// Gives factory `a` an App of its own in the loaded settings, and its key in
+/// the secrets beside what they hold.
+fn an_app_of_its_own(d: &mut Dirs) {
+    d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryAdapter {
+        app_id: OWN_APP_ID,
+        slug: "acme-a-app".to_owned(),
+    });
+    let own = d.secrets.join("a.env");
+    let mut text = std::fs::read_to_string(&own).unwrap();
+    text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", other_key_b64()));
+    std::fs::write(&own, text).unwrap();
+}
+
 /// The push before `tehas update` writes the key of the App its settings
 /// name: a factory with an App of its own gets that App's key at the key
 /// file, and the instance pushed beside it names that App's ID
@@ -7251,16 +7221,7 @@ async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name(
         |f| {
             update_wants_the_app_key(f, "v2.31.0");
         },
-        |d| {
-            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryAdapter {
-                app_id: OWN_APP_ID,
-                slug: "acme-a-app".to_owned(),
-            });
-            let own = d.secrets.join("a.env");
-            let mut text = std::fs::read_to_string(&own).unwrap();
-            text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", other_key_b64()));
-            std::fs::write(&own, text).unwrap();
-        },
+        an_app_of_its_own,
     )
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
@@ -7409,16 +7370,7 @@ async fn an_upgrade_carries_the_millwright_answer_from_before_the_bump() {
         |f| {
             update_wants_the_app_key(f, "v2.31.0");
         },
-        |d| {
-            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryAdapter {
-                app_id: OWN_APP_ID,
-                slug: "acme-a-app".to_owned(),
-            });
-            let own = d.secrets.join("a.env");
-            let mut text = std::fs::read_to_string(&own).unwrap();
-            text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", other_key_b64()));
-            std::fs::write(&own, text).unwrap();
-        },
+        an_app_of_its_own,
     )
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
@@ -12992,14 +12944,9 @@ fn nothing_was_touched(u: &Crossing) {
     assert_eq!(u.state, Ok(Machine::Running), "the factory keeps running");
 }
 
-/// The crossing this release does not take: a factory that ran plain, its
-/// settings naming the pair, is refused before the bump as a settings
-/// refusal, exit 78, the factory's name opening the sentence that says
-/// the release does not move a running factory to the gateway, what to do
-/// instead, and that nothing was changed. The factory keeps running.
-#[tokio::test]
-async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keeps_running() {
-    let u = crossing(Some("TEHAS_MAX_CYCLES=3\n")).await;
+/// The refusal of a plain factory whose settings name the pair: a settings
+/// refusal that says what to do, and nothing touched.
+fn the_crossing_was_refused(u: &Crossing) {
     assert_eq!(
         u.code, 78,
         "a settings refusal, having written nothing: {}",
@@ -13028,7 +12975,18 @@ async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keep
         "(iii) nothing was changed: {}",
         u.e
     );
-    nothing_was_touched(&u);
+    nothing_was_touched(u);
+}
+
+/// The crossing this release does not take: a factory that ran plain, its
+/// settings naming the pair, is refused before the bump as a settings
+/// refusal, exit 78, the factory's name opening the sentence that says
+/// the release does not move a running factory to the gateway, what to do
+/// instead, and that nothing was changed. The factory keeps running.
+#[tokio::test]
+async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keeps_running() {
+    let u = crossing(Some("TEHAS_MAX_CYCLES=3\n")).await;
+    the_crossing_was_refused(&u);
 }
 
 /// The factory already on the road is asked its lines with the other
@@ -13159,35 +13117,7 @@ async fn an_instance_env_that_cannot_be_read_stops_the_upgrade_and_says_the_read
 async fn a_plain_factory_that_runs_the_target_tag_and_names_the_pair_is_refused_before_the_bump_and_keeps_running()
  {
     let u = crossing_at(Some("TEHAS_MAX_CYCLES=3\n")).await;
-    assert_eq!(
-        u.code, 78,
-        "a settings refusal, having written nothing: {}",
-        u.e
-    );
-    assert!(
-        u.e.starts_with("a: "),
-        "the factory's name opens it: {}",
-        u.e
-    );
-    assert!(
-        u.e.contains("does not move a running factory to the gateway"),
-        "(i) the release does not carry it over: {}",
-        u.e
-    );
-    assert!(
-        u.e.contains(
-            "take adapter_client_cert, adapter_client_key and adapter_spki out of \
-             factories/a/factory.toml"
-        ) && u.e.contains("key of the adapter's app"),
-        "(ii) what to do, and what the upgrade then keeps: {}",
-        u.e
-    );
-    assert!(
-        u.e.contains("no bump, no drain, no archive, no push"),
-        "(iii) nothing was changed: {}",
-        u.e
-    );
-    nothing_was_touched(&u);
+    the_crossing_was_refused(&u);
 }
 
 /// The exception of the resumed upgrade is its machine's four lines, never

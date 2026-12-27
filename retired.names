@@ -2035,3 +2035,11 @@ quick-xml	#3129
 # The end of every session of a login: a sign-in ends by one rule,
 # Auth::end_sign_in, and a refusal goes by the number of the account.
 \bend_login\b	#2926
+
+# What only tests called, and the typed forms that only tests read.
+\bproject_of_origin\b	#3478
+\bcommand_args\b	#3478
+\bCommentRef\b	#3478
+\bNoteText\b	#3478
+\btyped_as\b	#3478
+\bMenuItem\b	#3478

@@ -269,14 +269,6 @@ impl Incus {
         out
     }
 
-    /// The arguments after `incus` for `cmd` as the factory's user, in its
-    /// home. No shell: each argument reaches the command as it is.
-    pub fn command_args(&self, factory: &str, cmd: &[&str]) -> Vec<String> {
-        let mut out = self.as_user(factory);
-        out.extend(cmd.iter().map(|a| (*a).to_owned()));
-        out
-    }
-
     /// The arguments after `incus` for the read of the factory's disk,
     /// `tehas disk [--full] --json`: the factory's own command, never one
     /// of industry's in the machine.
@@ -348,8 +340,8 @@ impl Incus {
         incus(&self.clean_args(factory, dry_run), CLEAN_TIMEOUT).await
     }
 
-    /// `cmd` as the factory's user in its home, as [`Incus::command_args`]
-    /// writes it, kept as a question is, within `within`.
+    /// `cmd` as the factory's user in its home, kept as a question is, within
+    /// `within`.
     pub fn run(&self, cmd: &[String], within: Duration) -> Result<Run, String> {
         let bad = |e: Invalid| e.to_string();
         let (program, args) = cmd.split_first().ok_or("an empty command")?;
@@ -812,7 +804,6 @@ mod tests {
         .collect();
         assert_eq!(unknown, Vec::<&str>::new(), "not known for tehas");
 
-        assert!(!known(&i.command_args("a", &["test", "-e", TEHAS])));
         assert!(!known(&written(as_user(&["test", "-e", TEHAS]))));
         assert!(!known(&written(as_user(&["rm", "--", TEHAS]))));
         assert!(!known(&i.clean_args("a", true)));

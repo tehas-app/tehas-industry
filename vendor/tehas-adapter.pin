@@ -6,10 +6,10 @@
 # vendored world files beside this folder, so the vendored caller's
 # half and the pinned program are always moved together. Never edit
 # this file by hand: run the step with the new tag.
-tag v2.3.0-rc.1
-release ecd71781732eba22f490f033a3104abf1a6e982575725bd190a8b637b47792cd tehas-v2.3.0-rc.1-linux-x86_64.tar.gz
-file 3a668b38be309a3a923068e5e97fd5776c26fb1fb58e7c04f95e62f228ea9f61 libexec/tehas-adapter
-file 5af62be5e3aeff1486dc000803c44b2244c95fb682684698f1b2818a988593c0 libexec/adapter/adapter.wasm
+tag v2.3.0-rc.2
+release c8245ffbd001f5e601a187d621fb439cd8acbb572ae2736fd812f7af5f7fdcc7 tehas-v2.3.0-rc.2-linux-x86_64.tar.gz
+file 452b69f144e3031d3eb651ee2f55d967fa9d330d4777793addde0293f0a73780 libexec/tehas-adapter
+file 4eaecf0c19055cecac0d7063e13cfc66db68897d45593990b024318a63874700 libexec/adapter/adapter.wasm
 file c06564a66e0182dd6fb4e4cb894776e376956125ae504f28d35cb423c94401f3 libexec/adapter/dist/routes.json
 file 5e48f16893f38661a84d419b8d4fe26069b7bf91641ad0c0f9d001968a22f5d3 libexec/adapter/dist/operations.json
 shapes de904dc9e22fd14ba0bcf37a54c778707a3cd9fd47cf53ad7f8a4914fbd61494

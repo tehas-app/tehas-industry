@@ -86,7 +86,6 @@ fn incus_starts_root_s_first_program_by_whole_path() {
     };
     let lines = [
         i.args("acme-web", &["status".to_owned()]),
-        i.command_args("acme-web", &["true"]),
         i.disk_args("acme-web", true),
         i.clean_args("acme-web", false),
         i.refresh_pr_args("acme-web", 50).unwrap(),

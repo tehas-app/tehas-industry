@@ -20,6 +20,7 @@ done
 echo 'pass' >"$tree/scripts/architecture_checks_test.py"
 echo 'pass' >"$tree/scripts/riphub_count_test.py"
 echo 'pass' >"$tree/scripts/lean_roster_test.py"
+echo 'pass' >"$tree/scripts/collect_changelog_test.py"
 chmod +x "$tree/scripts/"*.sh "$tree/skills/millwright/scripts/test.sh"
 
 cat >"$T/bin/cargo" <<'EOF'

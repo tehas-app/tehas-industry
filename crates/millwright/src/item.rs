@@ -20,7 +20,7 @@
 
 use std::io::Write;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tehas_ports::{
@@ -30,7 +30,7 @@ use tehas_ports::{
 };
 
 use crate::by_hand;
-use crate::file_issue::{BAD_USAGE, secret};
+use crate::file_issue::{BAD_USAGE, read_body, secret};
 use crate::pulls::{checks_of, iso};
 use crate::site::{self, OPERATOR, Said};
 
@@ -1096,13 +1096,6 @@ fn added(text: &str, old: &str) -> String {
     };
     let new = (0..text.len()).map(|at| if kept(at) { "" } else { &text[at] });
     new.collect::<Vec<_>>().join("\n")
-}
-
-/// The body of a file, lossy as `file_issue` reads one.
-fn read_body(path: &Path) -> Option<String> {
-    std::fs::read(path)
-        .ok()
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 /// A comment: who wrote it and when, then its text as it was written, each

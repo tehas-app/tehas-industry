@@ -663,7 +663,7 @@ fn project(label: &str) -> Mark {
 }
 
 /// The writes `w` holds, each as its port's own value.
-fn writes(w: &World) -> Vec<Write> {
+pub fn writes(w: &World) -> Vec<Write> {
     w.wrote()
         .into_iter()
         .map(|Wrote { what, .. }| what)

@@ -1401,18 +1401,21 @@ fn path_ends_with(e: &Expr, words: &[&str]) -> bool {
             .all(|(s, w)| s.ident == *w)
 }
 
+/// Whether what it visits holds a call to a path ending in the words.
+struct Calls(&'static [&'static str], bool);
+
+impl<'a> Visit<'a> for Calls {
+    fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+        if path_ends_with(&c.func, self.0) {
+            self.1 = true;
+        }
+        syn::visit::visit_expr_call(self, c);
+    }
+}
+
 /// Whether the subtree of `e` holds a call to a path ending in `words`.
 fn calls_path(e: &Expr, words: &'static [&'static str]) -> bool {
-    struct V(&'static [&'static str], bool);
-    impl<'a> Visit<'a> for V {
-        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
-            if path_ends_with(&c.func, self.0) {
-                self.1 = true;
-            }
-            syn::visit::visit_expr_call(self, c);
-        }
-    }
-    let mut v = V(words, false);
+    let mut v = Calls(words, false);
     v.visit_expr(e);
     v.1
 }
@@ -1479,16 +1482,7 @@ fn closure_passes_the_key(cl: &syn::ExprClosure) -> bool {
 
 /// [`calls_path`] of everything a block holds, closures included.
 fn calls_path_in(block: &syn::Block, words: &'static [&'static str]) -> bool {
-    struct V(&'static [&'static str], bool);
-    impl<'a> Visit<'a> for V {
-        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
-            if path_ends_with(&c.func, self.0) {
-                self.1 = true;
-            }
-            syn::visit::visit_expr_call(self, c);
-        }
-    }
-    let mut v = V(words, false);
+    let mut v = Calls(words, false);
     syn::visit::visit_block(&mut v, block);
     v.1
 }
