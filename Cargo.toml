@@ -125,6 +125,8 @@ toml = "0.8"
 toml_edit = "0.22"
 tower-service = "0.3"
 unicode-general-category = "1.1.0"
+# The text of a work order's id. No feature: the random bytes are ring's.
+uuid = { version = "1", default-features = false }
 
 [workspace.package]
 edition = "2024"
