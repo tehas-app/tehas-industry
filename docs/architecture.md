@@ -311,7 +311,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - ticket-text (565): none
 - sandbox (216, since #1845): queue (for `login::is_login`). Who may enter a factory's sandbox (epic #1843): `enter`, the pure decision, and `ask`, the one question it needs, put to the identity port its caller hands it. The front door (#1847) will call both; nothing does yet
 - queue (5,381; 5,116 at the fork, 5,336 at I7 step 3): none since I3 (settings at the fork)
-- work-orders (tehas-app/tehas-industry#2398): none. What names a work order, what a reference of one is, and which state may follow which. Its `store` and `schema` keep them in a SQLite file of its own (ring, rusqlite), so it is no pure crate as a whole, and the core's globs do not read it. It reads no clock: each call is given the time. Being built and switched off: nothing calls it
+- work-orders (tehas-app/tehas-industry#2398): none. What names a work order, what a reference of one is, and which state may follow which. Its `store` and `schema` keep them in a SQLite file of its own (ring, rusqlite, serde), so it is no pure crate as a whole, and the core's globs do not read it. It reads no clock: each call is given the time. Being built and switched off: nothing calls it
 - control (649) is industry-loop's `control` module since I7 step 11, a module of a shell crate: see industry-loop below. The core globs follow it, and `loop-control-inward` holds it to the core's uses
 
 **Shared types and helpers:**

@@ -2648,6 +2648,7 @@ version = "0.1.0"
 dependencies = [
  "ring",
  "rusqlite",
+ "serde",
  "serde_json",
  "tehas-ports",
  "testing",
