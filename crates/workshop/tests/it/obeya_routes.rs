@@ -49,6 +49,7 @@ use crate::samples;
 use crate::support::{FACTORY, JULES, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded, person};
 
 mod frames;
+mod half_done;
 mod held;
 mod keep_place;
 mod logbook;
