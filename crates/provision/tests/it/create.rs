@@ -8838,7 +8838,7 @@ impl Answers {
                 r#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#,
             )
             .says(
-                "drain --json",
+                "drain --wait 5 --json",
                 if running.is_empty() { 0 } else { 3 },
                 &drain.to_string(),
             )
@@ -9206,6 +9206,86 @@ async fn a_create_that_will_restart_the_manager_of_a_factory_at_work_stops_befor
     }
 }
 
+/// A factory of [`Answers`] whose poll runs for the first `polls` questions of
+/// `tehas drain`, each of which waits as long as it was asked to.
+struct Polls {
+    factory: Answers,
+    polls: std::sync::atomic::AtomicUsize,
+}
+
+impl provision::Backend for Polls {
+    async fn run(&self, name: &str, args: &[String]) -> io::Result<Output> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let out = provision::Backend::run(&self.factory, name, args).await?;
+        if args[0] != "drain" {
+            return Ok(out);
+        }
+        let seconds = provision::lifecycle::DRAIN_WAIT;
+        tokio::time::sleep(std::time::Duration::from_secs(seconds.into())).await;
+        let polls = self.polls.load(Relaxed);
+        if polls == 0 {
+            return Ok(out);
+        }
+        self.polls.store(polls - 1, Relaxed);
+        let said = String::from_utf8(out.stdout).unwrap();
+        Ok(Output {
+            status: Some(3),
+            stdout: said.replace("true", "false").into_bytes(),
+            ..out
+        })
+    }
+}
+
+/// The create of a drained factory whose poll runs waits for its end, and then
+/// goes on. Where the poll outlasts the bound, or the create is interrupted, it
+/// stops before it touches the machine and says that the factory stays drained.
+#[tokio::test(start_paused = true)]
+async fn a_create_waits_for_a_poll_of_a_drained_factory() {
+    let poll = "a poll of the factory runs; waiting for it to end";
+    let end = "nothing was changed, and the factory stays drained; run the same command again";
+    for (polls, cut, stops) in [
+        (13, false, None),
+        (
+            10_000,
+            false,
+            Some("a poll of the factory still runs after 10m"),
+        ),
+        (
+            10_000,
+            true,
+            Some("interrupted while a poll of the factory runs"),
+        ),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        fake.guest.lock().unwrap().interrupted = cut;
+        let factory = Polls {
+            factory: Answers::drained(&[]),
+            polls: polls.into(),
+        };
+        let target = provision::lifecycle::Create {
+            repo: &d.repo,
+            secrets: &d.secrets,
+            name: "acme-web",
+            industry_version: INDUSTRY_VERSION,
+        };
+        let mut said = Vec::new();
+        let mut say = |l: &str| said.push(l.to_owned());
+        let done =
+            provision::lifecycle::create_factory(&fake, &factory, &s, target, &mut say).await;
+        let told = said.iter().filter(|l| *l == poll).count();
+        assert_eq!(told, usize::from(!cut), "{said:#?}");
+        let Some(why) = stops else {
+            done.unwrap();
+            assert!(!fake.pushed().is_empty());
+            continue;
+        };
+        let want = format!("acme-web: {why}: {end}");
+        assert_eq!(done, Err(provision::lifecycle::Stop::Failed(want)));
+        assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
+    }
+}
+
 /// A factory held until cleared by a limit that is not industry's drain, a
 /// person's with cycles 0 or one in a state industry does not know, is
 /// never drained by the create: `tehas drain` would replace that limit. The
@@ -9264,7 +9344,7 @@ async fn a_drained_factory_is_created_with_the_restart_of_its_manager() {
     command_create(&fake, &factory, &d, &s).await.unwrap();
     assert_eq!(
         factory.asked(),
-        ["status --json", "limit --json", "drain --json"],
+        ["status --json", "limit --json", "drain --wait 5 --json"],
         "the drain is read as the stop reads it"
     );
     let calls = fake.calls();

@@ -44,6 +44,10 @@ pub const DRAIN_FOR: Duration = Duration::from_secs(30 * 60);
 /// How often a drain says it still waits while the same cycles run.
 pub const STILL_EVERY: Duration = Duration::from_secs(5 * 60);
 
+/// How long a stop and a create wait for a poll of a drained factory to end:
+/// as long as tehas itself waits for one.
+pub const POLL_FOR: Duration = Duration::from_secs(10 * 60);
+
 /// The reason `tehas drain` gives its limit.
 const DRAINING: &str = "draining";
 
@@ -1433,7 +1437,7 @@ pub async fn create_factory<R: Runner, B: Backend>(
         crate::plugin_pins::refuse_own_cap(f, &f.tag).map_err(Stop::Settings)?;
         crate::plugin_pins::hold(runner, (settings, repo), f, &words, &[&f.tag], say)
             .map_err(Stop::Settings)?;
-        restart_takes_a_drain(runner, backend, settings, name)
+        restart_takes_a_drain(runner, backend, settings, name, say)
             .await
             .map_err(Stop::Failed)?;
     }
@@ -1612,6 +1616,7 @@ async fn restart_takes_a_drain<R: Runner, B: Backend>(
     backend: &B,
     settings: &settings::Settings,
     name: &str,
+    say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     if machine(runner, name)? != Machine::Running {
         return Ok(());
@@ -1619,8 +1624,9 @@ async fn restart_takes_a_drain<R: Runner, B: Backend>(
     let Some(unit) = create::restart_ahead(runner, settings, name)? else {
         return Ok(());
     };
-    match drained(backend, name).await {
+    match drained(runner, backend, name, say).await {
         Ok(Drained::Ran | Drained::Never(_)) => Ok(()),
+        Err(NotDrained::Poll(e)) => Err(format!("{name}: {e}")),
         Err(NotDrained::Held { why: e, .. }) => Err(format!(
             "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
              which ends every cycle it runs, and the factory is not drained: {e}; nothing was \
@@ -3511,6 +3517,9 @@ enum NotDrained {
     /// `drain` refuses it with, which the create follows with its own
     /// advice.
     Held { stop: String, why: String },
+    /// The factory is drained, and a poll of it that still runs may yet
+    /// start a cycle: the bound is over, or the command was interrupted.
+    Poll(String),
     /// No drain held, a cycle that still runs, or a read that failed.
     Not(String),
 }
@@ -3520,7 +3529,7 @@ impl NotDrained {
     fn line(self) -> String {
         match self {
             NotDrained::Held { stop, .. } => stop,
-            NotDrained::Not(e) => e,
+            NotDrained::Poll(e) | NotDrained::Not(e) => e,
         }
     }
 }
@@ -3531,8 +3540,15 @@ impl NotDrained {
 /// `tehas drain`, which places the drain it reports, so it is asked only of
 /// a factory that holds industry's own drain already ([`held_by`]): a
 /// person's lasting limit, cycles 0 or not, and one in a state industry
-/// does not know are refused, and never replaced.
-async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, NotDrained> {
+/// does not know are refused, and never replaced. While a poll of the factory
+/// runs, the cycles cannot be told: it is asked again, as the drain does, for
+/// at most [`POLL_FOR`]. A cycle that runs is not waited for.
+async fn drained<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<Drained, NotDrained> {
     match Factory::new(backend, name).status_read().await {
         Err(f) if never_ran(&f) => return Ok(Drained::Never(f)),
         Err(f) => return Err(NotDrained::Not(f.to_string())),
@@ -3570,17 +3586,39 @@ async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, NotDrai
     }
     // With the drain held, tehas drain changes nothing and reads the
     // cycles now.
-    let d = match Factory::new(backend, name).drain_read().await {
-        Err(f) => return Err(NotDrained::Not(f.to_string())),
-        Ok(d) => d,
-    };
-    if !d.drained {
-        return Err(NotDrained::Not(format!(
-            "cycles still run: {}",
-            issues(&d.running)
+    let began = tokio::time::Instant::now();
+    let mut told = false;
+    loop {
+        let d = Factory::new(backend, name)
+            .drain_wait_read(DRAIN_WAIT)
+            .await
+            .map_err(|f| NotDrained::Not(f.to_string()))?;
+        if d.drained {
+            return Ok(Drained::Ran);
+        }
+        if !d.running.is_empty() {
+            return Err(NotDrained::Not(format!(
+                "cycles still run: {}",
+                issues(&d.running)
+            )));
+        }
+        // Not drained and no cycle: a poll had its lock for the whole wait.
+        let waited = began.elapsed();
+        let why = if runner.interrupted() {
+            "interrupted while a poll of the factory runs".to_owned()
+        } else if waited >= POLL_FOR {
+            format!("a poll of the factory still runs after {}", minutes(waited))
+        } else {
+            if !told {
+                say("a poll of the factory runs; waiting for it to end");
+                told = true;
+            }
+            continue;
+        };
+        return Err(NotDrained::Poll(format!(
+            "{why}: nothing was changed, and the factory stays drained; run the same command again"
         )));
     }
-    Ok(Drained::Ran)
 }
 
 /// `act` on `name`'s machine, once [`machine`] has found it there.
@@ -3642,7 +3680,10 @@ pub async fn stop<R: Runner, B: Backend>(
             return Ok(());
         }
         Machine::Stopped => say("already stopped"),
-        Machine::Running => match drained(backend, name).await.map_err(NotDrained::line)? {
+        Machine::Running => match drained(runner, backend, name, say)
+            .await
+            .map_err(NotDrained::line)?
+        {
             Drained::Ran => {
                 change(runner, name, |m, t| m.stop(t))?;
                 say("stopped");

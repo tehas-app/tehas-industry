@@ -1706,7 +1706,7 @@ async fn stop_stops_a_drained_machine() {
     let f = Fake::default();
     f.answer("tehas@a status --json", &[status(drained_limit())]);
     f.answer("tehas@a limit --json", &[a_drain()]);
-    f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+    f.answer("tehas@a drain --wait", &[drain_answer(&[])]);
     stop(&f, &f, "a", asked(None), &mut quiet()).await.unwrap();
     assert!(f.did(&Call::Stop(a())));
 }
@@ -1720,7 +1720,7 @@ async fn stop_reads_a_status_that_exits_3() {
         &[out(3, &String::from_utf8(drained.stdout).unwrap(), "")],
     );
     f.answer("tehas@a limit --json", &[a_drain()]);
-    f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+    f.answer("tehas@a drain --wait", &[drain_answer(&[])]);
     stop(&f, &f, "a", asked(None), &mut quiet()).await.unwrap();
     assert!(f.did(&Call::Stop(a())));
 }
@@ -1753,12 +1753,85 @@ async fn stop_refuses_while_a_cycle_runs() {
     let f = Fake::default();
     f.answer("tehas@a status --json", &[status(drained_limit())]);
     f.answer("tehas@a limit --json", &[a_drain()]);
-    f.answer("tehas@a drain --json", &[drain_answer(&[12])]);
+    f.answer("tehas@a drain --wait", &[drain_answer(&[12])]);
     let e = stop(&f, &f, "a", asked(None), &mut quiet())
         .await
         .unwrap_err();
     assert!(e.contains("#12"), "{e}");
     assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+}
+
+/// What `tehas drain --wait` says while a poll has its lock for the whole wait:
+/// not drained, and no cycle that it counts.
+fn a_poll_runs() -> Output {
+    let limit = json!({"state": "ok", "cycles": 0, "plan": false, "reason": "draining"});
+    let v = json!({"api": 1, "drained": false, "running": [], "limit": limit});
+    out(3, &v.to_string(), "")
+}
+
+/// A stop just after a drain waits for the poll that the drain asked for, says
+/// so once, and stops the machine when the poll is over, however much longer
+/// than one command's bound it runs.
+#[tokio::test(start_paused = true)]
+async fn stop_waits_for_a_poll_and_then_stops_the_machine() {
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[status(drained_limit())]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    let mut polls = vec![a_poll_runs(); 13];
+    polls.push(drain_answer(&[]));
+    f.answer("tehas@a drain --wait", &polls);
+    let began = tokio::time::Instant::now();
+    let mut said = Vec::new();
+    stop(&f, &Slow(&f), "a", asked(None), &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
+    assert!(began.elapsed() > 3 * provision::RUN_TIMEOUT);
+    assert_eq!(
+        said[..2],
+        [
+            "a poll of the factory runs; waiting for it to end",
+            "stopped"
+        ]
+    );
+    assert!(f.did(&Call::Stop(a())));
+}
+
+/// A poll that outlasts the bound: the machine is not stopped, no cycle is, and
+/// the words say that the factory stays drained. A cycle that the poll started
+/// refuses the stop at once.
+#[tokio::test(start_paused = true)]
+async fn stop_gives_up_on_a_poll_at_its_bound_and_refuses_a_cycle_it_started() {
+    for (then, says, waits) in [
+        (
+            a_poll_runs(),
+            "a poll of the factory still runs after 10m: nothing was changed, and the factory \
+             stays drained; run the same command again",
+            provision::lifecycle::POLL_FOR,
+        ),
+        (
+            drain_answer(&[12]),
+            "cycles still run: #12",
+            Duration::from_secs(10),
+        ),
+    ] {
+        let f = Fake::default();
+        f.answer("tehas@a status --json", &[status(drained_limit())]);
+        f.answer("tehas@a limit --json", &[a_drain()]);
+        f.answer("tehas@a drain --wait", &[a_poll_runs(), then]);
+        let began = tokio::time::Instant::now();
+        let e = tokio::time::timeout(
+            2 * provision::lifecycle::POLL_FOR,
+            stop(&f, &Slow(&f), "a", asked(None), &mut quiet()),
+        )
+        .await
+        .expect("the wait has a bound")
+        .unwrap_err();
+        assert_eq!(e, says);
+        assert_eq!(began.elapsed(), waits, "{says}");
+        assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+    }
 }
 
 /// A person's limit until cleared with cycles 0, and a limit in a state
@@ -1779,7 +1852,7 @@ async fn stop_never_drains_over_a_limit_that_is_not_industrys_drain() {
         let f = Fake::default();
         f.answer("tehas@a status --json", &[status(drained_limit())]);
         f.answer("tehas@a limit --json", &[limit_shown(limit)]);
-        f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+        f.answer("tehas@a drain --wait", &[drain_answer(&[])]);
         let e = stop(&f, &f, "a", asked(None), &mut quiet())
             .await
             .unwrap_err();
@@ -1802,7 +1875,7 @@ async fn stop_judges_the_drain_by_the_limit_now_not_the_last_poll() {
     let f = Fake::default();
     f.answer("tehas@a status --json", &[before()]);
     f.answer("tehas@a limit --json", &[a_drain()]);
-    f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+    f.answer("tehas@a drain --wait", &[drain_answer(&[])]);
     stop(&f, &f, "a", asked(None), &mut quiet()).await.unwrap();
     assert!(f.did(&Call::Stop(a())));
 
@@ -1832,7 +1905,7 @@ async fn stop_judges_the_drain_by_the_limit_now_not_the_last_poll() {
     let f = Fake::default();
     f.answer("tehas@a status --json", &[before()]);
     f.answer("tehas@a limit --json", &[a_drain()]);
-    f.answer("tehas@a drain --json", &[drain_answer(&[12])]);
+    f.answer("tehas@a drain --wait", &[drain_answer(&[12])]);
     let e = stop(&f, &f, "a", asked(None), &mut quiet())
         .await
         .unwrap_err();
@@ -1859,7 +1932,7 @@ async fn stop_refuses_a_persons_lasting_limit_of_0_cycles() {
         let f = Fake::default();
         f.answer("tehas@a status --json", &[status(drained_limit())]);
         f.answer("tehas@a limit --json", &[limit_shown(shown)]);
-        f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+        f.answer("tehas@a drain --wait", &[drain_answer(&[])]);
         let e = stop(&f, &f, "a", asked(None), &mut quiet())
             .await
             .unwrap_err();
@@ -1901,7 +1974,7 @@ async fn stop_fails_when_the_machines_cannot_be_reached() {
     let f = Fake::default();
     f.answer("tehas@a status --json", &[status(drained_limit())]);
     f.answer("tehas@a limit --json", &[a_drain()]);
-    f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+    f.answer("tehas@a drain --wait", &[drain_answer(&[])]);
     f.port().fail(
         Op::Stop,
         Times::Always,
