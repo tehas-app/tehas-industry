@@ -57,10 +57,10 @@ pub(crate) use program::served_now;
 pub use program::{
     AILS_SH, ANSWERS_SH, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers, PAST_PROXY_SH,
     PROGRAM, PROGRAM_USER, PastProxy, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH,
-    annexes_led_past, annexes_unheard, annexes_unreached, came_past_the_proxy, nobody_answers,
-    people_wait, program_down_command, program_down_sh, program_is_out_sh, program_out,
-    program_units, program_waits_sh, quoted, say_holds, sockets_not_open, switch_down_sh,
-    workshop_is_down,
+    annexes_led_past, annexes_unheard, annexes_unreached, came_past_the_proxy, container_is_down,
+    nobody_answers, people_wait, program_down_command, program_down_sh, program_is_out_sh,
+    program_out, program_units, program_waits_sh, quoted, say_holds, sockets_not_open,
+    switch_down_sh, workshop_is_down,
 };
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
@@ -2356,7 +2356,7 @@ pub fn create_served_by<R: Runner>(
         if on_the_way {
             also.push_str(&format!("\n{}", annex_key::ON_THE_WAY));
         }
-        if cleared.stopped && workshop_is_down(r) {
+        if cleared.stopped && (workshop_is_down(r) || container_is_down(r)) {
             also.push_str(
                 "\nthe workshop is stopped until a run of industry workshop create goes through",
             );
@@ -2544,7 +2544,7 @@ fn create_all<R: Runner>(
     let may_have_it = !on && program::is_there(r)?;
     // A run before this one may have ended between Caddy and the workshop.
     let turned = on && program::annexes_unheard(r, l);
-    let was_down = turned && workshop_is_down(r);
+    let was_down = turned && (workshop_is_down(r) || container_is_down(r));
     if turned {
         say(if was_down {
             program::TURNS

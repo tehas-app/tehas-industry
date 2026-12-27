@@ -113,7 +113,7 @@ pub use incus::argv::{
 pub use incus::guest::{roots_in, users_folders};
 pub use incus::transport::{How, Local, Transport};
 #[cfg(feature = "fakes")]
-pub use incus::transport::{Replay, Sample};
+pub use incus::transport::{NoneRuns, Replay, Sample};
 pub use incus::{IncusMachines, over_runner};
 #[cfg(feature = "fakes")]
 pub use machines::fake::{
