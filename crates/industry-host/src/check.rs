@@ -613,14 +613,25 @@ fn workshop_fence<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Vec<String>
     out
 }
 
-/// The factories of the chat whose MCP key is still to be renewed
-/// ([`service_containers::chat_keys_left`]).
-fn chat_keys<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Vec<String> {
+/// The factories of the chat whose MCP key is still to be renewed or given to
+/// the chat ([`service_containers::chat_keys_left`]).
+fn chat_keys<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    say: &mut impl FnMut(&str),
+) -> Vec<String> {
     let layers = creds::layers(s);
     let read = layers.iter().map(|layer| creds::read(r, l, layer));
-    let secrets = read.collect::<Result<Vec<_>, _>>().map(|t| t.join("\n"));
-    let secrets = secrets.as_ref().map(String::as_str).map_err(String::as_str);
-    service_containers::chat_keys_left(r, l, s, secrets)
+    let secrets = read.collect::<Result<Vec<_>, _>>().map(|texts| {
+        let of = layers.iter().zip(&texts);
+        let given = of.filter(|(layer, _)| creds::workshop_reads(layer));
+        let given: String = given.map(|(_, text)| format!("{text}\n")).collect();
+        (texts.join("\n"), given)
+    });
+    let secrets = secrets.as_ref().map(|(all, given)| (&**all, &**given));
+    let secrets = secrets.map_err(String::as_str);
+    service_containers::chat_keys_left(r, l, s, secrets, say)
 }
 
 /// Whether the workshop and Obeya go by the key that industry's secrets have:
@@ -978,6 +989,7 @@ fn check<R: HostRunner>(
         Err(e) => say(&e),
     }
     developers(s, shared, names.is_some(), say);
+    let mut not_known = Vec::new();
     // Not in the check an upgrade ends with: the workshop is brought up to
     // date, its fence with it, only after that.
     if matches!(last, LastRun::Fails) {
@@ -988,7 +1000,9 @@ fn check<R: HostRunner>(
             r,
             &chats.collect::<Vec<_>>(),
         ));
-        failed.extend(chat_keys(r, l, s));
+        failed.extend(chat_keys(r, l, s, &mut |line| {
+            not_known.push(line.to_owned())
+        }));
     }
     adapter_hosts(r, l, s, &mut failed, say);
     let proxy = s.workshop.iter().flat_map(|_| -> Vec<String> {
@@ -1004,7 +1018,7 @@ fn check<R: HostRunner>(
         }
         proxy
     });
-    let mut proxy: Vec<String> = proxy.collect();
+    let mut proxy: Vec<String> = proxy.chain(not_known).collect();
     if s.workshop.is_none() && matches!(last, LastRun::Fails) {
         proxy.extend(service_containers::names::word_off(r, l, s));
     }

@@ -8,6 +8,7 @@ mod adapter_app_setup;
 mod adapter_handshake;
 mod annex_key;
 mod bootstrap_download;
+mod chat_copies;
 mod client_pairs;
 mod cut_upgrade;
 mod doctor_given;
