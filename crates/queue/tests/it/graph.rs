@@ -13,7 +13,7 @@ use queue::{
 use crate::support::{fixed, view};
 
 /// Places enough for two cycles with a way between them.
-const N: usize = 8;
+pub const N: usize = 8;
 
 /// An edge: the first waits on the second.
 type Edge = (usize, usize);
@@ -28,7 +28,7 @@ fn core<const N: usize>(edges: &[Edge]) -> Core<N> {
 
 /// All that `from` waits on, through others too: `from` itself only when a
 /// way leads back to it.
-fn walk<T: Copy + Ord>(edges: &[(T, T)], from: T) -> BTreeSet<T> {
+pub fn walk<T: Copy + Ord>(edges: &[(T, T)], from: T) -> BTreeSet<T> {
     let mut found = BTreeSet::new();
     let mut next = vec![from];
     while let Some(at) = next.pop() {
@@ -221,7 +221,7 @@ fn more_issues_with_an_edge_than_the_limit_give_no_answer() {
 }
 
 /// The number of a place: far apart, and not in the order of the places.
-fn number(place: usize) -> u64 {
+pub fn number(place: usize) -> u64 {
     [40, 7, 1300, 12, 11, 999, 3, 500][place]
 }
 
@@ -234,7 +234,7 @@ fn any_by() -> impl Strategy<Value = By> {
     ])
 }
 
-fn any_hard() -> impl Strategy<Value = Vec<Hard>> {
+pub fn any_hard() -> impl Strategy<Value = Vec<Hard>> {
     let edge = (0..N, 0..N, any_by()).prop_map(|(from, on, by)| Hard {
         from: number(from),
         on: number(on),

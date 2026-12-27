@@ -28,6 +28,10 @@
 //! `graph` holds the hard edges between issues, says when one more would
 //! close a cycle, and who waits on whom through others.
 //!
+//! `plan` says what frees a queue that those edges hold for good: the links
+//! to take back, the one question about each cycle, and what waits on a
+//! person.
+//!
 //! `release` keeps the three releases of a factory whose milestones
 //! industry keeps: current, next and the backlog, Auto release, the refill
 //! of an empty next, and the roll after a minor release (spec
@@ -95,6 +99,7 @@ pub mod milestone;
 mod order;
 mod paths;
 mod pick;
+mod plan;
 mod pull;
 pub mod release;
 mod stall;
@@ -117,6 +122,7 @@ pub use graph::{By, Core, Graph, Hard, Holds, MOST, TooMany, would_cycle};
 pub use order::{Move, apply, describe, held_back, keep, put_back, reconcile, settle};
 pub use paths::{meets, path, paths, shared};
 pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};
+pub use plan::{Ask, Pair, Plan, Root, Until, Why, plan};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};
 

@@ -110,6 +110,10 @@ pub fn retract(place: &Place, now: &Fields) -> Vec<u64> {
 /// the App wrote it and every marker was read, else its writer is unknown: a
 /// [`Link`] does not say that a person wrote it. A marker of any account
 /// stands behind a link that it names.
+///
+/// When a marker does not read, [`Place`] does not say whether the one that
+/// counts names a linked blocker too. Then the edge has the unknown writer
+/// alone, and the issue may still wait once the link is gone.
 pub fn hard(n: u64, place: &Place, now: &Fields) -> Vec<Hard> {
     let edge = |on, by| Hard { from: n, on, by };
     let mut out = Vec::new();

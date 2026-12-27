@@ -220,6 +220,16 @@ impl Holds {
         })
     }
 
+    /// The issues with an edge, sorted.
+    pub(crate) fn issues(&self) -> &[u64] {
+        &self.issues
+    }
+
+    /// The edges, sorted, each once.
+    pub(crate) fn edges(&self) -> &[Hard] {
+        &self.edges
+    }
+
     fn place(&self, issue: u64) -> Option<usize> {
         self.issues.binary_search(&issue).ok()
     }
