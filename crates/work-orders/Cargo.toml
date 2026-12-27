@@ -1,0 +1,15 @@
+[package]
+name = "work-orders"
+version = "0.1.0"
+description = "Work orders: the industry's own number for a piece of work, whatever system its ticket is in. Being built and switched off: no program links it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The id's checked type, the site's own id of an item and the time.
+tehas-ports.workspace = true
+
+[lints]
+workspace = true
