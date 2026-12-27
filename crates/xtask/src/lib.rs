@@ -1477,7 +1477,7 @@ pub fn newest_prerelease(ls_remote: &str) -> Option<String> {
 
 /// The newest prerelease tag of tehas, as its repository lists it now.
 pub fn tehas_newest_prerelease() -> Result<String, String> {
-    let listed = git(&["ls-remote", "--tags", &repo_url()])?;
+    let listed = git(&["ls-remote", "--tags", &repo_url(REPO)])?;
     newest_prerelease(&String::from_utf8_lossy(&listed))
         .ok_or_else(|| format!("{REPO} has no prerelease tag"))
 }
@@ -1499,7 +1499,7 @@ pub struct Trial {
 /// trees or files, to find the tag the head reaches.
 pub fn pull_trial_head(key: &str) -> Result<Trial, String> {
     let refs = format!("refs/heads/{TRIAL_BRANCH}");
-    let listed = git(&["ls-remote", &repo_url(), &refs])?;
+    let listed = git(&["ls-remote", &repo_url(REPO), &refs])?;
     let commit = branch_head(&String::from_utf8_lossy(&listed), TRIAL_BRANCH)?;
     let reached = with_scratch(|scratch| {
         let dir = scratch.to_string_lossy();
@@ -1510,7 +1510,7 @@ pub fn pull_trial_head(key: &str) -> Result<Trial, String> {
             "fetch",
             "-q",
             "--filter=tree:0",
-            &repo_url(),
+            &repo_url(REPO),
             &format!("{refs}:{refs}"),
             "refs/tags/v*:refs/tags/v*",
         ])?;
