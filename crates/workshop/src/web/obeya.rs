@@ -185,19 +185,12 @@ struct Place {
     _there: There,
 }
 
-/// The place of a press from Obeya among those on ticket `n` of `f`, or the
-/// refusal of one that is on its way already: both would find the ticket
+/// The place of `what`, a press from Obeya, among those on ticket `n` of `f`,
+/// or the refusal of one that is on its way already: both would find the ticket
 /// without the comment. It has the ticket's turn where that is free, so a press
 /// of the pages waits for it, and waits for none itself.
-fn place_of(
-    t: &Tickets,
-    f: &str,
-    n: u64,
-    person: &auth::Person,
-    asked: Value,
-) -> Result<Place, Box<Response<Out>>> {
-    let by = Presser::of(person);
-    let there = t.turn(f, n).arrives(Arc::new(What { by, asked }));
+fn place_of(t: &Tickets, f: &str, n: u64, what: What) -> Result<Place, Box<Response<Out>>> {
+    let there = t.turn(f, n).arrives(Arc::new(what));
     if there.behind_an_equal {
         return Err(refuse(StatusCode::CONFLICT, CUT_TAKEN));
     }
@@ -1681,7 +1674,8 @@ impl App {
         if action == queue::ticket::Action::Top && unread {
             return error(StatusCode::CONFLICT, UNREAD_QUEUE);
         }
-        let _place = match place_of(t, f, number, person, asked) {
+        let by = Presser::of(person);
+        let _place = match place_of(t, f, number, What { by, asked }) {
             Ok(p) => p,
             Err(r) => return *r,
         };
@@ -1973,10 +1967,13 @@ impl App {
         };
         // A change is held to the text it was made from, so two are no harm.
         let _place = match which {
-            ticket_acts::Walk::Withdraw => match place_of(t, f, number, person, asked.clone()) {
-                Ok(p) => Some(p),
-                Err(r) => return *r,
-            },
+            ticket_acts::Walk::Withdraw => {
+                let (by, asked) = (Presser::of(person), asked.clone());
+                match place_of(t, f, number, What { by, asked }) {
+                    Ok(p) => Some(p),
+                    Err(r) => return *r,
+                }
+            }
             ticket_acts::Walk::Change => None,
         };
         let walk = super::Walk {
