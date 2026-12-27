@@ -115,3 +115,30 @@ fn what_a_person_is_to_be_told_is_kept_with_the_step() {
     assert_eq!(messages::step(&the_request(&s, one.id), &read), None);
     assert_eq!(errands(&s), []);
 }
+
+/// The site took no hold on that ticket. It is told, and not asked again at
+/// the next step.
+#[test]
+fn a_hold_that_stopped_is_not_asked_for_again() {
+    let file = File::new();
+    let mut s = file.open();
+    let one = filed(&mut s, 1, 5);
+    assert!(s.hold(one.id).unwrap());
+    let w = writing(&s, one.id, &Errand::Hold);
+    {
+        let held = crate::support::lock(&s);
+        let begun = s
+            .begin(&held, &w, crate::support::START, &crate::support::us())
+            .unwrap();
+        let no = messages::Write::Stopped(messages::Stop::Refused);
+        s.save(&held, &begun, &no, false, 60).unwrap();
+    }
+    assert!(!s.hold(one.id).unwrap());
+    let mut read = open(&one, 100);
+    if let Some(Asked::Issue(issue)) = &mut read.asked {
+        issue.running = Some(true);
+    }
+    go(&mut s, &one, &read);
+    assert!(!s.hold(one.id).unwrap());
+    assert_eq!(errands(&s), []);
+}

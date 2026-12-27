@@ -595,10 +595,11 @@ impl Store {
         let request = "SELECT request FROM message_requests WHERE message = ?1";
         let request: Option<Request> = read_all(&tx, request, [sql(of)?], |r| value(r, 0))?.pop();
         let request = request.ok_or(Error::Unknown("request"))?;
-        let there = writings(&tx)?.read.into_iter().any(|w| {
-            let live = !matches!(w.write, Write::Stopped(_));
-            w.message == of && w.errand == Errand::Hold && live
-        });
+        // One that stopped was told to a person, who holds it by hand.
+        let there = writings(&tx)?
+            .read
+            .into_iter()
+            .any(|w| w.message == of && w.errand == Errand::Hold);
         if there || request.state.ended() {
             return Ok(false);
         }
