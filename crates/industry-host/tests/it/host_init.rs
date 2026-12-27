@@ -3275,6 +3275,26 @@ fn units_only_lays_the_command_anew_where_the_check_refuses_it() {
     }
 }
 
+/// The doctor holds the command to the sum of this program's own pin, not only
+/// to its name.
+#[test]
+fn the_doctor_says_a_command_that_is_not_the_pinned_file() {
+    let (_r, l, h) = ready();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let tag = industry_host::pinned().unwrap().tag;
+    let front = provision::layout::tehas_front(&tag);
+    std::fs::create_dir_all(industry_host::dir(&l)).unwrap();
+    std::fs::write(industry_host::dir(&l).join(&front), "cut").unwrap();
+    let link = l.bin().join("tehas");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(Path::new("../lib/industry").join(&front), &link).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    let mut said = Vec::new();
+    let _ = doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    let says = format!("does not read as the front of tehas {tag} (");
+    assert!(said.iter().any(|x| x.contains(&says)), "{said:#?}");
+}
+
 /// The adapter hosts that run are told of files put in place under them,
 /// also when the run that put them there ended waiting and told nobody.
 #[test]

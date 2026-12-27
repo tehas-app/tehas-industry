@@ -9859,8 +9859,10 @@ fn as_it_was(f: &Fake, d: &Dirs, toml: &[u8], env: &str, case: &str) {
 
 /// A read that fails on the way back stops it while the factory runs as it
 /// did: the token of the key it is to be given, and the factory's own read of
-/// the releases, behind the gateway or not. The command says to run it again,
-/// and that run goes the whole way (tehas-app/tehas-industry#3190).
+/// the releases, behind the gateway or not. Only a token that fails for a cause
+/// that passes is waited for: a refused one, and the factory's own read, end the
+/// run at once. The command says to run it again, and that run goes the whole way
+/// (tehas-app/tehas-industry#3190).
 #[tokio::test]
 async fn a_way_back_whose_read_fails_leaves_the_factory_running_as_it_was() {
     let down = Outcome::Unavailable {
@@ -9868,26 +9870,38 @@ async fn a_way_back_whose_read_fails_leaves_the_factory_running_as_it_was() {
         sent: tehas_ports::Sent::No,
     };
     let unread = "release: could not list the releases of tehas-app/tehas-factory: upstream error";
-    type Broken<'a> = (&'a str, &'a dyn Fn(&Fake));
-    let broken: [Broken<'_>; 5] = [
+    let token = |f: &Fake, o: &Outcome| *f.own_app.says.lock().unwrap() = Err(o.clone());
+    type Broken<'a> = (&'a str, usize, &'a dyn Fn(&Fake));
+    let broken: [Broken<'_>; 7] = [
         (
             "a token of the adapter's app for acme/a: the site is down",
-            &|f| {
-                *f.own_app.says.lock().unwrap() = Err(down.clone());
-            },
+            3,
+            &|f| token(f, &down),
         ),
-        ("a token of the adapter's app for acme/a", &|f| {
-            *f.own_app.says.lock().unwrap() = Err(Outcome::SignedOut);
+        (
+            "for acme/a: the site will not take the assertion of the adapter's app",
+            0,
+            &|f| token(f, &Outcome::SignedOut),
+        ),
+        (
+            "for acme/a: the adapter's app may not do what this road needs",
+            0,
+            &|f| token(f, &Outcome::Forbidden),
+        ),
+        ("for acme/a: the site does not know it", 0, &|f| {
+            token(f, &Outcome::NotFound);
         }),
-        ("no child stands", &|f| {
+        ("no child stands", 0, &|f| {
             *f.own_app.shut.lock().unwrap() = Some("no child stands".to_owned());
         }),
-        (unread, &|f| update_check(f, 1, "", unread)),
-        ("exit 127", &|f| update_check(f, 127, "", "no such file")),
+        (unread, 0, &|f| update_check(f, 1, "", unread)),
+        ("exit 127", 0, &|f| {
+            update_check(f, 127, "", "no such file");
+        }),
     ];
     let gateway = upstream_block();
     for env in [gateway.as_str(), "TEHAS_MAX_CYCLES=3\n"] {
-        for (why, set) in broken {
+        for (why, waits, set) in broken {
             for to in [BACK_TO_TWO_ONE, "v2.0.1"] {
                 let case = format!("{to}, {why}, {env}");
                 let (f, d) = before_the_way_back(env, to);
@@ -9896,6 +9910,7 @@ async fn a_way_back_whose_read_fails_leaves_the_factory_running_as_it_was() {
                 let (r, _) = run_tag(&f, &d, to).await;
                 let (code, e) = outcome(r);
                 assert_eq!(code, 1, "{case}: {e}");
+                assert_eq!(f.pauses().len(), waits, "the waits of {case}: {e}");
                 for part in [
                     why,
                     "stops before its drain: this run changed nothing",
@@ -13125,10 +13140,12 @@ fn on_the_road() -> (Fake, Dirs) {
     (f, d)
 }
 
-/// Each read of the code host that an upgrade makes before its drain is asked
-/// again while its failure is one that passes, as a create asks again: every
-/// wait is over before the tag is written and before the factory is drained,
-/// and the upgrade goes on to its end.
+/// Whose key the factory holds, the gate of the road, the release and the token
+/// of a way back are asked again before the drain while their failure is one that
+/// passes, as a create asks again: every wait is over before the tag is written
+/// and before the factory is drained, and the upgrade goes on to its end. Two
+/// other reads before the drain are asked once: the factory's own `tehas update
+/// --check` on a way back, and the tags of the plugins by git.
 #[tokio::test]
 async fn an_upgrade_asks_a_passing_failure_again_before_its_bump_and_its_drain() {
     let own = |mut d: Dirs| {
@@ -13207,6 +13224,43 @@ async fn an_upgrade_beside_a_busy_gateway_says_busy_and_changes_nothing() {
         *f.cut.lock().unwrap() = stop;
         assert_eq!(own_app_stops(&f, &d, Some("v2.2.0")).await, says);
         assert_eq!(f.pauses(), waits);
+    }
+}
+
+/// All reads of one upgrade share the three waits: what one read has used is
+/// gone for the next, and the upgrade ends after 30, 60 and 90 s in all.
+#[tokio::test]
+async fn the_reads_of_one_upgrade_share_one_set_of_waits() {
+    let release = |f: &Fake| *f.code_down.lock().unwrap() = 9;
+    let (gate, d) = on_the_road();
+    *gate.cred_refusal.lock().unwrap() = Some(unreachable_site());
+    *gate.cred_cause.lock().unwrap() = Some("upstream busy");
+    *gate.mended_after.lock().unwrap() = Some(2);
+    release(&gate);
+    let (key, mut own) = on_the_road();
+    own_app(&mut own, &other_key_b64());
+    *key.own_app.says.lock().unwrap() = Err(unreachable_site());
+    *key.mended_after.lock().unwrap() = Some(1);
+    release(&key);
+    let (back, to) = before_the_way_back(&upstream_block(), BACK_TO_TWO_ONE);
+    *back.code_down.lock().unwrap() = 1;
+    *back.own_app.says.lock().unwrap() = Err(unreachable_site());
+    let fetch = "download tehas v2.2.0";
+    for (case, f, d, tag, last) in [
+        ("the gate, then the release", gate, d, "v2.2.0", fetch),
+        ("whose key, then the release", key, own, "v2.2.0", fetch),
+        (
+            "the release, then the token of a way back",
+            back,
+            to,
+            BACK_TO_TWO_ONE,
+            "a token of the adapter's app for acme/a",
+        ),
+    ] {
+        let e = own_app_stops(&f, &d, Some(tag)).await;
+        assert_eq!(f.pauses(), ["pause 30", "pause 60", "pause 90"], "{case}");
+        assert!(e.starts_with(last), "{case}: {e}");
+        assert!(e.contains("the last of 4 tries"), "{case}: {e}");
     }
 }
 
