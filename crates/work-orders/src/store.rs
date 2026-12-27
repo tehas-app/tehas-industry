@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde_json::json;
 use tehas_ports::{At, NotValid, StableId, WorkOrderId};
 
+use crate::copy;
 use crate::error::{Error, Stop};
 use crate::id::{Name, Prefix, Short, new_id, secs};
 use crate::remote::{HeldRef, RemoteRef, Role, Site};
@@ -124,6 +125,29 @@ pub struct Entry {
     pub detail: String,
 }
 
+/// What a store says of itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    /// The letters before its numbers.
+    pub prefix: Prefix,
+    /// The number the next work order gets.
+    pub next: u64,
+    /// When the store was made. Two stores of one industry differ in this.
+    pub made_at: At,
+    /// How many work orders are in each state that one is in.
+    pub states: Vec<(State, u64)>,
+}
+
+impl About {
+    /// What the store or the copy at `path` says of itself. It writes nothing
+    /// and asks for no prefix.
+    pub fn read(path: &Path) -> Result<About, Error> {
+        let db = schema::read(path)?;
+        let run = || about(&*db.unchecked_transaction()?);
+        run().map_err(|e: Stop| e.at(path))
+    }
+}
+
 /// The store of one industry's work orders.
 pub struct Store {
     db: Connection,
@@ -145,6 +169,33 @@ impl Store {
         let db = schema::open(path, prefix)?;
         let path = path.to_owned();
         Ok(Store { db, path })
+    }
+
+    /// Makes a store at `to` from the copy of one, which stays as it is.
+    /// `first` is the next number, one past the highest that anybody has seen,
+    /// and never below the copy's own. Nothing may be at `to`, nor the files
+    /// that SQLite or a restore that was cut short leaves beside it: a person
+    /// moves those away first.
+    pub fn restore(
+        copy: &Path,
+        to: &Path,
+        prefix: &Prefix,
+        first: NonZeroU64,
+    ) -> Result<Store, Error> {
+        copy::restore(copy, to, prefix, first)?;
+        Store::open(to, prefix)
+    }
+
+    /// Writes the store as it is at one moment to a new file at `to`, for its
+    /// user alone, and waits until the disk has it. A copy that fails can
+    /// leave a file there, which is no copy.
+    pub fn copy_to(&self, to: &Path) -> Result<(), Error> {
+        copy::write(&self.db, to)
+    }
+
+    /// What the store says of itself.
+    pub fn about(&self) -> Result<About, Error> {
+        self.read(about)
     }
 
     /// The work order of the object `origin`: the one that holds it, or a
@@ -606,6 +657,21 @@ impl Store {
         let run = || work(&*self.db.unchecked_transaction()?);
         run().map_err(|e: Stop| e.at(&self.path))
     }
+}
+
+fn about(db: &Connection) -> Result<About, Stop> {
+    let made_at = db.query_row("SELECT made_at FROM work_order_store", [], |r| r.get(0))?;
+    Ok(About {
+        prefix: schema::prefix(db)?,
+        next: schema::next_short(db)?.get(),
+        made_at: At::new(made_at),
+        states: all(
+            db,
+            "SELECT state, count(*) AS n FROM work_orders GROUP BY state ORDER BY state",
+            [],
+            |r| Ok((word(r, "state")?, number(r, "n")?)),
+        )?,
+    })
 }
 
 /// `text`, which may not be empty; `what` names it.

@@ -90,6 +90,11 @@ pub enum Error {
     Damaged(WorkOrderId),
     /// A value that cannot be kept, by its name.
     BadValue(&'static str),
+    /// A store made from a copy would give a number of the copy again.
+    LowFirst {
+        /// The copy's own next number, which is the lowest one it may get.
+        next: u64,
+    },
     /// The system gave no random bytes for an id.
     NoRandom,
     /// Another program held the store for too long.
@@ -166,6 +171,12 @@ impl fmt::Display for Error {
                 id.as_str()
             ),
             Error::BadValue(what) => write!(f, "not a valid {what}"),
+            Error::LowFirst { next } => {
+                write!(
+                    f,
+                    "the first number may not be below the copy's next, {next}"
+                )
+            }
             Error::NoRandom => f.write_str("the system gave no random bytes"),
             Error::Busy { path } => {
                 write!(f, "{}: another program holds the store", path.display())

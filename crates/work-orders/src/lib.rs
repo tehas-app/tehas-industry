@@ -8,8 +8,10 @@
 //! `id` holds the prefix and the short form, `TA-1042`. `remote` says what a
 //! reference to an outside object is. `rules` says which state may follow
 //! which. All three are pure. `store` keeps the work orders in one SQLite
-//! file, whose tables and versions are `schema`'s.
+//! file, whose tables and versions are `schema`'s. `copy` writes
+//! that file to another place, and makes a store of such a copy.
 
+mod copy;
 mod error;
 mod id;
 mod remote;
@@ -22,4 +24,6 @@ pub use error::Error;
 pub use id::{Name, Prefix, Short};
 pub use remote::{HeldRef, Kind, RemoteRef, Role, Site};
 pub use rules::{OnSet, Relation, State};
-pub use store::{Appended, Entry, Followed, Linked, Minted, Resolved, Store, Typed, WorkOrder};
+pub use store::{
+    About, Appended, Entry, Followed, Linked, Minted, Resolved, Store, Typed, WorkOrder,
+};

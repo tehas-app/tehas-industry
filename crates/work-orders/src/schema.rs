@@ -221,18 +221,38 @@ fn must_be_empty(found: Found, path: &Path) -> Result<(), Error> {
 /// Opens the store, and makes nothing: a store that is missing was lost or
 /// never made, and a person says which.
 pub(crate) fn open(path: &Path, prefix: &Prefix) -> Result<Connection, Error> {
-    let mut db = connect(path).map_err(|e| match path.try_exists() {
-        Ok(false) => Error::NotMade {
-            path: path.to_owned(),
-        },
-        _ => e.at(path),
-    })?;
+    let mut db = connect(path).map_err(|e| missing(e, path))?;
     patiently(|| {
         must_be_ours(look(&*db.unchecked_transaction()?)?, path)?;
         hold_prefix(&mut db, prefix)
     })
     .map_err(|e| e.at(path))?;
     Ok(db)
+}
+
+/// Opens the store or the copy at `path` to read it, whatever its prefix.
+pub(crate) fn read(path: &Path) -> Result<Connection, Error> {
+    let db = connect_as(OpenFlags::SQLITE_OPEN_READ_ONLY, path).map_err(|e| missing(e, path))?;
+    patiently(|| Ok(must_be_ours(look(&*db.unchecked_transaction()?)?, path)?))
+        .map_err(|e| e.at(path))?;
+    Ok(db)
+}
+
+/// Why nothing was opened at `path`: `e`, or that nothing is there.
+fn missing(e: Stop, path: &Path) -> Error {
+    match path.try_exists() {
+        Ok(false) => Error::NotMade {
+            path: path.to_owned(),
+        },
+        _ => e.at(path),
+    }
+}
+
+/// The number the next work order gets.
+pub(crate) fn next_short(db: &Connection) -> Result<NonZeroU64, Stop> {
+    let next: i64 = db.query_row("SELECT next_short FROM work_order_store", [], |r| r.get(0))?;
+    let next = u64::try_from(next).ok().and_then(NonZeroU64::new);
+    Ok(next.ok_or(Error::BadValue("next number"))?)
 }
 
 fn must_be_ours(found: Found, path: &Path) -> Result<(), Error> {
@@ -274,7 +294,7 @@ fn hold_prefix(db: &mut Connection, asked: &Prefix) -> Result<(), Stop> {
 }
 
 /// The prefix the store has.
-fn prefix(db: &Connection) -> Result<Prefix, Stop> {
+pub(crate) fn prefix(db: &Connection) -> Result<Prefix, Stop> {
     let text: String = db.query_row("SELECT prefix FROM work_order_store", [], |r| r.get(0))?;
     Ok(Prefix::new(&text).map_err(|e| Error::BadValue(e.what))?)
 }
@@ -297,9 +317,13 @@ fn look(db: &Connection) -> Result<Found, Stop> {
     })
 }
 
-/// A connection, set as the store needs it. It makes no file.
+/// A connection to write with, set as the store needs it. It makes no file.
 fn connect(path: &Path) -> Result<Connection, Stop> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    connect_as(OpenFlags::SQLITE_OPEN_READ_WRITE, path)
+}
+
+fn connect_as(access: OpenFlags, path: &Path) -> Result<Connection, Stop> {
+    let flags = access | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut db = Connection::open_with_flags(path, flags)?;
     let mut started = Instant::now();
     db.busy_handler(Some(move |looks| {

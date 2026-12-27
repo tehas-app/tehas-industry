@@ -2,6 +2,7 @@
 //! module.
 
 mod claims;
+mod copy;
 mod crash;
 mod ids;
 mod log;
