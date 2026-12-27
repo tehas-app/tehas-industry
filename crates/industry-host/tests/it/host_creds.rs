@@ -1508,15 +1508,17 @@ fn a_change_that_takes_no_value_away_says_nothing_of_one() {
 /// over, and the name is said once.
 #[test]
 fn a_name_set_twice_is_said_once() {
-    let r = Fake::default();
-    *r.stored.borrow_mut() = "A_A=1\nA_A=2\n".to_owned();
-    let mut said = Vec::new();
-    set(&r, &host(), None, "A_A", "2", &mut |l| {
-        said.push(l.to_owned())
-    })
-    .unwrap();
-    let still = still_holds("industry.env", "A_A");
-    assert!(said.contains(&still), "{said:#?}");
+    for value in ["2", "3"] {
+        let r = Fake::default();
+        *r.stored.borrow_mut() = "A_A=1\nA_A=2\n".to_owned();
+        let mut said = Vec::new();
+        set(&r, &host(), None, "A_A", value, &mut |l| {
+            said.push(l.to_owned())
+        })
+        .unwrap();
+        let still = still_holds("industry.env", "A_A");
+        assert!(said.contains(&still), "{value}: {said:#?}");
+    }
 }
 
 /// A unit that does not start again leaves the word on the copy said.
