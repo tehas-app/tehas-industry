@@ -10,7 +10,9 @@ publish.workspace = true
 [dependencies]
 queue = { path = "../queue" }
 redact = { path = "../redact" }
+sha2.workspace = true
 tehas-ports.workspace = true
+ticket-text = { path = "../ticket-text" }
 
 [lints]
 workspace = true
