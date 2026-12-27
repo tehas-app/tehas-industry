@@ -168,6 +168,9 @@ pub const NOT_AN_OPERATOR: &str = "Only the factory's allowed labellers may act 
      Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.";
 /// What "To the top" says when its note is written and the order is not kept.
 const NOT_ON_TOP: &str = "Your note is on the ticket, but the order of the work is as it was: \
+     it could not be saved. Press it again to finish it: the note is not posted twice.";
+/// [`NOT_ON_TOP`], where the store cannot keep that the note is there either.
+const NOTE_NOT_KEPT: &str = "Your note is on the ticket, but the order of the work is as it was: \
      it could not be saved. Pressing again adds a second note.";
 /// How many messages a sender may post to one factory in `MESSAGE_WINDOW`.
 pub const MESSAGES_PER_HOUR: usize = 10;
@@ -5863,7 +5866,8 @@ impl App {
                 .map_err(logbook::begun)?;
             let url = self.finish_cut(t, setup, n, person, &cut, &issue).await?;
             if moves {
-                self.to_top(f, n).await.map_err(logbook::begun)?;
+                let kept = self.to_top(f, n, person, &cut).await;
+                kept.map_err(logbook::begun)?;
             }
             return Ok(url);
         }
@@ -5872,11 +5876,14 @@ impl App {
             // Whether it can be moved, before anything is written.
             self.on_top(f, n)?;
         }
+        let began = now();
         let url = self
             .write_press(t, setup, n, person, action, &step, None)
             .await?;
-        if moves {
-            self.to_top(f, n).await.map_err(logbook::begun)?;
+        if moves && let Some(step) = ticket_chat::port_step(&step, None) {
+            let rest = ticket_chat::Cut::of(action, &step, &[], None, began);
+            let kept = self.to_top(f, n, person, &rest).await;
+            kept.map_err(logbook::begun)?;
         }
         Ok(url)
     }
@@ -6460,8 +6467,15 @@ impl App {
 
     /// "To the top": keeps the order that [`App::on_top`] makes, once the
     /// person's note of it is written. Where it cannot, the person hears what
-    /// was done and what was not.
-    async fn to_top(&self, f: &str, n: u64) -> Result<(), Box<Response<Out>>> {
+    /// was done and what was not, and `cut`, the press with its note, is kept:
+    /// their next one finds the note and only moves the ticket.
+    async fn to_top(
+        &self,
+        f: &str,
+        n: u64,
+        person: &auth::Person,
+        cut: &ticket_chat::Cut,
+    ) -> Result<(), Box<Response<Out>>> {
         let tab = self
             .board
             .tabs
@@ -6475,7 +6489,14 @@ impl App {
             };
             if let Err(e) = kept {
                 eprintln!("industry-workshop: {f}: #{n}: to the top: {e}");
-                return Err(refuse(StatusCode::CONFLICT, NOT_ON_TOP));
+                let says = match self.store.set_cut(f, n, whose(person), cut, now()) {
+                    Ok(()) => NOT_ON_TOP,
+                    Err(e) => {
+                        eprintln!("industry-workshop: {f}: #{n}: {e}");
+                        NOTE_NOT_KEPT
+                    }
+                };
+                return Err(refuse(StatusCode::CONFLICT, says));
             }
         }
         let _ = self.board.changes.send(Change::Queue(f.to_owned()));
