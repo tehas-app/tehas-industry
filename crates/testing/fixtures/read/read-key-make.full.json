@@ -2,11 +2,18 @@
   "candidate": "A candidate, made by industry from the specification. The factory has no sample of its own yet; its own takes this one's place.",
   "factoryCommit": "055ad5d87437e1b304da583866c88fe8b1bdd418",
   "specification": "docs/specs/2026-12-24-read-interface.md",
-  "sentence": "With `--json` the key is in one field, `key`. `make` prints the key once, with its id and end date.",
+  "sentence": "With `--json` the key is in one field, `key`. `make` says how many keys the name has already.",
   "answer": {
     "api": 1,
-    "key": "tehasr_0a1b2c3d_SAMPLE-SAMPLE-SAMPLE-SAMPLE-SAMPLE-SAMPLE-A",
     "id": "0a1b2c3d",
-    "ends": "2027-03-27T22:30:00Z"
+    "name": "industry-watch",
+    "rights": [
+      "status",
+      "events"
+    ],
+    "made": "2026-12-27T22:30:00Z",
+    "ends": "2027-03-27T22:30:00Z",
+    "key": "tehasr_0a1b2c3d_SAMPLE-SAMPLE-SAMPLE-SAMPLE-SAMPLE-SAMPLE-A",
+    "sameName": 1
   }
 }

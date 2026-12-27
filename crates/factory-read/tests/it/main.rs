@@ -5,4 +5,5 @@ mod candidates;
 mod hostile;
 mod refusals;
 mod samples;
+mod schemas;
 mod setup;

@@ -149,8 +149,7 @@ pub struct Refusal {
     pub source: Option<&'static str>,
 }
 
-/// NOT SETTLED: whether a refusal carries `"api": 1`. The specification
-/// lists `type`, `title` and `status` alone, so it is not asked for.
+/// What a refusal's body says. It carries no `api`.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Members {

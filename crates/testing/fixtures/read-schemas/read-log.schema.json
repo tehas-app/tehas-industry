@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-log.schema.json",
+  "title": "GET /v1/runs/{id}/logs/{file}",
+  "description": "What GET /v1/runs/{id}/logs/{file} of the read interface answers, version 1. A part of one log of a run, masked. The fields are those of the MCP tool factory_log, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
+  "type": "object",
+  "required": [
+    "api",
+    "id",
+    "file",
+    "size",
+    "offset",
+    "text"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "file": {
+      "description": "The word.",
+      "type": "string"
+    },
+    "id": {
+      "description": "The run id, or of a running cycle work-<issue>-<startedAt>, which names it only while it runs.",
+      "type": "string"
+    },
+    "next": {
+      "description": "The offset of the rest. Left out at the end, and always when bytes is 0.",
+      "type": "integer"
+    },
+    "offset": {
+      "description": "Where the text starts, at the start of a character.",
+      "type": "integer"
+    },
+    "size": {
+      "description": "The size in bytes of the whole masked file at this read, also when the answer is a piece of it.",
+      "type": "integer"
+    },
+    "text": {
+      "description": "The masked text. Empty when bytes is 0.",
+      "type": "string"
+    }
+  }
+}

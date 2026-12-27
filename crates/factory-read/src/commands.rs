@@ -1,12 +1,7 @@
 //! What the factory's commands print that set a reader up: `tehas
 //! read-cert show|make|switch --json` and `tehas read-key make --json`,
-//! asked over the command channel.
-//!
-//! NOT SETTLED: these forms are what the factory's side has said of them.
-//! They were not read in its code, and no sample of its own exists. Every
-//! field name of these answers stands in this file alone. The name
-//! `certificate` for the text and the meaning of `new` are assumed. `list`
-//! and `remove` have no type here until their forms are known.
+//! asked over the command channel. The factory's `api/read-cert-*` and
+//! `api/read-key-*` schemas give their forms.
 
 use std::fmt;
 
@@ -28,23 +23,34 @@ pub struct CertShow {
     pub next: Option<Cert>,
 }
 
-/// `read-cert make`: what `show` gives, and beside it which certificate the
-/// command gave.
+/// `read-cert make`: the certificate it made, or the one that waits already.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct CertMade {
-    #[serde(flatten)]
-    pub show: CertShow,
-    pub pin: Pin,
+    /// Whether it is served or waits for the switch.
+    #[serde(rename = "as")]
+    pub place: Place,
     /// Whether the command made it. A waiting one is given again.
     pub new: bool,
+    #[serde(flatten)]
+    pub cert: Cert,
 }
 
-/// `read-cert switch`: what `show` gives, and whether it changed anything.
+/// Where a certificate stands at the factory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    Current,
+    Next,
+}
+
+/// `read-cert switch`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct CertSwitched {
-    #[serde(flatten)]
-    pub show: CertShow,
+    /// Whether it changed anything: not when the certificate was served
+    /// already.
     pub switched: bool,
+    /// The certificate that is served now.
+    pub pin: Pin,
 }
 
 /// One certificate of the factory's.
@@ -87,6 +93,54 @@ pub struct KeyMade {
     pub key: Key,
     #[serde(deserialize_with = "time::needed")]
     pub ends: DateTime<Utc>,
+}
+
+/// `read-key list`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct KeyList {
+    /// In the order they were made, ended ones among them.
+    pub keys: Vec<KeyRow>,
+}
+
+/// One key of the list. What the factory cannot read of a key it does not
+/// know is none.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct KeyRow {
+    pub state: KeyState,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "time::perhaps")]
+    pub ends: Option<DateTime<Utc>>,
+}
+
+/// Whether a key works. A word of a later release reads as
+/// [`KeyState::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyState {
+    Good,
+    Ended,
+    /// The factory refuses it: it has a field or a right the factory does
+    /// not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `read-key remove`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct KeysRemoved {
+    /// The keys taken out: none when the id was not there.
+    pub removed: Vec<KeyGone>,
+    /// The list could not be read and was put away whole.
+    #[serde(default)]
+    pub unreadable: bool,
+}
+
+/// A key that was taken out. One that could not be read has no id.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct KeyGone {
+    pub id: Option<String>,
+    pub name: Option<String>,
 }
 
 /// A key of the read interface, `tehasr_<id>_<secret>`. Its `Debug` shows
@@ -154,5 +208,15 @@ impl Body<'_> {
     /// `tehas read-key make --json`.
     pub fn key_made(&self) -> Result<KeyMade, Unread> {
         self.command("read-key make")
+    }
+
+    /// `tehas read-key list --json`.
+    pub fn key_list(&self) -> Result<KeyList, Unread> {
+        self.command("read-key list")
+    }
+
+    /// `tehas read-key remove --json`.
+    pub fn keys_removed(&self) -> Result<KeysRemoved, Unread> {
+        self.command("read-key remove")
     }
 }

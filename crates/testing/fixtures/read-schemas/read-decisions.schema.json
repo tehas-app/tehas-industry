@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-decisions.schema.json",
+  "title": "GET /v1/decisions",
+  "description": "What GET /v1/decisions of the read interface answers, version 1. What the dispatcher decided, oldest first. The fields are those of the MCP tool factory_decisions, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
+  "type": "object",
+  "required": [
+    "api"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "decisions": {
+      "description": "The last decisions, oldest first.",
+      "items": {
+        "description": "One decision.",
+        "properties": {
+          "decision": {
+            "description": "start, skip, wait, hold (an issue the dispatcher keeps parked without starting it, such as one whose last cycle parked on the same text, or one whose attachment the model cannot read) drop (of a refresh request) or finish (an ask to finish a stopped cycle, taken: opened or refused, and who asked).",
+            "enum": [
+              "start",
+              "skip",
+              "wait",
+              "hold",
+              "drop",
+              "finish"
+            ],
+            "type": "string"
+          },
+          "issue": {
+            "description": "The issue number.",
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Why, as the dispatcher logs it, masked and cut to 400 characters. For a start, who started it and how; for a hold, why the parked issue does not start.",
+            "type": "string"
+          },
+          "time": {
+            "description": "When it was made, UTC.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "whole": {
+      "description": "True when the read reached the start of the log, so no older decision was left unread.",
+      "type": "boolean"
+    }
+  }
+}

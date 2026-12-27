@@ -1,6 +1,6 @@
 //! What the commands print that set a reader up, and the running cycle's id.
 
-use factory_read::{Body, Key, Pin, running_id};
+use factory_read::{Body, Key, KeyState, Pin, Place, running_id};
 use serde_json::{Value, json};
 
 use crate::samples::{MOST, answer};
@@ -21,11 +21,27 @@ fn the_certificates_are_read_with_the_factorys_time() {
     let bytes = answer("read-cert-make.full");
     let made = Body::new(&bytes, MOST).unwrap().cert_made().unwrap();
     assert!(made.new);
-    assert_eq!(Some(made.pin), made.show.next.map(|c| c.pin));
+    assert_eq!((made.place, &made.cert), (Place::Next, &next));
 
     let bytes = answer("read-cert-switch.full");
     let to = Body::new(&bytes, MOST).unwrap().cert_switched().unwrap();
-    assert!(to.switched && to.show.next.is_none());
+    assert!(to.switched && to.pin == next.pin);
+}
+
+#[test]
+fn the_keys_are_listed_and_removed_by_their_ids() {
+    let bytes = answer("read-key-list.full");
+    let list = Body::new(&bytes, MOST).unwrap().key_list().unwrap();
+    let states: Vec<_> = list.keys.iter().map(|k| k.state).collect();
+    assert_eq!(states, [KeyState::Ended, KeyState::Good, KeyState::Unknown]);
+    assert_eq!(list.keys[1].id.as_deref(), Some("0a1b2c3d"));
+    assert!(list.keys[0].ends < list.keys[1].ends && list.keys[2].ends.is_none());
+
+    let bytes = answer("read-key-remove.full");
+    let gone = Body::new(&bytes, MOST).unwrap().keys_removed().unwrap();
+    assert!(gone.unreadable);
+    assert_eq!(gone.removed[0].id.as_deref(), Some("0a1b2c3d"));
+    assert_eq!(gone.removed[1].id, None);
 }
 
 #[test]

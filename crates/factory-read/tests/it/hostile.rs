@@ -30,6 +30,8 @@ fn read_all(bytes: &[u8]) -> Vec<String> {
         body.cert_made().err(),
         body.cert_switched().err(),
         body.key_made().err(),
+        body.key_list().err(),
+        body.keys_removed().err(),
     ];
     let errors = errors.into_iter().flatten().map(|e| e.to_string());
     errors.chain([refusal]).collect()

@@ -96,6 +96,8 @@ fn every_sample_reads_into_our_type() {
             "read-cert-make" => body.cert_made().map(drop),
             "read-cert-switch" => body.cert_switched().map(drop),
             "read-key-make" => body.key_made().map(drop),
+            "read-key-list" => body.key_list().map(drop),
+            "read-key-remove" => body.keys_removed().map(drop),
             _ => panic!("{name}: no type of ours reads this"),
         };
         read.unwrap_or_else(|e| panic!("{name}: {e}"));

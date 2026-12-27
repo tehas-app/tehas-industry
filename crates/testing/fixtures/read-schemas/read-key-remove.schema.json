@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-key-remove.schema.json",
+  "title": "tehas read-key remove --json",
+  "description": "What tehas read-key remove --json prints, version 1: the keys that were taken out, none when the id is not there. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/read_contract.rs holds the samples beside this file to it, and the tests of console/ops/src/read_key.rs to what the command prints.",
+  "type": "object",
+  "required": [
+    "api",
+    "removed"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "removed": {
+      "description": "The keys taken out. An entry with no id was one that could not be read.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The key's id. It is no secret.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}$"
+          },
+          "name": {
+            "description": "The name of the reader it is for.",
+            "type": "string",
+            "pattern": "^[a-z0-9._-]{1,64}$"
+          }
+        }
+      }
+    },
+    "unreadable": {
+      "description": "remove --all: true when the list could not be read, and was put away whole. The keys named are then those that the kept log knows. Left out otherwise.",
+      "const": true
+    }
+  }
+}

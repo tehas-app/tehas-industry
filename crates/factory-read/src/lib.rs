@@ -17,7 +17,10 @@ mod refusal;
 mod time;
 
 pub use answers::{Body, Unread};
-pub use commands::{Cert, CertMade, CertShow, CertSwitched, Key, KeyMade, Pin};
+pub use commands::{
+    Cert, CertMade, CertShow, CertSwitched, Key, KeyGone, KeyList, KeyMade, KeyRow, KeyState,
+    KeysRemoved, Pin, Place,
+};
 pub use refusal::{Kind, Refusal};
 pub use time::running_id;
 

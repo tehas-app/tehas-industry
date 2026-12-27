@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use crate::samples::{candidates, root};
+use crate::schemas::schemas;
 
 /// The files under `api`, tehas's vendored folder, that show it has samples
 /// or a document of the read interface: one named for it, one that holds a
@@ -45,11 +46,14 @@ fn no_candidate_remains_beside_the_factorys_own_samples() {
         "the list of words moved"
     );
     let own = own_samples(&api);
-    let left: Vec<String> = candidates().into_keys().collect();
+    let left: Vec<String> = candidates()
+        .into_keys()
+        .chain(schemas().into_keys())
+        .collect();
     assert!(
         own.is_empty() || left.is_empty(),
         "vendor/tehas has the read interface's own files ({}): read those and delete the \
-         candidates in crates/testing/fixtures/read ({})",
+         candidates in crates/testing/fixtures/read and read-schemas ({})",
         own.join(", "),
         left.join(", ")
     );

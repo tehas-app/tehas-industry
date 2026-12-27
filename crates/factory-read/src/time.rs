@@ -21,6 +21,11 @@ pub(crate) fn needed<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D
     read(&String::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("not a UTC time"))
 }
 
+/// The same for a field that may be left out.
+pub(crate) fn perhaps<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+    needed(d).map(Some)
+}
+
 /// The id a running cycle's logs are read by: `work-<issue>-<start>`, from
 /// the issue and the `startedAt` that the status gives. It is good for the
 /// log route only and goes when the cycle ends. None for a number that is

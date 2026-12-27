@@ -14,7 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-testing = { path = "../testing" }
+testing = { path = "../testing", features = ["schema"] }
 
 [lints]
 workspace = true
