@@ -81,6 +81,7 @@ pub use copies::{
     Forgotten, Held, files_of, forget_copies, given, given_by_create, restart_command, spellings,
 };
 use copies::{Given, RELAY_UNIT, WORKSHOP_UNIT, cut, take_earlier};
+pub(crate) use mills::users;
 pub use mills::{Mill, PART_SH, chats_refused, chats_shut};
 
 /// The container, and the user that runs the workshop in it. The user keeps

@@ -7,6 +7,10 @@
 //! itself goes by the new one is said only when the record of its install says
 //! that it ended and the factory's own file holds that very key: the machine
 //! gives the sum of what is there, never the key.
+//!
+//! The workshop's container has copies of each key, which `workshop create`
+//! writes. They are asked in the same way, with a record or without one, so a
+//! `create` that is still to come after a factory's install is named.
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
@@ -15,11 +19,16 @@ use std::path::PathBuf;
 
 use provision::create::Runner;
 use provision::layout::Layout;
-use provision::{Install, MachineName, Machines as _, Target, install_read};
+use provision::{
+    Ended, Install, MachineName, MachineState as _, Machines as _, Presence, Ran, Service, Target,
+    install_read,
+};
 use sha2::{Digest as _, Sha256};
 
 use crate::machine;
-use crate::workshop::Mill;
+use crate::workshop::{self, Mill, SECRETS, USER};
+
+const ON: Service = Service::Workshop;
 
 /// The file, a line for each factory: its name, a space, the sum.
 fn file(l: &Layout) -> PathBuf {
@@ -43,9 +52,67 @@ fn has<R: Runner>(r: &R, user: &str, factory: &str, sum: &str) -> Option<bool> {
     let run = machine::as_user(user, &home, &[], &ask).ok()?;
     let on = Target::Factory(MachineName::new(factory).ok()?);
     let ran = r.machines().exec(&on, &run).ok()?;
-    let said = String::from_utf8(ran.stdout).ok()?;
-    let there = said.split_whitespace().next()?;
-    (ran.ended.ok() && there.len() == 64).then_some(there == sum)
+    Some(said_sum(&ran)? == sum)
+}
+
+/// The sum that a machine answered, or None where its answer is none.
+fn said_sum(ran: &Ran) -> Option<&str> {
+    let said = std::str::from_utf8(&ran.stdout).ok()?;
+    let sum = said.split_whitespace().next()?;
+    let is_one = sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit());
+    (ran.ended.ok() && is_one).then_some(sum)
+}
+
+/// What [`COPY_SH`] ends with where nothing is at the path.
+const NOT_THERE: i32 = 3;
+
+/// Prints the sum of the MCP key that is all of the file it is given, of which
+/// it reads no more than any key has. A link is not followed, and what is no
+/// file is not opened.
+const COPY_SH: &str = r#"[ ! -L "$1" ] || exit 4
+[ -e "$1" ] || exit 3
+[ -f "$1" ] && key=$(head -c 4096 -- "$1") && [ -n "$key" ] || exit 4
+printf 'mcp/%s' "$key" | sha256sum"#;
+
+/// Whether every copy of `factory`'s key in the workshop's container is the key
+/// of `sum`: the workshop's, and the one of the factory's sessions where
+/// `users`, those of the container, have theirs. None where one does not say.
+/// Each is asked as the user whose file it is, who reaches no more by it.
+fn chat_has<R: Runner>(r: &R, users: &[String], factory: &str, sum: &str) -> Option<bool> {
+    let (name, mill) = (settings::mcp_key_env(factory), Mill::of(factory));
+    let copies = [
+        (USER.to_owned(), SECRETS.to_owned()),
+        (mill.user(), mill.keys()),
+    ];
+    let has = |(user, folder): &(String, String)| {
+        let at = format!("{folder}/{name}");
+        let run = machine::as_user(user, "/", &[], &["sh", "-c", COPY_SH, "sh", &at]).ok()?;
+        let ran = r.machines().exec(&Target::Service(ON), &run).ok()?;
+        match ran.ended {
+            Ended::Exit(NOT_THERE) => Some(false),
+            _ => Some(said_sum(&ran)? == sum),
+        }
+    };
+    let there = copies.iter().filter(|(user, _)| users.contains(user));
+    let has: Vec<Option<bool>> = there.map(has).collect();
+    match has.contains(&Some(false)) {
+        true => Some(false),
+        false => has.into_iter().collect::<Option<Vec<_>>>().map(|_| true),
+    }
+}
+
+/// The users of the workshop's container, None where there is no container, or
+/// why they are not known.
+fn chat_users<R: Runner>(r: &R) -> Result<Option<Vec<String>>, String> {
+    match r.machines().state(&Target::Service(ON)) {
+        Ok(Presence::Missing) => Ok(None),
+        Ok(Presence::Stopped) => Err("the workshop's container does not run".to_owned()),
+        Ok(Presence::Running) => match workshop::users(r)? {
+            users if users.iter().any(|u| u == USER) => Ok(Some(users)),
+            _ => Err("the workshop's container does not say which users it has".to_owned()),
+        },
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn key_of(factory: &str, secrets: &str) -> Option<String> {
@@ -115,21 +182,26 @@ pub(crate) fn keep(
 }
 
 /// A line for each factory of the chat whose key is still to be renewed, or
-/// was and is not installed yet, with what to do. `secrets` is the text of
-/// industry's, or why it does not read, which is said where a key was kept.
+/// was and is not installed yet, or whose key its chat does not have, with what
+/// to do. `secrets` has the text of industry's, all of it and that of the
+/// layers `workshop create` gives the chat its keys from, or why it does not
+/// read, which is said where a key was kept. What the workshop's container does
+/// not tell goes to `say`, and so does what the machine of a factory in no
+/// record does not.
 pub fn chat_keys_left<R: Runner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,
-    secrets: Result<&str, &str>,
+    secrets: Result<(&str, &str), &str>,
+    say: &mut impl FnMut(&str),
 ) -> Vec<String> {
     let kept = match std::fs::read_to_string(file(l)) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return vec![format!("{}: {e}", file(l).display())],
     };
-    let secrets = match secrets {
-        Ok(text) => text,
+    let (secrets, given) = match secrets {
+        Ok(texts) => texts,
         Err(_) if kept.is_empty() => return Vec::new(),
         Err(why) => {
             return vec![format!(
@@ -138,21 +210,45 @@ pub fn chat_keys_left<R: Runner>(
             )];
         }
     };
-    let shown = s.workshop.iter().flat_map(|w| &w.factories);
+    let shown = s.workshop.as_ref().map_or(&[][..], |w| &w.factories);
+    if shown.is_empty() {
+        return Vec::new();
+    }
+    let users = chat_users(r);
+    let in_chat = |factory: &str| match (&users, key_of(factory, given)) {
+        (Err(why), _) => Err(why.clone()),
+        (Ok(Some(users)), Some(key)) => chat_has(r, users, factory, &sum(&key))
+            .ok_or_else(|| "the workshop's container does not say which key it has".to_owned()),
+        // No container, or no key that a create would give it.
+        _ => Ok(true),
+    };
     let left = |factory: &String| {
         let was = kept.lines().find_map(|line| {
             let (name, sum) = line.split_once(' ')?;
             (name == factory).then_some(sum)
-        })?;
+        });
         let then = format!(
             "sudo industry factory upgrade {factory}, and after the last one sudo industry workshop create"
         );
         let now = sum(&key_of(factory, secrets)?);
-        if now == was {
+        if was == Some(now.as_str()) {
             return Some(format!(
                 "factory {factory}: its MCP key is from before each factory's sessions had a user \
                  of their own: sudo industry secrets renew {factory}, then {then}"
             ));
+        }
+        let chat = in_chat(factory);
+        let mut unknown = |why: &str| {
+            say(&format!(
+                "whether the chat of {factory} has its factory's MCP key is not known: {why}"
+            ));
+            None
+        };
+        // Without a record the chat's copy alone tells that the key was changed.
+        match &chat {
+            Ok(true) if was.is_none() => return None,
+            Err(why) if was.is_none() => return unknown(why),
+            _ => {}
         }
         match install_read(r, factory) {
             Ok(Some(Install::Begun(_))) => Some(format!(
@@ -162,8 +258,21 @@ pub fn chat_keys_left<R: Runner>(
             Ok(_) => {
                 let settings::Backend::Incus { user, .. } = &s.backend;
                 let not = match has(r, user, factory, &now) {
-                    Some(true) => return None,
+                    Some(true) => {
+                        return match chat {
+                            Ok(true) => None,
+                            Ok(false) => Some(format!(
+                                "factory {factory}: its new MCP key is installed, and its chat \
+                                 does not have it, so the chat does not read the factory's \
+                                 records: sudo industry workshop create"
+                            )),
+                            Err(why) => unknown(&why),
+                        };
+                    }
                     Some(false) => "the factory does not have it",
+                    None if was.is_none() => {
+                        return unknown("the factory does not say which key it has");
+                    }
                     None => "whether the factory has it is not known",
                 };
                 // An upgrade to the tag it runs would find nothing to do.
@@ -174,8 +283,9 @@ pub fn chat_keys_left<R: Runner>(
                      factory, sudo industry workshop create"
                 ))
             }
+            Err(e) if was.is_none() => unknown(&e),
             Err(e) => Some(format!("factory {factory}: {e}")),
         }
     };
-    shown.filter_map(left).collect()
+    shown.iter().filter_map(left).collect()
 }

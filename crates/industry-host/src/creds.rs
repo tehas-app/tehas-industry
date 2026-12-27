@@ -909,7 +909,7 @@ fn workshop_layers() -> [String; 2] {
 }
 
 /// Whether `workshop create` reads `layer`.
-fn workshop_reads(layer: &str) -> bool {
+pub(crate) fn workshop_reads(layer: &str) -> bool {
     workshop_layers().iter().any(|l| l == layer)
 }
 

@@ -1298,7 +1298,8 @@ fn a_factory_that_comes_back_to_the_chat_with_its_key_is_named() {
     let secrets = std::fs::read_to_string(w.secrets.join("industry.env")).unwrap();
     let named = |f: &Fake| {
         let s = settings::load(&w.repo).unwrap();
-        let left = service_containers::chat_keys_left(f, &w.l, &s, Ok(&secrets));
+        let left =
+            service_containers::chat_keys_left(f, &w.l, &s, Ok((&secrets, &secrets)), &mut |_| {});
         let of = |l: &String| l.contains("sudo industry secrets renew acme-api");
         left.iter().any(of)
     };

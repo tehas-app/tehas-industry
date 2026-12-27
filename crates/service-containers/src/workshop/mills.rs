@@ -224,7 +224,7 @@ pub(super) fn gone(users: &[String], mills: &[Mill]) -> Vec<String> {
 }
 
 /// The users of the container, by name.
-pub(super) fn users<R: Runner>(r: &R) -> Built<Vec<String>> {
+pub(crate) fn users<R: Runner>(r: &R) -> Built<Vec<String>> {
     let all = machine::asked(r, ON, &root(&["getent", "passwd"])?)
         .ok_or_else(|| "the container did not answer which users it has".to_owned())?;
     let names = all.lines().filter_map(|line| line.split(':').next());
