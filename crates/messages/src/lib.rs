@@ -18,6 +18,9 @@
 //!
 //! `within` holds the limits.
 //!
+//! `way` decides whether a message goes: the table of who may say what, what
+//! the visibility of the two sides says, and the owner's answers.
+//!
 //! `step` says how a reading of the asked factory moves a request on.
 
 mod again;
@@ -28,6 +31,7 @@ mod put;
 mod request;
 mod step;
 mod verdict;
+mod way;
 mod within;
 
 pub use again::{Again, Seen, again};
@@ -38,4 +42,8 @@ pub use put::{Key, Put, Receiver, Sender};
 pub use request::{Landed, Request, State};
 pub use step::{Asked, Issue, QUIET, Read, Reading, Step, step};
 pub use verdict::{Verdict, Why};
+pub use way::{
+    Agents, Inbox, OnDone, Policy, Press, PrivateLine, Rights, Sending, TextSum, Visibility,
+    may_cross, may_put, way,
+};
 pub use within::{Counts, Limit, NOTES_AN_HOUR, NOTES_WAITING, RequestLimits, Seconds, within};

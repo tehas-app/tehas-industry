@@ -69,6 +69,18 @@ pub enum Refusal {
     HoldsSecret,
     /// The sender put another message under this key.
     KeyTaken,
+    /// The receiver does not take it from this sender. The one word for every
+    /// cause, so that it tells nobody which one it was.
+    NotTaken,
+    /// It would be refused for one of the sides that were not both read. It
+    /// is not kept: the message waits, and is asked again.
+    SideNotRead,
+    /// A factory asks itself, by its name or by its repository: that is an
+    /// issue.
+    OwnFactory,
+    /// It is to be done when released, and nothing reads yet whether a
+    /// release holds a change.
+    NoReleaseYet,
     /// A request that names no ticket that asks.
     NoTicket,
     /// The ticket's request to this receiver, this one, is still open.

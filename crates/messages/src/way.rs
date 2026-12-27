@@ -1,0 +1,345 @@
+//! The one place that decides whether a message goes. It asks each rule in
+//! turn, and only then what the owner answered.
+
+use sha2::Digest;
+use tehas_ports::Sha256;
+
+use crate::{
+    Body, DoneWhen, FactoryName, Kind, Login, Put, Receiver, Refusal, Request, RequestLimits,
+    Seconds, Sender, TicketRef, Verdict, Why, may_go_on,
+};
+
+/// The owner's answers. Nothing else in the workspace holds one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    pub agents: Agents,
+    pub private: PrivateLine,
+    /// Read by the pass alone.
+    pub done: OnDone,
+    /// Given to [`crate::within`].
+    pub limits: RequestLimits,
+}
+
+/// Whether an agent's request is filed without a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agents {
+    AfterPress,
+    Alone,
+}
+
+/// What asks a person where a repository is private. That a private one's
+/// words need a person on their way to a public one is no answer of the
+/// owner's: [`may_cross`] says so before this is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivateLine {
+    EveryCrossingAsks,
+    AsWritten,
+}
+
+/// What the asking ticket does when its request is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnDone {
+    /// It gets a comment, and waits for a person.
+    Comment,
+    /// It goes on alone.
+    Release,
+}
+
+impl Policy {
+    /// Until the owner answers: the strictest value of each.
+    pub const UNDECIDED: Policy = Policy {
+        agents: Agents::AfterPress,
+        private: PrivateLine::EveryCrossingAsks,
+        done: OnDone::Comment,
+        limits: RequestLimits { open: 1, a_day: 1 },
+    };
+}
+
+/// Who can read a repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Public,
+    Private,
+}
+
+/// What a factory takes from others, by its settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inbox {
+    pub from: Vec<FactoryName>,
+    pub kinds: Vec<Kind>,
+    /// Whether a request may ask for the front of the queue.
+    pub express: bool,
+}
+
+/// What was read of a person when they pressed. None was not read, which is
+/// no right.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rights {
+    /// May approve work in the factory that asks.
+    pub approves_asking: Option<bool>,
+    /// May approve work in the asked factory, or in the one a note is for.
+    pub approves_asked: Option<bool>,
+    /// Can read the asked factory's repository.
+    pub reads_asked: Option<bool>,
+}
+
+/// The sum of a text as it is sent: its title and its body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextSum(Sha256);
+
+/// A person's yes to one exact text. `by` is the account the site gives for
+/// the session, whose kind is a person: a login alone does not tell one from
+/// an app of the same name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Press {
+    pub by: Login,
+    pub at: Seconds,
+    pub sum: TextSum,
+    pub rights: Rights,
+}
+
+/// A message, with all that was read to decide on it.
+#[derive(Clone, Copy, Debug)]
+pub struct Sending<'a> {
+    pub put: &'a Put,
+    /// The receiving factory's. None: it has none.
+    pub inbox: Option<&'a Inbox>,
+    /// The open request that an answer answers.
+    pub request: Option<&'a Request>,
+    /// The visibility of the sender's repository. A sender with none, such as
+    /// the program manager, counts as private as soon as one factory is.
+    /// None: not read.
+    pub from: Option<Visibility>,
+    /// The visibility of the receiver's repository. None: not read.
+    pub to: Option<Visibility>,
+    /// Whether the two factories work on one repository.
+    pub same_repository: bool,
+    /// What [`crate::chain`] gave for the asking ticket.
+    pub chain: &'a [FactoryName],
+    pub press: Option<&'a Press>,
+    /// The sum of the text that is to be sent now.
+    pub sum: &'a TextSum,
+}
+
+/// Whether the message goes, waits for a person or is refused. The first
+/// refusal counts, and after the refusals the first reason to ask.
+pub fn way(a: &Sending, policy: &Policy) -> Verdict {
+    if let Err(why) = may_put(a) {
+        return Verdict::Refuse(why);
+    }
+    let crossing = if crosses(a.put) {
+        may_cross(a.put.kind(), &a.put.by, a.from, a.to)
+    } else {
+        Verdict::Take
+    };
+    let ask = match crossing {
+        Verdict::Refuse(why) => return Verdict::Refuse(why),
+        Verdict::AskPerson(why) => Some(why),
+        Verdict::Take => match goes_on(a) {
+            Verdict::AskPerson(why) => Some(why),
+            _ => asks(a, policy),
+        },
+    };
+    match ask {
+        Some(why) if !pressed(a) => Verdict::AskPerson(why),
+        _ => Verdict::Take,
+    }
+}
+
+/// The table: which sender may say what to whom.
+pub fn may_put(a: &Sending) -> Result<(), Refusal> {
+    let lists = |kind, from: &FactoryName| {
+        a.inbox
+            .is_some_and(|i| i.from.contains(from) && i.kinds.contains(&kind))
+    };
+    let allowed = match (&a.put.body, &a.put.to) {
+        (Body::Note { .. }, Receiver::Factory(to)) => match &a.put.by {
+            Sender::Operator | Sender::Industry | Sender::ProgramManager => true,
+            Sender::ProjectManager(own) if own == to => a.inbox.is_some(),
+            Sender::Cycle(TicketRef { factory: own, .. })
+            | Sender::Millwright(own)
+            | Sender::ProjectManager(own) => own != to && lists(Kind::Note, own),
+            Sender::Person { .. } => a.inbox.is_some() && has_rights(a),
+        },
+        (Body::Note { .. }, Receiver::Operator) => matches!(
+            a.put.by,
+            Sender::Millwright(_)
+                | Sender::ProjectManager(_)
+                | Sender::ProgramManager
+                | Sender::Industry
+        ),
+        (Body::Note { .. }, Receiver::ProgramManager) => {
+            matches!(a.put.by, Sender::ProjectManager(_))
+        }
+        (Body::Request { done, .. }, Receiver::Factory(to)) => {
+            let (Some(own), Some(ticket)) = (home(&a.put.by), &a.put.about) else {
+                return Err(Refusal::NotTaken);
+            };
+            let of_own = match &a.put.by {
+                Sender::Cycle(works_on) => works_on == ticket,
+                _ => *own == ticket.factory,
+            };
+            if !of_own {
+                return Err(Refusal::NotTaken);
+            }
+            if own == to || a.same_repository {
+                return Err(Refusal::OwnFactory);
+            }
+            if *done == DoneWhen::Released {
+                return Err(Refusal::NoReleaseYet);
+            }
+            let person = matches!(a.put.by, Sender::Person { .. });
+            lists(Kind::Request, own) && (!person || has_rights(a))
+        }
+        // An answer asks no list: it goes because its request stands open.
+        (Body::Answer { request, .. }, Receiver::Ticket(to)) => {
+            let Some(open) = a.request else {
+                return Err(Refusal::NotTaken);
+            };
+            let its_own = open.id == *request && open.asking == *to && !open.state.ended();
+            its_own
+                && match &a.put.by {
+                    Sender::Industry => true,
+                    Sender::ProjectManager(own) => *own == open.to,
+                    Sender::Person { .. } => has_rights(a),
+                    _ => false,
+                }
+        }
+        _ => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(Refusal::NotTaken)
+    }
+}
+
+/// What the visibility of the two sides says to a message of `by`. It gets no
+/// [`Policy`], so no answer of the owner's loosens it. A side that was not
+/// read counts as the stricter of the two it could be.
+pub fn may_cross(
+    kind: Kind,
+    by: &Sender,
+    from: Option<Visibility>,
+    to: Option<Visibility>,
+) -> Verdict {
+    use Visibility::{Private, Public};
+    let read = |side: Option<Visibility>| match side {
+        Some(Public) => &[Public][..],
+        Some(Private) => &[Private],
+        None => &[Public, Private],
+    };
+    let (mut refused, mut asks, mut goes) = (false, false, false);
+    for from in read(from) {
+        for to in read(to) {
+            match (from, to) {
+                // Fixed words, or a person's on the industry's own host.
+                _ if matches!(by, Sender::Industry | Sender::Operator) => goes = true,
+                (Public, Public) | (Private, Private) => goes = true,
+                // The private side asked, and knows whom.
+                (Public, Private) if kind == Kind::Answer => goes = true,
+                (Public, Private) => refused = true,
+                (Private, Public) => match (kind, by) {
+                    (Kind::Request, _) | (_, Sender::Person { .. }) => asks = true,
+                    _ => refused = true,
+                },
+            }
+        }
+    }
+    match (refused, asks, goes) {
+        (true, false, false) => Verdict::Refuse(Refusal::NotTaken),
+        (true, _, _) => Verdict::Refuse(Refusal::SideNotRead),
+        (false, true, _) => Verdict::AskPerson(Why::PrivateToPublic),
+        (false, false, _) => Verdict::Take,
+    }
+}
+
+/// The factory a sender speaks from.
+fn home(by: &Sender) -> Option<&FactoryName> {
+    match by {
+        Sender::Cycle(TicketRef { factory, .. })
+        | Sender::Millwright(factory)
+        | Sender::ProjectManager(factory)
+        | Sender::Person { at: factory, .. } => Some(factory),
+        Sender::ProgramManager | Sender::Operator | Sender::Industry => None,
+    }
+}
+
+/// Whether a message leaves the factory it was put in.
+fn crosses(put: &Put) -> bool {
+    match &put.to {
+        Receiver::Factory(to) => home(&put.by) != Some(to),
+        Receiver::Ticket(_) => true,
+        Receiver::ProgramManager | Receiver::Operator => false,
+    }
+}
+
+/// What the chain of a request says to one more factory.
+fn goes_on(a: &Sending) -> Verdict {
+    match (&a.put.body, &a.put.to) {
+        (Body::Request { .. }, Receiver::Factory(to)) => may_go_on(a.chain, to, &a.put.by),
+        _ => Verdict::Take,
+    }
+}
+
+/// Why a person is asked though the rules would let the message go: the
+/// owner's answers, and a person's message whose text is not the one they
+/// pressed for.
+fn asks(a: &Sending, policy: &Policy) -> Option<Why> {
+    match a.put.by {
+        Sender::Person { .. } => return Some(Why::OtherText),
+        Sender::Industry | Sender::Operator => return None,
+        _ => {}
+    }
+    if a.put.kind() == Kind::Request && policy.agents == Agents::AfterPress {
+        return Some(Why::AgentsAsk);
+    }
+    let public = Some(Visibility::Public);
+    let private_side = crosses(a.put) && (a.from != public || a.to != public);
+    (private_side && policy.private == PrivateLine::EveryCrossingAsks).then_some(Why::PrivateSide)
+}
+
+/// Whether a person who may said yes to this very text.
+fn pressed(a: &Sending) -> bool {
+    has_rights(a) && a.press.is_some_and(|p| p.sum == *a.sum)
+}
+
+/// Whether the person who pressed may let this message go. For a person's own
+/// message it is that person.
+fn has_rights(a: &Sending) -> bool {
+    let Some(press) = a.press else {
+        return false;
+    };
+    let person = match &a.put.by {
+        Sender::Person { login, .. } if *login != press.by => return false,
+        Sender::Person { .. } => true,
+        _ => false,
+    };
+    let yes = |right: Option<bool>| right == Some(true);
+    match a.put.kind() {
+        Kind::Answer => yes(press.rights.approves_asked),
+        Kind::Note if person => yes(press.rights.approves_asked),
+        Kind::Note | Kind::Request => {
+            yes(press.rights.approves_asking) && yes(press.rights.reads_asked)
+        }
+    }
+}
+
+impl TextSum {
+    pub fn of(title: &str, body: &str) -> TextSum {
+        // The length keeps the end of the title from being the body's start.
+        let text = format!("{}\n{title}{body}", title.len());
+        let sum = sha2::Sha256::digest(text.as_bytes());
+        let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+        TextSum(Sha256::new(hex).expect("a sha-256 is 64 hex digits"))
+    }
+
+    /// A sum that was kept.
+    pub fn kept(sum: Sha256) -> TextSum {
+        TextSum(sum)
+    }
+
+    pub fn sha256(&self) -> &Sha256 {
+        &self.0
+    }
+}

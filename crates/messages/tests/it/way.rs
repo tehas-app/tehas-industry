@@ -1,0 +1,595 @@
+//! Whether a message goes, waits for a person or is refused.
+
+use messages::{
+    Agents, Body, DoneWhen, FactoryName, Id, Inbox, Kind, Login, OnDone, Policy, Press,
+    PrivateLine, Put, Receiver, Refusal, Request, RequestLimits, Rights, Sender, Sending, TextSum,
+    Verdict, Visibility, Why, may_cross, may_put, way,
+};
+
+use crate::support::{answer, factory, filed, note, person, request, senders, ticket};
+
+const SIDES: [Option<Visibility>; 3] = [Some(Visibility::Public), Some(Visibility::Private), None];
+const PUBLIC: Option<Visibility> = Some(Visibility::Public);
+const PRIVATE: Option<Visibility> = Some(Visibility::Private);
+
+/// All that `way` is given, held so that a test can change one thing. As it
+/// is, everything is allowed: web may ask port, both are public, and a person
+/// with every right pressed for this very text.
+#[derive(Clone)]
+struct Case {
+    put: Put,
+    inbox: Option<Inbox>,
+    request: Option<Request>,
+    from: Option<Visibility>,
+    to: Option<Visibility>,
+    same_repository: bool,
+    chain: Vec<FactoryName>,
+    press: Option<Press>,
+    sum: TextSum,
+}
+
+impl Case {
+    fn sending(&self) -> Sending<'_> {
+        Sending {
+            put: &self.put,
+            inbox: self.inbox.as_ref(),
+            request: self.request.as_ref(),
+            from: self.from,
+            to: self.to,
+            same_repository: self.same_repository,
+            chain: &self.chain,
+            press: self.press.as_ref(),
+            sum: &self.sum,
+        }
+    }
+
+    fn way(&self, policy: &Policy) -> Verdict {
+        way(&self.sending(), policy)
+    }
+}
+
+fn sum() -> TextSum {
+    TextSum::of("A flag", "for the port")
+}
+
+fn press() -> Press {
+    Press {
+        by: Login::new("some-one").unwrap(),
+        at: 1,
+        sum: sum(),
+        rights: Rights {
+            approves_asking: Some(true),
+            approves_asked: Some(true),
+            reads_asked: Some(true),
+        },
+    }
+}
+
+fn case(put: Put) -> Case {
+    Case {
+        put,
+        inbox: Some(Inbox {
+            from: vec![factory("web")],
+            kinds: vec![Kind::Note, Kind::Request],
+            express: false,
+        }),
+        request: Some(filed(1, &ticket("web", 1), &ticket("port", 5), &["web"])),
+        from: PUBLIC,
+        to: PUBLIC,
+        same_repository: false,
+        chain: vec![factory("web")],
+        press: Some(press()),
+        sum: sum(),
+    }
+}
+
+/// `by` asks port for a change, for web's first ticket, and nobody pressed.
+fn asks(by: Sender) -> Case {
+    let mut request = request(by, &ticket("web", 1), "port");
+    if let Body::Request { done, .. } = &mut request.body {
+        *done = DoneWhen::Merged;
+    }
+    Case {
+        press: None,
+        ..case(request)
+    }
+}
+
+fn agents() -> [Sender; 3] {
+    [
+        Sender::Cycle(ticket("web", 1)),
+        Sender::Millwright(factory("web")),
+        Sender::ProjectManager(factory("web")),
+    ]
+}
+
+/// Every policy there can be, but for the numbers.
+fn policies() -> Vec<Policy> {
+    let mut all = Vec::new();
+    for agents in [Agents::AfterPress, Agents::Alone] {
+        for private in [PrivateLine::EveryCrossingAsks, PrivateLine::AsWritten] {
+            for done in [OnDone::Comment, OnDone::Release] {
+                all.push(Policy {
+                    agents,
+                    private,
+                    done,
+                    limits: RequestLimits { open: 3, a_day: 5 },
+                });
+            }
+        }
+    }
+    all
+}
+
+/// The policy that asks a person for nothing it can go without.
+const LOOSEST: Policy = Policy {
+    agents: Agents::Alone,
+    private: PrivateLine::AsWritten,
+    done: OnDone::Release,
+    limits: RequestLimits { open: 3, a_day: 5 },
+};
+
+/// Every message of these senders, kinds and receivers.
+fn puts() -> Vec<Put> {
+    let mut by = senders();
+    by.push(Sender::ProjectManager(factory("port")));
+    let to = [
+        Receiver::Factory(factory("port")),
+        Receiver::Factory(factory("web")),
+        Receiver::Ticket(ticket("web", 1)),
+        Receiver::Ticket(ticket("port", 5)),
+        Receiver::ProgramManager,
+        Receiver::Operator,
+    ];
+    let mut all = Vec::new();
+    for by in by {
+        for to in &to {
+            for put in [
+                note(by.clone(), "port", "the disk is at 99%"),
+                asks(by.clone()).put,
+                answer(by.clone(), &ticket("web", 1)),
+            ] {
+                all.push(Put {
+                    to: to.clone(),
+                    ..put
+                });
+            }
+        }
+    }
+    all
+}
+
+/// The table of the rules, written out: who may say what to whom, when the
+/// receiver lists web and every right is there. All else is refused.
+fn in_the_table(put: &Put) -> bool {
+    let port = factory("port");
+    let to_port = put.to == Receiver::Factory(port.clone());
+    let to_web = put.to == Receiver::Factory(factory("web"));
+    let to_asking = put.to == Receiver::Ticket(ticket("web", 1));
+    let to_operator = put.to == Receiver::Operator;
+    let to_program = put.to == Receiver::ProgramManager;
+    match (put.kind(), &put.by) {
+        (Kind::Note, Sender::Cycle(_)) => to_port,
+        (Kind::Note, Sender::Millwright(_)) => to_port || to_operator,
+        // port's own manager: web lists nobody in this table.
+        (Kind::Note, Sender::ProjectManager(f)) if *f == port => {
+            to_port || to_operator || to_program
+        }
+        (Kind::Note, Sender::ProjectManager(_)) => to_port || to_web || to_operator || to_program,
+        (Kind::Note, Sender::ProgramManager | Sender::Industry) => to_port || to_web || to_operator,
+        (Kind::Note, Sender::Person { .. } | Sender::Operator) => to_port || to_web,
+        (Kind::Request, Sender::ProjectManager(f)) if *f == port => false,
+        (
+            Kind::Request,
+            Sender::Cycle(_)
+            | Sender::Millwright(_)
+            | Sender::ProjectManager(_)
+            | Sender::Person { .. },
+        ) => to_port,
+        (Kind::Request, _) => false,
+        (Kind::Answer, Sender::ProjectManager(f)) => to_asking && *f == port,
+        (Kind::Answer, Sender::Person { .. } | Sender::Industry) => to_asking,
+        (Kind::Answer, _) => false,
+    }
+}
+
+#[test]
+fn every_sender_kind_and_receiver_has_its_verdict() {
+    let mut taken = 0;
+    for put in puts() {
+        let got = may_put(&case(put.clone()).sending());
+        assert_eq!(got.is_ok(), in_the_table(&put), "{put:?}: {got:?}");
+        taken += usize::from(got.is_ok());
+    }
+    assert_eq!(taken, 27);
+}
+
+#[test]
+fn with_nothing_set_only_the_named_notes_and_answers_pass() {
+    for put in puts() {
+        let mut unset = case(put.clone());
+        unset.inbox = None;
+        let to_factory = matches!(put.to, Receiver::Factory(_));
+        let named = matches!(
+            put.by,
+            Sender::Operator | Sender::Industry | Sender::ProgramManager
+        );
+        let want = in_the_table(&put) && (!to_factory || (named && put.kind() == Kind::Note));
+        assert_eq!(may_put(&unset.sending()).is_ok(), want, "{put:?}");
+    }
+}
+
+#[test]
+fn a_factory_not_in_from_is_refused() {
+    for by in agents().into_iter().chain([person()]) {
+        let mut other = asks(by);
+        other.press = Some(press());
+        other.inbox.as_mut().unwrap().from = vec![factory("kit")];
+        assert_eq!(may_put(&other.sending()), Err(Refusal::NotTaken));
+    }
+}
+
+#[test]
+fn a_kind_not_taken_is_refused() {
+    for by in agents() {
+        let mut no_requests = asks(by.clone());
+        no_requests.inbox.as_mut().unwrap().kinds = vec![Kind::Note];
+        assert_eq!(may_put(&no_requests.sending()), Err(Refusal::NotTaken));
+        no_requests.put = note(by.clone(), "port", "the disk is at 99%");
+        assert_eq!(may_put(&no_requests.sending()), Ok(()));
+        no_requests.inbox.as_mut().unwrap().kinds = vec![Kind::Request];
+        assert_eq!(may_put(&no_requests.sending()), Err(Refusal::NotTaken));
+    }
+}
+
+#[test]
+fn a_request_is_for_a_ticket_of_its_senders_own() {
+    for by in agents().into_iter().chain([person()]) {
+        for about in [None, Some(ticket("kit", 1)), Some(ticket("port", 1))] {
+            let mut other = asks(by.clone());
+            other.press = Some(press());
+            other.put.about = about;
+            assert_eq!(may_put(&other.sending()), Err(Refusal::NotTaken), "{by:?}");
+        }
+    }
+    // A cycle's own ticket is the one it works on.
+    let mut other = asks(Sender::Cycle(ticket("web", 2)));
+    assert_eq!(may_put(&other.sending()), Err(Refusal::NotTaken));
+    other.put.about = Some(ticket("web", 2));
+    assert_eq!(may_put(&other.sending()), Ok(()));
+}
+
+#[test]
+fn a_factory_does_not_ask_itself() {
+    for by in agents().into_iter().chain([person()]) {
+        let mut own = asks(by.clone());
+        own.press = Some(press());
+        own.put.to = Receiver::Factory(factory("web"));
+        assert_eq!(may_put(&own.sending()), Err(Refusal::OwnFactory));
+        // By another name, on the same repository.
+        let mut same = asks(by);
+        same.press = Some(press());
+        same.same_repository = true;
+        assert_eq!(may_put(&same.sending()), Err(Refusal::OwnFactory));
+    }
+}
+
+#[test]
+fn an_answer_for_another_request_is_refused() {
+    let from_port = answer(Sender::ProjectManager(factory("port")), &ticket("web", 1));
+    let answered = case(from_port);
+    assert_eq!(may_put(&answered.sending()), Ok(()));
+    let mut none = answered.clone();
+    none.request = None;
+    let mut other_id = answered.clone();
+    other_id.request.as_mut().unwrap().id = Id(2);
+    let mut other_ticket = answered.clone();
+    other_ticket.request.as_mut().unwrap().asking = ticket("web", 2);
+    let mut other_factory = answered.clone();
+    other_factory.request.as_mut().unwrap().to = factory("kit");
+    let mut over = answered;
+    over.request.as_mut().unwrap().state = messages::State::Declined;
+    for refused in [none, other_id, other_ticket, other_factory, over] {
+        assert_eq!(may_put(&refused.sending()), Err(Refusal::NotTaken));
+    }
+}
+
+#[test]
+fn a_request_done_when_released_has_nothing_to_read_it_yet() {
+    let mut released = asks(Sender::Millwright(factory("web")));
+    released.put = request(released.put.by.clone(), &ticket("web", 1), "port");
+    assert_eq!(may_put(&released.sending()), Err(Refusal::NoReleaseYet));
+}
+
+/// Each right that a person's message or press hangs on, false or not read.
+#[test]
+fn a_right_not_read_is_no_right() {
+    type Right = fn(&mut Rights) -> &mut Option<bool>;
+    let approves_asking: Right = |r| &mut r.approves_asking;
+    let approves_asked: Right = |r| &mut r.approves_asked;
+    let reads_asked: Right = |r| &mut r.reads_asked;
+    let their_note = note(person(), "port", "the disk is at 99%");
+    let their_answer = answer(person(), &ticket("web", 1));
+    let agent = Sender::Millwright(factory("web"));
+    for (put, needs) in [
+        (asks(person()).put, vec![approves_asking, reads_asked]),
+        (their_note, vec![approves_asked]),
+        (their_answer, vec![approves_asked]),
+        (asks(agent).put, vec![approves_asking, reads_asked]),
+    ] {
+        let by_agent = put.by != person();
+        for right in [approves_asking, approves_asked, reads_asked] {
+            for value in [Some(false), None] {
+                let mut less = case(put.clone());
+                *right(&mut less.press.as_mut().unwrap().rights) = value;
+                let got = less.way(&Policy::UNDECIDED);
+                let needed = needs.iter().any(|n| {
+                    let mut probe = Rights::default();
+                    *n(&mut probe) = Some(true);
+                    *right(&mut probe) == Some(true)
+                });
+                let want = match (needed, by_agent) {
+                    (false, _) => Verdict::Take,
+                    (true, true) => Verdict::AskPerson(Why::AgentsAsk),
+                    (true, false) => Verdict::Refuse(Refusal::NotTaken),
+                };
+                assert_eq!(got, want, "{put:?} {value:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_persons_message_needs_their_own_press() {
+    let mut other = case(asks(person()).put);
+    assert_eq!(other.way(&LOOSEST), Verdict::Take);
+    other.press.as_mut().unwrap().by = Login::new("some-two").unwrap();
+    assert_eq!(other.way(&LOOSEST), Verdict::Refuse(Refusal::NotTaken));
+    other.press = None;
+    assert_eq!(other.way(&LOOSEST), Verdict::Refuse(Refusal::NotTaken));
+}
+
+#[test]
+fn each_pair_of_visibilities_has_its_verdict() {
+    let agent = Sender::Millwright(factory("web"));
+    let ask = Verdict::AskPerson(Why::PrivateToPublic);
+    let no = Verdict::Refuse(Refusal::NotTaken);
+    let unread = Verdict::Refuse(Refusal::SideNotRead);
+    let go = Verdict::Take;
+    // By the sender's side and then the receiver's: public, private, not read.
+    let requests = [
+        [&go, &no, &unread],
+        [&ask, &go, &ask],
+        [&ask, &unread, &unread],
+    ];
+    let notes = [
+        [&go, &no, &unread],
+        [&no, &go, &unread],
+        [&unread, &unread, &unread],
+    ];
+    let answers = [
+        [&go, &go, &go],
+        [&no, &go, &unread],
+        [&unread, &go, &unread],
+    ];
+    let their_answers = [[&go, &go, &go], [&ask, &go, &ask], [&ask, &go, &ask]];
+    for (kind, by, table) in [
+        (Kind::Request, &agent, requests),
+        (Kind::Request, &person(), requests),
+        (Kind::Note, &agent, notes),
+        (Kind::Note, &person(), requests),
+        (Kind::Answer, &agent, answers),
+        (Kind::Answer, &person(), their_answers),
+        (Kind::Note, &Sender::ProgramManager, notes),
+        (Kind::Note, &Sender::Industry, [[&go; 3]; 3]),
+        (Kind::Answer, &Sender::Industry, [[&go; 3]; 3]),
+        (Kind::Note, &Sender::Operator, [[&go; 3]; 3]),
+    ] {
+        for (from, row) in SIDES.iter().zip(table) {
+            for (to, want) in SIDES.iter().zip(row) {
+                assert_eq!(
+                    may_cross(kind, by, *from, *to),
+                    *want,
+                    "{kind:?} {by:?} {from:?} {to:?}"
+                );
+            }
+        }
+    }
+}
+
+fn strictness(v: &Verdict) -> u8 {
+    match v {
+        Verdict::Take => 0,
+        Verdict::AskPerson(_) => 1,
+        Verdict::Refuse(_) => 2,
+    }
+}
+
+/// Over every message, press, policy and side: with a side not read the
+/// verdict is as strict as the strictest that side could bring.
+#[test]
+fn an_unknown_side_never_loosens() {
+    let both = |side: Option<Visibility>| match side {
+        None => vec![PUBLIC, PRIVATE],
+        read => vec![read],
+    };
+    for put in puts() {
+        for press in [None, Some(press())] {
+            for policy in policies() {
+                for from in SIDES {
+                    for to in SIDES {
+                        let at = |from, to| {
+                            let one = Case {
+                                from,
+                                to,
+                                press: press.clone(),
+                                ..case(put.clone())
+                            };
+                            one.way(&policy)
+                        };
+                        let got = at(from, to);
+                        let could: Vec<_> = both(from)
+                            .into_iter()
+                            .flat_map(|f| both(to).into_iter().map(move |t| (f, t)))
+                            .map(|(f, t)| at(f, t))
+                            .collect();
+                        let most = could.iter().map(strictness).max().unwrap();
+                        assert!(strictness(&got) >= most, "{put:?} {from:?} {to:?}: {got:?}");
+                        // What a second reading may turn is not called refused.
+                        if got == Verdict::Refuse(Refusal::NotTaken) {
+                            assert_eq!(could.iter().map(strictness).min(), Some(2), "{put:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn private_to_public_asks_under_every_policy() {
+    for policy in policies() {
+        for by in agents() {
+            let mut crossing = asks(by);
+            crossing.from = PRIVATE;
+            let asked = Verdict::AskPerson(Why::PrivateToPublic);
+            assert_eq!(crossing.way(&policy), asked);
+            crossing.press = Some(press());
+            assert_eq!(crossing.way(&policy), Verdict::Take);
+        }
+    }
+}
+
+#[test]
+fn a_press_does_not_open_public_to_private() {
+    for policy in policies() {
+        for by in agents().into_iter().chain([person()]) {
+            let mut crossing = asks(by);
+            crossing.press = Some(press());
+            crossing.to = PRIVATE;
+            assert_eq!(crossing.way(&policy), Verdict::Refuse(Refusal::NotTaken));
+        }
+    }
+}
+
+/// A person's own message among them: what they pressed for is what goes.
+#[test]
+fn a_changed_text_needs_a_new_press() {
+    for by in agents().into_iter().chain([person()]) {
+        for from in [PUBLIC, PRIVATE] {
+            let mut changed = asks(by.clone());
+            changed.from = from;
+            changed.press = Some(press());
+            assert_eq!(changed.way(&Policy::UNDECIDED), Verdict::Take, "{by:?}");
+            changed.sum = TextSum::of("A flag", "for the port, and one more");
+            let got = changed.way(&Policy::UNDECIDED);
+            assert!(matches!(got, Verdict::AskPerson(_)), "{by:?}: {got:?}");
+        }
+    }
+}
+
+#[test]
+fn an_agents_request_waits_for_a_press_until_the_owner_says_otherwise() {
+    for by in agents() {
+        let mut asked = asks(by.clone());
+        let waits = Verdict::AskPerson(Why::AgentsAsk);
+        assert_eq!(asked.way(&Policy::UNDECIDED), waits);
+        assert_eq!(asked.way(&LOOSEST), Verdict::Take);
+        // The owner's answer opens nothing that is not listed.
+        asked.inbox = None;
+        assert_eq!(asked.way(&LOOSEST), Verdict::Refuse(Refusal::NotTaken));
+        // A note asks for no work.
+        let noted = Case {
+            press: None,
+            ..case(note(by, "port", "the disk is at 99%"))
+        };
+        assert_eq!(noted.way(&Policy::UNDECIDED), Verdict::Take);
+    }
+}
+
+#[test]
+fn a_private_side_asks_until_the_owner_says_otherwise() {
+    let asks_too = Policy {
+        agents: Agents::Alone,
+        ..Policy::UNDECIDED
+    };
+    for put in [
+        asks(agents()[1].clone()).put,
+        note(agents()[1].clone(), "port", "the disk is at 99%"),
+    ] {
+        let mut private = Case {
+            press: None,
+            from: PRIVATE,
+            to: PRIVATE,
+            ..case(put)
+        };
+        let waits = Verdict::AskPerson(Why::PrivateSide);
+        assert_eq!(private.way(&asks_too), waits);
+        assert_eq!(private.way(&LOOSEST), Verdict::Take);
+        private.press = Some(press());
+        assert_eq!(private.way(&asks_too), Verdict::Take);
+    }
+    // What stays in its own factory crosses nothing.
+    let own = Case {
+        press: None,
+        from: None,
+        to: None,
+        ..case(note(agents()[2].clone(), "web", "a note to myself"))
+    };
+    assert_eq!(own.way(&Policy::UNDECIDED), Verdict::Take);
+}
+
+#[test]
+fn a_request_that_comes_back_waits_for_a_press() {
+    let mut back = asks(agents()[1].clone());
+    back.chain = vec![factory("port"), factory("web")];
+    assert_eq!(back.way(&LOOSEST), Verdict::AskPerson(Why::ComesBack));
+    back.press = Some(press());
+    assert_eq!(back.way(&LOOSEST), Verdict::Take);
+    // A note has no chain.
+    back.put = note(agents()[1].clone(), "port", "the disk is at 99%");
+    back.press = None;
+    assert_eq!(back.way(&LOOSEST), Verdict::Take);
+}
+
+#[test]
+fn undecided_is_the_strictest_policy() {
+    for put in puts() {
+        for from in SIDES {
+            for to in SIDES {
+                for press in [None, Some(press())] {
+                    let one = Case {
+                        from,
+                        to,
+                        press,
+                        ..case(put.clone())
+                    };
+                    let undecided = strictness(&one.way(&Policy::UNDECIDED));
+                    for policy in policies() {
+                        assert!(strictness(&one.way(&policy)) <= undecided, "{put:?}");
+                    }
+                }
+            }
+        }
+    }
+    let limits = Policy::UNDECIDED.limits;
+    assert_eq!((limits.open, limits.a_day), (1, 1));
+}
+
+#[test]
+fn a_sum_is_of_one_title_and_one_body() {
+    let sum = TextSum::of("A flag", "for the port");
+    assert_eq!(sum, TextSum::of("A flag", "for the port"));
+    for (title, body) in [
+        ("A flag", "for the port."),
+        ("A flag.", "for the port"),
+        ("A flagf", "or the port"),
+        ("A flag\nfor the port", ""),
+        ("", "A flag\nfor the port"),
+    ] {
+        assert_ne!(sum, TextSum::of(title, body), "{title:?} {body:?}");
+    }
+    // The end of a title is never the start of a body.
+    assert_ne!(TextSum::of("a", "b\nc"), TextSum::of("a\nb", "c"));
+    assert_eq!(TextSum::kept(sum.sha256().clone()), sum);
+}
