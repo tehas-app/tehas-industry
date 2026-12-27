@@ -604,6 +604,9 @@ pub struct App {
     /// fallback, with the gate's layer over the whole (#2090), built once
     /// on the first connection.
     door: OnceLock<Router<Arc<App>>>,
+    /// What stands behind both sockets in the place of [`App::answered`].
+    #[cfg(test)]
+    behind_the_sockets: OnceLock<Router<Arc<App>>>,
     /// The sign-in, once `serve` sets it. Without it the pages answer as
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
@@ -2809,6 +2812,8 @@ impl App {
             landing_router: OnceLock::new(),
             chat_router: OnceLock::new(),
             door: OnceLock::new(),
+            #[cfg(test)]
+            behind_the_sockets: OnceLock::new(),
             auth: OnceLock::new(),
             people: Arc::default(),
             sign_in: OnceLock::new(),
@@ -3347,10 +3352,10 @@ impl App {
         let _ = self.report_site.set(site);
     }
 
-    /// The door's router is `seen`: what a test's request is behind it.
+    /// `seen` answers what the two sockets take: what a test's request is there.
     #[cfg(test)]
-    pub(crate) fn behind_the_door(&self, seen: Router<Arc<App>>) {
-        let _ = self.door.set(seen);
+    pub(crate) fn seen_behind_the_sockets(&self, seen: Router<Arc<App>>) {
+        let _ = self.behind_the_sockets.set(seen);
     }
 
     /// From now on nothing is served without a GitHub sign-in.

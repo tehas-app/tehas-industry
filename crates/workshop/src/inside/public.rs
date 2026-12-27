@@ -82,9 +82,9 @@ mod tests {
         assert!(headers.contains_key("x-other"));
     }
 
-    /// The names of the headers `with` which `ask` reaches the web server's
-    /// router, over a real connection.
-    async fn behind_the_router<S>(mut stream: S, ask: &str, host: &str, with: &str) -> Vec<String>
+    /// The names of the headers `with` which `ask` reaches what answers it,
+    /// over a real connection.
+    async fn behind_the_socket<S>(mut stream: S, ask: &str, host: &str, with: &str) -> Vec<String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
@@ -109,7 +109,7 @@ mod tests {
 
     /// What the people's proxy says of a request ends at the program's socket
     /// and at the port for the annexes and the senders, with the cookie: nothing
-    /// behind the router has it, whoever wrote it there.
+    /// behind them has it, whoever wrote it there.
     #[tokio::test]
     async fn what_the_proxy_says_reaches_nothing_behind_either_socket() {
         let dir = testing::TestDir::new("inside-headers");
@@ -127,7 +127,7 @@ mod tests {
             let names: Vec<&str> = headers.keys().map(|k| k.as_str()).collect();
             names.join(" ")
         };
-        app.behind_the_door(Router::new().fallback(names));
+        app.seen_behind_the_sockets(Router::new().fallback(names));
 
         let with = format!(
             "cookie: a=b\r\n{CALLER_HEADER}: 203.0.113.7\r\n{CALLER_WORD}: 5ec2e7\r\nx-other: 1\r\n"
@@ -146,10 +146,10 @@ mod tests {
 
         let stream = tokio::net::UnixStream::connect(&at).await.unwrap();
         let ask = "GET /v1/public/host/bridge.json";
-        let passed = behind_the_router(stream, ask, "acme-web.example.org", &with).await;
+        let passed = behind_the_socket(stream, ask, "acme-web.example.org", &with).await;
         let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let ask = "GET /annex/obeya/serves";
-        let keyed = behind_the_router(stream, ask, "industry.example.org", &with).await;
+        let keyed = behind_the_socket(stream, ask, "industry.example.org", &with).await;
         for names in [passed, keyed] {
             assert_eq!(names, ["host", "connection", "x-other"]);
         }

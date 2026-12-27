@@ -2,8 +2,9 @@
 //! people's address, once the Interface's program has that: the ones the
 //! program passes on as it stands in front of them on the people's sites (its
 //! design, section 2.5; [`passes`]), and the ones of the annexes and the
-//! senders, on their own port ([`asked_with_a_key`]). The answer is the
-//! people's address's own.
+//! senders, on their own port ([`asked_with_a_key`]). Each is answered here,
+//! by the site and the path alone ([`App::answered`]): no page, no sign-in and
+//! no session of a browser stands on this way.
 
 use super::*;
 
@@ -50,9 +51,8 @@ pub(crate) enum Asks<'a> {
 }
 
 impl App {
-    /// The answer of `req`, a call the program passes on, by the same door
-    /// as at the people's address. None when its `Host` and its path name
-    /// none of the routes above: nothing else is asked then.
+    /// The answer of `req`, a call the program passes on. None when its `Host`
+    /// and its path name none of the routes above: nothing else is asked then.
     ///
     /// The request comes with no [`Peer`], so nobody is taken for the
     /// millwright of this machine.
@@ -61,9 +61,8 @@ impl App {
     }
 
     /// The answer of `req`, a call on the port for the annexes and the
-    /// senders, as [`App::passed_on`] gives one: by the same door as at the
-    /// people's address, with nobody taken for millwright, and None when it is
-    /// not one of theirs.
+    /// senders, as [`App::passed_on`] gives one: with nobody taken for
+    /// millwright, and None when it is not one of theirs.
     pub(crate) async fn keyed(self: Arc<Self>, req: AxumRequest) -> Option<Response<Out>> {
         self.if_listed(asked_with_a_key, req).await
     }
@@ -99,13 +98,115 @@ impl App {
         if !listed(&site, req.method(), req.uri().path()) {
             return None;
         }
-        Some(self.ask_door(req).await)
+        Some(self.answered(site, req).await)
+    }
+
+    /// The answer of `req`, a call of one of the two lists above, on `site`.
+    /// Each of them asks for its own key or for none, so nothing is asked here
+    /// but whether the path is a plain one.
+    async fn answered(self: Arc<Self>, site: Site, req: AxumRequest) -> Response<Out> {
+        #[cfg(test)]
+        if self.behind_the_sockets.get().is_some() {
+            return self.ask(&self.behind_the_sockets, Router::new, req).await;
+        }
+        let path = req.uri().path().to_owned();
+        let method = req.method().clone();
+        if !plain_path(&path) {
+            return error(StatusCode::BAD_REQUEST, "the path is not a plain one");
+        }
+        let answer = match (&site, site::segments(&path).as_slice()) {
+            (Site::Factory(f), _) => self.factory_site(f, &method, &path),
+            (Site::Industry, _) => self.obeya_route(&method, &path, req).await,
+            (Site::Chat, ["api", f, "messages"]) => self.post_message(f, req).await,
+            (Site::Chat, ["api", f, "messages", id]) => self.message_answer(f, id, &req),
+            (Site::Chat | Site::Host(_) | Site::AnnexView(_), _) => not_found(),
+        };
+        match call_path(&path) {
+            true => as_problem(answer),
+            false => answer,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use workshop_sync::Store;
+
     use super::*;
+
+    /// A session that hears nothing.
+    struct Still;
+
+    impl workshop_sessions::Sink for Still {
+        fn input(&self, _: workshop_sessions::Input) {}
+    }
+
+    /// Each kind of call on both lists is answered, by a good key and by none, and
+    /// the web server's own tables, the sign-in's among them, are not made for it.
+    #[tokio::test]
+    async fn the_web_server_has_no_part_in_an_answer() {
+        let dir = testing::TestDir::new("passed-on-alone");
+        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+        let (notify, _) = tokio::sync::broadcast::channel(1);
+        let tab: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(store, notify, vec![("acme-web".to_owned(), tab)]);
+        let origin = "http://industry.example.org".to_owned();
+        let auth = Auth::new(auth::Sites { origin }).with_factories(["acme-web".to_owned()]);
+        app.sign_in_with(Arc::new(auth));
+        app.senders_with(vec![Sender {
+            name: "ci".to_owned(),
+            key: redact::Secret::new("5ecre7"),
+            factories: ["acme-web".to_owned()].into(),
+        }]);
+        let (site, landing, chat) = (
+            "acme-web.example.org",
+            "industry.example.org",
+            "chat.example.org",
+        );
+        let messages = "/api/acme-web/messages";
+        let sent = r#"{"text":"The build is green."}"#;
+        for (passed, method, host, path, key, body, status) in [
+            (true, "GET", site, "/host/bridge.json", "", "", 200),
+            (true, "GET", site, "/host/ticket/x", "", "", 404),
+            (true, "GET", site, "/host/%2e%2e/x", "", "", 400),
+            (false, "GET", landing, "/annex/obeya/serves", "", "", 401),
+            (false, "POST", chat, messages, "", sent, 401),
+            (false, "POST", chat, messages, "5ecre7", sent, 202),
+            (
+                false,
+                "GET",
+                chat,
+                "/api/acme-web/messages/1",
+                "5ecre7",
+                "",
+                200,
+            ),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, host)
+                .header(header::AUTHORIZATION, format!("Bearer {key}"))
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            let app = Arc::clone(&app);
+            let answer = match passed {
+                true => app.passed_on(req).await,
+                false => app.keyed(req).await,
+            };
+            let got = answer.map(|a| a.status().as_u16());
+            assert_eq!(got, Some(status), "{method} {path}");
+        }
+        let tables = [
+            &app.door,
+            &app.site_router,
+            &app.host_router,
+            &app.factory_router,
+            &app.landing_router,
+            &app.chat_router,
+        ];
+        assert!(tables.iter().all(|table| table.get().is_none()));
+    }
 
     /// The two lists, on every kind of site: what one site has, no other has,
     /// an annex's view site and a host site nothing.
