@@ -2024,3 +2024,69 @@ async fn a_stop_edited_while_the_model_reads_is_not_started_on() {
         assert_eq!(report.changed, [7], "{by:?}");
     }
 }
+
+/// An edited comment of millwright's may have been a start as far back as
+/// the approval, though two stops that read stand after it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_edited_decision_before_the_last_two_stops_may_have_been_a_start() {
+    for bot in [APP, BOT] {
+        let after = [
+            (APP, Vec::new(), Some(Some("dave"))),
+            (bot, stop_with(SIG, false), None),
+            (bot, stop_with(OTHER_SIG, false), None),
+        ];
+        let w = told(facts::APPROVE, &[], &after);
+        let (_, started, report) = run_of(&w, bot, RETRY).await;
+        assert_eq!(started, 0, "{bot}: {report:?}");
+    }
+}
+
+/// The sync writes no sig of an edited stop: the index it wrote, still open,
+/// finds no ticket by it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_sync_writes_no_sig_of_an_edited_stop() {
+    for (edit, found) in [
+        (None, vec![7]),
+        (Some(Some("dave")), Vec::new()),
+        (Some(None), Vec::new()),
+    ] {
+        let w = told(facts::APPROVE, &[], &[(APP, stop_with(SIG, false), edit)]);
+        let index = index_of(&site(&w)).await;
+        let got = index
+            .precedent("acme-web", 3, Some(SIG), "", &factory().machine(), 8)
+            .unwrap();
+        let got: Vec<u64> = got.iter().map(|f| f.issue).collect();
+        assert_eq!(got, found, "{edit:?}");
+    }
+}
+
+/// Where no reply can start the issue, for the starts are not counted, the
+/// question and the note say that a person's mark does. Elsewhere the
+/// question offers the start.
+#[tokio::test(flavor = "current_thread")]
+async fn the_words_say_what_starts_an_issue_whose_starts_are_not_known() {
+    let offers = "reply so, and millwright starts it from the host";
+    let marks = "a person applies `tehas:ready`";
+    let hidden = |by| (by, Vec::new(), Some(Some("dave")));
+    // The bot's comment is millwright's own where they are one account.
+    for (bot, says, not) in [(APP, marks, offers), (BOT, offers, marks)] {
+        let w = told(facts::APPROVE, &[], &[hidden(bot)]);
+        let (_, _, report) = run_of(&w, bot, RETRY).await;
+        assert_eq!(report.done, [(7, Action::Ask)]);
+        let writes = writes(&w);
+        let (_, text, _) = note_of(&writes[0]).expect("a note");
+        assert!(text.contains(says) && !text.contains(not), "{bot}: {text}");
+    }
+
+    let only = "only a person's `tehas:ready` starts it again";
+    for (by, says) in [(APP, true), (BOT, false)] {
+        let stop = (BOT, stop_with(SIG, false), None);
+        let w = told(facts::APPROVE, &[], &[stop, hidden(by)]);
+        let (input, _, report) = run_of(&w, BOT, RETRY).await;
+        assert_eq!(report.done, [(7, Action::Person)]);
+        assert_eq!(input.contains(only), says, "{by}: {input}");
+        let writes = writes(&w);
+        let (_, text, _) = note_of(&writes[0]).expect("a note");
+        assert_eq!(text.contains(only), says, "{by}: {text}");
+    }
+}

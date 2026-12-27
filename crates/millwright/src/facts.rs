@@ -139,6 +139,9 @@ pub struct Facts {
     /// Millwright's starts since the person's approval, and the limit.
     pub starts: u32,
     pub max: u32,
+    /// One of millwright's comments since the approval may have been a start
+    /// that `starts` does not count, so only a person starts the issue.
+    pub uncounted: bool,
     /// The last park was a provider outage.
     pub outage: bool,
     /// Oldest first.
@@ -160,6 +163,15 @@ pub const NO_PARK_QUESTION: &str = "The factory's park comment for the last cycl
 pub const NO_PARK_OPTIONS: [&str; 2] = [
     "Start it again as it is: reply so, and millwright starts it from the host with `tehas start`, on the approval it rests on.",
     "A person takes it: reply so, and millwright leaves it.",
+];
+
+/// The options where it is not known how often millwright started the issue:
+/// no reply starts it then.
+pub const NO_PARK_UNCOUNTED_OPTIONS: [&str; 2] = [
+    queue::fill!(
+        "Start it again as it is: a person applies `{label::READY}`. How often millwright started it is not known, so a reply here does not start it."
+    ),
+    NO_PARK_OPTIONS[1],
 ];
 
 /// Asked instead when a person's `tehas:refine` is the approval: the stop
@@ -612,9 +624,13 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
         ))
     } else if same {
         Some("its last two cycles parked the same way".to_owned())
+    } else if uncounted {
+        let label = if refine { REFINE } else { READY };
+        Some(format!(
+            "another account may have edited what millwright wrote on it, so how often it was started is not known, and only a person's `{label}` starts it again"
+        ))
     } else if in_doubt {
-        // How it stopped, or how often it was started, is not known, so
-        // nothing starts by itself.
+        // How it stopped is not known, so nothing starts by itself.
         Some(
             "another account may have edited what the factory or millwright wrote on it".to_owned(),
         )
@@ -668,6 +684,7 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
         actions,
         starts,
         max: MAX_STARTS,
+        uncounted,
         outage,
         parks,
         only_person,
