@@ -344,12 +344,13 @@ async fn sent_in(run: &Running, class: &str, verb: &'static str, path: &str) -> 
 }
 
 /// A label whose name holds a slash is taken off, and is read, as the factory
-/// and as a person: the path goes out as it came
+/// and as a person: the path goes out as it came, and the record names it so
 /// (tehas-app/tehas-factory#5752).
 #[tokio::test]
 async fn a_label_whose_name_holds_a_slash_is_taken_off() {
     let (sup, run) = start_persons().await;
     let own = own_project();
+    let mut sent = Vec::new();
     for class in ["adapter", "person"] {
         for (verb, past) in [
             ("DELETE", "issues/7/labels/kind%2Fbug"),
@@ -367,8 +368,17 @@ async fn a_label_whose_name_holds_a_slash_is_taken_off() {
                 (out[0].method.as_str(), out[0].target.as_str()),
                 (verb, path.as_str())
             );
+            // Each line is waited for, so they stand in the order sent.
+            sent.push((class.to_owned(), path));
+            lines(&run.records, sent.len()).await;
         }
     }
+    let kept: Vec<_> = lines(&run.records, sent.len())
+        .await
+        .into_iter()
+        .map(|(seen, _)| (seen.class.unwrap(), seen.path.unwrap()))
+        .collect();
+    assert_eq!(kept, sent, "the record names each path as it was sent");
 }
 
 /// A path with an escaped slash that is no label row, or not in the one

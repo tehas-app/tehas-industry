@@ -528,12 +528,13 @@ async fn a_path_is_the_methods_own_to_the_last_segment() {
 }
 
 /// A label whose name holds a slash is taken off by the method that does so,
-/// its path byte for byte with the person's credential; no other verb, method
-/// or project takes the name.
+/// its path byte for byte with the person's credential, and the record names it
+/// so; no other verb, method or project takes the name.
 #[tokio::test]
 async fn a_session_takes_off_a_label_whose_name_holds_a_slash() {
     let (sup, run) = start_persons().await;
     let own = own_project();
+    let mut sent = Vec::new();
     for name in ["kind%2Fbug", "my%20kind%2Fv2.2"] {
         let off = ask(
             "ticket-writes.unmark",
@@ -551,7 +552,15 @@ async fn a_session_takes_off_a_label_whose_name_holds_a_slash() {
             out[0].header("authorization"),
             Some(PERSON_TOKEN.as_bytes())
         );
+        sent.push(off.2);
+        lines(&run.records, sent.len()).await;
     }
+    let kept: Vec<_> = lines(&run.records, sent.len())
+        .await
+        .into_iter()
+        .map(|(seen, _)| seen.path.unwrap())
+        .collect();
+    assert_eq!(kept, sent, "the record names each path as it was sent");
     let on = |root: &str| format!("{root}/issues/7/labels/kind%2Fbug");
     let asks = [
         ask("ticket-writes.unmark", "GET", on(&own)),
