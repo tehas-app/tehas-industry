@@ -1998,8 +1998,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
     // nothing to read or fetch.
-    // A failure that passes is asked again, as a create does: all the waits
-    // are over before the bump and the drain.
+    // The reads given to `reads` are asked again where their failure passes,
+    // as a create does, and share its waits, which are over before the bump
+    // and the drain. The plugins' tags above and the factory's own `tehas
+    // update --check` on a way back are asked once.
     let mut reads = crate::releases::FirstReads::before_a_change(runner);
     let pre = if !target.no_drain
         && matches!(
@@ -2464,7 +2466,8 @@ fn way_back_token<R: Runner>(
 }
 
 /// The second read ([`way_back_token`]): the list of the releases, by the
-/// factory's own `tehas update --check`, which changes nothing. It prints
+/// factory's own `tehas update --check`, which changes nothing and is asked
+/// once: its failure does not say whether it passes. It prints
 /// the notes of the releases too: a check that says more than
 /// [`create::ANSWER_MAX`] is ended, and the way back stops before the drain.
 fn way_back_list<R: Runner>(
