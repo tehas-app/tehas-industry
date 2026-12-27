@@ -24,6 +24,7 @@
 //! no fork of the test process can hold it.
 
 mod caddy;
+mod calls;
 #[cfg(feature = "fakes")]
 mod clock;
 pub mod fake_host;
@@ -43,6 +44,7 @@ pub use port::Port;
 pub use schema::check;
 
 pub use caddy::{CADDY_REQUIRED, RealCaddy, real_caddy};
+pub use calls::calls_answered;
 #[cfg(feature = "fakes")]
 pub use clock::standing;
 pub use keep_rules::{Keeper, keeps_as_the_store_does};

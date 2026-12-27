@@ -9,9 +9,10 @@
 //! and the code host. 2.1's workshop asks a made-up GitHub, and this tree's a
 //! made-up adapter host with the same issue and the same person. Every
 //! program runs with that folder as its HOME and its stand-ins first on the
-//! PATH, and listens on 127.0.0.1 alone, so a run reaches no machine, no unit
-//! and no industry of the computer it is on. `industry doctor` is not run: it
-//! is root's, and reads the computer's own host.
+//! PATH, and listens on 127.0.0.1 alone, or in a network of the run's own
+//! ([`super::units`]), so a run reaches no machine, no unit and no industry of
+//! the computer it is on. `industry doctor` is not run: it is root's, and reads
+//! the computer's own host.
 //!
 //! Not covered, and so not a word against a run that passes:
 //! - An answer to somebody who is not signed in: a word said to a person who
@@ -25,7 +26,10 @@
 //! - The state: `pools`, `asked` and `alerts` of `loop.json`, the store's table
 //!   `tickets`, and the messages and replies of a ticket's kept chat.
 //! - The end: a workshop that hangs, or fails later than [`ENDS_WITHIN`] after
-//!   its session's end; and one whose `xtask` was killed, which runs on.
+//!   its session's end; and one whose `xtask` was killed, which runs on, as the
+//!   Interface's program does.
+//! - What Caddy sends to the annexes' port: that port is there, and nothing here
+//!   asks it. The hop from 2.2 does, as a sender.
 //! - The owner of the settings and the secrets is compared, but no run has seen
 //!   another one, since only root can give a file away.
 
@@ -438,7 +442,7 @@ impl Host {
     /// session and pins an issue. What it answered is kept.
     async fn workshop_wrote(&self, old: &Programs, forge: &[OsString]) -> Result<Before, String> {
         let served = self.serve(old, forge).await?;
-        let mut b = Browser::new(self.port.number());
+        let mut b = self.browser(old);
         b.sign_in().await?;
         // The queue is read from GitHub before a move is taken.
         b.until("the queue", "/api/acme-web/queue", |q: &Queue| {
@@ -505,7 +509,7 @@ impl Host {
         repository: Repository,
     ) -> Result<(), String> {
         let served = self.serve(new, forge).await?;
-        let mut b = Browser::new(self.port.number());
+        let mut b = self.browser(new);
         b.kept_back = &SAID_SIGNED_IN;
         b.sign_in().await?;
         let cookies: BTreeSet<String> = b.jar.keys().cloned().collect();

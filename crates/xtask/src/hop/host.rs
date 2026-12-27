@@ -1,7 +1,8 @@
 //! The made-up host that a hop runs on, and the programs that run there: the
 //! host's folder with its settings, secrets and stand-ins, the loop and the
 //! workshop of a release or of this tree at work on it, and what a hop says.
-//! Who opens the workshop's pages is in [`super::browser`].
+//! Who opens the pages is in [`super::browser`], and what stands beside this
+//! tree's workshop in [`super::units`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -19,6 +20,8 @@ use sha2::{Digest, Sha256};
 use testing::{Port, fake_mcp};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+use super::browser::Browser;
+use super::units::{self, Units};
 use super::{copy, read, unpack};
 
 /// The loop's file of what it holds of each pool and factory.
@@ -68,6 +71,9 @@ pub(super) struct Programs {
     pub(super) industry: PathBuf,
     pub(super) workshop: PathBuf,
     pub(super) millwright: PathBuf,
+    /// The Interface's program, which people ask. A release asked here has
+    /// none: its workshop answers them itself.
+    pub(super) interface: Option<PathBuf>,
 }
 
 impl Programs {
@@ -88,6 +94,7 @@ impl Programs {
             industry: program("industry")?,
             workshop: program("industry-workshop")?,
             millwright: program("industry-millwright")?,
+            interface: None,
         })
     }
 }
@@ -125,6 +132,7 @@ fn built(root: &Path) -> Result<Programs, String> {
         industry: program("industry")?,
         workshop: program("industry-workshop")?,
         millwright: program("industry-millwright")?,
+        interface: Some(program("industry-interface")?),
     })
 }
 
@@ -184,13 +192,17 @@ pub(super) struct StatusLine {
 pub(super) struct Host {
     pub(super) dir: PathBuf,
     /// The factories of its chat.
-    factories: Vec<String>,
+    pub(super) factories: Vec<String>,
     pub(super) said: Said,
     /// How many workshops were started on it.
     served: AtomicU32,
     /// The stand-in pi of the sessions' own tests.
     pub(super) pi: PathBuf,
+    /// The people's address.
     pub(super) port: Port,
+    /// Where Caddy's stand-in takes what is for the annexes' port of this
+    /// tree's workshop.
+    pub(super) door: Port,
     /// The gateway's and the annex's, where nobody answers.
     pub(super) silent: [Port; 2],
 }
@@ -220,6 +232,7 @@ impl Host {
             served: AtomicU32::new(0),
             pi: root.join("crates/workshop-sessions/tests/fixtures/fake-pi"),
             port: Port::hold(),
+            door: Port::hold(),
             silent: [Port::hold(), Port::hold()],
         };
         copy(&root.join(fixture), &host.settings())?;
@@ -502,43 +515,62 @@ impl Host {
     }
 
     /// The workshop of `p` at work on the host's state, asking the code host
-    /// that `more`, arguments of its start, names.
+    /// that `more`, arguments of its start, names. This tree's has its sockets
+    /// handed over, and the Interface's program beside it.
     pub(super) async fn serve(&self, p: &Programs, more: &[OsString]) -> Result<Served, String> {
-        let (mut child, log) = self.start(p, more)?;
-        let stderr = child.stderr.take().ok_or("the workshop has no stderr")?;
-        let mut lines = BufReader::new(stderr).lines();
-        let mut said = String::new();
-        let listens = async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                said.push_str(&line);
-                said.push('\n');
-                if line.starts_with("industry-workshop: listening on ") {
-                    return true;
-                }
-            }
-            false
+        let units = match p.interface {
+            Some(_) => Some(Units::new(self).await?),
+            None => None,
         };
-        if !tokio::time::timeout(WITHIN, listens).await.unwrap_or(false) {
-            return Err(format!("the workshop of {} did not start:\n{said}", p.name));
+        self.serve_with(p, more, units).await
+    }
+
+    /// [`Host::serve`] with the sockets that are there, and with the program that
+    /// went on beside them, if one did.
+    pub(super) async fn serve_with(
+        &self,
+        p: &Programs,
+        more: &[OsString],
+        mut units: Option<Units>,
+    ) -> Result<Served, String> {
+        let (mut child, log) = self.start(p, more, units.as_mut())?;
+        until_said(&mut child, units::sign(p))
+            .await
+            .map_err(|said| format!("the workshop of {} did not start:\n{said}", p.name))?;
+        if let Some(units) = &mut units {
+            units.program_is_up().await?;
         }
-        // Read on, so it never waits on a full pipe.
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         let logs = self.factories.iter().map(|f| log.join(f)).collect();
         Ok(Served {
             child,
+            units,
             logs,
             said: self.said.clone(),
         })
     }
 
-    /// The process of [`Host::serve`], just started, and the folder in which
-    /// each factory's stand-in pi has its log.
+    /// The browser of a person who is at the pages of `p`.
+    pub(super) fn browser(&self, p: &Programs) -> Browser {
+        let mut browser = Browser::new(self.port.number());
+        if p.interface.is_some() {
+            browser.asks_the_program(self.door.number());
+        }
+        browser
+    }
+
+    /// The process of [`Host::serve_with`], just started, with the sockets of
+    /// `units` where the workshop is handed any, and the folder in which each
+    /// factory's stand-in pi has its log.
     pub(super) fn start(
         &self,
         p: &Programs,
         more: &[OsString],
+        units: Option<&mut Units>,
     ) -> Result<(tokio::process::Child, PathBuf), String> {
-        let mut c = self.command(&p.workshop);
+        let mut c = match &units {
+            Some(units) => units.workshop(self, p),
+            None => self.command(&p.workshop),
+        };
         let at = |d: &str| self.dir.join(d);
         // A log of its own: what the pi of another workshop did is not this
         // one's.
@@ -575,6 +607,9 @@ impl Host {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| format!("{}: {e}", p.workshop.display()))?;
+        if let Some(units) = units {
+            units.start_program(self, p)?;
+        }
         Ok((child, log))
     }
 
@@ -606,6 +641,8 @@ impl Host {
 /// A running workshop, killed when dropped.
 pub(super) struct Served {
     pub(super) child: tokio::process::Child,
+    /// This tree's sockets and the Interface's program.
+    units: Option<Units>,
     /// Where each factory's stand-in pi says what became of each of its
     /// starts in this workshop.
     pub(super) logs: Vec<PathBuf>,
@@ -655,12 +692,13 @@ impl Served {
     }
 
     /// Kills it with SIGKILL once the session of each factory has `text`, which
-    /// its pi holds back the answer to, and waits until those have ended.
+    /// its pi holds back the answer to, and waits until those have ended. Its
+    /// sockets and the Interface's program go on, and are given back.
     pub(super) async fn killed_at(
         mut self,
         p: &Programs,
         text: &'static str,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Units>, String> {
         let has = |log: &Path| {
             let n = std::fs::read_to_string(log.join("starts")).unwrap_or_default();
             let records = std::fs::read_to_string(log.join(format!("records-{}", n.trim())));
@@ -677,21 +715,21 @@ impl Served {
             let pid = std::fs::read_to_string(log.join(format!("pid-{}", n.trim())));
             pid.is_ok_and(|pid| !Path::new("/proc").join(pid.trim()).exists())
         };
-        self.until(p, "end", ended).await
+        self.until(p, "end", ended).await?;
+        Ok(self.units)
     }
 
-    /// Stops it as systemd does, so it ends its session and its writes: with
-    /// SIGTERM, and with SIGKILL once its session is down and it goes on. It
-    /// may then measure `/tmp`, which is the computer's own, so how long that
+    /// Stops it as systemd does, the Interface's program first, so it ends its
+    /// session and its writes: with SIGTERM, and with SIGKILL once its session is
+    /// down and it goes on. It may then measure `/tmp`, which is the computer's own, so how long that
     /// takes says nothing of a hop (tehas-app/tehas-industry#3176).
     pub(super) async fn stop(mut self, p: &Programs) -> Result<(), String> {
         // Its session starts after it listens.
         self.until(p, "start", session_started).await?;
-        let pid = self.child.id().ok_or("the workshop ended by itself")?;
-        Command::new("sh")
-            .args(["-c", "kill -TERM \"$0\"", &pid.to_string()])
-            .status()
-            .map_err(|e| format!("sh: {e}"))?;
+        if let Some(units) = &mut self.units {
+            units.stop_program().await?;
+        }
+        terminate(self.child.id().ok_or("the workshop ended by itself")?)?;
         self.until(p, "end", session_is_down).await?;
         match tokio::time::timeout(ENDS_WITHIN, self.child.wait()).await {
             Ok(Ok(s)) if s.success() => Ok(()),
@@ -707,6 +745,41 @@ impl Served {
             }
         }
     }
+}
+
+/// Asks the process `pid` to end.
+pub(super) fn terminate(pid: u32) -> Result<(), String> {
+    Command::new("sh")
+        .args(["-c", "kill -TERM \"$0\"", &pid.to_string()])
+        .status()
+        .map(|_| ())
+        .map_err(|e| format!("sh: {e}"))
+}
+
+/// Waits until `child` says a line that begins with `sign` on its stderr, which is
+/// then read on, so that it never waits on a full pipe. Err: all it said instead.
+pub(super) async fn until_said(
+    child: &mut tokio::process::Child,
+    sign: &str,
+) -> Result<(), String> {
+    let stderr = child.stderr.take().ok_or("its stderr is not read")?;
+    let mut lines = BufReader::new(stderr).lines();
+    let mut said = String::new();
+    let says = async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            said.push_str(&line);
+            said.push('\n');
+            if line.starts_with(sign) {
+                return true;
+            }
+        }
+        false
+    };
+    if !tokio::time::timeout(WITHIN, says).await.unwrap_or(false) {
+        return Err(said);
+    }
+    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    Ok(())
 }
 
 pub(super) fn json_of<T: DeserializeOwned>(text: &str) -> Result<T, String> {

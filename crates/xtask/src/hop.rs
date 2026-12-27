@@ -13,6 +13,10 @@
 //! From 2.2 ([`from_2_2`]): the same with the released 2.2 programs and two
 //! factories, with cuts on the way, and then back to 2.2 and forward again.
 //!
+//! In those two this tree's workshop has its sockets handed over and the
+//! Interface's program answers people, as on a host ([`units`]). The workshop of
+//! a release answers people itself.
+//!
 //! The hops run side by side, each in a folder of its own and on ports of its
 //! own, and what one says is printed in one piece when it has ended. This
 //! tree's programs are built once.
@@ -40,6 +44,8 @@ mod from_2_1;
 mod from_2_2;
 // The made-up host of the hops from 2.1 and 2.2, and the programs on it.
 mod host;
+// What stands round this tree's workshop there: its sockets and the Interface's program.
+mod units;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

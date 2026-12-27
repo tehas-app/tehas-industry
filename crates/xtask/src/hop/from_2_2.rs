@@ -3,10 +3,10 @@
 //! theirs, and this tree's once more.
 //!
 //! This is NOT the whole upgrade. `industry upgrade` itself, the users of the
-//! sessions, the sockets, systemd and the workshop's container are not in it,
-//! and neither is a factory that runs. What is in it is what the two releases'
-//! programs make of the same files: the loop's state, the workshop's store and
-//! the millwright's memories.
+//! sessions, systemd, Caddy and the workshop's container are not in it, only
+//! what [`super::units`] has in their place, and neither is a factory that runs.
+//! What is in it is what the two releases' programs make of the same files: the
+//! loop's state, the workshop's store and the millwright's memories.
 //!
 //! The host is the one of the hop from 2.1 ([`super::host`]) with the settings
 //! of `tests/fixtures/hop-from-2.2`. Both releases ask the same made-up adapter
@@ -20,7 +20,8 @@
 //!   all, and the parting of the memory is killed at each of its two ends.
 //! - C, this tree goes on: each factory has what is its own and nothing of the
 //!   other's. The page and a sender write rows into each table that 2.2 does
-//!   not know, and the workshop is killed with a message unanswered.
+//!   not know, and the workshop is killed with a message unanswered. Its sockets
+//!   and the Interface's program go on, and the next workshop answers there.
 //! - D, back: 2.2 goes on from that store and from the memory that the
 //!   sessions shared, and writes.
 //! - E, forward again: every line of A, C and D is there once and in order,
@@ -73,6 +74,7 @@ use super::browser::{Answer, Browser, CHAT, LANDING, Lines, Queue, decoded, diff
 use super::fake_adapter;
 use super::fake_github::LOGIN;
 use super::host::{Host, Programs, Said, Served, Tree, WITHIN, json_of, new_lines};
+use super::units::Units;
 use memory::Memory;
 
 /// The settings of a host on 2.2.
@@ -564,9 +566,14 @@ impl Walk<'_> {
     /// The workshop of `p` at work, and a person signed in there.
     async fn opened(&self, p: &Programs) -> Result<(Served, Browser), String> {
         let served = self.host.serve(p, &self.asks).await?;
+        self.signed_in(p, served).await
+    }
+
+    /// A person signed in at `served`, a workshop of `p`.
+    async fn signed_in(&self, p: &Programs, served: Served) -> Result<(Served, Browser), String> {
         // A session may be told of a message that was left: it goes on.
         served.goes_on()?;
-        let mut b = Browser::new(self.host.port.number());
+        let mut b = self.host.browser(p);
         b.kept_back = &KEPT_BACK;
         b.sign_in().await?;
         Ok((served, b))
@@ -689,13 +696,16 @@ impl Walk<'_> {
         let kept = self.host.dir.join("before-the-cut");
         std::fs::create_dir(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
         store_files(&state, &kept)?;
+        // The sockets and the Interface's program are there at every start, and
+        // the program finds nobody who answers it.
+        let mut units = Units::new(self.host).await?;
         for _ in 0..TRIES {
             let db = self.host.store()?;
             db.busy_timeout(Duration::ZERO).map_err(said)?;
             if new_tables(&db).map_err(said)? != 0 {
                 return Err("2.2's store has a table that is new in this tree".to_owned());
             }
-            let (mut child, _) = self.host.start(new, &self.asks)?;
+            let (mut child, _) = self.host.start(new, &self.asks, Some(&mut units))?;
             let end = Instant::now() + WITHIN;
             let made = loop {
                 if Instant::now() > end {
@@ -914,7 +924,7 @@ impl Walk<'_> {
             left.push(id);
         }
         self.keeps(&b, on).await?;
-        served.killed_at(new, UNANSWERED).await?;
+        let units = served.killed_at(new, UNANSWERED).await?;
         self.down()?;
         for (k, &id) in self.kept.iter_mut().zip(&left) {
             k.left.insert(id);
@@ -923,8 +933,10 @@ impl Walk<'_> {
                 .push((id, json!({"state": "not-answered", "why": why})));
         }
 
+        // With the program that went on.
         let since = now();
-        let (served, b) = self.opened(new).await?;
+        let served = self.host.serve_with(new, &self.asks, units).await?;
+        let (served, b) = self.signed_in(new, served).await?;
         for (k, id) in self.kept.iter().zip(left) {
             // Marked once the session starts, which is after the pages answer.
             let what = format!("the mark on message {id} to {}", k.f.name);
