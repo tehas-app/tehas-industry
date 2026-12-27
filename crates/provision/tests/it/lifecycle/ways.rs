@@ -286,7 +286,7 @@ pub(super) async fn run(f: &Fake, d: &mut Dirs, does: &Does) -> (u8, String) {
             let _ = drain(f, "a", DRAIN_FOR, &mut say).await;
             Ok(())
         }
-        Does::Undrain => failed(undrain_asked(f, f, "a", &mut say).await),
+        Does::Undrain => failed(undrain_asked(f, f, "a", None, &mut say).await),
         Does::Start => failed(start(f, "a", &mut say)),
         Does::Tag(tag) => {
             set_tag(d, tag);

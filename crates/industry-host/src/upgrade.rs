@@ -17,8 +17,9 @@ use super::one_upgrade::Only;
 use super::release;
 use super::settings_phase;
 use super::skill_repos;
+use super::units_mark::Mark;
 use provision::create::{Runner, Step, run_steps};
-use provision::layout::Layout;
+use provision::layout::{ENABLE, Layout};
 use provision::{MachineState, Target};
 use service_containers::workshop::{
     Alone, Stop, program_down_command, program_out, say_holds, workshop_is_down,
@@ -511,6 +512,33 @@ fn table_of(root: &Path, file: &str) -> Result<toml::Table, String> {
         .map_err(|e| format!("{file}: {e}"))
 }
 
+/// Refuse an upgrade while a timer of `units` is enabled and stands still. An
+/// upgrade restarts only what runs, so its check would fail on that timer once
+/// the programs are changed. Why it stands still is a person's to know, so it
+/// is named and not started. One that is not enabled is the upgrade's to turn
+/// on ([`settle`]).
+fn timers_run<R: Runner>(r: &R, units: &[&str]) -> Result<(), String> {
+    let is = |what: &str, unit: &str| {
+        let ask = argv_owners::systemd_argv(what, &["--quiet"], unit);
+        r.ask(ask[0], &strs(&ask[1..])).is_ok_and(|o| o.ok())
+    };
+    let still: Vec<&str> = units
+        .iter()
+        .copied()
+        .filter(|u| u.ends_with(".timer") && is("is-enabled", u) && !is("is-active", u))
+        .collect();
+    if still.is_empty() {
+        return Ok(());
+    }
+    let start = argv_owners::systemd_argv_units("start", &[], &still);
+    Err(format!(
+        "enabled and not running: {}. The check at the end of an upgrade fails on that. Start \
+         it with sudo {}, then run the upgrade again; nothing was changed",
+        still.join(", "),
+        start.join(" ")
+    ))
+}
+
 /// Upgrade to `wanted`, or the newest release. `current` is this
 /// program's version, the binary's (`industry::version`), which a release
 /// is compared with. The tarball is checked against its `.sha256` here
@@ -679,6 +707,8 @@ pub fn run<R: HostRunner>(
             )),
         }
     }
+    let runs = loaded.as_ref().map(|s| check::running(&s.settings));
+    timers_run(r, &runs.unwrap_or_else(|_| ENABLE.to_vec()))?;
     let arch = provision::layout::arch(&output(
         r,
         "the architecture",
@@ -1265,6 +1295,7 @@ pub fn carry_on<R: HostRunner>(
         return Err(refused.join("\n"));
     }
     a_key_is_read(&tokens)?;
+    timers_run(r, &check::running(s))?;
     finish(
         r,
         l,
@@ -1513,7 +1544,13 @@ fn finish<R: HostRunner>(
         return Err(format!("{e}; v{before} is back in place"));
     }
     let mut enabled = Vec::new();
-    match settle(r, l, s, Some(&mut enabled), say) {
+    // The release this program is of.
+    let own = match back {
+        Rollback::Here => current,
+        Rollback::CannotRead => tag,
+    };
+    let is_own = |v: &str| version(v).ok() == version(own).ok();
+    match settle(r, l, s, is_own(tag), Some(&mut enabled), say) {
         Ok(()) => {
             // The check passed on the program folder the new release's
             // adapter files made: the release's copy beside the programs
@@ -1687,7 +1724,7 @@ fn finish<R: HostRunner>(
             let _ = run_steps(r, &off, say);
             // Whether the host came back on the old release decides what a
             // person does next, so a second failure is said with the first.
-            match settle(r, l, s, None, say) {
+            match settle(r, l, s, is_own(&before), None, say) {
                 Ok(()) => Err(failed),
                 Err(again) if back == Rollback::CannotRead => Err(format!(
                     "{failed}\nv{before} is back in place, but its units did not come back:\n\
@@ -2242,18 +2279,26 @@ const BRING_UP_BOUND: Duration = Duration::from_secs(
     CONTAINER_BUILD_BOUND.as_secs() + service_containers::workshop::TURN.as_secs(),
 );
 
-/// The units from the program in place, restarted, then the check. With
+/// The units from the program in place, restarted, then the check. `own` says
+/// that the release in place is this program's own. With
 /// `enabled`, a unit the host runs that is not enabled yet, such as one the
 /// release adds, is enabled and started as `init` does, and named there so
 /// a rollback can turn it off again. Without it, as in a rollback, nothing
-/// is turned on.
+/// is turned on. The mark of changed units stands until the restarts, so the
+/// next `init` makes good an upgrade that is cut before them.
 fn settle<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,
+    own: bool,
     mut enabled: Option<&mut Vec<&'static str>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    let mark = Mark::new(l);
+    let stood = mark.now();
+    if stood.is_none() {
+        mark.make().unwrap_or_else(|e| say(&e));
+    }
     let industry = l.bin().join("industry").display().to_string();
     let out = r
         .run(&industry, &["init".to_owned(), "--units-only".to_owned()])
@@ -2278,7 +2323,13 @@ fn settle<R: HostRunner>(
         };
         run_steps(r, &[step], say)?;
     }
-    check::run(r, l, s, say).map_err(|lines| lines.join("\n"))
+    mark.restarted(stood.as_deref()).unwrap_or_else(|e| say(&e));
+    let checked = if own {
+        check::run(r, l, s, say)
+    } else {
+        check::run_of_another(r, l, s, say)
+    };
+    checked.map_err(|lines| lines.join("\n"))
 }
 
 /// Why the workshop cannot have what its network fence needs

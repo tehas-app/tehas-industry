@@ -232,7 +232,7 @@ async fn an_undrain_that_cannot_tell_of_the_install_names_the_way_to_do_it_again
             f.install_note(note);
         }
         let mut said = Vec::new();
-        let done = undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned())).await;
+        let done = undrain_asked(&f, &f, "a", None, &mut |l: &str| said.push(l.to_owned())).await;
         assert_eq!(done.is_ok(), fails.is_empty(), "{case}: {done:?}");
         let line = said.iter().find(|l| l.contains("cannot be told"));
         if note.starts_with("done") {
@@ -284,7 +284,7 @@ async fn an_undrain_that_went_through_names_the_upgrade_and_no_create() {
     f.answer("tehas@a api --json", &[out(1, "", "no answer")]);
     f.install_note("begun v2.31.0");
     let mut said = Vec::new();
-    undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
+    undrain_asked(&f, &f, "a", None, &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     let ends = "did not finish: sudo industry factory upgrade a --tag v2.31.0 finishes it";

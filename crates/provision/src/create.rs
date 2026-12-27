@@ -6674,7 +6674,7 @@ pub fn install<R: Runner>(
     let mut reads = if upgrade {
         FirstReads::once(runner)
     } else {
-        FirstReads::of_a_create(runner)
+        FirstReads::before_a_change(runner)
     };
     // The key is checked before anything is touched: a bad one would stop at
     // tehas setup, after the machine.

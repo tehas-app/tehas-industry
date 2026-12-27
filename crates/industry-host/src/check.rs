@@ -756,7 +756,18 @@ pub fn run<R: HostRunner>(
     s: &Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
-    check(r, l, s, (SERVED_BY, LastRun::Said), say)
+    check(r, l, s, (SERVED_BY, LastRun::Said, true), say)
+}
+
+/// [`run`], where the release in place is not this program's. The `tehas`
+/// command there is of that release's pin, so it is not held to this one's.
+pub(crate) fn run_of_another<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Vec<String>> {
+    check(r, l, s, (SERVED_BY, LastRun::Said, false), say)
 }
 
 /// The check `doctor` runs: as `run`, and millwright's last run, a secret not
@@ -787,7 +798,7 @@ pub fn doctor_served_by<R: HostRunner>(
     unnamed_pairs(l, s, say);
     let shared = service_containers::public_text_notes(r, s);
     shared.iter().for_each(|n| say(n));
-    check(r, l, s, (by, LastRun::Fails), say)
+    check(r, l, s, (by, LastRun::Fails, true), say)
 }
 
 /// Says each line of the host's secrets that may be a value with no name, by
@@ -913,7 +924,7 @@ fn check<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
-    (by, last): (ServedBy, LastRun),
+    (by, last, own_front): (ServedBy, LastRun, bool),
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
@@ -955,7 +966,12 @@ fn check<R: HostRunner>(
     }
     match front::pinned() {
         Ok(pin) => {
-            if let Some(m) = front::refused(l, &pin, std::env::consts::ARCH) {
+            let amiss = if own_front {
+                front::refused(l, &pin, std::env::consts::ARCH)
+            } else {
+                front::not_ours(l)
+            };
+            if let Some(m) = amiss {
                 say(&m);
             }
         }

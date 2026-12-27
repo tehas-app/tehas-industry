@@ -15,6 +15,7 @@ use super::preflight;
 use super::prompt::Prompt;
 use super::release;
 use super::settings_phase::{self, Needs};
+use super::units_mark::Mark;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Answers;
 use provision::layout::Layout;
@@ -101,6 +102,14 @@ fn take(mark: &Path) -> Result<Vec<PathBuf>, Stop> {
         }
     }
     Ok(taken)
+}
+
+/// Removes a mark, which may be gone already.
+fn remove(mark: &Path) -> Result<(), Stop> {
+    match std::fs::remove_file(mark) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        done => done.map_err(|e| Stop::Failed(format!("{}: {e}", mark.display()))),
+    }
 }
 
 fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
@@ -212,7 +221,8 @@ fn reload(r: &impl Runner, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
 /// Settings that do not load stop it before any unit is written: a unit
 /// written from them could drop millwright's lines it still needs. So does
 /// a release whose program list cannot be read, the list the removal of a
-/// left-behind program is decided from. True when a unit changed.
+/// left-behind program is decided from. systemd reads them too where a run
+/// before ended with its mark standing. True when a unit changed.
 pub fn units_only<R: HostRunner>(
     r: &R,
     l: &Layout,
@@ -226,7 +236,18 @@ pub fn units_only<R: HostRunner>(
     let loaded = settings_phase::load(l, &dir).map_err(Stop::Settings)?;
     let millwright = millwright_factories(&loaded.settings);
     let listed = release::host_programs().map_err(Stop::Failed)?;
-    let mut changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
+    // The mark of a run that ended early: systemd may not have read its units.
+    let mark = Mark::new(l);
+    let stood = mark.now();
+    let unread = stood.as_deref().is_some_and(Mark::is_unread);
+    // Without a mark the units are written all the same: this runs in every
+    // upgrade and pull, and only one that is cut has a use for it.
+    let mut marked = || {
+        mark.make_beside().unwrap_or_else(|e| say(&e));
+        Ok(())
+    };
+    let mut changed =
+        machine::write_units(l, &dir, millwright.as_deref(), &mut marked).map_err(Stop::Failed)?;
     part_link(l, say);
     take_away_left_behind(l, &listed, say);
     let pin = stand_tehas(r, l, own_tag, say)?;
@@ -234,8 +255,12 @@ pub fn units_only<R: HostRunner>(
     // word only after it has read the units, once for both parts.
     let mut hosts = adapter_plan(r, l, &loaded.settings, &a.settings_url, &pin, own_tag, say)?;
     changed |= hosts.changed;
-    if changed {
+    if changed || unread {
         reload(r, say)?;
+        // Who changes units by this alone restarts what needs it, as an
+        // upgrade does.
+        mark.units_read(stood.as_deref())
+            .unwrap_or_else(|e| say(&e));
     }
     adapter_speak(r, l, &mut hosts, say)?;
     // With a workshop its `create` writes the names. The run that upgrades to
@@ -319,8 +344,12 @@ pub fn run<R: HostRunner, P: Prompt>(
         provision::layout::save(l, &a).map_err(Stop::Failed)?;
     }
     let dir = settings_phase::settings_dir(l, &a);
-    let mut changed = machine::write_fix_files(l, &report.fixes).map_err(Stop::Failed)?;
-    changed |= machine::write_units(l, &dir, None).map_err(Stop::Failed)?;
+    // A run that ended before its restarts left its mark.
+    let mut changed = l.units_stale().exists();
+    let mark = Mark::new(l);
+    let mut marked = || mark.make();
+    changed |= machine::write_fix_files(l, &report.fixes, &mut marked).map_err(Stop::Failed)?;
+    changed |= machine::write_units(l, &dir, None, &mut marked).map_err(Stop::Failed)?;
     part_link(l, say);
     machine::run(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
     // Once the accounts are made, since the child host runs as industry's
@@ -336,7 +365,8 @@ pub fn run<R: HostRunner, P: Prompt>(
     let s = &loaded.settings;
     let millwright = millwright_factories(s);
     if millwright.is_some()
-        && machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?
+        && machine::write_units(l, &dir, millwright.as_deref(), &mut marked)
+            .map_err(Stop::Failed)?
     {
         changed = true;
         let reload = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
@@ -385,6 +415,8 @@ pub fn run<R: HostRunner, P: Prompt>(
 
     let new_keys = take(&l.gateway_stale())?;
     let loop_new = take(&l.loop_stale())?;
+    let new_units = take(&l.units_stale())?;
+    changed |= !new_units.is_empty();
     // The units that read the shared layer, the loop among them.
     let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
@@ -422,12 +454,9 @@ pub fn run<R: HostRunner, P: Prompt>(
         }
     }
     run_steps(r, &start, say).map_err(Stop::Failed)?;
-    for path in new_keys.iter().chain(&loop_new) {
-        match std::fs::remove_file(path) {
-            // Another init that restarted the units too took it away.
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            done => done.map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?,
-        }
+    // Another init that restarted the units too may have taken one away.
+    for path in new_keys.iter().chain(&loop_new).chain(&new_units) {
+        remove(path)?;
     }
     check::run(r, l, s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
 

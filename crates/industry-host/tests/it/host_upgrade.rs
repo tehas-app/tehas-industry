@@ -542,7 +542,8 @@ fn a_host_running_obeya_on_2_0_is_refused_with_nothing_changed() {
         assert!(!c.contains(".prev"), "{c}");
         assert!(!c.contains(&format!("{bin}/industry init")), "{c}");
         assert!(!c.contains("systemd-creds encrypt"), "{c}");
-        assert!(!c.contains("systemctl"), "{c}");
+        let asks = c.starts_with("systemctl is-");
+        assert!(asks || !c.contains("systemctl"), "{c}");
     }
 }
 
@@ -602,6 +603,66 @@ fn an_upgrade_enables_a_unit_the_release_adds() {
     drop(calls);
 }
 
+/// A timer that is enabled and stands still is found before anything is
+/// fetched or changed, on the way to a release and on the way back, and by the
+/// new release's own program where that one finishes the upgrade. It is named
+/// with the command that starts it, and no upgrade starts it.
+#[test]
+fn an_upgrade_stops_at_a_timer_that_stands_still_and_changes_nothing() {
+    let stops = |h: &Host, l: &Layout, timers: &str, go: &mut dyn FnMut() -> Result<(), String>| {
+        let before = all_of(&l.settings());
+        let e = go().unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "enabled and not running: {}. The check at the end of an upgrade fails on that. \
+                 Start it with sudo systemctl start {timers}, then run the upgrade again; \
+                 nothing was changed",
+                timers.replace(' ', ", ")
+            )
+        );
+        assert!(
+            all_of(&l.settings()) == before && !l.bin().exists(),
+            "{timers}"
+        );
+        assert!(h.2.asked().is_empty(), "nothing is downloaded");
+        let calls = h.calls.borrow();
+        for change in ["start", "enable", "try-restart", "disable"] {
+            let change = format!("systemctl {change} ");
+            assert!(!calls.iter().any(|c| c.starts_with(&change)), "{calls:#?}");
+        }
+        assert!(!calls.iter().any(|c| c.contains("--units-only")));
+    };
+    let still = |h: &Host, timers: &str| {
+        for timer in timers.split(' ') {
+            h.answer(&format!("systemctl is-active --quiet {timer}"), 3, "");
+        }
+    };
+    let both = "industry-pull.timer industry-disk.timer";
+    for timers in ["industry-pull.timer", "industry-disk.timer", both] {
+        for (tag, force) in [("v9.0.0", false), ("v1.0.0", true)] {
+            let (_r, l, h) = host();
+            still(&h, timers);
+            stops(&h, &l, timers, &mut || {
+                run(&h, &l, CURRENT, Some(tag), force, signed, &mut quiet())
+            });
+        }
+        let (_r, l, h) = host();
+        stand_unpack(&l, "v9.0.0");
+        still(&h, timers);
+        stops(&h, &l, timers, &mut || {
+            carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet())
+        });
+    }
+    // Settings that only the new release reads name no fewer of them.
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    still(&h, "industry-pull.timer");
+    stops(&h, &l, "industry-pull.timer", &mut || {
+        run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet())
+    });
+}
+
 #[test]
 fn a_rollback_turns_off_the_unit_the_release_turned_on() {
     let (_r, l, h) = host();
@@ -653,6 +714,66 @@ fn failed_check_rolls_back() {
         .unwrap();
     assert!(back < units, "the old program writes its own units back");
     drop(calls);
+}
+
+/// The check at the end of an upgrade says nothing of the `tehas` command of a
+/// release that is not the checking program's, on the way to a release and on
+/// the way back. Where its own release is in place it does: put in again, put
+/// back by a rollback, or upgraded to by the program that finishes it.
+#[test]
+fn an_upgrade_holds_the_tehas_command_to_no_pin_but_that_of_the_release_in_place() {
+    let own = format!("v{CURRENT}");
+    let another = |l: &Layout| {
+        std::fs::create_dir_all(l.bin()).unwrap();
+        let front = provision::layout::tehas_front("v9.9.8");
+        let to = Path::new("../lib/industry").join(front);
+        std::os::unix::fs::symlink(to, l.bin().join("tehas")).unwrap();
+    };
+    let of_it = |said: &[String]| {
+        let line = |s: &&String| s.contains("is not the front of tehas");
+        said.iter().filter(line).count()
+    };
+    for (tag, passes, lines) in [
+        ("v9.0.0", true, 0),
+        ("v1.0.0", true, 0),
+        (own.as_str(), true, 1),
+        ("v9.0.0", false, 1),
+    ] {
+        let (_r, l, h) = host();
+        another(&l);
+        if !passes {
+            let back = format!("install -m 0755 {}/industry.prev", l.bin().display());
+            h.until(
+                &back,
+                "systemctl is-active --quiet industry-loop.service",
+                3,
+                "",
+            );
+        }
+        let mut said = Vec::new();
+        let mut say = |s: &str| said.push(s.to_owned());
+        let done = run(&h, &l, CURRENT, Some(tag), true, signed, &mut say);
+        assert_eq!(done.is_ok(), passes, "{tag}: {done:?}");
+        assert_eq!(of_it(&said), lines, "{tag}, {passes}: {said:#?}");
+        assert!(said.iter().any(|s| s == "the check passed"), "{said:#?}");
+    }
+    // A command that is not industry's is told whichever release is in place.
+    let (_r, l, h) = host();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("tehas"), "a person's").unwrap();
+    let mut said = Vec::new();
+    let mut say = |s: &str| said.push(s.to_owned());
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut say).unwrap();
+    let theirs = |s: &String| s.ends_with("is a tehas of its own, not industry's");
+    assert!(said.iter().any(theirs), "{said:#?}");
+
+    let (_r, l, h) = host();
+    another(&l);
+    stand_unpack(&l, "v9.0.0");
+    let mut said = Vec::new();
+    let mut say = |s: &str| said.push(s.to_owned());
+    carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut say).unwrap();
+    assert_eq!(of_it(&said), 1, "{said:#?}");
 }
 
 #[test]
@@ -2360,7 +2481,7 @@ fn with_millwright(l: &Layout) {
     let text = std::fs::read_to_string(&env).unwrap();
     std::fs::write(&env, text).unwrap();
     let factories = vec!["acme-web".to_owned()];
-    industry_host::write_units(l, &l.settings(), Some(&factories)).unwrap();
+    industry_host::write_units(l, &l.settings(), Some(&factories), &mut || Ok(())).unwrap();
 }
 
 #[test]

@@ -521,6 +521,9 @@ fn new_mcp_keys<R: HostRunner>(
                 }
                 continue;
             }
+            Err(settings::Locked::Held(held)) if provision::lifecycle::by_a_drain(&held) => {
+                "a drain or undrain of it runs".to_owned()
+            }
             Err(settings::Locked::Held(_)) => "a create or upgrade of it runs".to_owned(),
             Err(settings::Locked::Failed(e)) => e,
         };
