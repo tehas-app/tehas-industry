@@ -525,25 +525,42 @@ mod tests {
         assert!(!refused(1, "cat: /x: No such file or directory"));
     }
 
+    /// An exec that ended with `status` after it wrote `e` alone, a line.
+    fn refused_with(status: i32, e: &str) -> Option<Fault> {
+        let kept = Output {
+            stderr_bytes: e.len() + 1,
+            ..out(status, e)
+        };
+        exec_refused(&kept, None)
+    }
+
+    const NOT_RUNNING: &str = "Error: Instance is not running";
+    const NOT_FOUND: &str = "Error: Instance not found";
+    const NOT_FOUND_NAMED: &str =
+        "Error: Failed to fetch instance \"a\" in project \"default\": Instance not found";
+
     /// Incus says the same whole lines with exit 1 or, from 7.8 on, 255.
     #[test]
-    fn a_refused_exec_reads_the_same_with_exit_1_and_255() {
-        let named = "Error: Failed to fetch instance \"a\" in project \"default\": \
-                     Instance not found";
+    fn a_machine_not_running_reads_so_with_exit_1_and_255() {
         for status in [1, 255] {
-            let read = |e: &str| {
-                let kept = Output {
-                    stderr_bytes: e.len() + 1,
-                    ..out(status, e)
-                };
-                exec_refused(&kept, None)
-            };
-            let f = read("Error: Instance is not running");
+            let f = refused_with(status, NOT_RUNNING);
             assert!(matches!(f, Some(Fault::NotRunning(_))), "{status}: {f:?}");
-            for gone in ["Error: Instance not found", named] {
-                let f = read(gone);
-                assert!(matches!(f, Some(Fault::NotFound(_))), "{status}: {f:?}");
-            }
+        }
+    }
+
+    #[test]
+    fn a_machine_not_there_reads_so_with_exit_1_and_255() {
+        for status in [1, 255] {
+            let f = refused_with(status, NOT_FOUND);
+            assert!(matches!(f, Some(Fault::NotFound(_))), "{status}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn a_machine_not_there_by_its_name_reads_so_with_exit_1_and_255() {
+        for status in [1, 255] {
+            let f = refused_with(status, NOT_FOUND_NAMED);
+            assert!(matches!(f, Some(Fault::NotFound(_))), "{status}: {f:?}");
         }
     }
 
@@ -551,33 +568,47 @@ mod tests {
     /// it says stays its own, also where Incus's words are among it.
     #[test]
     fn a_guest_that_ends_with_255_is_the_guest_s() {
-        let said = |e: &str, bytes| {
-            let kept = Output {
-                stderr_bytes: bytes,
-                ..out(255, e)
-            };
-            exec_refused(&kept, None)
-        };
-        for line in [
-            "Error: Instance is not running",
-            "Error: Instance not found",
-        ] {
+        for line in [NOT_RUNNING, NOT_FOUND] {
             for own in [
                 String::new(),
                 "ssh: connect to host a.invalid port 22: Connection refused".to_owned(),
                 format!("{line}, said the guest"),
                 format!("ssh: {line}"),
-                format!("{line} / more"),
                 "Error: Project not found".to_owned(),
-                "Error: Failed to connect to local daemon".to_owned(),
             ] {
-                let f = said(&own, own.len() + 1);
+                let f = refused_with(255, &own);
                 assert!(f.is_none(), "{own:?}: {f:?}");
             }
-            // The runner keeps the first line and counts all of them.
-            let f = said(line, line.len() + "\nmore\n".len());
-            assert!(f.is_none(), "{line:?} and another line: {f:?}");
         }
+    }
+
+    /// Of a factory's `tehas` the runner keeps two lines, which tell also where
+    /// the bytes were not counted.
+    #[test]
+    fn a_guest_that_ends_with_255_after_two_kept_lines_is_the_guest_s() {
+        let f = exec_refused(&out(255, &format!("{NOT_FOUND} / more")), None);
+        assert!(f.is_none(), "{f:?}");
+    }
+
+    /// Of any other command it keeps the first line and counts all of them.
+    #[test]
+    fn a_guest_that_ends_with_255_after_more_than_is_kept_is_the_guest_s() {
+        let kept = Output {
+            stderr_bytes: NOT_FOUND.len() + "\nmore\n".len(),
+            ..out(255, NOT_FOUND)
+        };
+        let f = exec_refused(&kept, None);
+        assert!(f.is_none(), "{f:?}");
+    }
+
+    /// The line of a daemon that does not answer is known by its start alone,
+    /// so with 255 it is not told from a guest's.
+    #[test]
+    fn a_daemon_s_line_with_255_is_the_guest_s() {
+        let line = "Error: Failed to connect to local daemon";
+        assert!(matches!(refused_with(1, line), Some(Fault::Unreachable(_))));
+        let f = refused_with(255, line);
+        assert!(f.is_none(), "{f:?}");
     }
 
     #[test]
