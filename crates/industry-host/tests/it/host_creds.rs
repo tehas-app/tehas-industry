@@ -364,7 +364,8 @@ fn unset_removes_one_name_and_keeps_the_others() {
     .unwrap();
     assert_eq!(*r.stored.borrow(), "INDUSTRY_MODEL_TOKEN_MAIN=m\nB=2\n");
     assert_eq!(said[0], held_before());
-    assert_eq!(said[2], "GH_CYCLE_TOKEN removed from industry.env");
+    assert_eq!(said[2], still_holds("industry.env", "GH_CYCLE_TOKEN"));
+    assert_eq!(said[3], "GH_CYCLE_TOKEN removed from industry.env");
     // The units that read the shared layer start again to see it, as for set.
     for unit in ["industry-gateway.service", "industry-loop.service"] {
         assert!(
@@ -543,7 +544,7 @@ fn unset_takes_several_names_writes_once_and_restarts_each_reader_once() {
         );
     }
     assert_eq!(
-        said[2..5],
+        said[3..6],
         [
             "GH_CYCLE_TOKEN removed from industry.env",
             "INDUSTRY_GITHUB_APP_ID removed from industry.env",
@@ -801,11 +802,8 @@ fn unset_line_takes_out_a_line_by_its_number_and_shows_nothing_of_it() {
         unset_line(&r, &host(), None, n, &mut |m| said.push(m.to_owned())).unwrap();
         assert_eq!(*r.stored.borrow(), left, "line {n}");
         assert!(said.contains(&format!("line {n} removed from industry.env")));
-        assert!(
-            said.last()
-                .unwrap()
-                .contains(", the removed line too unless")
-        );
+        let still = still_holds("industry.env", "a line with no name to show");
+        assert!(said.contains(&still), "{said:?}");
         let argv = r.argv.borrow();
         let shown = said.iter().chain(argv.iter());
         assert!(
@@ -1458,21 +1456,84 @@ fn the_kept_copy_says_how_to_read_it_and_put_it_back() {
     );
 }
 
+/// What is said of the copy beside `layer`, which holds the earlier value of
+/// `whose`.
+fn still_holds(layer: &str, whose: &str) -> String {
+    let kept = format!("{}/{layer}.previous", host().credstore().display());
+    format!(
+        "{kept} still holds the earlier value of {whose}, until a later change of {layer} puts a \
+         newer copy in its place. Once the units run and nobody wants to go back, take the copy \
+         away: sudo rm -- '{kept}'"
+    )
+}
+
+/// A removal and a new value over an old one name whose earlier value the copy
+/// holds, for the shared layer and a factory's. No value is said.
 #[test]
-fn an_unset_says_the_kept_copy_still_holds_the_removed_names() {
+fn a_value_that_goes_is_said_to_be_in_the_kept_copy() {
+    for (factory, layer) in [(None, "industry.env"), (Some("acme-web"), "acme-web.env")] {
+        let r = Fake::default();
+        *r.stored.borrow_mut() = "A_A=xq1\nB_B='xq2 zz'\nC_C=xq3\n".to_owned();
+        let mut said = Vec::new();
+        let mut say = |l: &str| said.push(l.to_owned());
+        unset(&r, &host(), factory, &["A_A", "B_B"], &mut say).unwrap();
+        set(&r, &host(), factory, "C_C", "xq4", &mut say).unwrap();
+        let about: Vec<&String> = said.iter().filter(|l| l.contains("still holds")).collect();
+        let (gone, replaced) = (still_holds(layer, "A_A, B_B"), still_holds(layer, "C_C"));
+        assert_eq!(about, [&gone, &replaced], "{said:#?}");
+        assert!(!said.iter().any(|l| l.contains("xq")), "{said:#?}");
+    }
+}
+
+/// A name that is new, one that had an empty value and one that is given the
+/// value it has lose nothing, and neither does a line that is written with no
+/// carriage return.
+#[test]
+fn a_change_that_takes_no_value_away_says_nothing_of_one() {
+    for (factory, layer) in [(None, "industry.env"), (Some("acme-web"), "acme-web.env")] {
+        for (name, value) in [("NEW_ONE", "n"), ("NO_VALUE", "n"), ("A_A", "one")] {
+            let r = Fake::default();
+            *r.stored.borrow_mut() = "A_A=\"one\"\nNO_VALUE=\nB_B=two\r\nc2VjcmV0==\n".to_owned();
+            let mut said = Vec::new();
+            let mut say = |l: &str| said.push(l.to_owned());
+            set(&r, &host(), factory, name, value, &mut say).unwrap();
+            let copy = format!("{layer}.previous holds {layer} as it was before");
+            assert!(said.iter().any(|l| l.contains(&copy)), "{said:#?}");
+            assert!(!said.iter().any(|l| l.contains("still holds")), "{said:#?}");
+        }
+    }
+}
+
+/// Every value a name had counts, also one that a later line of the layer set
+/// over, and the name is said once.
+#[test]
+fn a_name_set_twice_is_said_once() {
     let r = Fake::default();
-    *r.stored.borrow_mut() = "A=1\nB=2\n".to_owned();
+    *r.stored.borrow_mut() = "A_A=1\nA_A=2\n".to_owned();
     let mut said = Vec::new();
-    unset(&r, &host(), None, &["A"], &mut |l| said.push(l.to_owned())).unwrap();
-    assert_eq!(
-        said.last().unwrap(),
-        &format!(
-            "{}, the removed names too unless another change came since: delete that file with \
-             rm {} once the units run",
-            held_before(),
-            kept()
-        )
-    );
+    set(&r, &host(), None, "A_A", "2", &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap();
+    let still = still_holds("industry.env", "A_A");
+    assert!(said.contains(&still), "{said:#?}");
+}
+
+/// A unit that does not start again leaves the word on the copy said.
+#[test]
+fn a_failed_restart_still_tells_what_the_kept_copy_holds() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A_A=1\n".to_owned();
+    r.restarts
+        .borrow_mut()
+        .push_back((1, "Job for industry-gateway.service failed: exit-code"));
+    let mut said = Vec::new();
+    unset(&r, &host(), None, &["A_A"], &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap_err();
+    let still = still_holds("industry.env", "A_A");
+    assert!(said.contains(&still), "{said:#?}");
 }
 
 /// [`change`] of the shared layer to `text`, whatever it holds.

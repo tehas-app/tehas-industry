@@ -87,7 +87,7 @@ pub use bounds::{
 /// push is held to as the install's is ([`create::plugin_push`],
 /// [`create::upstream_push`]), never the live factory's `tehas api`, and
 /// the word that opens the upstream's lines.
-pub use factory_api::{ADAPTER_UPSTREAM, kit_words};
+pub use factory_api::{ADAPTER_UPSTREAM, factory::quote, kit_words};
 pub use hold::{
     CHAT, Hold, REASON_MAX as HOLD_REASON_MAX, check_reason, clear, read as hold_read, shown, who,
     write as hold_write,
