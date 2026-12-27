@@ -90,19 +90,29 @@ impl Client {
 
     /// A page of `factory_sessions`, newest first.
     pub async fn sessions(&self, ask: &SessionsAsk) -> Result<Sessions, McpError> {
+        self.sessions_as(ask).await
+    }
+
+    /// The same, read as the caller's own `T`.
+    pub async fn sessions_as<T: DeserializeOwned>(&self, ask: &SessionsAsk) -> Result<T, McpError> {
         self.read(FactoryTool::Sessions, ask.args()).await
     }
 
     /// A page of `factory_sessions` with each run kept as the server gave it.
     pub async fn session_lines(&self, ask: &SessionsAsk) -> Result<SessionLines, McpError> {
-        self.read(FactoryTool::Sessions, ask.args()).await
+        self.sessions_as(ask).await
     }
 
     /// `factory_session` of the run `id`. An answer without its session
     /// does not read.
     pub async fn session(&self, id: &str) -> Result<SessionDetail, McpError> {
-        let a: SessionAnswer = self.read(FactoryTool::Session, json!({"id": id})).await?;
+        let a: SessionAnswer = self.session_as(id).await?;
         Ok(a.session)
+    }
+
+    /// The answer of `factory_session`, read as the caller's own `T`.
+    pub async fn session_as<T: DeserializeOwned>(&self, id: &str) -> Result<T, McpError> {
+        self.read(FactoryTool::Session, json!({"id": id})).await
     }
 
     /// `factory_log`: `bytes` of the run `id`'s log `file`, from `offset`,
@@ -114,6 +124,17 @@ impl Client {
         offset: Option<u64>,
         bytes: usize,
     ) -> Result<LogChunk, McpError> {
+        self.log_as(id, file, offset, bytes).await
+    }
+
+    /// The same, read as the caller's own `T`.
+    pub async fn log_as<T: DeserializeOwned>(
+        &self,
+        id: &str,
+        file: &str,
+        offset: Option<u64>,
+        bytes: usize,
+    ) -> Result<T, McpError> {
         let mut args = json!({"id": id, "file": file, "bytes": bytes});
         if let Some(o) = offset {
             args["offset"] = json!(o);
@@ -140,6 +161,11 @@ impl Client {
     /// A page of `factory_events` after the cursor `after`, or the newest
     /// when none.
     pub async fn events(&self, after: Option<&str>) -> Result<Events, McpError> {
+        self.events_as(after).await
+    }
+
+    /// The same, read as the caller's own `T`.
+    pub async fn events_as<T: DeserializeOwned>(&self, after: Option<&str>) -> Result<T, McpError> {
         let args = match after {
             Some(c) => json!({"after": c}),
             None => json!({}),
