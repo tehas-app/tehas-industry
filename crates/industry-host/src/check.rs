@@ -1117,8 +1117,8 @@ fn check<R: HostRunner>(
         }
     });
     amiss.iter().for_each(|line| say(line));
-    // Last, and only where no line has named the command: each that does is of
-    // a part of the same run, or has it run anyway.
+    // Last, and only where no line has named the command, for whatever reason:
+    // a person is told of it once.
     let named = |line: &String| line.contains("sudo industry workshop create");
     let cut = matches!(last, LastRun::Fails)
         && s.workshop.is_some()
