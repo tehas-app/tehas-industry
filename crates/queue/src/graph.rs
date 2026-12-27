@@ -148,4 +148,16 @@ impl<const N: usize> Core<N> {
     pub fn same_cycle(&self, a: usize, b: usize) -> bool {
         self.reaches(a, b) && self.reaches(b, a)
     }
+
+    /// The best rank among each place and all that wait on it, directly or
+    /// through others, so a blocker stands no later than what it holds. A
+    /// lower number is better, and None is no rank.
+    pub fn inherited(&self, ranks: &[Option<u32>; N]) -> [Option<u32>; N] {
+        std::array::from_fn(|at| {
+            (0..N)
+                .filter(|&from| from == at || self.reaches(from, at))
+                .filter_map(|from| ranks[from])
+                .min()
+        })
+    }
 }

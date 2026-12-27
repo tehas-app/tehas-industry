@@ -74,6 +74,25 @@ fn a_chain_of_256_is_followed_to_its_end() {
     assert!((0..256).all(|at| !c.on_cycle(at)));
 }
 
+#[test]
+fn a_blocker_inherits_the_best_rank_through_others() {
+    // 0 waits on 1, which waits on 2; 3 waits on 2 too; 4 has no edge.
+    let c = core::<5>(&[(0, 1), (1, 2), (3, 2)]);
+    let ranks = [Some(1), None, Some(9), Some(4), Some(7)];
+    let want = [Some(1), Some(1), Some(1), Some(4), Some(7)];
+    assert_eq!(c.inherited(&ranks), want);
+    let none = [None, None, None, Some(4), None];
+    let want = [None, None, Some(4), Some(4), None];
+    assert_eq!(c.inherited(&none), want, "no rank is no rank to inherit");
+}
+
+#[test]
+fn a_cycle_shares_its_best_rank() {
+    let c = core::<3>(&[(0, 1), (1, 0), (1, 2)]);
+    let ranks = [Some(5), Some(3), Some(8)];
+    assert_eq!(c.inherited(&ranks), [Some(3); 3]);
+}
+
 proptest! {
     #![proptest_config(fixed())]
 
@@ -89,6 +108,22 @@ proptest! {
                 let both = found[a].contains(&b) && found[b].contains(&a);
                 prop_assert_eq!(c.same_cycle(a, b), both, "{} with {}", a, b);
             }
+        }
+    }
+
+    /// I5: a blocker's rank is the best among its own and those of all that
+    /// wait on it, as a walk finds them.
+    #[test]
+    fn a_blocker_ranks_as_what_waits_on_it(
+        edges in any_edges(),
+        ranks in proptest::array::uniform::<_, N>(proptest::option::of(0..20u32)),
+    ) {
+        let inherited = core::<N>(&edges).inherited(&ranks);
+        let found: Vec<BTreeSet<usize>> = (0..N).map(|from| walk(&edges, from)).collect();
+        for (on, got) in inherited.into_iter().enumerate() {
+            let waiting = (0..N).filter(|&from| found[from].contains(&on));
+            let best = waiting.chain([on]).filter_map(|at| ranks[at]).min();
+            prop_assert_eq!(got, best, "{}", on);
         }
     }
 
