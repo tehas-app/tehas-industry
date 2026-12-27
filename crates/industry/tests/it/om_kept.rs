@@ -321,7 +321,7 @@ async fn pass(entries: &[Entry], state: &mut State, w: &World) -> Report {
     let hosts = Hosts::of(&[(REPO, site)]);
     let tracker = OnPorts::new(&hosts.sites(), REPO).expect("the row is there");
     let mut save = |_: &State| Ok(());
-    om::intake(entries, REPO, state, &tracker, "now", &mut save).await
+    om::intake(entries, REPO, state, &tracker, &net::now, &mut save).await
 }
 
 fn label(name: &str) -> Mark {
