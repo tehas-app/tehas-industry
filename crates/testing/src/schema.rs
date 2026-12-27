@@ -86,7 +86,7 @@ fn at(root: &Value, schema: &Value, value: &Value, path: &str, errors: &mut Vec<
     {
         errors.push(format!("{path}: {value} is under {min}"));
     }
-    if let (Some(p), Value::String(text)) = (s.get("pattern"), value) {
+    if let (Some(p), Some(text)) = (s.get("pattern"), value.as_str()) {
         match p.as_str().map(regex::Regex::new) {
             Some(Ok(p)) if p.is_match(text) => {}
             Some(Ok(_)) => errors.push(format!("{path}: {value} is not like {p}")),
