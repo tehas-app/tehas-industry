@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use managers::{
-    Action, Charter, Manager, Mode, NoAction, PersonOnly, RawManagers, RawSeat, Wrong, belongs,
-    charter, in_force,
+    Action, Charter, Manager, Mode, NoAction, PersonOnly, Pool, RawManagers, RawSeat, Wrong,
+    belongs, charter, check_pools, in_force,
 };
 use tehas_ports::Sha256;
 
@@ -233,4 +233,28 @@ fn the_version_stays_the_same_from_release_to_release() {
     // the length of the value and the value on each line.
     let two = "f2cffa89f816144fbeaa3bb6b6b658eb16588fb1e93223af54893f9311279231";
     assert_eq!(sum(charter(&raw(&[], &[])).unwrap()), two);
+}
+
+#[test]
+fn a_manager_cannot_spend_a_factorys_pool() {
+    let c = charter(&raw(&[], &[])).unwrap();
+    let wrong = |budget, factories| -> Vec<(String, Wrong)> {
+        let pools = [("managers".to_owned(), Pool { budget, factories })];
+        let problems = check_pools(&c, &pools.into());
+        problems.into_iter().map(|p| (p.line, p.wrong)).collect()
+    };
+    for (budget, factories) in [(false, false), (true, false), (false, true)] {
+        assert_eq!(wrong(budget, factories), []);
+    }
+    let each = |wrong| {
+        ["managers.program.pool", "factories.web.manager.pool"].map(|l| (l.to_owned(), wrong))
+    };
+    let mut got = wrong(true, true);
+    got.sort_by(|a, b| b.0.cmp(&a.0));
+    assert_eq!(got, each(Wrong::FactorysPool));
+    // A pool the settings do not have says nothing of its budget.
+    let mut got: Vec<_> = check_pools(&c, &Default::default());
+    got.sort_by(|a, b| b.line.cmp(&a.line));
+    let got: Vec<_> = got.into_iter().map(|p| (p.line, p.wrong)).collect();
+    assert_eq!(got, each(Wrong::NoPool));
 }

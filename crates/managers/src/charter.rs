@@ -75,6 +75,10 @@ pub enum Wrong {
     AtMost(Mode),
     NoTokens,
     Empty,
+    /// The settings have no such pool.
+    NoPool,
+    /// The pool has a budget and factories, which a manager would stop.
+    FactorysPool,
     /// The program manager is set, and nobody is named to answer it.
     NoPeople,
     /// The text is no person's login. An app is no person.
@@ -91,6 +95,10 @@ impl fmt::Display for Problem {
             Wrong::AtMost(mode) => write!(f, "the mode goes no further than {}", mode.as_str()),
             Wrong::NoTokens => f.write_str("a manager needs more than 0 tokens"),
             Wrong::Empty => f.write_str("it is empty"),
+            Wrong::NoPool => f.write_str("there is no such pool"),
+            Wrong::FactorysPool => {
+                f.write_str("the pool has a budget that factories need; give managers their own")
+            }
             Wrong::NoPeople => f.write_str("the program manager needs a person who answers it"),
             Wrong::NoPerson => f.write_str("it is no person's login"),
         }
@@ -235,6 +243,35 @@ fn line(who: &Manager, key: &str) -> String {
         Manager::Program => format!("managers.program.{key}"),
         Manager::Project(factory) => format!("factories.{}.manager.{key}", factory.as_str()),
     }
+}
+
+/// What the settings say of a pool of the gateway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pool {
+    /// It has a budget, which counts every caller.
+    pub budget: bool,
+    /// A factory calls on it.
+    pub factories: bool,
+}
+
+/// What is wrong with the pools the managers call on. At the budget of a pool
+/// its factories start nothing, so a manager must not spend from one that has
+/// both. This is the one place that says which pools a manager may use.
+pub fn check_pools(charter: &Charter, pools: &BTreeMap<String, Pool>) -> Vec<Problem> {
+    let wrong = |seat: &Seat| match pools.get(&seat.pool) {
+        None => Some(Wrong::NoPool),
+        Some(pool) if pool.budget && pool.factories => Some(Wrong::FactorysPool),
+        Some(_) => None,
+    };
+    let seats = charter.seats.iter();
+    let problems = seats.filter_map(|(who, seat)| {
+        let line = line(who, "pool");
+        Some(Problem {
+            line,
+            wrong: wrong(seat)?,
+        })
+    });
+    problems.collect()
 }
 
 /// The mode `who` has for `action` now. A step back lowers what the settings

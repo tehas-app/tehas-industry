@@ -18,12 +18,15 @@
 //!
 //! `matter` is what a manager wants to do, and its states.
 //!
+//! `pace` is silence, waking, rounds and what a manager may spend.
+//!
 //! `question` is what a person is asked about it, and who may answer.
 
 mod action;
 mod charter;
 mod matter;
 mod names;
+mod pace;
 mod question;
 mod record;
 mod refusal;
@@ -32,9 +35,15 @@ mod sum;
 mod undo;
 
 pub use action::{Action, Mode, NoAction, PersonOnly, action, belongs, fits};
-pub use charter::{Charter, Problem, RawManagers, RawSeat, Seat, Wrong, charter, in_force};
+pub use charter::{
+    Charter, Pool, Problem, RawManagers, RawSeat, Seat, Wrong, charter, check_pools, in_force,
+};
 pub use matter::{Event, Matter, MatterState, Opening, open, step};
 pub use names::{About, Manager, MatterNo, QuestionNo, RecordNo, is_person};
+pub use pace::{
+    Day, Figures, REQUEST_WAIT, ROUNDS, Round, Sign, Spent, figures, may_call, overdue, round,
+    sign, wakes,
+};
 pub use question::{
     Audience, CHOICES, Press, Question, Rights, answers_for, check_question, chosen, disputed,
     may_answer, next,
