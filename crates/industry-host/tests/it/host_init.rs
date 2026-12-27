@@ -4059,7 +4059,8 @@ fn the_doctor_names_a_workshop_create_that_did_not_end() {
     };
     let up = Presence::Running;
     type Files<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, Files, &dyn Fn(&Host), bool, bool, bool); 7] = [
+    type Case<'a> = (&'a str, Files<'a>, &'a dyn Fn(&Host), bool, bool, bool);
+    let cases: [Case; 7] = [
         ("cut", &[], &well, true, false, true),
         ("at work", &[], &well, true, true, false),
         (
