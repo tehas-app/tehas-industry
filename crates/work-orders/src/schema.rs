@@ -1,8 +1,9 @@
 //! The store's file: its tables, its version, how it is made and opened,
 //! and how a connection to it is set.
 //!
-//! What must never happen to a work order is refused by the file itself, so
-//! a mistake in a later release, or a person with a shell, meets it too.
+//! What must never happen to a work order is refused by the file itself: a
+//! guard against a mistake, in a later release or by a person with a shell.
+//! It does not stop somebody who takes the triggers out.
 
 use std::fs::OpenOptions;
 use std::num::NonZeroU64;
@@ -25,7 +26,9 @@ const VERSION: i64 = 1;
 /// written twice.
 ///
 /// `INSERT OR REPLACE` takes a row out without its delete trigger, unless the
-/// connection asks for it, so an insert over a row has a trigger of its own.
+/// connection asks for it, and so does `UPDATE OR REPLACE`. So a write over a
+/// row has a trigger of its own in each table, and a table whose key is no
+/// number has no `rowid`, by which a row could be replaced past the key.
 /// A key that an object left behind is found in the log.
 const TABLES: &str = "
     CREATE TABLE work_order_store (
@@ -49,7 +52,7 @@ const TABLES: &str = "
       CHECK ((state = 'merged') = (merged_into IS NOT NULL)),
       CHECK (parent IS NOT id),
       CHECK (merged_into IS NOT id)
-    );
+    ) WITHOUT ROWID;
     CREATE INDEX work_orders_parent ON work_orders (parent) WHERE parent IS NOT NULL;
     CREATE INDEX work_orders_merged ON work_orders (merged_into) WHERE merged_into IS NOT NULL;
     CREATE TABLE work_order_refs (
@@ -77,7 +80,7 @@ const TABLES: &str = "
       source_key TEXT UNIQUE,
       detail     TEXT NOT NULL CHECK (json_valid(detail)),
       PRIMARY KEY (work_order, seq)
-    );
+    ) WITHOUT ROWID;
     CREATE INDEX work_order_log_left_keys ON work_order_log
       (json_extract(detail, '$.system'), json_extract(detail, '$.site'), json_extract(detail, '$.from'))
       WHERE what = 'key-changed' AND source_key IS NULL;
@@ -87,6 +90,16 @@ const TABLES: &str = "
     CREATE TRIGGER work_order_store_new BEFORE INSERT ON work_order_store
       WHEN EXISTS (SELECT 1 FROM work_order_store)
       BEGIN SELECT RAISE(ABORT, 'the counter is made once'); END;
+    CREATE TRIGGER work_order_refs_new BEFORE INSERT ON work_order_refs
+      WHEN EXISTS (SELECT 1 FROM work_order_refs WHERE (
+        system = NEW.system AND site = NEW.site AND stable = NEW.stable AND stable_id = NEW.stable_id
+        OR role = 'origin' AND NEW.role = 'origin' AND work_order = NEW.work_order OR id = NEW.id))
+      BEGIN SELECT RAISE(ABORT, 'an object has one work order, and that one origin'); END;
+    CREATE TRIGGER work_order_refs_changed BEFORE UPDATE ON work_order_refs
+      WHEN EXISTS (SELECT 1 FROM work_order_refs WHERE id <> OLD.id AND (
+        system = NEW.system AND site = NEW.site AND stable = NEW.stable AND stable_id = NEW.stable_id
+        OR role = 'origin' AND NEW.role = 'origin' AND work_order = NEW.work_order OR id = NEW.id))
+      BEGIN SELECT RAISE(ABORT, 'an object has one work order, and that one origin'); END;
     CREATE TRIGGER work_order_log_new BEFORE INSERT ON work_order_log
       WHEN EXISTS (SELECT 1 FROM work_order_log
         WHERE work_order = NEW.work_order AND seq = NEW.seq OR source_key = NEW.source_key)

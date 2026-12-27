@@ -149,21 +149,115 @@ fn the_schema_refuses_a_delete_a_new_number_and_a_counter_going_back() {
     assert_eq!(new(&mut store, &ticket("a/x#4", None)).short.number, 4);
 }
 
+/// Every table of the file as text, row by row.
+fn dump(d: &std::path::Path) -> Vec<String> {
+    let side = side(d);
+    let mut rows = Vec::new();
+    for table in ["_store", "s", "_refs", "_log"] {
+        let mut all = side
+            .prepare(&format!("SELECT * FROM work_order{table}"))
+            .unwrap();
+        let columns = all.column_count();
+        let read = all.query_map([], |r| {
+            (0..columns)
+                .map(|n| r.get::<_, rusqlite::types::Value>(n))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        rows.extend(
+            read.unwrap()
+                .map(|row| format!("{table} {:?}", row.unwrap())),
+        );
+    }
+    rows
+}
+
+/// `OR REPLACE` takes out each row that the new one meets, by any of its keys
+/// or by the number SQLite gives a row, and runs no delete trigger. Every
+/// table, by an insert and by an update, by each of these.
 #[test]
-fn a_second_origin_is_refused_by_the_file() {
+fn no_row_is_written_over() {
+    let d = dir();
+    let mut store = made(&d);
+    let a = new(&mut store, &ticket("a/x#1", None)).id;
+    new(&mut store, &ticket("a/x#2", None));
+    store.append(&a, "k-1", "ran", &"", now()).unwrap();
+    store.append(&a, "k-2", "ran", &"", now()).unwrap();
+    let before = dump(&d);
+    let order = "INTO work_orders (id, short, type, state, made_at) SELECT";
+    let refs = "INTO work_order_refs (id, work_order, role, system, site, kind, stable_id, stable,
+        display_key, verified_at) SELECT";
+    let log = "INTO work_order_log (work_order, seq, at, what, source_key, detail) SELECT";
+    let id = "'0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b'";
+    let of_a = "FROM work_orders WHERE short = 1";
+    let first = "FROM work_order_refs WHERE display_key = 'a/x#1'";
+    let second = "FROM work_order_refs WHERE display_key = 'a/x#2'";
+    let line = "FROM work_order_log WHERE source_key = 'k-1'";
+    let inserts = [
+        // The counter: by its key, which is its row's number.
+        "INTO work_order_store SELECT 1, 'TA', 1, 0".to_owned(),
+        "INTO work_order_store (rowid, prefix, next_short, made_at) SELECT 1, 'TA', 1, 0".into(),
+        // A work order: by its id, its number and its row's number.
+        format!("{order} id, 9, 'task', 'open', 0 {of_a}"),
+        format!("{order} {id}, short, 'task', 'open', 0 {of_a}"),
+        format!(
+            "INTO work_orders (rowid, id, short, type, state, made_at) SELECT 1, {id}, 9, 'task', 'open', 0"
+        ),
+        // A reference: by its number, its object and the one origin.
+        format!("{refs} id, work_order, 'linked', system, site, kind, 'new', 0, 'new', 0 {first}"),
+        format!(
+            "{refs} 9, work_order, 'linked', system, site, kind, stable_id, 0, 'new', 0 {second}"
+        ),
+        format!(
+            "{refs} NULL, work_order, 'linked', system, site, kind, stable_id, 0, 'new', 0 {second}"
+        ),
+        format!("{refs} 9, work_order, 'origin', system, site, kind, 'new', 0, 'new', 0 {first}"),
+        // A line: by its place, its key and its row's number.
+        format!("{log} work_order, seq, 0, 'new', NULL, '1' {line}"),
+        format!("{log} work_order, 9, 0, 'new', source_key, '1' {line}"),
+        format!(
+            "INTO work_order_log (rowid, work_order, seq, at, what, detail) SELECT 1, work_order, 9, 0, 'new', '1' {line}"
+        ),
+    ];
+    let updates = [
+        "work_order_store SET next_short = 1",
+        "work_order_store SET rowid = 2",
+        "work_orders SET id = (SELECT id FROM work_orders WHERE short = 1) WHERE short = 2",
+        "work_orders SET short = 1 WHERE short = 2",
+        "work_orders SET rowid = 1 WHERE short = 2",
+        "work_order_refs SET id = 1 WHERE id = 2",
+        "work_order_refs SET rowid = 1 WHERE id = 2",
+        "work_order_refs SET stable_id = 'a/x#1' WHERE id = 2",
+        "work_order_refs SET work_order = (SELECT id FROM work_orders WHERE short = 1) WHERE id = 2",
+        "work_order_log SET seq = 2 WHERE source_key = 'k-2'",
+        "work_order_log SET source_key = 'k-1' WHERE source_key = 'k-2'",
+        "work_order_log SET rowid = 1 WHERE source_key = 'k-2'",
+    ];
+    let inserts = inserts.iter().map(|i| format!("INSERT OR REPLACE {i}"));
+    let updates = updates.iter().map(|u| format!("UPDATE OR REPLACE {u}"));
+    let written: Vec<String> = inserts
+        .chain(updates)
+        .filter(|by_hand| side(&d).execute(by_hand, []).is_ok())
+        .collect();
+    assert_eq!(written, Vec::<String>::new());
+    assert_eq!(dump(&d), before);
+}
+
+#[test]
+fn a_work_order_has_one_origin_and_more_objects() {
     let d = dir();
     let mut store = made(&d);
     let id = new(&mut store, &ticket("a/x#12", None)).id;
-    let insert = |role: &str, key: &str| {
+    let insert = |role: &str| {
         side(&d).execute(
             "INSERT INTO work_order_refs
                (work_order, role, system, site, kind, stable_id, stable, display_key, verified_at)
-             VALUES (?1, ?2, 'made-up', 'tickets.example', 'ticket', ?3, 0, ?3, 0)",
-            [id.as_str(), role, key],
+             SELECT work_order, ?1, system, site, kind, 'a/x#13', 0, 'a/x#13', 0
+             FROM work_order_refs",
+            [role],
         )
     };
-    let e = insert("origin", "a/x#13").unwrap_err().to_string();
-    assert!(e.contains("UNIQUE"), "{e}");
-    insert("linked", "a/x#13").unwrap();
+    let e = insert("origin").unwrap_err().to_string();
+    assert!(e.contains("one origin"), "{e}");
+    insert("linked").unwrap();
     assert_eq!(store.refs(&id).unwrap().len(), 2);
 }

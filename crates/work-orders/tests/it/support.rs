@@ -33,7 +33,10 @@ pub fn made(d: &Path) -> Store {
 /// A connection beside the store with no setting of the store's own, as a
 /// shell opens one: what it cannot do, the file refuses.
 pub fn side(d: &Path) -> Connection {
-    Connection::open(d.join("w.db")).unwrap()
+    let db = Connection::open(d.join("w.db")).unwrap();
+    // The library's SQLite has this one on, and a shell's has not.
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    db
 }
 
 /// A ticket as a read gave it, with the site's id of it when it was asked.
