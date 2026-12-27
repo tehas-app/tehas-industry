@@ -37,6 +37,7 @@ mod release;
 mod settings_phase;
 mod settings_pull;
 mod skill_repos;
+mod units_mark;
 
 pub use adapter_app_setup::{
     Clock, Done as GithubDone, On, Options as GithubOptions, RealClock, Report as GithubReport,

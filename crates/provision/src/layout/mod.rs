@@ -218,8 +218,9 @@ impl Layout {
     }
 
     /// There from before a systemd unit of industry's is changed until the
-    /// services that run are started again for it. An init that restarts them
-    /// calls it as it does [`Layout::gateway_stale`].
+    /// services that run are started again for it, and throughout an upgrade's
+    /// own restarts. An init that restarts them calls it as it does
+    /// [`Layout::gateway_stale`].
     pub fn units_stale(&self) -> PathBuf {
         self.at("etc/industry/units-stale")
     }

@@ -203,31 +203,32 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
     }
 }
 
-/// What [`Layout::units_stale`] says once systemd has read the units, and only
-/// the restarts are left to do.
-pub(crate) const READ: &str = "read\n";
-
-/// [`put`] for a unit, with the file `mark` made before a changed one is
-/// written: a run that ends before systemd has read the unit and its service
-/// runs by it leaves the mark to the next.
-pub(crate) fn put_marked(mark: &Path, at: &Path, text: &str) -> Result<bool, String> {
+/// [`put`] for a unit, with `mark` before a changed one is written: it makes
+/// the mark that a run leaves to the next where it ends before systemd has read
+/// the unit and its service runs by it.
+pub(crate) fn put_marked(
+    mark: &mut dyn FnMut() -> Result<(), String>,
+    at: &Path,
+    text: &str,
+) -> Result<bool, String> {
     if std::fs::read_to_string(at).is_ok_and(|t| t == text) {
         return Ok(false);
     }
-    put(mark, "\n")?;
+    mark()?;
     put(at, text)
 }
 
-/// Write the units, each only when it changed. True when any did, and then
-/// [`Layout::units_stale`] stands.
+/// Write the units, each only when it changed, and `mark` before it. True when
+/// any did.
 pub fn write_units(
     l: &Layout,
     settings: &Path,
     millwright: Option<&[String]>,
+    mark: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<bool, String> {
     let mut changed = false;
     for (name, text) in units(l, settings, millwright) {
-        changed |= put_marked(&l.units_stale(), &l.units().join(name), &text)?;
+        changed |= put_marked(mark, &l.units().join(name), &text)?;
     }
     Ok(changed)
 }
@@ -261,13 +262,17 @@ pub fn write_part_link(l: &Layout) -> Result<bool, String> {
 }
 
 /// The file the Docker fix needs: the unit that keeps the bridge's rules in
-/// Docker's chain.
-pub fn write_fix_files(l: &Layout, fixes: &[Fix]) -> Result<bool, String> {
+/// Docker's chain, with `mark` before it changes.
+pub fn write_fix_files(
+    l: &Layout,
+    fixes: &[Fix],
+    mark: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<bool, String> {
     if !fixes.contains(&Fix::DockerForward) {
         return Ok(false);
     }
     put_marked(
-        &l.units_stale(),
+        mark,
         &l.units().join("industry-forward.service"),
         &preflight::forward_unit(BRIDGE),
     )

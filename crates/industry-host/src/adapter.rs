@@ -1035,7 +1035,7 @@ pub fn sync<R: Runner>(
         let stood = at.exists();
         let changed = if stood {
             // Where this run does not come to the restart, the next one does.
-            put_marked(&hosts_stale(l), &at, text)?
+            put_marked(&mut || put(&hosts_stale(l), "").map(drop), &at, text)?
         } else {
             put(&at, text)?
         };

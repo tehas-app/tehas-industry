@@ -259,7 +259,7 @@ impl Host {
         }
     }
 
-    /// The next bounded or fed run whose line has `part` in it does `does`.
+    /// The next run whose line has `part` in it does `does`.
     pub fn does(&self, part: &str, does: impl FnOnce() + 'static) {
         self.9.borrow_mut().push((part.to_owned(), Box::new(does)));
     }
@@ -329,7 +329,9 @@ impl Runner for Host {
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        out(self.call(program, args))
+        let reply = self.call(program, args);
+        self.at_work(&format!("{program} {}", args.join(" ")));
+        out(reply)
     }
 
     fn run_env(

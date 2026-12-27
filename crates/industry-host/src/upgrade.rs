@@ -17,6 +17,7 @@ use super::one_upgrade::Only;
 use super::release;
 use super::settings_phase;
 use super::skill_repos;
+use super::units_mark::Mark;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::{MachineState, Target};
@@ -2246,7 +2247,8 @@ const BRING_UP_BOUND: Duration = Duration::from_secs(
 /// `enabled`, a unit the host runs that is not enabled yet, such as one the
 /// release adds, is enabled and started as `init` does, and named there so
 /// a rollback can turn it off again. Without it, as in a rollback, nothing
-/// is turned on.
+/// is turned on. The mark of changed units stands until the restarts, so the
+/// next `init` makes good an upgrade that is cut before them.
 fn settle<R: HostRunner>(
     r: &R,
     l: &Layout,
@@ -2254,6 +2256,11 @@ fn settle<R: HostRunner>(
     mut enabled: Option<&mut Vec<&'static str>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    let mark = Mark::new(l);
+    let stood = mark.now();
+    if stood.is_none() {
+        mark.make().unwrap_or_else(|e| say(&e));
+    }
     let industry = l.bin().join("industry").display().to_string();
     let out = r
         .run(&industry, &["init".to_owned(), "--units-only".to_owned()])
@@ -2278,6 +2285,7 @@ fn settle<R: HostRunner>(
         };
         run_steps(r, &[step], say)?;
     }
+    mark.restarted(stood.as_deref()).unwrap_or_else(|e| say(&e));
     check::run(r, l, s, say).map_err(|lines| lines.join("\n"))
 }
 

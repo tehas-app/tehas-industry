@@ -640,22 +640,165 @@ fn an_init_that_ends_early_leaves_the_restarts_for_its_units_to_the_next() {
     }
 }
 
-/// The mark is there before a unit is: where it cannot be made, no unit is
-/// changed, and the next init finds the change still to do.
+/// The mark is there before a unit is: where it cannot be made, an init
+/// changes no unit, and the next one finds the change still to do. `init
+/// --units-only`, which every upgrade runs, says so and goes on.
 #[test]
-fn no_unit_is_changed_without_its_mark() {
+fn an_init_changes_no_unit_without_its_mark() {
     let (_r, l, h) = settled();
     let (at, now) = an_older_unit(&l);
     std::fs::create_dir(l.units_stale()).unwrap();
-    for units_alone in [true, false] {
-        let why = if units_alone {
-            units_only(&h, &l, None, &mut quiet()).unwrap_err()
-        } else {
-            run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap_err()
+    let why = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap_err();
+    let why = format!("{why:?}");
+    assert!(why.contains("units-stale: Is a directory"), "{why}");
+    assert_ne!(std::fs::read_to_string(&at).unwrap(), now);
+    let mut said = Vec::new();
+    units_only(&h, &l, None, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    let of_it = |x: &String| x.contains("units-stale: Is a directory");
+    assert!(said.iter().any(of_it), "{said:?}");
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), now);
+}
+
+/// The unit that lets the bridge through beside Docker has the mark too.
+#[test]
+fn an_init_that_ends_early_leaves_a_mark_for_the_unit_of_a_fix() {
+    let (_r, l, h) = settled();
+    h.answer("systemctl is-active --quiet docker", 0, "");
+    h.answer("systemctl is-enabled --quiet industry-forward", 1, "");
+    h.answer(RELOAD, 1, "");
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap_err();
+    assert!(l.units().join("industry-forward.service").exists());
+    assert_eq!(marks(&l), ["units-stale"]);
+}
+
+/// A pull that has only an adapter host to tell, while an init changes a unit
+/// and ends early: the init's mark is the init's, and the next one restarts.
+#[test]
+fn a_pull_leaves_the_mark_of_an_init_that_ends_beside_it() {
+    let (_r, l, h) = settled();
+    std::fs::write(industry_host::adapter::hosts_stale(&l), "").unwrap();
+    let mut met = false;
+    units_only(&h, &l, None, &mut |line: &str| {
+        if met || !line.contains("read the units") {
+            return;
+        }
+        met = true;
+        an_older_unit(&l);
+        h.answer("systemd-creds decrypt", 0, "");
+        let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
+        h.answer("systemd-creds decrypt", 0, SECRETS);
+    })
+    .unwrap();
+    assert!(met, "no init beside the pull");
+    assert!(marks(&l).contains(&"units-stale".to_owned()), "taken away");
+    restarts(&h);
+    let done = run(&h, &l, None, None, &mut Never, &mut quiet());
+    assert_eq!(done.unwrap(), Outcome::Done);
+    assert_eq!(restarts(&h), (1, 1));
+}
+
+/// A mark that stood as a pull began, and that an init restarted the services
+/// for meanwhile, does not come back with the end of the pull.
+#[test]
+fn a_pull_does_not_bring_back_a_mark_that_an_init_was_through_with() {
+    let (_r, l, h) = settled();
+    std::fs::write(l.units_stale(), "an init's\n").unwrap();
+    let mut met = false;
+    units_only(&h, &l, None, &mut |line: &str| {
+        if met || !line.contains("read the units") {
+            return;
+        }
+        met = true;
+        let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert_eq!(out, Outcome::Done);
+        assert_eq!(marks(&l), no_marks());
+    })
+    .unwrap();
+    assert!(met, "no init beside the pull");
+    assert_eq!(marks(&l), no_marks());
+}
+
+/// Upgrades to a release and back to one, on a host that init is done with
+/// and with a unit that changes. A whole one restarts the services itself and
+/// leaves nothing to the next init, also where its check fails, where the
+/// release knows no mark and where none can be made. One that is cut before
+/// its restarts leaves them to the next init.
+#[test]
+fn an_upgrade_leaves_its_restarts_to_the_next_init_only_where_it_is_cut() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        Whole,
+        NoMark,
+        FailedCheck,
+        Cut,
+    }
+    for (tag, knows, end) in [
+        ("v9.0.0", true, End::Cut),
+        ("v9.0.0", true, End::Whole),
+        ("v9.0.0", true, End::NoMark),
+        ("v9.0.0", true, End::FailedCheck),
+        ("v1.0.0", false, End::Whole),
+        ("v1.0.0", false, End::Cut),
+    ] {
+        let case = format!("{tag}, {end:?}");
+        let (_r, l, h) = settled();
+        crate::host_upgrade::work_of_roots(&l);
+        crate::host_upgrade::release_package_bytes(
+            &h,
+            tag,
+            &crate::host_upgrade::release_package(tag),
+        );
+        h.answer("uname -m", 0, "x86_64\n");
+        let (at, now) = an_older_unit(&l);
+        if end == End::NoMark {
+            std::fs::create_dir(l.units_stale()).unwrap();
+        }
+        if end == End::FailedCheck {
+            h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+        }
+        // The release's own program, on a host of the same folders.
+        let (_other, _, its) = ready();
+        let on = l.clone();
+        h.does("industry init --units-only", move || {
+            if knows {
+                units_only(&its, &on, None, &mut quiet()).unwrap();
+            } else {
+                std::fs::write(&at, now).unwrap();
+            }
+        });
+        let mut said = Vec::new();
+        let mut say = |line: &str| {
+            said.push(line.to_owned());
+            assert!(
+                end != End::Cut || !line.starts_with("restart industry-gateway"),
+                "killed"
+            );
         };
-        let why = format!("{why:?}");
-        assert!(why.contains("units-stale: Is a directory"), "{why}");
-        assert_ne!(std::fs::read_to_string(&at).unwrap(), now);
+        let upgrade = std::panic::AssertUnwindSafe(|| {
+            let signed = crate::host_upgrade::signed;
+            industry_host::upgrade::run(&h, &l, "1.2.3", Some(tag), true, signed, &mut say)
+        });
+        let done = std::panic::catch_unwind(upgrade);
+        let whole = matches!(done, Ok(Ok(())));
+        assert_eq!(done.is_err(), end == End::Cut, "{case}");
+        assert_eq!(
+            whole,
+            matches!(end, End::Whole | End::NoMark),
+            "{case}: {said:#?}"
+        );
+        if end == End::NoMark {
+            let of_it = |x: &String| x.contains("units-stale: Is a directory");
+            assert!(said.iter().any(of_it), "{case}: {said:#?}");
+            continue;
+        }
+        let left = usize::from(end == End::Cut);
+        assert_eq!(marks(&l).len(), left, "{case}: {:?}", marks(&l));
+        h.answer("systemctl is-active --quiet industry-loop.service", 0, "");
+        restarts(&h);
+        run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert_eq!(restarts(&h), (left, left), "{case}: the next init");
+        assert_eq!(marks(&l), no_marks(), "{case}");
     }
 }
 
@@ -681,6 +824,13 @@ fn units_only_has_the_units_read_that_an_earlier_run_changed() {
         assert_eq!(h.count(RELOAD), reads);
         assert_eq!(marks(&l), ["units-stale"]);
     }
+    // One that changes a unit beside it does not take it for its own.
+    an_older_unit(&l);
+    restarts(&h);
+    units_only(&h, &l, None, &mut quiet()).unwrap();
+    assert_eq!(h.count(RELOAD), 1);
+    assert_eq!(marks(&l), ["units-stale"]);
+    restarts(&h);
     run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(restarts(&h), (1, 1));
     assert_eq!(marks(&l), no_marks());
@@ -1125,7 +1275,7 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
         factories: [("acme-web".to_owned(), decides)].into(),
     });
     let written: Vec<String> = factories.iter().map(|f| (*f).to_owned()).collect();
-    industry_host::write_units(l, &l.settings(), Some(&written)).unwrap();
+    industry_host::write_units(l, &l.settings(), Some(&written), &mut || Ok(())).unwrap();
     s
 }
 

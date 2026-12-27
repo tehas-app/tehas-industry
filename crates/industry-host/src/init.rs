@@ -15,6 +15,7 @@ use super::preflight;
 use super::prompt::Prompt;
 use super::release;
 use super::settings_phase::{self, Needs};
+use super::units_mark::Mark;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Answers;
 use provision::layout::Layout;
@@ -236,10 +237,17 @@ pub fn units_only<R: HostRunner>(
     let millwright = millwright_factories(&loaded.settings);
     let listed = release::host_programs().map_err(Stop::Failed)?;
     // The mark of a run that ended early: systemd may not have read its units.
-    let mark = l.units_stale();
-    let stood = std::fs::read_to_string(&mark).ok();
-    let unread = stood.as_ref().is_some_and(|said| said != machine::READ);
-    let mut changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
+    let mark = Mark::new(l);
+    let stood = mark.now();
+    let unread = stood.as_deref().is_some_and(Mark::is_unread);
+    // Without a mark the units are written all the same: this runs in every
+    // upgrade and pull, and only one that is cut has a use for it.
+    let mut marked = || {
+        mark.make_beside().unwrap_or_else(|e| say(&e));
+        Ok(())
+    };
+    let mut changed =
+        machine::write_units(l, &dir, millwright.as_deref(), &mut marked).map_err(Stop::Failed)?;
     part_link(l, say);
     take_away_left_behind(l, &listed, say);
     let pin = stand_tehas(r, l, own_tag, say)?;
@@ -250,12 +258,9 @@ pub fn units_only<R: HostRunner>(
     if changed || unread {
         reload(r, say)?;
         // Who changes units by this alone restarts what needs it, as an
-        // upgrade does. A mark that stood stays for the next init's restarts.
-        match stood {
-            Some(_) => std::fs::write(&mark, machine::READ)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", mark.display())))?,
-            None => remove(&mark)?,
-        }
+        // upgrade does.
+        mark.units_read(stood.as_deref())
+            .unwrap_or_else(|e| say(&e));
     }
     adapter_speak(r, l, &mut hosts, say)?;
     // With a workshop its `create` writes the names. The run that upgrades to
@@ -341,8 +346,10 @@ pub fn run<R: HostRunner, P: Prompt>(
     let dir = settings_phase::settings_dir(l, &a);
     // A run that ended before its restarts left its mark.
     let mut changed = l.units_stale().exists();
-    changed |= machine::write_fix_files(l, &report.fixes).map_err(Stop::Failed)?;
-    changed |= machine::write_units(l, &dir, None).map_err(Stop::Failed)?;
+    let mark = Mark::new(l);
+    let mut marked = || mark.make();
+    changed |= machine::write_fix_files(l, &report.fixes, &mut marked).map_err(Stop::Failed)?;
+    changed |= machine::write_units(l, &dir, None, &mut marked).map_err(Stop::Failed)?;
     part_link(l, say);
     machine::run(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
     // Once the accounts are made, since the child host runs as industry's
@@ -358,7 +365,8 @@ pub fn run<R: HostRunner, P: Prompt>(
     let s = &loaded.settings;
     let millwright = millwright_factories(s);
     if millwright.is_some()
-        && machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?
+        && machine::write_units(l, &dir, millwright.as_deref(), &mut marked)
+            .map_err(Stop::Failed)?
     {
         changed = true;
         let reload = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
