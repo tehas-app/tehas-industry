@@ -8,6 +8,7 @@ mod circle;
 mod filing;
 mod linked;
 mod names;
+mod seen;
 mod step;
 mod support;
 mod way;

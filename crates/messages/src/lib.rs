@@ -24,7 +24,8 @@
 //! `filing` writes to the code host once: what to do with a write whose
 //! answer was lost.
 //!
-//! `step` says how a reading of the asked factory moves a request on.
+//! `seen` makes one reading of what the ports answered, and `step` says how a
+//! reading of the asked factory moves a request on.
 
 mod again;
 mod body;
@@ -33,6 +34,7 @@ mod filing;
 mod names;
 mod put;
 mod request;
+mod seen;
 mod step;
 mod verdict;
 mod way;
@@ -45,6 +47,7 @@ pub use filing::{Came, Do, GIVE_UP, Hit, LOST_MAX, Look, Made, SETTLE, Stop, Wri
 pub use names::{FactoryName, Id, Kind, Login, TicketRef};
 pub use put::{Key, Put, Receiver, Sender};
 pub use request::{Landed, Request, State};
+pub use seen::{AskedReads, Reads};
 pub use step::{Asked, Issue, QUIET, Read, Reading, Step, step};
 pub use verdict::{Verdict, Why};
 pub use way::{
