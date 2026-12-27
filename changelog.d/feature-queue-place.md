@@ -1,0 +1,3 @@
+### Changes
+
+- An issue that others wait on starts where the first of them stands in the queue, directly or through others. Until now it kept its own place, so one at the bottom could hold an issue at the top for as long as other work was there to start. It does not pass what a person pinned to Priority, and does not take the lane kept for a bug or chore. What can start does not change, only the order, and a queue in which nothing waits is ordered as before.

@@ -121,7 +121,9 @@ pub use fields::{
 pub use graph::{By, Core, Graph, Hard, Holds, MOST, TooMany, would_cycle};
 pub use order::{Move, apply, describe, held_back, keep, put_back, reconcile, settle};
 pub use paths::{meets, path, paths, shared};
-pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};
+pub use pick::{
+    Epic, Item, Order, Overlap, Picked, Pin, Standing, State, Unnamed, View, pick, places, rank,
+};
 pub use plan::{Ask, Pair, Plan, Root, Until, Why, plan};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};

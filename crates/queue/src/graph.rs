@@ -220,6 +220,26 @@ impl Holds {
         })
     }
 
+    /// The best of `ranks` among each issue with an edge and all that wait on
+    /// it ([`Core::inherited`]). An issue without any is not in it.
+    pub(crate) fn inherited(&self, ranks: &BTreeMap<u64, u32>) -> BTreeMap<u64, u32> {
+        let own = std::array::from_fn(|at| ranks.get(self.issues.get(at)?).copied());
+        let best = self.core.inherited(&own);
+        self.issues
+            .iter()
+            .zip(best)
+            .filter_map(|(&n, best)| Some((n, best?)))
+            .collect()
+    }
+
+    /// How many issues `issue` waits on, directly or through others.
+    pub(crate) fn count(&self, issue: u64) -> u32 {
+        self.issues
+            .iter()
+            .map(|&on| u32::from(self.reaches(issue, on)))
+            .sum()
+    }
+
     /// The issues with an edge, sorted.
     pub(crate) fn issues(&self) -> &[u64] {
         &self.issues

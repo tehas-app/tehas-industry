@@ -131,6 +131,9 @@ Obeya on or off (one code path, `queue::milestone::to_make` and
   backlog's last, then the work in no milestone. The
   current milestone counts as the earliest, so patch work a person pulled
   into it goes first.
+- **What others wait on comes with them:** an issue goes where the first of
+  those that wait on it stands, whatever its own milestone, after the
+  Priority pins and the lane kept for a loose issue.
 - **Within one milestone the administrator's order holds,** as it does today
   for all the work. The release order only moves whole groups.
 - **An epic's milestone is its own,** which a pull sets on it and its parts
