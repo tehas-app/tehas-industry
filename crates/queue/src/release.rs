@@ -719,7 +719,7 @@ pub fn place(board: &Board, pin: &Pin, to: Slot, at: usize) -> Result<Board, Str
 
 /// The order after a plan: the Priority pins kept, and the epics and loose
 /// issues in the plan's order, slot by slot, so the queue starts work in the
-/// order the releases show. Those the board leaves out keep their order,
+/// order the releases show, but for what others wait on ([`crate::places`]). Those the board leaves out keep their order,
 /// after it. Every unit follows the plan, one being planned or built
 /// included: this is the order after a person's move ([`place`]).
 pub fn order_after(order: &Order, plan: &Plan) -> Order {

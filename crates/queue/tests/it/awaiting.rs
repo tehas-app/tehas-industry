@@ -74,3 +74,22 @@ fn awaiting_follows_release_order() {
     };
     assert_eq!(awaiting(&o, &v), vec![4, 2]);
 }
+
+/// #3 holds the top issue, so it is asked for before #2, which holds none:
+/// once both are approved it starts first.
+#[test]
+fn what_others_wait_on_is_asked_for_where_they_stand() {
+    let v = view(
+        vec![],
+        vec![(1, Waits(vec![3])), (2, NeedsApproval), (3, NeedsApproval)],
+    );
+    let mut o = Order {
+        priority: vec![],
+        epics: vec![],
+        loose: vec![1, 2, 3],
+    };
+    assert_eq!(awaiting(&o, &v), vec![3, 2]);
+    // It passes no pin, as it does not once it can start.
+    o.priority = vec![Pin::Issue(2)];
+    assert_eq!(awaiting(&o, &v), vec![2, 3]);
+}

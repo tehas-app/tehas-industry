@@ -198,12 +198,6 @@ impl View {
             loose,
         }
     }
-
-    fn loose_can_start(&self, issue: u64) -> bool {
-        self.loose
-            .get(&issue)
-            .is_some_and(|i| i.state == State::CanStart)
-    }
 }
 
 /// The first `lanes - running` issues of the ranking, in the order they
@@ -338,52 +332,58 @@ pub fn rank(
     out
 }
 
-/// Every issue the rule would start, in order, repeats included. A stalled
-/// issue is none of them.
-///
-/// A blocker comes at the best place among its own and those of all that wait
-/// on it ([`places`]), but for what goes first in any case:
-///
-/// 1. what a person pinned, in the order of the pins: no blocker passes it;
-/// 2. the loose issue a lane is kept for: no blocker takes that lane.
-fn candidates(order: &Order, view: &View, lanes: u32, stalled: &BTreeMap<u64, String>) -> Vec<u64> {
-    let order = &view.by_release(order);
-    let starts = |n: &u64| !stalled.contains_key(n);
-    let mut pinned = Vec::new();
-    let mut epic_pinned = false;
+/// The issues of the order that one reading takes, in the order they start,
+/// repeats included.
+pub(crate) struct Line {
+    /// What a person pinned, in the order of the pins.
+    pub(crate) pinned: Vec<u64>,
+    /// The epics' parts and the loose issues, each at the best place among
+    /// its own and those of all that wait on it ([`places`]).
+    pub(crate) rest: Vec<u64>,
+}
 
+/// The line of the issues that `takes` takes, by number and state. A blocker
+/// passes no issue that a person pinned: the pins are not sorted.
+pub(crate) fn line(order: &Order, view: &View, takes: impl Fn(u64, &State) -> bool) -> Line {
+    let order = &view.by_release(order);
+    let taken = |i: &&Item| takes(i.issue, &i.state);
+    let parts = |e: u64| view.parts(e).filter(taken).map(|i| i.issue);
+    let mut pinned = Vec::new();
     for pin in &order.priority {
         match *pin {
-            Pin::Issue(n) => {
-                if view.state(n) == Some(&State::CanStart) && starts(&n) {
-                    pinned.push(n);
-                }
-            }
-            Pin::Epic(e) => {
-                let before = pinned.len();
-                pinned.extend(view.startable_parts(e).filter(starts));
-                epic_pinned |= pinned.len() > before;
-            }
+            Pin::Issue(n) => pinned.extend(view.state(n).filter(|s| takes(n, s)).map(|_| n)),
+            Pin::Epic(e) => pinned.extend(parts(e)),
         }
     }
-
-    let mut loose = order
-        .loose
-        .iter()
-        .copied()
-        .filter(|&n| view.loose_can_start(n) && starts(&n))
-        .peekable();
-    // With more than one lane, one is kept for a loose issue (a bug), unless
-    // a pinned epic asks for every lane or a loose issue already runs.
-    let loose_running = view.loose.values().any(|i| i.state == State::Running);
-    let kept = (lanes > 1 && !epic_pinned && !loose_running)
-        .then(|| loose.peek().copied())
-        .flatten();
-
-    let parts = order.epics.iter().flat_map(|&e| view.startable_parts(e));
-    let mut rest: Vec<u64> = parts.filter(starts).chain(loose).collect();
+    let loose = order.loose.iter().filter_map(|n| view.loose.get(n));
+    let mut rest: Vec<u64> = order.epics.iter().flat_map(|&e| parts(e)).collect();
+    rest.extend(loose.filter(taken).map(|i| i.issue));
     let places = places(order, view);
     rest.sort_by_key(|n| places.get(n).copied());
+    Line { pinned, rest }
+}
+
+/// Every issue the rule would start, in order, repeats included. A stalled
+/// issue is none of them.
+fn candidates(order: &Order, view: &View, lanes: u32, stalled: &BTreeMap<u64, String>) -> Vec<u64> {
+    let starts = |n: u64, s: &State| *s == State::CanStart && !stalled.contains_key(&n);
+    let Line { pinned, rest } = line(order, view, starts);
+
+    // With more than one lane, one is kept for a loose issue (a bug), unless
+    // a pinned epic asks for every lane or a loose issue already runs. It is
+    // the first by its own place: no blocker takes that lane.
+    let epic_pinned = order.priority.iter().any(|pin| match *pin {
+        Pin::Epic(e) => view.parts(e).any(|i| starts(i.issue, &i.state)),
+        Pin::Issue(_) => false,
+    });
+    let loose_running = view.loose.values().any(|i| i.state == State::Running);
+    let kept = (lanes > 1 && !epic_pinned && !loose_running)
+        .then(|| view.by_release(order).loose)
+        .and_then(|loose| {
+            loose
+                .into_iter()
+                .find(|n| view.loose.get(n).is_some_and(|i| starts(*n, &i.state)))
+        });
 
     pinned.into_iter().chain(kept).chain(rest).collect()
 }

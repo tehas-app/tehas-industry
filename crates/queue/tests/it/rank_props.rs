@@ -7,7 +7,7 @@ use proptest::collection::{btree_map, btree_set, vec};
 use proptest::prelude::*;
 use proptest::sample::select;
 use queue::milestone::Version;
-use queue::{MOST, Order, Picked, Pin, State, Unnamed, View, meets, places, rank};
+use queue::{MOST, Order, Picked, Pin, State, Unnamed, View, awaiting, meets, places, rank};
 
 use crate::graph::walk;
 use crate::rank_before;
@@ -347,6 +347,37 @@ proptest! {
                 prop_assert!(right, "#{} before #{} in {:?}", before, after, ranked);
             }
         }
+    }
+
+    /// What waits for approval is listed in the order `rank` starts it once
+    /// all of it is approved, when no lane is kept for a loose issue, no
+    /// paths meet and nothing is stalled.
+    #[test]
+    fn what_awaits_approval_is_in_the_order_it_then_starts(a in asked(), odd in any::<bool>()) {
+        // Half of what can start is not approved yet, so the two mix.
+        let mut a = Asked {
+            lanes: 1,
+            paths: BTreeMap::new(),
+            stalled: BTreeMap::new(),
+            ..a
+        };
+        let parts = a.view.epics.values_mut().flat_map(|e| &mut e.parts);
+        for i in parts.chain(a.view.loose.values_mut()) {
+            if i.state == State::CanStart && (i.issue % 2 == 1) == odd {
+                i.state = State::NeedsApproval;
+            }
+        }
+        let listed = awaiting(&a.order, &a.view);
+        let asked: BTreeSet<u64> = ISSUES
+            .filter(|n| a.view.state(*n) == Some(&State::NeedsApproval))
+            .collect();
+        let approved = a.with_states(|s| match s {
+            State::NeedsApproval => State::CanStart,
+            s => s.clone(),
+        });
+        let mut starts = approved.rank().ranked;
+        starts.retain(|n| asked.contains(n));
+        prop_assert_eq!(listed, starts);
     }
 
     /// I2: over all open issues, a blocker stands before all that wait on it,
