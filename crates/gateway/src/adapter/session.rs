@@ -19,7 +19,7 @@
 
 use hyper::{HeaderMap, StatusCode};
 use tehas_ports::json::{Word, read as read_json};
-use tehas_ports::{Asked, Class as ReachClass, Fit as ReachFit};
+use tehas_ports::{Asked, Class as ReachClass, Fit as ReachFit, label_segment};
 
 use super::gate::percent_decoded;
 use super::{DESTINATION, Failure, NOT_SERVED, ReachTable, board, credentials, gate};
@@ -376,14 +376,19 @@ fn fits_call(call: &Call, past: &[&str], asked: &Asked<'_>) -> bool {
 
 /// Whether the segment `given`, as it is sent on, is `part`. A word, a
 /// number and a commit are written with no escape; a label's name is decoded
-/// once, as the code host decodes it, and is one segment still.
+/// once, as the code host decodes it, and is one segment still: a slash in it
+/// stands escaped, in the one spelling the reach takes.
 pub(super) fn fits_part(part: &Part, given: &str) -> bool {
     match part {
         Part::Word(word) => *word == given,
         Part::Number => is_number(given),
         Part::Commit => is_commit(given),
         Part::Label => decoded(given).is_some_and(|name| {
-            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '%', ';'])
+            !name.is_empty()
+                && name != "."
+                && name != ".."
+                && !name.contains(['\\', '%', ';'])
+                && (!name.contains('/') || label_segment(&name).as_deref() == Some(given))
         }),
     }
 }
