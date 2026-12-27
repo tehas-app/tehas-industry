@@ -2365,6 +2365,8 @@ fn a_run_over_a_container_that_is_down_says_what_gets_no_answer() {
             (w, f)
         };
         caddy_leads_to_the_port(&w);
+        // The workshop of before runs again as soon as its container does.
+        f.answer(&["is-active --quiet industry-workshop.service"], 0, "");
         if there {
             f.there(Service::Workshop, Presence::Stopped);
         }
