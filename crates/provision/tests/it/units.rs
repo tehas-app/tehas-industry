@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use provision::layout::Layout;
-use provision::layout::{ADAPTER_TEMPLATE, ENABLE, INSTANCE_ONLY, units};
+use provision::layout::{ADAPTER_TEMPLATE, ENABLE, INSTANCE_ONLY, read_forward_unit, units};
 
 fn all(millwright: bool) -> Vec<(String, String)> {
     let l = Layout::system();
@@ -195,9 +195,9 @@ fn the_archive_job_is_a_template_per_project_on_a_daily_timer() {
 fn every_file_of_deploy_system_is_written() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/system");
     let mut written: Vec<String> = all(true).into_iter().map(|(n, _)| n).collect();
-    // The adapter host's unit is never written under its own name: it
-    // reaches a host as one rendered instance per row. Its file still has
-    // to ship, so its name stands beside the written ones.
+    // These are rendered from more than the layout and written on their own.
+    // Their files still have to ship, so their names stand beside the
+    // written ones.
     written.extend(INSTANCE_ONLY.iter().map(|n| (*n).to_owned()));
     let mut seen = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
@@ -244,4 +244,44 @@ fn the_adapter_hosts_memory_holds_sixteen_connections() {
         .filter_map(|l| l.strip_prefix("MemoryMax="))
         .collect();
     assert_eq!(max, ["2G"], "{ADAPTER_TEMPLATE}");
+}
+
+/// The way to the factories' read interface is told its addresses, runs as a
+/// user of its own with no right and no secret, and reaches the bridge alone.
+#[test]
+fn the_way_to_the_read_interface_has_no_rights_and_the_bridge_alone() {
+    let l = Layout::under(Path::new("/tmp/x"));
+    let at = |text: &str| text.parse().unwrap();
+    let unit = read_forward_unit(&l, at("10.88.0.1"), at("10.88.0.9"));
+    let lines: Vec<&str> = unit.lines().filter(|line| !line.starts_with('#')).collect();
+    for want in [
+        "ExecStart=/tmp/x/usr/local/bin/industry-gateway read-forward --listen 10.88.0.1:8483 --workshop 10.88.0.9 --factories /tmp/x/var/lib/industry-read/factories",
+        "DynamicUser=yes",
+        "CapabilityBoundingSet=",
+        "AmbientCapabilities=",
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "RestrictAddressFamilies=AF_INET",
+        "IPAddressDeny=any",
+        "IPAddressAllow=10.88.0.1/24",
+        "Restart=always",
+    ] {
+        let key = want.split_inclusive('=').next().unwrap();
+        let has: Vec<_> = lines.iter().filter(|line| line.starts_with(key)).collect();
+        assert_eq!(has, [&want], "{unit}");
+    }
+    for never in [
+        "User=",
+        "Group=",
+        "SupplementaryGroups=",
+        "LoadCredential",
+        "EnvironmentFile",
+    ] {
+        assert!(
+            !lines.iter().any(|line| line.starts_with(never)),
+            "{never}: {unit}"
+        );
+    }
+    let marks = unit.replace("@system-service", "");
+    assert!(!marks.contains('@'), "a placeholder is left: {unit}");
 }

@@ -2,6 +2,7 @@
 //! The units inside the containers are each container's own (`workshop`,
 //! `obeya`), so the layout names no container.
 
+use std::net::Ipv4Addr;
 use std::path::Path;
 
 use super::Layout;
@@ -84,14 +85,34 @@ pub fn adapter_unit_name(id: &str) -> String {
     format!("industry-adapter@{id}.service")
 }
 
-/// The files of `deploy/system/` that `init` never writes under their own
-/// name: the adapter host's unit reaches a host as one rendered instance
-/// per row (`adapter_unit`), so its bare template name stands in
+/// The unit of the workshop's way to the factories' read interface.
+pub const READ_FORWARD: &str = "industry-read-forward.service";
+
+/// The port it listens on, on the bridge's address.
+pub const READ_FORWARD_PORT: u16 = 8483;
+
+/// [`READ_FORWARD`]'s text on a host whose bridge has the address `bridge`,
+/// for the workshop's container at `workshop`.
+pub fn read_forward_unit(l: &Layout, bridge: Ipv4Addr, workshop: Ipv4Addr) -> String {
+    let prefix = settings::bridge::PREFIX;
+    include_str!("../../../../deploy/system/industry-read-forward.service")
+        .replace("@BIN@", &l.bin().display().to_string())
+        .replace("@BRIDGE@", &bridge.to_string())
+        .replace("@PORT@", &READ_FORWARD_PORT.to_string())
+        .replace("@WORKSHOP@", &workshop.to_string())
+        .replace("@LIST@", &l.read_factories().display().to_string())
+        .replace("@NETWORK@", &format!("{bridge}/{prefix}"))
+}
+
+/// The files of `deploy/system/` that `units` does not give: the adapter
+/// host's unit reaches a host as one rendered instance per row
+/// (`adapter_unit`), and the read interface's way needs the addresses of the
+/// bridge and the workshop (`read_forward_unit`), so their names stand in
 /// `deploy/system/` and in this list and not in the list of `units`. The
 /// law in `tests/it/units.rs` reads the two lists as one: a file in neither
 /// would sit in the repository and never be installed, and a name in one
 /// list alone stops the law.
-pub const INSTANCE_ONLY: [&str; 1] = ["industry-adapter@.service"];
+pub const INSTANCE_ONLY: [&str; 2] = ["industry-adapter@.service", READ_FORWARD];
 
 /// The drop-in that says again, after a container image's own drop-in,
 /// what the image's generator undoes for every service. Its name sorts
