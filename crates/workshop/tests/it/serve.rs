@@ -132,6 +132,25 @@ struct Setup {
     cred: Arc<CredHost>,
 }
 
+/// Each pi ends by itself once its workshop has, and writes that down in the folder,
+/// which is removed after this: so it is waited for a while.
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let log = std::fs::read_dir(self.d.path().join("log"));
+        let pids = log.into_iter().flatten().flatten().filter(|file| {
+            let name = file.file_name();
+            name.to_str().is_some_and(|name| name.starts_with("pid-"))
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        for pid in pids.filter_map(|file| std::fs::read_to_string(file.path()).ok()) {
+            let runs = Path::new("/proc").join(pid.trim());
+            while !pid.trim().is_empty() && runs.exists() && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
 /// The example's pool, which ships with no servers, with one: `[workshop]` needs it.
 fn with_a_server(toml: &Path) {
     let text = std::fs::read_to_string(toml).unwrap();
