@@ -73,6 +73,17 @@ fn a_cycle_of_people_is_one_question_with_the_widest_way_up_to_cut() {
 }
 
 #[test]
+fn of_two_cycles_as_short_the_one_through_the_lowest_issue_is_asked() {
+    let edges = by(By::Marker, &[(1, 2), (2, 1), (2, 3), (3, 2)]);
+    let ask = Ask {
+        cycle: vec![1, 2, 1],
+        cut: pair(1, 2),
+        by: vec![By::Marker],
+    };
+    assert_eq!(plan(&edges, &FREE).unwrap().asks, [ask]);
+}
+
+#[test]
 fn an_issue_that_waits_on_itself_is_a_question() {
     let p = plan(&by(By::PersonLink, &[(6, 6)]), &FREE).unwrap();
     let ask = Ask {
