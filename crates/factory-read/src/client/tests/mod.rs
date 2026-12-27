@@ -1,6 +1,7 @@
 //! The client against a server that means it harm.
 
 mod answers;
+mod hostile;
 mod server;
 mod times;
 mod trust;
