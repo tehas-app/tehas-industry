@@ -4,7 +4,7 @@
 //! ([`lock_as`]); a [`Lock`] says otherwise where a caller needs it to.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -66,6 +66,22 @@ impl Default for Lock {
 pub fn holder(path: &str) -> String {
     let said = fs::read_to_string(path).unwrap_or_default();
     said.trim().to_owned()
+}
+
+/// Whether a process has the lock on the file at `path`, by the kernel's own
+/// list. This takes no lock, not for a moment, so a run that begins now is not
+/// refused for it. False where the file is not there or the list does not read.
+pub fn is_held(path: &Path) -> bool {
+    let Ok(file) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let (major, minor) = (libc::major(file.dev()), libc::minor(file.dev()));
+    let at = format!("{major:02x}:{minor:02x}:{}", file.ino());
+    let locks = fs::read_to_string("/proc/locks").unwrap_or_default();
+    locks.lines().any(|lock| {
+        let has = |what: &str| lock.split_whitespace().any(|word| word == what);
+        has("FLOCK") && has(&at)
+    })
 }
 
 impl Lock {
@@ -257,6 +273,45 @@ mod options_tests {
             .take(&path);
         assert!(taken.is_ok(), "{taken:?}");
         holder.join().unwrap();
+    }
+
+    #[test]
+    fn a_look_at_a_lock_says_whether_it_is_held_and_makes_no_file() {
+        let dir = testing::TestDir::new("files-lock-look");
+        let path = dir.join("x.lock");
+        assert!(!is_held(&path));
+        assert!(!path.exists(), "the look made it");
+        let held = Lock::new().take(&path).unwrap();
+        assert!(is_held(&path));
+        assert!(!is_held(&dir.join("y.lock")));
+        drop(held);
+        assert!(path.exists() && !is_held(&path));
+    }
+
+    /// The looks go on for as long as the lock is taken and let go, so one that
+    /// took it for a moment would have a take refused.
+    #[test]
+    fn a_look_at_a_lock_never_has_it_refused() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let dir = testing::TestDir::new("files-lock-look-only");
+        let path = dir.join("x.lock");
+        drop(Lock::new().take(&path).unwrap());
+        let (done, looks) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let refused = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    is_held(&path);
+                    looks.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+            let mut refused = 0;
+            while looks.load(Ordering::Relaxed) < 200 {
+                refused += usize::from(Lock::new().take(&path).is_err());
+            }
+            done.store(true, Ordering::Relaxed);
+            refused
+        });
+        assert_eq!(refused, 0, "a take was refused while another looked");
     }
 
     #[test]

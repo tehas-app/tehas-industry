@@ -1,7 +1,8 @@
 //! `workshop create` cut before each of its steps, in every way the people's
 //! address can go: somebody answers people and hears the annexes, or doctor
 //! says that nobody does, the annexes' port is root's as long as Caddy leads
-//! there, and the next run ends what the cut one began. The scripts of the
+//! there, doctor knows by the missing record that the run did not end, and the
+//! next run ends what the cut one began. The scripts of the
 //! switch run as they are, on real files; systemd is a model of what these
 //! units have it do.
 
@@ -14,7 +15,8 @@ use provision::{Fault, Op, Refusal, Times};
 use service_containers::names;
 use service_containers::workshop::{
     Alone, Mill, PROGRAM, PROGRAM_USER, SECRETS, ServedBy, Stop, alone, annexes_led_past,
-    annexes_unheard, nobody_answers, people_wait, program_units, workshop_is_down,
+    annexes_unheard, create_did_not_end, nobody_answers, people_wait, program_units,
+    workshop_is_down,
 };
 use sha2::Digest as _;
 
@@ -32,6 +34,8 @@ const UNITS: &str = "/etc/systemd/system";
 const HANDS_OVER: &str = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
 const MILLS: &str = "/etc/systemd/system/industry-workshop.service.d/mills.conf";
 const WAITS_FILE: &str = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
+/// The record of a whole run.
+const APPLIED: &str = "/var/lib/industry-workshop.applied";
 const PEOPLE: &str = "industry-interface.socket";
 const SERVICE: &str = "industry-interface.service";
 const WORKSHOP: &str = "industry-workshop.service";
@@ -649,6 +653,12 @@ fn holds(state: &State, w: &World, by: ServedBy, what: &str) {
     }
     let shared = Arc::new(Mutex::new(state.clone()));
     let f = host(&shared, w, None);
+    // Only while no run has the container.
+    let cut = !state.has(APPLIED);
+    assert_eq!(create_did_not_end(&f, &w.l), cut, "{what}: the record");
+    let at_work = alone(&w.l, "workshop create").unwrap();
+    assert!(!create_did_not_end(&f, &w.l), "{what}: a run is at work");
+    drop(at_work);
     let waits = people_wait(&f);
     assert_eq!(waits, state.held && state.unit == Unit::Sleeps, "{what}");
     let said = waits || nobody_answers(&f, by, 8490).is_some();
@@ -677,6 +687,7 @@ fn holds(state: &State, w: &World, by: ServedBy, what: &str) {
 fn is_whole(state: &State, by: ServedBy, what: &str) {
     assert!(state.wrong.is_empty(), "{what}: {:?}", state.wrong);
     assert!(state.answers(), "{what}: nobody answers");
+    assert!(state.has(APPLIED), "{what}: no record of the run");
     let on = by == ServedBy::Program;
     let shop = if on { Shop::Handed } else { Shop::Alone };
     assert_eq!(state.shop, shop, "{what}");

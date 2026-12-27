@@ -50,7 +50,7 @@ use crate::annex_key;
 use crate::fence::{self, Fenced};
 use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
-pub use alone::{Alone, Keys, Renew, TURN, WAITS, alone, in_turn, lock_file};
+pub use alone::{Alone, Keys, Renew, TURN, WAITS, alone, create_did_not_end, in_turn, lock_file};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
 pub(crate) use program::served_now;

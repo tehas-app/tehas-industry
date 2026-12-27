@@ -495,7 +495,13 @@ fn doctor_says_where_the_word_is_off() {
             !keeps.contains(&case) || !said.contains("sudo rm"),
             "{said}"
         );
+        if case == "a run cut short" {
+            let _at_work = workshop::alone(&w.l, "workshop create").unwrap();
+            let said = service_containers::names::word_off(&f, &w.l, &s.settings);
+            assert_eq!(said, None, "a run is at work");
+        }
         f.there(Service::Workshop, Presence::Stopped);
+        assert!(!workshop::create_did_not_end(&f, &w.l), "{case}");
         let stopped = service_containers::names::word_off(&f, &w.l, &s.settings);
         // Then the log alone is looked at.
         let of_a_log = words.iter().any(|words| words.contains("leave out"));
@@ -506,6 +512,45 @@ fn doctor_says_where_the_word_is_off() {
             "{case}: {stopped}"
         );
     }
+}
+
+/// A host on which something happens at each question to a machine.
+struct Meanwhile<'a, F: Fn()>(&'a Fake, F);
+
+impl<F: Fn()> provision::create::Runner for Meanwhile<'_, F> {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        self.0.machine_host()
+    }
+
+    fn machines(&self) -> impl provision::Machines + '_ {
+        (self.1)();
+        self.0.machines()
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        self.0.ask(program, args)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        self.0.run(program, args)
+    }
+}
+
+/// A run that ends while the record is asked for, and one that begins then, is
+/// no run that was cut off.
+#[test]
+fn a_run_that_ends_or_begins_at_the_question_did_not_fail_to_end() {
+    let w = full_world();
+    let f = fake();
+    f.made(Service::Workshop, provision::create::ISOLATED);
+    assert!(workshop::create_did_not_end(&f, &w.l), "none is at work");
+    let take = || Some(workshop::alone(&w.l, "workshop create").unwrap());
+    let run = std::cell::RefCell::new(take());
+    let ends = Meanwhile(&f, || drop(run.take()));
+    assert!(!workshop::create_did_not_end(&ends, &w.l), "one ends");
+    run.take();
+    let begins = Meanwhile(&f, || drop(run.replace(take())));
+    assert!(!workshop::create_did_not_end(&begins, &w.l), "one begins");
 }
 
 /// This release gives the program the people's address.

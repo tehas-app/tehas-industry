@@ -4000,6 +4000,155 @@ fn doctor_names_the_container_that_is_down(there: bool, exit: i32) {
         said.last().unwrap(),
         "the check passed, but for what it says of the workshop above"
     );
+    let commands = said.iter().filter(|t| t.contains(CREATE)).count();
+    assert_eq!(commands, 1, "one line for one state: {said:#?}");
+}
+
+const CREATE: &str = "sudo industry workshop create";
+
+/// What a check says of a host without names whose settings have a workshop, in
+/// a container that is `presence` and has `files`, the lines that name
+/// [`CREATE`] and the last one. `amiss` has the host be otherwise.
+fn told_of_the_workshop(
+    presence: Presence,
+    files: &[(&str, &str)],
+    amiss: impl Fn(&Host),
+    of_doctor: bool,
+    at_work: bool,
+) -> (Vec<String>, String) {
+    let (_r, l, h) = ready();
+    let app = "INDUSTRY_ADAPTER_CLIENT_ID=d\nINDUSTRY_ADAPTER_CLIENT_SECRET=e\n";
+    h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    let s = with_workshop(&l, env, false);
+    let on = Target::Service(provision::Service::Workshop);
+    h.port().machine(&on, presence);
+    for (path, text) in files {
+        let path = provision::GuestPath::new(path).unwrap();
+        h.port().file(&on, &path, text.as_bytes());
+    }
+    amiss(&h);
+    let run = at_work.then(|| service_containers::workshop::alone(&l, "workshop create").unwrap());
+    let mut said = Vec::new();
+    let mut say = |x: &str| said.push(x.to_owned());
+    let done = match of_doctor {
+        true => doctor(&h, &l, &s, &mut say),
+        false => check_run(&h, &l, &s, &mut say),
+    };
+    drop(run);
+    assert_eq!(done, Ok(()), "{said:#?}");
+    let last = said.last().unwrap().clone();
+    said.retain(|t| t.contains(CREATE));
+    (said, last)
+}
+
+/// A `workshop create` that did not end, or was never made whole in the
+/// container that runs, is named by the doctor with the command that ends it,
+/// and fails nothing. One that is at work is not, nor where the container does
+/// not say. The check of `init` and an upgrade says nothing of it.
+#[test]
+fn the_doctor_names_a_workshop_create_that_did_not_end() {
+    const APPLIED: &str = "/var/lib/industry-workshop.applied";
+    const BEFORE: &str = "/var/lib/industry-workshop/applied";
+    const PASSED: &str = "the check passed";
+    const BUT: &str = "the check passed, but for what it says of the workshop above";
+    let well = |h: &Host| people_wait(h, 1);
+    let silent = |h: &Host| {
+        people_wait(h, 1);
+        h.port().fail(Op::Read, Times::Always, times_out(Op::Read));
+    };
+    let up = Presence::Running;
+    type Files<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Files, &dyn Fn(&Host), bool, bool, bool); 7] = [
+        ("cut", &[], &well, true, false, true),
+        ("at work", &[], &well, true, true, false),
+        (
+            "whole",
+            &[(APPLIED, "ab\n"), (BEFORE, "moved\n")],
+            &well,
+            true,
+            false,
+            false,
+        ),
+        (
+            "unset",
+            &[(APPLIED, "unset\n"), (BEFORE, "moved\n")],
+            &well,
+            true,
+            false,
+            false,
+        ),
+        (
+            "an older release's",
+            &[(BEFORE, "ab\n")],
+            &well,
+            true,
+            false,
+            true,
+        ),
+        ("no answer", &[], &silent, true, false, false),
+        ("the check of init", &[], &well, false, false, false),
+    ];
+    for (case, files, amiss, of_doctor, at_work, named) in cases {
+        let (said, last) = told_of_the_workshop(up, files, amiss, of_doctor, at_work);
+        assert_eq!(last, if named { BUT } else { PASSED }, "{case}: {said:#?}");
+        assert_eq!(said.len(), usize::from(named), "{case}: {said:#?}");
+        for line in &said {
+            let starts = "there is no record that an industry workshop create ended: ";
+            assert!(line.starts_with(starts), "{case}: {line}");
+            assert!(line.ends_with(&format!("run it again: {CREATE}")), "{line}");
+        }
+    }
+}
+
+/// Where another line names the command already, the missing record is not said
+/// as well.
+#[test]
+fn the_doctor_names_a_cut_create_once() {
+    let waits = |h: &Host| people_wait(h, 0);
+    let down = |h: &Host| {
+        people_wait(h, 1);
+        let ask = [
+            "systemctl",
+            "is-active",
+            "--quiet",
+            "industry-workshop.service",
+        ];
+        answers_with(h, &ask, 3);
+        answers_with(h, &["test", "-e", "/var/lib/industry-workshop.applied"], 1);
+    };
+    type Amiss<'a> = &'a dyn Fn(&Host);
+    let cases: [(Amiss, &str); 2] = [
+        (&waits, "people's requests wait: "),
+        (&down, "nobody answers people: "),
+    ];
+    for (amiss, starts) in cases {
+        let (said, _) = told_of_the_workshop(Presence::Running, &[], amiss, true, false);
+        let [line] = said.as_slice() else {
+            panic!("{starts}{said:#?}");
+        };
+        assert!(line.starts_with(starts), "{line}");
+    }
+}
+
+/// The container's answer whether people's requests wait: 1 where none do.
+fn people_wait(h: &Host, code: i32) {
+    let file = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
+    answers_with(h, &["test", "-e", file], code);
+}
+
+/// `cmd`, asked by root in the workshop's container, ends with `code`.
+fn answers_with(h: &Host, cmd: &[&str], code: i32) {
+    h.port().answer(
+        &Target::Service(provision::Service::Workshop),
+        &provision::Who::Root,
+        &provision::GuestCommand::new(cmd[0], &cmd[1..]).unwrap(),
+        &[provision::Ran {
+            ended: provision::Ended::Exit(code),
+            stdout: Vec::new(),
+            said: String::new(),
+        }],
+    );
 }
 
 #[test]
