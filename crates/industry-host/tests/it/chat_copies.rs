@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use industry_host::{check_run, doctor};
 use provision::layout::Layout;
 use provision::{
-    Bound, Call, Ended, Install, MachineName, Machines as _, Note, Op, Presence, Ran, Service,
-    Target, Times, Who, install_read, install_write, times_out,
+    Bound, Call, Ended, GuestPath, Install, MachineName, Machines as _, Note, Op, Presence, Ran,
+    Service, Target, Times, Who, install_read, install_write, times_out,
 };
 use service_containers::workshop::{Mill, SECRETS, USER};
 
@@ -107,6 +107,8 @@ impl Chats {
         }
         of.layer("industry.env", &BOTH.map(|f| (f, NEW)));
         of.h.port().machine(&WORKSHOP, Presence::Running);
+        let whole = GuestPath::new("/var/lib/industry-workshop.applied").unwrap();
+        of.h.port().file(&WORKSHOP, &whole, b"ab\n");
         for f in BOTH {
             of.h.port().machine(&factory(f), Presence::Running);
             install_write(&of.h, f, &Install::Done("v3.0.0".to_owned())).unwrap();
@@ -242,13 +244,15 @@ impl Chats {
         }
         let of_a_key = |x: &String| x.contains("MCP key");
         assert!(!check.iter().any(of_a_key), "{check:#?}");
+        let down = |x: &String| x.starts_with("nobody answers people: ");
+        let of_the_workshop = said.iter().any(|x| of_a_key(x) || down(x));
         said.retain(of_a_key);
         failed.retain(of_a_key);
         let but = "the check passed, but for what it says of the workshop above";
-        match (of_any, said.is_empty()) {
+        match (of_any, of_the_workshop) {
             (true, _) => {}
-            (false, true) => assert_eq!(ends, "the check passed"),
-            (false, false) => assert_eq!(ends, but),
+            (false, false) => assert_eq!(ends, "the check passed"),
+            (false, true) => assert_eq!(ends, but),
         }
         (failed, said)
     }
