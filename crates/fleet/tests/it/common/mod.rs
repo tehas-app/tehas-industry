@@ -12,6 +12,14 @@ use provision::layout::Layout;
 use settings::secrets::hex;
 use testing::fake_host::{self, Reply};
 
+/// A host under `dir` with the fleet state directory made, as
+/// `industry init` makes it.
+pub fn host_under(dir: &Path) -> Layout {
+    let l = Layout::under(dir);
+    std::fs::create_dir_all(l.fleet()).unwrap();
+    l
+}
+
 #[derive(Default)]
 pub struct Host {
     host: fake_host::Host,
