@@ -470,6 +470,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "factory-read"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "redact",
+ "ring",
+ "rustls",
+ "testing",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

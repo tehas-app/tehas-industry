@@ -1,0 +1,27 @@
+[package]
+name = "factory-read"
+version = "0.1.0"
+description = "A client of a tehas factory's read interface: JSON over HTTPS, from a factory whose key is pinned"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+redact = { path = "../redact" }
+ring.workspace = true
+rustls.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+testing = { path = "../testing" }
+# A paused clock for the client's times.
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
