@@ -21,6 +21,11 @@ pub(crate) fn read(text: &str) -> Option<DateTime<Utc>> {
         .map(|t| t.and_utc())
 }
 
+/// `at` in that form.
+pub(crate) fn text(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 /// A field that must be a time. The error does not quote the field.
 pub(crate) fn needed<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D::Error> {
     read(&String::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("not a UTC time"))

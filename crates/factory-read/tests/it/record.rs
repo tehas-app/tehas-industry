@@ -1,0 +1,324 @@
+//! The record of a factory's reads: what the host writes, and what stops a
+//! reader.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use factory_read::{
+    Body, Cert, HttpsRoad, KeyId, Keys, NotTaken, Pinned, Reader, Record, RecordError, Road,
+};
+use serde_json::{Value, json};
+use testing::TestDir;
+
+use crate::samples::{MOST, answer};
+
+fn now() -> DateTime<Utc> {
+    "2026-12-27T22:30:00Z".parse().unwrap()
+}
+
+/// A certificate with the pin of 64 times `digit`.
+fn cert(digit: &str, ends: DateTime<Utc>) -> Cert {
+    let bytes = answer("read-cert-show.full");
+    let mut cert = Body::new(&bytes, MOST)
+        .unwrap()
+        .cert_show()
+        .unwrap()
+        .current
+        .unwrap();
+    cert.pin = factory_read::CertPin::new(&digit.repeat(64)).unwrap();
+    cert.ends = ends;
+    cert
+}
+
+fn pin(digit: &str) -> Pinned {
+    Pinned::take(&cert(digit, now() + TimeDelta::days(90)), now()).unwrap()
+}
+
+fn keys(ids: [&str; 3]) -> Keys {
+    let [watch, console, session] = ids.map(|id| KeyId::new(id).unwrap());
+    Keys {
+        watch,
+        console,
+        session,
+    }
+}
+
+fn road(pins: Vec<Pinned>, ids: [&str; 3]) -> HttpsRoad {
+    HttpsRoad {
+        at: "10.20.30.40:8083".parse().unwrap(),
+        pins,
+        keys: keys(ids),
+        compared: now(),
+    }
+}
+
+const IDS: [&str; 3] = ["0a1b2c30", "0a1b2c31", "0a1b2c32"];
+const OTHERS: [&str; 3] = ["4e4e4e40", "4e4e4e41", "4e4e4e42"];
+
+fn acme() -> Record {
+    Record::https("acme", road(vec![pin("a"), pin("b")], IDS))
+}
+
+fn read(folder: &Path, factory: &str) -> Result<Record, RecordError> {
+    Record::read(folder, factory, now())
+}
+
+#[test]
+fn a_record_is_read_as_it_was_written() {
+    let dir = TestDir::new("factory-read-record");
+    assert_eq!(read(&dir, "acme"), Err(RecordError::Missing));
+    acme().write(&dir, now()).unwrap();
+    assert_eq!(read(&dir, "acme"), Ok(acme()));
+    let file = dir.join("acme.json");
+    let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let ends = "2027-03-27T22:30:00Z";
+    assert_eq!(
+        written,
+        json!({
+            "record": 1,
+            "factory": "acme",
+            "road": "https",
+            "https": {
+                "at": "10.20.30.40:8083",
+                "name": "acme.incus",
+                "pins": [
+                    {"pin": "a".repeat(64), "ends": ends},
+                    {"pin": "b".repeat(64), "ends": ends},
+                ],
+                "keys": {
+                    "watch": "acme.watch.0a1b2c30",
+                    "console": "acme.console.0a1b2c31",
+                    "session": "acme.session.0a1b2c32",
+                },
+                "compared": "2026-12-27T22:30:00Z",
+            },
+        })
+    );
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o644);
+
+    Record::mcp("acme").write(&dir, now()).unwrap();
+    let record = read(&dir, "acme").unwrap();
+    assert_eq!((record.factory(), record.road()), ("acme", &Road::Mcp));
+    let left: Vec<_> = std::fs::read_dir(&*dir).unwrap().collect();
+    assert_eq!(left.len(), 1, "a staged file is left: {left:?}");
+}
+
+/// What the writer is not to write leaves the record as it was.
+#[test]
+fn a_record_that_would_not_read_is_not_written() {
+    let dir = TestDir::new("factory-read-record");
+    acme().write(&dir, now()).unwrap();
+    let mut part = road(vec![pin("a")], IDS);
+    part.compared += TimeDelta::milliseconds(1);
+    let mut nowhere = road(vec![pin("a")], IDS);
+    nowhere.at.set_port(0);
+    for bad in [
+        road(vec![], IDS),
+        road(vec![pin("a"), pin("a")], IDS),
+        road(vec![pin("a"), pin("b"), pin("c")], IDS),
+        road(vec![pin("a")], ["0a1b2c30", "0a1b2c30", "0a1b2c32"]),
+        part,
+        nowhere,
+    ] {
+        let e = Record::https("acme", bad).write(&dir, now()).unwrap_err();
+        assert!(matches!(e, RecordError::Damaged(_)), "{e:?}");
+    }
+    for name in ["", "..", "a/b", "-a", "A", "a.b", &"a".repeat(64)] {
+        assert!(Record::mcp(name).write(&dir, now()).is_err(), "{name:?}");
+        assert!(read(&dir, name).is_err(), "{name:?}");
+    }
+    assert_eq!(read(&dir, "acme"), Ok(acme()));
+    let gone = dir.join("gone");
+    let e = Record::mcp("acme").write(&gone, now()).unwrap_err();
+    assert_eq!(e, RecordError::NotWritten);
+}
+
+/// Every field changed, doubled, left out or of another kind stops the reader.
+#[test]
+fn a_damaged_record_does_not_read() {
+    let dir = TestDir::new("factory-read-record");
+    acme().write(&dir, now()).unwrap();
+    let file = dir.join("acme.json");
+    let good = std::fs::read_to_string(&file).unwrap();
+    let whole: Value = serde_json::from_str(&good).unwrap();
+    let late = "2027-12-29T22:30:00Z";
+    let changes = [
+        ("", json!([1, "acme", "https"])),
+        ("/record", json!(2)),
+        ("/factory", json!("other")),
+        ("/road", json!("http")),
+        ("/road", json!("HTTPS")),
+        ("/road", json!(null)),
+        ("/road", json!({"https": null})),
+        ("/road", json!("mcp")),
+        ("/https", json!(null)),
+        ("/https/at", json!("10.20.30.40")),
+        ("/https/at", json!("factory.example:8083")),
+        ("/https/at", json!("0.0.0.0:8083")),
+        ("/https/at", json!("10.20.30.40:0")),
+        ("/https/at", json!("10.20.30.40:08083")),
+        ("/https/name", json!("other.incus")),
+        ("/https/pins", json!([])),
+        (
+            "/https/pins/0",
+            json!(["a".repeat(64), "2027-03-27T22:30:00Z"]),
+        ),
+        ("/https/pins/0/pin", json!("b".repeat(64))),
+        ("/https/pins/0/pin", json!("A".repeat(64))),
+        ("/https/pins/0/pin", json!("a".repeat(63))),
+        ("/https/pins/0/ends", json!(late)),
+        ("/https/pins/0/ends", json!("2027-03-27")),
+        ("/https/keys/watch", json!("other.watch.0a1b2c30")),
+        ("/https/keys/watch", json!("acme.console.0a1b2c30")),
+        ("/https/keys/watch", json!("../acme.watch.0a1b2c30")),
+        ("/https/keys/watch", json!("acme.watch.0a1b2c31")),
+        ("/https/compared", json!("yesterday")),
+    ];
+    for (at, bad) in changes {
+        let mut record = whole.clone();
+        *record.pointer_mut(at).unwrap() = bad.clone();
+        std::fs::write(&file, record.to_string()).unwrap();
+        let got = read(&dir, "acme");
+        let stops = matches!(got, Err(RecordError::Damaged(_) | RecordError::Mixed(_)));
+        assert!(stops, "{at} {bad}: {got:?}");
+    }
+    for at in [
+        "/record",
+        "/factory",
+        "/road",
+        "/https",
+        "/https/at",
+        "/https/name",
+        "/https/pins",
+        "/https/keys",
+        "/https/compared",
+        "/https/pins/0/pin",
+        "/https/pins/0/ends",
+        "/https/keys/watch",
+        "/https/keys/console",
+        "/https/keys/session",
+    ] {
+        let (parent, field) = at.rsplit_once('/').unwrap();
+        let mut record = whole.clone();
+        let fields = record.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        fields.remove(field).unwrap();
+        std::fs::write(&file, record.to_string()).unwrap();
+        assert!(read(&dir, "acme").is_err(), "without {at}");
+        let fields = record.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        fields.insert(field.to_owned(), whole.pointer(at).unwrap().clone());
+        fields.insert("more".to_owned(), json!(1));
+        std::fs::write(&file, record.to_string()).unwrap();
+        assert!(read(&dir, "acme").is_err(), "with one more beside {at}");
+    }
+    let doubled = good.replacen("\"road\"", "\"road\": \"mcp\", \"road\"", 1);
+    for text in [
+        doubled.as_str(),
+        &good[..good.len() - 3],
+        "",
+        "{}",
+        &format!("{good}{good}"),
+        &(good.clone() + &" ".repeat(17 << 10)),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let got = read(&dir, "acme");
+        assert!(matches!(got, Err(RecordError::Damaged(_))), "{got:?}");
+    }
+    std::fs::write(&file, &good).unwrap();
+    assert_eq!(read(&dir, "acme"), Ok(acme()));
+}
+
+#[test]
+fn a_record_that_others_can_change_does_not_read() {
+    let dir = TestDir::new("factory-read-record");
+    acme().write(&dir, now()).unwrap();
+    let file = dir.join("acme.json");
+    for (mode, reads) in [(0o600, true), (0o444, true), (0o664, false), (0o646, false)] {
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+        let got = read(&dir, "acme");
+        assert_eq!(got.is_ok(), reads, "{mode:o}: {got:?}");
+        assert!(reads || got == Err(RecordError::Open), "{mode:o}");
+    }
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+    std::fs::rename(&file, dir.join("kept")).unwrap();
+    std::os::unix::fs::symlink(dir.join("kept"), &file).unwrap();
+    assert_eq!(read(&dir, "acme"), Err(RecordError::Unreadable));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(read(&dir, "acme"), Err(RecordError::Unreadable));
+}
+
+/// A pin or a key of one factory in the record of another stops both, and
+/// the damaged record of one stops its own reads alone.
+#[test]
+fn two_factories_have_no_pin_and_no_key_in_common() {
+    let dir = TestDir::new("factory-read-record");
+    acme().write(&dir, now()).unwrap();
+    let demo = Record::https("demo", road(vec![pin("c")], OTHERS));
+    demo.write(&dir, now()).unwrap();
+    assert_eq!(
+        (read(&dir, "acme"), read(&dir, "demo")),
+        (Ok(acme()), Ok(demo))
+    );
+
+    for (pins, ids, what) in [
+        (vec![pin("c"), pin("b")], OTHERS, "a pin"),
+        (vec![pin("c")], ["4e4e4e40", "4e4e4e41", IDS[0]], "a key"),
+    ] {
+        let mixed = Record::https("demo", road(pins, ids));
+        let e = Err(RecordError::Mixed(what));
+        assert_eq!(mixed.write(&dir, now()), e);
+        // Written where no other stands, and moved here.
+        let apart = TestDir::new("factory-read-record");
+        mixed.write(&apart, now()).unwrap();
+        std::fs::copy(apart.join("demo.json"), dir.join("demo.json")).unwrap();
+        assert_eq!(read(&dir, "demo"), Err(RecordError::Mixed(what)));
+        assert_eq!(read(&dir, "acme"), Err(RecordError::Mixed(what)));
+    }
+    std::fs::copy(dir.join("acme.json"), dir.join("demo.json")).unwrap();
+    let e = RecordError::Mixed("the factory's name");
+    assert_eq!(read(&dir, "demo"), Err(e));
+    assert_eq!(read(&dir, "acme"), Ok(acme()));
+}
+
+#[test]
+fn a_pin_is_taken_for_a_year_and_a_day_at_most() {
+    let second = TimeDelta::seconds(1);
+    let (long, short) = (TimeDelta::days(366), TimeDelta::days(7));
+    for (left, taken) in [
+        (long, Ok(())),
+        (long + second, Err(NotTaken::TooLong)),
+        (TimeDelta::days(36_500), Err(NotTaken::TooLong)),
+        (short + second, Ok(())),
+        (short, Err(NotTaken::EndsSoon)),
+        (-second, Err(NotTaken::EndsSoon)),
+    ] {
+        let got = Pinned::take(&cert("a", now() + left), now());
+        assert_eq!(got.map(drop), taken, "{left}");
+    }
+}
+
+#[test]
+fn a_comparison_is_good_for_three_days() {
+    let road = road(vec![pin("a")], IDS);
+    let second = TimeDelta::seconds(1);
+    let (days, ahead) = (TimeDelta::days(3), TimeDelta::minutes(5));
+    for (age, good) in [
+        (TimeDelta::zero(), true),
+        (days - second, true),
+        (days, false),
+        (-ahead, true),
+        (-ahead - second, false),
+    ] {
+        assert_eq!(road.is_compared(now() + age), good, "{age}");
+    }
+}
+
+#[test]
+fn a_keys_file_names_its_factory_its_reader_and_its_id() {
+    let id = KeyId::new("0a1b2c3d").unwrap();
+    let names = [Reader::Watch, Reader::Console, Reader::Session].map(|r| r.key_file("acme", &id));
+    let own = ["watch", "console", "session"].map(|w| format!("acme.{w}.0a1b2c3d"));
+    assert_eq!(names, own);
+}

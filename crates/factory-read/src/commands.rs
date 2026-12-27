@@ -126,6 +126,16 @@ impl CertPin {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The hash itself.
+    pub(crate) fn bytes(&self) -> [u8; 32] {
+        let digit = |b: u8| if b > b'9' { b - b'a' + 10 } else { b - b'0' };
+        let mut hash = [0; 32];
+        for (byte, two) in hash.iter_mut().zip(self.0.as_bytes().as_chunks::<2>().0) {
+            *byte = digit(two[0]) << 4 | digit(two[1]);
+        }
+        hash
+    }
 }
 
 impl<'de> Deserialize<'de> for CertPin {

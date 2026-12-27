@@ -174,7 +174,9 @@ struct Members {
 }
 
 /// A value that reads as `T`, or none.
-fn soft<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn soft<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
@@ -224,7 +226,7 @@ impl fmt::Display for Refusal {
             write!(f, " ({word})")?;
         }
         if let Some(ended) = self.ended {
-            write!(f, " ({})", ended.format("%Y-%m-%dT%H:%M:%SZ"))?;
+            write!(f, " ({})", time::text(ended))?;
         }
         write!(f, " [{} {}]", self.status, self.kind.word())
     }

@@ -3,6 +3,7 @@
 
 mod candidates;
 mod hostile;
+mod record;
 mod refusals;
 mod samples;
 mod schemas;
