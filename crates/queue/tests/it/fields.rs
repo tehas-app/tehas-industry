@@ -265,37 +265,40 @@ fn a_cycle_is_said_once_while_it_stands() {
 
 // --- refused links ---
 
-use queue::{REFUSED_HOLD_SECS, Refused};
+use queue::{FieldsPart as Part, REFUSED_HOLD_SECS, Refused};
 
 const NOW: i64 = 1_800_000_000;
 
 #[test]
 fn a_refused_link_is_held_while_nothing_changes() {
     let mut r = Refused::default();
-    assert!(!r.holds(72, 70, "a", NOW));
+    assert!(!r.holds(72, Part::Add(70), "a", NOW));
     assert!(
-        r.refused(72, 70, "a".into(), NOW),
+        r.refused(72, Part::Add(70), "a".into(), NOW),
         "the first refusal is news"
     );
-    assert!(r.holds(72, 70, "a", NOW + 1));
-    assert!(r.holds(72, 70, "a", NOW + REFUSED_HOLD_SECS - 1));
-    assert!(!r.holds(72, 70, "a", NOW + REFUSED_HOLD_SECS));
+    assert!(r.holds(72, Part::Add(70), "a", NOW + 1));
+    assert!(r.holds(72, Part::Add(70), "a", NOW + REFUSED_HOLD_SECS - 1));
+    assert!(!r.holds(72, Part::Add(70), "a", NOW + REFUSED_HOLD_SECS));
     // Only that pair.
-    assert!(!r.holds(72, 71, "a", NOW));
-    assert!(!r.holds(70, 72, "a", NOW));
+    assert!(!r.holds(72, Part::Add(71), "a", NOW));
+    assert!(!r.holds(70, Part::Add(72), "a", NOW));
+    // And only that write: neither its retraction nor the type.
+    assert!(!r.holds(72, Part::Remove(70), "a", NOW));
+    assert!(!r.holds(72, Part::Type, "a", NOW));
 }
 
 #[test]
 fn a_change_to_either_issue_lets_the_link_be_tried_again() {
     let mut r = Refused::default();
-    r.refused(72, 70, "a".into(), NOW);
-    assert!(!r.holds(72, 70, "b", NOW + 1));
+    r.refused(72, Part::Add(70), "a".into(), NOW);
+    assert!(!r.holds(72, Part::Add(70), "b", NOW + 1));
     assert!(
-        r.refused(72, 70, "b".into(), NOW + 1),
+        r.refused(72, Part::Add(70), "b".into(), NOW + 1),
         "refused again after a change is news"
     );
     assert!(
-        !r.refused(72, 70, "b".into(), NOW + 2),
+        !r.refused(72, Part::Add(70), "b".into(), NOW + 2),
         "the same refusal is not news"
     );
 }
@@ -303,18 +306,18 @@ fn a_change_to_either_issue_lets_the_link_be_tried_again() {
 #[test]
 fn a_clock_that_went_back_still_holds() {
     let mut r = Refused::default();
-    r.refused(72, 70, "a".into(), NOW);
-    assert!(r.holds(72, 70, "a", NOW - 600));
+    r.refused(72, Part::Add(70), "a".into(), NOW);
+    assert!(r.holds(72, Part::Add(70), "a", NOW - 600));
 }
 
 #[test]
 fn what_is_not_wanted_or_held_any_more_is_forgotten() {
     let mut r = Refused::default();
-    r.refused(72, 70, "a".into(), NOW);
-    r.refused(73, 70, "a".into(), NOW);
+    r.refused(72, Part::Add(70), "a".into(), NOW);
+    r.refused(73, Part::Add(70), "a".into(), NOW);
     r.forget(|issue, _| issue == 72, NOW + 1);
     assert_eq!(r.len(), 1);
-    assert!(r.holds(72, 70, "a", NOW + 1));
+    assert!(r.holds(72, Part::Add(70), "a", NOW + 1));
     r.forget(|_, _| true, NOW + REFUSED_HOLD_SECS);
     assert!(r.is_empty());
 }

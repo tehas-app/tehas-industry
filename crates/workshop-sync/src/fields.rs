@@ -23,11 +23,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use port_site::{callers::WORKSHOP_SYNC, pass::blocking};
-use queue::{Changes, Fields, FieldsLink, Options, Place, Refused};
+use queue::{Changes, Fields, FieldsLink, FieldsPart as Part, Options, Place, Refused};
 use queue::{State, View};
-use tehas_ports::{
-    AccountKind, Happened, Item, Kind, OpenWork, Outcome, Ref, Refusal, TicketKey, WorkItem,
-};
+use tehas_ports::{AccountKind, Happened, Item, Kind, OpenWork, Outcome, Ref, TicketKey, WorkItem};
 
 use crate::open_work::{self, QUEUE_ACTOR, QueueSite};
 
@@ -238,10 +236,11 @@ pub fn plan(items: &[WorkItem], repo: &str, view: &View, org: &Org) -> Vec<Write
         .collect()
 }
 
-/// What [`Refused`] holds of the link of `issue` to `blocker` (the sync's
-/// read of `repo`): their titles, when each last changed and the links each
-/// has. A refused link is tried again once any of it changes.
-pub fn seen(issue: &WorkItem, blocker: &WorkItem, repo: &str) -> String {
+/// What [`Refused`] holds of a write to `issue` (the sync's read of `repo`),
+/// and of the link's `blocker` when it is one: their titles, when each last
+/// changed and the links each has. A refused write is tried again once any
+/// of it changes.
+pub fn seen(issue: &WorkItem, blocker: Option<&WorkItem>, repo: &str) -> String {
     let one = |i: &WorkItem| {
         format!(
             "{} {} {:?} {:?}",
@@ -251,11 +250,30 @@ pub fn seen(issue: &WorkItem, blocker: &WorkItem, repo: &str) -> String {
             queue::link_numbers(&open_work::links_of(i, repo), repo),
         )
     };
-    format!("{}\n{}", one(issue), one(blocker))
+    std::iter::once(issue)
+        .chain(blocker)
+        .map(one)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// `plan` without the links `refused` holds at `now`, and without a write
-/// left with nothing to do, so a refused link costs no write of the budget
+/// [`seen`] of the write `part` to `issue`; None when the read did not see
+/// one of its tickets.
+fn seen_of(
+    by_number: &BTreeMap<u64, &WorkItem>,
+    issue: u64,
+    part: Part,
+    repo: &str,
+) -> Option<String> {
+    let blocker = match part {
+        Part::Type => None,
+        Part::Add(b) | Part::Remove(b) => Some(*by_number.get(&b)?),
+    };
+    Some(seen(by_number.get(&issue)?, blocker, repo))
+}
+
+/// `plan` without the writes `refused` holds at `now`, and without a ticket
+/// left with nothing to do, so a refused write costs none of the budget
 /// again. `items` are what the plan was made from. Pure.
 pub fn held_back(
     plan: Vec<Write>,
@@ -267,12 +285,14 @@ pub fn held_back(
     let by_number = numbered(items);
     plan.into_iter()
         .filter_map(|mut w| {
-            w.changes.add_blocked_by.retain(|b| {
-                let (Some(i), Some(bl)) = (by_number.get(&w.issue), by_number.get(b)) else {
-                    return true;
-                };
-                !refused.holds(w.issue, *b, &seen(i, bl, repo), now)
-            });
+            let free = |part: Part| {
+                seen_of(&by_number, w.issue, part, repo)
+                    .is_none_or(|s| !refused.holds(w.issue, part, &s, now))
+            };
+            let c = &mut w.changes;
+            c.issue_type = c.issue_type.take().filter(|_| free(Part::Type));
+            c.add_blocked_by.retain(|b| free(Part::Add(*b)));
+            c.remove_blocked_by.retain(|b| free(Part::Remove(*b)));
             (!w.changes.is_empty()).then_some(w)
         })
         .collect()
@@ -283,7 +303,7 @@ pub fn held_back(
 pub struct Report {
     /// The tickets something was written to.
     pub written: Vec<u64>,
-    /// A line for each link GitHub refused that was not held as refused
+    /// A line for each write GitHub refused that was not held as refused
     /// already, and for each link not written because it would close a
     /// cycle that was not said already, to be logged once.
     pub refused: Vec<String>,
@@ -314,10 +334,11 @@ pub fn cost(w: &Write, org: &Org) -> usize {
 
 /// Reads the project's kinds, and writes what `plan` says of `work`,
 /// the sync's answer, as the factory's account. `view` is what the queue's
-/// sync just saw of it. A failed write stops the pass; what was written
-/// stays, and the next pass sees it. A link GitHub refuses for good is kept
-/// in `refused`, one factory's, and not tried again while neither ticket
-/// changes; the pass goes on past it. A link that would close a cycle is
+/// sync just saw of it. A write GitHub refuses for good, a type or a link
+/// put on or taken back, is kept in `refused`, one factory's, and not tried
+/// again while none of its tickets changes; the pass goes on past it. Any
+/// other failure stops the pass; what was written stays, and the next pass
+/// sees it. A link that would close a cycle is
 /// not written, and is said once while the cycle stands. `now` is seconds
 /// since the epoch.
 pub async fn keep(
@@ -345,10 +366,10 @@ pub async fn keep(
         .refused
         .extend(refused.cycles(&cycles).iter().map(|c| cycle_line(c)));
     refused.forget(
-        |issue, blocker| {
+        |issue, part| {
             planned
                 .iter()
-                .any(|w| w.issue == issue && w.changes.add_blocked_by.contains(&blocker))
+                .any(|w| w.issue == issue && w.changes.has(part))
         },
         now,
     );
@@ -360,12 +381,6 @@ pub async fn keep(
         |w| cost(w, &org),
         queue::WRITES_PER_PASS,
     );
-    let by_number = numbered(&items);
-    let seen_of: BTreeMap<(u64, u64), String> = writes
-        .iter()
-        .flat_map(|w| w.changes.add_blocked_by.iter().map(move |b| (w.issue, *b)))
-        .filter_map(|(i, b)| Some(((i, b), seen(by_number.get(&i)?, by_number.get(&b)?, repo))))
-        .collect();
     let types = org.types.clone();
     let done = blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let mut out = Vec::new();
@@ -382,20 +397,14 @@ pub async fn keep(
     })
     .await
     .map_err(|o| open_work::outcome_says("the ticket fields' writes", &o))?;
+    let by_number = numbered(&items);
     for (w, wrote) in done {
         let n = w.issue;
-        for b in wrote.refused_links {
-            let s = seen_of.get(&(n, b)).cloned().unwrap_or_default();
-            if refused.refused(n, b, s, now) {
-                report.refused.push(format!(
-                    "The code host refused the link of #{n} to #{b}; not tried again until #{n} or #{b} changes"
-                ));
+        for part in wrote.refused {
+            let s = seen_of(&by_number, n, part, repo).unwrap_or_default();
+            if refused.refused(n, part, s, now) {
+                report.refused.push(refused_line(n, part));
             }
-        }
-        for b in wrote.kept_links {
-            report.refused.push(format!(
-                "The code host refused retracting the link of #{n} to #{b}; the link of #{n} to #{b} stays"
-            ));
         }
         if wrote.any {
             report.written.push(n);
@@ -407,24 +416,39 @@ pub async fn keep(
     Ok(report)
 }
 
+/// The line that says GitHub refused the write `part` of `#n`.
+fn refused_line(n: u64, part: Part) -> String {
+    match part {
+        Part::Type => {
+            format!("The code host refused the type of #{n}; not tried again until #{n} changes")
+        }
+        Part::Add(b) => format!(
+            "The code host refused the link of #{n} to #{b}; not tried again until #{n} or #{b} changes"
+        ),
+        Part::Remove(b) => format!(
+            "The code host refused retracting the link of #{n} to #{b}; the link stays, and this is not tried again until #{n} or #{b} changes"
+        ),
+    }
+}
+
 /// What [`apply`] did of one write.
 #[derive(Default)]
 struct Wrote {
     any: bool,
-    /// The links GitHub refused for good.
-    refused_links: Vec<u64>,
-    /// The links GitHub refused to retract for good.
-    kept_links: Vec<u64>,
+    /// The writes GitHub refused for good.
+    refused: Vec<Part>,
     /// What stopped the write, which stops the pass.
     failed: Option<Outcome>,
 }
 
-/// Whether `o` refuses the write for good, so trying again changes
-/// nothing: a refusal, or a conflict with what is there.
+/// Whether `o` refuses this one write for good, so trying again changes
+/// nothing and the writes after it may still go: a refusal, a write this
+/// account may not make, or a conflict with what is there. A spent budget, a
+/// lost sign-in, an outage and an answer that does not read are not.
 fn for_good(o: &Outcome) -> bool {
     matches!(
         o,
-        Outcome::Refused(_) | Outcome::Conflict(_) | Outcome::NotFound
+        Outcome::Refused(_) | Outcome::Forbidden | Outcome::Conflict(_) | Outcome::NotFound
     )
 }
 
@@ -433,8 +457,8 @@ fn ticket(n: u64) -> Option<TicketKey> {
 }
 
 /// Writes `w` with `writes`: its kind, the links to add and those to take
-/// back. A refusal of a link for good is noted and the rest goes on;
-/// anything else stops it.
+/// back. A write refused for good is noted and the rest goes on; anything
+/// else stops it.
 fn apply(
     writes: &mut dyn tehas_ports::TicketWrites,
     types: &BTreeMap<String, Kind>,
@@ -444,34 +468,29 @@ fn apply(
     let Some(key) = ticket(w.issue) else {
         return out;
     };
-    if let Some(t) = &w.changes.issue_type
-        && let Some(kind) = types.get(t)
-    {
-        match writes.set_kind(&key, Some(kind)) {
-            Ok(()) => out.any = true,
-            Err(o) => {
-                out.failed = Some(o);
-                return out;
+    let c = &w.changes;
+    let kind = c.issue_type.as_ref().and_then(|t| types.get(t));
+    let parts = kind
+        .map(|_| Part::Type)
+        .into_iter()
+        .chain(c.add_blocked_by.iter().map(|b| Part::Add(*b)))
+        .chain(c.remove_blocked_by.iter().map(|b| Part::Remove(*b)));
+    for part in parts {
+        let did = match part {
+            Part::Type => writes.set_kind(&key, kind),
+            Part::Add(b) | Part::Remove(b) => {
+                let Some(on) = ticket(b).map(Item::Ticket) else {
+                    continue;
+                };
+                match part {
+                    Part::Remove(_) => writes.stop_waiting(&key, &on),
+                    _ => writes.wait_on(&key, &on),
+                }
             }
-        }
-    }
-    for b in &w.changes.add_blocked_by {
-        let Some(on) = ticket(*b) else { continue };
-        match writes.wait_on(&key, &Item::Ticket(on)) {
+        };
+        match did {
             Ok(()) => out.any = true,
-            Err(Outcome::Refused(Refusal::Cycle)) => out.refused_links.push(*b),
-            Err(o) if for_good(&o) => out.refused_links.push(*b),
-            Err(o) => {
-                out.failed = Some(o);
-                return out;
-            }
-        }
-    }
-    for b in &w.changes.remove_blocked_by {
-        let Some(on) = ticket(*b) else { continue };
-        match writes.stop_waiting(&key, &Item::Ticket(on)) {
-            Ok(()) => out.any = true,
-            Err(o) if for_good(&o) => out.kept_links.push(*b),
+            Err(o) if for_good(&o) => out.refused.push(part),
             Err(o) => {
                 out.failed = Some(o);
                 return out;

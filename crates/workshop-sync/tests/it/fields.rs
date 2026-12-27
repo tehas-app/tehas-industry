@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use queue::Refused;
 use queue::{Epic, Item, State, Unnamed, View};
+use queue::{FieldsPart as Part, Refused};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{Item as PortItem, Kind, Refusal, Site, TicketKey, WorkItem, Write};
@@ -286,6 +286,16 @@ impl Pass {
     /// The fields pass over the sync's read now, the read taken through a
     /// site of its own so `faulty` counts the pass's calls alone.
     async fn keep(&self, refused: &mut Refused, now: i64) -> Result<workshop_sync::Report, String> {
+        self.keep_of(&view(), refused, now).await
+    }
+
+    /// [`Self::keep`] with the queue's view given.
+    async fn keep_of(
+        &self,
+        view: &View,
+        refused: &mut Refused,
+        now: i64,
+    ) -> Result<workshop_sync::Report, String> {
         let read = QueueSite {
             site: Arc::new(FakeSite::new(&self.world)),
             me: workshop_sync::open_work::Me::known(),
@@ -294,7 +304,7 @@ impl Pass {
         let (work, _) = open_work::open_work(&read, 0).await.unwrap();
         let site: Arc<dyn Site> = self.faulty.clone();
         let q = QueueSite::new(site);
-        workshop_sync::keep(&q, &work, REPO, &view(), refused, now).await
+        workshop_sync::keep(&q, &work, REPO, view, refused, now).await
     }
 
     /// The fields writes the World holds, in order.
@@ -364,13 +374,102 @@ async fn a_ticket_in_step_writes_nothing() {
 }
 
 #[tokio::test]
-async fn a_refused_write_is_an_error() {
-    let p = Pass::new(&[node(5, "fix: x")], |f| {
-        f.on(Op::Tickets(TicketsOp::SetKind), Fault::Forbidden)
+async fn a_spent_budget_a_lost_sign_in_and_an_outage_end_the_pass() {
+    let spent = Fault::Spent {
+        pool: tehas_ports::Pool::Writes,
+        until: tehas_ports::At::new(NOW + 600),
+    };
+    for (fault, says) in [
+        (spent, "is spent until"),
+        (Fault::SignedOut, "no longer takes"),
+        (Fault::Unreachable, "reach"),
+    ] {
+        // The first ticket's type alone fails: the pass ends all the same.
+        let p = Pass::new(&[node(5, "fix: x"), node(6, "fix: y")], |f| {
+            f.on(Op::Tickets(TicketsOp::SetKind), fault).times(1)
+        });
+        let mut refused = Refused::default();
+        let err = p.keep(&mut refused, NOW).await.unwrap_err();
+        assert!(err.contains("the fields of #5"), "{err}");
+        assert!(err.contains(says), "{err}");
+        assert!(p.writes().is_empty(), "{:?}", p.writes());
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+}
+
+/// A type refused for one ticket, as a 422 or as a denial, is that ticket's
+/// alone: its links and the tickets after it are written, and it is said
+/// once and not tried again until the ticket changes.
+#[tokio::test]
+async fn a_type_refused_for_one_ticket_leaves_the_rest_of_the_pass() {
+    for fault in [Fault::Refused(Refusal::Invalid), Fault::Forbidden] {
+        let mut three = node(3, "chore: y");
+        three["markers"] = json!([{"blocked": [2]}]);
+        let p = Pass::new(&[typed(2), three, node(5, "fix: x")], |f| {
+            f.on(Op::Tickets(TicketsOp::SetKind), fault)
+                .only(PortItem::Ticket(TicketKey::Number(
+                    std::num::NonZeroU64::new(3).unwrap(),
+                )))
+        });
+        let mut refused = Refused::default();
+        let r = p
+            .keep(&mut refused, NOW)
+            .await
+            .expect("one ticket's refusal does not end the pass");
+        assert_eq!(p.writes(), ["wait #3 on #2", "kind #5 Bug"]);
+        assert_eq!(r.written, [3, 5]);
+        assert_eq!(
+            r.refused,
+            ["The code host refused the type of #3; not tried again until #3 changes"]
+        );
+        // The link changed #3, so its type is tried once more, and then not.
+        p.keep(&mut refused, NOW + 120).await.unwrap();
+        let before = p.faulty.requests();
+        let r = p.keep(&mut refused, NOW + 240).await.unwrap();
+        assert!(r.refused.is_empty(), "said again: {r:?}");
+        assert_eq!(tried(&p, before), 0, "tried again");
+        p.world.advance(60);
+        p.world
+            .edit_elsewhere(&p.world.key(3), "Another text.", "acme-owner");
+        let before = p.faulty.requests();
+        p.keep(&mut refused, NOW + 360).await.unwrap();
+        assert_eq!(tried(&p, before), 1);
+    }
+}
+
+/// Retractions the code host refuses for good are said once and not tried
+/// again, so a pass's worth of them on the first tickets leaves the budget
+/// to the ticket after them.
+#[tokio::test]
+async fn refused_retractions_leave_the_budget_to_the_tickets_after_them() {
+    let last = 3 + queue::WRITES_PER_PASS as u64;
+    let mut v = view();
+    let mut issues = vec![typed(2)];
+    for n in 3..last {
+        let mut i = linked_by(Some(actor("bot")), "");
+        i["number"] = json!(n);
+        issues.push(i);
+        v.loose.insert(n, item(n, State::CanStart));
+    }
+    issues.push(node(last, "fix: x"));
+    v.loose.insert(last, item(last, State::CanStart));
+    let p = Pass::new(&issues, |f| {
+        f.on(
+            Op::Tickets(TicketsOp::StopWaiting),
+            Fault::Refused(Refusal::Invalid),
+        )
     });
-    let err = p.keep(&mut Refused::default(), NOW).await.unwrap_err();
-    assert!(err.contains("the fields of #5"), "{err}");
-    assert!(err.contains("does not allow"), "{err}");
+    let mut refused = Refused::default();
+    let r = p.keep_of(&v, &mut refused, NOW).await.unwrap();
+    assert!(r.written.is_empty(), "{r:?}");
+    assert_eq!(r.refused.len(), queue::WRITES_PER_PASS, "{r:?}");
+    assert_eq!(
+        r.refused[0],
+        "The code host refused retracting the link of #3 to #2; the link stays, and this is not tried again until #3 or #2 changes"
+    );
+    let r = p.keep_of(&v, &mut refused, NOW + 120).await.unwrap();
+    assert!(r.refused.is_empty(), "said again: {r:?}");
+    assert_eq!(p.writes(), [format!("kind #{last} Bug")]);
 }
 
 #[test]
@@ -493,8 +592,8 @@ fn a_held_link_costs_no_write_and_a_write_left_empty_goes() {
     let plan = workshop_sync::plan(&issues, REPO, &view(), &Org::default());
     assert_eq!(plan.len(), 1, "{plan:?}");
     let mut refused = Refused::default();
-    let seen = workshop_sync::seen(&issues[1], &issues[0], REPO);
-    refused.refused(3, 2, seen, NOW);
+    let seen = workshop_sync::seen(&issues[1], Some(&issues[0]), REPO);
+    refused.refused(3, Part::Add(2), seen, NOW);
     let held = workshop_sync::held_back(plan.clone(), &issues, REPO, &refused, NOW + 60);
     assert!(held.is_empty(), "{held:?}");
     // Another factory's memory, or none, holds nothing back.
@@ -512,7 +611,12 @@ fn a_held_link_leaves_the_type_and_the_other_links() {
     let org = workshop_sync::org(&[Kind::Task, Kind::Bug, Kind::Feature]);
     let plan = workshop_sync::plan(&issues, REPO, &v, &org);
     let mut refused = Refused::default();
-    refused.refused(8, 2, workshop_sync::seen(&issues[2], &issues[0], REPO), NOW);
+    refused.refused(
+        8,
+        Part::Add(2),
+        workshop_sync::seen(&issues[2], Some(&issues[0]), REPO),
+        NOW,
+    );
     let held = workshop_sync::held_back(plan, &issues, REPO, &refused, NOW);
     let w = held
         .iter()

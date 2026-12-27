@@ -179,28 +179,49 @@ fn option(options: &[String], want: &str) -> Option<String> {
         .cloned()
 }
 
-/// How long a refused "blocked by" link is left alone when nothing about it
-/// changes: a day, so a refusal GitHub has since lifted is tried again.
+/// One write of a ticket's fields: its type, or one of its "blocked by"
+/// links, by the blocker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Part {
+    Type,
+    Add(u64),
+    Remove(u64),
+}
+
+impl Changes {
+    /// Whether these changes make the write `part`.
+    pub fn has(&self, part: Part) -> bool {
+        match part {
+            Part::Type => self.issue_type.is_some(),
+            Part::Add(b) => self.add_blocked_by.contains(&b),
+            Part::Remove(b) => self.remove_blocked_by.contains(&b),
+        }
+    }
+}
+
+/// How long a refused write is left alone when nothing about it changes: a
+/// day, so a refusal GitHub has since lifted is tried again.
 pub const REFUSED_HOLD_SECS: i64 = 24 * 3600;
 
-/// One refused link: what the two issues were when it was refused, and when.
+/// One refused write: what its issues were when it was refused, and when.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Refusal {
     seen: String,
     at: i64,
 }
 
-/// The "blocked by" links GitHub refused for good, one factory's, by issue
-/// and blocker (GitHub answers a link that would make a cycle with a
-/// validation refusal). A refused link is not tried again while both issues
-/// are as they were when it was refused, for [`REFUSED_HOLD_SECS`] at most,
-/// so it is logged once and spends one write, not one each pass. `seen` is
-/// what the caller read of the two issues: their text and their links.
+/// The writes GitHub refused for good, one factory's, by issue and part: a
+/// type, a link and the retraction of one (GitHub answers a link that would
+/// make a cycle with a validation refusal). A refused write is not tried
+/// again while its issues are as they were when it was refused, for
+/// [`REFUSED_HOLD_SECS`] at most, so it is logged once and spends one write,
+/// not one each pass. `seen` is what the caller read of them: their text and
+/// their links.
 ///
 /// Pure: the caller gives the time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Refused {
-    by: std::collections::BTreeMap<(u64, u64), Refusal>,
+    by: std::collections::BTreeMap<(u64, Part), Refusal>,
     /// The links not added because each would close a cycle, by issue and
     /// blocker, with the cycle last said. Nothing is written for them, so
     /// nothing is held back: the link is added once the cycle is gone.
@@ -208,30 +229,30 @@ pub struct Refused {
 }
 
 impl Refused {
-    /// Whether the link of `issue` to `blocker` is left alone at `now`:
-    /// refused before, with the issues seen as `seen` then, within the hold.
-    /// A clock that went back counts as within it.
-    pub fn holds(&self, issue: u64, blocker: u64, seen: &str, now: i64) -> bool {
+    /// Whether the write `part` of `issue` is left alone at `now`: refused
+    /// before, with the issues seen as `seen` then, within the hold. A clock
+    /// that went back counts as within it.
+    pub fn holds(&self, issue: u64, part: Part, seen: &str, now: i64) -> bool {
         self.by
-            .get(&(issue, blocker))
+            .get(&(issue, part))
             .is_some_and(|r| r.seen == seen && now < r.at.saturating_add(REFUSED_HOLD_SECS))
     }
 
-    /// Remembers that GitHub refused the link of `issue` to `blocker` at
-    /// `now`, the issues seen as `seen`. True when this is news: no refusal
-    /// of that link was held, so the caller logs it.
-    pub fn refused(&mut self, issue: u64, blocker: u64, seen: String, now: i64) -> bool {
-        let news = !self.holds(issue, blocker, &seen, now);
-        self.by.insert((issue, blocker), Refusal { seen, at: now });
+    /// Remembers that GitHub refused the write `part` of `issue` at `now`,
+    /// the issues seen as `seen`. True when this is news: no refusal of that
+    /// write was held, so the caller logs it.
+    pub fn refused(&mut self, issue: u64, part: Part, seen: String, now: i64) -> bool {
+        let news = !self.holds(issue, part, &seen, now);
+        self.by.insert((issue, part), Refusal { seen, at: now });
         news
     }
 
-    /// Forgets every refusal no longer held at `now` and every link the
+    /// Forgets every refusal no longer held at `now` and every write the
     /// caller no longer wants, so what is kept stays as small as what is
     /// refused.
-    pub fn forget(&mut self, wanted: impl Fn(u64, u64) -> bool, now: i64) {
-        self.by.retain(|(issue, blocker), r| {
-            wanted(*issue, *blocker) && now < r.at.saturating_add(REFUSED_HOLD_SECS)
+    pub fn forget(&mut self, wanted: impl Fn(u64, Part) -> bool, now: i64) {
+        self.by.retain(|(issue, part), r| {
+            wanted(*issue, *part) && now < r.at.saturating_add(REFUSED_HOLD_SECS)
         });
     }
 
