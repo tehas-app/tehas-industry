@@ -203,7 +203,23 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
     }
 }
 
-/// Write the units, each only when it changed. True when any did.
+/// What [`Layout::units_stale`] says once systemd has read the units, and only
+/// the restarts are left to do.
+pub(crate) const READ: &str = "read\n";
+
+/// [`put`] for a unit, with the file `mark` made before a changed one is
+/// written: a run that ends before systemd has read the unit and its service
+/// runs by it leaves the mark to the next.
+pub(crate) fn put_marked(mark: &Path, at: &Path, text: &str) -> Result<bool, String> {
+    if std::fs::read_to_string(at).is_ok_and(|t| t == text) {
+        return Ok(false);
+    }
+    put(mark, "\n")?;
+    put(at, text)
+}
+
+/// Write the units, each only when it changed. True when any did, and then
+/// [`Layout::units_stale`] stands.
 pub fn write_units(
     l: &Layout,
     settings: &Path,
@@ -211,7 +227,7 @@ pub fn write_units(
 ) -> Result<bool, String> {
     let mut changed = false;
     for (name, text) in units(l, settings, millwright) {
-        changed |= put(&l.units().join(name), &text)?;
+        changed |= put_marked(&l.units_stale(), &l.units().join(name), &text)?;
     }
     Ok(changed)
 }
@@ -250,7 +266,8 @@ pub fn write_fix_files(l: &Layout, fixes: &[Fix]) -> Result<bool, String> {
     if !fixes.contains(&Fix::DockerForward) {
         return Ok(false);
     }
-    put(
+    put_marked(
+        &l.units_stale(),
         &l.units().join("industry-forward.service"),
         &preflight::forward_unit(BRIDGE),
     )

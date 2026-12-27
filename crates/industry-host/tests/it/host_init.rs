@@ -465,12 +465,16 @@ fn settled() -> (testing::TestDir, Layout, Host) {
     (r, l, h)
 }
 
-/// The names in industry's folder that begin as the two marks do, in order.
+/// The names in industry's folder that begin as the three marks do, in order.
 fn marks(l: &Layout) -> Vec<String> {
     let names = std::fs::read_dir(l.gateway_stale().parent().unwrap()).unwrap();
     let mut names: Vec<String> = names
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| n.starts_with("gateway-stale") || n.starts_with("loop-stale"))
+        .filter(|n| {
+            ["gateway-stale", "loop-stale", "units-stale"]
+                .iter()
+                .any(|mark| n.starts_with(mark))
+        })
         .collect();
     names.sort();
     names
@@ -558,10 +562,163 @@ fn a_restart_that_fails_keeps_the_marks_for_the_next_init() {
     }
 }
 
+const RELOAD: &str = "systemctl daemon-reload";
+
+/// The loop's unit as another release wrote it.
+fn an_older_unit(l: &Layout) -> (PathBuf, String) {
+    let at = l.units().join("industry-loop.service");
+    let now = std::fs::read_to_string(&at).unwrap();
+    std::fs::write(&at, format!("{now}# of another release\n")).unwrap();
+    (at, now)
+}
+
+/// Wherever an init that changed a unit ends before its restarts, the next one
+/// has systemd read the units and starts the services again, and the one after
+/// it does neither.
+#[test]
+fn an_init_that_ends_early_leaves_the_restarts_for_its_units_to_the_next() {
+    type Set = fn(&Host, &Layout, bool);
+    let places: [(&str, Set); 6] = [
+        ("systemd does not read the units", |h, _, ends| {
+            h.answer(RELOAD, i32::from(ends), "");
+        }),
+        ("it waits for the deploy key", |h, l, ends| {
+            let there = format!("test -d {}/.git", l.settings().display());
+            h.answer(&there, i32::from(ends), "");
+            h.answer_containing("ls-remote", i32::from(ends), "");
+        }),
+        ("it waits for a secret", |h, _, ends| {
+            h.answer("systemd-creds decrypt", 0, if ends { "" } else { SECRETS });
+        }),
+        ("the names are not written", |h, l, ends| {
+            if ends {
+                std::fs::remove_file(l.caddy_started()).unwrap();
+            }
+            h.answer("systemctl restart caddy", i32::from(ends), "");
+        }),
+        ("a service does not start", |h, _, ends| {
+            h.answer(LOOP_RESTART, i32::from(ends), "");
+        }),
+        ("the settings do not load", |_, l, ends| {
+            let (at, away) = (
+                l.settings().join("industry.toml"),
+                l.settings().join("away"),
+            );
+            let (from, to) = if ends { (at, away) } else { (away, at) };
+            std::fs::rename(from, to).unwrap();
+        }),
+    ];
+    for (place, set) in places {
+        let (_r, l, h) = ready();
+        let mut a = answers();
+        a.names = Some("tehas".to_owned());
+        run(&h, &l, None, Some(a), &mut Never, &mut quiet()).unwrap();
+        assert_eq!(marks(&l), no_marks(), "{place}: before");
+        let (at, now) = an_older_unit(&l);
+        set(&h, &l, true);
+        restarts(&h);
+        let done = run(&h, &l, None, None, &mut Never, &mut quiet());
+        assert!(!matches!(done, Ok(Outcome::Done)), "{place}: {done:?}");
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), now, "{place}");
+        let left = marks(&l);
+        let of_units = left.iter().filter(|mark| mark.starts_with("units-stale"));
+        assert_eq!(of_units.count(), 1, "{place}: {left:?}");
+
+        set(&h, &l, false);
+        restarts(&h);
+        let done = run(&h, &l, None, None, &mut Never, &mut quiet());
+        assert_eq!(done.unwrap(), Outcome::Done, "{place}");
+        // A mark that an init took aside is of units that systemd has read.
+        let read = place == "a service does not start" || h.ran(RELOAD);
+        assert!(read, "{place}: systemd did not read the units again");
+        assert_eq!(restarts(&h), (1, 1), "{place}: the next init");
+        assert_eq!(marks(&l), no_marks(), "{place}");
+
+        run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert!(!h.ran(RELOAD), "{place}: once is enough");
+        assert_eq!(restarts(&h), (0, 0), "{place}: once is enough");
+    }
+}
+
+/// The mark is there before a unit is: where it cannot be made, no unit is
+/// changed, and the next init finds the change still to do.
+#[test]
+fn no_unit_is_changed_without_its_mark() {
+    let (_r, l, h) = settled();
+    let (at, now) = an_older_unit(&l);
+    std::fs::create_dir(l.units_stale()).unwrap();
+    for units_alone in [true, false] {
+        let why = if units_alone {
+            units_only(&h, &l, None, &mut quiet()).unwrap_err()
+        } else {
+            run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap_err()
+        };
+        let why = format!("{why:?}");
+        assert!(why.contains("units-stale: Is a directory"), "{why}");
+        assert_ne!(std::fs::read_to_string(&at).unwrap(), now);
+    }
+}
+
+/// `init --units-only`, which a pull and an upgrade run, restarts nothing and
+/// leaves no mark of its own. Where it ends before systemd has read the units
+/// the next one has them read, once, and the mark stays for the next init, as
+/// one of an init does.
+#[test]
+fn units_only_has_the_units_read_that_an_earlier_run_changed() {
+    let (_r, l, h) = settled();
+    an_older_unit(&l);
+    units_only(&h, &l, None, &mut quiet()).unwrap();
+    assert_eq!(h.count(RELOAD), 1);
+    assert_eq!(marks(&l), no_marks(), "its own");
+
+    an_older_unit(&l);
+    h.answer(RELOAD, 1, "");
+    units_only(&h, &l, None, &mut quiet()).unwrap_err();
+    h.answer(RELOAD, 0, "");
+    for reads in [1, 0] {
+        assert_eq!(restarts(&h), (0, 0));
+        units_only(&h, &l, None, &mut quiet()).unwrap();
+        assert_eq!(h.count(RELOAD), reads);
+        assert_eq!(marks(&l), ["units-stale"]);
+    }
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(restarts(&h), (1, 1));
+    assert_eq!(marks(&l), no_marks());
+}
+
+/// A changed unit of an adapter host restarts it in the next run too, where the
+/// run that changed it did not come to that.
+#[test]
+fn an_adapter_host_is_restarted_for_a_unit_that_an_earlier_run_changed() {
+    let (_r, l, h) = new_host("v9.9.9");
+    run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let units = std::fs::read_dir(l.units()).unwrap();
+    let mut units = units.map(|e| e.unwrap().path());
+    let unit = units
+        .find(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap();
+            name.starts_with("industry-adapter@") && name.ends_with(".service")
+        })
+        .expect("a host's unit");
+    let now = std::fs::read_to_string(&unit).unwrap();
+    std::fs::write(&unit, format!("{now}# of another release\n")).unwrap();
+    h.answer(RELOAD, 1, "");
+    run(&h, &l, Some(OWN), None, &mut Never, &mut quiet()).unwrap_err();
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), now);
+    h.answer(RELOAD, 0, "");
+    let restart = "systemctl try-restart industry-adapter@";
+    for again in [true, false] {
+        h.calls.borrow_mut().clear();
+        run(&h, &l, Some(OWN), None, &mut Never, &mut quiet()).unwrap();
+        assert_eq!(h.count(restart) > 0, again);
+    }
+}
+
 #[test]
 fn a_mark_that_a_killed_init_took_restarts_the_units() {
     for (marked, again) in [
-        (Layout::gateway_stale as fn(&Layout) -> PathBuf, (1, 1)),
+        (Layout::units_stale as fn(&Layout) -> PathBuf, (1, 1)),
+        (Layout::gateway_stale, (1, 1)),
         (Layout::loop_stale, (0, 1)),
     ] {
         let (_r, l, h) = settled();

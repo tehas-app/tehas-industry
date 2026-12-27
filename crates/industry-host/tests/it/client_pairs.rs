@@ -103,6 +103,8 @@ impl World {
             &mut |e| said.push(e.to_owned()),
         )?;
         industry_host::adapter::sync_start(&self.h, &mut hosts, &mut |e| said.push(e.to_owned()));
+        // As the pull does once the hosts are told.
+        let _ = std::fs::remove_file(industry_host::adapter::hosts_stale(&self.l));
         assert_eq!(hosts.failures, Vec::<String>::new());
         Ok(said)
     }
