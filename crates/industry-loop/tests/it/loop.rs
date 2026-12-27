@@ -3219,6 +3219,9 @@ async fn the_loop_replaces_every_limit_of_its_own() {
         "industry: the pool is full",
         "industry: token budget spent",
         "industry: the host's disk is over its hold line",
+        "industry: the host's disk guard has not reported for over five minutes, see systemctl \
+         status industry-disk.timer",
+        "industry: how full the host's disk is could not be read",
     ] {
         let own = by_a_person(0, T + 3600, Some(reason));
         let fake = Fake::default().with("a", with_room(1, &own));
@@ -5789,6 +5792,29 @@ async fn a_stale_hold_holds_every_factory() {
         ),
         "{log:?}"
     );
+    let calls = fake.take();
+    let want = "acme-web: limit set --cycles 0 --plan off --for 90 --reason industry: the host's \
+                disk guard has not reported for over five minutes, see systemctl status \
+                industry-disk.timer";
+    assert_eq!(limits(&calls), [want], "{calls:?}");
+}
+
+/// A disk that could not be read, or a finding that does not read, is told as
+/// that: nobody knows that the disk is over its line.
+#[tokio::test]
+async fn a_hold_for_a_disk_that_is_not_read_does_not_say_that_it_is_full() {
+    let d = dir();
+    let state = d.join("loop");
+    let fake = Fake::default().with("acme-web", machine());
+    let s = settings(4, &[("acme-web", Priority::Normal)]);
+    let mut unread = guard_read(T - 30, 50, true);
+    unread.fs = None;
+    let mut m = Memory::default();
+    tick(&fake, &s, Some(beside(&state, unread)), &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    let want = "acme-web: limit set --cycles 0 --plan off --for 90 --reason industry: how full \
+                the host's disk is could not be read";
+    assert_eq!(limits(&calls), [want], "{calls:?}");
 }
 
 /// No finding at all, as before the guard's first turn, holds nothing.

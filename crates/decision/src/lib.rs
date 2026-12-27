@@ -64,7 +64,7 @@ pub struct Factory {
     /// line, or could not be shown not to be. The factory gets a limit of
     /// 0, so it starts nothing new; what runs keeps running (AGENTS.md rule
     /// 3), since a limit never stops a cycle.
-    pub disk_held: bool,
+    pub disk_held: Option<DiskHold>,
     /// Its work-in-progress cap from `factory.toml`: the most cycles running
     /// and pull requests waiting for review it may have at once. None sets
     /// no cap.
@@ -81,6 +81,18 @@ pub struct Factory {
     /// what it may start counts against the ceiling, so the others get only
     /// the room it leaves.
     pub theirs: Option<Theirs>,
+}
+
+/// Why the host's disk guard holds every factory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskHold {
+    /// The disk is over its hold line.
+    Full,
+    /// The guard has not reported for so long that it may have stopped
+    /// (`provision::disk::STALE_AFTER`), whatever it said last.
+    Silent,
+    /// The disk, or what the guard wrote of it, could not be read.
+    Unread,
 }
 
 /// What a factory may do under a limit industry did not set.
@@ -194,16 +206,16 @@ pub enum Why {
     /// At its token budget: no new cycle, and what runs keeps running
     /// (spec, "Limits, later").
     BudgetSpent,
-    /// The host's disk is over the guard's hold line: a limit of 0, and
-    /// what runs keeps running.
-    DiskHeld,
+    /// The host's disk guard holds every factory: a limit of 0, and what
+    /// runs keeps running.
+    DiskHeld(DiskHold),
     /// Under a limit industry did not set, which stands until it ends.
     NotOurs,
 }
 
 impl Why {
     /// Every one of them.
-    pub const ALL: [Why; 12] = [
+    pub const ALL: [Why; 14] = [
         Why::Down,
         Why::Paused,
         Why::NothingWaiting,
@@ -214,7 +226,9 @@ impl Why {
         Why::Priority,
         Why::PoolFull,
         Why::BudgetSpent,
-        Why::DiskHeld,
+        Why::DiskHeld(DiskHold::Full),
+        Why::DiskHeld(DiskHold::Silent),
+        Why::DiskHeld(DiskHold::Unread),
         Why::NotOurs,
     ];
 
@@ -240,7 +254,7 @@ impl Why {
             Why::Priority => "held for priority",
             Why::PoolFull => "the pool is full",
             Why::BudgetSpent => "token budget spent",
-            Why::DiskHeld => "held by the disk guard",
+            Why::DiskHeld(_) => "held by the disk guard",
             Why::NotOurs => "under a limit industry did not set",
         }
     }
@@ -258,7 +272,15 @@ impl Why {
             Why::Priority => "industry: held for a higher-priority project",
             Why::PoolFull => "industry: the pool is full",
             Why::BudgetSpent => "industry: token budget spent",
-            Why::DiskHeld => "industry: the host's disk is over its hold line",
+            Why::DiskHeld(DiskHold::Full) => "industry: the host's disk is over its hold line",
+            // With no age: tehas takes a limit with another reason for a new one.
+            Why::DiskHeld(DiskHold::Silent) => {
+                "industry: the host's disk guard has not reported for over five minutes, \
+                 see systemctl status industry-disk.timer"
+            }
+            Why::DiskHeld(DiskHold::Unread) => {
+                "industry: how full the host's disk is could not be read"
+            }
             Why::NotOurs => "industry: a limit industry did not set stands",
         }
     }
@@ -301,11 +323,14 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
     let could_use: Vec<u32> = factories
         .iter()
         .map(|f| match &f.report {
-            Some(r) if !r.paused && !f.budget_spent && !f.disk_held && f.theirs.is_none() => r
-                .waiting
-                .min(r.startable)
-                .min(r.room.unwrap_or(u32::MAX))
-                .min(f.wip_room().unwrap_or(u32::MAX)),
+            Some(r)
+                if !r.paused && !f.budget_spent && f.disk_held.is_none() && f.theirs.is_none() =>
+            {
+                r.waiting
+                    .min(r.startable)
+                    .min(r.room.unwrap_or(u32::MAX))
+                    .min(f.wip_room().unwrap_or(u32::MAX))
+            }
             _ => 0,
         })
         .collect();
@@ -360,23 +385,23 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         if wanted_more && others_got {
             s.passed_over = true;
         }
-        let why = match &f.report {
-            None => Why::Down,
+        let why = match (&f.report, f.disk_held) {
+            (None, _) => Why::Down,
             // Nothing below reaches it: the loop sends it no limit.
             _ if f.theirs.is_some() => Why::NotOurs,
             // The host's disk, before anything the factory says: it holds
             // every factory alike, and is what a person must fix first.
-            _ if f.disk_held => Why::DiskHeld,
-            Some(r) if r.paused => Why::Paused,
+            (_, Some(hold)) => Why::DiskHeld(hold),
+            (Some(r), _) if r.paused => Why::Paused,
             _ if f.budget_spent => Why::BudgetSpent,
             // In line and waiting on a person is nothing to start.
-            Some(r) if r.waiting == 0 || r.startable == 0 => Why::NothingWaiting,
-            Some(r) if r.room == Some(0) => Why::AtOwnLimit,
-            Some(_) if f.wip_room() == Some(0) => Why::WipFull,
-            Some(_) if by_waiting_limit[i] => Why::WaitingLimit,
-            Some(_) if !wanted_more => Why::Given,
-            Some(_) if others_got => Why::Priority,
-            Some(_) => Why::PoolFull,
+            (Some(r), _) if r.waiting == 0 || r.startable == 0 => Why::NothingWaiting,
+            (Some(r), _) if r.room == Some(0) => Why::AtOwnLimit,
+            (Some(_), _) if f.wip_room() == Some(0) => Why::WipFull,
+            (Some(_), _) if by_waiting_limit[i] => Why::WaitingLimit,
+            (Some(_), _) if !wanted_more => Why::Given,
+            (Some(_), _) if others_got => Why::Priority,
+            (Some(_), _) => Why::PoolFull,
         };
         // The clock stops while the factory is down, paused, at its own
         // limits, or has nothing waiting.
@@ -406,7 +431,7 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         // and the plan is that limit's.
         let (cycles, plan) = match f.theirs {
             Some(t) => (f.running.saturating_add(t.starts), t.plan),
-            None if f.disk_held => (0, false),
+            None if f.disk_held.is_some() => (0, false),
             None => (f.running.saturating_add(given[i]), true),
         };
         allowances.insert(
@@ -463,7 +488,7 @@ pub enum Place {
         sandboxes: u32,
     },
     /// The host's disk guard holds every factory: nothing new starts.
-    DiskHeld,
+    DiskHeld(DiskHold),
     /// The factory is not one of the pool's.
     NotInPool,
 }
@@ -478,8 +503,8 @@ pub fn place(pool: &Pool, factories: &[Factory], factory: &str) -> Place {
     let Some(f) = factories.iter().find(|f| f.name == factory) else {
         return Place::NotInPool;
     };
-    if f.disk_held {
-        return Place::DiskHeld;
+    if let Some(hold) = f.disk_held {
+        return Place::DiskHeld(hold);
     }
     if taken(factories) < u64::from(pool.ceiling) {
         return Place::Room;

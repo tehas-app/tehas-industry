@@ -30,7 +30,7 @@ use crate::control::{
     Answer, LIMIT_FOR, PERIOD, ReadFrom, Sent, Stands, limit_known, limit_to_send, observe, stands,
     theirs,
 };
-use decision::{Allowance, Seconds, State, Theirs, Why};
+use decision::{Allowance, DiskHold, Seconds, State, Theirs, Why};
 use factory_api::{Limit, RefreshAsk, Status};
 use futures_util::FutureExt as _;
 use futures_util::future::join_all;
@@ -763,7 +763,11 @@ pub async fn tick<B: Backend + Sync>(
             (Some(true), false) => log.push(format!("disk: hold lifted: {}", d.why)),
         }
     }
-    let disk_held = disk.as_ref().is_some_and(|d| d.holding);
+    let disk_held = disk.as_ref().filter(|d| d.holding).map(|d| match &d.fs {
+        _ if d.stale => DiskHold::Silent,
+        Some(_) => DiskHold::Full,
+        None => DiskHold::Unread,
+    });
     memory.disk = disk;
 
     // Decide each pool.
