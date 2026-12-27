@@ -2398,6 +2398,21 @@ fn rows() -> Vec<std::sync::Arc<dyn tehas_ports::Site>> {
     vec![site_of("acme/web"), site_of("acme/industry-settings")]
 }
 
+/// The project the first ask of `sites` gives `remote`, or why it is
+/// refused or asked again.
+async fn origin_asked(
+    sites: Vec<std::sync::Arc<dyn tehas_ports::Site>>,
+    remote: &str,
+) -> Result<String, String> {
+    let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
+    let every = std::time::Duration::from_secs(3600);
+    let say = move |why: &str| say.send(why.to_owned()).unwrap();
+    tokio::select! {
+        named = open_work::project_of_origin_kept(sites, remote, every, say) => named,
+        Some(why) = said.recv() => Err(why),
+    }
+}
+
 /// The settings clone's origin is read back by the sites, which alone
 /// know their hosts' remotes, and the first that names it gives the
 /// project: here the second row. The line `git remote get-url` prints,
@@ -2410,15 +2425,13 @@ async fn the_origin_is_the_project_a_site_reads_back() {
         " https://fake.test/acme/industry-settings.git ",
     ] {
         assert_eq!(
-            open_work::project_of_origin(rows(), remote)
-                .await
-                .as_deref(),
+            origin_asked(rows(), remote).await.as_deref(),
             Ok("acme/industry-settings"),
             "{remote:?}"
         );
     }
     assert_eq!(
-        open_work::project_of_origin(rows(), "https://fake.test/acme/web.git")
+        origin_asked(rows(), "https://fake.test/acme/web.git")
             .await
             .as_deref(),
         Ok("acme/web")
@@ -2437,14 +2450,12 @@ async fn an_origin_no_site_names_a_project_of_is_refused() {
         "/srv/git/settings.git",
         "",
     ] {
-        let why = open_work::project_of_origin(rows(), remote)
-            .await
-            .expect_err(remote);
+        let why = origin_asked(rows(), remote).await.expect_err(remote);
         assert!(why.contains("origin"), "{remote:?}: {why}");
         assert!(!why.contains("secret-word"), "{why}");
         assert!(!why.contains("GitHub"), "{why}");
     }
-    let why = open_work::project_of_origin(Vec::new(), "https://fake.test/acme/web.git")
+    let why = origin_asked(Vec::new(), "https://fake.test/acme/web.git")
         .await
         .expect_err("no site");
     assert!(why.contains("origin"), "{why}");
