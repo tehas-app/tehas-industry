@@ -5256,7 +5256,7 @@ before its release, and a later patch is newer.
 | A comment or a "To the top" no longer ends a press of the same person that is half done: the same press again finishes it, within 30 minutes of the first | behaviour | People on the ticket page and in Obeya (tehas-app/tehas-industry#3298) |
 | The gateway takes the label off whose name has a slash inside, for `adapter` and `person` in version 2; it answered `400` with `protocol` | behaviour | Factories behind the gateway (tehas-app/tehas-factory#5752) |
 | `industry om intake` writes a draft again only once a write whose answer was lost can no longer land: 120 s and then the settle time that the adapter's entry names, 60 s for GitHub's. Until then it says until when it waits and exits 1. It looks for an elevation among the comments of its issue before it writes one again | behaviour, exit status, log line | Operators, and scripts that run `om intake` |
-| Millwright goes by a comment of its own account or of the factory's bot only in the words that account wrote. Where another account may have edited one that says how an issue stopped, or that it was started, millwright starts nothing on that issue by itself; it may ask a person, and a person's `tehas:ready` starts it | behaviour | People on an issue that waits |
+| Millwright goes by a comment of its own account or of the factory's bot only in the words that account wrote. Where an account that may not start an issue may have edited one that says how the issue stopped, or that it was started, millwright starts nothing on that issue by itself; it may ask a person, and a person's `tehas:ready` starts it | behaviour | People on an issue that waits |
 
 No `factory-api` item and no name of the surface changes.
 

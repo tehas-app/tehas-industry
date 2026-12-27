@@ -3306,11 +3306,11 @@ Off until the settings' `industry.toml` has `[millwright]` (see
 `journalctl -u industry-millwright` shows each run: one line per factory, how
 many issues waited, what the model was given and decided, and why the others
 were skipped. Of the comments of its own account and of the factory's bot it
-goes by the words that account wrote. Where another account may have edited one
-that says how an issue stopped, or that it was started, millwright starts
-nothing on that issue by itself: a person's `tehas:ready` does. The first run
-reads every issue and comment of the repository into the tickets index; later
-runs read only what changed.
+goes by the words that account wrote. Where an account that may not start an
+issue may have edited one that says how the issue stopped, or that it was
+started, millwright starts nothing on that issue by itself: a person's
+`tehas:ready` does. The first run reads every issue and comment of the
+repository into the tickets index; later runs read only what changed.
 
 ## Workshop
 
