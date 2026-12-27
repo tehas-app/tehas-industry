@@ -110,9 +110,16 @@ pub struct TicketComment {
     /// The author's login, folded.
     pub author: String,
     pub created_at: String,
+    /// When an account other than its writer, or nobody named, last edited
+    /// it; else when it was written. Where the two times differ the park's
+    /// sig is not kept ([`Index::open`]).
     pub updated_at: String,
     pub body: String,
-    /// The sig of the factory's park it carries, if any.
+    /// The sig of the factory's park it carries, if any. Empty, a park with
+    /// no sig, where another account than its writer edited the comment, or
+    /// may have: GitHub's feed names no editor, so there any edit empties
+    /// it, the bot's own too. An edit in the second of the writing is not
+    /// seen.
     pub park_sig: Option<String>,
     /// The word of millwright's decision it carries, if any.
     pub decision: Option<String>,
@@ -196,16 +203,22 @@ fn reason(r: &CloseReason) -> &'static str {
 
 impl TicketComment {
     /// Comment `c` of item `number`, its park and decision read from its
-    /// markers.
+    /// markers. The park counts only as its writer left it.
     pub fn of(number: u64, c: &Comment) -> TicketComment {
+        let past_its_writer = facts::edited_past_its_writer(c);
         TicketComment {
             number,
             id: c.id.as_str().to_owned(),
             author: facts::login(c.author.as_ref()),
             created_at: iso(c.created),
-            updated_at: iso(c.edited.unwrap_or(c.created)),
+            updated_at: iso(if past_its_writer {
+                c.edited.unwrap_or(c.created)
+            } else {
+                c.created
+            }),
             body: c.body.clone(),
-            park_sig: marker::park_sig(&c.markers, number),
+            park_sig: marker::park_sig(&c.markers, number)
+                .map(|sig| if past_its_writer { String::new() } else { sig }),
             decision: marker::decision(&c.markers, number).map(|a| a.word().to_owned()),
             author_kind: kind_word(c.author.as_ref().map(|a| a.kind)).to_owned(),
             author_id: c
@@ -309,7 +322,10 @@ fn cut(s: &str, max: usize) -> String {
 
 impl Index {
     /// The index at `path`, made or opened. An index below the version
-    /// is emptied first: what it held is read again from the site.
+    /// is emptied first: what it held is read again from the site. A row
+    /// whose comment another account may have edited keeps its park and not
+    /// the park's sig, whichever industry wrote the row. An edit in the
+    /// second of the writing leaves the two times equal and is not seen.
     pub fn open(path: &Path) -> Result<Index, String> {
         let mut db = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let version: i64 = db
@@ -324,6 +340,12 @@ impl Index {
             tx.commit().map_err(sqlerr)?;
         }
         db.execute_batch(SCHEMA).map_err(sqlerr)?;
+        db.execute(
+            "UPDATE comments SET park_sig = ''
+             WHERE park_sig > '' AND updated_at != created_at",
+            [],
+        )
+        .map_err(sqlerr)?;
         let index = Index { db };
         index
             .db
@@ -566,7 +588,8 @@ impl Index {
         let issue = stored(issue, "number", &name)?;
         let found = |n: i64| unsigned(n, "number", format_args!("a precedent of {name}"));
         let mut numbers: Vec<(u64, &'static str)> = Vec::new();
-        if let Some(sig) = sig {
+        // An empty sig is a park whose words do not count: none is like it.
+        if let Some(sig) = sig.filter(|s| !s.is_empty()) {
             let mut stmt = self
                 .db
                 .prepare(

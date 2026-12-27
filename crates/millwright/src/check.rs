@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::comment::{defuse, norm};
-use crate::facts::{Facts, NO_PARK_KEY, NO_PARK_OPTIONS, NO_PARK_REFINE_OPTIONS, REFINE};
+use crate::facts::{
+    Facts, NO_PARK_KEY, NO_PARK_OPTIONS, NO_PARK_REFINE_OPTIONS, NO_PARK_UNCOUNTED_OPTIONS, REFINE,
+};
 use crate::marker::Action;
 
 pub const WHY_MAX: usize = 1500;
@@ -139,6 +141,8 @@ pub fn script_ask(f: &Facts) -> Option<Decision> {
     let q = f.script_question.clone()?;
     let options = if f.approval == REFINE {
         &NO_PARK_REFINE_OPTIONS
+    } else if f.uncounted {
+        &NO_PARK_UNCOUNTED_OPTIONS
     } else {
         &NO_PARK_OPTIONS
     };
