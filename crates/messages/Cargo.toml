@@ -1,0 +1,16 @@
+[package]
+name = "messages"
+version = "0.1.0"
+description = "The message rules: what one part of an industry may say to another, and what became of what it asked"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+queue = { path = "../queue" }
+redact = { path = "../redact" }
+tehas-ports.workspace = true
+
+[lints]
+workspace = true
