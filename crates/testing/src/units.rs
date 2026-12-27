@@ -353,7 +353,7 @@ pub fn lacks_sandbox(run: &Path, user: &str) -> Result<Option<String>, String> {
 /// ask 192.0.2.1, which is set aside for examples. Nothing is sent. The annexes'
 /// port answers the bridge's address, and a caller from this one is that where the
 /// settings name it.
-pub fn address() -> Option<Ipv4Addr> {
+pub fn own_address() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:9").ok()?;
     match socket.local_addr().ok()?.ip() {

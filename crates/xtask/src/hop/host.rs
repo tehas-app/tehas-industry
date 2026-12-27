@@ -18,14 +18,13 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use testing::units::{signal, until_said};
-use testing::{Port, fake_mcp};
+use testing::{Port, fake_mcp, signal, until_said};
 
 use super::browser::Browser;
 use super::units::{self, Units};
 use super::{copy, read, unpack};
 
-pub(super) use testing::units::WITHIN;
+pub(super) use testing::WITHIN;
 
 /// The loop's file of what it holds of each pool and factory.
 pub(super) const LOOP: &str = "loop.json";

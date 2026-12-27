@@ -47,7 +47,7 @@ pub struct Session {
 impl Session {
     pub fn new() -> Session {
         let run = testing::TestDir::new("session");
-        let words = testing::units::sandboxed(&run, workshop::PROGRAM_USER).unwrap();
+        let words = testing::sandboxed(&run, workshop::PROGRAM_USER).unwrap();
         Session {
             home: testing::TestDir::new("workshop-home"),
             run,
@@ -110,13 +110,13 @@ fn the_interface_s_program() -> ExitCode {
 }
 
 /// Whether this machine lacks the sandbox in which a test starts the workshop as a
-/// host does ([`testing::units`]), so that the test that asks is not run. It says so
+/// host does ([`testing::Units`]), so that the test that asks is not run. It says so
 /// loudly, and `MW_REQUIRE_SANDBOX=1` makes it a failure.
 pub fn no_sandbox() -> bool {
     static LACKS: OnceLock<Option<String>> = OnceLock::new();
     not_run(LACKS.get_or_init(|| {
         let run = testing::TestDir::new("sandbox");
-        testing::units::lacks_sandbox(&run, workshop::PROGRAM_USER).unwrap_or_else(Some)
+        testing::lacks_sandbox(&run, workshop::PROGRAM_USER).unwrap_or_else(Some)
     }))
 }
 
@@ -126,7 +126,7 @@ pub fn no_sandbox() -> bool {
 pub fn no_sandbox_or_address() -> bool {
     static LACKS: OnceLock<Option<String>> = OnceLock::new();
     let lacks = LACKS.get_or_init(|| {
-        let Some(ip) = testing::units::address() else {
+        let Some(ip) = testing::own_address() else {
             return Some("it has no address but loopback for the annexes' port".to_owned());
         };
         let at = SocketAddr::from((ip, 80));

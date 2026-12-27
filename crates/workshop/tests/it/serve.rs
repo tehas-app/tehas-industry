@@ -4,7 +4,7 @@
 //! the seam's sockets: the hidden `--adapter-rows` names the rows file the
 //! test host wrote, as the millwright's child runs do.
 //!
-//! It starts as on a host ([`testing::units`]): with the sockets that systemd
+//! It starts as on a host ([`testing::Units`]): with the sockets that systemd
 //! hands over, and with the Interface's program at the people's address. What is
 //! about a start without them says so by its starter,
 //! [`Setup::serve_without_sockets`]. A refusal of the arguments (64) comes before a
@@ -34,8 +34,7 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStderr};
 
-use testing::fake_mcp;
-use testing::units::{ANSWERS, AS_ROOT, Sockets, Units};
+use testing::{ANSWERS, AS_ROOT, Sockets, Units, fake_mcp};
 
 use crate::ports_fake;
 use crate::program::{no_sandbox, no_sandbox_or_address};
@@ -226,7 +225,7 @@ fn setup(mcp_url: &str) -> Setup {
 /// first.
 fn setup_with_door(mcp_url: &str) -> Setup {
     let mut s = setup(mcp_url);
-    let ip = testing::units::address().unwrap();
+    let ip = testing::own_address().unwrap();
     bridge_at(&s, &ip.to_string());
     s.door = Port::hold_at(ip);
     s
@@ -602,7 +601,7 @@ impl Setup {
     }
 
     /// `command` as systemd starts it on a host, with every socket of the workshop's
-    /// units, in the sandbox of [`testing::units`]. The caller asks [`no_sandbox`]
+    /// units, in the sandbox of [`testing::Units`]. The caller asks [`no_sandbox`]
     /// first.
     async fn handed(&self, secrets: &Path) -> tokio::process::Command {
         self.handed_as(secrets, &AS_ROOT).await

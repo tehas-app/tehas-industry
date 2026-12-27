@@ -1,6 +1,6 @@
 //! What stands round this tree's workshop on a host, for the hops from 2.1 and
 //! 2.2: the sockets that systemd hands over and the Interface's program, as
-//! [`testing::units`] makes them for the workshop's own tests too. Here is what
+//! [`testing::Units`] makes them for the workshop's own tests too. Here is what
 //! the made-up host of a hop has to say to that:
 //! - The annexes' port answers the bridge's address, `[gateway] listen`. In the hop
 //!   from 2.2 that is an address of this computer ([`address`]) for this tree's
@@ -17,16 +17,16 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use testing::units::{ANSWERS, AS_ROOT, Sockets, lacks_sandbox};
+use testing::{ANSWERS, AS_ROOT, Sockets, lacks_sandbox};
 use tokio::process::Child;
 
 use super::host::{Host, NOWHERE, Programs};
 
-pub(super) use testing::units::address;
+pub(super) use testing::own_address as address;
 
 /// The sockets of a host and the Interface's program beside them.
 pub(super) struct Units {
-    units: testing::units::Units,
+    units: testing::Units,
     /// The settings' file as the workshop's sandbox has it, where it is another
     /// there: the file, its copy, and what was written into that.
     settings: Option<(PathBuf, PathBuf, String)>,
@@ -45,8 +45,7 @@ impl Units {
             people: host.port.at(),
             annexes: host.door.at(),
         };
-        let units =
-            testing::units::Units::new(run.clone(), &of, |program| host.command(program)).await?;
+        let units = testing::Units::new(run.clone(), &of, |program| host.command(program)).await?;
         let settings = match host.address {
             Some(ip) => {
                 let file = host.settings().join(settings::INDUSTRY_FILE);
