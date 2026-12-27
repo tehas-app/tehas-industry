@@ -14,7 +14,7 @@ use provision::{Fault, Op, Refusal, Times};
 use service_containers::names;
 use service_containers::workshop::{
     Alone, Mill, PROGRAM, PROGRAM_USER, SECRETS, ServedBy, Stop, alone, annexes_led_past,
-    annexes_unheard, nobody_answers, people_wait, program_units, workshop_is_down,
+    annexes_unheard, nobody_answers, people_wait, program_units,
 };
 use sha2::Digest as _;
 

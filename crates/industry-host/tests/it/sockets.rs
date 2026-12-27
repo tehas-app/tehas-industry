@@ -16,6 +16,9 @@ use crate::host_settings::answers;
 const ON: Target = Target::Service(Service::Workshop);
 const HANDS_OVER: &str = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
 
+/// Sets what the workshop's container is and says.
+type Set = fn(&FakeMachines);
+
 /// A host with names and a [workshop].
 fn with_workshop() -> (testing::TestDir, Layout, Host) {
     let (r, l, h) = ready();
@@ -131,7 +134,7 @@ fn a_release_in_place_that_cannot_be_read_stops_the_upgrade() {
 #[test]
 fn an_upgrade_that_gets_no_answer_of_the_sockets_stops() {
     let refused = || Fault::Refused(Refusal::Invalid, Said::new("no\nanswer"));
-    let faults: [fn(&FakeMachines); 5] = [
+    let faults: [Set; 5] = [
         |port| asked(port, Ended::Signal, ""),
         |port| asked(port, Ended::Exit(1), "Error: no answer"),
         |port| asked(port, Ended::Exit(127), ""),
@@ -234,7 +237,7 @@ fn init(l: &Layout, h: &Host) -> (Result<Outcome, Stop>, Vec<String>, bool) {
 /// same, and does not end well. The settings' own project is the one it asks.
 #[test]
 fn init_writes_no_names_for_a_workshop_without_its_sockets() {
-    let cases: [(fn(&FakeMachines), &str); 3] = [
+    let cases: [(Set, &str); 3] = [
         (unhandled, "run sudo industry workshop create"),
         (
             |port| asked(port, Ended::Signal, ""),
@@ -276,7 +279,7 @@ fn init_writes_no_names_for_a_workshop_without_its_sockets() {
 /// has no container yet.
 #[test]
 fn init_writes_the_names_of_a_new_host_and_of_a_whole_one() {
-    let sets: [fn(&FakeMachines); 2] = [handed, |port| {
+    let sets: [Set; 2] = [handed, |port| {
         port.machine(&ON, Presence::Missing);
     }];
     for set in sets {
