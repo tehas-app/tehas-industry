@@ -36,6 +36,8 @@ const MILLS: &str = "/etc/systemd/system/industry-workshop.service.d/mills.conf"
 const WAITS_FILE: &str = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
 /// The record of a whole run.
 const APPLIED: &str = "/var/lib/industry-workshop.applied";
+/// The workshop's program, as the container has it.
+const SHOPS: &str = "/usr/local/bin/industry-workshop";
 const PEOPLE: &str = "industry-interface.socket";
 const SERVICE: &str = "industry-interface.service";
 const WORKSHOP: &str = "industry-workshop.service";
@@ -773,6 +775,15 @@ fn cut_from(w: &World, start: State, what: &str, to: ServedBy, changed: bool) {
     done.unwrap_or_else(|e| panic!("{what}: {e}"));
     is_whole(&whole, to, what);
     assert!(cuts.len() > 30, "{what}: only {} cuts", cuts.len());
+    let same = |a: &State, b: &State, path: &str| {
+        let path = GuestPath::new(path).unwrap();
+        a.files.get(&path) == b.files.get(&path)
+    };
+    assert_eq!(
+        same(&whole, &start, SHOPS),
+        !changed && start.there,
+        "{what}"
+    );
     let other = match to {
         ServedBy::Program => ServedBy::Workshop,
         ServedBy::Workshop => ServedBy::Program,
@@ -785,6 +796,10 @@ fn cut_from(w: &World, start: State, what: &str, to: ServedBy, changed: bool) {
         // Some steps may fail and the run goes on: then it is whole.
         let (done, _) = runs(&mut at, w, to, Some(cut));
         holds(&at, w, to, &what);
+        assert!(
+            same(&at, &start, SHOPS) || !at.has(APPLIED) || !same(&at, &start, APPLIED),
+            "{what}: the record of the run before stands beside another program"
+        );
         if done.is_ok() {
             is_whole(&at, to, &what);
         }
