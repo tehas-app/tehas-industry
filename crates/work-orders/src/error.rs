@@ -7,6 +7,7 @@ use rusqlite::ErrorCode;
 use tehas_ports::WorkOrderId;
 
 use crate::id::Prefix;
+use crate::rules::State;
 
 /// Why the store did not do what it was asked. Nothing was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,29 @@ pub enum Error {
         /// The work orders that hold such an object.
         work_orders: Vec<WorkOrderId>,
     },
+    /// Another work order holds the object.
+    HeldBy {
+        /// That work order.
+        holder: WorkOrderId,
+    },
+    /// No work order holds the object.
+    NotHeld {
+        /// The object's key.
+        display_key: String,
+    },
+    /// The object defined this work order, and stays with it.
+    OriginStays(WorkOrderId),
+    /// The work order's state does not allow it.
+    State {
+        /// The work order.
+        id: WorkOrderId,
+        /// Its state.
+        is: State,
+    },
+    /// The first work order has the second one above or below it already.
+    Related(WorkOrderId, WorkOrderId),
+    /// The work order cannot be its own parent.
+    Itself(WorkOrderId),
     /// A value that cannot be kept, by its name.
     BadValue(&'static str),
     /// The system gave no random bytes for an id.
@@ -102,6 +126,23 @@ impl fmt::Display for Error {
                 work_orders
                     .iter()
                     .try_for_each(|id| write!(f, " {}", id.as_str()))
+            }
+            Error::HeldBy { holder } => {
+                write!(f, "the work order {} holds the object", holder.as_str())
+            }
+            Error::NotHeld { display_key } => write!(f, "no work order holds {display_key}"),
+            Error::OriginStays(id) => {
+                write!(f, "the object defined the work order {}", id.as_str())
+            }
+            Error::State { id, is } => write!(f, "the work order {} is {is}", id.as_str()),
+            Error::Related(id, other) => write!(
+                f,
+                "the work orders {} and {} are parent and part already",
+                id.as_str(),
+                other.as_str()
+            ),
+            Error::Itself(id) => {
+                write!(f, "the work order {} cannot be its own parent", id.as_str())
             }
             Error::BadValue(what) => write!(f, "not a valid {what}"),
             Error::NoRandom => f.write_str("the system gave no random bytes"),

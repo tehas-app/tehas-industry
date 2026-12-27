@@ -1,6 +1,7 @@
 //! The store of work orders. Each write is one transaction that takes the
 //! lock before it reads, so two programs never decide on the same past.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -9,14 +10,18 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior};
 use rusqlite::{named_params, params};
+use serde::Serialize;
 use serde_json::json;
 use tehas_ports::{At, NotValid, StableId, WorkOrderId};
 
 use crate::error::{Error, Stop};
 use crate::id::{Name, Prefix, Short, new_id, secs};
 use crate::remote::{HeldRef, RemoteRef, Role, Site};
-use crate::rules::{Relation, State};
+use crate::rules::{OnSet, Relation, State};
 use crate::schema;
+
+/// The longest detail of a line, in bytes of JSON.
+const MAX_DETAIL: usize = 16 * 1024;
 
 /// One work order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +76,27 @@ pub struct Resolved {
     pub redirected_from: Option<WorkOrderId>,
 }
 
+/// What adding a reference did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Linked {
+    /// The work order holds one more object.
+    New,
+    /// It held the object already.
+    Already,
+}
+
+/// What [`Store::append`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Appended {
+    /// The log has a new line.
+    New,
+    /// A line with this key was there, and stays as it is.
+    Repeat {
+        /// Whether it says the same of the same work order.
+        same: bool,
+    },
+}
+
 /// A line of a work order's log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -111,7 +137,8 @@ impl Store {
 
     /// The work order of the object `origin`: the one that holds it, or a
     /// new one. A known object takes the key, page and time of this read,
-    /// unless the store has a later one.
+    /// unless the store has a later one, and its work order takes the type the
+    /// read gave, unless a person set one.
     pub fn mint(&mut self, origin: &RemoteRef, typed: &Typed, at: At) -> Result<Minted, Error> {
         check(origin)?;
         full(&typed.name, "type")?;
@@ -121,6 +148,9 @@ impl Store {
                 return Ok(Minted::New(make(tx, origin, typed, at)?));
             };
             let key = refresh(tx, &held, origin, secs)?;
+            if held.role == Role::Origin && secs >= held.verified_at {
+                retype(tx, &held.work_order, typed, secs)?;
+            }
             Ok(Minted::Known {
                 twin: twin(tx, origin, &key, &held.work_order)?,
                 work_order: known(tx, &held.work_order)?,
@@ -184,6 +214,225 @@ impl Store {
         })
     }
 
+    /// The types that work orders have, whatever their state.
+    pub fn types_in_use(&self) -> Result<BTreeSet<String>, Error> {
+        self.read(|db| {
+            let types = all(db, "SELECT DISTINCT type FROM work_orders", [], |r| {
+                r.get("type")
+            })?;
+            Ok(types.into_iter().collect())
+        })
+    }
+
+    /// Adds an object to a work order. It never makes the object an origin,
+    /// and never takes it from another work order.
+    pub fn link(&mut self, id: &WorkOrderId, remote: &RemoteRef, at: At) -> Result<Linked, Error> {
+        check(remote)?;
+        let at = secs(at)?;
+        self.write(|tx| {
+            known(tx, id)?;
+            if let Some(held) = find(tx, remote)? {
+                only_of(&held, id)?;
+                refresh(tx, &held, remote, at)?;
+                return Ok(Linked::Already);
+            }
+            add_ref(tx, id, Role::Linked, remote, at)?;
+            let detail = json!({ "object": object(remote) });
+            write_line(tx, id, at, "linked", &detail)?;
+            Ok(Linked::New)
+        })
+    }
+
+    /// Moves a linked object to another work order, as the person `by` said.
+    pub fn move_ref(
+        &mut self,
+        remote: &RemoteRef,
+        to: &WorkOrderId,
+        by: &str,
+        at: At,
+    ) -> Result<(), Error> {
+        check(remote)?;
+        full(by, "person")?;
+        let at = secs(at)?;
+        self.write(|tx| {
+            known(tx, to)?;
+            let held = find(tx, remote)?.ok_or_else(|| not_held(remote))?;
+            let from = held.work_order;
+            if from == *to {
+                return Ok(());
+            }
+            if held.role == Role::Origin {
+                return Err(Error::OriginStays(from).into());
+            }
+            tx.execute(
+                "UPDATE work_order_refs SET work_order = ?1 WHERE id = ?2",
+                params![to.as_str(), held.row],
+            )?;
+            let detail = json!({
+                "object": object(remote), "from": from.as_str(), "to": to.as_str(), "by": by,
+            });
+            write_line(tx, &from, at, "ref-moved", &detail)?;
+            write_line(tx, to, at, "ref-moved", &detail)
+        })
+    }
+
+    /// Says that the object `old` is `new` now, for a site that gives a moved
+    /// item another id and another key. The work order of `old` keeps it, and
+    /// holds `new` in its place: `new` is the origin if `old` was. Asked
+    /// again, it changes nothing. An object that has a work order already is
+    /// left there, since only a person can say that two are one.
+    pub fn follow(
+        &mut self,
+        old: &RemoteRef,
+        new: &RemoteRef,
+        by: &str,
+        at: At,
+    ) -> Result<Linked, Error> {
+        check(old)?;
+        check(new)?;
+        full(by, "person")?;
+        let at = secs(at)?;
+        self.write(|tx| {
+            let held = find(tx, old)?.ok_or_else(|| not_held(old))?;
+            let id = &held.work_order;
+            if let Some(there) = find(tx, new)? {
+                only_of(&there, id)?;
+                return Ok(Linked::Already);
+            }
+            tx.execute(
+                "UPDATE work_order_refs SET role = ?1 WHERE id = ?2",
+                params![Role::Linked.as_str(), held.row],
+            )?;
+            add_ref(tx, id, held.role, new, at)?;
+            let detail = json!({ "from": object(old), "to": object(new), "by": by });
+            write_line(tx, id, at, "moved", &detail)?;
+            Ok(Linked::New)
+        })
+    }
+
+    /// Sets the type, as the person `by` said. No read changes it after that.
+    pub fn set_type(
+        &mut self,
+        id: &WorkOrderId,
+        type_name: &str,
+        by: &str,
+        at: At,
+    ) -> Result<(), Error> {
+        full(type_name, "type")?;
+        full(by, "person")?;
+        let at = secs(at)?;
+        self.write(|tx| {
+            let was = known(tx, id)?;
+            if was.type_name == type_name && was.type_set_by.is_some() {
+                return Ok(());
+            }
+            tx.execute(
+                "UPDATE work_orders SET type = ?1, type_set_by = ?2 WHERE id = ?3",
+                [type_name, by, id.as_str()],
+            )?;
+            let detail = json!({ "from": was.type_name, "to": type_name, "by": by });
+            write_line(tx, id, at, "type-set", &detail)
+        })
+    }
+
+    /// Opens, closes or gives up a work order. `merged` and `split` are never
+    /// set this way.
+    pub fn set_state(
+        &mut self,
+        id: &WorkOrderId,
+        to: State,
+        by: &str,
+        at: At,
+    ) -> Result<(), Error> {
+        full(by, "person")?;
+        let at = secs(at)?;
+        self.write(|tx| {
+            let is = known(tx, id)?.state;
+            match is.on_set(to) {
+                OnSet::Stays => return Ok(()),
+                OnSet::Refused => return Err(Error::State { id: id.clone(), is }.into()),
+                OnSet::Changes => {}
+            }
+            tx.execute(
+                "UPDATE work_orders SET state = ?1 WHERE id = ?2",
+                [to.as_str(), id.as_str()],
+            )?;
+            let detail = json!({ "from": is.as_str(), "to": to.as_str(), "by": by });
+            write_line(tx, id, at, "state-set", &detail)
+        })
+    }
+
+    /// Makes a work order a part of `parent`. Whether the parent's type may
+    /// have parts is the caller's to ask. One made by a split stays with the
+    /// one it was split from.
+    pub fn set_parent(
+        &mut self,
+        id: &WorkOrderId,
+        parent: &WorkOrderId,
+        at: At,
+    ) -> Result<(), Error> {
+        let at = secs(at)?;
+        if id == parent {
+            return Err(Error::Itself(id.clone()));
+        }
+        self.write(|tx| {
+            let was = known(tx, id)?.parent;
+            known(tx, parent)?;
+            match &was {
+                Some((of, Relation::SplitFrom)) => {
+                    return Err(Error::Related(id.clone(), of.clone()).into());
+                }
+                Some((of, Relation::PartOf)) if of == parent => return Ok(()),
+                _ => {}
+            }
+            if is_above(tx, id, parent)? {
+                return Err(Error::Related(id.clone(), parent.clone()).into());
+            }
+            tx.execute(
+                "UPDATE work_orders SET parent = ?1, parent_rel = ?2 WHERE id = ?3",
+                [parent.as_str(), Relation::PartOf.as_str(), id.as_str()],
+            )?;
+            let from = was.as_ref().map(|(of, _)| of.as_str());
+            let detail = json!({ "from": from, "to": parent.as_str() });
+            write_line(tx, id, at, "parent-set", &detail)
+        })
+    }
+
+    /// Adds a line to a work order's log. `source_key` is the writer's own
+    /// name for what happened, the same each time it tells of it: a writer
+    /// that died after the commit asks again, and nothing is written twice.
+    pub fn append<D: Serialize>(
+        &mut self,
+        id: &WorkOrderId,
+        source_key: &str,
+        what: &str,
+        detail: &D,
+        at: At,
+    ) -> Result<Appended, Error> {
+        full(source_key, "source key")?;
+        full(what, "word for what happened")?;
+        let at = secs(at)?;
+        let detail = serde_json::to_string(detail)
+            .ok()
+            .filter(|text| text.len() <= MAX_DETAIL)
+            .ok_or(Error::BadValue("detail"))?;
+        self.write(|tx| {
+            known(tx, id)?;
+            let same = tx
+                .prepare_cached(
+                    "SELECT work_order = ?2 AND what = ?3 AND detail = ?4
+                     FROM work_order_log WHERE source_key = ?1",
+                )?
+                .query_row([source_key, id.as_str(), what, &detail], |r| r.get(0))
+                .optional()?;
+            if let Some(same) = same {
+                return Ok(Appended::Repeat { same });
+            }
+            add_line(tx, id, at, what, Some(source_key), &detail)?;
+            Ok(Appended::New)
+        })
+    }
+
     /// Runs `work` in one transaction that holds the lock from its start: a
     /// transaction that reads first and asks for the lock later decides on
     /// what another writer has changed since.
@@ -228,23 +477,61 @@ fn as_asked(work_order: WorkOrder) -> Resolved {
     }
 }
 
+fn not_held(remote: &RemoteRef) -> Error {
+    Error::NotHeld {
+        display_key: remote.display_key.clone(),
+    }
+}
+
+/// Refuses an object that another work order than `id` holds.
+fn only_of(held: &Held, id: &WorkOrderId) -> Result<(), Error> {
+    if held.work_order == *id {
+        return Ok(());
+    }
+    Err(Error::HeldBy {
+        holder: held.work_order.clone(),
+    })
+}
+
+/// An object, for a line of the log.
+#[derive(Serialize)]
+struct Object<'a> {
+    system: &'a str,
+    site: &'a str,
+    kind: &'a str,
+    stable_id: Option<&'a str>,
+    display_key: &'a str,
+}
+
+fn object(remote: &RemoteRef) -> Object<'_> {
+    Object {
+        system: &remote.system,
+        site: remote.site.as_str(),
+        kind: remote.kind.as_str(),
+        stable_id: remote.stable_id.as_ref().map(StableId::as_str),
+        display_key: &remote.display_key,
+    }
+}
+
 /// A reference as the store has it.
 struct Held {
     row: i64,
     work_order: WorkOrderId,
+    role: Role,
     stable: bool,
     display_key: String,
     url: Option<String>,
     verified_at: i64,
 }
 
-const HELD: &str = "SELECT id, work_order, stable, display_key, url, verified_at
+const HELD: &str = "SELECT id, work_order, role AS held_as, stable, display_key, url, verified_at
     FROM work_order_refs WHERE system = ?1 AND site = ?2";
 
 fn held(r: &Row<'_>) -> rusqlite::Result<Held> {
     Ok(Held {
         row: r.get("id")?,
         work_order: id(r, "work_order")?,
+        role: word(r, "held_as")?,
         stable: r.get("stable")?,
         display_key: r.get("display_key")?,
         url: r.get("url")?,
@@ -353,14 +640,14 @@ fn refresh(tx: &Transaction<'_>, held: &Held, read: &RemoteRef, at: i64) -> Resu
         let detail = json!({
             "system": read.system, "site": read.site.as_str(), "from": held.display_key, "to": key,
         });
-        write_line(tx, &held.work_order, at, "key-changed", &detail.to_string())?;
+        write_line(tx, &held.work_order, at, "key-changed", &detail)?;
     }
     if let Some(stable) = gained {
         let detail = json!({
             "system": read.system, "site": read.site.as_str(), "display_key": key,
             "stable_id": stable.as_str(),
         });
-        write_line(tx, &held.work_order, at, "id-learned", &detail.to_string())?;
+        write_line(tx, &held.work_order, at, "id-learned", &detail)?;
     }
     Ok(key.clone())
 }
@@ -418,34 +705,77 @@ fn make(
             at
         ],
     )?;
-    let stable = origin.stable_id.as_ref().map(StableId::as_str);
+    add_ref(tx, &id, Role::Origin, origin, at)?;
+    let detail = json!({ "type": typed.name, "word": typed.word, "origin": object(origin) });
+    write_line(tx, &id, at, "minted", &detail)?;
+    known(tx, &id)
+}
+
+/// Gives a work order an object that none holds.
+fn add_ref(
+    tx: &Transaction<'_>,
+    id: &WorkOrderId,
+    role: Role,
+    remote: &RemoteRef,
+    at: i64,
+) -> Result<(), Stop> {
+    let stable = remote.stable_id.as_ref().map(StableId::as_str);
     tx.execute(
         "INSERT INTO work_order_refs
            (work_order, role, system, site, kind, stable_id, stable, display_key, url, verified_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             id.as_str(),
-            Role::Origin.as_str(),
-            origin.system,
-            origin.site.as_str(),
-            origin.kind.as_str(),
-            stable.unwrap_or(&origin.display_key),
+            role.as_str(),
+            remote.system,
+            remote.site.as_str(),
+            remote.kind.as_str(),
+            stable.unwrap_or(&remote.display_key),
             stable.is_some(),
-            origin.display_key,
-            origin.url,
+            remote.display_key,
+            remote.url,
             at,
         ],
     )?;
+    Ok(())
+}
+
+/// Takes the type a read of the origin gave. A type that a person set stays,
+/// and only the site's word is kept beside it. A read with no word may not
+/// have asked for one, so it changes nothing where the store has a word.
+fn retype(tx: &Transaction<'_>, id: &WorkOrderId, read: &Typed, at: i64) -> Result<(), Stop> {
+    let was = known(tx, id)?;
+    if read.word.is_none() && was.type_word.is_some() {
+        return Ok(());
+    }
+    let name = match was.type_set_by {
+        Some(_) => &was.type_name,
+        None => &read.name,
+    };
+    if *name == was.type_name && read.word == was.type_word {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE work_orders SET type = ?1, type_word = ?2 WHERE id = ?3",
+        params![name, read.word, id.as_str()],
+    )?;
     let detail = json!({
-        "type": typed.name,
-        "word": typed.word,
-        "origin": {
-            "system": origin.system, "site": origin.site.as_str(), "kind": origin.kind.as_str(),
-            "stable_id": stable, "display_key": origin.display_key,
-        },
+        "from": was.type_name, "to": name, "from_word": was.type_word, "to_word": read.word,
     });
-    write_line(tx, &id, at, "minted", &detail.to_string())?;
-    known(tx, &id)
+    write_line(tx, id, at, "type-read", &detail)
+}
+
+/// Whether `above` is somewhere above `id`. `UNION` keeps each work order
+/// once, so a loop in a damaged file ends too.
+fn is_above(db: &Connection, above: &WorkOrderId, id: &WorkOrderId) -> Result<bool, Stop> {
+    Ok(db
+        .prepare_cached(
+            "WITH RECURSIVE up (id) AS (
+               SELECT parent FROM work_orders WHERE id = ?1
+               UNION SELECT o.parent FROM up JOIN work_orders o ON o.id = up.id)
+             SELECT 1 FROM up WHERE id = ?2",
+        )?
+        .exists([id.as_str(), above.as_str()])?)
 }
 
 /// Adds a line of the store's own to a work order's log.
@@ -454,14 +784,26 @@ fn write_line(
     id: &WorkOrderId,
     at: i64,
     what: &str,
+    detail: &impl Serialize,
+) -> Result<(), Stop> {
+    let detail = serde_json::to_string(detail).map_err(|_| Error::BadValue("detail"))?;
+    add_line(tx, id, at, what, None, &detail)
+}
+
+fn add_line(
+    tx: &Transaction<'_>,
+    id: &WorkOrderId,
+    at: i64,
+    what: &str,
+    source_key: Option<&str>,
     detail: &str,
 ) -> Result<(), Stop> {
     tx.prepare_cached(
-        "INSERT INTO work_order_log (work_order, seq, at, what, detail)
-         SELECT ?1, COALESCE(MAX(seq), 0) + 1, ?2, ?3, ?4
+        "INSERT INTO work_order_log (work_order, seq, at, what, source_key, detail)
+         SELECT ?1, COALESCE(MAX(seq), 0) + 1, ?2, ?3, ?4, ?5
          FROM work_order_log WHERE work_order = ?1",
     )?
-    .execute(params![id.as_str(), at, what, detail])?;
+    .execute(params![id.as_str(), at, what, source_key, detail])?;
     Ok(())
 }
 

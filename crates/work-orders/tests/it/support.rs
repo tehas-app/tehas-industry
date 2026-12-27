@@ -12,6 +12,11 @@ pub fn now() -> At {
     At::new(1_800_000_000)
 }
 
+/// `secs` after [`now`].
+pub fn at(secs: i64) -> At {
+    At::new(now().secs() + secs)
+}
+
 pub fn dir() -> TestDir {
     TestDir::new("work-orders")
 }
@@ -52,8 +57,7 @@ pub fn task() -> Typed {
 
 /// `origin` seen `secs` after [`now`].
 pub fn mint_at(store: &mut Store, origin: &RemoteRef, secs: i64) -> Minted {
-    let at = At::new(now().secs() + secs);
-    store.mint(origin, &task(), at).unwrap()
+    store.mint(origin, &task(), at(secs)).unwrap()
 }
 
 /// A work order that was not there before.

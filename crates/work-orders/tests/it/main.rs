@@ -5,6 +5,7 @@ mod crash;
 mod ids;
 mod log;
 mod mint;
+mod refs;
 mod states;
 mod support;
 mod two_writers;

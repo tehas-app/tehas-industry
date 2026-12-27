@@ -22,4 +22,4 @@ pub use error::Error;
 pub use id::{Name, Prefix, Short};
 pub use remote::{HeldRef, Kind, RemoteRef, Role, Site};
 pub use rules::{OnSet, Relation, State};
-pub use store::{Entry, Minted, Resolved, Store, Typed, WorkOrder};
+pub use store::{Appended, Entry, Linked, Minted, Resolved, Store, Typed, WorkOrder};
