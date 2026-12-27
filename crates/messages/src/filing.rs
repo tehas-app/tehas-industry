@@ -2,21 +2,25 @@
 //! A write is kept as begun before it is sent. One whose answer was lost is
 //! looked for by a word that only this write has, and goes again only once
 //! that look proves that it was not made.
+//!
+//! One process alone may do any of this at a time: it holds the store's lock
+//! from before it reads the row until the end of the call is saved. So
+//! whoever finds a write as begun knows that its call is over, and that no
+//! stalled program will still make it.
 
 use tehas_ports::{CommentId, Got, Outcome, Sent, TicketKey};
 
 use crate::{Read, Seconds};
 
-/// The longest that the call of a write may take.
-pub const CALL: Seconds = 60;
 /// How long after the end of its call a write may still show up. The ports
 /// name no such time: this is a guess, three times what the workshop gives a
 /// lost press.
 pub const SETTLE: Seconds = 15 * 60;
 /// How many answers are lost before a person is asked.
 pub const LOST_MAX: u8 = 2;
-/// How long a write is looked for in vain, from its first sending, when no
-/// look can be read whole.
+/// How long nothing is said to a person: of a write that cannot be sent, of
+/// one that is looked for in vain, and of a lock that another process keeps.
+/// A guess.
 pub const GIVE_UP: Seconds = 24 * 60 * 60;
 /// How far the times that one site gives may be apart, as it has more than
 /// one machine.
@@ -42,6 +46,8 @@ pub enum Write {
         first: Option<Start>,
         tries: u32,
         lost: u8,
+        /// Since when it could not be sent, by the host's clock.
+        since: Option<Seconds>,
     },
     /// It was sent, or is about to be. It stays so until it is known what
     /// became of it.
@@ -53,6 +59,8 @@ pub enum Write {
         tries: u32,
         /// How many of those were looked for and not found.
         lost: u8,
+        /// Since when it could not be sent before that.
+        since: Option<Seconds>,
     },
     Made(Made),
     /// It goes on only by a person's hand.
@@ -73,6 +81,8 @@ pub enum Stop {
     NeedsPerson,
     /// The site does not take it. Nothing was made.
     Refused,
+    /// It could not be sent for [`GIVE_UP`]. Nothing was made.
+    NotSent,
 }
 
 /// How a call ended.
@@ -90,9 +100,9 @@ pub enum Came {
 /// A look for a write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Look {
-    /// How long the program that looks had known this try of the write as
-    /// begun, when the reading began. By a clock that nobody sets, so it is
-    /// zero again after a restart.
+    /// How long before the reading began the program that looks first held
+    /// the lock and found this try as begun. By a clock that nobody sets, so
+    /// it is zero again after a restart.
     pub waited: Seconds,
     /// What our own account made since [`Write::looked_from`], the oldest
     /// first. None when it was not read whole.
@@ -140,6 +150,12 @@ pub fn came(got: &Got<Made>) -> Came {
     }
 }
 
+/// Whether a person is to be told that another process has kept the lock for
+/// so long, by a clock that nobody sets.
+pub fn kept_out(waited: Seconds) -> bool {
+    waited >= GIVE_UP
+}
+
 /// What to do with the write at `now`, with the look that was made for it.
 pub fn next(now: Seconds, write: &Write, look: Option<&Look>) -> Do {
     let (first, lost) = match *write {
@@ -157,24 +173,21 @@ pub fn next(now: Seconds, write: &Write, look: Option<&Look>) -> Do {
             twice: own.next().is_some(),
         };
     }
-    // Until then its call may still come back, or what it made show up. That
-    // is no question for the host's clock, which can be set in between.
-    if look.waited <= CALL + SETTLE {
-        return Do::Wait;
-    }
     // The host's clock was put back, so nobody knows when it began.
     if first.at > now {
         return Do::AskPerson;
     }
-    let Some(found) = &look.found else {
+    if look.found.iter().flatten().any(|hit| hit.title) {
+        return Do::AskPerson;
+    }
+    // What was made may still show up. How long that takes is no question for
+    // the host's clock, which can be set in between.
+    if look.found.is_none() || look.waited <= SETTLE {
         return if now.saturating_sub(first.at) >= GIVE_UP {
             Do::AskPerson
         } else {
             Do::Wait
         };
-    };
-    if found.iter().any(|hit| hit.title) {
-        return Do::AskPerson;
     }
     if lost.saturating_add(1) >= LOST_MAX {
         Do::AskPerson
@@ -189,20 +202,58 @@ impl Write {
         first: None,
         tries: 0,
         lost: 0,
+        since: None,
     };
 
     /// The write once it is about to be sent. One that was begun before was
     /// looked for in vain. None when it is over.
     pub fn begun(&self, now: Start) -> Option<Write> {
-        let (first, tries, lost) = match *self {
-            Write::Waiting { first, tries, lost } => (first.unwrap_or(now), tries, lost),
-            Write::Begun { first, tries, lost } => (first, tries, lost.saturating_add(1)),
+        let (first, tries, lost, since) = match *self {
+            Write::Waiting {
+                first,
+                tries,
+                lost,
+                since,
+            } => (first.unwrap_or(now), tries, lost, since),
+            Write::Begun {
+                first,
+                tries,
+                lost,
+                since,
+            } => (first, tries, lost.saturating_add(1), since),
             Write::Made(_) | Write::Stopped(_) => return None,
         };
         Some(Write::Begun {
             first,
             tries: tries.saturating_add(1),
             lost,
+            since,
+        })
+    }
+
+    /// The write after a pass that wanted to send it at `now` and could not,
+    /// whatever stood in the way: the site was not reached, a right is
+    /// missing, a side was not read. None when nothing changes.
+    pub fn unsent(&self, now: Seconds) -> Option<Write> {
+        let Write::Waiting {
+            first,
+            tries,
+            lost,
+            since: before,
+        } = *self
+        else {
+            return None;
+        };
+        // One from a clock that was put back is counted anew.
+        let since = before.filter(|since| *since <= now).unwrap_or(now);
+        if now.saturating_sub(since) >= GIVE_UP {
+            return Some(Write::Stopped(Stop::NotSent));
+        }
+        (before != Some(since)).then_some(Write::Waiting {
+            first,
+            tries,
+            lost,
+            since: Some(since),
         })
     }
 
@@ -220,15 +271,24 @@ impl Write {
     /// The write after the call that was begun as its `call`th try came back.
     /// None when nothing changes: the answer was lost, or it is of a call
     /// that is over.
-    pub fn after(&self, call: u32, came: &Came) -> Option<Write> {
+    pub fn after(&self, call: u32, came: &Came, now: Seconds) -> Option<Write> {
         match *self {
-            Write::Begun { first, tries, lost } if tries == call => match came {
+            Write::Begun {
+                first,
+                tries,
+                lost,
+                since,
+            } if tries == call => match came {
                 Came::Made(made) => Some(Write::Made(made.clone())),
-                Came::NotSent => Some(Write::Waiting {
-                    first: (lost > 0).then_some(first),
-                    tries,
-                    lost,
-                }),
+                Came::NotSent => {
+                    let waits = Write::Waiting {
+                        first: (lost > 0).then_some(first),
+                        tries,
+                        lost,
+                        since,
+                    };
+                    Some(waits.unsent(now).unwrap_or(waits))
+                }
                 Came::Refused => Some(Write::Stopped(Stop::Refused)),
                 Came::MayBe => None,
             },
