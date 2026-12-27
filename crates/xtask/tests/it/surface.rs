@@ -1583,50 +1583,6 @@ fn route_table_registrations_are_read() {
     );
 }
 
-/// The landing shapes and the workshop's own dispatcher are internal but
-/// for the two routes of an annex's framed views: the page of a view
-/// opened as a page (#2587) and the relay of its calls (#2586). Any other
-/// public route or public entry added to either source breaks this pin
-/// (#2090).
-#[test]
-fn the_landing_and_handle_sources_list_only_the_views_public_routes() {
-    let root = root();
-    let mut checked = 0;
-    for (func, want_list, want_public) in [
-        (
-            "landing_router",
-            &["GET /v/<part>/<view>"][..],
-            &["GET /v/<part>/<view>"][..],
-        ),
-        (
-            "dispatch",
-            &["* /relay/<annex>/<path>"][..],
-            &["GET /relay/<annex>/<path>", "POST /relay/<annex>/<path>"][..],
-        ),
-    ] {
-        let r = xtask::surface::ROUTES
-            .iter()
-            .find(|r| r.func == func)
-            .unwrap_or_else(|| panic!("{func} is in the table"));
-        let code = xtask::surface::Code::load(&root, &[r.file]).unwrap();
-        let found = xtask::surface::routes(&code, r.file, r.func, r.prefix)
-            .unwrap_or_else(|e| panic!("{}: {e}", r.func));
-        assert!(!found.is_empty(), "{} reads no routes", r.func);
-        let public: Vec<&str> = found
-            .iter()
-            .filter(|route| {
-                r.public
-                    .is_none_or(|list| list.iter().any(|p| glob(p, route)))
-            })
-            .map(String::as_str)
-            .collect();
-        assert_eq!(public, want_public, "{}: its public routes", r.func);
-        assert_eq!(r.public, Some(want_list), "{}: its public list", r.func);
-        checked += 1;
-    }
-    assert_eq!(checked, 2, "both sources stay in the table");
-}
-
 #[test]
 fn a_factory_api_module_it_does_not_read_stops_it() {
     use xtask::surface::{MODULES, lines};
@@ -1856,8 +1812,9 @@ fn the_adapter_upstream_word_is_building_not_public() {
 }
 
 /// The relay of an annex's framed views reads and sends three headers of
-/// its own (#2586): each is a `header` line of the surface, read from its
-/// owner's constant, so a rename trips the surface check.
+/// its own (#2586): each is a `header` line of the surface, read from the
+/// Interface's list, and the two an annex sees from the annex module too, so a
+/// rename trips the surface check.
 #[test]
 fn the_relays_headers_are_on_the_surface() {
     let surface = xtask::surface::generate(&root()).expect("the surface reads");

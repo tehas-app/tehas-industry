@@ -204,9 +204,9 @@ names and the names of building features.
 | `section`, `setting` | A table and a key of `industry.toml` or `factory.toml` | The structs the settings crate parses the files into, walked from `IndustryFile` and `FactoryFile`; a map's key is a placeholder |
 | `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::Memory` (`[annex.<name>.plant] memory`), `Roll` (`[release] roll`) |
 | `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
-| `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
+| `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator; for the senders' messages, `asked_with_a_key` and `answered` in `crates/workshop/src/web/passed_on.rs`; for what the Interface's program answers itself, its `api/public-names.txt` at the commit `Cargo.lock` pins |
 | `gateway-route` | A route of the gateway | Its handlers |
-| `header`, `gateway-header` | A request header a route reads | The `x-industry-` literals of the workshop's web code; the gateway's `*_HEADER` consts and its bearer key |
+| `header`, `gateway-header` | A request header a route reads | The `x-industry-` literals of the workshop's web code, the header consts of the settings crate's annex module and the relay's `FACTORY_HEADER`, and the Interface's `api/public-names.txt`; the gateway's `*_HEADER` consts and its bearer key |
 | `gateway-status` | A status the gateway answers with, 400 and up | Each `StatusCode` of `crates/gateway/src/proxy.rs` |
 | `gateway-passthrough` | A model server's answer the gateway sends on as it came; its exceptions are named under "Obeya's answers" | The relayed samples of `crates/gateway/tests/samples/`, whose statuses are a model server's; `samples.rs` fails when the gateway makes one up |
 | `field` | A field of the host bridge's answer | `bridge_answer` and Obeya's `fragment::merge_as` |
