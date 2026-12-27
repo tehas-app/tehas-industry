@@ -1,0 +1,183 @@
+{
+  "candidate": "A candidate, made by industry from the specification. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "055ad5d87437e1b304da583866c88fe8b1bdd418",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "The object is `run`, not `session`. Everything inside a run keeps its name.",
+  "answer": {
+    "api": 1,
+    "stale": true,
+    "run": {
+      "attempt": 1,
+      "cacheRead": 3,
+      "cacheWrite": 4,
+      "cap": "time",
+      "change": 8,
+      "concurrent": 2,
+      "dispatches": 6,
+      "ended": "2026-10-20T08:47:07Z",
+      "endpoint": "e",
+      "exitCode": 1,
+      "failedStep": "review",
+      "failureCause": "the model said no",
+      "failureKind": "model",
+      "filed": [
+        {
+          "issue": 20,
+          "url": "https://github.com/a/b/issues/20"
+        }
+      ],
+      "forksRefused": 1,
+      "how": "refine",
+      "id": "work-7-1792485967",
+      "image": "i",
+      "imageBuilt": "2026-10-19T08:00:00Z",
+      "input": 1,
+      "issue": 7,
+      "issueUrl": "https://fake.test/a/b/b/7",
+      "kind": "work",
+      "lastStep": "review",
+      "logs": [
+        {
+          "bytes": 99,
+          "file": "developer"
+        },
+        {
+          "file": "console",
+          "bytes": 133
+        }
+      ],
+      "oomKills": 0,
+      "outcome": "failed",
+      "output": 2,
+      "parkReason": "loop",
+      "prUrl": "https://fake.test/a/b/c/8",
+      "providerOutage": false,
+      "queueWait": 3,
+      "resultSchema": 4,
+      "reviewHeld": true,
+      "roles": [
+        {
+          "cacheRead": 5,
+          "cacheWrite": 6,
+          "dispatches": 1,
+          "input": 3,
+          "model": "m",
+          "ms": 7,
+          "output": 4,
+          "provider": "p",
+          "role": "r",
+          "turns": 2
+        }
+      ],
+      "rukasCommit": "def",
+      "rukasVersion": "v0.14.0",
+      "runnerMs": 7,
+      "seconds": 60,
+      "started": "2026-10-20T08:46:07Z",
+      "status": "failed",
+      "steps": [
+        {
+          "ended": "2026-10-20T00:01:00Z",
+          "round": 1,
+          "seconds": 60,
+          "started": "2026-10-20T00:00:00Z",
+          "step": "s"
+        }
+      ],
+      "tehasCommit": "abc",
+      "tehasVersion": "v0.7.31",
+      "turns": 5,
+      "toolCalls": 9,
+      "toolErrors": 1
+    }
+  },
+  "mcp": {
+    "api": 1,
+    "session": {
+      "attempt": 1,
+      "cacheRead": 3,
+      "cacheWrite": 4,
+      "cap": "time",
+      "change": 8,
+      "concurrent": 2,
+      "dispatches": 6,
+      "ended": "2026-10-20T08:47:07Z",
+      "endpoint": "e",
+      "exitCode": 1,
+      "failedStep": "review",
+      "failureCause": "the model said no",
+      "failureKind": "model",
+      "filed": [
+        {
+          "issue": 20,
+          "url": "https://github.com/a/b/issues/20"
+        }
+      ],
+      "forksRefused": 1,
+      "how": "refine",
+      "id": "work-7-1792485967",
+      "image": "i",
+      "imageBuilt": "2026-10-19T08:00:00Z",
+      "input": 1,
+      "issue": 7,
+      "issueUrl": "https://fake.test/a/b/b/7",
+      "kind": "work",
+      "lastStep": "review",
+      "logs": [
+        {
+          "bytes": 99,
+          "file": "developer"
+        },
+        {
+          "file": "console",
+          "bytes": 133
+        }
+      ],
+      "oomKills": 0,
+      "outcome": "failed",
+      "output": 2,
+      "parkReason": "loop",
+      "prUrl": "https://fake.test/a/b/c/8",
+      "providerOutage": false,
+      "queueWait": 3,
+      "resultSchema": 4,
+      "reviewHeld": true,
+      "roles": [
+        {
+          "cacheRead": 5,
+          "cacheWrite": 6,
+          "dispatches": 1,
+          "input": 3,
+          "model": "m",
+          "ms": 7,
+          "output": 4,
+          "provider": "p",
+          "role": "r",
+          "turns": 2
+        }
+      ],
+      "rukasCommit": "def",
+      "rukasVersion": "v0.14.0",
+      "runnerMs": 7,
+      "seconds": 60,
+      "started": "2026-10-20T08:46:07Z",
+      "status": "failed",
+      "steps": [
+        {
+          "ended": "2026-10-20T00:01:00Z",
+          "round": 1,
+          "seconds": 60,
+          "started": "2026-10-20T00:00:00Z",
+          "step": "s"
+        }
+      ],
+      "tehasCommit": "abc",
+      "tehasVersion": "v0.7.31",
+      "turns": 5,
+      "toolCalls": 9,
+      "toolErrors": 1
+    },
+    "stale": true
+  },
+  "mcpFrom": "console/mcp/tests/fixtures/golden/sessions-one.json of the same commit, with the counts of tool calls and the console's log"
+}

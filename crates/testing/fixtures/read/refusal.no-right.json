@@ -1,0 +1,12 @@
+{
+  "candidate": "A candidate, made by industry from the specification. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "055ad5d87437e1b304da583866c88fe8b1bdd418",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "The row 403 `no-right` of the table under \"Refusals\".",
+  "answer": {
+    "type": "urn:tehas:factory:no-right",
+    "title": "This key has not the right to read this.",
+    "status": 403,
+    "right": "logs"
+  }
+}

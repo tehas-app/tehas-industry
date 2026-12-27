@@ -1,0 +1,17 @@
+{
+  "candidate": "A candidate, made by industry from the specification. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "055ad5d87437e1b304da583866c88fe8b1bdd418",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "What the factory's side has said of its command; not read in its code yet. `switch --to <pin>` renames `next.pem` to `current.pem`, if the pin is that of `next`.",
+  "answer": {
+    "api": 1,
+    "now": "2026-12-27T22:31:00Z",
+    "current": {
+      "pin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "made": "2026-12-27T22:30:00Z",
+      "ends": "2027-03-27T22:30:00Z",
+      "certificate": "-----BEGIN CERTIFICATE-----\nMIIBsample\n-----END CERTIFICATE-----\n"
+    },
+    "switched": true
+  }
+}
