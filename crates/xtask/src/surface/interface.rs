@@ -152,6 +152,8 @@ fn is_name(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use settings::view::annex::RELAY_HEADER;
+
     use super::*;
 
     /// The names of a list with this text.
@@ -164,7 +166,8 @@ mod tests {
 
     #[test]
     fn each_line_of_the_list_is_a_name() {
-        let lines = ["header x-industry-a", "route GET /", "route POST /v/<a>/b"];
+        let header = format!("header {RELAY_HEADER}");
+        let lines = [&header, "route GET /", "route POST /v/<a>/b"];
         let got = read(&format!("# words\n\n{}\n", lines.join("\n"))).unwrap();
         assert_eq!(got, lines.map(str::to_owned).into());
     }
@@ -173,7 +176,11 @@ mod tests {
     /// going missing among the good ones.
     #[test]
     fn a_line_that_is_no_name_is_refused() {
+        let upper = format!("header {}", RELAY_HEADER.to_uppercase());
+        let kind = format!("headers {RELAY_HEADER}");
         for bad in [
+            &upper,
+            &kind,
             "route /health",
             "route get /health",
             "route GET health",
@@ -184,11 +191,9 @@ mod tests {
             "route GET /health ",
             "header authorization",
             "header x-industry-",
-            "header X-Industry-Relay",
-            "headers x-industry-relay",
             " # words",
         ] {
-            let err = read(&format!("header x-industry-a\n{bad}\n")).unwrap_err();
+            let err = read(&format!("route GET /\n{bad}\n")).unwrap_err();
             assert!(err.contains(FILE), "{err}");
             assert!(err.contains(&format!("line 2: {bad:?}")), "{err}");
         }
