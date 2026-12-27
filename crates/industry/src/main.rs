@@ -3994,8 +3994,8 @@ mod tests {
 
     /// A person's drain and undrain, on the host and from the chat, change
     /// nothing while a create or an upgrade has the factory: they say what
-    /// runs and exit 75. This test runs itself as each command, with programs
-    /// of its own in the place of the host's.
+    /// runs and exit 75. This test runs itself as each command, with none of
+    /// the host's programs to be found.
     #[test]
     fn a_drain_or_undrain_beside_an_upgrade_changes_nothing_and_says_so() {
         const AT: &str = "DRAIN_AT";
@@ -4032,18 +4032,22 @@ mod tests {
         let root = testing::TestDir::new("industry-drain-lock");
         let l = provision::layout::Layout::under(&root);
         annex_settings(l.settings(), &[]);
-        let bin = root.join("programs");
-        std::fs::create_dir(&bin).unwrap();
-        let asked = root.join("incus-asked");
-        let incus = format!("#!/bin/sh\necho \"$@\" >>{}\nexit 1\n", asked.display());
-        testing::write_exe(&bin.join("incus"), &incus);
+        // What each says once it has asked the machine, which nothing answers.
+        let asked = |said: &str| {
+            [
+                "tehas limit: ",
+                "the upgrade's mark on acme-web did not read",
+            ]
+            .iter()
+            .any(|first| said.contains(first))
+        };
         let me = std::env::current_exe().unwrap();
         let this = "tests::a_drain_or_undrain_beside_an_upgrade_changes_nothing_and_says_so";
         let run = |gate: bool, op: &str| {
             let mut cmd = std::process::Command::new(&me);
             cmd.args(["--exact", this, "--nocapture", "--test-threads=1"])
                 .env(AT, root.path())
-                .env("PATH", &bin)
+                .env("PATH", root.join("no-programs"))
                 .env("DRAIN_OP", op)
                 .env_remove("SSH_ORIGINAL_COMMAND");
             if gate {
@@ -4066,13 +4070,13 @@ mod tests {
                      factory itself: this one changed nothing. Run it again once that has ended"
                 );
                 assert!(said.contains(&why), "{at}: {said}");
-                assert!(!asked.exists(), "{at}: the machine was asked: {said}");
+                assert!(!asked(&said), "{at}: the machine was asked: {said}");
                 // Once that process is gone the way is open.
                 drop(held);
                 let said = run(gate, op);
                 assert!(said.contains(&code(EX_FAILED)), "{at}: {said}");
                 assert!(!said.contains(unit), "{at}: {said}");
-                std::fs::remove_file(&asked).expect("the machine was asked");
+                assert!(asked(&said), "{at}: {said}");
             }
         }
     }
