@@ -3,13 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use managers::{
-    About, Action, Asking, Audience, Manager, Matter, MatterNo, Question, QuestionNo, Reads,
-    RecordNo, Shown, Subject, Unread, candidate, factories, shown, waiting,
+    About, Action, Also, Asking, Audience, By, Did, Manager, Matter, MatterNo, Question,
+    QuestionNo, Reads, Record, RecordNo, Shown, Subject, Unread, candidate, factories, shown,
+    waiting,
 };
-use messages::{FactoryName, Id, TicketRef};
+use messages::{DoneWhen, FactoryName, Id, Request, TicketRef};
 use tehas_ports::{At, KeyText, TicketKey};
 
-use crate::support::{factory, matter, on_change, on_order, on_plan, on_ticket, project, ticket};
+use crate::support::{
+    factory, matter, on_change, on_order, on_plan, on_ticket, person, project, record, ticket,
+};
 
 /// The question `n` of the manager of `web`, about [`of_web`], which two
 /// tickets of `web` wait for.
@@ -151,60 +154,162 @@ fn every_factory_a_question_names_is_asked() {
     assert_eq!(got, names(&["port", "web"]));
 }
 
-/// The ticket that refused is known, beside what the record names.
-#[test]
-fn a_refused_records_ticket_is_asked_too() {
-    let also = names(&["web"]);
-    let of = |q: &Question, matter: Option<&Matter>| {
-        let asking = Asking {
-            question: q,
-            matter,
-            also: Some(&also),
-        };
-        factories(&asking).unwrap()
-    };
-    let mut q = bare();
-    let m = of_program(Subject::About(refused("port")));
-    assert_eq!(of(&q, Some(&m)), names(&["port", "web"]));
-    q.about = refused("port");
-    assert_eq!(of(&q, None), names(&["port", "web"]));
+/// The request 1, for which `api` asks `port`, after `app` asked `api`.
+fn request() -> Request {
+    Request {
+        id: Id(1),
+        asking: ticket("api", 3),
+        to: factory("port"),
+        issue: ticket("port", 9).ticket,
+        done: DoneWhen::Merged,
+        through: ["app", "api"].map(factory).into(),
+        state: messages::State::Sent,
+        since: 0,
+        opened: 0,
+        followed: false,
+        told: false,
+    }
 }
 
-/// What a question is about names factories that the question does not hold.
-/// Without them nothing is shown, and with them each is asked.
+/// The record 1 of a person, on a ticket of `web`, which the manager of `port`
+/// proposed.
+fn told(on: Subject) -> Record {
+    let did = Did::Action(Action::AcceptRequest);
+    let mut r = record(1, person("alice"), did, on);
+    r.proposed_by = Some(project("port"));
+    r
+}
+
+/// The factories of a bare question about `about`.
+fn of(about: &About, matter: Option<&Matter>, also: Option<Also<'_>>) -> Named {
+    let mut q = bare();
+    q.about = about.clone();
+    factories(&Asking {
+        question: &q,
+        matter,
+        also,
+    })
+}
+
+type Named = Result<BTreeSet<FactoryName>, Unread>;
+
+fn the_matter() -> About {
+    About::Matter(MatterNo::new(1).unwrap())
+}
+
 #[test]
-fn what_a_question_cannot_say_is_handed_over() {
-    let program = of_program(on_plan());
-    let told = of_program(Subject::About(refused("web")));
-    for (about, matter) in [
-        (About::Overdue(Id(1)), None),
-        (About::Rounds(Id(1)), None),
-        (refused("web"), None),
-        (About::Matter(MatterNo::new(1).unwrap()), Some(&program)),
-        (About::Matter(MatterNo::new(1).unwrap()), Some(&told)),
-    ] {
-        let mut q = question(1);
-        q.about = about.clone();
-        let web = reads(&[("web", Reads::Yes)]);
-        let of = |also: Option<&BTreeSet<FactoryName>>, reads| {
-            let asking = Asking {
-                question: &q,
-                matter,
-                also,
-            };
-            shown(&asking, 1, true, reads)
-        };
-        assert_eq!(of(None, &web), Err(Unread), "{about:?}");
-        // Each of them names one at least, so none is not read.
-        assert_eq!(of(Some(&names(&[])), &web), Err(Unread), "{about:?}");
-        let port = names(&["port"]);
-        assert_eq!(of(Some(&port), &web), Err(Unread), "{about:?}");
-        let no = reads(&[("web", Reads::Yes), ("port", Reads::No)]);
-        let got = of(Some(&port), &no).unwrap();
-        assert_eq!((got.question, got.kept_back), (None, Some(KEPT)));
-        let yes = reads(&[("web", Reads::Yes), ("port", Reads::Yes)]);
-        assert!(of(Some(&port), &yes).unwrap().question.is_some());
+fn a_request_names_all_it_came_through() {
+    let about = About::Overdue(Id(1));
+    let mut r = request();
+    let got = of(&about, None, Some(Also::Request(&r)));
+    assert_eq!(got, Ok(names(&["api", "app", "port"])));
+    // The way it came may be left out, and who asks not.
+    r.through.clear();
+    let got = of(&about, None, Some(Also::Request(&r)));
+    assert_eq!(got, Ok(names(&["api", "port"])));
+    // Another one's factories say nothing of this one.
+    r.id = Id(2);
+    assert_eq!(of(&about, None, Some(Also::Request(&r))), Err(Unread));
+}
+
+#[test]
+fn a_record_names_its_subject_and_its_managers() {
+    let on = || on_ticket("A title", "Words.");
+    let about = refused("api");
+    let mut r = told(on());
+    let got = of(&about, None, Some(Also::Record(&r)));
+    assert_eq!(got, Ok(names(&["api", "port", "web"])));
+    r.proposed_by = None;
+    r.by = By::Manager(project("app"));
+    let got = of(&about, None, Some(Also::Record(&r)));
+    assert_eq!(got, Ok(names(&["api", "app", "web"])));
+    r.no = RecordNo::new(2).unwrap();
+    assert_eq!(of(&about, None, Some(Also::Record(&r))), Err(Unread));
+}
+
+/// The record holds only a sum of a plan, and a number of another question.
+#[test]
+fn a_record_on_a_plan_needs_the_plans_factories() {
+    let about = refused("api");
+    let (plan, none) = (names(&["shop"]), names(&[]));
+    for on in [on_plan(), Subject::About(About::Rounds(Id(4)))] {
+        let mut r = told(on);
+        assert_eq!(of(&about, None, Some(Also::Record(&r))), Err(Unread));
+        let got = of(&about, None, Some(Also::RecordOn(&r, &none)));
+        assert_eq!(got, Err(Unread));
+        let got = of(&about, None, Some(Also::RecordOn(&r, &plan)));
+        assert_eq!(got, Ok(names(&["api", "port", "shop"])));
+        r.no = RecordNo::new(2).unwrap();
+        let got = of(&about, None, Some(Also::RecordOn(&r, &plan)));
+        assert_eq!(got, Err(Unread));
     }
+    let r = told(Subject::About(refused("app")));
+    let got = of(&about, None, Some(Also::RecordOn(&r, &plan)));
+    assert_eq!(got, Ok(names(&["api", "app", "port", "shop"])));
+}
+
+/// Each question with each thing: only its own kind says what it names.
+#[test]
+fn a_thing_of_another_kind_is_not_taken() {
+    let ticket_matter = of_program(on_ticket("A title", "Words."));
+    // It has a factory of its own, which does not make up for the plan's.
+    let mut plan_matter = of_program(on_plan());
+    plan_matter.manager = project("web");
+    let (r, on_web, on_a_plan) = (
+        request(),
+        told(on_ticket("A title", "Words.")),
+        told(on_plan()),
+    );
+    let set = names(&["port"]);
+    let things = [
+        None,
+        Some(Also::Request(&r)),
+        Some(Also::Record(&on_web)),
+        Some(Also::RecordOn(&on_a_plan, &set)),
+        Some(Also::RecordOn(&on_web, &set)),
+        Some(Also::Named(&set)),
+    ];
+    for (about, matter, own) in [
+        (the_matter(), Some(&ticket_matter), &[0][..]),
+        (the_matter(), Some(&plan_matter), &[5]),
+        (About::Overdue(Id(1)), None, &[1]),
+        (refused("web"), None, &[2, 3]),
+        (About::Rounds(Id(1)), None, &[5]),
+        // A matter that the question is not about.
+        (About::Overdue(Id(1)), Some(&ticket_matter), &[]),
+        (refused("web"), Some(&ticket_matter), &[]),
+        (About::Rounds(Id(1)), Some(&ticket_matter), &[]),
+    ] {
+        for (n, also) in things.into_iter().enumerate() {
+            let got = of(&about, matter, also);
+            assert_eq!(got.is_ok(), own.contains(&n), "{about:?} {also:?}");
+        }
+    }
+    let none = names(&[]);
+    let named = Some(Also::Named(&none));
+    assert_eq!(of(&About::Rounds(Id(1)), None, named), Err(Unread));
+    assert_eq!(of(&the_matter(), Some(&plan_matter), named), Err(Unread));
+}
+
+/// `port` asks `web`, and the question stands on `web`'s list.
+#[test]
+fn a_request_from_an_unread_factory_is_kept_back() {
+    let mut q = question(1);
+    q.about = About::Overdue(Id(1));
+    let mut r = request();
+    (r.asking, r.to) = (ticket("port", 3), factory("web"));
+    r.through = vec![factory("port")];
+    let asking = Asking {
+        question: &q,
+        matter: None,
+        also: Some(Also::Request(&r)),
+    };
+    let of = |of: &[(&str, Reads)]| shown(&asking, 1, true, &reads(of));
+    assert_eq!(of(&[("web", Reads::Yes)]), Err(Unread));
+    let got = of(&[("web", Reads::Yes), ("port", Reads::No)]).unwrap();
+    assert_eq!((got.question, got.kept_back), (None, Some(KEPT)));
+    let got = of(&[("web", Reads::Yes), ("port", Reads::Yes)]).unwrap();
+    assert!(got.question.is_some());
 }
 
 /// A question that names no factory is one the caller read too little of.
@@ -230,7 +335,9 @@ fn only_what_may_be_read_is_counted() {
     open[2].blocks.insert(ticket("gone", 1));
     open[3].about = About::Overdue(Id(1));
     let m = of_web();
-    let also = names(&["web"]);
+    let mut request = request();
+    (request.asking, request.to) = (ticket("web", 3), factory("web"));
+    request.through.clear();
     let mut asked: Vec<Asking<'_>> = open.iter().map(|q| asking(q, Some(&m))).collect();
     asked[3].matter = None;
     let count = |asked: &[Asking<'_>], port| {
@@ -239,7 +346,7 @@ fn only_what_may_be_read_is_counted() {
     };
     assert_eq!(count(&asked, Reads::No), 1);
     assert_eq!(count(&asked, Reads::Yes), 2);
-    asked[3].also = Some(&also);
+    asked[3].also = Some(Also::Request(&request));
     assert_eq!(count(&asked, Reads::Yes), 3);
     asked[0].matter = None;
     assert_eq!(count(&asked, Reads::Yes), 2);

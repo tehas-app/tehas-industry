@@ -3,12 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use messages::{FactoryName, TicketRef};
+use messages::{FactoryName, Request, TicketRef};
 use serde::Serialize;
 use tehas_ports::TicketKey;
 
 use crate::caller::seat;
-use crate::{About, Audience, Manager, Matter, Question, QuestionNo, Subject, next};
+use crate::{
+    About, Audience, By, Manager, Matter, Question, QuestionNo, Record, RecordNo, Subject, next,
+};
 
 /// Whether a person may read a factory's repository, as the caller read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,10 +27,29 @@ pub struct Asking<'a> {
     pub question: &'a Question,
     /// The matter it is about, when it is about one.
     pub matter: Option<&'a Matter>,
-    /// The factories that the message, the record or the plan it is about
-    /// names, at least one. The question holds only a number or a sum of
-    /// those, so without them it is not shown.
-    pub also: Option<&'a BTreeSet<FactoryName>>,
+    /// The thing it is about, when the question holds only a number or a sum
+    /// of it. None for a matter whose subject says it all.
+    pub also: Option<Also<'a>>,
+}
+
+/// The thing a question is about, which names factories that the question
+/// does not hold.
+///
+/// Where a set of names stands here, it is the caller's word: nothing tells
+/// when one is left out of it. An empty one is refused, since each of those
+/// things names one at least.
+#[derive(Clone, Copy, Debug)]
+pub enum Also<'a> {
+    /// The request of [`About::Overdue`].
+    Request(&'a Request),
+    /// The record of [`About::Refused`].
+    Record(&'a Record),
+    /// The same, when the record is on a plan or on another question, with
+    /// the factories that one names.
+    RecordOn(&'a Record, &'a BTreeSet<FactoryName>),
+    /// The factories that the message of [`About::Rounds`] names, its sender
+    /// and its receiver, or that the plan of a matter names.
+    Named(&'a BTreeSet<FactoryName>),
 }
 
 /// A right was not read, so nothing can be said of the question. That is no
@@ -96,49 +117,78 @@ fn waits(q: &Question, to: &Audience, aside: &HashSet<QuestionNo>) -> bool {
 
 /// The factories that a question and what it is about name. The caller reads
 /// for each whether the person may read its repository. [`Unread`] when some
-/// cannot be known: the matter is missing, or what [`Asking::also`] is for,
-/// or no factory is named at all. A factory that only the words of the
-/// question name is not among them.
+/// cannot be known: what the question is about is missing, or another one, or
+/// of another kind, or no factory is named at all. A factory that only the
+/// words of the question name is not among them, nor one that the caller left
+/// out of the names it gave.
 pub fn factories(asking: &Asking<'_>) -> Result<BTreeSet<FactoryName>, Unread> {
-    let (q, matter) = (asking.question, asking.matter);
-    if let About::Matter(no) = q.about
-        && matter.is_none_or(|m| m.no != no)
-    {
-        return Err(Unread);
-    }
-    let also = asking.also.filter(|also| !also.is_empty());
-    if also.is_none() && (names_more(&q.about) || matter.is_some_and(|m| holds_a_sum(&m.on))) {
-        return Err(Unread);
-    }
-    let mut all = also.cloned().unwrap_or_default();
+    let q = asking.question;
+    let mut all = match (&q.about, asking.matter, asking.also) {
+        (About::Matter(no), Some(m), also) if m.no == *no => of_matter(m, also)?,
+        (About::Overdue(id), None, Some(Also::Request(r))) if r.id == *id => of_request(r),
+        (About::Refused { by, record }, None, Some(also)) => {
+            let mut all = of_record(*record, also)?;
+            all.insert(by.factory.clone());
+            all
+        }
+        (About::Rounds(_), None, Some(Also::Named(names))) => given(names)?,
+        _ => return Err(Unread),
+    };
     all.extend(q.blocks.iter().map(|t| t.factory.clone()));
     if let Audience::Factory(factory) = &q.to {
         all.insert(factory.clone());
     }
     all.extend(q.from.as_ref().and_then(of_manager));
-    all.extend(of_about(&q.about));
-    if let Some(m) = matter {
-        all.extend(of_manager(&m.manager));
-        all.extend(of_subject(&m.on));
-    }
     if all.is_empty() {
         return Err(Unread);
     }
     Ok(all)
 }
 
-/// Whether this is about a message or a record, which name factories that
-/// only the caller can read.
-fn names_more(about: &About) -> bool {
-    match about {
-        About::Overdue(_) | About::Rounds(_) | About::Refused { .. } => true,
-        About::Matter(_) => false,
+fn of_matter(m: &Matter, also: Option<Also<'_>>) -> Result<BTreeSet<FactoryName>, Unread> {
+    let mut all = match (says_less(&m.on), also) {
+        (false, None) => BTreeSet::new(),
+        (true, Some(Also::Named(names))) => given(names)?,
+        _ => return Err(Unread),
+    };
+    all.extend(of_manager(&m.manager));
+    all.extend(of_subject(&m.on));
+    Ok(all)
+}
+
+fn of_request(r: &Request) -> BTreeSet<FactoryName> {
+    let ends = [&r.asking.factory, &r.to];
+    ends.into_iter().chain(&r.through).cloned().collect()
+}
+
+fn of_record(no: RecordNo, also: Also<'_>) -> Result<BTreeSet<FactoryName>, Unread> {
+    let (r, mut all) = match also {
+        Also::Record(r) if !says_less(&r.on) => (r, BTreeSet::new()),
+        Also::RecordOn(r, names) if says_less(&r.on) => (r, given(names)?),
+        _ => return Err(Unread),
+    };
+    if r.no != no {
+        return Err(Unread);
     }
+    all.extend(of_subject(&r.on));
+    all.extend(r.proposed_by.as_ref().and_then(of_manager));
+    if let By::Manager(who) = &r.by {
+        all.extend(of_manager(who));
+    }
+    Ok(all)
+}
+
+/// The names a caller gave: one at least.
+fn given(names: &BTreeSet<FactoryName>) -> Result<BTreeSet<FactoryName>, Unread> {
+    if names.is_empty() {
+        return Err(Unread);
+    }
+    Ok(names.clone())
 }
 
 /// Whether the subject says less than the thing it stands for: a plan is only
 /// a sum here, and another question's subject is what that one is about.
-fn holds_a_sum(on: &Subject) -> bool {
+fn says_less(on: &Subject) -> bool {
     match on {
         Subject::Between { .. } | Subject::About(_) => true,
         Subject::Ticket { .. }
@@ -155,20 +205,13 @@ fn of_manager(who: &Manager) -> Option<FactoryName> {
     }
 }
 
-fn of_about(about: &About) -> Option<FactoryName> {
-    match about {
-        About::Refused { by, .. } => Some(by.factory.clone()),
-        About::Matter(_) | About::Overdue(_) | About::Rounds(_) => None,
-    }
-}
-
 fn of_subject(on: &Subject) -> Option<FactoryName> {
     match on {
         Subject::Ticket { ticket, .. } => Some(ticket.factory.clone()),
         Subject::Change { factory, .. } | Subject::Order { factory, .. } => Some(factory.clone()),
         Subject::Mode { manager, .. } => of_manager(manager),
-        Subject::About(about) => of_about(about),
-        Subject::Between { .. } => None,
+        Subject::About(About::Refused { by, .. }) => Some(by.factory.clone()),
+        Subject::About(_) | Subject::Between { .. } => None,
     }
 }
 
@@ -190,8 +233,9 @@ pub fn shown(
     })
 }
 
-/// Why a question is not shown to one who `reads` the factories so. This is the one place that says who may see a question of more than
-/// one factory: only who may read them all.
+/// Why a question is not shown to one who `reads` the factories so. This is
+/// the one place that says who may see a question of more than one factory:
+/// only who may read them all.
 fn kept_back(
     asking: &Asking<'_>,
     reads: &BTreeMap<FactoryName, Reads>,
