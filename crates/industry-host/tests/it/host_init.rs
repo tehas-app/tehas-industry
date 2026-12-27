@@ -802,6 +802,41 @@ fn an_upgrade_leaves_its_restarts_to_the_next_init_only_where_it_is_cut() {
     }
 }
 
+/// An init that changes a unit while an upgrade restarts its services, and
+/// ends early, leaves a mark that the upgrade does not take away: the next init
+/// restarts the services for it.
+#[test]
+fn an_upgrade_leaves_the_mark_of_an_init_that_ends_beside_its_restarts() {
+    let (_r, l, h) = settled();
+    let tag = "v9.0.0";
+    crate::host_upgrade::work_of_roots(&l);
+    let package = crate::host_upgrade::release_package(tag);
+    crate::host_upgrade::release_package_bytes(&h, tag, &package);
+    h.answer("uname -m", 0, "x86_64\n");
+    let mut inits = None;
+    let mut say = |line: &str| {
+        if inits.is_some() || !line.starts_with("restart industry-gateway") {
+            return;
+        }
+        an_older_unit(&l);
+        h.answer("systemd-creds decrypt", 0, "");
+        let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
+        h.answer("systemd-creds decrypt", 0, SECRETS);
+        inits = Some(std::fs::read_to_string(l.units_stale()).unwrap());
+    };
+    let signed = crate::host_upgrade::signed;
+    industry_host::upgrade::run(&h, &l, "1.2.3", Some(tag), true, signed, &mut say).unwrap();
+    assert!(inits.is_some(), "no init beside the restarts");
+    let stands = std::fs::read_to_string(l.units_stale()).ok();
+    assert_eq!(stands, inits, "the init's mark");
+    restarts(&h);
+    let done = run(&h, &l, None, None, &mut Never, &mut quiet());
+    assert_eq!(done.unwrap(), Outcome::Done);
+    assert_eq!(restarts(&h), (1, 1));
+    assert_eq!(marks(&l), no_marks());
+}
+
 /// `init --units-only`, which a pull and an upgrade run, restarts nothing and
 /// leaves no mark of its own. Where it ends before systemd has read the units
 /// the next one has them read, once, and the mark stays for the next init, as
