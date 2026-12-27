@@ -95,3 +95,22 @@ fn a_refused_change_is_not_noted() {
     assert_eq!(itself, Err(Error::Itself(of)));
     assert_eq!(taken(&store, "a/x#1"), None);
 }
+
+/// The time is of the address: a row at the new one can have been read before
+/// the last read of the old one, and is the only one that speaks now.
+#[test]
+fn a_new_address_starts_with_no_time() {
+    let d = dir();
+    let mut store = made(&d);
+    let [a, b] = ["a/x#1", "a/x#2"].map(|key| ticket(key, None));
+    let task = task();
+    store
+        .take(&a, Change::Ticket(&task), at(10), at(10))
+        .unwrap();
+    store.follow(&a, &b, "ann", at(8)).unwrap();
+    let closed = store.take(&b, CLOSE, at(8), at(11)).unwrap();
+    assert!(
+        matches!(&closed, Some(Minted::Known { work_order, .. }) if work_order.state == State::Closed),
+        "{closed:?}"
+    );
+}
