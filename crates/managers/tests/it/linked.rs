@@ -9,11 +9,13 @@ fn dependents<'a>(lock: &'a str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// Until the feature is there to switch off, nothing may ship these rules.
-/// With no dependent at all, no program holds them by way of another crate.
+/// Until the feature is there to switch off, nothing may ship these rules or
+/// their store. The store is all that depends on the rules and nothing on the
+/// store, so no program holds either by way of another crate.
 #[test]
 fn nothing_depends_on_the_managers_rules() {
     let lock = include_str!("../../../../Cargo.lock");
     assert!(dependents(lock, "queue").contains(&"\"managers\""));
-    assert_eq!(dependents(lock, "managers"), [""; 0]);
+    assert_eq!(dependents(lock, "managers"), ["\"managers-store\""]);
+    assert_eq!(dependents(lock, "managers-store"), [""; 0]);
 }

@@ -16,6 +16,7 @@ members = [
     "crates/industry-loop",
     "crates/interface",
     "crates/managers",
+    "crates/managers-store",
     "crates/mcp",
     "crates/messages",
     "crates/millwright",

@@ -415,6 +415,10 @@ crate, `shared-inward`):
 - mcp: factory-api, queue, net, site (its settings edge goes with its
   settings view)
 - gateway: net, site (likewise)
+- managers-store (new; the managers' file): managers, messages, queue
+  (held by `managers-store-inward`, 0). Its tables are its own
+  (`manager-tables`, 0) and its records are only added to
+  (`manager-records-kept`, 0). Nothing opens it yet
 - settings (with `settings::secrets`): decision, queue, net
 
 **4. Shell libraries** (features; the edges between them below):
