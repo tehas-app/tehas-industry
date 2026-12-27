@@ -6246,10 +6246,12 @@ impl App {
         cut: &ticket_chat::Cut,
         issue: &WorkItem,
     ) -> Result<String, Box<Response<Out>>> {
-        let noted = cut.noted(issue, whose(person));
+        let note = cut.note_on(issue, whose(person));
+        let noted = note.is_some();
         let step = if noted { cut.finish() } else { cut.again() };
+        let base = (cut, note.map(|c| c.link.as_str().to_owned()));
         let done = self
-            .send_press(t, setup, n, person, &cut.action, step, Some(cut))
+            .send_press(t, setup, n, person, &cut.action, step, Some(base))
             .await;
         done.map_err(|r| if noted { logbook::begun(r) } else { r })
     }
@@ -6257,7 +6259,8 @@ impl App {
     /// Sends `step` of `action` as `person` and keeps what came of it: a
     /// whole press in the chats and as pending, as every press; a press
     /// GitHub took part of as a cut (`ticket_chat::Cut`), which the next
-    /// press of the same action finishes. `base` is the cut this finishes.
+    /// press of the same action finishes. `base` is the cut this finishes,
+    /// with the address of its note where that is on the ticket.
     /// A token that ends in the middle of a press answers the one plain
     /// sentence, with the session ended beside it.
     #[allow(clippy::too_many_arguments)]
@@ -6269,9 +6272,10 @@ impl App {
         person: &auth::Person,
         action: &queue::ticket::Action,
         step: tehas_ports::Step,
-        base: Option<&ticket_chat::Cut>,
+        base: Option<(&ticket_chat::Cut, Option<String>)>,
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
+        let (base, found) = base.map_or((None, None), |(cut, at)| (Some(cut), at));
         // The cut this finishes was taken before the press (`take_cut`). A
         // press that applied nothing puts it back, or the next one would
         // not know the note and post it again.
@@ -6312,7 +6316,7 @@ impl App {
             }
         };
         let url = match ticket_port::press(&site, key, n, step.clone()).await {
-            ticket_port::Pressed::Done(link) => link.unwrap_or_default(),
+            ticket_port::Pressed::Done(link) => link.or(found).unwrap_or_default(),
             ticket_port::Pressed::Failed(o) => {
                 put_back();
                 return Err(failed(&o, ticket_port::says(&o)));
