@@ -28,6 +28,10 @@ impl Pass<'_> {
                 let Some(at) = world.factory(to) else {
                     return Ok(None);
                 };
+                // A list of another project says nothing of it.
+                if self.same_project(at, w.project.as_ref()) != Some(true) {
+                    return Ok(None);
+                }
                 let Ok(filed) = self.filed(at, by, since) else {
                     return Ok(None);
                 };

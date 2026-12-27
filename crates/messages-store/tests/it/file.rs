@@ -1,7 +1,7 @@
 //! The file itself, and that no program takes a row out of it.
 
 use messages::{Sender, State, Verdict, Why};
-use messages_store::{Errand, Error, Fate, Store};
+use messages_store::{Errand, Error, Fate, Notice, Store};
 use rusqlite::Connection;
 
 use crate::support::{
@@ -42,7 +42,8 @@ fn full(s: &mut Store) {
     let two = placed(s, &keyed(request(2), "k"), 11);
     s.press(two, &press("one"), &us()).unwrap();
     s.press(two, &press("two"), &us()).unwrap();
-    s.decided(two, &Verdict::AskPerson(Why::AgentsAsk)).unwrap();
+    s.decided(two, &Verdict::AskPerson(Why::AgentsAsk), 9)
+        .unwrap();
     let three = filed(s, 3, 6);
     let mut quiet = open(&three, 100);
     quiet.at = 100 + 15 * 24 * 60 * 60;
@@ -74,7 +75,10 @@ fn everything_reads_back_after_a_restart() {
     drop(s);
     let s = file.open();
     assert_eq!(all(&s), before);
-    assert_eq!(s.notices().unwrap().read.len(), 1);
+    let notices = s.notices().unwrap().read;
+    let draft = Notice::Press(Why::AgentsAsk);
+    assert_eq!(notices.iter().filter(|n| n.what == draft).count(), 1);
+    assert_eq!(notices.len(), 2);
     let two = &s.undecided().unwrap().read[0];
     assert_eq!(two.put, keyed(request(2), "k"));
     assert_eq!(two.fate, Fate::Asks(Why::AgentsAsk));
@@ -178,6 +182,8 @@ fn what_a_row_was_made_with_never_changes() {
         ("message_puts", "body = 'x'"),
         ("message_puts", "through = 'x'"),
         ("message_puts", "at = 1"),
+        ("message_puts", "asker = 'x'"),
+        ("message_puts", "asker = NULL"),
         ("message_presses", "sum = 'x'"),
         ("message_requests", "message = message + 1"),
         ("message_requests", "rowid = rowid + 1"),

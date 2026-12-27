@@ -4,12 +4,14 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use messages::{
-    Asked, Body, DoneWhen, FactoryName, Id, Issue, Key, Landed, Login, Made, Press, Put, Reading,
-    Receiver, Request, RequestLimits, Rights, Sender, Start, Step, TextSum, TicketRef, Visibility,
-    Write, step,
+    Asked, Asker, Body, DoneWhen, FactoryName, Id, Issue, Item, Key, Landed, Login, Made, Press,
+    Put, Reading, Receiver, Request, RequestLimits, Rights, Sender, Start, Step, TextSum,
+    TicketRef, Visibility, Write, step,
 };
 use messages_store::{Errand, Lock, Placed, Store, Writing};
-use tehas_ports::{AccountId, CloseReason, CommentId, CommitId, TicketKey, TicketState};
+use tehas_ports::{
+    AccountId, CloseReason, CommentId, CommitId, ProjectName, TicketKey, TicketState,
+};
 use testing::TestDir;
 
 pub const LIMITS: RequestLimits = RequestLimits { open: 3, a_day: 5 };
@@ -94,6 +96,22 @@ pub fn us() -> AccountId {
     AccountId::new("41")
 }
 
+pub fn project(name: &str) -> Item {
+    Item {
+        project: ProjectName::new(name),
+        project_id: None,
+        id: None,
+    }
+}
+
+/// The ticket that asks, as it was read.
+pub fn asker() -> Asker {
+    Asker {
+        item: project("acme/web"),
+        seen: 5,
+    }
+}
+
 /// A file of one test.
 pub struct File {
     dir: TestDir,
@@ -117,7 +135,10 @@ impl File {
 
 pub fn placed(s: &mut Store, put: &Put, at: i64) -> Id {
     match s.put(put, &Ok(()), &LIMITS, at).unwrap() {
-        Placed::New(id) => id,
+        Placed::New(id) => {
+            s.asked_by(id, &asker()).unwrap();
+            id
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -138,7 +159,9 @@ pub fn writing(s: &Store, of: Id, errand: &Errand) -> Writing {
 /// Sends the write and keeps what it made.
 pub fn make(s: &mut Store, w: &Writing, made: Made) {
     let lock = lock(s);
-    let begun = s.begin(&lock, w, START, &us()).unwrap();
+    let begun = s
+        .begin(&lock, w, START, &us(), &project("acme/port"))
+        .unwrap();
     s.save(&lock, &begun, &Write::Made(made), false, 60)
         .unwrap();
 }

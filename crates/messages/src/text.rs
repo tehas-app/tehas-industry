@@ -5,7 +5,7 @@
 use tehas_ports::{ProjectName, WebLink};
 use ticket_text::{Home, TITLE_CHARS, hidden, neutral};
 
-use crate::{Body, Put, Refusal, State, TextSum, Visibility};
+use crate::{Body, Put, Refusal, State, TextSum, Visibility, says};
 
 /// The longest text that is filed, in characters. The site takes 65,536, and
 /// making a text neutral and quoting it makes it longer.
@@ -145,6 +145,9 @@ pub enum News<'a> {
     Follows,
     /// On the filed issue: the asking ticket needs it no longer.
     NotNeeded,
+    /// It was taken and is not filed after all, and why. None: its ticket was
+    /// closed, or is not there, before it could be.
+    NotFiled(Option<&'a Refusal>),
 }
 
 /// The comment that tells `news`. None for a state that needs none. `issue`
@@ -168,6 +171,13 @@ pub fn answer_text(
         News::NotNeeded => {
             links.clear();
             "No longer needed by the sender.".to_owned()
+        }
+        News::NotFiled(why) => {
+            links.clear();
+            match why {
+                Some(why) => format!("The request was not filed. {}", says(why, asking)),
+                None => "The request was not filed, as this ticket was closed first.".to_owned(),
+            }
         }
         News::Came(State::Sent) => "The request is open again.".to_owned(),
         News::Came(State::Done(landed)) => {

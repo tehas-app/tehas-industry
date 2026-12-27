@@ -11,5 +11,5 @@ mod look;
 mod pass;
 mod world;
 
-pub use pass::{Report, Unread, Waits, once};
+pub use pass::{CALLS, Report, Unread, Waits, once};
 pub use world::{Clock, Factory, OnQueue, Queue, World};

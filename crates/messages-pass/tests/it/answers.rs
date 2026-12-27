@@ -7,15 +7,10 @@ use rusqlite::Connection;
 use tehas_ports::fake::{Fault, Op, TicketsOp, World as Site};
 use tehas_ports::{CloseReason, Closer, Happened};
 
-use crate::support::{Industry, ticket};
+use crate::support::{FREE, Industry, ticket};
 
 const NOTE: Op = Op::Tickets(TicketsOp::Note);
 const DAY: i64 = 24 * 60 * 60;
-const FREE: OnQueue = OnQueue {
-    approved: Some(true),
-    running: Some(false),
-    in_review: Some(false),
-};
 const RUNS: OnQueue = OnQueue {
     running: Some(true),
     ..FREE
@@ -127,6 +122,29 @@ fn a_public_ticket_hears_nothing_of_a_private_factory() {
     all.later(120);
     all.pass();
     assert!(matches!(all.state(), State::Done(_)));
+    let all = all.web.comments(1).join(" ");
+    assert!(
+        all.contains("is merged") && !all.contains("acme/port"),
+        "{all}"
+    );
+}
+
+/// The same when it turned private after this pass had read it as public.
+#[test]
+fn what_turned_private_in_the_pass_is_not_named() {
+    let mut all = Industry::new();
+    let n = all.filed(1);
+    all.later(120);
+    land(&mut all, n, 90);
+    let several = Op::Tickets(TicketsOp::Several);
+    all.port.faulty(|f| {
+        f.when(several, 1, |port| {
+            let _ = port.clone().private();
+        })
+    });
+    all.later(120);
+    all.pass();
+    assert_eq!(all.port.site.calls(several), 1);
     let all = all.web.comments(1).join(" ");
     assert!(
         all.contains("is merged") && !all.contains("acme/port"),
@@ -438,27 +456,79 @@ fn a_cut_list_of_comments_proves_nothing() {
 #[test]
 fn an_issue_that_is_opened_again_is_told() {
     for (days, again) in [(1, 1), (15, 0)] {
-        let mut all = Industry::new();
-        let n = all.filed(1);
-        all.later(120);
-        all.port.close(n, &CloseReason::NotPlanned);
-        all.later(120);
-        all.pass();
-        assert_eq!(all.state(), State::Declined);
+        let mut all = declined();
         all.later(days * DAY);
-        let (at, by) = (all.port.world.now(), Some("some-one"));
-        all.port.world = all
-            .port
-            .world
-            .clone()
-            .ticket(n, |t| t.event(Happened::Reopened, by, Some(at)));
-        all.later(120);
-        let key = all.port.world.key(n);
-        all.port
-            .world
-            .edit_elsewhere(&key, "more words", "some-one");
+        all.port.open_again(2);
         all.later(120);
         all.pass();
         assert_eq!(told(&all, "open again"), again, "{days}");
     }
+}
+
+/// It was opened and closed between two passes: it is not open now.
+#[test]
+fn what_was_open_in_between_is_not_told_as_open() {
+    let mut all = declined();
+    all.later(DAY);
+    all.port.open_again(2);
+    all.later(120);
+    all.port.close(2, &CloseReason::Done);
+    for _ in 0..2 {
+        all.later(120);
+        all.pass();
+        assert_eq!(told(&all, "open again"), 0);
+    }
+    assert_eq!(all.state(), State::Answered { room: None });
+    assert_eq!(told(&all, "ended without a change"), 1);
+}
+
+/// Port said no to 25 requests, which could not be told, and then opened the
+/// issues again. A pass reads twenty of them: of the others it says nothing,
+/// as what is kept of them may be old.
+#[test]
+fn nothing_is_said_of_a_request_that_was_not_read_in_this_pass() {
+    let mut all = Industry::of(
+        |web| (3..=25).fold(web, |web: Site, n| web.ticket(n, |t| t)),
+        |port| port,
+    );
+    all.policy.limits.open = 99;
+    all.policy.limits.a_day = 99;
+    let issues: Vec<u64> = (1..=25).map(|n| all.filed(n)).collect();
+    for n in &issues {
+        all.port.without_id(*n);
+    }
+    all.web.faulty(|f| f.on(NOTE, Fault::Timeout));
+    all.later(120);
+    for n in &issues {
+        all.port.close(*n, &CloseReason::NotPlanned);
+    }
+    for _ in 0..2 {
+        all.later(120);
+        all.pass();
+    }
+    let over = |r: &Request| r.state == State::Declined;
+    assert!(all.requests().iter().all(over));
+    all.later(120);
+    for n in &issues {
+        all.port.open_again(*n);
+    }
+    all.web.faulty(|f| f);
+    all.later(120);
+    all.pass();
+    let said = |n| all.web.comments(n).join(" ").contains("said no");
+    assert_eq!((1..=25).filter(|n| said(*n)).count(), 0);
+}
+
+/// Web's request, filed as issue 2 of port, which said no.
+fn declined() -> Industry {
+    let mut all = Industry::new();
+    assert_eq!(all.filed(1), 2);
+    all.port.without_id(2);
+    all.later(120);
+    all.pass();
+    all.port.close(2, &CloseReason::NotPlanned);
+    all.later(120);
+    all.pass();
+    assert_eq!(all.state(), State::Declined);
+    all
 }

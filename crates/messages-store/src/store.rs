@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use messages::{
-    Again, Body, Counts, FactoryName, Id, Kind, Login, Made, News, Press, Put, Reading, Receiver,
-    Refusal, Request, RequestLimits, Seconds, Seen, Sender, Start, State, Step, Stop, TextSum,
-    Token, Unclear, Verdict, Why, Write, again, answer_text, chain, within,
+    Again, Asker, Body, Counts, FactoryName, Id, Item, Kind, Login, Made, News, Press, Put,
+    Reading, Receiver, Refusal, Request, RequestLimits, Seconds, Seen, Sender, Start, State, Step,
+    Stop, TextSum, Token, Unclear, Verdict, Why, Write, again, answer_text, chain, within,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use tehas_ports::{AccountId, Sha256};
+use tehas_ports::{AccountId, Sha256, StableId};
 
 use crate::rows::Column;
 use crate::{Error, Lock};
@@ -43,6 +43,7 @@ CREATE TABLE message_puts (
     at        INTEGER NOT NULL,
     fate      TEXT NOT NULL,
     delivered INTEGER,
+    asker     TEXT,
     UNIQUE (sender, key)
 );
 CREATE TRIGGER message_puts_once BEFORE INSERT ON message_puts
@@ -53,7 +54,7 @@ CREATE TRIGGER message_puts_stay BEFORE UPDATE ON message_puts
 WHEN OLD.id IS NOT NEW.id OR OLD.sender IS NOT NEW.sender OR OLD.factory IS NOT NEW.factory
   OR OLD.receiver IS NOT NEW.receiver OR OLD.about IS NOT NEW.about OR OLD.key IS NOT NEW.key
   OR OLD.kind IS NOT NEW.kind OR OLD.body IS NOT NEW.body OR OLD.through IS NOT NEW.through
-  OR OLD.at IS NOT NEW.at
+  OR OLD.at IS NOT NEW.at OR (OLD.asker IS NOT NULL AND OLD.asker IS NOT NEW.asker)
 BEGIN SELECT RAISE(ABORT, 'a message is never changed'); END;
 CREATE TRIGGER message_puts_last BEFORE DELETE ON message_puts
 BEGIN SELECT RAISE(ABORT, 'a message is never deleted'); END;
@@ -96,6 +97,7 @@ CREATE TABLE message_writes (
     errand  TEXT NOT NULL,
     token   INTEGER NOT NULL UNIQUE DEFAULT (random()),
     account TEXT,
+    project TEXT,
     state   TEXT NOT NULL,
     made    INTEGER NOT NULL DEFAULT 0,
     dropped INTEGER NOT NULL DEFAULT 0,
@@ -183,6 +185,8 @@ pub struct Message {
     pub through: Vec<FactoryName>,
     pub at: Seconds,
     pub fate: Fate,
+    /// The asking ticket, once it was read for this request.
+    pub asker: Option<Asker>,
 }
 
 /// A press, and the account the site gave for the session.
@@ -209,6 +213,9 @@ pub enum Errand {
     Follows,
     /// The comment on the filed issue that nobody needs it.
     NotNeeded,
+    /// The comment on the asking ticket that a request which was taken is not
+    /// filed after all, and why. None: the ticket was closed first.
+    NotFiled(Option<Refusal>),
 }
 
 impl Errand {
@@ -216,7 +223,9 @@ impl Errand {
         match self {
             Errand::Issue => "issue",
             Errand::Hold => "hold",
-            Errand::Came(_) | Errand::Follows | Errand::NotNeeded => "comment",
+            Errand::Came(_) | Errand::Follows | Errand::NotNeeded | Errand::NotFiled(_) => {
+                "comment"
+            }
         }
     }
 
@@ -243,7 +252,11 @@ pub struct Writing {
     pub token: Token,
     /// The account it was begun as.
     pub account: Option<AccountId>,
+    /// The project it was begun in.
+    pub project: Option<Item>,
     pub write: Write,
+    /// No later one tells of the same request.
+    pub last: bool,
 }
 
 /// What a person is to be told of a message, once.
@@ -257,6 +270,8 @@ pub enum Notice {
     Unclear(Unclear),
     /// Nothing changed for a long time.
     Quiet,
+    /// The request waits for their press.
+    Press(Why),
 }
 
 /// The number of a notice.
@@ -396,9 +411,10 @@ impl Store {
     }
 
     /// Keeps what [`messages::way`] said. A refusal is final, and the issue
-    /// it was for is not filed. One for a side that was not read is none: the
-    /// message stays as it is.
-    pub fn decided(&mut self, of: Id, verdict: &Verdict) -> Result<(), Error> {
+    /// it was for is not filed, which is told on its ticket. A person is told
+    /// once that it waits for them. A refusal for a side that was not read is
+    /// none: the message stays as it is.
+    pub fn decided(&mut self, of: Id, verdict: &Verdict, at: Seconds) -> Result<(), Error> {
         let fate = match verdict {
             Verdict::Take => Fate::Taken,
             Verdict::AskPerson(why) => Fate::Asks(*why),
@@ -406,14 +422,18 @@ impl Store {
             Verdict::Refuse(why) => Fate::Refused(why.clone()),
         };
         let tx = self.write()?;
-        let is = message(&tx, of)?.ok_or(Error::Unknown("message"))?.fate;
-        if is == fate {
+        let m = message(&tx, of)?.ok_or(Error::Unknown("message"))?;
+        if m.fate == fate {
             return Ok(());
         }
-        if is.dead() {
+        if m.fate.dead() {
             return Err(Error::Changed);
         }
-        set_fate(&tx, of, &fate)?;
+        let waited = matches!(m.fate, Fate::Asks(_));
+        set_fate(&tx, &m, &fate)?;
+        if let (Fate::Asks(why), false) = (&fate, waited) {
+            add_notice(&tx, of, &Notice::Press(*why), at)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -422,13 +442,25 @@ impl Store {
     /// sent. False when it may have been: then it is looked for as ever.
     pub fn dropped(&mut self, of: Id) -> Result<bool, Error> {
         let tx = self.write()?;
-        let is = message(&tx, of)?.ok_or(Error::Unknown("message"))?.fate;
-        if is.dead() || may_be_made(&tx, of)? {
-            return Ok(is.dead());
+        let m = message(&tx, of)?.ok_or(Error::Unknown("message"))?;
+        if m.fate.dead() || may_be_made(&tx, of)? {
+            return Ok(m.fate.dead());
         }
-        set_fate(&tx, of, &Fate::Dropped)?;
+        set_fate(&tx, &m, &Fate::Dropped)?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Keeps which ticket asks, as it was read for the request the first time.
+    /// One that is kept stays.
+    pub fn asked_by(&mut self, of: Id, asker: &Asker) -> Result<(), Error> {
+        let tx = self.write()?;
+        tx.execute(
+            "UPDATE message_puts SET asker = ?2 WHERE id = ?1 AND asker IS NULL",
+            params![sql(of)?, asker.text()?],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Notes that the receiver has the message.
@@ -481,13 +513,15 @@ impl Store {
     }
 
     /// Keeps that `was` is about to be sent as `account`. [`Error::Changed`]
-    /// when it is not as it was read any more: then nothing is sent.
+    /// when it is not as it was read any more: then nothing is sent. `project`
+    /// is where it goes.
     pub fn begin(
         &mut self,
         _: &Lock,
         was: &Writing,
         now: Start,
         account: &AccountId,
+        project: &Item,
     ) -> Result<Writing, Error> {
         let begun = was.write.begun(now).ok_or(Error::Changed)?;
         // What was lost is looked for among one account's own.
@@ -495,11 +529,20 @@ impl Store {
         if kept && was.account.as_ref().is_some_and(|a| a != account) {
             return Err(Error::OtherAccount);
         }
+        if kept && was.project.as_ref().is_some_and(|p| p != project) {
+            return Err(Error::OtherProject);
+        }
         let tx = self.write()?;
-        set_write(&tx, was, &begun, Some(account))?;
+        if was.errand == Errand::Issue {
+            // The request that it opens keeps which ticket asked.
+            let m = message(&tx, was.message)?.ok_or(Error::Unknown("message"))?;
+            m.asker.ok_or(Error::Unknown("asking ticket"))?;
+        }
+        set_write(&tx, was, &begun, Some(account), Some(project))?;
         tx.commit()?;
         Ok(Writing {
             account: Some(account.clone()),
+            project: Some(project.clone()),
             write: begun,
             ..was.clone()
         })
@@ -507,7 +550,7 @@ impl Store {
 
     /// Keeps what became of `was`. An issue that was made opens the request,
     /// and a write that stopped is told to a person, as is a second one on
-    /// the code host.
+    /// the code host. One that is past is over, and nobody is told.
     pub fn save(
         &mut self,
         _: &Lock,
@@ -517,8 +560,8 @@ impl Store {
         at: Seconds,
     ) -> Result<(), Error> {
         let tx = self.write()?;
-        set_write(&tx, was, new, was.account.as_ref())?;
-        if let Write::Stopped(why) = new {
+        set_write(&tx, was, new, was.account.as_ref(), was.project.as_ref())?;
+        if let Write::Stopped(why @ (Stop::NeedsPerson | Stop::Refused | Stop::NotSent)) = new {
             add_notice(&tx, was.message, &Notice::Stopped(was.no, *why), at)?;
         }
         if twice {
@@ -527,17 +570,22 @@ impl Store {
         if let (Errand::Issue, Write::Made(Made::Issue(issue))) = (&was.errand, new) {
             let m = message(&tx, was.message)?.ok_or(Error::Unknown("message"))?;
             let (Body::Request { done, .. }, Receiver::Factory(to), Some(asking)) =
-                (&m.put.body, m.put.to, m.put.about)
+                (&m.put.body, &m.put.to, &m.put.about)
             else {
                 return Err(Error::Unreadable("a request that asks for nothing".into()));
             };
+            let (Some(asker), Some(item)) = (&m.asker, &was.project) else {
+                return Err(Error::Unknown("asking ticket"));
+            };
             let request = Request {
                 id: was.message,
-                asking,
-                to,
+                asking: asking.clone(),
+                asker: asker.clone(),
+                to: to.clone(),
                 issue: issue.clone(),
+                item: item.clone(),
                 done: *done,
-                through: m.through,
+                through: m.through.clone(),
                 state: State::Sent,
                 since: at,
                 // The issue is no older than this. Its first reading says it.
@@ -554,7 +602,7 @@ impl Store {
                 params![sql(was.message)?, request.text()?],
             )?;
             if m.fate != Fate::Taken {
-                set_fate(&tx, was.message, &Fate::Taken)?;
+                set_fate(&tx, &m, &Fate::Taken)?;
             }
         }
         tx.commit()?;
@@ -592,6 +640,23 @@ impl Store {
         }
         if new.state.ended() {
             drop_waiting(&tx, was.id, &Errand::Hold)?;
+        }
+        tx.commit()?;
+        Ok(new)
+    }
+
+    /// Keeps the lasting id of the request's issue, from its first reading.
+    /// This is no step.
+    pub fn found(&mut self, was: &Request, id: &StableId) -> Result<Request, Error> {
+        let tx = self.write()?;
+        let mut new = was.clone();
+        new.item.id = Some(id.clone());
+        let changed = tx.execute(
+            "UPDATE message_requests SET request = ?3 WHERE message = ?1 AND request = ?2",
+            params![sql(was.id)?, was.text()?, new.text()?],
+        )?;
+        if changed != 1 {
+            return Err(Error::Changed);
         }
         tx.commit()?;
         Ok(new)
@@ -661,7 +726,7 @@ fn before(tx: &Transaction, put: &Put) -> Result<Vec<Seen>, Error> {
         asks.then(|| put.by.factory().map(FactoryName::as_str)),
     ];
     let all = read_all(tx, &of, with, |r| {
-        let request: Option<Request> = maybe(r, 10)?;
+        let request: Option<Request> = maybe(r, 11)?;
         Ok((read_message(r)?, request))
     })?;
     let counts = |m: &Message| {
@@ -692,7 +757,7 @@ fn counts(tx: &Transaction, put: &Put, now: Seconds) -> Result<Counts, Error> {
             );
             let since = now.saturating_sub(HOUR);
             for (m, waits) in read_all(tx, &to, params![receiver, since], |r| {
-                Ok((read_message(r)?, r.get::<_, Option<i64>>(10)?.is_none()))
+                Ok((read_message(r)?, r.get::<_, Option<i64>>(11)?.is_none()))
             })? {
                 if by_hand(&m) {
                     continue;
@@ -711,7 +776,7 @@ fn counts(tx: &Transaction, put: &Put, now: Seconds) -> Result<Counts, Error> {
             let factory = put.by.factory().map(FactoryName::as_str);
             let since = now.saturating_sub(DAY);
             for (m, request) in read_all(tx, &of, params![factory], |r| {
-                Ok((read_message(r)?, maybe::<Request>(r, 10)?))
+                Ok((read_message(r)?, maybe::<Request>(r, 11)?))
             })? {
                 if by_hand(&m) {
                     continue;
@@ -752,13 +817,22 @@ fn first_in_hour(tx: &Transaction, by: &Sender, at: Seconds) -> Result<bool, Err
     Ok(there.is_none())
 }
 
-fn set_fate(tx: &Transaction, of: Id, fate: &Fate) -> Result<(), Error> {
+/// One that ends without its issue is told on its ticket, once.
+fn set_fate(tx: &Transaction, m: &Message, fate: &Fate) -> Result<(), Error> {
+    let of = m.id;
     if fate.dead() {
         // Its ticket can ask anew then, and there would be two.
         if may_be_made(tx, of)? {
             return Err(Error::Changed);
         }
         drop_waiting(tx, of, &Errand::Issue)?;
+        if m.put.kind() == Kind::Request {
+            let why = match fate {
+                Fate::Refused(why) => Some(why.clone()),
+                _ => None,
+            };
+            add_write(tx, of, 0, &Errand::NotFiled(why))?;
+        }
     }
     tx.execute(
         "UPDATE message_puts SET fate = ?2 WHERE id = ?1",
@@ -810,9 +884,10 @@ fn set_write(
     was: &Writing,
     new: &Write,
     account: Option<&AccountId>,
+    project: Option<&Item>,
 ) -> Result<(), Error> {
     let changed = tx.execute(
-        "UPDATE message_writes SET state = ?3, made = ?4, account = ?5
+        "UPDATE message_writes SET state = ?3, made = ?4, account = ?5, project = ?6
          WHERE no = ?1 AND state = ?2 AND dropped = 0",
         params![
             was.no.0,
@@ -820,6 +895,7 @@ fn set_write(
             new.text()?,
             matches!(new, Write::Made(_)),
             account.map(AccountId::as_str),
+            project.map(Column::text).transpose()?,
         ],
     )?;
     if changed == 1 {
@@ -851,14 +927,18 @@ fn all_requests(tx: &Transaction) -> Result<Vec<Request>, Error> {
     })
 }
 
-const MESSAGE: &str = "id, sender, receiver, about, key, body, through, at, fate, kind";
+const MESSAGE: &str = "id, sender, receiver, about, key, body, through, at, fate, kind, asker";
 
 fn message(db: &Connection, of: Id) -> Result<Option<Message>, Error> {
     let one = format!("SELECT {MESSAGE} FROM message_puts WHERE id = ?1");
     Ok(read_all(db, &one, [sql(of)?], read_message)?.pop())
 }
 
-const WRITING: &str = "no, message, errand, token, account, state";
+const WRITING: &str = "no, message, errand, token, account, state, project,
+    NOT EXISTS (SELECT 1 FROM message_writes AS later
+                WHERE later.message = message_writes.message
+                  AND later.purpose = message_writes.purpose
+                  AND later.step > message_writes.step)";
 
 /// Every write that was not dropped.
 fn writings(db: &Connection) -> Result<Rows<Writing>, Error> {
@@ -883,6 +963,8 @@ fn read_writing(r: &Row) -> Result<Writing, Error> {
         token: Token(token.cast_unsigned()),
         account: account.map(AccountId::new),
         write: value(r, 5)?,
+        project: maybe(r, 6)?,
+        last: r.get(7)?,
     })
 }
 
@@ -906,6 +988,7 @@ fn read_message(r: &Row) -> Result<Message, Error> {
         through: value(r, 6)?,
         at: r.get(7)?,
         fate: value(r, 8)?,
+        asker: maybe(r, 10)?,
     })
 }
 

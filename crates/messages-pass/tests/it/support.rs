@@ -11,15 +11,15 @@ use messages::{
 };
 use messages_pass::{Clock, Factory, OnQueue, Queue, Report, Waits, World, once};
 use messages_store::{Errand, Error, Fate, Notice, Placed, Pressed, Store, Writing};
-use tehas_ports::fake::{FakeSite, Faulty, World as Site};
+use tehas_ports::fake::{FakeSite, Faulty, TicketSpec, World as Site};
 use tehas_ports::{
-    AccountId, AccountKind, Actor, At, BoardAsk, Caller, CloseReason, Depth, Realm, Scope,
-    Site as _, Standing, Ticket, TicketKey,
+    Account, AccountId, AccountKind, Actor, At, BoardAsk, Caller, CloseReason, Depth, Happened,
+    Realm, Scope, Site as _, Standing, Ticket, TicketKey,
 };
 use testing::TestDir;
 
 pub const US: Actor = Actor::Ours(Scope::Full);
-const CALLER: Caller = Caller::new("test");
+pub const CALLER: Caller = Caller::new("test");
 pub const NOW: Seconds = 1_800_000_000;
 pub const PERSON: &str = "some-one";
 
@@ -31,8 +31,16 @@ pub const LOOSEST: Policy = Policy {
     limits: RequestLimits { open: 9, a_day: 9 },
 };
 
+/// What the queue says of a ticket that is free to start and waits.
+pub const FREE: OnQueue = OnQueue {
+    approved: Some(true),
+    running: Some(false),
+    in_review: Some(false),
+};
+
 type Queued = Arc<Mutex<HashMap<TicketKey, OnQueue>>>;
 
+/// It knows what it was told of, and says None for all else.
 struct Seen(Queued);
 
 impl Queue for Seen {
@@ -42,11 +50,7 @@ impl Queue for Seen {
             .unwrap()
             .get(ticket)
             .copied()
-            .unwrap_or(OnQueue {
-                approved: Some(false),
-                running: Some(false),
-                in_review: Some(false),
-            })
+            .unwrap_or_default()
     }
 }
 
@@ -99,14 +103,53 @@ impl Side {
         tickets.close(&self.world.key(n), why).unwrap();
     }
 
+    /// Its site gives no lasting id of ticket `n`.
+    pub fn without_id(&self, n: u64) {
+        let _ = self.world.clone().ticket(n, TicketSpec::no_stable);
+    }
+
+    /// Opens ticket `n` again. The site in memory cannot, so another item
+    /// takes its number, and nothing tells the two apart: neither has an id.
+    pub fn open_again(&self, n: u64) {
+        let ticket = self.ticket(&self.world.key(n));
+        let (was, events) = (ticket.digest, ticket.history.items);
+        let comments = self.notes(n);
+        assert_eq!(was.stable_id, None);
+        let key = |n| self.world.key(n);
+        let away = (1..).map(|k| 5_000 * k + n);
+        let mut free = away.filter(|to| self.world.move_ticket(&key(n), key(*to)));
+        let away = free.next().unwrap();
+        let _ = self.world.clone().ticket(away, |t| t.text("moved"));
+        let now = Some(self.world.now());
+        let _ = self.world.clone().ticket(n, |t| {
+            let again = t.title(&was.title).no_stable();
+            let again = events.into_iter().fold(again, TicketSpec::seeded);
+            let again = (comments.iter()).fold(again, |t, c| t.comment(&c.0, &c.1));
+            again.event(Happened::Reopened, Some(PERSON), now)
+        });
+    }
+
     /// The comments on ticket `n`, the oldest first.
     pub fn comments(&self, n: u64) -> Vec<String> {
+        self.notes(n).into_iter().map(|(_, body)| body).collect()
+    }
+
+    /// The same with the login of each one's author.
+    fn notes(&self, n: u64) -> Vec<(String, String)> {
         let site = FakeSite::new(&self.world);
         let ask = BoardAsk::new(Depth::All);
         let mut board = site.board(&US, CALLER).unwrap();
         let item = board.work_item(&self.world.key(n), &ask).unwrap();
         let all = &item.ticket_comments().items;
-        all.iter().map(|c| c.body.clone()).collect()
+        let login = |a: &Account| a.login.as_str().to_owned();
+        all.iter()
+            .map(|c| {
+                (
+                    c.author.as_ref().map_or_else(String::new, login),
+                    c.body.clone(),
+                )
+            })
+            .collect()
     }
 
     /// The ticket as anybody reads it now, past every fault.
@@ -165,9 +208,13 @@ impl Industry {
             .ticket(1, |t| t.title("A page needs a port"))
             .ticket(2, |t| t.title("Another page"));
         let port = port(site("acme/port")).ticket(1, |t| t.title("Old work"));
+        let web = Side::new(web);
+        for n in [1, 2] {
+            web.queued(n, FREE);
+        }
         Industry {
             dir: TestDir::new("messages-pass"),
-            web: Side::new(web),
+            web,
             port: Side::new(port),
             times: Times {
                 now: Arc::new(Mutex::new(NOW)),
@@ -301,7 +348,8 @@ impl Industry {
         let all = self.writes().into_iter();
         let mut own = all.filter(|w| w.message == of && w.errand == Errand::Issue);
         let token = own.next().unwrap().token;
-        let link = self.web.ticket(&self.web.world.key(1)).digest.link;
+        let asking = put.about.as_ref().unwrap().ticket.clone();
+        let link = self.web.ticket(&asking).digest.link;
         let world = self.world();
         let side = |side: &Side| {
             let mut host = side.site.inner().code_host(&US, CALLER).unwrap();
@@ -384,4 +432,21 @@ pub fn saying(put: Put, words: &str) -> Put {
         },
         ..put
     }
+}
+
+/// How many tickets there are in [`another`] repository.
+pub const STRANGERS: u64 = 24;
+
+/// A repository of others, with tickets under the same numbers and ids of its
+/// own.
+pub fn another(name: &str) -> Site {
+    let site = Site::same_item().named(name);
+    site.set_now(At::new(NOW));
+    site.made_again();
+    let site = site.with_account(PERSON, AccountKind::Person, Standing::Write);
+    // So that no id here is one of the first repository's.
+    let site = (5_000..5_040).fold(site, |site, n| site.ticket(n, |t| t));
+    (1..=STRANGERS).fold(site, |site, n| {
+        site.ticket(n, |t| t.author("stranger").title("Of others"))
+    })
 }

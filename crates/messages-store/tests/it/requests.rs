@@ -5,7 +5,7 @@ use messages_store::{Errand, Error, Notice, Store};
 use rusqlite::Connection;
 
 use crate::support::{
-    File, START, comment, filed, go, landed, lock, make, open, the_request, us, writing,
+    File, START, comment, filed, go, landed, lock, make, open, project, the_request, us, writing,
 };
 
 fn errands(s: &Store) -> Vec<Errand> {
@@ -131,7 +131,9 @@ fn a_hold_that_stopped_is_not_asked_for_again() {
         let w = writing(&s, one.id, &Errand::Hold);
         {
             let held = lock(&s);
-            let begun = s.begin(&held, &w, START, &us()).unwrap();
+            let begun = s
+                .begin(&held, &w, START, &us(), &project("acme/port"))
+                .unwrap();
             s.save(&held, &begun, &Write::Stopped(why), false, 60)
                 .unwrap();
         }

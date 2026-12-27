@@ -18,6 +18,8 @@ pub enum Error {
     /// A write that may be made was begun as another account, and only that
     /// one can look for it.
     OtherAccount,
+    /// The same of another project: it is looked for where it went.
+    OtherProject,
     /// A column that does not read.
     Unreadable(String),
 }
@@ -37,6 +39,7 @@ impl fmt::Display for Error {
             Error::Unknown(what) => write!(f, "there is no such {what}"),
             Error::Changed => f.write_str("it was changed since it was read"),
             Error::OtherAccount => f.write_str("another account began this write"),
+            Error::OtherProject => f.write_str("this write was begun in another project"),
             Error::Unreadable(what) => write!(f, "the messages' file does not read: {what}"),
         }
     }

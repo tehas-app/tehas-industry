@@ -4,5 +4,6 @@
 
 mod answers;
 mod file;
+mod life;
 mod lost;
 mod support;

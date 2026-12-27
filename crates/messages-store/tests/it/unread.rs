@@ -6,7 +6,8 @@ use messages_store::{Errand, Error, Store};
 use rusqlite::Connection;
 
 use crate::support::{
-    File, LIMITS, START, filed, go, keyed, landed, lock, note, placed, press, request, us, writing,
+    File, LIMITS, START, filed, go, keyed, landed, lock, note, placed, press, project, request, us,
+    writing,
 };
 
 /// What a later release may write: a word that this one does not know.
@@ -53,12 +54,13 @@ fn an_issues_write_that_does_not_read_is_not_taken_as_none() {
         let id = placed(&mut s, &request(1), 1);
         if begun {
             let w = writing(&s, id, &Errand::Issue);
-            s.begin(&lock(&s), &w, START, &us()).unwrap();
+            s.begin(&lock(&s), &w, START, &us(), &project("acme/port"))
+                .unwrap();
         }
         plant(&file, "message_writes", "state", id);
         let before = all(&file);
         unread(s.dropped(id));
-        unread(s.decided(id, &Verdict::Refuse(Refusal::NotTaken)));
+        unread(s.decided(id, &Verdict::Refuse(Refusal::NotTaken), 9));
         assert_eq!(all(&file), before);
         let again = s.put(&request(1), &Ok(()), &LIMITS, 2).unwrap();
         let open = messages_store::Placed::Refused {
@@ -79,9 +81,10 @@ fn a_message_whose_issue_may_be_made_is_not_refused() {
     let mut s = file.open();
     let id = placed(&mut s, &request(1), 1);
     let w = writing(&s, id, &Errand::Issue);
-    s.begin(&lock(&s), &w, START, &us()).unwrap();
+    s.begin(&lock(&s), &w, START, &us(), &project("acme/port"))
+        .unwrap();
     let before = all(&file);
-    let got = s.decided(id, &Verdict::Refuse(Refusal::NotTaken));
+    let got = s.decided(id, &Verdict::Refuse(Refusal::NotTaken), 9);
     assert!(matches!(got, Err(Error::Changed)));
     assert_eq!(all(&file), before);
 }

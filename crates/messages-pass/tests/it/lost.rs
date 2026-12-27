@@ -5,7 +5,7 @@ use messages_store::Notice;
 use rusqlite::Connection;
 use tehas_ports::fake::{Fault, Op, TicketsOp};
 
-use crate::support::{Industry, request};
+use crate::support::{Industry, another, request};
 
 /// How long a write that was begun is waited for, after it was found.
 const WAIT: i64 = CALL + SETTLE;
@@ -231,4 +231,25 @@ fn a_second_pass_at_the_same_time_sends_nothing() {
     });
     the_one(&all);
     assert_eq!(port.calls(FILE), 1);
+}
+
+/// port was pointed at another repository of the same name. What is not found
+/// there may be where it was sent, and it is not sent again.
+#[test]
+fn a_lost_issue_is_not_looked_for_in_another_repository() {
+    let mut all = Industry::new();
+    let lost = Fault::TimeoutMaybe { applied: true };
+    all.port.faulty(|f| f.on(FILE, lost).times(1));
+    all.put(&request(1));
+    all.pass();
+    all.port.world = another("acme/port");
+    all.port.faulty(|f| f);
+    for _ in 0..4 {
+        all.later(12 * 60 * 60);
+        all.pass();
+    }
+    assert_eq!((all.port.site.calls(FILE), all.port.filed()), (0, vec![]));
+    let [Notice::Stopped(_, Stop::NeedsPerson)] = all.notices()[..] else {
+        panic!("{:?}", all.notices());
+    };
 }

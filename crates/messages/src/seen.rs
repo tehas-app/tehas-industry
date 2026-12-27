@@ -13,6 +13,8 @@ pub struct Reads<'a> {
     pub at: Seconds,
     /// The asking ticket. None: its factory is not in the settings any more.
     pub asking: Option<&'a Got<WithCloser>>,
+    /// Whether that is the ticket that asked ([`crate::Item::is`]).
+    pub asking_is: Read<bool>,
     /// The asked factory. None: it is not in the settings any more. One that
     /// is stopped or drained is.
     pub asked: Option<AskedReads<'a>>,
@@ -23,6 +25,9 @@ pub struct Reads<'a> {
 pub struct AskedReads<'a> {
     /// Read before `reopened`: what happens in between then shows.
     pub issue: &'a Got<WithCloser>,
+    /// Whether that is the issue that was filed, and still in the same
+    /// project ([`crate::Item::is`]). Another one is no answer.
+    pub is: Read<bool>,
     /// The openings again in the issue's history, the oldest first, and the
     /// newest one among them.
     pub reopened: &'a Got<Took<TicketEvent>>,
@@ -41,7 +46,9 @@ impl Reads<'_> {
             at: self.at,
             waits: match self.asking {
                 None => Some(false),
-                Some(ticket) => ticket.as_ref().ok().map(open),
+                // Another one stands there: the one that asked is gone.
+                Some(_) if self.asking_is == Some(false) => Some(false),
+                Some(ticket) => self.asking_is.and(ticket.as_ref().ok()).map(open),
             },
             asked: match &self.asked {
                 None => Some(Asked::Gone),
@@ -64,6 +71,9 @@ impl Reads<'_> {
 
 impl AskedReads<'_> {
     fn read(&self) -> Read<Asked> {
+        if !self.is? {
+            return Some(Asked::Gone);
+        }
         let facts = self.facts.as_ref().ok();
         let archived = facts.is_some_and(|f| f.archived);
         match self.issue {
@@ -81,7 +91,7 @@ impl AskedReads<'_> {
     /// Why the issue is not read whole though the site answered.
     fn unclear(&self) -> Option<Unclear> {
         let read = self.read();
-        if read == Some(Asked::Gone) {
+        if read == Some(Asked::Gone) || (self.is.is_none() && self.issue.is_ok()) {
             return None;
         }
         match (self.issue, self.reopened) {

@@ -4,8 +4,8 @@
 use std::num::NonZeroU32;
 
 use messages::{
-    Made, Press, Put, Receiver, Refusal, Sending, Token, Verdict, Visibility, Way, request_text,
-    way,
+    Asker, FactoryName, Inbox, Item, Made, Policy, Press, Put, Read, Receiver, Refusal, Seconds,
+    Sending, Token, Verdict, Visibility, Way, request_text, way,
 };
 use messages_store::{Error, Pressed, Writing};
 use tehas_ports::{
@@ -14,7 +14,21 @@ use tehas_ports::{
 };
 
 use crate::Factory;
-use crate::pass::{Blocked, Pass, US, Went};
+use crate::pass::{Blocked, Pass, US, Went, project};
+
+/// How long a draft that waits for a person is left alone when nothing here
+/// changed. The site does not tell that its ticket was closed, and its
+/// request counts against the limits until that is seen.
+pub(crate) const LOOK_AGAIN: Seconds = 24 * 60 * 60;
+
+/// All that a verdict hangs on and that is known without a call.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Basis {
+    pressed: Option<Pressed>,
+    inbox: Option<Inbox>,
+    policy: Policy,
+    projects: Vec<(FactoryName, ProjectName)>,
+}
 
 /// The two sides of a request as they are now.
 struct Sides<'a> {
@@ -39,16 +53,31 @@ impl Pass<'_> {
         let Some(asked) = world.factory(to) else {
             return self.refused(w, Refusal::NotTaken);
         };
-        if self.filed_to.contains(to) {
+        let pressed = self.store.pressed(w.message)?;
+        let basis = Basis {
+            pressed: pressed.clone(),
+            inbox: asked.inbox.clone(),
+            policy: *self.policy,
+            projects: (world.factories.iter())
+                .map(|f| (f.name.clone(), f.project.clone()))
+                .collect(),
+        };
+        if self.rests(w.message, &m.fate, &basis) {
             return Ok(Went::Later);
+        }
+        if self.filed_to.contains(to) {
+            return Ok(Went::Turn);
         }
         let Ok(ticket) = self.ticket(asker, &asking.ticket) else {
             return Ok(Went::Not);
         };
-        if ticket.state != TicketState::Open {
-            return self.dropped(w);
+        // The ticket as it was when it was first read for this request. One
+        // that is another today did not ask.
+        match self.asks(w, m.asker.as_ref(), asker, &ticket)? {
+            Some(true) if ticket.state == TicketState::Open => {}
+            Some(_) => return self.dropped(w),
+            None => return Ok(Went::Not),
         }
-        let pressed = self.store.pressed(w.message)?;
         let Ok(press) = self.persons(asker, pressed) else {
             return Ok(Went::Not);
         };
@@ -61,44 +90,59 @@ impl Pass<'_> {
             return Ok(Went::Not);
         };
         let site_now = newest.items.first().map(|t| t.updated);
-        // The last thing that is read: who can read what is sent now.
-        let (Ok(from), Ok(to_is)) = (self.visibility(asker), self.visibility(asked)) else {
-            return Ok(Went::Not);
-        };
-        let sides = Sides {
-            asked,
-            from,
-            to: to_is,
-        };
-        let filing = match self.text(&m.put, w.token, &ticket, &sides) {
-            Ok(filing) => filing,
-            Err(Some(why)) => return self.refused(w, why),
-            Err(None) => return Ok(Went::Not),
-        };
-        let verdict = way(
-            &Sending {
-                put: &m.put,
-                inbox: asked.inbox.as_ref(),
-                request: None,
+        let mut read_last = false;
+        let filing = loop {
+            let (Ok(from), Ok(to_is)) = (self.visibility(asker), self.visibility(asked)) else {
+                return Ok(Went::Not);
+            };
+            let sides = Sides {
+                asked,
                 from,
                 to: to_is,
-                same_repository: same(&asker.project, &asked.project),
-                chain: &m.through,
-                press: press.as_ref(),
-                sum: &filing.sum(),
-            },
-            self.policy,
-        );
-        match verdict {
-            Verdict::Take => self.store.decided(w.message, &verdict)?,
-            Verdict::AskPerson(_) => {
-                self.store.decided(w.message, &verdict)?;
-                self.with_a_person(w)?;
-                return Ok(Went::Later);
+            };
+            let filing = match self.text(&m.put, w.token, &ticket, &sides) {
+                Ok(filing) => filing,
+                Err(Some(why)) => return self.refused(w, why),
+                Err(None) => return Ok(Went::Not),
+            };
+            let verdict = way(
+                &Sending {
+                    put: &m.put,
+                    inbox: asked.inbox.as_ref(),
+                    request: None,
+                    from,
+                    to: to_is,
+                    same_repository: same(&asker.project, &asked.project),
+                    chain: &m.through,
+                    press: press.as_ref(),
+                    sum: &filing.sum(),
+                },
+                self.policy,
+            );
+            match verdict {
+                // The last thing that is read for one that goes: who can read
+                // it now. What was read before may be as old as this pass.
+                Verdict::Take if !read_last => {
+                    if !self.read_again(&[asker, asked]) {
+                        return Ok(Went::Not);
+                    }
+                    read_last = true;
+                }
+                Verdict::Take => {
+                    self.store.decided(w.message, &verdict, self.clock.now())?;
+                    break filing;
+                }
+                Verdict::AskPerson(_) => {
+                    self.store.decided(w.message, &verdict, self.clock.now())?;
+                    self.with_a_person(w)?;
+                    let judged = (basis, self.clock.steady());
+                    self.waits.drafts.insert(w.message, judged);
+                    return Ok(Went::Later);
+                }
+                Verdict::Refuse(Refusal::SideNotRead) => return Ok(Went::Not),
+                Verdict::Refuse(why) => return self.refused(w, why),
             }
-            Verdict::Refuse(Refusal::SideNotRead) => return Ok(Went::Not),
-            Verdict::Refuse(why) => return self.refused(w, why),
-        }
+        };
         let new = NewTicket {
             title: filing.title,
             text: Body::Text(filing.body),
@@ -115,6 +159,32 @@ impl Pass<'_> {
         self.call(w, asked, &me, site_now, |writes| {
             writes.file(&new).map(|posted| Made::Issue(posted.id))
         })
+    }
+
+    /// Whether `ticket` is the one that asked. When it is read for its request
+    /// for the first time, it is kept as that one.
+    pub fn asks(
+        &mut self,
+        w: &Writing,
+        was: Option<&Asker>,
+        at: &Factory,
+        ticket: &TicketDigest,
+    ) -> Result<Read<bool>, Error> {
+        let facts = self.facts(at);
+        if let Some(was) = was {
+            return Ok(was.item.is(&facts, Some(ticket)));
+        }
+        // By its name alone it could not be told from another one later.
+        let Ok(facts) = facts else {
+            return Ok(None);
+        };
+        let item = Item {
+            id: ticket.stable_id.clone(),
+            ..project(&facts)
+        };
+        let seen = ticket.updated.secs();
+        self.store.asked_by(w.message, &Asker { item, seen })?;
+        Ok(Some(true))
     }
 
     /// The text as it is sent now. None: not everything was read for it.
@@ -212,7 +282,8 @@ impl Pass<'_> {
 
     fn refused(&mut self, w: &Writing, why: Refusal) -> Result<Went, Error> {
         self.with_a_person(w)?;
-        self.store.decided(w.message, &Verdict::Refuse(why))?;
+        let now = self.clock.now();
+        self.store.decided(w.message, &Verdict::Refuse(why), now)?;
         Ok(Went::On)
     }
 }

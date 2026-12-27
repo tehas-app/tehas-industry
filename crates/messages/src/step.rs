@@ -3,7 +3,7 @@
 
 use tehas_ports::{CloseReason, TicketKey, TicketState, WebLink};
 
-use crate::{DoneWhen, Landed, Request, Seconds, State};
+use crate::{DoneWhen, Item, Landed, Request, Seconds, State};
 
 /// How long nothing changes before the operator is told: 14 days.
 pub const QUIET: Seconds = 14 * 24 * 60 * 60;
@@ -84,8 +84,8 @@ pub enum Step {
     /// Its issue is a duplicate: read this one of the same factory from now
     /// on. It starts at [`State::Sent`]: what is known is of the first one.
     Follow(TicketKey),
-    /// Nothing changed for [`QUIET`]: tell the operator, this once. A
-    /// request is never cancelled for it.
+    /// Nothing changed, or could be read, for [`QUIET`]: tell the operator,
+    /// this once. A request is never cancelled for it.
     Tell,
     /// One more reading that decided nothing.
     Count,
@@ -105,7 +105,10 @@ pub fn step(now: &Request, read: &Reading) -> Option<Step> {
     match decided(now, read) {
         Some(None) => (now.unclear > 0).then_some(Step::Clear),
         Some(step) => step,
-        None if now.state.ended() || now.unclear >= UNCLEAR => None,
+        None if now.state.ended() => None,
+        // Not known for so long is told as nothing new for so long is.
+        None if quiet(now, read) => Some(Step::Tell),
+        None if now.unclear >= UNCLEAR => None,
         None => {
             let why = read.unclear?;
             Some(if now.unclear + 1 < UNCLEAR {
@@ -115,6 +118,32 @@ pub fn step(now: &Request, read: &Reading) -> Option<Step> {
             })
         }
     }
+}
+
+/// Whether what is kept of the request is still so by `read`, the last step
+/// of this reading made. None when that cannot be told: nothing is said of
+/// it then.
+pub fn stands(now: &Request, read: &Reading) -> Read<bool> {
+    if let Some(step) = decided(now, read) {
+        return Some(matches!(step, None | Some(Step::Tell)));
+    }
+    // An issue that waits is one that waits, whatever its queue knows.
+    let waits = match &read.asked {
+        Some(Asked::Issue(issue)) => {
+            issue.key == now.issue
+                && issue.state == TicketState::Open
+                && issue.opened.is_some()
+                && read.waits == Some(true)
+        }
+        _ => false,
+    };
+    let open = !now.state.ended() && now.state != State::Unreachable;
+    (waits && open).then_some(true)
+}
+
+/// Whether it is time to tell that nothing changes.
+fn quiet(now: &Request, read: &Reading) -> bool {
+    !now.told && read.at.saturating_sub(now.since) >= QUIET
 }
 
 /// What `read` changes, as far as it was read.
@@ -156,8 +185,7 @@ fn decided(now: &Request, read: &Reading) -> Read<Option<Step>> {
     Some(if to != now.state {
         Some(Step::To(to))
     } else {
-        let quiet = read.at.saturating_sub(now.since) >= QUIET;
-        (quiet && !now.told).then_some(Step::Tell)
+        quiet(now, read).then_some(Step::Tell)
     })
 }
 
@@ -222,6 +250,11 @@ impl Request {
             Step::To(state) => Request { state, ..moved },
             Step::Follow(issue) => Request {
                 issue,
+                // Its own id comes with its first reading.
+                item: Item {
+                    id: None,
+                    ..self.item.clone()
+                },
                 followed: true,
                 state: State::Sent,
                 ..moved
@@ -229,6 +262,7 @@ impl Request {
             Step::Tell => Request {
                 since: self.since,
                 told: true,
+                unclear: self.unclear,
                 ..moved
             },
             Step::Count | Step::Ask(_) => Request {

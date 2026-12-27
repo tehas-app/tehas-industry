@@ -11,6 +11,8 @@
 //!
 //! `put` is a message as it is put, and `request` a request that was filed.
 //!
+//! `item` tells one ticket from another one with its name and number.
+//!
 //! `again` says whether a message was put before.
 //!
 //! `circle` finds requests that come back, and tickets that wait on each
@@ -33,6 +35,7 @@ mod again;
 mod body;
 mod circle;
 mod filing;
+mod item;
 mod names;
 mod put;
 mod request;
@@ -51,12 +54,13 @@ pub use filing::{
     CALL, Came, Do, GIVE_UP, Hit, LOST_MAX, Look, Made, SETTLE, Start, Stop, Write, came, kept_out,
     next,
 };
+pub use item::{Asker, Item};
 pub use names::{FactoryName, Id, Kind, Login, TicketRef};
 pub use put::{Key, Put, Receiver, Sender};
 pub use request::{Landed, Request, State};
 pub use says::says;
 pub use seen::{AskedReads, Reads};
-pub use step::{Asked, Issue, QUIET, Read, Reading, Step, UNCLEAR, Unclear, step};
+pub use step::{Asked, Issue, QUIET, Read, Reading, Step, UNCLEAR, Unclear, stands, step};
 pub use text::{
     FILED_MAX, Filing, News, Token, Way, answer_text, names_private, request_text, request_title,
 };

@@ -1,19 +1,33 @@
-//! The pass: it settles what was begun, and then sends what is to be sent.
+//! The pass: it settles what was begun, reads what became of the requests,
+//! and then sends what is to be sent.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use messages::{
-    CALL, Came, Do, FactoryName, Id, Look, Made, Policy, Seconds, TicketRef, Visibility, Write,
-    came, kept_out, next,
+    CALL, Came, Do, FactoryName, Id, Item, Look, Made, Policy, Read, Seconds, TicketRef,
+    Visibility, Write, came, kept_out, next,
 };
-use messages_store::{Errand, Error, Lock, Store, WriteNo, Writing};
-use tehas_ports::{Actor, At, Caller, Got, Outcome, Scope, Site, TicketKey, TicketWrites, Tickets};
+use messages_store::{Errand, Error, Fate, Lock, Store, WriteNo, Writing};
+use tehas_ports::{
+    AccountId, Actor, At, Caller, Facts, Got, Outcome, Passing, Scope, Sent, Site, TicketKey,
+    TicketWrites, Tickets,
+};
 
+use crate::file::Basis;
 use crate::{Clock, Factory, World};
 
 /// The industry's own account, which writes all that a pass writes.
 pub(crate) const US: Actor = Actor::Ours(Scope::Full);
+
+/// The most calls that one pass makes, over all sites. What did not fit goes
+/// first in the next one. A guess: a pass comes every two minutes, and one
+/// account shares its budget with all that reads the same sites.
+pub const CALLS: u32 = 200;
+/// What of these the looks may use, and the reads of the requests after them.
+/// So neither keeps what is new from going.
+const LOOKS: u32 = CALLS / 4;
+const READS: u32 = CALLS * 3 / 4;
 
 /// What a program remembers from pass to pass, and forgets when it ends.
 #[derive(Debug, Default)]
@@ -24,8 +38,14 @@ pub struct Waits {
     kept_out: Option<(Duration, bool)>,
     /// Until when a factory's site is asked nothing.
     spent: HashMap<FactoryName, Seconds>,
-    /// When each request was last read, by the steady clock.
+    /// When each write was last looked for, by the steady clock, and when it
+    /// was last to go.
+    looked: HashMap<WriteNo, Duration>,
+    tried: HashMap<WriteNo, Duration>,
+    /// When each request was last read, by the same clock.
     pub(crate) read: HashMap<Id, Duration>,
+    /// What each draft that waits for a person was last judged by, and when.
+    pub(crate) drafts: HashMap<Id, (Basis, Duration)>,
     /// The circle that was told last.
     pub(crate) circle: Option<Vec<TicketRef>>,
 }
@@ -42,6 +62,8 @@ pub struct Report {
     pub unread: Vec<Unread>,
     /// Tickets that wait on each other in a circle. Said once.
     pub circle: Option<Vec<TicketRef>>,
+    /// How many calls it made, [`CALLS`] at the most.
+    pub calls: u32,
 }
 
 /// A row that does not read, by its number in the store.
@@ -81,10 +103,17 @@ pub fn once(
         clock,
         waits,
         filed_to: HashSet::new(),
+        facts: HashMap::new(),
+        mes: HashMap::new(),
+        stand: HashMap::new(),
+        most: LOOKS,
+        full: false,
         report: Report::default(),
     };
     let again = pass.settle()?;
+    pass.may_use(READS);
     pass.follow()?;
+    pass.may_use(CALLS);
     pass.send(&again)?;
     Ok(pass.report)
 }
@@ -99,6 +128,15 @@ pub(crate) struct Pass<'a> {
     pub waits: &'a mut Waits,
     /// Whom an issue was sent to in this pass.
     pub filed_to: HashSet<FactoryName>,
+    /// What was read of each factory in this pass.
+    facts: HashMap<FactoryName, Got<Facts>>,
+    mes: HashMap<FactoryName, Got<AccountId>>,
+    /// The requests that were read in this pass, and whether what is kept of
+    /// each is so now. None: that cannot be told.
+    pub stand: HashMap<Id, Read<bool>>,
+    /// How many calls may be made by now, and whether one was not made for it.
+    most: u32,
+    pub full: bool,
     pub report: Report,
 }
 
@@ -106,7 +144,9 @@ pub(crate) struct Pass<'a> {
 pub(crate) enum Went {
     /// It was sent, or it is over.
     On,
-    /// It is not its turn, or a person has it. Nothing is counted.
+    /// It is not its turn, and it keeps its place.
+    Turn,
+    /// It cannot go yet, or a person has it. Nothing is counted.
     Later,
     /// Something that passes stood in the way.
     Not,
@@ -123,10 +163,17 @@ impl Pass<'_> {
         for no in writes.unread {
             self.unread(Unread::Write(no));
         }
+        let mut writes = writes.read;
+        let there: HashSet<WriteNo> = writes.iter().map(|w| w.no).collect();
+        let of: HashSet<Id> = writes.iter().map(|w| w.message).collect();
+        self.waits.drafts.retain(|id, _| of.contains(id));
+        self.waits.looked.retain(|no, _| there.contains(no));
+        self.waits.tried.retain(|no, _| there.contains(no));
+        writes.sort_by_key(|w| self.waits.looked.get(&w.no).copied());
         let steady = self.clock.steady();
         let mut again = HashSet::new();
         let mut begun = HashMap::new();
-        for w in writes.read {
+        for w in writes {
             let Write::Begun { tries, .. } = w.write else {
                 continue;
             };
@@ -135,15 +182,22 @@ impl Pass<'_> {
                 _ => steady,
             };
             begun.insert(w.no, (tries, since));
+            if self.full {
+                continue;
+            }
+            // What does not read proves nothing.
+            let found = self
+                .reads(Unread::Write(w.no.0), |pass| pass.look(&w))?
+                .flatten();
+            if self.full && found.is_none() {
+                continue;
+            }
+            self.waits.looked.insert(w.no, steady);
             let look = Look {
                 waited: seconds(steady.saturating_sub(since)),
-                // What does not read proves nothing.
-                found: self
-                    .reads(Unread::Write(w.no.0), |pass| pass.look(&w))?
-                    .flatten(),
+                found,
             };
-            let now = self.clock.now();
-            let what = next(now, &w.write, Some(&look));
+            let what = next(self.clock.now(), &w.write, Some(&look));
             if what == Do::Send {
                 again.insert(w.no);
             }
@@ -180,9 +234,16 @@ impl Pass<'_> {
         }
     }
 
-    /// Sends what waits, and what was looked for in vain.
+    /// Sends what waits, and what was looked for in vain, the one that was
+    /// not tried for the longest time first.
     fn send(&mut self, again: &HashSet<WriteNo>) -> Result<(), Error> {
-        for w in self.store.writes()?.read {
+        let mut writes = self.store.writes()?.read;
+        writes.sort_by_key(|w| self.waits.tried.get(&w.no).copied());
+        let steady = self.clock.steady();
+        for w in writes {
+            if self.full {
+                break;
+            }
             let waits = matches!(w.write, Write::Waiting { .. });
             if !waits && !again.contains(&w.no) {
                 continue;
@@ -191,6 +252,11 @@ impl Pass<'_> {
                 Errand::Issue => pass.file(&w),
                 _ => pass.comment(&w),
             })?;
+            let on = matches!(went, Some(Went::On));
+            if matches!(went, Some(Went::Turn)) || (self.full && !on) {
+                continue;
+            }
+            self.waits.tried.insert(w.no, steady);
             if matches!(went, Some(Went::Not))
                 && let Some(new) = w.write.unsent(self.clock.now())
             {
@@ -205,18 +271,25 @@ impl Pass<'_> {
         &mut self,
         w: &Writing,
         at: &Factory,
-        me: &tehas_ports::AccountId,
+        me: &AccountId,
         site_now: Option<At>,
         call: impl FnOnce(&mut dyn TicketWrites) -> Got<Made>,
     ) -> Result<Went, Error> {
+        // What is kept of it says where to look for it.
+        let Ok(project) = self.facts(at).as_ref().map(project) else {
+            return Ok(Went::Not);
+        };
+        if !self.counted() {
+            return Ok(Went::Turn);
+        }
         let start = messages::Start {
             at: self.clock.now(),
             site: site_now.map(At::secs),
         };
-        let begun = match self.store.begin(self.lock, w, start, me) {
+        let begun = match self.store.begin(self.lock, w, start, me, &project) {
             Ok(begun) => begun,
             Err(Error::Changed) => return Ok(Went::Later),
-            Err(Error::OtherAccount) => return Ok(Went::Not),
+            Err(Error::OtherAccount | Error::OtherProject) => return Ok(Went::Not),
             Err(e) => return Err(e),
         };
         let until = At::new(self.clock.now().saturating_add(CALL));
@@ -243,6 +316,29 @@ impl Pass<'_> {
         self.store.save(self.lock, was, new, twice, now)
     }
 
+    /// Ends a write whose words are not true any more.
+    pub fn past(&mut self, w: &Writing) -> Result<Went, Error> {
+        if let Some(over) = w.write.past() {
+            self.save(w, &over, false)?;
+        }
+        Ok(Went::On)
+    }
+
+    /// From now on this many calls may be made in all.
+    fn may_use(&mut self, most: u32) {
+        self.most = most;
+        self.full = false;
+    }
+
+    /// Counts one call more, if there is room for it.
+    fn counted(&mut self) -> bool {
+        self.full |= self.report.calls >= self.most;
+        if !self.full {
+            self.report.calls += 1;
+        }
+        !self.full
+    }
+
     /// A read of a factory's tickets.
     pub fn tickets<T>(
         &mut self,
@@ -253,17 +349,21 @@ impl Pass<'_> {
         self.ask(at, |site| read(site.tickets(&US, caller)?.as_mut()))
     }
 
-    /// Any read of a factory's site. One whose budget is spent is not asked
-    /// again before the time it named.
+    /// Any read of a factory's site, one call each. One whose budget is spent
+    /// is not asked again before the time it named.
     pub fn ask<T>(&mut self, at: &Factory, read: impl FnOnce(&dyn Site) -> Got<T>) -> Got<T> {
+        let not_asked = Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::No,
+        });
         if let Some(until) = self.waits.spent.get(&at.name) {
             if self.clock.now() < *until {
-                return Err(Outcome::Unavailable {
-                    why: tehas_ports::Passing::Timeout,
-                    sent: tehas_ports::Sent::No,
-                });
+                return not_asked;
             }
             self.waits.spent.remove(&at.name);
+        }
+        if !self.counted() {
+            return not_asked;
         }
         let got = read(at.site.as_ref());
         self.heard(at, &got);
@@ -277,12 +377,38 @@ impl Pass<'_> {
         }
     }
 
+    /// What the site says of a factory's repository, read once in a pass, and
+    /// again only for what goes ([`Pass::read_again`]).
+    pub fn facts(&mut self, of: &Factory) -> Got<Facts> {
+        if let Some(facts) = self.facts.get(&of.name) {
+            return facts.clone();
+        }
+        let caller = self.caller;
+        let facts = self.ask(of, |site| site.code_host(&US, caller)?.facts());
+        if !self.full {
+            self.facts.insert(of.name.clone(), facts.clone());
+        }
+        facts
+    }
+
+    /// Reads the facts of these once more, right before something goes to
+    /// one of them. False: that could not be asked, or one of them has another
+    /// project now than earlier in this pass.
+    pub fn read_again(&mut self, of: &[&Factory]) -> bool {
+        of.iter().all(|at| {
+            let was = self.facts.remove(&at.name);
+            match (was, self.facts(at)) {
+                (_, Err(why)) => !passes(&why),
+                (Some(Ok(was)), Ok(now)) => was.id == now.id,
+                (_, Ok(_)) => true,
+            }
+        })
+    }
+
     /// Who can read a factory's repository. None: the site does not say. Err:
     /// it could not be asked, which passes.
     pub fn visibility(&mut self, of: &Factory) -> Result<Option<Visibility>, Blocked> {
-        let caller = self.caller;
-        let facts = self.ask(of, |site| site.code_host(&US, caller)?.facts());
-        match facts {
+        match self.facts(of) {
             Ok(facts) if facts.public => Ok(Some(Visibility::Public)),
             Ok(_) => Ok(Some(Visibility::Private)),
             Err(why) if passes(&why) => Err(Blocked),
@@ -290,11 +416,44 @@ impl Pass<'_> {
         }
     }
 
-    /// The account that a pass writes as at this factory.
-    pub fn me(&mut self, at: &Factory) -> Result<tehas_ports::AccountId, Blocked> {
+    /// The account that a pass writes as at this factory, read once in it.
+    pub fn me(&mut self, at: &Factory) -> Result<AccountId, Blocked> {
+        if let Some(me) = self.mes.get(&at.name) {
+            return me.clone().map_err(|_| Blocked);
+        }
         let caller = self.caller;
-        let me = self.ask(at, |site| site.identity(&US, caller)?.me());
-        me.ok().and_then(|me| me.id).ok_or(Blocked)
+        let me = self.ask(at, |site| {
+            let me = site.identity(&US, caller)?.me()?;
+            me.id.ok_or(Outcome::NotFound)
+        });
+        if !self.full {
+            self.mes.insert(at.name.clone(), me.clone());
+        }
+        me.map_err(|_| Blocked)
+    }
+
+    /// Whether `kept` is of the project that this factory has now, or None.
+    pub fn same_project(&mut self, at: &Factory, kept: Option<&Item>) -> Option<bool> {
+        kept?.is(&self.facts(at), None)
+    }
+
+    /// Whether a draft waits for a person, and nothing changed since it was
+    /// last judged.
+    pub fn rests(&mut self, of: Id, fate: &Fate, by: &Basis) -> bool {
+        let steady = self.clock.steady();
+        matches!(fate, Fate::Asks(_))
+            && self.waits.drafts.get(&of).is_some_and(|(was, at)| {
+                was == by && seconds(steady.saturating_sub(*at)) < crate::file::LOOK_AGAIN
+            })
+    }
+}
+
+/// The project that these are of, with no item.
+pub(crate) fn project(facts: &Facts) -> Item {
+    Item {
+        project: facts.name.clone(),
+        project_id: facts.id.clone(),
+        id: None,
     }
 }
 
@@ -306,6 +465,6 @@ pub(crate) fn passes(why: &Outcome) -> bool {
     )
 }
 
-fn seconds(of: Duration) -> Seconds {
+pub(crate) fn seconds(of: Duration) -> Seconds {
     Seconds::try_from(of.as_secs()).unwrap_or(Seconds::MAX)
 }

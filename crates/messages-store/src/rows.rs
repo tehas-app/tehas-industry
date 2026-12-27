@@ -3,11 +3,13 @@
 //! so a variant added there does not build until it is written here.
 
 use messages::{
-    Body, DoneWhen, FactoryName, Id, Landed, Limit, Login, Made, Receiver, Refusal, Request,
-    Rights, Sender, Start, State, Stop, TicketRef, Unclear, Visibility, Why, Write,
+    Asker, Body, DoneWhen, FactoryName, Id, Item, Landed, Limit, Login, Made, Receiver, Refusal,
+    Request, Rights, Sender, Start, State, Stop, TicketRef, Unclear, Visibility, Why, Write,
 };
 use serde::{Deserialize, Serialize};
-use tehas_ports::{CommentId, CommitId, TagName, TicketKey, WebLink};
+use tehas_ports::{
+    CommentId, CommitId, ProjectId, ProjectName, StableId, TagName, TicketKey, WebLink,
+};
 
 use crate::Error;
 use crate::store::{Errand, Fate, Notice, WriteNo};
@@ -51,6 +53,8 @@ column!(
     Rights as RightsRow,
     Visibility as VisibilityRow,
     Request as RequestRow,
+    Asker as AskerRow,
+    Item as ItemRow,
     Write as WriteRow,
     Errand as ErrandRow,
     Notice as NoticeRow,
@@ -87,6 +91,23 @@ simple!(
         |s: &Option<Start>| s.map(|s| (s.at, s.site)),
         |s: Option<(i64, Option<i64>)>| Some(s.map(|(at, site)| Start { at, site }));
 );
+
+/// A refusal, or none.
+mod refusal {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Row(#[serde(with = "RefusalRow")] Refusal);
+
+    pub fn serialize<S: Serializer>(v: &Option<Refusal>, s: S) -> Result<S::Ok, S::Error> {
+        v.clone().map(Row).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Refusal>, D::Error> {
+        Ok(Option::<Row>::deserialize(d)?.map(|row| row.0))
+    }
+}
 
 mod factories {
     use super::*;
@@ -258,15 +279,35 @@ enum StateRow {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "Item")]
+struct ItemRow {
+    project: ProjectName,
+    project_id: Option<ProjectId>,
+    id: Option<StableId>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Asker")]
+struct AskerRow {
+    #[serde(with = "ItemRow")]
+    item: Item,
+    seen: i64,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "Request")]
 struct RequestRow {
     #[serde(with = "message")]
     id: Id,
     #[serde(with = "TicketRow")]
     asking: TicketRef,
+    #[serde(with = "AskerRow")]
+    asker: Asker,
     #[serde(with = "factory")]
     to: FactoryName,
     issue: TicketKey,
+    #[serde(with = "ItemRow")]
+    item: Item,
     #[serde(with = "DoneRow")]
     done: DoneWhen,
     #[serde(with = "factories::Row")]
@@ -300,6 +341,7 @@ enum StopRow {
     NeedsPerson,
     Refused,
     NotSent,
+    Past,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -331,6 +373,7 @@ enum ErrandRow {
     Came(#[serde(with = "StateRow")] State),
     Follows,
     NotNeeded,
+    NotFiled(#[serde(with = "refusal")] Option<Refusal>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -352,4 +395,5 @@ enum NoticeRow {
     Twice(#[serde(with = "write")] WriteNo),
     Unclear(#[serde(with = "UnclearRow")] Unclear),
     Quiet,
+    Press(#[serde(with = "WhyRow")] Why),
 }

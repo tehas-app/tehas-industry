@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op, TicketsOp, World as Site};
 use tehas_ports::{AccountKind, CloseReason, Priority, Standing, TicketState};
 
-use crate::support::{Industry, LOOSEST, PERSON, Side, request, saying};
+use crate::support::{Industry, LOOSEST, PERSON, Side, another, request, saying};
 
 const DAY: i64 = 24 * 60 * 60;
 
@@ -147,7 +147,14 @@ fn no_policy_files_past_the_rules() {
             assert_eq!(all.port.filed(), [], "{what}");
             assert_eq!(all.web.filed(), [], "{what}");
             assert!(matches!(all.fate(id), Fate::Refused(_)), "{what}");
-            assert!(all.writes().is_empty(), "{what}");
+            // That is told on its ticket, once.
+            for _ in 0..2 {
+                all.pass();
+                assert!(all.writes().is_empty(), "{what}");
+                let own = all.web.comments(1);
+                assert_eq!(own.len(), 1, "{what}");
+                assert!(own[0].contains("The request was not filed."), "{own:?}");
+            }
         }
         // Public to private, for a person who pressed too.
         let mut all = Industry::of(|web| web, Site::private);
@@ -265,7 +272,10 @@ fn a_draft_of_a_closed_ticket_is_dropped() {
     all.pass();
     assert_eq!(all.port.filed(), []);
     assert_eq!(all.fate(id), Fate::Dropped);
+    all.pass();
     assert!(all.writes().is_empty());
+    let own = all.web.comments(1);
+    assert!(own.len() == 1 && own[0].contains("closed first"), "{own:?}");
 }
 
 /// An app may have a person's name, and a login may change hands.
@@ -358,7 +368,9 @@ fn a_draft_that_waits_for_a_person_does_not_run_out() {
     all.press(id, all.person());
     all.port.faulty(|f| f.on(facts, Fault::Timeout).times(1));
     all.pass();
-    assert_eq!((all.port.filed().len(), all.notices()), (0, vec![]));
+    // They were told once that it waits.
+    let told = [Notice::Press(Why::PrivateToPublic)];
+    assert_eq!((all.port.filed().len(), &all.notices()[..]), (0, &told[..]));
     all.pass();
     assert_eq!(all.port.filed().len(), 1);
 }
@@ -539,4 +551,30 @@ fn a_message_that_does_not_read_holds_up_no_other() {
         assert_eq!(titles, [all.web.world.key(2)]);
         assert_eq!(filed.len(), 1 + usize::from(begun));
     }
+}
+
+/// It was refused before its ticket was read, and could not be told yet. Then
+/// web was pointed at another repository: its ticket 1 asked nothing.
+#[test]
+fn a_refusal_is_told_to_the_ticket_that_asked_or_to_a_person() {
+    let mut all = Industry::new();
+    all.put(&Put {
+        to: messages::Receiver::Factory(FactoryName::new("nowhere")),
+        ..request(1)
+    });
+    let note = Op::Tickets(TicketsOp::Note);
+    all.web.faulty(|f| f.on(note, Fault::Timeout));
+    all.pass();
+    all.pass();
+    assert_eq!(all.web.site.calls(note), 1);
+    all.web.world = another("acme/web");
+    all.web.faulty(|f| f);
+    for _ in 0..2 {
+        all.later(DAY);
+        all.pass();
+    }
+    assert_eq!(all.web.comments(1), Vec::<String>::new());
+    let [Notice::Stopped(_, Stop::NotSent)] = all.notices()[..] else {
+        panic!("{:?}", all.notices());
+    };
 }

@@ -28,6 +28,8 @@ struct Answers {
     reopened: Got<Took<TicketEvent>>,
     facts: Got<Facts>,
     queue: [Option<bool>; 3],
+    /// Whether these are the tickets that asked and that was filed.
+    same: [Option<bool>; 2],
 }
 
 impl Answers {
@@ -36,8 +38,10 @@ impl Answers {
         Reads {
             at: NOW,
             asking: self.asking.as_ref(),
+            asking_is: self.same[0],
             asked: self.listed.then_some(AskedReads {
                 issue: &self.issue,
+                is: self.same[1],
                 reopened: &self.reopened,
                 facts: &self.facts,
                 approved,
@@ -116,6 +120,29 @@ fn answers() -> Answers {
         reopened: Ok(took(vec![], false)),
         facts: Ok(facts()),
         queue: [Some(false); 3],
+        same: [Some(true); 2],
+    }
+}
+
+/// Another repository stands behind the name: its ticket with this number is
+/// neither followed nor waited for.
+#[test]
+fn another_ticket_is_no_answer() {
+    let merged = closed(by_change(7), vec![change(7, 500, Some(commit('a')))]);
+    for as_read in [answers(), merged] {
+        let mut other = as_read.clone();
+        other.same = [Some(true), Some(false)];
+        assert_eq!(other.reading().asked, Some(Asked::Gone));
+        assert_eq!(other.step(), Some(Step::To(State::Unreachable)));
+        let mut other = as_read.clone();
+        other.same = [Some(false), Some(true)];
+        assert_eq!(other.reading().waits, Some(false));
+        // Whether it is the same was not read.
+        let mut unknown = as_read;
+        unknown.same = [Some(true), None];
+        assert_eq!((unknown.reading().asked, unknown.step()), (None, None));
+        unknown.same = [None, Some(true)];
+        assert_eq!(unknown.reading().waits, None);
     }
 }
 

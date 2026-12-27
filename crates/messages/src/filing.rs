@@ -87,6 +87,9 @@ pub enum Stop {
     Refused,
     /// It could not be sent for [`GIVE_UP`]. Nothing was made.
     NotSent,
+    /// What it says is not true any more. Nothing was made, and nobody has to
+    /// do anything.
+    Past,
 }
 
 /// How a call ended.
@@ -289,6 +292,13 @@ impl Write {
             since: None,
         };
         (waits != *self).then_some(waits)
+    }
+
+    /// The write once what it says is not true any more. Only where
+    /// [`Write::unsent`] may be asked too. None when it is over.
+    pub fn past(&self) -> Option<Write> {
+        let open = matches!(self, Write::Waiting { .. } | Write::Begun { .. });
+        open.then_some(Write::Stopped(Stop::Past))
     }
 
     /// From when on, by the site's clock, to look for it. None: with no lower

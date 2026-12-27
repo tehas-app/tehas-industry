@@ -7,7 +7,7 @@ use std::time::Duration;
 use messages::Write;
 use messages_store::{Errand, Store};
 
-use crate::support::{File, START, lock, placed, request, us, writing};
+use crate::support::{File, START, lock, placed, project, request, us, writing};
 
 /// Set for the program that is killed: the path of its file.
 const FILE: &str = "MESSAGES_STORE_TEST_FILE";
@@ -25,7 +25,8 @@ fn begins_and_waits_until_it_is_killed() {
     let mut s = Store::open(path.as_ref()).unwrap();
     let held = lock(&s);
     let w = s.writes().unwrap().read.remove(0);
-    s.begin(&held, &w, START, &us()).unwrap();
+    s.begin(&held, &w, START, &us(), &project("acme/port"))
+        .unwrap();
     println!("\n{BEGUN}");
     std::thread::sleep(Duration::from_secs(20));
 }

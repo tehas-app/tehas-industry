@@ -1,7 +1,7 @@
 //! A message that is put, and what is decided on it.
 
 use messages::{FactoryName, Limit, Put, Refusal, Sender, State, Step, Verdict, Why};
-use messages_store::{Errand, Error, Fate, Placed};
+use messages_store::{Errand, Error, Fate, Placed, Store};
 
 use crate::support::{
     File, LIMITS, START, filed, go, keyed, landed, lock, note, person, placed, press, request,
@@ -62,11 +62,19 @@ fn a_refused_request_stands_in_nobodys_way() {
     let file = File::new();
     let mut s = file.open();
     let one = placed(&mut s, &request(1), 1);
-    s.decided(one, &Verdict::Refuse(Refusal::NotTaken)).unwrap();
-    assert_eq!(s.writes().unwrap().read, []);
+    s.decided(one, &Verdict::Refuse(Refusal::NotTaken), 9)
+        .unwrap();
+    let errands = |s: &Store| -> Vec<Errand> {
+        let all = s.writes().unwrap().read;
+        all.into_iter().map(|w| w.errand).collect()
+    };
+    // Each is told once on its ticket, and its issue goes no more.
+    let refused = Errand::NotFiled(Some(Refusal::NotTaken));
+    assert_eq!(errands(&s), std::slice::from_ref(&refused));
     let two = placed(&mut s, &request(1), 2);
     assert!(s.dropped(two).unwrap());
-    assert_eq!(s.writes().unwrap().read, []);
+    assert!(s.dropped(two).unwrap());
+    assert_eq!(errands(&s), [refused, Errand::NotFiled(None)]);
     placed(&mut s, &request(1), 3);
 }
 
@@ -149,21 +157,24 @@ fn a_verdict_is_kept_and_a_refusal_is_final() {
     let fate = |s: &messages_store::Store| s.message(id).unwrap().unwrap().fate;
     // A side that was not read decides nothing.
     let unread = Verdict::Refuse(Refusal::SideNotRead);
-    s.decided(id, &unread).unwrap();
+    s.decided(id, &unread, 9).unwrap();
     assert_eq!(fate(&s), Fate::Open);
     let asks = Verdict::AskPerson(Why::AgentsAsk);
-    s.decided(id, &asks).unwrap();
+    s.decided(id, &asks, 9).unwrap();
     assert_eq!(fate(&s), Fate::Asks(Why::AgentsAsk));
     assert_eq!(s.undecided().unwrap().read.len(), 1);
-    s.decided(id, &Verdict::Take).unwrap();
+    s.decided(id, &Verdict::Take, 9).unwrap();
     assert_eq!(s.undecided().unwrap().read, []);
     // Not sent yet, and a side turned private since.
-    s.decided(id, &asks).unwrap();
+    s.decided(id, &asks, 9).unwrap();
     assert_eq!(fate(&s), Fate::Asks(Why::AgentsAsk));
     let no = Verdict::Refuse(Refusal::NotTaken);
-    s.decided(id, &no).unwrap();
-    s.decided(id, &no).unwrap();
-    assert!(matches!(s.decided(id, &Verdict::Take), Err(Error::Changed)));
+    s.decided(id, &no, 9).unwrap();
+    s.decided(id, &no, 9).unwrap();
+    assert!(matches!(
+        s.decided(id, &Verdict::Take, 9),
+        Err(Error::Changed)
+    ));
     assert_eq!(fate(&s), Fate::Refused(Refusal::NotTaken));
 }
 
@@ -190,7 +201,15 @@ fn a_draft_is_dropped_only_before_it_is_sent() {
     let id = placed(&mut s, &request(1), 1);
     let w = writing(&s, id, &Errand::Issue);
     let held = lock(&s);
-    let begun = s.begin(&held, &w, START, &us()).unwrap();
+    let begun = s
+        .begin(
+            &held,
+            &w,
+            START,
+            &us(),
+            &crate::support::project("acme/port"),
+        )
+        .unwrap();
     assert!(!s.dropped(id).unwrap());
     assert_eq!(writing(&s, id, &Errand::Issue), begun);
     drop(held);
