@@ -9,7 +9,7 @@ pub fn says(refusal: &Refusal, sender: Option<Visibility>) -> &'static str {
     let private = sender == Some(Visibility::Private);
     match refusal {
         Refusal::SideNotRead if private => {
-            "One of the two repositories could not be read, so it is tried again."
+            "One of the two repositories could not be read. Send it again later."
         }
         Refusal::NamesPrivate if private => {
             "The text names a private repository, and others can read that factory's."

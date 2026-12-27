@@ -7,7 +7,9 @@ use messages::{FactoryName, Inbox, Read, Seconds};
 use tehas_ports::{ProjectName, Site, TicketKey};
 use ticket_text::Home;
 
-/// The factories of the industry's settings.
+/// The factories of the industry's settings, all of them: one that is not
+/// here is taken for gone, and its drafts are dropped. Settings that were not
+/// read make no world, and no pass.
 pub struct World {
     pub factories: Vec<Factory>,
 }

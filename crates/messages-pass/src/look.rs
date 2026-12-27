@@ -31,6 +31,8 @@ impl Pass<'_> {
                 let Ok(filed) = self.filed(at, by, since) else {
                     return Ok(None);
                 };
+                // One that does not read leaves its issue with the title
+                // alone, and a person is asked.
                 let requests = self.store.requests()?.read;
                 let known =
                     |key: &TicketKey| requests.iter().any(|r| r.to == *to && r.issue == *key);

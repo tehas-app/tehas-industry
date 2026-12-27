@@ -134,14 +134,15 @@ pub struct Sending<'a> {
 /// Whether the message goes, waits for a person or is refused. The first
 /// refusal counts, and after the refusals the first reason to ask.
 pub fn way(a: &Sending, policy: &Policy) -> Verdict {
-    if let Err(why) = may_put(a) {
+    if let Err(why) = taken(a, has_rights(a)) {
         return Verdict::Refuse(why);
     }
-    let crossing = if crosses(a.put) {
-        may_cross(a.put.kind(), &a.put.by, a.from, a.to)
-    } else {
-        Verdict::Take
-    };
+    let crossing = crossing(a);
+    if !matches!(crossing, Verdict::Refuse(_))
+        && let Err(why) = fits(a)
+    {
+        return Verdict::Refuse(why);
+    }
     let ask = match crossing {
         Verdict::Refuse(why) => return Verdict::Refuse(why),
         Verdict::AskPerson(why) => Some(why),
@@ -156,8 +157,49 @@ pub fn way(a: &Sending, policy: &Policy) -> Verdict {
     }
 }
 
+/// Whether the message can reach the receiver at all. Whoever puts one asks
+/// this first, before the limits and before what was sent earlier: a sender
+/// that may not reach a factory hears the same of it, whatever is true of
+/// it. A person's rights are asked for when they press, and hang on no
+/// receiver's settings.
+pub fn reaches(a: &Sending) -> Result<(), Refusal> {
+    taken(a, true)?;
+    match crossing(a) {
+        Verdict::Refuse(why) => Err(why),
+        _ => fits(a),
+    }
+}
+
 /// The table: which sender may say what to whom.
 pub fn may_put(a: &Sending) -> Result<(), Refusal> {
+    taken(a, has_rights(a))?;
+    fits(a)
+}
+
+/// What is said of a request that the receiver takes from this sender, and
+/// that is not to be filed all the same.
+fn fits(a: &Sending) -> Result<(), Refusal> {
+    match a.put.body {
+        Body::Request { .. } if a.same_repository => Err(Refusal::OwnFactory),
+        Body::Request {
+            done: DoneWhen::Released,
+            ..
+        } => Err(Refusal::NoReleaseYet),
+        _ => Ok(()),
+    }
+}
+
+/// What the visibility of the two sides says to the message.
+fn crossing(a: &Sending) -> Verdict {
+    if crosses(a.put) {
+        may_cross(a.put.kind(), &a.put.by, a.from, a.to)
+    } else {
+        Verdict::Take
+    }
+}
+
+/// The table, for a person with or without the rights that it takes.
+fn taken(a: &Sending, rights: bool) -> Result<(), Refusal> {
     let lists = |kind, from: &FactoryName| {
         a.inbox
             .is_some_and(|i| i.from.contains(from) && i.kinds.contains(&kind))
@@ -169,7 +211,7 @@ pub fn may_put(a: &Sending) -> Result<(), Refusal> {
             Sender::Cycle(TicketRef { factory: own, .. })
             | Sender::Millwright(own)
             | Sender::ProjectManager(own) => own != to && lists(Kind::Note, own),
-            Sender::Person { .. } => a.inbox.is_some() && has_rights(a),
+            Sender::Person { .. } => a.inbox.is_some() && rights,
         },
         (Body::Note { .. }, Receiver::Operator) => matches!(
             a.put.by,
@@ -181,7 +223,7 @@ pub fn may_put(a: &Sending) -> Result<(), Refusal> {
         (Body::Note { .. }, Receiver::ProgramManager) => {
             matches!(a.put.by, Sender::ProjectManager(_))
         }
-        (Body::Request { done, .. }, Receiver::Factory(to)) => {
+        (Body::Request { .. }, Receiver::Factory(to)) => {
             let (Some(own), Some(ticket)) = (a.put.by.factory(), &a.put.about) else {
                 return Err(Refusal::NotTaken);
             };
@@ -192,14 +234,11 @@ pub fn may_put(a: &Sending) -> Result<(), Refusal> {
             if !of_own {
                 return Err(Refusal::NotTaken);
             }
-            if own == to || a.same_repository {
+            if own == to {
                 return Err(Refusal::OwnFactory);
             }
-            if *done == DoneWhen::Released {
-                return Err(Refusal::NoReleaseYet);
-            }
             let person = matches!(a.put.by, Sender::Person { .. });
-            lists(Kind::Request, own) && (!person || has_rights(a))
+            lists(Kind::Request, own) && (!person || rights)
         }
         // An answer asks no list: it goes because its request stands open.
         (Body::Answer { request, .. }, Receiver::Ticket(to)) => {
@@ -211,7 +250,7 @@ pub fn may_put(a: &Sending) -> Result<(), Refusal> {
                 && match &a.put.by {
                     Sender::Industry => true,
                     Sender::ProjectManager(own) => *own == open.to,
-                    Sender::Person { .. } => has_rights(a),
+                    Sender::Person { .. } => rights,
                     _ => false,
                 }
         }

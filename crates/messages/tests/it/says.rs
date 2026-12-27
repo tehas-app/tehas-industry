@@ -52,6 +52,8 @@ fn every_refusal_reads_the_same_to_a_public_sender() {
     assert_ne!(says(&Refusal::SideNotRead, private), HIDDEN);
 }
 
+/// On a public repository too, once the factory takes messages from there:
+/// before that, `reaches` says the one sentence, and nothing else is asked.
 #[test]
 fn each_refusal_is_one_sentence_of_its_own() {
     let private = Some(Visibility::Private);

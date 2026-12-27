@@ -48,7 +48,8 @@ fn full(s: &mut Store) {
     quiet.at = 100 + 15 * 24 * 60 * 60;
     go(s, &three, &quiet);
     for n in 0..11 {
-        s.put(&note(&n.to_string()), &LIMITS, 5_000).unwrap();
+        s.put(&note(&n.to_string()), &Ok(()), &LIMITS, 5_000)
+            .unwrap();
     }
 }
 
@@ -233,7 +234,7 @@ fn a_row_that_does_not_read_hides_no_other() {
     assert_eq!((writes.read.len(), writes.unread), (1, vec![1]));
     // Whether its ticket has an open request cannot be told.
     assert!(matches!(
-        s.put(&request(1), &LIMITS, 3),
+        s.put(&request(1), &Ok(()), &LIMITS, 3),
         Err(Error::Unreadable(_))
     ));
     assert!(matches!(s.message(one), Err(Error::Unreadable(_))));

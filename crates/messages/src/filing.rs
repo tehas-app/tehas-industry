@@ -5,13 +5,17 @@
 //!
 //! One process alone may do any of this at a time: it holds the store's lock
 //! from before it reads the row until the end of the call is saved. So
-//! whoever finds a write as begun knows that its call is over, and that no
-//! stalled program will still make it.
+//! whoever finds a write as begun knows that no stalled program will still
+//! send it. Its call may go on, as another process makes it for the one that
+//! asked: until [`CALL`] after it was sent.
 
 use tehas_ports::{CommentId, Got, Outcome, Sent, TicketKey};
 
 use crate::{Read, Seconds};
 
+/// How long a call may take. It is made with a deadline this far off, and it
+/// can outlive the program that asked for it until then.
+pub const CALL: Seconds = 60;
 /// How long after the end of its call a write may still show up. The ports
 /// name no such time: this is a guess, three times what the workshop gives a
 /// lost press.
@@ -182,7 +186,7 @@ pub fn next(now: Seconds, write: &Write, look: Option<&Look>) -> Do {
     }
     // What was made may still show up. How long that takes is no question for
     // the host's clock, which can be set in between.
-    if look.found.is_none() || look.waited <= SETTLE {
+    if look.found.is_none() || look.waited <= CALL + SETTLE {
         return if now.saturating_sub(first.at) >= GIVE_UP {
             Do::AskPerson
         } else {

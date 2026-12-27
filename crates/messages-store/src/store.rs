@@ -327,7 +327,21 @@ impl Store {
     /// Keeps a message that passed [`messages::check_body`], unless it was
     /// put before or is one too many. The issue of a request is to be filed
     /// from then on.
-    pub fn put(&mut self, put: &Put, limits: &RequestLimits, at: Seconds) -> Result<Placed, Error> {
+    ///
+    /// `reach` is what [`messages::reaches`] said. It is asked before all
+    /// else: a limit, or what was sent before, would tell of a factory that
+    /// the sender may not reach.
+    pub fn put(
+        &mut self,
+        put: &Put,
+        reach: &Result<(), Refusal>,
+        limits: &RequestLimits,
+        at: Seconds,
+    ) -> Result<Placed, Error> {
+        if let Err(why) = reach {
+            let why = why.clone();
+            return Ok(Placed::Refused { why, tell: true });
+        }
         let tx = self.write()?;
         match again(put, &before(&tx, put)?) {
             Again::New => {}
@@ -409,11 +423,7 @@ impl Store {
     pub fn dropped(&mut self, of: Id) -> Result<bool, Error> {
         let tx = self.write()?;
         let is = message(&tx, of)?.ok_or(Error::Unknown("message"))?.fate;
-        let begun = writings(&tx)?.read.into_iter().any(|w| {
-            let waits = matches!(w.write, Write::Waiting { .. });
-            w.message == of && w.errand == Errand::Issue && !waits
-        });
-        if begun || is.dead() {
+        if is.dead() || may_be_made(&tx, of)? {
             return Ok(is.dead());
         }
         set_fate(&tx, of, &Fate::Dropped)?;
@@ -596,10 +606,7 @@ impl Store {
         let request: Option<Request> = read_all(&tx, request, [sql(of)?], |r| value(r, 0))?.pop();
         let request = request.ok_or(Error::Unknown("request"))?;
         // One that stopped was told to a person, who holds it by hand.
-        let there = writings(&tx)?
-            .read
-            .into_iter()
-            .any(|w| w.message == of && w.errand == Errand::Hold);
+        let there = writes_of(&tx, of)?.iter().any(|w| w.errand == Errand::Hold);
         if there || request.state.ended() {
             return Ok(false);
         }
@@ -640,17 +647,18 @@ fn version(db: &Connection) -> Result<i64, Error> {
 }
 
 /// What [`again`] asks for: the messages under this key, and each request of
-/// the same ticket to the same receiver that can still go or went.
+/// the same factory that can still go or went. All of that factory's are
+/// read, as one that does not read may be of the same ticket.
 fn before(tx: &Transaction, put: &Put) -> Result<Vec<Seen>, Error> {
     let of = format!(
         "SELECT {MESSAGE}, (SELECT request FROM message_requests WHERE message = id)
          FROM message_puts
-         WHERE key = ?1 OR (kind = 'request' AND about = ?2 AND receiver = ?3) ORDER BY id"
+         WHERE key = ?1 OR (kind NOT IN ('note', 'answer') AND factory = ?2) ORDER BY id"
     );
+    let asks = put.kind() == Kind::Request;
     let with = params![
         put.key.as_ref().map(messages::Key::as_str),
-        put.about.as_ref().map(Column::text).transpose()?,
-        put.to.text()?,
+        asks.then(|| put.by.factory().map(FactoryName::as_str)),
     ];
     let all = read_all(tx, &of, with, |r| {
         let request: Option<Request> = maybe(r, 10)?;
@@ -679,7 +687,8 @@ fn counts(tx: &Transaction, put: &Put, now: Seconds) -> Result<Counts, Error> {
         Kind::Note => {
             let to = format!(
                 "SELECT {MESSAGE}, delivered FROM message_puts
-                 WHERE kind = 'note' AND receiver = ?1 AND (delivered IS NULL OR at > ?2)"
+                 WHERE kind NOT IN ('request', 'answer') AND receiver = ?1
+                   AND (delivered IS NULL OR at > ?2)"
             );
             let since = now.saturating_sub(HOUR);
             for (m, waits) in read_all(tx, &to, params![receiver, since], |r| {
@@ -697,7 +706,7 @@ fn counts(tx: &Transaction, put: &Put, now: Seconds) -> Result<Counts, Error> {
         Kind::Request => {
             let of = format!(
                 "SELECT {MESSAGE}, (SELECT request FROM message_requests WHERE message = id)
-                 FROM message_puts WHERE kind = 'request' AND factory = ?1"
+                 FROM message_puts WHERE kind NOT IN ('note', 'answer') AND factory = ?1"
             );
             let factory = put.by.factory().map(FactoryName::as_str);
             let since = now.saturating_sub(DAY);
@@ -744,22 +753,33 @@ fn first_in_hour(tx: &Transaction, by: &Sender, at: Seconds) -> Result<bool, Err
 }
 
 fn set_fate(tx: &Transaction, of: Id, fate: &Fate) -> Result<(), Error> {
+    if fate.dead() {
+        // Its ticket can ask anew then, and there would be two.
+        if may_be_made(tx, of)? {
+            return Err(Error::Changed);
+        }
+        drop_waiting(tx, of, &Errand::Issue)?;
+    }
     tx.execute(
         "UPDATE message_puts SET fate = ?2 WHERE id = ?1",
         params![sql(of)?, fate.text()?],
     )?;
-    if fate.dead() {
-        drop_waiting(tx, of, &Errand::Issue)?;
-    }
     Ok(())
+}
+
+/// Whether the issue of a request was begun, whatever became of it.
+fn may_be_made(tx: &Transaction, of: Id) -> Result<bool, Error> {
+    let issue = |w: &Writing| w.errand == Errand::Issue;
+    let waits = |w: &Writing| matches!(w.write, Write::Waiting { .. });
+    let own = writes_of(tx, of)?;
+    Ok(own.iter().any(|w| issue(w) && !waits(w)))
 }
 
 /// Drops the writes of this errand that were not sent. One that was begun
 /// may be made, so it is looked for as ever.
 fn drop_waiting(tx: &Transaction, of: Id, errand: &Errand) -> Result<(), Error> {
-    for w in writings(tx)?.read {
-        let waits = matches!(w.write, Write::Waiting { .. });
-        if w.message == of && w.errand == *errand && waits {
+    for w in writes_of(tx, of)? {
+        if w.errand == *errand && matches!(w.write, Write::Waiting { .. }) {
             tx.execute(
                 "UPDATE message_writes SET dropped = 1 WHERE no = ?1",
                 [w.no.0],
@@ -838,27 +858,42 @@ fn message(db: &Connection, of: Id) -> Result<Option<Message>, Error> {
     Ok(read_all(db, &one, [sql(of)?], read_message)?.pop())
 }
 
+const WRITING: &str = "no, message, errand, token, account, state";
+
 /// Every write that was not dropped.
 fn writings(db: &Connection) -> Result<Rows<Writing>, Error> {
-    let all = "SELECT no, message, errand, token, account, state FROM message_writes
-               WHERE dropped = 0 ORDER BY no";
-    rows(db, all, [], |r| {
-        let token: i64 = r.get(3)?;
-        let account: Option<String> = r.get(4)?;
-        Ok(Writing {
-            no: WriteNo(r.get(0)?),
-            message: id(r.get(1)?)?,
-            errand: value(r, 2)?,
-            token: Token(token.cast_unsigned()),
-            account: account.map(AccountId::new),
-            write: value(r, 5)?,
-        })
+    let all = format!("SELECT {WRITING} FROM message_writes WHERE dropped = 0 ORDER BY no");
+    rows(db, &all, [], read_writing)
+}
+
+/// Those of one message, or an error when one does not read: it is not to be
+/// taken as none.
+fn writes_of(db: &Connection, of: Id) -> Result<Vec<Writing>, Error> {
+    let own = format!("SELECT {WRITING} FROM message_writes WHERE dropped = 0 AND message = ?1");
+    read_all(db, &own, [sql(of)?], read_writing)
+}
+
+fn read_writing(r: &Row) -> Result<Writing, Error> {
+    let token: i64 = r.get(3)?;
+    let account: Option<String> = r.get(4)?;
+    Ok(Writing {
+        no: WriteNo(r.get(0)?),
+        message: id(r.get(1)?)?,
+        errand: value(r, 2)?,
+        token: Token(token.cast_unsigned()),
+        account: account.map(AccountId::new),
+        write: value(r, 5)?,
     })
 }
 
 fn read_message(r: &Row) -> Result<Message, Error> {
     let key: Option<String> = r.get(4)?;
     let key = key.map(messages::Key::new).transpose();
+    let kind: String = r.get(9)?;
+    let body: Body = value(r, 5)?;
+    if body.kind().as_str() != kind {
+        return Err(Error::Unreadable(kind));
+    }
     Ok(Message {
         id: id(r.get(0)?)?,
         put: Put {
@@ -866,7 +901,7 @@ fn read_message(r: &Row) -> Result<Message, Error> {
             to: value(r, 2)?,
             about: maybe(r, 3)?,
             key: key.map_err(|e| Error::Unreadable(e.to_string()))?,
-            body: value(r, 5)?,
+            body,
         },
         through: value(r, 6)?,
         at: r.get(7)?,

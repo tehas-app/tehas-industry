@@ -1,12 +1,14 @@
 //! Answers that were lost, programs that were killed, and two at once.
 
-use messages::{Request, SETTLE, Stop, Write};
+use messages::{CALL, Request, SETTLE, Stop, Write};
 use messages_store::Notice;
 use rusqlite::Connection;
 use tehas_ports::fake::{Fault, Op, TicketsOp};
 
 use crate::support::{Industry, request};
 
+/// How long a write that was begun is waited for, after it was found.
+const WAIT: i64 = CALL + SETTLE;
 const FILE: Op = Op::Tickets(TicketsOp::File);
 const FILED_BY: Op = Op::Tickets(TicketsOp::FiledBy);
 
@@ -54,7 +56,7 @@ fn a_lost_answer_of_nothing_goes_again_after_the_wait() {
         all.pass();
         assert_eq!(all.port.site.calls(FILE), 1);
     }
-    all.later(SETTLE);
+    all.later(WAIT);
     all.pass();
     the_one(&all);
     assert_eq!(all.port.site.calls(FILE), 2);
@@ -69,14 +71,14 @@ fn the_hosts_clock_does_not_shorten_the_wait() {
     all.put(&request(1));
     all.pass();
     all.pass();
-    all.set_host(2 * SETTLE);
+    all.set_host(2 * WAIT);
     all.pass();
     assert_eq!(all.port.site.calls(FILE), 1);
     // A program that starts anew waits anew.
-    all.later(SETTLE - 10);
+    all.later(WAIT - 10);
     all.restart();
     all.pass();
-    all.later(SETTLE - 10);
+    all.later(WAIT - 10);
     all.pass();
     assert_eq!(all.port.site.calls(FILE), 1);
     all.later(20);
@@ -114,7 +116,7 @@ fn a_look_that_fails_proves_nothing() {
     all.put(&request(1));
     all.pass();
     for _ in 0..3 {
-        all.later(SETTLE + 1);
+        all.later(WAIT + 1);
         all.pass();
         assert!(begun(&all));
     }
@@ -140,7 +142,7 @@ fn a_copied_token_is_not_ours() {
     all.later(1);
     all.pass();
     assert!(begun(&all));
-    all.later(SETTLE + 1);
+    all.later(WAIT + 1);
     all.pass();
     let ours = all.requests()[0].issue.clone();
     assert_ne!(ours, all.port.world.key(9));
@@ -176,7 +178,7 @@ fn an_issue_of_another_request_is_not_taken_for_it() {
     all.pass();
     all.pass();
     assert!(all.notices().is_empty());
-    all.later(SETTLE + 1);
+    all.later(WAIT + 1);
     all.pass();
     assert_eq!((all.port.filed().len(), all.requests().len()), (2, 2));
 }

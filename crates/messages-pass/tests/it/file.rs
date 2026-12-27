@@ -5,6 +5,7 @@ use messages::{
     Stop, Why, Write,
 };
 use messages_store::{Fate, Notice, Placed};
+use rusqlite::Connection;
 use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op, TicketsOp, World as Site};
 use tehas_ports::{AccountKind, CloseReason, Priority, Standing, TicketState};
 
@@ -163,7 +164,10 @@ fn no_policy_files_past_the_rules() {
         };
         all.put(&request(1));
         let now = crate::support::NOW;
-        let got = all.store().put(&request(2), &policy.limits, now).unwrap();
+        let got = all
+            .store()
+            .put(&request(2), &Ok(()), &policy.limits, now)
+            .unwrap();
         assert!(matches!(got, Placed::Refused { .. }), "{got:?}");
     }
 }
@@ -503,4 +507,35 @@ fn a_side_that_is_never_told_does_not_wait_unsaid() {
     let [Notice::Stopped(_, Stop::NotSent)] = all.notices()[..] else {
         panic!("{:?}", all.notices());
     };
+}
+
+/// It is not taken for a request that is not there, and it ends no pass.
+#[test]
+fn a_message_that_does_not_read_holds_up_no_other() {
+    for begun in [false, true] {
+        let mut all = Industry::new();
+        all.put(&request(1));
+        if begun {
+            let lost = Fault::TimeoutMaybe { applied: true };
+            let file = Op::Tickets(TicketsOp::File);
+            all.port.faulty(|f| f.on(file, lost).times(1));
+            all.pass();
+        }
+        all.put(&request(2));
+        let db = Connection::open(all.path()).unwrap();
+        db.execute_batch("UPDATE message_puts SET fate = '\"new-word\"' WHERE id = 1")
+            .unwrap();
+        for _ in 0..3 {
+            assert_eq!(all.pass().unread, [1]);
+            all.later(1);
+        }
+        let filed = all.port.filed();
+        let titles: Vec<_> = all
+            .requests()
+            .iter()
+            .map(|r| r.asking.ticket.clone())
+            .collect();
+        assert_eq!(titles, [all.web.world.key(2)]);
+        assert_eq!(filed.len(), 1 + usize::from(begun));
+    }
 }

@@ -44,12 +44,12 @@ fn the_same_message_is_kept_once() {
     let mut s = file.open();
     let put = keyed(request(1), "k");
     let id = placed(&mut s, &put, 1);
-    assert_eq!(s.put(&put, &LIMITS, 2).unwrap(), Placed::Same(id));
+    assert_eq!(s.put(&put, &Ok(()), &LIMITS, 2).unwrap(), Placed::Same(id));
     let refused = |why| Placed::Refused { why, tell: true };
     let other = keyed(request(2), "k");
-    let got = s.put(&other, &LIMITS, 2).unwrap();
+    let got = s.put(&other, &Ok(()), &LIMITS, 2).unwrap();
     assert_eq!(got, refused(Refusal::KeyTaken));
-    let got = s.put(&request(1), &LIMITS, 2).unwrap();
+    let got = s.put(&request(1), &Ok(()), &LIMITS, 2).unwrap();
     assert_eq!(got, refused(Refusal::StillOpen(id)));
     // Another sender's key is another key.
     let by = Sender::ProjectManager(FactoryName::new("web"));
@@ -97,7 +97,7 @@ fn a_limit_counts_what_the_store_holds_and_is_told_once_an_hour() {
     for n in 0..10 {
         placed(&mut s, &note(&n.to_string()), HOUR + n);
     }
-    let mut more = |at| s.put(&note("one more"), &LIMITS, at).unwrap();
+    let mut more = |at| s.put(&note("one more"), &Ok(()), &LIMITS, at).unwrap();
     let again = Some(2 * HOUR);
     assert_eq!(more(HOUR + 20), too_many(Limit::NotesAnHour, again, true));
     assert_eq!(more(HOUR + 30), too_many(Limit::NotesAnHour, again, false));
@@ -106,7 +106,7 @@ fn a_limit_counts_what_the_store_holds_and_is_told_once_an_hour() {
     for n in 1..=3 {
         placed(&mut s, &request(n), 10 * HOUR);
     }
-    let mut ask = |n, at| s.put(&request(n), &LIMITS, at).unwrap();
+    let mut ask = |n, at| s.put(&request(n), &Ok(()), &LIMITS, at).unwrap();
     let got = ask(4, 10 * HOUR);
     assert_eq!(got, too_many(Limit::RequestsOpen, None, true));
     // A person's own is in no count.
@@ -125,7 +125,7 @@ fn a_note_waits_until_it_is_delivered_and_a_request_until_it_is_over() {
         let by = Sender::Millwright(FactoryName::new(format!("web-{n}")));
         last = Some(placed(&mut s, &Put { by, ..note("x") }, 89_000 + n));
     }
-    let full = s.put(&note("x"), &LIMITS, 90_000).unwrap();
+    let full = s.put(&note("x"), &Ok(()), &LIMITS, 90_000).unwrap();
     assert!(matches!(full, Placed::Refused { .. }), "{full:?}");
     s.delivered(last.unwrap(), 91_000).unwrap();
     placed(&mut s, &note("x"), 92_000);
@@ -134,7 +134,7 @@ fn a_note_waits_until_it_is_delivered_and_a_request_until_it_is_over() {
     for n in 2..=3 {
         placed(&mut s, &request(n), 10);
     }
-    let full = s.put(&request(4), &LIMITS, 10).unwrap();
+    let full = s.put(&request(4), &Ok(()), &LIMITS, 10).unwrap();
     assert!(matches!(full, Placed::Refused { .. }), "{full:?}");
     let (step, _) = go(&mut s, &one, &landed(&one, 100));
     assert!(matches!(step, Step::To(State::Done(_))));

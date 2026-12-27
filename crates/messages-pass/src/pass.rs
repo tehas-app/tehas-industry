@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use messages::{
-    Came, Do, FactoryName, Id, Look, Made, Policy, Seconds, Visibility, Write, came, kept_out, next,
+    CALL, Came, Do, FactoryName, Id, Look, Made, Policy, Seconds, Visibility, Write, came,
+    kept_out, next,
 };
 use messages_store::{Errand, Error, Lock, Store, WriteNo, Writing};
 use tehas_ports::{Actor, At, Caller, Got, Outcome, Scope, Site, TicketKey, TicketWrites, Tickets};
@@ -13,9 +14,6 @@ use crate::{Clock, Factory, World};
 
 /// The industry's own account, which writes all that a pass writes.
 pub(crate) const US: Actor = Actor::Ours(Scope::Full);
-
-/// How long one write may take, so that the lock is not kept for long.
-const CALL: Seconds = 60;
 
 /// What a program remembers from pass to pass, and forgets when it ends.
 #[derive(Debug, Default)]
@@ -35,7 +33,8 @@ pub struct Report {
     /// Another process has had the lock for very long. Said once.
     pub kept_out: bool,
     pub filed: Vec<(Id, TicketKey)>,
-    /// The writes whose rows do not read, and that nothing was done with.
+    /// The writes that nothing was done with, as their row or another one of
+    /// their message does not read.
     pub unread: Vec<i64>,
 }
 
@@ -122,7 +121,8 @@ impl Pass<'_> {
             begun.insert(w.no, (tries, since));
             let look = Look {
                 waited: seconds(steady.saturating_sub(since)),
-                found: self.look(&w)?,
+                // What does not read proves nothing.
+                found: self.reads(&w, |pass| pass.look(&w))?.flatten(),
             };
             let now = self.clock.now();
             let what = next(now, &w.write, Some(&look));
@@ -138,6 +138,26 @@ impl Pass<'_> {
         Ok(again)
     }
 
+    /// What was done for `w`, or None when a row of its message does not
+    /// read. That is not taken for a row that is not there, and it does not
+    /// end the pass for the others.
+    fn reads<T>(
+        &mut self,
+        w: &Writing,
+        what: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        match what(self) {
+            Ok(got) => Ok(Some(got)),
+            Err(Error::Unreadable(_)) => {
+                if !self.report.unread.contains(&w.no.0) {
+                    self.report.unread.push(w.no.0);
+                }
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Sends what waits, and what was looked for in vain.
     fn send(&mut self, again: &HashSet<WriteNo>) -> Result<(), Error> {
         for w in self.store.writes()?.read {
@@ -145,11 +165,11 @@ impl Pass<'_> {
             if !waits && !again.contains(&w.no) {
                 continue;
             }
-            let went = match w.errand {
-                Errand::Issue => self.file(&w)?,
-                _ => Went::Later,
-            };
-            if matches!(went, Went::Not)
+            let went = self.reads(&w, |pass| match w.errand {
+                Errand::Issue => pass.file(&w),
+                _ => Ok(Went::Later),
+            })?;
+            if matches!(went, Some(Went::Not))
                 && let Some(new) = w.write.unsent(self.clock.now())
             {
                 self.save(&w, &new, false)?;

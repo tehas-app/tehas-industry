@@ -220,7 +220,11 @@ impl Industry {
 
     pub fn put(&self, put: &Put) -> Id {
         let now = self.times.now();
-        match self.store().put(put, &self.policy.limits, now).unwrap() {
+        match self
+            .store()
+            .put(put, &Ok(()), &self.policy.limits, now)
+            .unwrap()
+        {
             Placed::New(id) => id,
             other => panic!("{other:?}"),
         }

@@ -1,0 +1,154 @@
+//! What a sender hears of a factory that it may not reach.
+
+use messages::{
+    Body, DoneWhen, FactoryName, Inbox, Kind, Put, Receiver, Refusal, Sender, Sending, TextSum,
+    Visibility, reaches, says,
+};
+use messages_store::{Placed, Store};
+
+use crate::support::{File, LIMITS, filed, go, keyed, note, open, placed, request, ticket, web};
+
+const HIDDEN: &str = "That factory takes no messages from here.";
+const PUBLIC: Option<Visibility> = Some(Visibility::Public);
+const PRIVATE: Option<Visibility> = Some(Visibility::Private);
+
+/// Whatever is true of port, by its settings and by its repository.
+fn receivers() -> Vec<(Option<Inbox>, Option<Visibility>, bool)> {
+    let web = vec![FactoryName::new("web")];
+    let takes = |from: &[FactoryName], kinds: &[Kind]| {
+        Some(Inbox {
+            from: from.to_vec(),
+            kinds: kinds.to_vec(),
+            express: false,
+        })
+    };
+    let mut all = Vec::new();
+    for inbox in [
+        None,
+        takes(&[], &[Kind::Note, Kind::Request]),
+        takes(&web, &[]),
+        takes(&web, &[Kind::Note]),
+        takes(&web, &[Kind::Request]),
+        takes(&web, &[Kind::Note, Kind::Request]),
+    ] {
+        for to in [PUBLIC, PRIVATE, None] {
+            for same_repository in [false, true] {
+                all.push((inbox.clone(), to, same_repository));
+            }
+        }
+    }
+    all
+}
+
+/// Whatever was sent to port before, by anybody.
+fn pasts() -> Vec<(File, Store)> {
+    let new = || {
+        let file = File::new();
+        let store = file.open();
+        (file, store)
+    };
+    let (empty, mut full, mut asked, mut said_no) = (new(), new(), new(), new());
+    for n in 0..50_i64 {
+        let by = Sender::Millwright(FactoryName::new(format!("web-{n}")));
+        placed(&mut full.1, &Put { by, ..note("x") }, n);
+    }
+    for n in 0..10 {
+        placed(&mut asked.1, &keyed(note("x"), &format!("n{n}")), 89_000);
+    }
+    for n in 1..=3 {
+        placed(&mut asked.1, &keyed(request(n), &format!("k{n}")), 89_000);
+    }
+    let one = filed(&mut said_no.1, 1, 5);
+    let mut read = open(&one, 100);
+    if let Some(messages::Asked::Issue(issue)) = &mut read.asked {
+        issue.state = tehas_ports::TicketState::Closed(tehas_ports::CloseReason::NotPlanned);
+    }
+    go(&mut said_no.1, &one, &read);
+    vec![empty, full, asked, said_no]
+}
+
+#[test]
+fn a_factory_that_may_not_be_reached_says_one_thing() {
+    let mut released = request(2);
+    if let Body::Request { done, .. } = &mut released.body {
+        *done = DoneWhen::Released;
+    }
+    let person = Put {
+        by: crate::support::person(),
+        ..request(1)
+    };
+    let puts = [
+        note("x"),
+        keyed(note("y"), "n1"),
+        request(1),
+        request(4),
+        keyed(request(1), "k1"),
+        keyed(request(4), "k1"),
+        released,
+        person,
+    ];
+    let sum = TextSum::of("", "");
+    let (mut reached, mut hidden) = (0, 0);
+    for (_file, mut store) in pasts() {
+        for put in &puts {
+            for from in [PUBLIC, None] {
+                for (inbox, to, same_repository) in receivers() {
+                    let reach = reaches(&Sending {
+                        put,
+                        inbox: inbox.as_ref(),
+                        request: None,
+                        from,
+                        to,
+                        same_repository,
+                        chain: &[],
+                        press: None,
+                        sum: &sum,
+                    });
+                    let lists = inbox.as_ref().is_some_and(|i| {
+                        i.from == [FactoryName::new("web")] && i.kinds.contains(&put.kind())
+                    });
+                    // Only a request can go where the one side was not read:
+                    // a person looks at it first.
+                    let crosses = to == PUBLIC && (from == PUBLIC || put.kind() == Kind::Request);
+                    if lists && crosses {
+                        reached += 1;
+                        assert_ne!(reach, Err(Refusal::NotTaken));
+                        continue;
+                    }
+                    hidden += 1;
+                    let got = store.put(put, &reach, &LIMITS, 90_000).unwrap();
+                    let Placed::Refused { why, tell: true } = got else {
+                        panic!("{put:?} {inbox:?} {from:?} {to:?}: {got:?}");
+                    };
+                    let case = format!("{put:?} {inbox:?} {from:?} {to:?} {why:?}");
+                    assert_eq!(says(&why, from), HIDDEN, "{case}");
+                }
+            }
+        }
+    }
+    assert!(reached > 50 && hidden > 500, "{reached} {hidden}");
+}
+
+/// One that is not in the settings at all sounds the same.
+#[test]
+fn a_factory_that_is_not_there_says_the_same() {
+    let nobody = Put {
+        to: Receiver::Factory(FactoryName::new("nobody")),
+        about: Some(ticket("web", 1)),
+        by: web(),
+        ..request(1)
+    };
+    let sum = TextSum::of("", "");
+    let reach = reaches(&Sending {
+        put: &nobody,
+        inbox: None,
+        request: None,
+        from: PUBLIC,
+        to: None,
+        same_repository: false,
+        chain: &[],
+        press: None,
+        sum: &sum,
+    });
+    assert_eq!(says(&reach.unwrap_err(), PUBLIC), HIDDEN);
+}

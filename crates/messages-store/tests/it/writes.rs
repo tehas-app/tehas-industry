@@ -102,7 +102,9 @@ fn a_write_that_stopped_is_told_once() {
     s.told(told[0].no, 70).unwrap();
     assert_eq!(s.notices().unwrap().read, []);
     // The request is still open.
-    let again = s.put(&request(1), &crate::support::LIMITS, 80).unwrap();
+    let again = s
+        .put(&request(1), &Ok(()), &crate::support::LIMITS, 80)
+        .unwrap();
     assert!(matches!(again, messages_store::Placed::Refused { .. }));
 }
 

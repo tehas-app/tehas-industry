@@ -1,7 +1,8 @@
 //! A write goes out once, whatever is lost.
 
 use messages::{
-    Came, Do, GIVE_UP, Hit, LOST_MAX, Look, Made, SETTLE, Start, Stop, Write, came, kept_out, next,
+    CALL, Came, Do, GIVE_UP, Hit, LOST_MAX, Look, Made, SETTLE, Start, Stop, Write, came, kept_out,
+    next,
 };
 use tehas_ports::{At, CommentId, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
@@ -19,7 +20,7 @@ const START: Start = Start {
     site: Some(70_000),
 };
 /// How long a write is waited for until a look proves something.
-const LATE: i64 = SETTLE + 1;
+const LATE: i64 = CALL + SETTLE + 1;
 
 fn begun(lost: u8) -> Write {
     Write::Begun {
@@ -150,8 +151,9 @@ fn its_title_without_its_word_asks_a_person() {
 
 #[test]
 fn nothing_found_early_proves_nothing() {
-    assert_eq!((SETTLE, GIVE_UP), (900, 86_400));
-    for (waited, want) in [(0, Do::Wait), (SETTLE, Do::Wait), (SETTLE + 1, Do::Send)] {
+    assert_eq!((CALL, SETTLE, GIVE_UP), (60, 900, 86_400));
+    // It was found the moment its call was sent, which may take all of CALL.
+    for (waited, want) in [(0, Do::Wait), (LATE - 1, Do::Wait), (LATE, Do::Send)] {
         let look = look(waited, vec![]);
         for now in [FIRST, FIRST + LATE, FIRST + GIVE_UP - 1] {
             assert_eq!(next(now, &begun(0), Some(&look)), want, "{waited} {now}");
@@ -176,7 +178,7 @@ fn a_cut_look_waits() {
 #[test]
 fn a_look_in_vain_ends_with_a_person() {
     let now = FIRST + GIVE_UP;
-    for look in [CUT, look(0, vec![]), look(SETTLE, vec![])] {
+    for look in [CUT, look(0, vec![]), look(LATE - 1, vec![])] {
         assert_eq!(next(now, &begun(0), Some(&look)), Do::AskPerson);
     }
 }
@@ -356,8 +358,9 @@ enum Stage {
     Idle,
     /// The write is saved as begun, and its call was not made yet.
     Calling(u32),
-    /// The call is over, and how it ended is not saved yet.
-    Back(u32, Came),
+    /// Another process makes the call until this time, with or without the
+    /// one that asked. How it ends is not saved yet.
+    Called(u32, Came, i64),
 }
 
 #[derive(Clone, Debug)]
@@ -446,10 +449,12 @@ impl World {
         match self.processes[p].at.clone() {
             Stage::Idle => self.begin(p, site, dice),
             Stage::Calling(call) => {
-                let came = self.call(site, dice);
-                self.processes[p].at = Stage::Back(call, came);
+                let ends = self.now + dice.of(&[0, 1, CALL]);
+                let came = self.call(site, ends, dice);
+                self.processes[p].at = Stage::Called(call, came, ends);
             }
-            Stage::Back(call, came) => {
+            Stage::Called(_, _, ends) if self.now < ends => {}
+            Stage::Called(call, came, _) => {
                 self.save(self.write.after(call, &came, self.clock(p)));
                 self.release(p);
             }
@@ -513,9 +518,9 @@ impl World {
         }
     }
 
-    /// The call as the site has it. It keeps its word: what was made shows by
-    /// the settle time.
-    fn call(&mut self, site: Site, dice: &mut Dice) -> Came {
+    /// The call as the site has it, which writes as late as the call ends. It
+    /// keeps its word: what was made shows by the settle time after that.
+    fn call(&mut self, site: Site, ends: i64, dice: &mut Dice) -> Came {
         if site != Site::Mostly {
             return Came::NotSent;
         }
@@ -524,9 +529,9 @@ impl World {
             1 => Came::NotSent,
             2 => Came::MayBe,
             answered => {
-                let shows = self.now + dice.of(&[0, 60, SETTLE]);
+                let shows = ends + dice.of(&[0, 60, SETTLE]);
                 // Another of the site's machines may be a little behind.
-                let created = self.now + self.site - dice.of(&[0, 60]);
+                let created = ends + self.site - dice.of(&[0, 60]);
                 self.made.push((shows, created));
                 if answered < 6 {
                     Came::MayBe
@@ -542,7 +547,7 @@ impl World {
         let p = usize::try_from(dice.below(2)).unwrap();
         match dice.below(12) {
             0..=6 => self.go(p, Site::Mostly, dice),
-            7..=9 => self.now += dice.of(&[1, 60, SETTLE, LATE, GIVE_UP]),
+            7..=9 => self.now += dice.of(&[1, CALL, SETTLE, SETTLE + 1, LATE, GIVE_UP]),
             10 => self.processes[p].host = dice.of(&CLOCKS),
             _ => self.kill(p),
         }

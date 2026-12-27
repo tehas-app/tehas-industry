@@ -116,7 +116,7 @@ impl File {
 }
 
 pub fn placed(s: &mut Store, put: &Put, at: i64) -> Id {
-    match s.put(put, &LIMITS, at).unwrap() {
+    match s.put(put, &Ok(()), &LIMITS, at).unwrap() {
         Placed::New(id) => id,
         other => panic!("{other:?}"),
     }

@@ -1,10 +1,12 @@
 //! A request as it moves on, and the comments that tell it.
 
-use messages::{Asked, State, Step, UNCLEAR, Unclear};
+use messages::{Asked, State, Step, Stop, UNCLEAR, Unclear, Write};
 use messages_store::{Errand, Error, Notice, Store};
 use rusqlite::Connection;
 
-use crate::support::{File, comment, filed, go, landed, make, open, the_request, writing};
+use crate::support::{
+    File, START, comment, filed, go, landed, lock, make, open, the_request, us, writing,
+};
 
 fn errands(s: &Store) -> Vec<Errand> {
     let all = s.writes().unwrap().read;
@@ -116,29 +118,30 @@ fn what_a_person_is_to_be_told_is_kept_with_the_step() {
     assert_eq!(errands(&s), []);
 }
 
-/// The site took no hold on that ticket. It is told, and not asked again at
-/// the next step.
+/// The site took no hold on that ticket, or its answers were lost and it may
+/// stand. A person was told, and may have released it: no second one comes,
+/// at this step or at the next.
 #[test]
 fn a_hold_that_stopped_is_not_asked_for_again() {
-    let file = File::new();
-    let mut s = file.open();
-    let one = filed(&mut s, 1, 5);
-    assert!(s.hold(one.id).unwrap());
-    let w = writing(&s, one.id, &Errand::Hold);
-    {
-        let held = crate::support::lock(&s);
-        let begun = s
-            .begin(&held, &w, crate::support::START, &crate::support::us())
-            .unwrap();
-        let no = messages::Write::Stopped(messages::Stop::Refused);
-        s.save(&held, &begun, &no, false, 60).unwrap();
+    for why in [Stop::Refused, Stop::NeedsPerson, Stop::NotSent] {
+        let file = File::new();
+        let mut s = file.open();
+        let one = filed(&mut s, 1, 5);
+        assert!(s.hold(one.id).unwrap());
+        let w = writing(&s, one.id, &Errand::Hold);
+        {
+            let held = lock(&s);
+            let begun = s.begin(&held, &w, START, &us()).unwrap();
+            s.save(&held, &begun, &Write::Stopped(why), false, 60)
+                .unwrap();
+        }
+        assert!(!s.hold(one.id).unwrap(), "{why:?}");
+        let mut read = open(&one, 100);
+        if let Some(Asked::Issue(issue)) = &mut read.asked {
+            issue.running = Some(true);
+        }
+        go(&mut s, &one, &read);
+        assert!(!s.hold(one.id).unwrap(), "{why:?}");
+        assert_eq!(errands(&s), []);
     }
-    assert!(!s.hold(one.id).unwrap());
-    let mut read = open(&one, 100);
-    if let Some(Asked::Issue(issue)) = &mut read.asked {
-        issue.running = Some(true);
-    }
-    go(&mut s, &one, &read);
-    assert!(!s.hold(one.id).unwrap());
-    assert_eq!(errands(&s), []);
 }

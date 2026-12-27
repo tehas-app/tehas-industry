@@ -48,7 +48,8 @@ pub use again::{Again, Seen, again};
 pub use body::{ANSWER_MAX, Body, DoneWhen, NOTE_MAX, REQUEST_MAX, Refusal, check_body};
 pub use circle::{CHAIN_MAX, chain, circle, may_go_on};
 pub use filing::{
-    Came, Do, GIVE_UP, Hit, LOST_MAX, Look, Made, SETTLE, Start, Stop, Write, came, kept_out, next,
+    CALL, Came, Do, GIVE_UP, Hit, LOST_MAX, Look, Made, SETTLE, Start, Stop, Write, came, kept_out,
+    next,
 };
 pub use names::{FactoryName, Id, Kind, Login, TicketRef};
 pub use put::{Key, Put, Receiver, Sender};
@@ -62,6 +63,6 @@ pub use text::{
 pub use verdict::{Verdict, Why};
 pub use way::{
     Agents, Inbox, OnDone, Policy, Press, PrivateLine, Rights, Sending, TextSum, Visibility,
-    may_cross, may_put, way,
+    may_cross, may_put, reaches, way,
 };
 pub use within::{Counts, Limit, NOTES_AN_HOUR, NOTES_WAITING, RequestLimits, Seconds, within};
