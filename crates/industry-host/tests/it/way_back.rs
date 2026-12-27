@@ -270,6 +270,72 @@ fn cut_and_finished(fails: bool, cut: usize, then: Then) -> bool {
     stopped
 }
 
+/// How a way back ended while 2.2's `workshop create` ran, and what came next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ended {
+    ByAnError,
+    Killed,
+    /// Then the command that the doctor names.
+    KilledAndFinished,
+    /// Then `industry workshop create` alone.
+    KilledAndCreated,
+}
+
+/// The upgrade forward after a way back that ended in its last step. A create
+/// that ends with an error leaves no record, and neither does a killed one that
+/// the doctor's command has finished: the 2.2 in place is kept, and comes back
+/// where the check fails. While the record of a kill stands, `workshop create`
+/// alone does not end it: the upgrade writes over no copy of the release before
+/// the cut, and that one comes back. A good end takes the record away, and the
+/// workshop answers.
+#[test]
+fn an_upgrade_after_a_way_back_that_ended_in_its_create() {
+    let mut whole = Way::new();
+    whole.upgrade(OLD, true, None).unwrap();
+    let create = whole.at(CREATE);
+    for (ended, kept) in [
+        (Ended::ByAnError, OLD),
+        (Ended::KilledAndFinished, OLD),
+        (Ended::Killed, NEW),
+        (Ended::KilledAndCreated, NEW),
+    ] {
+        for fails in [true, false] {
+            let case = format!("{ended:?}, fails {fails}");
+            let mut way = Way::new();
+            let cut = (ended != Ended::ByAnError).then_some(create);
+            if cut.is_none() {
+                way.h.answer("systemd-run", 5, "");
+            }
+            way.upgrade(OLD, true, cut).unwrap_err();
+            way.h.answer("systemd-run", 0, "");
+            assert_eq!(unfinished(&way.l, OLD).is_some(), cut.is_some(), "{case}");
+            match ended {
+                Ended::KilledAndFinished => way.upgrade(OLD, false, None).unwrap(),
+                Ended::KilledAndCreated => way.shop.create(OLD),
+                Ended::ByAnError | Ended::Killed => {}
+            }
+            let recorded = unfinished(&way.l, OLD).is_some();
+            assert_eq!(recorded, kept == NEW, "{case}");
+            way.h.calls.borrow_mut().clear();
+            if fails {
+                way.check_fails();
+            }
+            let done = way.upgrade(OLD_2_3, false, None);
+            assert_eq!(done.is_err(), fails, "{case}: {done:?}");
+            let copy = std::fs::read_to_string(way.l.bin().join("industry.prev"));
+            assert_eq!(copy.unwrap(), kept, "{case}");
+            let writes = way.says("keep industry as industry.prev");
+            assert_eq!(writes, !recorded, "{case}: {:#?}", way.said);
+            let now = if fails { kept } else { OLD_2_3 };
+            assert_eq!(in_place(&way.l), now, "{case}");
+            assert_eq!(unfinished(&way.l, now), None, "{case}");
+            if !fails {
+                assert_eq!(way.shop, OF_2_3, "{case}");
+            }
+        }
+    }
+}
+
 /// Cut before each of its steps from `first` on, the way back leaves no program of 2.2 beside
 /// the sockets of 2.3, and whatever a person runs next, the workshop answers.
 fn cut_everywhere(fails: bool, first: &str) {
@@ -321,8 +387,9 @@ fn a_way_back_that_fails_its_check_starts_the_workshop_again() {
         let command = "then sudo industry workshop create brings it up to date again";
         assert_eq!(e.contains(words) && e.contains(command), create != 0, "{e}");
         assert_eq!(e.contains(words), create != 0, "{e}");
-        if create == 0 {
-            assert_eq!(way.shop, OF_2_3);
+        match create {
+            0 => assert_eq!(way.shop, OF_2_3),
+            _ => assert!(e.lines().last().unwrap().contains(command), "{e}"),
         }
     }
 }
