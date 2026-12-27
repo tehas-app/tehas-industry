@@ -1019,10 +1019,10 @@ const HOSTILE: &str = "it's \"held\"\n$(touch x) `id`; \u{1b}[2J\u{202e}!";
 const HOSTILE_SHOWN: &str = r#"it's "held"\u{a}$(touch x) `id`; \u{1b}[2J\u{202e}!"#;
 
 /// What a drain says of a limit of no cycles that ends at `END`: `reason`
-/// as it is shown, and what follows the words for the factory's user.
-fn replaced_line(reason: &str, tail: &str) -> String {
+/// as it is shown, up to the command that sets it again.
+fn replaced_line(reason: &str, aside: &str) -> String {
     format!(
-        "it holds a limit industry did not set: 0 cycles until {END}, reason {reason}; the drain replaces it, and an undrain does not put it back. To set it again after the undrain, run as the factory's user{tail}"
+        "it holds a limit industry did not set: 0 cycles until {END}, reason {reason}; the drain replaces it, and an undrain does not put it back. To set it again after the undrain, run as the factory's user{aside}: "
     )
 }
 
@@ -1050,7 +1050,6 @@ fn words_in_a_shell(command: &str) -> String {
 /// reason, letters beyond ASCII too.
 #[tokio::test]
 async fn a_drain_names_a_persons_limit_with_an_end_before_it_replaces_it() {
-    let set = format!("tehas limit set --cycles 0 --plan off --until {END}");
     for reason in [
         "held for alpha",
         "tyhjennys: älä käynnistä, Åsa päättää yöllä",
@@ -1058,15 +1057,13 @@ async fn a_drain_names_a_persons_limit_with_an_end_before_it_replaces_it() {
     ] {
         let (before, after) = said_by_a_drain(a_limit_until(END, reason)).await;
         let word = format!("'{}'", reason.replace('\'', r"'\''"));
-        assert_eq!(
-            before,
-            [replaced_line(&word, &format!(": {set} --reason {word}"))]
-        );
+        assert_eq!(before.len(), 1, "{before:?}");
+        let command = before[0].strip_prefix(&replaced_line(&word, ""));
+        let command = command.unwrap_or_else(|| panic!("{before:?}"));
         assert_eq!(
             after,
             ["drained: no cycle runs, and none starts until undrain"]
         );
-        let (_, command) = before[0].split_once("factory's user: ").unwrap();
         assert_eq!(
             words_in_a_shell(command),
             format!("limit\nset\n--cycles\n0\n--plan\noff\n--until\n{END}\n--reason\n{reason}\n")
@@ -1075,11 +1072,12 @@ async fn a_drain_names_a_persons_limit_with_an_end_before_it_replaces_it() {
 
     let bare = format!(r#"{{"api":1,"state":"ok","cycles":1,"until":"{END}"}}"#);
     let (before, _) = said_by_a_drain(limit_shown(&bare)).await;
+    let command = before[0].strip_prefix(&format!(
+        "it holds a limit industry did not set: 1 cycle until {END}, no reason; the drain replaces it, and an undrain does not put it back. To set it again after the undrain, run as the factory's user: "
+    ));
     assert_eq!(
-        before,
-        [format!(
-            "it holds a limit industry did not set: 1 cycle until {END}, no reason; the drain replaces it, and an undrain does not put it back. To set it again after the undrain, run as the factory's user: tehas limit set --cycles 1 --until {END}"
-        )]
+        words_in_a_shell(command.unwrap_or_else(|| panic!("{before:?}"))),
+        format!("limit\nset\n--cycles\n1\n--until\n{END}\n")
     );
 }
 
@@ -1093,12 +1091,10 @@ async fn a_reason_that_hides_something_is_not_in_the_line_that_sets_the_limit_ag
     ] {
         let (before, _) = said_by_a_drain(a_limit_until(END, reason)).await;
         let word = format!("'{}'", shown.replace('\'', r"'\''"));
-        let tail = format!(
-            " (its reason stands above and is not in the line): tehas limit set --cycles 0 --plan off --until {END}"
-        );
-        assert_eq!(before, [replaced_line(&word, &tail)]);
+        let line = replaced_line(&word, " (its reason stands above and is not in the line)");
+        let command = before[0].strip_prefix(&line);
+        let command = command.unwrap_or_else(|| panic!("{before:?}"));
         assert!(!wire::view_list::hides(&before[0]), "{before:?}");
-        let (_, command) = before[0].split_once("not in the line): ").unwrap();
         assert_eq!(
             words_in_a_shell(command),
             format!("limit\nset\n--cycles\n0\n--plan\noff\n--until\n{END}\n")
@@ -1158,20 +1154,20 @@ async fn said_by_an_upgrade(limit: &Output) -> Vec<String> {
 #[tokio::test]
 async fn an_upgrade_names_the_persons_limit_it_replaced_and_gives_its_line_once() {
     let said = said_by_an_upgrade(&a_limit_until(END, "älä käynnistä")).await;
-    let set =
-        format!(": tehas limit set --cycles 0 --plan off --until {END} --reason 'älä käynnistä'");
     let gone =
         format!("the limit until {END} that the drain replaced is not put back, as said above");
     in_order(
         &said,
         &[
-            &replaced_line("'älä käynnistä'", &set),
+            &replaced_line("'älä käynnistä'", ""),
             "drained: no cycle runs",
             &gone,
             "undrained: the drain is cleared",
         ],
     );
-    let lines = said.iter().filter(|l| l.contains("tehas limit set"));
+    let lines = said
+        .iter()
+        .filter(|l| l.contains("run as the factory's user"));
     assert_eq!(lines.count(), 1, "{said:?}");
 }
 
