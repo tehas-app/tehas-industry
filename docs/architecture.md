@@ -311,6 +311,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - sandbox (216, since #1845): queue (for `login::is_login`). Who may enter a factory's sandbox (epic #1843): `enter`, the pure decision, and `ask`, the one question it needs, put to the identity port its caller hands it. The front door (#1847) will call both; nothing does yet
 - queue (5,381; 5,116 at the fork, 5,336 at I7 step 3): none since I3 (settings at the fork)
 - messages (since #662): queue (for `login`), redact (for `holds_secret`). What one part of an industry may say to another, and what became of what it asked. Nothing calls it yet
+- managers (since tehas-app/tehas-factory#3438): messages (for the names), queue (for the order, and `login`). What a manager may decide, what stands of a decision, and what a person is asked. Nothing calls it yet
 - control (649) is industry-loop's `control` module since I7 step 11, a module of a shell crate: see industry-loop below. The core globs follow it, and `loop-control-inward` holds it to the core's uses
 
 **Shared types and helpers:**
@@ -375,6 +376,8 @@ edge checks of a new crate come in the pull request that creates it.
 - sandbox: queue (since #1845)
 - messages: queue, redact (since #662; redact is a pure leaf, std only, that
   every crate may ask)
+- managers: messages, queue (since tehas-app/tehas-factory#3438; both of the
+  core)
 - control's pure modules, as `industry-loop/src/control/` (a module of a
   shell crate since step 11). Its Cargo.toml no longer guards it, so two kinds
   of check do: the core globs follow it there (`core-effects`,

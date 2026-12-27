@@ -1,0 +1,21 @@
+[package]
+name = "managers"
+version = "0.1.0"
+description = "The managers' rules: what a manager may decide, what stands of a decision, and what a person is asked"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+messages = { path = "../messages" }
+queue = { path = "../queue" }
+serde.workspace = true
+sha2.workspace = true
+tehas-ports.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
+
+[lints]
+workspace = true
