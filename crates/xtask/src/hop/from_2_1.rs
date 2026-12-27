@@ -25,7 +25,12 @@
 //! - The state: `pools`, `asked` and `alerts` of `loop.json`, the store's table
 //!   `tickets`, and the messages and replies of a ticket's kept chat.
 //! - The end: a workshop that hangs, or fails later than [`ENDS_WITHIN`] after
-//!   its session's end; and one whose `xtask` was killed, which runs on.
+//!   its session's end; and one whose `xtask` was killed, where that
+//!   is a release's, which runs on.
+//! - That the workshop refuses to start where the program's user is its own: it is
+//!   told another uid for itself ([`super::units`]).
+//! - What Caddy sends to the annexes' port: that port is there, and nothing here
+//!   asks it. The hop from 2.2 does, as a sender.
 //! - The owner of the settings and the secrets is compared, but no run has seen
 //!   another one, since only root can give a file away.
 
@@ -438,7 +443,7 @@ impl Host {
     /// session and pins an issue. What it answered is kept.
     async fn workshop_wrote(&self, old: &Programs, forge: &[OsString]) -> Result<Before, String> {
         let served = self.serve(old, forge).await?;
-        let mut b = Browser::new(self.port.number());
+        let mut b = self.browser(old);
         b.sign_in().await?;
         // The queue is read from GitHub before a move is taken.
         b.until("the queue", "/api/acme-web/queue", |q: &Queue| {
@@ -505,7 +510,7 @@ impl Host {
         repository: Repository,
     ) -> Result<(), String> {
         let served = self.serve(new, forge).await?;
-        let mut b = Browser::new(self.port.number());
+        let mut b = self.browser(new);
         b.kept_back = &SAID_SIGNED_IN;
         b.sign_in().await?;
         let cookies: BTreeSet<String> = b.jar.keys().cloned().collect();
