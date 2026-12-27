@@ -1,0 +1,22 @@
+[package]
+name = "messages-pass"
+version = "0.1.0"
+description = "One pass over the messages between factories: settles, reads, decides and files, through tehas's ports"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+messages = { path = "../messages" }
+messages-store = { path = "../messages-store" }
+port-site = { path = "../port-site" }
+queue = { path = "../queue" }
+tehas-ports.workspace = true
+
+[dev-dependencies]
+testing = { path = "../testing" }
+tokio.workspace = true
+
+[lints]
+workspace = true

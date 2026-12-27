@@ -17,6 +17,8 @@ members = [
     "crates/interface",
     "crates/mcp",
     "crates/messages",
+    "crates/messages-pass",
+    "crates/messages-store",
     "crates/millwright",
     "crates/model-client",
     "crates/net",

@@ -1126,6 +1126,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "messages-pass"
+version = "0.1.0"
+dependencies = [
+ "messages",
+ "messages-store",
+ "port-site",
+ "queue",
+ "tehas-ports",
+ "testing",
+ "tokio",
+]
+
+[[package]]
+name = "messages-store"
+version = "0.1.0"
+dependencies = [
+ "messages",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tehas-ports",
+ "testing",
+]
+
+[[package]]
 name = "micromap"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
