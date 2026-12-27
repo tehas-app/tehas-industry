@@ -5817,6 +5817,81 @@ async fn a_hold_for_a_disk_that_is_not_read_does_not_say_that_it_is_full() {
     assert_eq!(limits(&calls), [want], "{calls:?}");
 }
 
+/// The lines of the disk in one turn after another, each with its hold.
+async fn disk_lines<const N: usize>(holds: [disk::Hold; N]) -> [Vec<String>; N] {
+    let d = dir();
+    let state = d.join("loop");
+    let fake = Fake::default().with("acme-web", machine());
+    let s = settings(4, &[("acme-web", Priority::Normal)]);
+    let mut m = Memory::default();
+    let mut said = [const { Vec::new() }; N];
+    for ((hold, said), at) in holds.into_iter().zip(&mut said).zip((T..).step_by(30)) {
+        let on = Some(beside(&state, hold));
+        *said = tick(&fake, &s, on, &UsageDb, &mut m, at).await;
+        said.retain(|l| l.starts_with("disk:"));
+    }
+    said
+}
+
+/// The hold of a guard that last read the disk over its line `age` seconds ago.
+fn silent_for(age: i64) -> disk::Hold {
+    let mut hold = guard_read(T - age, 86, true);
+    hold.stale = true;
+    hold.why = format!("as the disk guard last read it {age} s ago");
+    hold
+}
+
+/// A hold that goes on for another reason says the new one, with no word that
+/// it began or ended.
+#[tokio::test]
+async fn a_disk_hold_that_changes_its_reason_says_the_new_one() {
+    let mut unread = guard_read(T + 60, 86, true);
+    unread.fs = None;
+    unread.why = "the disk guard could not read the pool's disk".to_owned();
+    let [_, silent, unread, full] = disk_lines([
+        guard_read(T, 86, true),
+        silent_for(330),
+        unread,
+        guard_read(T + 90, 86, true),
+    ])
+    .await;
+    let now = "disk: hold goes on for another reason:";
+    assert_eq!(
+        silent,
+        [format!("{now} as the disk guard last read it 330 s ago")]
+    );
+    assert_eq!(
+        unread,
+        [format!(
+            "{now} the disk guard could not read the pool's disk"
+        )]
+    );
+    assert_eq!(
+        full,
+        [format!(
+            "{now} the pool's disk is 86% in use, over the hold line"
+        )]
+    );
+}
+
+/// A reason that stands is said once, though its words tell a new age or fill
+/// at each turn.
+#[tokio::test]
+async fn a_disk_hold_whose_reason_stands_is_said_once() {
+    let [full, fuller, silent, longer, longest] = disk_lines([
+        guard_read(T, 86, true),
+        guard_read(T + 30, 87, true),
+        silent_for(330),
+        silent_for(360),
+        silent_for(390),
+    ])
+    .await;
+    assert_eq!((full.len(), silent.len()), (1, 1), "{full:?} {silent:?}");
+    for said in [fuller, longer, longest] {
+        assert!(said.is_empty(), "{said:?}");
+    }
+}
+
 /// No finding at all, as before the guard's first turn, holds nothing.
 #[tokio::test]
 async fn no_finding_holds_nothing() {

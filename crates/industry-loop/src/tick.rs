@@ -390,6 +390,15 @@ impl Upgrading {
     }
 }
 
+/// Which hold of the disk guard `d` is, none where it holds nothing.
+fn disk_hold(d: &Hold) -> Option<DiskHold> {
+    d.holding.then_some(match &d.fs {
+        _ if d.stale => DiskHold::Silent,
+        Some(_) => DiskHold::Full,
+        None => DiskHold::Unread,
+    })
+}
+
 /// Run one turn at `now`. Returns the lines to log. `state` is the loop's
 /// `--state`: with no `[gateway] records` the budgets' records file is the
 /// one the gateway's unit writes, found from it as the gate finds it.
@@ -752,22 +761,21 @@ pub async fn tick<B: Backend + Sync>(
     // While its hold is on, or cannot be shown off, every factory gets a
     // limit of 0: no new cycle starts, and what runs keeps running.
     let disk = state.map(|st| st.disk);
+    let disk_held = disk.as_ref().and_then(disk_hold);
     if let Some(d) = &disk {
-        let was = memory.disk.as_ref().map(|d| d.holding);
-        match (was, d.holding) {
-            (Some(true), true) | (None | Some(false), false) => {}
-            (_, true) => log.push(format!(
+        match (memory.disk.as_ref().and_then(disk_hold), disk_held) {
+            (None, Some(_)) => log.push(format!(
                 "disk: hold on, every factory gets a limit of 0: {}",
                 d.why
             )),
-            (Some(true), false) => log.push(format!("disk: hold lifted: {}", d.why)),
+            (Some(_), None) => log.push(format!("disk: hold lifted: {}", d.why)),
+            // By the reason alone: its words have an age that grows each turn.
+            (Some(was), Some(is)) if was != is => {
+                log.push(format!("disk: hold goes on for another reason: {}", d.why));
+            }
+            _ => {}
         }
     }
-    let disk_held = disk.as_ref().filter(|d| d.holding).map(|d| match &d.fs {
-        _ if d.stale => DiskHold::Silent,
-        Some(_) => DiskHold::Full,
-        None => DiskHold::Unread,
-    });
     memory.disk = disk;
 
     // Decide each pool.
