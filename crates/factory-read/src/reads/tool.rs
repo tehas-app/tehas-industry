@@ -10,7 +10,6 @@ use factory_api::mcp::{
 use mcp::{Client, McpError, SessionsAsk, ToolArgs};
 use redact::Secret;
 use serde::Deserialize;
-use serde_json::Value;
 
 use super::ReadError;
 use crate::answers::damaged;
@@ -167,8 +166,8 @@ impl Tool {
         Ok(self.0.park_text(issue).await?)
     }
 
-    pub(super) async fn health_page(&self) -> Result<Value, ReadError> {
-        Ok(self.0.health_page().await?)
+    pub(super) async fn health_line(&self) -> Result<String, ReadError> {
+        Ok(self.0.health_page().await?.to_string())
     }
 
     pub(super) async fn call(&self, tool: &str, args: &ToolArgs) -> Result<String, ReadError> {

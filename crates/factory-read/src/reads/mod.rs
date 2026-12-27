@@ -21,7 +21,6 @@ use chrono::{DateTime, Utc};
 use factory_api::mcp::{Decisions, SessionLines, Sessions};
 use mcp::{McpError, SessionsAsk, ToolArgs};
 use redact::Secret;
-use serde_json::Value;
 
 use crate::answers::{Unread, plain};
 use crate::client::Failure;
@@ -312,11 +311,11 @@ impl Reads {
     }
 
     /// The factory's health page, over MCP alone. It is plain HTTP, and it
-    /// stands for no read over HTTPS that failed.
-    pub async fn health_page(&self) -> Result<Value, ReadError> {
+    /// stands for no read over HTTPS that failed. It is JSON on one line.
+    pub async fn health_line(&self) -> Result<String, ReadError> {
         match self {
             Reads::Https(_) => Err(ReadError::OnlyOverMcp("health page")),
-            Reads::Mcp(tool) => tool.health_page().await,
+            Reads::Mcp(tool) => tool.health_line().await,
         }
     }
 
