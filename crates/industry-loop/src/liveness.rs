@@ -315,23 +315,50 @@ pub fn parts(state: &State, verdicts: &[Verdict]) -> Vec<Part> {
         .collect()
 }
 
+/// The part the settings pull shows as (tehas-app/tehas-industry#3458):
+/// failing while the pull keeps a refused commit out of the checkout.
+pub const PULL: &str = "settings pull";
+
+/// The settings pull's verdict this turn, from `refused`, what the loop
+/// read of the pull's refusal: why the commit that came in is refused, or
+/// none, or why the refusal does not read. A refusal kept, or one that does
+/// not read, fails the part. With none, the part works, and is checked only
+/// while `state` holds it failing, so it is said to work again once and a
+/// host whose pull refuses nothing shows no such part.
+pub fn pull_verdict(state: &State, refused: Result<Option<String>, String>) -> Option<Verdict> {
+    let failing = match refused {
+        Ok(Some(why)) => Some(why),
+        Ok(None) => None,
+        Err(e) => Some(format!("its refusal does not read: {e}")),
+    };
+    (failing.is_some() || state.failing.contains_key(PULL)).then(|| Verdict {
+        part: PULL.to_owned(),
+        factory: None,
+        failing,
+    })
+}
+
 /// The failing parts as alerts on the pages of the factories they affect,
 /// by factory: a part of one factory on that factory's page, and one of no
 /// single factory, such as the workshop's service, on the page of each of
-/// `factories`, the factories of `[workshop]`. `page` is where a factory's
+/// `workshop`, the factories of `[workshop]`. The settings pull ([`PULL`])
+/// holds back every factory's settings, so it goes on the page of each of
+/// `all`, the factories of the settings. `page` is where a factory's
 /// alert points; a factory without one is left out. They reach each factory
 /// as host messages (`alerts::write_all`), so a failure shows there while
 /// the workshop, which shows it in the chat, is down.
 pub fn factory_alerts(
     state: &State,
-    factories: &[String],
+    workshop: &[String],
+    all: &[String],
     page: impl Fn(&str) -> Option<String>,
 ) -> BTreeMap<String, Vec<alerts::Alert>> {
     let mut out: BTreeMap<String, Vec<alerts::Alert>> = BTreeMap::new();
     for (part, f) in &state.failing {
         let on: Vec<&String> = match &f.factory {
             Some(name) => vec![name],
-            None => factories.iter().collect(),
+            None if part == PULL => all.iter().collect(),
+            None => workshop.iter().collect(),
         };
         for name in on {
             let Some(link) = page(name) else {

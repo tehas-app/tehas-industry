@@ -12,6 +12,8 @@
 //!   them all.
 //! - The words of the workshop's `who` answer, [`Visibility`] above, with
 //!   one owner here.
+//! - The settings pull's refusal, in `pull`: the pull writes it and the
+//!   loop reads it.
 //! - The parts' view lists, in `view_list`: the typed shape and the
 //!   poll's file name, which the workshop's list poll (which writes the
 //!   file) and the industry binary (whose status command reads it) share.
@@ -25,6 +27,7 @@ pub mod events;
 mod hold;
 mod line;
 mod liveness;
+mod pull;
 pub mod refreshes;
 mod status;
 mod usage;
@@ -44,6 +47,7 @@ pub use annex_doors::{SHUT_DOORS_FILE, ShutDoors, shut_doors};
 pub use hold::Hold;
 pub use line::Line;
 pub use liveness::{Alert, Beat, Part};
+pub use pull::{PullRefused, REFUSED as PULL_REFUSED};
 pub use status::{
     API, AdapterRead, AdapterRow, AdapterState, Annex, AnnexPlugin, Disk, EVENTS_KEPT, Factory,
     Pool, SkillRepo, Snapshot, View,
