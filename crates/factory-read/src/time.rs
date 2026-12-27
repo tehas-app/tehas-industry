@@ -5,10 +5,15 @@
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Deserializer};
 
-/// A time in the interface's one form, or none.
+/// A time in the interface's one form, or none. The parser alone takes
+/// other forms too, with signs, spaces and fewer digits.
 pub(crate) fn read(text: &str) -> Option<DateTime<Utc>> {
-    // The parser takes numbers with fewer digits too; the form does not.
-    if text.len() != "2026-12-27T22:30:00Z".len() {
+    const FORM: &[u8] = b"0000-00-00T00:00:00Z";
+    let fits = |(sign, form): (u8, &u8)| match form {
+        b'0' => sign.is_ascii_digit(),
+        form => sign == *form,
+    };
+    if text.len() != FORM.len() || !text.bytes().zip(FORM).all(fits) {
         return None;
     }
     NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%SZ")

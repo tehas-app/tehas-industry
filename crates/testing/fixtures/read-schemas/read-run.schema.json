@@ -5,7 +5,9 @@
   "description": "What GET /v1/runs/{id} of the read interface answers, version 1. One run. The fields are those of the MCP tool factory_session, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
   "type": "object",
   "required": [
-    "api"
+    "api",
+    "run",
+    "stale"
   ],
   "properties": {
     "api": {
@@ -46,8 +48,9 @@
           "type": "integer"
         },
         "ended": {
-          "description": "When it ended, UTC. Left out while it runs.",
-          "type": "string"
+          "description": "When it ended. UTC, in whole seconds. Left out when no end was recorded. It never means that the run is still running: a running cycle is in /v1/status and is no run yet.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
         },
         "endpoint": {
           "description": "The model endpoint it used.",
@@ -58,7 +61,7 @@
           "type": "integer"
         },
         "failedStep": {
-          "description": "The step that failed.",
+          "description": "The step that failed. Left out when none did, and when the run was refused before its first step.",
           "type": "string"
         },
         "failureCause": {
@@ -142,19 +145,33 @@
           "type": "string"
         },
         "logs": {
-          "description": "The logs it left.",
+          "description": "The logs it left. Empty when it left none.",
           "items": {
             "properties": {
               "bytes": {
-                "description": "The log's size in bytes.",
-                "type": "integer"
+                "description": "The size of the log's file in bytes. The size of the masked log is another: /v1/runs/{id}/logs/{file} gives it.",
+                "type": "integer",
+                "minimum": 0
               },
               "file": {
-                "description": "Which log: a word to give factory_log.",
-                "type": "string"
+                "description": "Which log: the word to put in /v1/runs/{id}/logs/{file}.",
+                "type": "string",
+                "enum": [
+                  "transcript",
+                  "err",
+                  "preflight",
+                  "console",
+                  "result",
+                  "dispatch",
+                  "progress"
+                ]
               }
             },
-            "type": "object"
+            "type": "object",
+            "required": [
+              "file",
+              "bytes"
+            ]
           },
           "type": "array"
         },
@@ -163,7 +180,7 @@
           "type": "integer"
         },
         "outcome": {
-          "description": "offered, merged, handoff, parked, failed, refused or stopped.",
+          "description": "offered, merged, handoff, parked, failed, refused or stopped. Left out when none was recorded.",
           "enum": [
             "offered",
             "merged",
@@ -269,8 +286,9 @@
           "type": "integer"
         },
         "started": {
-          "description": "When it started, UTC.",
-          "type": "string"
+          "description": "When it started. UTC, in whole seconds.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
         },
         "status": {
           "description": "The status word the cycle ended with.",
@@ -323,7 +341,14 @@
           "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "issue",
+        "started",
+        "logs"
+      ]
     }
   }
 }

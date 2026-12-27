@@ -9,6 +9,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use crate::pages::{
+    DecisionsShape, EventsPage, EventsShape, FactoryStatus, FoundShape, LogPart, LogShape,
+    RunFound, RunsPage, RunsShape, StatusShape,
+};
+
 /// The version of the interface this crate reads: `/v1/` in an address and
 /// `"api": 1` in an answer.
 const API: u64 = 1;
@@ -60,29 +65,16 @@ struct Envelope {
     api: u64,
 }
 
-/// `/v1/runs`, with each run read as `T`. A run that does not read fails
-/// the page: left out, it would be a run the factory never made.
+/// The list of `/v1/runs`, each run read as `T`.
 #[derive(Deserialize)]
 struct Runs<T> {
     runs: Vec<T>,
-    /// Missing is the end of the list, so a damaged one is an error.
-    next: Option<String>,
 }
 
-/// `/v1/runs/{id}`.
+/// The run of `/v1/runs/{id}`.
 #[derive(Deserialize)]
 struct Run {
     run: SessionDetail,
-}
-
-/// `/v1/runs/{id}/logs/{file}`. A reader goes on by these numbers, so each
-/// must be there and read.
-#[derive(Deserialize)]
-struct Log {
-    size: u64,
-    offset: u64,
-    next: Option<u64>,
-    text: String,
 }
 
 impl<'a> Body<'a> {
@@ -103,55 +95,108 @@ impl<'a> Body<'a> {
     }
 
     /// `/v1/status`.
-    pub fn status(&self) -> Result<StatusAnswer, Unread> {
-        self.read("status")
+    pub fn status(&self) -> Result<FactoryStatus, Unread> {
+        const ANSWER: &str = "status";
+        let shape: StatusShape = self.read(ANSWER)?;
+        let answer: StatusAnswer = self.read(ANSWER)?;
+        // Both views are read here, so no reader meets an error of theirs.
+        let status = answer.status().map_err(|e| damaged(ANSWER, &e))?;
+        answer.lines().map_err(|e| damaged(ANSWER, &e))?;
+        Ok(FactoryStatus {
+            health: shape.status.map(|s| s.0),
+            time: shape.time,
+            stale: shape.stale,
+            paused: shape.paused,
+            limit: shape.limit.and_then(|l| l.0.state).map(|_| status.limit),
+            repo: shape.repo,
+            planning: shape.planning,
+            cycles: shape.cycles.map(|_| status.cycles),
+            queue: shape.queue.map(|_| status.queue),
+            answer,
+        })
     }
 
     /// `/v1/events`.
-    pub fn events(&self) -> Result<Events, Unread> {
-        self.read("events")
+    pub fn events(&self) -> Result<EventsPage, Unread> {
+        let shape: EventsShape = self.read("events")?;
+        let events: Events = self.read("events")?;
+        Ok(EventsPage {
+            events,
+            more: shape.more,
+            gaps: shape.gaps,
+        })
     }
 
     /// `/v1/decisions`.
     pub fn decisions(&self) -> Result<Decisions, Unread> {
+        self.read::<DecisionsShape>("decisions")?;
         self.read("decisions")
     }
 
-    /// `/v1/runs`.
-    pub fn runs(&self) -> Result<Sessions, Unread> {
-        let page: Runs<Session> = self.read("runs")?;
-        Ok(Sessions {
-            sessions: Some(page.runs),
-            next: page.next,
+    /// `/v1/runs`. A run that does not read fails the page: left out, it
+    /// would be a run the factory never made.
+    pub fn runs(&self) -> Result<RunsPage<Sessions>, Unread> {
+        self.runs_as(|runs: Vec<Session>, next| Sessions {
+            sessions: Some(runs),
+            next,
         })
     }
 
     /// `/v1/runs`, with each run kept as the factory gave it.
-    pub fn run_lines(&self) -> Result<SessionLines, Unread> {
-        let page: Runs<Value> = self.read("runs")?;
-        Ok(SessionLines {
-            sessions: page.runs,
-            next: page.next,
+    pub fn run_lines(&self) -> Result<RunsPage<SessionLines>, Unread> {
+        self.runs_as(|sessions, next| SessionLines { sessions, next })
+    }
+
+    fn runs_as<T: DeserializeOwned, P>(
+        &self,
+        page: impl FnOnce(Vec<T>, Option<String>) -> P,
+    ) -> Result<RunsPage<P>, Unread> {
+        let shape: RunsShape = self.read("runs")?;
+        let list: Runs<T> = self.read("runs")?;
+        Ok(RunsPage {
+            runs: page(list.runs, shape.next.map(|n| n.0)),
+            stale: shape.stale,
+            left_out: shape.left_out,
         })
     }
 
     /// `/v1/runs/{id}`.
-    pub fn run(&self) -> Result<SessionDetail, Unread> {
-        self.read::<Run>("run").map(|a| a.run)
+    pub fn run(&self) -> Result<RunFound, Unread> {
+        let shape: FoundShape = self.read("run")?;
+        let found: Run = self.read("run")?;
+        Ok(RunFound {
+            id: shape.run.0.id.0,
+            run: found.run,
+            stale: shape.stale,
+        })
     }
 
     /// `/v1/runs/{id}/logs/{file}`. A part whose `next` does not lie ahead
-    /// of it does not read: its reader would go round in a circle.
-    pub fn log(&self) -> Result<LogChunk, Unread> {
-        let part: Log = self.read("log")?;
-        if part.next.is_some_and(|n| n <= part.offset) {
-            return Err(damaged("log", "its next part does not lie ahead"));
+    /// of it does not read: its reader would go round in a circle. Nor does
+    /// one with text that stops before the log's end and names no `next`:
+    /// it would pass for the last.
+    pub fn log(&self) -> Result<LogPart, Unread> {
+        let part: LogShape = self.read("log")?;
+        let wrong = |detail| Err(damaged("log", detail));
+        if part.offset > part.size || part.next.is_some_and(|n| n > part.size) {
+            return wrong("it goes past its own size");
         }
-        Ok(LogChunk {
-            size: Some(part.size),
-            offset: Some(part.offset),
-            next: part.next,
-            text: Some(part.text),
+        if part.next.is_some_and(|n| n <= part.offset) {
+            return wrong("its next part does not lie ahead");
+        }
+        let end = part.offset.saturating_add(part.text.len() as u64);
+        if part.next.is_none() && !part.text.is_empty() && end < part.size {
+            return wrong("it stops before its end and names no next part");
+        }
+        Ok(LogPart {
+            id: part.id.0,
+            file: part.file.0,
+            part: LogChunk {
+                size: Some(part.size),
+                offset: Some(part.offset),
+                next: part.next,
+                text: Some(part.text),
+            },
         })
     }
 
@@ -183,7 +228,7 @@ impl fmt::Debug for Body<'_> {
 
 /// The error may quote the factory's own text, so only plain signs are kept
 /// of it.
-fn damaged(answer: &'static str, detail: &str) -> Unread {
+pub(crate) fn damaged(answer: &'static str, detail: &str) -> Unread {
     let plain = |c: char| if matches!(c, ' '..='~') { c } else { '?' };
     Unread::Damaged {
         answer,

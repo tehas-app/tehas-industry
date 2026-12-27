@@ -23,7 +23,9 @@ fn own_samples(api: &Path) -> Vec<String> {
             let name = entry.file_name().into_string().unwrap();
             let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
             let word = name == "features.txt"
-                && text.split_whitespace().any(|w| w == factory_read::FEATURE);
+                && text
+                    .split_whitespace()
+                    .any(|w| w == factory_api::READ_INTERFACE);
             if word
                 || name.starts_with("read-")
                 || name.starts_with("read.")

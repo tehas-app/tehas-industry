@@ -2,14 +2,12 @@
 //! over HTTPS equals the MCP server's for the same input.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use factory_api::mcp::{
-    Decisions, Events, LogChunk, SessionAnswer, SessionLines, Sessions, StatusAnswer,
-};
+use factory_api::mcp::{Decisions, Events, LogChunk, SessionAnswer, SessionLines, Sessions};
 use factory_read::{Body, Kind, Refusal};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// More than any sample has.
 pub const MOST: usize = 1 << 20;
@@ -18,18 +16,46 @@ pub fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The candidate samples, by their file's name without its ending.
+/// The candidate samples, by their file's name without its ending: ours,
+/// each with what it stands on, and the factory's own as they are.
 pub fn candidates() -> BTreeMap<String, Value> {
     let folder = root().join("crates/testing/fixtures/read");
     let Ok(files) = std::fs::read_dir(folder) else {
         return BTreeMap::new();
     };
-    files
-        .map(|f| {
-            let path = f.unwrap().path();
-            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
-            let text = std::fs::read(&path).unwrap();
-            let sample = serde_json::from_slice(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let ours = files.map(|f| read(&f.unwrap().path()));
+    ours.chain(factorys()).collect()
+}
+
+fn read(path: &Path) -> (String, Value) {
+    let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+    let sample = serde_json::from_slice(&std::fs::read(path).unwrap());
+    let sample = sample.unwrap_or_else(|e| panic!("{name}: {e}"));
+    (name, sample)
+}
+
+/// The factory's own samples of the key commands, beside its schemas.
+fn factorys() -> Vec<(String, Value)> {
+    let folder = root().join("crates/testing/fixtures/read-schemas");
+    let Ok(source) = std::fs::read_to_string(folder.join("SOURCE")) else {
+        return Vec::new();
+    };
+    let commit = source.lines().nth(1).unwrap().to_owned();
+    let paths = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|f| f.unwrap().path());
+    paths
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .map(|p| read(&p))
+        .filter(|(name, _)| !name.ends_with(".schema"))
+        .map(|(name, answer)| {
+            let sample = json!({
+                "candidate": "the factory's own, byte for byte",
+                "factoryCommit": commit,
+                "specification": "docs/specs/2026-12-24-read-interface.md",
+                "sentence": format!("api/{name}.json"),
+                "answer": answer,
+            });
             (name, sample)
         })
         .collect()
@@ -82,10 +108,7 @@ fn every_sample_reads_into_our_type() {
         }
         let body = Body::new(&bytes, MOST).unwrap_or_else(|e| panic!("{name}: {e}"));
         let read = match route {
-            "status" => body.status().map(|s| {
-                s.status().unwrap_or_else(|e| panic!("{name}: {e}"));
-                s.lines().unwrap_or_else(|e| panic!("{name}: {e}"));
-            }),
+            "status" => body.status().map(drop),
             "events" => body.events().map(drop),
             "decisions" => body.decisions().map(drop),
             "runs" => body.runs().and(body.run_lines()).map(drop),
@@ -127,6 +150,11 @@ fn each_route_and_each_refusal_has_its_samples() {
     }
 }
 
+/// They differ by the factory's own word in three things, so no sample here
+/// has one. Cycles the factory could not read are left out over HTTPS and an
+/// empty list at the tool (`status.unknown` has no answer of the tool). With
+/// a time missing, `stale` is true over HTTPS and by the other times at the
+/// tool. A run's log is one of seven words over HTTPS and any at the tool.
 #[test]
 fn both_doors_give_equal_values() {
     for form in ["full", "empty"] {
@@ -139,12 +167,12 @@ fn both_doors_give_equal_values() {
 
         let (name, bytes) = read("status");
         let ours = Body::new(&bytes, MOST).unwrap().status().unwrap();
-        assert_eq!(ours, over_mcp::<StatusAnswer>(&name), "{name}");
+        assert_eq!(ours.answer(), Some(&over_mcp(&name)), "{name}");
 
         let (name, bytes) = read("events");
         let ours = Body::new(&bytes, MOST).unwrap().events().unwrap();
-        assert!(ours.cursor().is_some(), "{name} has no marker");
-        assert_eq!(ours, over_mcp::<Events>(&name), "{name}");
+        assert!(ours.events.cursor().is_some(), "{name} has no marker");
+        assert_eq!(ours.events, over_mcp::<Events>(&name), "{name}");
 
         let (name, bytes) = read("decisions");
         let ours = Body::new(&bytes, MOST).unwrap().decisions().unwrap();
@@ -152,16 +180,17 @@ fn both_doors_give_equal_values() {
 
         let (name, bytes) = read("runs");
         let body = Body::new(&bytes, MOST).unwrap();
-        assert_eq!(body.runs().unwrap(), over_mcp::<Sessions>(&name), "{name}");
+        let runs = body.runs().unwrap().runs;
+        assert_eq!(runs, over_mcp::<Sessions>(&name), "{name}");
         assert_eq!(
-            body.run_lines().unwrap(),
+            body.run_lines().unwrap().runs,
             over_mcp::<SessionLines>(&name),
             "{name}"
         );
 
         let (name, bytes) = read("run");
         let ours = Body::new(&bytes, MOST).unwrap().run().unwrap();
-        assert_eq!(ours, over_mcp::<SessionAnswer>(&name).session, "{name}");
+        assert_eq!(ours.run, over_mcp::<SessionAnswer>(&name).session, "{name}");
 
         let (name, bytes) = read("stop");
         let ours = Body::new(&bytes, MOST).unwrap().line().unwrap();
@@ -169,7 +198,7 @@ fn both_doors_give_equal_values() {
 
         let (name, bytes) = read("log");
         let ours = Body::new(&bytes, MOST).unwrap().log().unwrap();
-        assert_eq!(ours, over_mcp::<LogChunk>(&name), "{name}");
+        assert_eq!(ours.part, over_mcp::<LogChunk>(&name), "{name}");
     }
 }
 
@@ -179,28 +208,122 @@ fn both_doors_give_equal_values() {
 fn the_full_samples_say_something() {
     let bytes = answer("status.full");
     let status = Body::new(&bytes, MOST).unwrap().status().unwrap();
-    assert_eq!(status.status().unwrap().queue.building, Some(1));
-    let bytes = answer("events.full");
+    let counts = status.queue.as_ref().unwrap();
+    assert_eq!((counts.in_line, counts.building), (Some(2), Some(1)));
     assert_eq!(
-        Body::new(&bytes, MOST)
-            .unwrap()
-            .events()
-            .unwrap()
-            .events
-            .len(),
-        4
+        (status.health.as_deref(), status.planning),
+        (Some("pass"), Some(1))
     );
+    assert_eq!(status.repo.as_deref(), Some("example/demo"));
+    assert!(status.stale && !status.is_fresh() && !status.may_start());
+    assert_eq!(status.paused, Some(false));
+    assert!(status.time.is_some() && !status.limit.as_ref().unwrap().stops());
+    assert_eq!(status.building(), Some(true));
+    let bytes = answer("events.full");
+    let page = Body::new(&bytes, MOST).unwrap().events().unwrap();
+    assert_eq!(page.events.events.len(), 4);
+    assert!(page.more);
+    assert_eq!(page.gaps, ["refresh"]);
     let bytes = answer("decisions.full");
     let decisions = Body::new(&bytes, MOST).unwrap().decisions().unwrap();
     assert_eq!(decisions.newest().len(), 8);
     let bytes = answer("runs.full");
     let runs = Body::new(&bytes, MOST).unwrap().runs().unwrap();
-    assert_eq!(runs.next.as_deref(), Some("plan-3-1792485847"));
-    assert_eq!(runs.sessions.unwrap()[0].issue, Some(1));
+    assert_eq!((runs.stale, runs.left_out), (true, 1));
+    assert_eq!(runs.runs.next.as_deref(), Some("plan-3-1792485847"));
+    assert_eq!(runs.runs.sessions.unwrap()[0].issue, Some(1));
     let bytes = answer("run.full");
-    let run = Body::new(&bytes, MOST).unwrap().run().unwrap();
+    let found = Body::new(&bytes, MOST).unwrap().run().unwrap();
+    assert_eq!(
+        (found.id.as_str(), found.stale),
+        ("work-7-1792485967", true)
+    );
+    let run = found.run;
     assert!(run.has_log("console"));
     assert_eq!((run.steps.len(), run.roles.len()), (1, 1));
+    let bytes = answer("log.part");
+    let log = Body::new(&bytes, MOST).unwrap().log().unwrap();
+    assert_eq!(log.id, "work-406-1700000002");
+    assert_eq!(log.file, "console");
+}
+
+/// What the factory leaves out it does not know. Such an answer never says
+/// idle and does not go to a reader that would take it so.
+#[test]
+fn cycles_or_a_queue_left_out_are_not_known() {
+    let bytes = answer("status.unknown");
+    let status = Body::new(&bytes, MOST).unwrap().status().unwrap();
+    assert_eq!((&status.cycles, &status.queue), (&None, &None));
+    assert_eq!((status.building(), status.answer()), (None, None));
+    assert_eq!(status.health.as_deref(), Some("warn"));
+
+    let good: Value = serde_json::from_slice(&answer("status.empty")).unwrap();
+    let busy: Value = serde_json::from_slice(&answer("status.full")).unwrap();
+    for (from, lacks, building) in [
+        (&good, "", Some(false)),
+        (&good, "cycles", None),
+        (&good, "queue", None),
+        (&busy, "", Some(true)),
+        (&busy, "cycles", Some(true)),
+        (&busy, "queue", Some(true)),
+    ] {
+        let mut answer = from.clone();
+        answer.as_object_mut().unwrap().remove(lacks);
+        let bytes = answer.to_string().into_bytes();
+        let status = Body::new(&bytes, MOST).unwrap().status().unwrap();
+        assert_eq!(status.building(), building, "without {lacks:?}");
+        assert_eq!(status.answer().is_some(), lacks.is_empty(), "{lacks:?}");
+        assert_eq!(status.cycles.is_none(), lacks == "cycles");
+        assert_eq!(status.queue.is_none(), lacks == "queue");
+    }
+}
+
+/// Each fact left out of an answer that is idle, fresh and free to start: it
+/// is one that is not known, and the answer is no longer any of the three.
+#[test]
+fn a_fact_left_out_is_not_known_and_frees_no_start() {
+    let good: Value = serde_json::from_slice(&answer("status.empty")).unwrap();
+    let read = |answer: &Value| {
+        let bytes = answer.to_string().into_bytes();
+        Body::new(&bytes, MOST).unwrap().status().unwrap()
+    };
+    let status = read(&good);
+    assert!(status.is_fresh() && status.may_start());
+    assert_eq!(status.building(), Some(false));
+
+    for (parent, lacks) in [
+        ("", "status"),
+        ("", "time"),
+        ("", "paused"),
+        ("", "limit"),
+        ("/limit", "state"),
+        ("", "cycles"),
+        ("", "queue"),
+    ] {
+        let mut answer = good.clone();
+        let fields = answer.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        assert!(fields.remove(lacks).is_some(), "no {lacks}");
+        let status = read(&answer);
+        assert!(!status.may_start(), "a start is free without {lacks}");
+        assert_eq!(status.building(), None, "idle without {lacks}");
+        assert!(status.answer().is_none(), "whole without {lacks}");
+        assert_eq!(status.is_fresh(), lacks != "time", "{lacks}");
+        assert_eq!(status.health.is_none(), lacks == "status");
+        assert_eq!(status.time.is_none(), lacks == "time");
+        assert_eq!(status.paused.is_none(), lacks == "paused");
+        assert_eq!(status.limit.is_none(), ["limit", "state"].contains(&lacks));
+    }
+
+    for (field, value) in [
+        ("stale", json!(true)),
+        ("paused", json!(true)),
+        ("limit", json!({"state": "expired"})),
+        ("limit", json!({"state": "later"})),
+    ] {
+        let mut answer = good.clone();
+        answer[field] = value;
+        assert!(!read(&answer).may_start(), "{field}");
+    }
 }
 
 /// Two answers of the log route have no equal at the tool: a part before the
@@ -209,11 +332,11 @@ fn the_full_samples_say_something() {
 fn a_part_and_the_size_alone_agree_with_the_tool_as_far_as_it_goes() {
     let bytes = answer("log.part");
     let mut part = Body::new(&bytes, MOST).unwrap().log().unwrap();
-    assert_eq!(part.size.take(), Some(133));
-    assert_eq!(part, over_mcp::<LogChunk>("log.part"));
+    assert_eq!(part.part.size.take(), Some(133));
+    assert_eq!(part.part, over_mcp::<LogChunk>("log.part"));
 
     let bytes = answer("log.size");
-    let size = Body::new(&bytes, MOST).unwrap().log().unwrap();
+    let size = Body::new(&bytes, MOST).unwrap().log().unwrap().part;
     assert_eq!((size.next, size.text.as_deref()), (None, Some("")));
     assert_eq!(size.size, over_mcp::<LogChunk>("log.size").size);
 }

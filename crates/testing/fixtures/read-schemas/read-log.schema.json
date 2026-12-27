@@ -17,24 +17,36 @@
       "const": 1
     },
     "file": {
-      "description": "The word.",
-      "type": "string"
+      "description": "Which log it is.",
+      "type": "string",
+      "enum": [
+        "transcript",
+        "err",
+        "preflight",
+        "console",
+        "result",
+        "dispatch",
+        "progress"
+      ]
     },
     "id": {
-      "description": "The run id, or of a running cycle work-<issue>-<startedAt>, which names it only while it runs.",
+      "description": "The id of the run, or work-<issue>-<start> of a running cycle, with the start in seconds since 1970, which names it only while it runs.",
       "type": "string"
     },
     "next": {
-      "description": "The offset of the rest. Left out at the end, and always when bytes is 0.",
-      "type": "integer"
+      "description": "The offset of the rest, always larger than offset. Left out at the end, and always when bytes is 0.",
+      "type": "integer",
+      "minimum": 0
     },
     "offset": {
       "description": "Where the text starts, at the start of a character.",
-      "type": "integer"
+      "type": "integer",
+      "minimum": 0
     },
     "size": {
       "description": "The size in bytes of the whole masked file at this read, also when the answer is a piece of it.",
-      "type": "integer"
+      "type": "integer",
+      "minimum": 0
     },
     "text": {
       "description": "The masked text. Empty when bytes is 0.",

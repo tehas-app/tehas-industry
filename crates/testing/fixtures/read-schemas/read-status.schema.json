@@ -5,14 +5,19 @@
   "description": "What GET /v1/status of the read interface answers, version 1. The state of the factory, its cycles and its queue counts. The fields are those of the MCP tool factory_status, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
   "type": "object",
   "required": [
-    "api"
+    "api",
+    "status",
+    "time",
+    "stale",
+    "paused",
+    "limit"
   ],
   "properties": {
     "api": {
       "const": 1
     },
     "cycles": {
-      "description": "The cycles running now.",
+      "description": "The cycles running now, an empty list when none runs. Left out when the factory could not read which run: it never means none.",
       "items": {
         "description": "One running cycle.",
         "properties": {
@@ -25,7 +30,9 @@
             "type": "boolean"
           },
           "startedAt": {
-            "description": "When it started, UTC."
+            "description": "When it started. UTC, in whole seconds. As seconds since 1970 it is the last part of the running cycle's id, work-<issue>-<start>.",
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
           },
           "status": {
             "description": "What the cycle is doing.",
@@ -54,7 +61,9 @@
             "type": "string"
           },
           "time": {
-            "description": "When it last reported, UTC."
+            "description": "When it last reported. UTC, in whole seconds.",
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
           },
           "workOrder": {
             "description": "The work order of the cycle, given by the program that ordered the work. Left out when there is none; the feature work-orders is still being built and nothing fills it yet.",
@@ -62,7 +71,11 @@
             "type": "string"
           }
         },
-        "type": "object"
+        "type": "object",
+        "required": [
+          "issue",
+          "running"
+        ]
       },
       "type": "array"
     },
@@ -70,19 +83,26 @@
       "description": "The work waiting for a slot. Left out when the last poll wrote nothing.",
       "properties": {
         "oldest": {
-          "description": "When the oldest became ready, UTC."
+          "description": "When the oldest became ready, UTC.",
+          "type": "string"
         },
         "time": {
-          "description": "When the dispatcher counted them, UTC."
+          "description": "When the dispatcher counted them. UTC, in whole seconds.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
         },
         "waiting": {
-          "description": "Issues ready and waiting for a cycle."
+          "description": "Issues ready and waiting for a cycle.",
+          "type": "integer",
+          "minimum": 0
         }
       },
       "type": "object"
     },
     "generatedAt": {
-      "description": "When the queue snapshot was written, UTC."
+      "description": "When the queue snapshot was written. UTC, in whole seconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
     },
     "harness": {
       "description": "The program the cycles run in (the harness), as health read it. Left out when the host has none.",
@@ -109,7 +129,7 @@
       "type": "object"
     },
     "held": {
-      "description": "The ready issues the last poll held one by one: none of them starts until a person clears its hold. A poll with no room for a cycle fills it too, with what does not count for its account, but not with the parks. Left out when none is held.",
+      "description": "The ready issues the last poll held one by one: none of them starts until a person clears its hold. A poll with no room for a cycle fills it too, with what does not count for its account, but not with the parks. Left out when none is held, and when the last poll's report is missing or old.",
       "items": {
         "description": "One ready issue the poll held on its own.",
         "properties": {
@@ -135,7 +155,7 @@
       "type": "array"
     },
     "hold": {
-      "description": "Why the dispatcher starts nothing. Left out when nothing holds.",
+      "description": "Why the dispatcher starts nothing. Left out when nothing holds, and when the last poll's report is missing or old.",
       "properties": {
         "text": {
           "description": "That reason in a line, masked and cut to 400 characters, such as \"holding: 5 cycles are running (limit 5)\".",
@@ -219,7 +239,10 @@
           "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "state"
+      ]
     },
     "manager": {
       "description": "The program that manages this factory. Left out for a factory that runs on its own.",
@@ -238,10 +261,13 @@
       "type": "string"
     },
     "paused": {
-      "description": "True while the factory is paused."
+      "description": "True while the factory is paused.",
+      "type": "boolean"
     },
     "planning": {
-      "description": "Issues being planned."
+      "description": "How many issues are being planned.",
+      "type": "integer",
+      "minimum": 0
     },
     "platform": {
       "description": "The platform the host runs: its release, or its checkout against origin.",
@@ -270,31 +296,48 @@
       "type": "object"
     },
     "queue": {
-      "description": "The queue counts.",
+      "description": "The queue counts. Left out when there is no snapshot of the queue: it never means zero.",
       "properties": {
         "building": {
-          "description": "Issues whose cycle owns them."
+          "description": "Issues whose cycle owns them.",
+          "type": "integer",
+          "minimum": 0
         },
         "inLine": {
-          "description": "Issues in line for a cycle."
+          "description": "Issues in line for a cycle.",
+          "type": "integer",
+          "minimum": 0
         },
         "review": {
-          "description": "Issues waiting for a person."
+          "description": "Issues waiting for a person.",
+          "type": "integer",
+          "minimum": 0
         },
         "stopped": {
-          "description": "Stopped issues."
+          "description": "Stopped issues.",
+          "type": "integer",
+          "minimum": 0
         },
         "time": {
-          "description": "When the snapshot was written, UTC."
+          "description": "When the snapshot was written. UTC, in whole seconds.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "inLine",
+        "building",
+        "review",
+        "stopped"
+      ]
     },
     "repo": {
-      "description": "The product repository as owner/name."
+      "description": "The product repository as owner/name.",
+      "type": "string"
     },
     "stale": {
-      "description": "True when time, queue.time or generatedAt is more than ten minutes old: the counts and the cycles can be that old. Left out when none of the three can be read.",
+      "description": "True when time, queue.time or generatedAt is more than ten minutes old, or queue.time or generatedAt is missing or cannot be read: the counts and the cycles can be that old.",
       "type": "boolean"
     },
     "status": {
@@ -307,7 +350,9 @@
       "type": "string"
     },
     "time": {
-      "description": "When the dispatcher last reported, UTC."
+      "description": "When the dispatcher last reported. UTC, in whole seconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
     }
   }
 }

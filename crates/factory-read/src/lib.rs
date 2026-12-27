@@ -4,7 +4,7 @@
 //!
 //! The facts are those of the factory's MCP server, so the answers are
 //! read into the types of [`factory_api::mcp`]. What differs is written
-//! here: the envelopes of `runs`, `run` and a log's part, the refusals,
+//! here: what an answer must have before it is read into them, the refusals,
 //! and what the commands print that set a reader up.
 //!
 //! A text in an answer is the factory's, as given: whoever prints it takes
@@ -13,20 +13,19 @@
 
 mod answers;
 mod commands;
+mod pages;
 mod refusal;
+mod shape;
 mod time;
 
 pub use answers::{Body, Unread};
 pub use commands::{
-    Cert, CertMade, CertShow, CertSwitched, Key, KeyGone, KeyList, KeyMade, KeyRow, KeyState,
-    KeysRemoved, Pin, Place,
+    Cert, CertMade, CertShow, CertSwitched, Key, KeyGone, KeyId, KeyList, KeyMade, KeyName, KeyRow,
+    KeyState, KeysRemoved, Pin, Place, PortState, PortWord,
 };
+pub use pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
 pub use refusal::{Kind, Refusal};
 pub use time::running_id;
-
-/// The feature word of a release that has the interface. It does not say
-/// that the factory has it switched on.
-pub const FEATURE: &str = "read-interface";
 
 /// The factory's host setting that switches the interface on.
 pub const SETTING: &str = "TEHAS_READ_SERVER";

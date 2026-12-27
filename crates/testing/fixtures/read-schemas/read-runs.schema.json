@@ -5,7 +5,10 @@
   "description": "What GET /v1/runs of the read interface answers, version 1. The runs of the last 30 days, newest first. The fields are those of the MCP tool factory_sessions, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
   "type": "object",
   "required": [
-    "api"
+    "api",
+    "runs",
+    "days",
+    "stale"
   ],
   "properties": {
     "api": {
@@ -36,11 +39,12 @@
             "type": "integer"
           },
           "ended": {
-            "description": "When it ended, UTC. Left out while it runs.",
-            "type": "string"
+            "description": "When it ended. UTC, in whole seconds. Left out when no end was recorded. It never means that the run is still running: a running cycle is in /v1/status and is no run yet.",
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
           },
           "failedStep": {
-            "description": "The step that failed.",
+            "description": "The step that failed. Left out when none did, and when the run was refused before its first step.",
             "type": "string"
           },
           "failureCause": {
@@ -95,7 +99,7 @@
             "type": "string"
           },
           "outcome": {
-            "description": "offered, merged, handoff, parked, failed, refused or stopped.",
+            "description": "offered, merged, handoff, parked, failed, refused or stopped. Left out when none was recorded.",
             "enum": [
               "offered",
               "merged",
@@ -124,8 +128,9 @@
             "type": "integer"
           },
           "started": {
-            "description": "When it started, UTC.",
-            "type": "string"
+            "description": "When it started. UTC, in whole seconds.",
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
           },
           "tehasVersion": {
             "description": "The tehas version it ran.",
@@ -137,7 +142,13 @@
             "type": "string"
           }
         },
-        "type": "object"
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "issue",
+          "started"
+        ]
       },
       "type": "array"
     }

@@ -5,7 +5,10 @@
   "description": "What GET /v1/events of the read interface answers, version 1. The lines of the dispatcher and the refresh, oldest first. The fields are those of the MCP tool factory_events, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
   "type": "object",
   "required": [
-    "api"
+    "api",
+    "events",
+    "next",
+    "more"
   ],
   "properties": {
     "api": {
@@ -56,7 +59,12 @@
             "type": "string"
           }
         },
-        "type": "object"
+        "type": "object",
+        "required": [
+          "kind",
+          "log",
+          "text"
+        ]
       },
       "type": "array"
     },
@@ -76,7 +84,7 @@
       "type": "boolean"
     },
     "next": {
-      "description": "The cursor to pass as after: just past the last event returned.",
+      "description": "The cursor to pass as after: just past the last event returned, or just past what was read when there is none. Always there.",
       "type": "string"
     }
   }

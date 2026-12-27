@@ -8,8 +8,8 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer};
 
-use crate::answers::{Body, Unread};
-use crate::time;
+use crate::answers::{Body, Unread, damaged};
+use crate::{shape, time};
 
 /// `read-cert show`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -17,17 +17,64 @@ pub struct CertShow {
     /// The factory's own time, to compare the reader's with.
     #[serde(deserialize_with = "time::needed")]
     pub now: DateTime<Utc>,
+    /// Whether the time that the factory's server wrote last lets it open
+    /// its port.
+    #[serde(deserialize_with = "shape::object")]
+    pub state: PortState,
     /// The certificate that is served. None before the first is made.
+    #[serde(default, deserialize_with = "shape::given_object")]
     pub current: Option<Cert>,
     /// The one a renewal has made and not switched to yet.
+    #[serde(default, deserialize_with = "shape::given_object")]
     pub next: Option<Cert>,
+}
+
+/// The `state` of `read-cert show`, judged by the factory at the call. It
+/// does not say that the server runs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PortState {
+    #[serde(deserialize_with = "shape::word")]
+    pub word: PortWord,
+    /// The time that was written last: the server ran until then. None when
+    /// there is none or the factory cannot read it.
+    #[serde(default, deserialize_with = "time::perhaps")]
+    pub written: Option<DateTime<Utc>>,
+}
+
+/// What the factory found when it held the written time against its clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PortWord {
+    Good,
+    /// Nothing was written yet, and there is no key and no certificate.
+    New,
+    /// The written time is more than an hour ago.
+    Old,
+    /// It is more than five minutes in the future.
+    Ahead,
+    /// There are keys or a certificate, and no written time that reads.
+    Missing,
+    /// The factory's clock is not known to be right, so nothing was
+    /// compared.
+    Clock,
+    /// A word of a later release.
+    #[serde(other)]
+    Unknown,
+}
+
+impl PortWord {
+    /// Whether the factory keeps the port shut: under every word but the
+    /// two that are known to open it.
+    pub fn is_shut(self) -> bool {
+        !matches!(self, PortWord::Good | PortWord::New)
+    }
 }
 
 /// `read-cert make`: the certificate it made, or the one that waits already.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct CertMade {
     /// Whether it is served or waits for the switch.
-    #[serde(rename = "as")]
+    #[serde(rename = "as", deserialize_with = "shape::word")]
     pub place: Place,
     /// Whether the command made it. A waiting one is given again.
     pub new: bool,
@@ -90,6 +137,8 @@ impl<'de> Deserialize<'de> for Pin {
 /// `read-key make`. The factory prints the key this once.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct KeyMade {
+    /// The id it is listed and removed by: the key's own.
+    pub id: KeyId,
     pub key: Key,
     #[serde(deserialize_with = "time::needed")]
     pub made: DateTime<Utc>,
@@ -101,6 +150,7 @@ pub struct KeyMade {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct KeyList {
     /// In the order they were made, ended ones among them.
+    #[serde(deserialize_with = "shape::objects")]
     pub keys: Vec<KeyRow>,
 }
 
@@ -108,9 +158,12 @@ pub struct KeyList {
 /// know is none.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct KeyRow {
+    #[serde(deserialize_with = "shape::word")]
     pub state: KeyState,
-    pub id: Option<String>,
-    pub name: Option<String>,
+    #[serde(default, deserialize_with = "shape::given")]
+    pub id: Option<KeyId>,
+    #[serde(default, deserialize_with = "shape::given")]
+    pub name: Option<KeyName>,
     #[serde(default, deserialize_with = "time::perhaps")]
     pub made: Option<DateTime<Utc>>,
     #[serde(default, deserialize_with = "time::perhaps")]
@@ -134,6 +187,7 @@ pub enum KeyState {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct KeysRemoved {
     /// The keys taken out: none when the id was not there.
+    #[serde(deserialize_with = "shape::objects")]
     pub removed: Vec<KeyGone>,
     /// The list could not be read and was put away whole.
     #[serde(default)]
@@ -143,8 +197,54 @@ pub struct KeysRemoved {
 /// A key that was taken out. One that could not be read has no id.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct KeyGone {
-    pub id: Option<String>,
-    pub name: Option<String>,
+    #[serde(default, deserialize_with = "shape::given")]
+    pub id: Option<KeyId>,
+    #[serde(default, deserialize_with = "shape::given")]
+    pub name: Option<KeyName>,
+}
+
+/// The part of a key that is no secret, 8 lower-case hexadecimal digits:
+/// what `read-key remove` takes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct KeyId(String);
+
+impl KeyId {
+    pub fn new(text: &str) -> Option<Self> {
+        (text.len() == Key::ID && hex(text)).then(|| KeyId(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyId {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        KeyId::new(&String::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("not a key id"))
+    }
+}
+
+/// The name a key was made under: 1 to 64 lower-case letters, digits, dots,
+/// underscores and hyphens.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct KeyName(String);
+
+impl KeyName {
+    pub fn new(text: &str) -> Option<Self> {
+        let sign = |b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-');
+        ((1..=64).contains(&text.len()) && text.bytes().all(sign)).then(|| KeyName(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyName {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        KeyName::new(&String::deserialize(d)?)
+            .ok_or_else(|| serde::de::Error::custom("not a key name"))
+    }
 }
 
 /// A key of the read interface, `tehasr_<id>_<secret>`. Its `Debug` shows
@@ -209,9 +309,15 @@ impl Body<'_> {
         self.command("read-cert switch")
     }
 
-    /// `tehas read-key make --json`.
+    /// `tehas read-key make --json`. One whose id is not the key's own does
+    /// not read: the key could not be removed by it.
     pub fn key_made(&self) -> Result<KeyMade, Unread> {
-        self.command("read-key make")
+        const ANSWER: &str = "read-key make";
+        let made: KeyMade = self.command(ANSWER)?;
+        if made.id.as_str() != made.key.id() {
+            return Err(damaged(ANSWER, "its id is not the key's own"));
+        }
+        Ok(made)
     }
 
     /// `tehas read-key list --json`.

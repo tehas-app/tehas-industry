@@ -1,6 +1,6 @@
 {
   "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
-  "factoryCommit": "4e9b5afe2407980b5ebb50fb28124e5698b10e27",
+  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
   "specification": "docs/specs/2026-12-24-read-interface.md",
   "sentence": "With `bytes=0` the answer has `size` and an empty `text`, and never a `next`. The tool gives the size with the whole log.",
   "answer": {
