@@ -7,7 +7,9 @@
 #                        (scripts/architecture_checks_test.py), the RipHub
 #                        counter's cases (scripts/riphub_count_test.py), the
 #                        lean roster's cases
-#                        (scripts/lean_roster_test.py), the gate's own
+#                        (scripts/lean_roster_test.py), the changelog
+#                        collector's cases
+#                        (scripts/collect_changelog_test.py), the gate's own
 #                        cases (scripts/verify_test.sh), every
 #                        test of the workspace, the
 #                        millwright scripts' cases
@@ -243,6 +245,8 @@ step "the RipHub counter's cases (scripts/riphub_count_test.py)" \
   python3 -I scripts/riphub_count_test.py
 step "the lean roster's cases (scripts/lean_roster_test.py)" \
   python3 -I scripts/lean_roster_test.py
+step "the changelog collector's cases (scripts/collect_changelog_test.py)" \
+  python3 -I scripts/collect_changelog_test.py
 step "the gate's own cases (scripts/verify_test.sh)" scripts/verify_test.sh
 # The selection of the change builds xtask, so it comes after the cheap
 # checks, and not at all once one of them has failed.
