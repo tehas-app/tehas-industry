@@ -11,8 +11,18 @@ use serde_json::Value;
 
 use crate::time;
 
-/// What stands before the kind in a refusal's `type`.
-const TYPE: &str = "urn:tehas:factory:";
+/// The parts that stand before the kind in a refusal's `type`, a URN:
+/// `urn:tehas:factory:<kind>`.
+const TYPE: [&str; 3] = ["urn", "tehas", "factory"];
+
+/// The kind's word in a refusal's `type`, or none for another URN.
+fn word(of_type: &str) -> Option<&str> {
+    let mut parts = of_type.splitn(TYPE.len() + 1, ':');
+    TYPE.iter()
+        .all(|t| parts.next() == Some(*t))
+        .then_some(())?;
+    parts.next()
+}
 
 macro_rules! kinds {
     ($($kind:ident $status:literal $word:literal $says:literal;)*) => {
@@ -184,8 +194,7 @@ impl Refusal {
             .then(|| serde_json::from_slice(bytes).ok())
             .flatten()
             .unwrap_or_default();
-        let word = m.of_type.as_deref().and_then(|t| t.strip_prefix(TYPE));
-        let kind = match word {
+        let kind = match m.of_type.as_deref().and_then(word) {
             Some(w) if m.status == Some(status) => Kind::of(status, w),
             _ => Kind::Unknown,
         };

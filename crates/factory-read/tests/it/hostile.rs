@@ -20,7 +20,7 @@ fn read_all(bytes: &[u8]) -> Vec<String> {
     let errors = [
         status.err(),
         body.events().map(|e| drop(e.cursor())).err(),
-        body.decisions().map(|d| drop(d.newest().len())).err(),
+        body.decisions().map(|d| drop(d.newest())).err(),
         body.runs().err(),
         body.run_lines().err(),
         body.run().err(),
