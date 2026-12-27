@@ -7,6 +7,7 @@ use provision::create::Runner;
 use provision::layout::{Answers, Layout};
 use provision::{Call, MachineName, MachineState, Machines, Nic, Note, Presence, Service, Target};
 use service_containers::names::Annex;
+use service_containers::workshop::Stop;
 
 use crate::annex_names::write;
 use settings::bridge::bridge;
@@ -190,18 +191,22 @@ fn an_apply_stops_what_the_settings_no_longer_run() {
     }
 }
 
-/// The names that such an apply writes are those of a workshop with its sockets:
-/// one without them stops first, and where nobody can tell nothing changes. On a
-/// host with no names nothing is asked.
+/// The names that such an apply writes are those of a workshop with its sockets.
+/// Without them, or where nobody can tell, it ends in an error and changes
+/// nothing. On a host with no names the annex's container stops alone, and
+/// nobody asks for the sockets.
 #[test]
-fn an_apply_that_writes_the_names_stops_a_workshop_without_its_sockets_first() {
+fn an_apply_that_writes_the_names_refuses_a_workshop_without_its_sockets() {
     let question = "test -e /etc/systemd/system/industry-workshop.service.d/interface.conf";
-    let stops = "systemctl stop industry-workshop.service";
-    for (names, code, words) in [(true, 1, ""), (true, 1, "no answer"), (false, 1, "")] {
+    for (names, code, words, says) in [
+        (true, 0, "", None),
+        (true, 1, "", Some("first run sudo industry workshop create")),
+        (true, 1, "no answer", Some("does not say whether")),
+        (false, 1, "", None),
+    ] {
         let h = host(taken_out);
         h.f.running(Service::Workshop);
         h.f.answer_error(&[question], code, "", words);
-        h.f.answer(&["test ! -e"], 1, "");
         let answers = Answers {
             settings_url: "https://git.example.org/acme/settings".to_owned(),
             settings_dir: None,
@@ -212,14 +217,19 @@ fn an_apply_that_writes_the_names_stops_a_workshop_without_its_sockets_first() {
         let loaded = loaded(&h.l, &h.d);
         let done = service_containers::annex_gone(&h.f, &h.l, &held(&h.l), &loaded, &mut |_| ());
         let ran = h.f.ran().split_off(from);
-        let what = format!("{names} {words:?}: {ran:#?}");
-        assert_eq!(done.is_ok(), words.is_empty(), "{what}");
-        if done.is_err() {
-            assert!(ran.is_empty() && caddyfile(&h.l) == was, "{what}");
-        } else {
-            assert_eq!(ran[1].ends_with(stops), names, "{what}");
-            assert_eq!(ran.iter().any(|l| l.ends_with(stops)), names, "{what}");
+        let what = format!("{names} {code} {words:?}: {ran:#?}");
+        match (done, says) {
+            (Ok(()), None) => assert!(!ran.is_empty(), "{what}"),
+            (Err(Stop::Failed(why)), Some(says)) => {
+                assert!(why.contains(says), "{what}: {why}");
+                assert!(ran.is_empty() && caddyfile(&h.l) == was, "{what}");
+            }
+            (done, _) => panic!("{what}: {done:?}"),
         }
+        assert!(
+            !ran.iter().any(|l| l.contains("industry-workshop.service")),
+            "{what}"
+        );
     }
 }
 

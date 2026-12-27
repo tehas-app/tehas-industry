@@ -1085,16 +1085,15 @@ pub fn handed<R: Runner>(r: &R) -> Handed {
 
 /// Stops a workshop that is not handed its sockets, before a run puts its first
 /// file: the unit of before would start this release's program without them. A
-/// container that is not there has none, and one that is stopped is asked once
-/// it runs, where the run `starts` it. `stopped` is set before the stop.
+/// container that is not there has none, and one that is stopped is started and
+/// asked then. `stopped` is set before the stop.
 pub(crate) fn stop_unhandled<R: Runner>(
     r: &R,
-    starts: bool,
     stopped: &mut bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let mut is = handed(r);
-    if starts && is == Handed::Stopped {
+    if is == Handed::Stopped {
         machine::started_steps(ON, "start it")
             .and_then(|steps| run_steps(r, &steps, say))
             .map_err(Stop::Failed)?;
@@ -1111,11 +1110,31 @@ pub(crate) fn stop_unhandled<R: Runner>(
                 .and_then(|steps| run_steps(r, &steps, say))
                 .map_err(Stop::Failed)
         }
-        Handed::NoAnswer(why) => Err(Stop::Failed(format!(
-            "the workshop's container does not say whether the workshop has its sockets: {why}. \
-             The workshop was not changed; see that its container runs, then run this again"
-        ))),
+        Handed::NoAnswer(why) => Err(not_said(&why)),
     }
+}
+
+/// Refuses a run of `annex apply` on a workshop that is not handed its sockets:
+/// it goes by them, and stopping the workshop would leave people unanswered
+/// after a run that went well. A container that is stopped answers nobody, and
+/// the apply says so itself.
+pub(crate) fn refuse_unhandled<R: Runner>(r: &R) -> Result<(), Stop> {
+    match handed(r) {
+        Handed::Yes | Handed::NotThere | Handed::Stopped => Ok(()),
+        Handed::No => Err(Stop::Failed(
+            "the workshop is not handed its sockets, which an annex goes by. The workshop was \
+             not changed: first run sudo industry workshop create, then run this again"
+                .to_owned(),
+        )),
+        Handed::NoAnswer(why) => Err(not_said(&why)),
+    }
+}
+
+fn not_said(why: &str) -> Stop {
+    Stop::Failed(format!(
+        "the workshop's container does not say whether the workshop has its sockets: {why}. The \
+         workshop was not changed; see that its container runs, then run this again"
+    ))
 }
 
 /// The stop of [`stop_unhandled`]. A container that a run left half made has no

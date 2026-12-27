@@ -1342,10 +1342,8 @@ pub fn create<R: Runner>(
             if let Some(why) = taken {
                 return Err(Stop::Failed(why));
             }
+            crate::workshop::refuse_unhandled(r)?;
             let (bin, view) = program(r, l, spec, (rel, &release_key), pair, say)?;
-            // Before the first file of a container, and after all that refuses the
-            // release.
-            crate::workshop::stop_unhandled(r, false, &mut false, say)?;
             let files = service::puts(
                 &rec,
                 plant.config.clone(),

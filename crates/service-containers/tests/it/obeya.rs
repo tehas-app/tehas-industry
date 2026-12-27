@@ -701,10 +701,16 @@ fn a_kept_sha256_changed_since_is_downloaded_again() {
     );
 }
 
+/// Whether `call` asks no more than whether the workshop's container is there and
+/// runs, which an apply does before it asks for the release.
+fn looks_for_the_workshop(call: &provision::Call) -> bool {
+    *call == provision::Call::State(Target::Service(Service::Workshop))
+}
+
 fn refused_before_any_container(f: &Fake, w: &World) -> String {
     let got = run(f, w);
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "{calls:#?}");
+    assert!(calls.iter().all(looks_for_the_workshop), "{calls:#?}");
     match got {
         Err(Stop::Failed(e)) => e,
         other => panic!("not refused as a failure: {other:?}"),
@@ -892,7 +898,10 @@ fn a_release_that_declares_nothing_is_refused_as_a_setting_before_any_container(
         common::well_host(&f, &SUITE, ADDRESS);
         let got = run(&f, &w);
         let calls = f.port().calls();
-        assert!(calls.is_empty(), "{what}: {calls:#?}");
+        assert!(
+            calls.iter().all(looks_for_the_workshop),
+            "{what}: {calls:#?}"
+        );
         let e = match got {
             Err(Stop::Settings(e)) => e,
             other => panic!("{what}: not refused as a setting: {other:?}"),
@@ -936,7 +945,7 @@ fn a_release_that_declares_nothing_is_refused_before_its_files_are_asked_for() {
         other => panic!("not refused as a setting: {other:?}"),
     }
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "{calls:#?}");
+    assert!(calls.iter().all(looks_for_the_workshop), "{calls:#?}");
     assert_eq!(downloads(&f), 0);
     assert!(
         !w.kept().exists(),
@@ -1012,7 +1021,7 @@ fn misfit_refused(name: &str) -> String {
     fresh(&f);
     let got = run(&f, &w);
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "{calls:#?}");
+    assert!(calls.iter().all(looks_for_the_workshop), "{calls:#?}");
     assert!(!w.kept().join("bin").exists());
     match got {
         Err(Stop::Settings(e)) => e,
@@ -1064,7 +1073,7 @@ fn a_release_that_does_not_fit_downloads_no_tarball() {
         other => panic!("not refused as a setting: {other:?}"),
     }
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "{calls:#?}");
+    assert!(calls.iter().all(looks_for_the_workshop), "{calls:#?}");
     let kept = w.kept();
     let [tarball, sum, sig] = files(TAG, "x86_64");
     for file in [tarball, sum, sig] {
@@ -3171,7 +3180,10 @@ fn made_embedding(w: &World, tag: &str, version: &str, embedded: &[&str]) -> Fak
 fn listed_refused_run(f: &Fake, w: &World, tag: &str, listed: &[&str], want: &[&str]) {
     let got = run_listing(f, w, listed);
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "a container was touched: {calls:#?}");
+    assert!(
+        calls.iter().all(looks_for_the_workshop),
+        "a container was touched: {calls:#?}"
+    );
     let kept = annex_releases(&w.l, SPEC).join(tag);
     match got {
         Err(Stop::Settings(e)) => {

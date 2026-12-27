@@ -82,7 +82,7 @@ pub use copies::{
 };
 use copies::{Given, RELAY_UNIT, WORKSHOP_UNIT, cut, take_earlier};
 pub use mills::{Mill, PART_SH, chats_refused, chats_shut};
-pub(crate) use program::stop_unhandled;
+pub(crate) use program::refuse_unhandled;
 pub use program::{Handed, handed};
 
 /// The container, and the user that runs the workshop in it. The user keeps
@@ -2530,7 +2530,7 @@ fn create_all<R: Runner>(
     };
 
     if on {
-        program::stop_unhandled(r, true, &mut cleared.stopped, say)?;
+        program::stop_unhandled(r, &mut cleared.stopped, say)?;
     }
     forget_rows(r, l, s, say).map_err(Stop::Failed)?;
     let units = workshop_units(&settings_dir, &g.url, &origin, bridge.into(), &mills);

@@ -81,15 +81,27 @@ fn check(l: &Layout, h: &Host, is: &str) -> Option<String> {
     said
 }
 
-/// A host of 2.2, 2.1 or 2.0 goes to this release through 2.3, by its exact
-/// tag; one that has a 2.3 already runs its `create`.
+/// The way of a host before 2.2, which names no command: the guide has it go to
+/// v2.2.3 first, and run no upgrade before that page's first step.
+const OLDER: &str = "take this host, which runs a release before 2.2, to v2.2.3 by the first \
+    step and the next ones of \"From an older release\" on \
+    https://github.com/tehas-app/tehas-industry/releases/tag/v2.2.3";
+
+/// A host of 2.2 goes to this release through 2.3, by its exact tag, and one
+/// before 2.2 by v2.2.3 first. One that has a 2.3 already runs its `create`.
 #[test]
 fn an_upgrade_of_a_host_without_the_sockets_names_the_way() {
-    let through = format!("sudo industry upgrade --version {LAST_2_3}");
-    let create = "sudo industry workshop create";
+    let through = format!("run sudo industry upgrade --version {LAST_2_3}");
+    let create = "run sudo industry workshop create";
     for (is, way) in [
-        ("v2.0.0", through.as_str()),
-        ("v2.1.0", &through),
+        ("v2.0.0", OLDER),
+        ("v2.1.0", OLDER),
+        ("v2.1.9", OLDER),
+        ("v2.2.0-alpha.1", OLDER),
+        ("v2.2.0-rc.2", OLDER),
+        ("v2.2.0", through.as_str()),
+        ("v2.2.1-rc.1", &through),
+        ("v2.2.2", &through),
         ("v2.2.3", &through),
         ("v2.3.0-alpha.1", &through),
         (LAST_2_3, create),
@@ -101,7 +113,7 @@ fn an_upgrade_of_a_host_without_the_sockets_names_the_way() {
         unhandled(h.port());
         let want = format!(
             "the workshop: it is not handed its sockets, without which this release answers \
-             nobody. Nothing was changed: first run {way}, then run the upgrade again"
+             nobody. Nothing was changed: first {way}, then run the upgrade again"
         );
         assert_eq!(check(&l, &h, is), Some(want), "{is}");
     }
@@ -214,13 +226,18 @@ fn an_upgrade_of_a_host_with_the_sockets_or_without_a_workshop_goes_on() {
 /// An `init` on `h`, whose program in place is of 2.4, what it said, and whether
 /// it wrote names for Caddy.
 fn init(l: &Layout, h: &Host) -> (Result<Outcome, Stop>, Vec<String>, bool) {
+    init_of(l, h, "v2.4.0")
+}
+
+/// [`init`], where the program in place is of the release `is`.
+fn init_of(l: &Layout, h: &Host, is: &str) -> (Result<Outcome, Stop>, Vec<String>, bool) {
     let secrets = "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\n\
         INDUSTRY_MODEL_TOKEN_BACKUP=c\n\
         INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n\
         INDUSTRY_GATEWAY_KEY_MILLWRIGHT=value-of-millwright-0123456789abcd\n\
         INDUSTRY_ADAPTER_CLIENT_ID=id\nINDUSTRY_ADAPTER_CLIENT_SECRET=secret\n";
     h.answer("systemd-creds decrypt", 0, secrets);
-    h.answer_containing("industry version", 0, "v2.4.0\n");
+    h.answer_containing("industry version", 0, &format!("{is}\n"));
     let mut a = answers();
     a.names = Some("tehas".to_owned());
     let mut said = Vec::new();
@@ -230,6 +247,32 @@ fn init(l: &Layout, h: &Host) -> (Result<Outcome, Stop>, Vec<String>, bool) {
     let names = l.root.join("etc/caddy/Caddyfile").exists();
     assert_eq!(h.count("systemctl restart caddy") > 0, names);
     (done, said, names)
+}
+
+/// `init`, where the program in place is of an older release, says the same ways.
+#[test]
+fn init_names_the_way_of_the_release_in_place() {
+    let through = format!("run sudo industry upgrade --version {LAST_2_3}");
+    let create = "run sudo industry workshop create";
+    for (is, way) in [
+        ("v2.1.9", OLDER),
+        ("v2.2.0-rc.2", OLDER),
+        ("v2.2.3", through.as_str()),
+        ("v2.3.0-alpha.1", &through),
+        ("v2.3.0", create),
+    ] {
+        let (_r, l, h) = with_workshop();
+        unhandled(h.port());
+        let (done, said, names) = init_of(&l, &h, is);
+        let ends = format!(
+            "Caddy's names were not written: first {way}, then run sudo industry init again"
+        );
+        assert!(
+            said.iter().any(|line| line.ends_with(&ends)),
+            "{is}: {said:#?}"
+        );
+        assert!(done.is_err() && !names, "{is}");
+    }
 }
 
 /// `init` writes no names where the workshop is not handed its sockets, or

@@ -16,6 +16,14 @@ use super::upgrade;
 /// so nobody has to write the tag here.
 pub const LAST_2_3: &str = env!("INDUSTRY_LAST_2_3");
 
+/// The first release that goes on to 2.3 by itself, and where one before it reads
+/// how it gets to the last patch of 2.2, which comes first (deploy/README.md,
+/// "Upgrading industry").
+const BY_ITSELF_SINCE: &str = "v2.2.0";
+const TO_2_2_3: &str = "take this host, which runs a release before 2.2, to v2.2.3 by the first \
+    step and the next ones of \"From an older release\" on \
+    https://github.com/tehas-app/tehas-industry/releases/tag/v2.2.3";
+
 /// The first release whose `workshop create` hands the workshop its sockets.
 const HANDS_OVER_SINCE: &str = "v2.3.0";
 
@@ -73,7 +81,7 @@ fn unhandled<H: Runner, R: Runner>(
         Handed::No => {
             let not = "it is not handed its sockets, without which this release answers nobody";
             match in_place(r, l) {
-                Ok(way) => (not.to_owned(), format!("run {way}")),
+                Ok(way) => (not.to_owned(), way),
                 Err(why) => (
                     format!("{not}, and the release in place cannot be read: {why}"),
                     format!(
@@ -88,9 +96,9 @@ fn unhandled<H: Runner, R: Runner>(
     Some(line.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// The command that hands the workshop its sockets on this host, by the release
-/// that its `industry` says it is of. One before 2.3 goes to the newest 2.3
-/// first, whose own `create` does it.
+/// What a person does first for a workshop with its sockets on this host, by the
+/// release that its `industry` says it is of. One of 2.2 goes to the newest 2.3,
+/// whose own `create` hands them over, and one before 2.2 has another way.
 fn in_place<R: Runner>(r: &R, l: &Layout) -> Result<String, String> {
     let industry = l.bin().join("industry").display().to_string();
     let out = r
@@ -100,10 +108,13 @@ fn in_place<R: Runner>(r: &R, l: &Layout) -> Result<String, String> {
         return Err(out.failure());
     }
     let is = upgrade::version(String::from_utf8_lossy(&out.stdout).trim())?;
+    if is < upgrade::version(BY_ITSELF_SINCE)? {
+        return Ok(TO_2_2_3.to_owned());
+    }
     let before = is < upgrade::version(HANDS_OVER_SINCE)? && is < upgrade::version(LAST_2_3)?;
     Ok(match before {
-        true => format!("sudo industry upgrade --version {LAST_2_3}"),
-        false => "sudo industry workshop create".to_owned(),
+        true => format!("run sudo industry upgrade --version {LAST_2_3}"),
+        false => "run sudo industry workshop create".to_owned(),
     })
 }
 
