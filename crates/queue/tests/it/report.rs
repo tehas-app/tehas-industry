@@ -109,10 +109,14 @@ fn an_issue_in_two_epics_is_read_in_both() {
 
 const TWELVE: i64 = 12 * 3600;
 
-/// The report of a queue read at noon.
+/// The report of a queue read at noon, with each issue read.
 fn of(edges: &[Hard], held: &BTreeMap<u64, Why>) -> Report {
+    with_unread(edges, held, &[])
+}
+
+fn with_unread(edges: &[Hard], held: &BTreeMap<u64, Why>, unread: &[u64]) -> Report {
     let plan = plan(edges, held).map_err(|e| e.to_string());
-    report("shop", TWELVE, plan)
+    report("shop", TWELVE, &unread.iter().copied().collect(), plan)
 }
 
 #[test]
@@ -168,7 +172,7 @@ fn an_issue_that_waits_on_itself_reads_so() {
     assert_eq!(
         text(&r),
         "shop, read at 12:00 UTC: dead ends\n\
-         - #6 waits on itself, said by a person's link\n"
+         - In a cycle of its own, #6 waits on itself, said by a person's link\n"
     );
 }
 
@@ -179,11 +183,68 @@ fn what_was_not_read_is_never_moving() {
     let failed = Err("the read timed out".to_owned());
     let why = "257 issues have an edge, more than the 256 that are taken";
     for (plan, why) in [(refused, why), (failed, "the read timed out")] {
-        let r = report("shop", TWELVE, plan);
+        let r = report("shop", TWELVE, &BTreeSet::new(), plan);
         assert_eq!(r.verdict, Verdict::NotRead);
         assert_eq!(r.not_read.as_deref(), Some(why));
         assert_eq!(text(&r), format!("shop, at 12:00 UTC: not read: {why}\n"));
     }
+}
+
+/// Nobody knows whether an issue that did not read can start, nor what else
+/// it holds.
+#[test]
+fn a_queue_with_an_unread_issue_is_never_moving() {
+    let edges = by(By::Marker, &[(6, 5)]);
+    let r = with_unread(&edges, &BTreeMap::new(), &[5]);
+    assert_eq!((r.verdict, r.roots.len()), (Verdict::NotRead, 0));
+    assert_eq!(
+        text(&r),
+        "shop, read at 12:00 UTC: not read in full\n\
+         - 1 open issue did not read: #5\n"
+    );
+    let all = with_unread(&edges, &BTreeMap::new(), &[]);
+    assert_eq!(all.verdict, Verdict::Moving);
+}
+
+#[test]
+fn a_dead_end_stays_one_beside_unread_issues() {
+    let edges = by(By::Marker, &[(6, 5), (8, 7)]);
+    let r = with_unread(&edges, &[(7, Why::Approval)].into(), &[9, 5]);
+    assert_eq!(r.verdict, Verdict::DeadEnds);
+    assert_eq!(
+        text(&r),
+        "shop, read at 12:00 UTC: dead ends\n\
+         - #7 needs approval. 1 issue waits on it: #8\n\
+         - 2 open issues did not read: #5, #9\n"
+    );
+}
+
+/// 5 is on a longer way round and not in the cycle that the line names, so
+/// it is named with those that wait.
+#[test]
+fn a_cycle_names_what_waits_on_it() {
+    let two = [(2, 3), (3, 2), (4, 3)];
+    let line = "shop, read at 12:00 UTC: dead ends\n\
+                - These wait on each other: #2 on #3 on #2. To cut: #2 waits on #3, \
+                said by a blocked marker.";
+    let said = |pairs: &[(u64, u64)]| text(&of(&by(By::Marker, pairs), &BTreeMap::new()));
+    assert_eq!(said(&two), format!("{line} 1 issue waits on it: #4\n"));
+    let longer = [&two[..], &[(3, 5), (5, 2)]].concat();
+    assert_eq!(
+        said(&longer),
+        format!("{line} 2 issues wait on it: #4, #5\n")
+    );
+    let itself = said(&[(6, 6), (7, 6)]);
+    let want = "- In a cycle of its own, #6 waits on itself, said by a blocked marker. 1 issue waits on it: #7\n";
+    assert!(itself.ends_with(want), "{itself}");
+}
+
+#[test]
+fn a_reason_stays_on_its_line() {
+    let why = "it failed:\r\n- #1 is free\u{1b}[2J\u{2028}  now\n".to_owned();
+    let r = report("shop", TWELVE, &BTreeSet::new(), Err(why));
+    let want = "shop, at 12:00 UTC: not read: it failed: - #1 is free [2J now\n";
+    assert_eq!(text(&r), want);
 }
 
 #[test]
@@ -241,10 +302,7 @@ proptest! {
         let all = plan(&edges, &held).unwrap();
         for root in &all.roots {
             let start = format!("- #{} ", root.issue);
-            let lines = said
-                .lines()
-                .filter(|l| l.starts_with(&start) && l.contains(" on it: "))
-                .count();
+            let lines = said.lines().filter(|l| l.starts_with(&start)).count();
             prop_assert_eq!(lines, usize::from(!root.holds.is_empty()), "{}", said);
         }
         let stands = !all.asks.is_empty() || all.roots.iter().any(|r| !r.holds.is_empty());

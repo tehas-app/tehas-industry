@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::clock;
 use crate::graph::By;
 use crate::pick::{State, Unnamed, View};
-use crate::plan::{Ask, Pair, Plan, Root, Why};
+use crate::plan::{Ask, Pair, Plan, Root, Until, Why};
 
 /// The issues of `view` that something else than an edge holds, each with
 /// why: what [`crate::plan`] has to be told. `questions` are the issues that
@@ -48,7 +48,7 @@ pub fn held_without_edge(view: &View, questions: &BTreeSet<u64>) -> BTreeMap<u64
     held
 }
 
-/// How many of the issues that wait on a root its line names.
+/// How many issues a line names of those it counts.
 const NAMED: usize = 10;
 
 /// What the report says of the queue as a whole.
@@ -58,8 +58,18 @@ pub enum Verdict {
     Moving,
     /// Issues wait on what only a person can end.
     DeadEnds,
-    /// The queue was not read, or not taken, so nothing is known of it.
+    /// The queue was not read, or not taken, or no dead end was found but
+    /// open issues did not read: they may be one.
     NotRead,
+}
+
+/// A cycle, with what stands behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Circle {
+    pub ask: Ask,
+    /// All that wait on it and are not in the cycle that the ask names,
+    /// sorted.
+    pub holds: Vec<u64>,
 }
 
 /// Why one factory's queue stands still, or that it does not.
@@ -72,63 +82,122 @@ pub struct Report {
     /// The held issues that hold another one. Most queues have issues that
     /// only need approval, and those hold nobody up.
     pub roots: Vec<Root>,
-    pub asks: Vec<Ask>,
+    pub cycles: Vec<Circle>,
     /// The links that the next sync removes.
     pub take_back: Vec<Pair>,
-    /// Why there is no plan. Then the lists above are empty.
+    /// The open issues whose read failed, sorted. They are no roots: a person
+    /// may have nothing to free there.
+    pub unread: Vec<u64>,
+    /// Why there is no plan. Then there is no root, no cycle and no link.
     pub not_read: Option<String>,
 }
 
 /// The report on `factory`, whose queue was read at `read_at`. `plan` is what
-/// [`crate::plan`] gave, or why there is none.
-pub fn report(factory: &str, read_at: i64, plan: Result<Plan, String>) -> Report {
+/// [`crate::plan`] gave, or why there is none, and `unread` the open issues
+/// whose read failed ([`View::unread`]).
+pub fn report(
+    factory: &str,
+    read_at: i64,
+    unread: &BTreeSet<u64>,
+    plan: Result<Plan, String>,
+) -> Report {
     let (plan, not_read) = match plan {
         Ok(plan) => (plan, None),
         Err(why) => (Plan::default(), Some(why)),
     };
     let mut roots = plan.roots;
     roots.retain(|r| !r.holds.is_empty());
-    let verdict = if not_read.is_some() {
-        Verdict::NotRead
-    } else if roots.is_empty() && plan.asks.is_empty() {
-        Verdict::Moving
-    } else {
+    let dead_ends = plan.dead_ends;
+    let cycles: Vec<Circle> = plan
+        .asks
+        .into_iter()
+        .map(|ask| {
+            let until = Until::Cycle(ask.cut.from);
+            let holds = dead_ends
+                .iter()
+                .filter(|(n, on)| on.contains(&until) && !ask.cycle.contains(n))
+                .map(|(&n, _)| n)
+                .collect();
+            Circle { ask, holds }
+        })
+        .collect();
+    let verdict = if !roots.is_empty() || !cycles.is_empty() {
         Verdict::DeadEnds
+    } else if not_read.is_some() || !unread.is_empty() {
+        Verdict::NotRead
+    } else {
+        Verdict::Moving
     };
     Report {
         factory: factory.to_owned(),
         read_at,
         verdict,
         roots,
-        asks: plan.asks,
+        cycles,
         take_back: plan.take_back,
+        unread: unread.iter().copied().collect(),
         not_read,
     }
 }
 
 /// The report for a person: a line for the queue, then one for each root,
-/// each cycle and each link to be taken back.
+/// each cycle and each link to be taken back, and one for the issues that did
+/// not read.
 pub fn text(report: &Report) -> String {
-    let (factory, at) = (&report.factory, clock(report.read_at));
-    if let Some(why) = &report.not_read {
-        return format!("{factory}, at {at}: not read: {why}\n");
-    }
-    let found = match report.verdict {
-        Verdict::DeadEnds => "dead ends",
-        Verdict::Moving => "no dead ends",
-        Verdict::NotRead => "not read",
+    let (factory, at) = (one_line(&report.factory), clock(report.read_at));
+    let head = match (&report.not_read, report.verdict) {
+        (Some(why), _) => format!("{factory}, at {at}: not read: {}", one_line(why)),
+        (None, Verdict::DeadEnds) => format!("{factory}, read at {at}: dead ends"),
+        (None, Verdict::Moving) => format!("{factory}, read at {at}: no dead ends"),
+        (None, Verdict::NotRead) => format!("{factory}, read at {at}: not read in full"),
     };
-    let mut lines = vec![format!("{factory}, read at {at}: {found}")];
+    let mut lines = vec![head];
     lines.extend(report.roots.iter().map(root_line));
-    lines.extend(report.asks.iter().map(ask_line));
+    lines.extend(report.cycles.iter().map(cycle_line));
     lines.extend(report.take_back.iter().map(|p| {
         format!(
             "- The next sync takes back the link that says #{} waits on #{}",
             p.from, p.on
         )
     }));
+    if !report.unread.is_empty() {
+        let issues = match report.unread.len() {
+            1 => "1 open issue".to_owned(),
+            count => format!("{count} open issues"),
+        };
+        let first = first(&report.unread);
+        lines.push(format!("- {issues} did not read: {first}"));
+    }
     lines.push(String::new());
     lines.join("\n")
+}
+
+/// `s` with each run of white space and control characters as one space.
+fn one_line(s: &str) -> String {
+    let words = s.split(|c: char| c.is_whitespace() || c.is_control());
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
+/// How many wait on it, and the first of them.
+fn waiting(holds: &[u64]) -> String {
+    let count = holds.len();
+    let wait = if count == 1 {
+        "issue waits"
+    } else {
+        "issues wait"
+    };
+    format!("{count} {wait} on it: {}", first(holds))
+}
+
+/// The first [`NAMED`] of `issues`, and how many more there are.
+fn first(issues: &[u64]) -> String {
+    let named: Vec<String> = issues.iter().take(NAMED).map(hash).collect();
+    let named = named.join(", ");
+    match issues.len().saturating_sub(NAMED) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
 }
 
 fn root_line(root: &Root) -> String {
@@ -142,34 +211,29 @@ fn root_line(root: &Root) -> String {
         Why::Approval => "needs approval",
         Why::Stopped => "has a stopped pull request that needs a person",
     };
-    let count = root.holds.len();
-    let wait = if count == 1 {
-        "issue waits"
-    } else {
-        "issues wait"
-    };
-    let first: Vec<String> = root.holds.iter().take(NAMED).map(hash).collect();
-    let more = match count.saturating_sub(NAMED) {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
-    let first = first.join(", ");
-    format!(
-        "- #{} {why}. {count} {wait} on it: {first}{more}",
-        root.issue
-    )
+    format!("- #{} {why}. {}", root.issue, waiting(&root.holds))
 }
 
-fn ask_line(ask: &Ask) -> String {
-    let Pair { from, on } = ask.cut;
-    let by: Vec<&str> = ask.by.iter().map(|by| writer(*by)).collect();
+fn cycle_line(cycle: &Circle) -> String {
+    let Ask {
+        cycle: round,
+        cut,
+        by,
+    } = &cycle.ask;
+    let Pair { from, on } = cut;
+    let by: Vec<&str> = by.iter().map(|by| writer(*by)).collect();
     let by = by.join(" and ");
-    if from == on {
-        return format!("- #{from} waits on itself, said by {by}");
+    let line = if from == on {
+        format!("- In a cycle of its own, #{from} waits on itself, said by {by}")
+    } else {
+        let round: Vec<String> = round.iter().map(hash).collect();
+        let round = round.join(" on ");
+        format!("- These wait on each other: {round}. To cut: #{from} waits on #{on}, said by {by}")
+    };
+    if cycle.holds.is_empty() {
+        return line;
     }
-    let round: Vec<String> = ask.cycle.iter().map(hash).collect();
-    let round = round.join(" on ");
-    format!("- These wait on each other: {round}. To cut: #{from} waits on #{on}, said by {by}")
+    format!("{line}. {}", waiting(&cycle.holds))
 }
 
 fn writer(by: By) -> &'static str {
