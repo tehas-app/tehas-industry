@@ -2,7 +2,7 @@
 //! and another key. Only the old address knows where one went, so a new ticket
 //! that may be an old one is asked about before it gets a work order.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use tehas_ports::StableId;
 use work_orders::{Error, RemoteRef, Store};
@@ -10,7 +10,7 @@ use work_orders::{Error, RemoteRef, Store};
 use crate::take::{Seen, newest, stops};
 
 /// A question to the site: did the ticket `old` move, and where to?
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Question {
     /// The ticket that has a work order.
     pub old: RemoteRef,
@@ -38,6 +38,8 @@ pub struct Settled {
     pub moved: usize,
     /// The new tickets that may not get a work order in this pass.
     pub held_back: BTreeSet<usize>,
+    /// How many questions had no answer with them.
+    pub unanswered: usize,
     /// Moves that the store refused, by the new ticket, and why. Where both
     /// have a work order, whether to join them is a person's to say.
     pub refused: Vec<(usize, Error)>,
@@ -46,10 +48,10 @@ pub struct Settled {
 /// What to ask before the tickets in `seen` are taken in. `others` are the
 /// tickets of other projects that were filed in the same seconds.
 ///
-/// A new ticket may be an old one when it was filed in the same second as one
-/// that a work order holds at its live address: a move keeps that time. The
-/// caller leaves the question out while it reads a project for the first time,
-/// when every ticket is new.
+/// A new ticket may be an old one of its site when it was filed in the same
+/// second as one that a work order holds at its live address: a move keeps that
+/// time. The caller leaves the question out while it reads a project for the
+/// first time, when every ticket is new.
 pub fn questions(store: &Store, seen: &[Seen], others: &[Seen]) -> Result<Vec<Question>, Error> {
     let mut filed: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for old in newest(others).into_values() {
@@ -71,7 +73,7 @@ pub fn questions(store: &Store, seen: &[Seen], others: &[Seen]) -> Result<Vec<Qu
         same.sort_unstable();
         for &old in same.iter() {
             let old = &others[old].remote;
-            if matches!(held(store, old)?, Held::Live) {
+            if one_site(old, &seen[new].remote) && matches!(held(store, old)?, Held::Live) {
                 asked.push(Question {
                     old: old.clone(),
                     new,
@@ -80,6 +82,12 @@ pub fn questions(store: &Store, seen: &[Seen], others: &[Seen]) -> Result<Vec<Qu
         }
     }
     Ok(asked)
+}
+
+/// Whether two tickets are of one site. Only there an id names one ticket, and
+/// only there one can move.
+fn one_site(a: &RemoteRef, b: &RemoteRef) -> bool {
+    (&a.system, &a.site) == (&b.system, &b.site)
 }
 
 /// How the store has a ticket.
@@ -104,23 +112,34 @@ fn held(store: &Store, remote: &RemoteRef) -> Result<Held, Error> {
 /// Follows the moves that the site told of, before the tickets in `seen` are
 /// taken in, and says which of them have to wait.
 ///
-/// An answer that a ticket moved to this one decides, whatever the others
-/// are. Else one that is still to come makes it wait. Else the ticket is a new
+/// `asked` is all that [`questions`] gave. An answer that a ticket moved to
+/// this one decides, whatever the others are. Else a question whose answer is
+/// still to come, or is not among `answers`, makes it wait: a moved ticket
+/// that is taken for a new one gets a second number. Else the ticket is a new
 /// one. `by` is who tells of the move in the log.
 pub fn settle(
     store: &mut Store,
     seen: &[Seen],
+    asked: &[Question],
     answers: &[(Question, Answer)],
     by: &str,
 ) -> Result<Settled, Error> {
     let mut settled = Settled::default();
+    let answered: HashSet<&Question> = answers.iter().map(|(question, _)| question).collect();
+    for question in asked.iter().filter(|asked| !answered.contains(asked)) {
+        settled.unanswered += 1;
+        settled.held_back.insert(question.new);
+    }
     let mut found = BTreeSet::new();
     for (question, answer) in answers {
         let Some(new) = seen.get(question.new) else {
             continue;
         };
         match answer {
-            Answer::Moved(id) if new.remote.stable_id.as_ref() == Some(id) => {
+            Answer::Moved(id)
+                if new.remote.stable_id.as_ref() == Some(id)
+                    && one_site(&question.old, &new.remote) =>
+            {
                 found.insert(question.new);
                 // The claim has the time of the read, or the read that brings
                 // the type and the page would be older than its own address.

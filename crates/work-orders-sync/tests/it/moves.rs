@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::slice;
 
 use tehas_ports::StableId;
-use work_orders::{Error, Role, Store};
-use work_orders_sync::{Answer, Question, Seen, questions, settle, take_in};
+use work_orders::{Error, Role, Site, Store};
+use work_orders_sync::{Answer, Question, Seen, Settled, questions, settle, take_in};
 
 use crate::support::{at, dir, made, of, pass, seen, ticket, typed};
 
@@ -30,6 +30,17 @@ fn ask(old: &Seen, new: usize) -> Question {
     }
 }
 
+/// What [`settle`] does when every question that was asked has its answer.
+fn told(
+    store: &mut Store,
+    seen: &[Seen],
+    answers: &[(Question, Answer)],
+    by: &str,
+) -> Result<Settled, Error> {
+    let asked: Vec<Question> = answers.iter().map(|(q, _)| q.clone()).collect();
+    settle(store, seen, &asked, answers, by)
+}
+
 /// A store that took `old` in, each in its turn.
 fn holding(d: &std::path::Path, old: &[Seen]) -> Store {
     std::fs::create_dir_all(d).unwrap();
@@ -48,7 +59,7 @@ fn a_moved_ticket_keeps_its_work_order() {
     let asked = questions(&store, &list, slice::from_ref(&old)).unwrap();
     assert_eq!(asked, [ask(&old, 1)]);
     let answers = [(ask(&old, 1), moved_to(&list[1]))];
-    let settled = settle(&mut store, &list, &answers, "made-up").unwrap();
+    let settled = told(&mut store, &list, &answers, "made-up").unwrap();
     assert_eq!((settled.moved, settled.held_back.len()), (1, 0));
     assert_eq!(settled.refused, []);
     assert_eq!(pass(&mut store, &list).made, 1);
@@ -68,7 +79,7 @@ fn the_new_address_gives_the_type() {
     new.typed = typed("epic", "Epic");
     new.open = false;
     let answers = [(ask(&old, 0), moved_to(&new))];
-    settle(&mut store, slice::from_ref(&new), &answers, "made-up").unwrap();
+    told(&mut store, slice::from_ref(&new), &answers, "made-up").unwrap();
     assert_eq!(pass(&mut store, slice::from_ref(&new)).changed, 1);
     let (is, held) = store.held(&new.remote).unwrap().unwrap();
     assert_eq!(is.type_name, "epic");
@@ -87,26 +98,31 @@ fn every_answer() {
     // The answers for the first and the second old one; whether the new
     // ticket is theirs, waits, or is one of its own.
     let cases = [
-        (vec![here.clone()], "moved"),
-        (vec![elsewhere.clone()], "new"),
-        (vec![Answer::NotMoved], "new"),
-        (vec![Answer::CannotSay], "new"),
+        (vec![here.clone(), Answer::NotMoved], "moved"),
+        (vec![elsewhere.clone(), Answer::CannotSay], "new"),
+        (vec![elsewhere.clone()], "waits"),
+        (vec![Answer::NotMoved, Answer::CannotSay], "new"),
+        (vec![Answer::NotMoved], "waits"),
+        (vec![Answer::CannotSay, Answer::CannotSay], "new"),
+        (vec![Answer::CannotSay], "waits"),
         (vec![Answer::Later], "waits"),
         (vec![here.clone(), Answer::Later], "moved"),
         (vec![Answer::Later, here.clone()], "moved"),
-        (vec![here, Answer::NotMoved], "moved"),
+        (vec![here], "moved"),
         (vec![Answer::Later, Answer::NotMoved], "waits"),
         (vec![Answer::CannotSay, Answer::Later], "waits"),
         (vec![elsewhere, Answer::NotMoved], "new"),
+        (vec![], "waits"),
     ];
     for (n, (answers, want)) in cases.into_iter().enumerate() {
         let mut store = holding(&d.join(n.to_string()), &olds);
         let list = slice::from_ref(&new);
         let asked = questions(&store, list, &olds).unwrap();
         assert_eq!(asked, [ask(&olds[0], 0), ask(&olds[1], 0)]);
-        let answers: Vec<_> = asked.into_iter().zip(answers).collect();
-        let settled = settle(&mut store, list, &answers, "made-up").unwrap();
+        let answers: Vec<_> = asked.iter().cloned().zip(answers).collect();
+        let settled = settle(&mut store, list, &asked, &answers, "made-up").unwrap();
         assert_eq!(settled.refused, [], "{answers:?}");
+        assert_eq!(settled.unanswered, 2 - answers.len(), "{answers:?}");
         let wait = &settled.held_back;
         let report = take_in(&mut store, list, wait, &BTreeSet::new(), "made-up", at(9)).unwrap();
         let is = match (settled.moved, report.made, report.held_back) {
@@ -172,7 +188,7 @@ fn a_repeated_row_is_one_ticket() {
     let asked = questions(&store, &list, &[old.clone(), old.clone()]).unwrap();
     assert_eq!(asked, [ask(&old, 1)]);
     let answers = [(ask(&old, 1), Answer::Later)];
-    let wait = settle(&mut store, &list, &answers, "made-up")
+    let wait = told(&mut store, &list, &answers, "made-up")
         .unwrap()
         .held_back;
     let report = take_in(&mut store, &list, &wait, &BTreeSet::new(), "made-up", at(9)).unwrap();
@@ -197,7 +213,7 @@ fn a_move_onto_another_work_order_is_said() {
             (q, to)
         })
         .collect();
-    let settled = settle(&mut store, &list, &answers, "made-up").unwrap();
+    let settled = told(&mut store, &list, &answers, "made-up").unwrap();
     let apart = Error::Apart {
         old: of(&store, &olds[0].remote).id,
         new: of(&store, &list[0].remote).id,
@@ -206,4 +222,26 @@ fn a_move_onto_another_work_order_is_said() {
     assert_eq!(settled.moved, 1);
     let second = of(&store, &olds[1].remote).id;
     assert_eq!(of(&store, &list[1].remote).id, second);
+}
+
+/// Two sites can give one id to two tickets, and no ticket moves between them.
+#[test]
+fn a_ticket_of_another_site_is_another_ticket() {
+    let d = dir();
+    let old = filed("acme/api", 1, -50, 0);
+    let mut store = holding(&d, slice::from_ref(&old));
+    let new = filed("acme/web", 2, -50, 5);
+    let mut site = new.clone();
+    site.remote.site = Site::new("other.example").unwrap();
+    let mut system = new.clone();
+    system.remote.system = "another".into();
+    for other in [site, system] {
+        let list = slice::from_ref(&other);
+        let asked = questions(&store, list, slice::from_ref(&old)).unwrap();
+        assert_eq!(asked, [], "{:?}", other.remote);
+        let answers = [(ask(&old, 0), moved_to(&other))];
+        let settled = told(&mut store, list, &answers, "made-up").unwrap();
+        assert_eq!(settled, Settled::default(), "{:?}", other.remote);
+        assert_eq!(pass(&mut store, list).made, 1);
+    }
 }
