@@ -22,20 +22,27 @@ pub enum Sign {
 }
 
 /// Whether a manager that passes `every` so many seconds still does. One that
-/// did not pass since it was turned on counts from then.
+/// did not pass since it was turned on counts from then. A time after `now`,
+/// which a clock that was set back leaves behind, says nothing: the other one
+/// counts, and with none left the manager is silent until its next pass.
 pub fn sign(last_pass: Option<At>, turned_on: At, every: Seconds, now: At) -> Sign {
-    let since = last_pass.map_or(turned_on, |last| last.max(turned_on));
-    let silent = now.secs().saturating_sub(since.secs());
-    if silent > every.saturating_mul(MISSED) {
-        Sign::Silent
-    } else {
-        Sign::Alive
-    }
+    let known = [last_pass, Some(turned_on)].into_iter().flatten();
+    let alive = known
+        .filter_map(|since| age(since, now))
+        .any(|age| age <= every.saturating_mul(MISSED));
+    if alive { Sign::Alive } else { Sign::Silent }
+}
+
+/// The seconds from `since` to `now`, or None when it is after `now`.
+fn age(since: At, now: At) -> Option<Seconds> {
+    let age = now.secs().saturating_sub(since.secs());
+    (age >= 0).then_some(age)
 }
 
 /// Whether a request that was `delivered` has waited too long for an answer.
+/// One delivered after `now` has: how long it waits is not known.
 pub fn overdue(delivered: At, answered: Option<At>, now: At) -> bool {
-    answered.is_none() && now.secs().saturating_sub(delivered.secs()) >= REQUEST_WAIT
+    answered.is_none() && age(delivered, now).is_none_or(|age| age >= REQUEST_WAIT)
 }
 
 /// Whether a pass has something to look at: `before` and `now` are the sums

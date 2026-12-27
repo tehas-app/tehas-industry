@@ -11,4 +11,4 @@ mod rows;
 mod store;
 
 pub use error::Error;
-pub use store::{Asked, NewMatter, NewQuestion, Pass, Proposal, Store};
+pub use store::{Asked, NewMatter, NewQuestion, Opened, Pass, Proposal, Store};

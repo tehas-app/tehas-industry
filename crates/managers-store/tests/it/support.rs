@@ -4,12 +4,12 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use managers::{
-    About, Action, Audience, Charter, Manager, MatterNo, Now, Press, QuestionNo, RawManagers,
-    RawSeat, Reason, RecordNo, Rights, Subject, charter, ticket_sums,
+    About, Action, Audience, Charter, Manager, MatterNo, MatterState, Now, Press, QuestionNo,
+    RawManagers, RawSeat, Reason, RecordNo, Rights, Subject, charter, ticket_sums,
 };
-use managers_store::{Error, NewMatter, NewQuestion, Proposal, Store};
+use managers_store::{Error, NewMatter, NewQuestion, Opened, Proposal, Store};
 use messages::{FactoryName, Id, Login, TicketRef};
-use queue::{Move, Order};
+use queue::{Item, Move, Order, State, View};
 use tehas_ports::{At, TicketKey};
 use testing::TestDir;
 
@@ -150,8 +150,34 @@ impl File {
 /// Asks about accepting the ticket `n`: the matter and its question.
 pub fn proposed(s: &mut Store, n: u64) -> (MatterNo, QuestionNo) {
     let m = wish(Action::AcceptRequest, on_ticket(n, "Words."));
-    let m = s.propose(m, proposal(), &lets(&[]), at(10)).unwrap();
+    let now = Now::Read(on_ticket(n, "Words."));
+    let m = s.propose(m, proposal(), &lets(&[]), &now, at(10)).unwrap();
+    assert!(m.new);
+    let m = m.matter;
     (m, s.matter(m).unwrap().unwrap().question.unwrap())
+}
+
+/// The tickets 1, 2 and 3 are open, in this order.
+pub fn in_order(loose: &[u64]) -> Now {
+    let item = |issue| Item {
+        issue,
+        title: String::new(),
+        state: State::CanStart,
+    };
+    let view = View {
+        loose: (1..=3).map(|n| (n, item(n))).collect(),
+        ..View::default()
+    };
+    Now::Order(order(loose), view)
+}
+
+/// The record of what was decided now.
+pub fn decided(m: Opened) -> RecordNo {
+    assert!(m.new);
+    match m.state {
+        MatterState::Decided(no) => no,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// Alice's press on `choice`, with the ticket `n` as it was.

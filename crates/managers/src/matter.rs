@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::record::{Stage, founded, stands};
 use crate::{
     Action, By, Charter, Did, Grounds, Holds, Manager, MatterNo, Mode, Now, QuestionNo, Reason,
-    Record, RecordNo, Subject, fits, in_force,
+    Record, RecordNo, Subject, fits, holds, in_force,
 };
 
 /// How far a matter has come. A `Decided` one can still be undone; from
@@ -78,6 +78,30 @@ pub fn open(
         Mode::Propose => Opening::Ask,
         Mode::Decide => Opening::Decide,
     }
+}
+
+/// The matter that is there already for `who` doing `action` on `on`: one that
+/// is open, or whose decision still holds. Then no other is opened. A decision
+/// whose subject is not read counts as holding: nothing says that it does not.
+/// One that ended in another way leaves room for a new one.
+pub fn known<'a>(
+    matters: &'a [Matter],
+    records: &[Record],
+    (who, action, on): (&Manager, Action, &Subject),
+    now: &Now,
+) -> Option<&'a Matter> {
+    let there = |m: &&Matter| match m.state {
+        MatterState::Proposed => true,
+        MatterState::Decided(no) => records.iter().find(|r| r.no == no).is_some_and(|r| {
+            let later: Vec<Record> = records.iter().filter(|l| l.no > no).cloned().collect();
+            matches!(holds(r, &later, now), Holds::Yes | Holds::NotRead)
+        }),
+        _ => false,
+    };
+    matters
+        .iter()
+        .filter(|m| m.manager == *who && m.action == action && m.on == *on)
+        .find(there)
 }
 
 /// The state of `m` after `e`, or None when nothing changes. `later` is the

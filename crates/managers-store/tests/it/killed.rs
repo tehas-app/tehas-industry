@@ -24,9 +24,11 @@ fn writes_until_it_is_killed() {
     };
     let mut s = Store::open(path.as_ref()).unwrap();
     let until = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < until {
-        let (_, q) = proposed(&mut s, 1);
-        press(&mut s, q, 1, 1).unwrap();
+    // A ticket of its own for each: the same thing is not asked twice.
+    let first = s.questions().unwrap().len() as u64 + 1;
+    for n in (first..).take_while(|_| Instant::now() < until) {
+        let (_, q) = proposed(&mut s, n);
+        press(&mut s, q, n, 1).unwrap();
         println!("\n{WROTE}");
     }
 }

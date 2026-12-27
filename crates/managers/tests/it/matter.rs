@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use managers::{
     Action, By, Did, Event, Matter, MatterNo, MatterState, Mode, Now, Opening, QuestionNo, Record,
-    Subject, charter, open, step,
+    Subject, charter, known, open, step,
 };
 use queue::Order;
 
@@ -240,4 +240,42 @@ fn a_new_commit_ends_it() {
     let read = |commit| step(&m, &Event::Read(Now::Read(on_change(commit))), &[]);
     assert_eq!(read("abcdef1"), None);
     assert_eq!(read("abcdef2"), Some(MatterState::Stale));
+}
+
+#[test]
+fn a_matter_is_known_while_it_is_open_or_holds() {
+    let on = on_ticket("A title", "Words.");
+    let other = on_ticket("A title", "Others.");
+    let yes = by_alice(Did::Action(Action::AcceptRequest));
+    let undone = record(10, person("alice"), Did::Undo(no(9)), on.clone());
+    let wish = (&project("web"), Action::AcceptRequest, &on);
+    let read = Now::Read(on.clone());
+    let there = |state, records: &[Record], wish, now: &Now| {
+        known(&[in_state(state)], records, wish, now).is_some()
+    };
+    let done = MatterState::Decided(no(9));
+    let records = [yes.clone()];
+    for (state, now, want) in [
+        (MatterState::Proposed, &read, true),
+        (MatterState::Proposed, &Now::Gone, true),
+        (done, &read, true),
+        (done, &Now::NotRead, true),
+        (done, &Now::Read(other.clone()), false),
+        (done, &Now::Gone, false),
+        (MatterState::Refused(no(9)), &read, false),
+        (MatterState::Stale, &read, false),
+        (MatterState::Withdrawn, &read, false),
+        (MatterState::Undone(no(9)), &read, false),
+    ] {
+        assert_eq!(there(state, &records, wish, now), want, "{state:?} {now:?}");
+    }
+    assert!(!there(done, &[yes, undone], wish, &read));
+    // Another manager, action or subject is another matter.
+    for wish in [
+        (&project("port"), Action::AcceptRequest, &on),
+        (&project("web"), Action::AnswerFact, &on),
+        (&project("web"), Action::AcceptRequest, &other),
+    ] {
+        assert!(!there(MatterState::Proposed, &records, wish, &read));
+    }
 }

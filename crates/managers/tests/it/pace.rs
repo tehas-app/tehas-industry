@@ -46,6 +46,19 @@ fn a_request_is_overdue_after_its_wait() {
     assert!(!overdue(at(7), Some(at(8)), at(DAY)));
 }
 
+/// The clock was set back: a time after now says nothing of how fresh it is.
+#[test]
+fn a_time_after_now_is_not_fresh() {
+    let late = Some(at(1_000_000));
+    assert_eq!(sign(late, at(0), 100, at(2_000)), Sign::Silent);
+    assert_eq!(sign(late, at(1_900), 100, at(2_000)), Sign::Alive);
+    assert_eq!(sign(late, at(3_000), 100, at(2_000)), Sign::Silent);
+    assert_eq!(sign(None, at(3_000), 100, at(2_000)), Sign::Silent);
+    assert_eq!(sign(Some(at(2_000)), at(0), 100, at(2_000)), Sign::Alive);
+    assert!(overdue(at(1_000_000), None, at(2_000)));
+    assert!(!overdue(at(2_000), None, at(2_000)));
+}
+
 #[test]
 fn the_same_reading_wakes_nobody() {
     let sum = |c: &str| Sha256::new(c.repeat(64)).unwrap();

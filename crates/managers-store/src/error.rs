@@ -9,13 +9,13 @@ pub enum Error {
     Sql(rusqlite::Error),
     /// The file is of a later release, by its version.
     Newer(i64),
+    /// The file is of another program: it has tables, and no version of ours.
+    NotOurs,
     /// The rules refuse it.
     Refused(Refusal),
     /// The manager may not do this by itself, or not at all: the line of the
     /// charter that says so.
     NotAllowed(String),
-    /// Too few reversals, or the action stepped back already.
-    NotDue,
     /// The file has no such record, matter or question.
     Unknown(&'static str),
     /// A column that does not read.
@@ -32,9 +32,9 @@ impl fmt::Display for Error {
                     "the managers' file is of a later release (version {version})"
                 )
             }
+            Error::NotOurs => f.write_str("the file is of another program"),
             Error::Refused(why) => why.fmt(f),
             Error::NotAllowed(line) => write!(f, "{line} does not allow it"),
-            Error::NotDue => f.write_str("the action does not step back now"),
             Error::Unknown(what) => write!(f, "there is no such {what}"),
             Error::Unreadable(what) => write!(f, "the managers' file does not read: {what}"),
         }

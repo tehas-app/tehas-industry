@@ -9,8 +9,8 @@ use std::time::Duration;
 use managers::{
     About, Action, Audience, By, Charter, Did, Event, Grounds, Manager, Matter, MatterNo,
     MatterState, Now, Opening, Press, Question, QuestionNo, REASON_MAX, Reason, Record, RecordNo,
-    Refusal, Rights, Subject, UndoWay, check_question, chosen, disputed, may_restore, open, step,
-    step_back_due, stepped_back, undo,
+    Refusal, Rights, Subject, UndoWay, check_question, chosen, disputed, known, may_restore, open,
+    step, step_back_due, stepped_back, undo,
 };
 use messages::{Login, TicketRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -26,7 +26,9 @@ const VERSION: i64 = 1;
 const BUSY: Duration = Duration::from_secs(5);
 
 /// A record answers one question and undoes one record at most, and each of
-/// both once. The triggers refuse a change of a record from anywhere.
+/// both once. The triggers refuse a change of a record from anywhere. REPLACE
+/// fires no DELETE trigger on a plain connection, so an INSERT over a record
+/// is refused by a trigger of its own.
 const SCHEMA: &str = "
 CREATE TABLE manager_records (
     no          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,6 +47,10 @@ CREATE TRIGGER manager_records_stay BEFORE UPDATE ON manager_records
 BEGIN SELECT RAISE(ABORT, 'a record is never changed'); END;
 CREATE TRIGGER manager_records_last BEFORE DELETE ON manager_records
 BEGIN SELECT RAISE(ABORT, 'a record is never deleted'); END;
+CREATE TRIGGER manager_records_once BEFORE INSERT ON manager_records
+WHEN EXISTS (SELECT 1 FROM manager_records
+             WHERE no = NEW.no OR question = NEW.question OR undoes = NEW.undoes)
+BEGIN SELECT RAISE(ABORT, 'a record is never replaced'); END;
 CREATE TABLE manager_matters (
     no       INTEGER PRIMARY KEY AUTOINCREMENT,
     manager  TEXT NOT NULL,
@@ -98,6 +104,16 @@ pub struct Proposal {
     pub blocks: HashSet<TicketRef>,
 }
 
+/// What became of something a manager wants to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub matter: MatterNo,
+    /// With the record, when it is decided.
+    pub state: MatterState,
+    /// Whether it was opened now. Else it was there, and nothing was written.
+    pub new: bool,
+}
+
 /// A question that belongs to no matter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewQuestion {
@@ -145,7 +161,7 @@ struct Draft {
 
 impl Store {
     /// The file at `path`, made when it is not there. One of a later release
-    /// is refused and left as it is.
+    /// or of another program is refused and left as it is.
     pub fn open(path: &Path) -> Result<Store, Error> {
         let mut db = Connection::open(path)?;
         db.busy_timeout(BUSY)?;
@@ -153,6 +169,10 @@ impl Store {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another one may have made the tables while this one waited.
             if version(&tx)? == 0 {
+                let of = "SELECT EXISTS (SELECT 1 FROM sqlite_schema)";
+                if tx.query_row(of, [], |r| r.get(0))? {
+                    return Err(Error::NotOurs);
+                }
                 tx.execute_batch(SCHEMA)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
                 tx.commit()?;
@@ -175,11 +195,15 @@ impl Store {
         m: NewMatter,
         q: Proposal,
         c: &Charter,
+        now: &Now,
         at: At,
-    ) -> Result<MatterNo, Error> {
+    ) -> Result<Opened, Error> {
         let tx = self.write()?;
         if opening(&tx, &m, c)? == Opening::Refuse {
             return Err(not_allowed(&m));
+        }
+        if let Some(there) = there(&tx, &m, now)? {
+            return Ok(there);
         }
         let no = add_matter(&tx, &m, MatterState::Proposed)?;
         let question = Question {
@@ -204,14 +228,27 @@ impl Store {
             params![sql(no.get())?, sql(asked.get())?],
         )?;
         tx.commit()?;
-        Ok(no)
+        Ok(Opened {
+            matter: no,
+            state: MatterState::Proposed,
+            new: true,
+        })
     }
 
     /// Keeps what a manager decided by itself. The act comes after it.
-    pub fn decide(&mut self, m: NewMatter, c: &Charter, at: At) -> Result<RecordNo, Error> {
+    pub fn decide(
+        &mut self,
+        m: NewMatter,
+        c: &Charter,
+        now: &Now,
+        at: At,
+    ) -> Result<Opened, Error> {
         let tx = self.write()?;
         if opening(&tx, &m, c)? != Opening::Decide {
             return Err(not_allowed(&m));
+        }
+        if let Some(there) = there(&tx, &m, now)? {
+            return Ok(there);
         }
         let draft = Draft {
             at,
@@ -227,9 +264,14 @@ impl Store {
             way: None,
         };
         let record = add_record(&tx, draft)?;
-        add_matter(&tx, &m, MatterState::Decided(record.no))?;
+        let state = MatterState::Decided(record.no);
+        let matter = add_matter(&tx, &m, state)?;
         tx.commit()?;
-        Ok(record.no)
+        Ok(Opened {
+            matter,
+            state,
+            new: true,
+        })
     }
 
     /// Takes a person's press on a question: the record, the end of the
@@ -344,30 +386,6 @@ impl Store {
         Ok(m.state)
     }
 
-    /// Steps an action back that people keep reversing.
-    pub fn step_back(&mut self, who: &Manager, action: Action, at: At) -> Result<RecordNo, Error> {
-        let tx = self.write()?;
-        if !step_back_due(&records(&tx)?).contains(&(who.clone(), action)) {
-            return Err(Error::NotDue);
-        }
-        let draft = Draft {
-            at,
-            by: By::Industry,
-            did: Did::StepBack,
-            on: Subject::Mode {
-                manager: who.clone(),
-                action,
-            },
-            grounds: Grounds::Rule,
-            proposed_by: None,
-            why: short("People reversed it twice within 30 days.")?,
-            way: None,
-        };
-        let no = add_record(&tx, draft)?.no;
-        tx.commit()?;
-        Ok(no)
-    }
-
     /// Gives back an action that stepped back.
     pub fn restore(
         &mut self,
@@ -402,7 +420,8 @@ impl Store {
     }
 
     /// Undoes a decision, once. The way is kept with the record, so that the
-    /// act can be tried again without asking again.
+    /// act can be tried again without asking again. When it is the reversal
+    /// that steps an action back, that is written with it.
     pub fn undo(
         &mut self,
         r: RecordNo,
@@ -446,6 +465,19 @@ impl Store {
         let of = number(of, MatterNo::new)?;
         let mut of = matter(&tx, of)?.ok_or(Error::Unknown("matter"))?;
         move_on(&tx, &mut of, &Event::Recorded(undoing))?.ok_or(Refusal::NotItsOwn)?;
+        for (manager, action) in step_back_due(&records(&tx)?) {
+            let draft = Draft {
+                at,
+                by: By::Industry,
+                did: Did::StepBack,
+                on: Subject::Mode { manager, action },
+                grounds: Grounds::Rule,
+                proposed_by: None,
+                why: short("People reversed it twice within 30 days.")?,
+                way: None,
+            };
+            add_record(&tx, draft)?;
+        }
         tx.commit()?;
         Ok((no, way))
     }
@@ -528,6 +560,18 @@ fn version(db: &Connection) -> Result<i64, Error> {
 fn opening(tx: &Transaction, m: &NewMatter, c: &Charter) -> Result<Opening, Error> {
     let back = stepped_back(&records(tx)?);
     Ok(open(c, &back, &m.manager, m.action, &m.on))
+}
+
+/// The matter that is there already for what `m` wants.
+fn there(tx: &Transaction, m: &NewMatter, now: &Now) -> Result<Option<Opened>, Error> {
+    let of = format!("SELECT {MATTER} FROM manager_matters WHERE action = ?1 ORDER BY no");
+    let matters = read_all(tx, &of, [m.action.as_str()], read_matter)?;
+    let wish = (&m.manager, m.action, &m.on);
+    Ok(known(&matters, &records(tx)?, wish, now).map(|m| Opened {
+        matter: m.no,
+        state: m.state,
+        new: false,
+    }))
 }
 
 fn not_allowed(m: &NewMatter) -> Error {
@@ -647,6 +691,7 @@ fn end_question(tx: &Transaction, q: QuestionNo, at: At) -> Result<(), Error> {
 }
 
 const RECORD: &str = "no, at, made_by, did, subject, grounds, proposed_by, why";
+const MATTER: &str = "no, manager, action, subject, why, question, state";
 const QUESTION: &str = "no, about, audience, asker, ask, choices, recommend, agrees, reason, blocks, asked, shown, ended";
 
 fn record(db: &Connection, r: RecordNo) -> Result<Option<Record>, Error> {
@@ -665,8 +710,8 @@ fn records_after(db: &Connection, r: RecordNo) -> Result<Vec<Record>, Error> {
 }
 
 fn matter(db: &Connection, m: MatterNo) -> Result<Option<Matter>, Error> {
-    let of = "SELECT no, manager, action, subject, why, question, state FROM manager_matters WHERE no = ?1";
-    Ok(read_all(db, of, [sql(m.get())?], read_matter)?.pop())
+    let of = format!("SELECT {MATTER} FROM manager_matters WHERE no = ?1");
+    Ok(read_all(db, &of, [sql(m.get())?], read_matter)?.pop())
 }
 
 fn question(db: &Connection, q: QuestionNo) -> Result<Option<Question>, Error> {

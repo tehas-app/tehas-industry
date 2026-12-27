@@ -38,7 +38,7 @@ pub use action::{Action, Mode, NoAction, PersonOnly, action, belongs, fits};
 pub use charter::{
     Charter, Pool, Problem, RawManagers, RawSeat, Seat, Wrong, charter, check_pools, in_force,
 };
-pub use matter::{Event, Matter, MatterState, Opening, open, step};
+pub use matter::{Event, Matter, MatterState, Opening, known, open, step};
 pub use names::{About, Manager, MatterNo, QuestionNo, RecordNo, is_person};
 pub use pace::{
     Day, Figures, REQUEST_WAIT, ROUNDS, Round, Sign, Spent, figures, may_call, overdue, round,

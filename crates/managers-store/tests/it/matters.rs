@@ -3,11 +3,12 @@
 use std::sync::Barrier;
 
 use managers::{Action, By, Did, Event, Holds, Matter, MatterState, Now, Press, Refusal, holds};
-use managers_store::{Error, Store};
+use managers_store::{Error, Opened, Store};
 use rusqlite::Connection;
 
 use crate::support::{
-    File, at, lets, login, on_order, on_ticket, press, proposal, proposed, rights, ticket, wish,
+    File, at, in_order, lets, login, on_order, on_ticket, press, proposal, proposed, rights,
+    ticket, why, wish,
 };
 use managers::{MatterNo, QuestionNo, RecordNo, Subject};
 
@@ -115,7 +116,7 @@ fn a_record_does_not_end_a_matter_by_itself() {
     let (_, q) = proposed(&mut s, 1);
     let yes = press(&mut s, q, 1, 1).unwrap();
     let yes = s.record(yes).unwrap().unwrap();
-    let (m, _) = proposed(&mut s, 1);
+    let (m, _) = proposed(&mut s, 2);
     let got = s.end(m, &Event::Recorded(yes), at(30));
     assert_eq!(refused(got), Refusal::NotItsMatter);
     assert_eq!(state(&s, m), MatterState::Proposed);
@@ -129,15 +130,16 @@ fn a_manager_decides_only_what_the_charter_lets_it() {
     if let Subject::Ticket { ticket: t, .. } = &mut elsewhere {
         *t = ticket("port", 1);
     }
-    let on = || on_ticket(1, "Words.");
+    let on = |n| on_ticket(n, "Words.");
     for (mode, on, decides, proposes) in [
-        ("off", on(), false, false),
-        ("propose", on(), false, true),
-        ("decide", on(), true, true),
+        ("off", on(1), false, false),
+        ("propose", on(1), false, true),
+        ("decide", on(2), true, true),
         ("decide", elsewhere, false, false),
         ("decide", on_order(), false, false),
     ] {
         let c = lets(&[("answer-fact", mode)]);
+        let now = Now::Read(on.clone());
         let m = wish(Action::AnswerFact, on);
         let allowed = |ok: bool, no: Option<Error>| match no {
             None => assert!(ok),
@@ -147,13 +149,13 @@ fn a_manager_decides_only_what_the_charter_lets_it() {
             }
             Some(other) => panic!("{other}"),
         };
-        allowed(decides, s.decide(m.clone(), &c, at(1)).err());
-        allowed(proposes, s.propose(m, proposal(), &c, at(1)).err());
+        allowed(decides, s.decide(m.clone(), &c, &now, at(1)).err());
+        allowed(proposes, s.propose(m, proposal(), &c, &now, at(1)).err());
     }
     let [r] = &s.records().unwrap()[..] else {
         panic!("one decision");
     };
-    assert_eq!(holds(r, &[], &Now::Read(on())), Holds::Yes);
+    assert_eq!(holds(r, &[], &Now::Read(on(2))), Holds::Yes);
 }
 
 #[test]
@@ -163,7 +165,7 @@ fn a_bad_question_leaves_no_matter() {
     let mut bad = proposal();
     bad.agrees = 3;
     let m = wish(Action::AcceptRequest, on_ticket(1, "Words."));
-    let got = s.propose(m, bad, &lets(&[]), at(1));
+    let got = s.propose(m, bad, &lets(&[]), &Now::NotRead, at(1));
     assert_eq!(refused(got), Refusal::BadAgreement);
     assert_eq!(s.matter(MatterNo::new(1).unwrap()).unwrap(), None);
 }
@@ -216,4 +218,120 @@ fn a_failure_leaves_all_or_nothing() {
     assert_eq!(state(&s, m), MatterState::Proposed);
     db.execute_batch("DROP TRIGGER fault").unwrap();
     assert!(press(&mut s, q, 1, 1).is_ok());
+}
+
+/// What is there for a wish about a ticket, asked for both ways.
+fn both(s: &mut Store, on: &Subject, now: &Now) -> [Opened; 2] {
+    let c = lets(&[("answer-fact", "decide")]);
+    let m = wish(Action::AnswerFact, on.clone());
+    let before = (s.records().unwrap().len(), s.questions().unwrap().len());
+    let got = [
+        s.propose(m.clone(), proposal(), &c, now, at(40)).unwrap(),
+        s.decide(m, &c, now, at(40)).unwrap(),
+    ];
+    let after = (s.records().unwrap().len(), s.questions().unwrap().len());
+    assert_eq!(before, after, "it writes nothing");
+    got
+}
+
+#[test]
+fn the_same_matter_is_opened_once() {
+    let file = File::new();
+    let mut s = file.open();
+    let c = lets(&[("answer-fact", "decide")]);
+    let on = on_ticket(1, "Words.");
+    let now = Now::Read(on.clone());
+    let m = wish(Action::AnswerFact, on.clone());
+    // One that is open.
+    let first = s.propose(m.clone(), proposal(), &c, &now, at(1)).unwrap();
+    assert!(first.new);
+    let there = Opened {
+        new: false,
+        ..first
+    };
+    assert_eq!(both(&mut s, &on, &now), [there; 2]);
+    // Then the yes, which holds, also after a restart.
+    let q = s.matter(first.matter).unwrap().unwrap().question.unwrap();
+    let yes = press(&mut s, q, 1, 1).unwrap();
+    let there = Opened {
+        state: MatterState::Decided(yes),
+        ..there
+    };
+    drop(s);
+    let mut s = file.open();
+    assert_eq!(both(&mut s, &on, &now), [there; 2]);
+    // One that could not be read is no reason to do it again.
+    assert_eq!(both(&mut s, &on, &Now::NotRead), [there; 2]);
+    // Another ticket, other words and another action are not the same.
+    for m in [
+        wish(Action::AnswerFact, on_ticket(2, "Words.")),
+        wish(Action::AnswerFact, on_ticket(1, "Others.")),
+        wish(Action::AcceptRequest, on),
+    ] {
+        let now = Now::Read(m.on.clone());
+        assert!(s.propose(m, proposal(), &c, &now, at(50)).unwrap().new);
+    }
+}
+
+#[test]
+fn what_ended_may_be_opened_again() {
+    let file = File::new();
+    let mut s = file.open();
+    // Refused.
+    let (_, q) = proposed(&mut s, 1);
+    press(&mut s, q, 1, 0).unwrap();
+    let (m, _) = proposed(&mut s, 1);
+    // Stale, then taken back.
+    let other = Event::Read(Now::Read(on_ticket(1, "Others.")));
+    s.end(m, &other, at(30)).unwrap();
+    let (m, _) = proposed(&mut s, 1);
+    s.end(m, &Event::TakenBack, at(31)).unwrap();
+    // Undone.
+    let (_, q) = proposed(&mut s, 1);
+    let yes = press(&mut s, q, 1, 1).unwrap();
+    let alice = By::Person(login("alice"));
+    let now = Now::Read(on_ticket(1, "Words."));
+    s.undo(yes, (&alice, &rights()), &now, &why(), at(32))
+        .unwrap();
+    proposed(&mut s, 1);
+}
+
+/// A move that somebody took back by hand holds no more.
+#[test]
+fn a_decision_that_holds_no_more_may_be_made_again() {
+    let file = File::new();
+    let mut s = file.open();
+    let c = lets(&[("order-factory", "decide")]);
+    let mut decide = |loose: &[u64]| {
+        let m = wish(Action::OrderFactory, on_order());
+        s.decide(m, &c, &in_order(loose), at(1)).unwrap().new
+    };
+    assert!(decide(&[1, 2, 3]));
+    assert!(!decide(&[3, 1, 2]));
+    assert!(decide(&[1, 2, 3]));
+}
+
+#[test]
+fn two_wishes_at_once_open_one_matter() {
+    let file = File::new();
+    let s = file.open();
+    let c = lets(&[("answer-fact", "decide")]);
+    for n in 1..=10 {
+        let start = Barrier::new(2);
+        let one = || {
+            let mut s = file.open();
+            let on = on_ticket(n, "Words.");
+            let now = Now::Read(on.clone());
+            start.wait();
+            s.decide(wish(Action::AnswerFact, on), &c, &now, at(1))
+                .unwrap()
+        };
+        let (a, b) = std::thread::scope(|t| {
+            let (a, b) = (t.spawn(one), t.spawn(one));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!((a.matter, a.state), (b.matter, b.state));
+        assert!(a.new != b.new);
+        assert_eq!(s.records().unwrap().len(), n as usize);
+    }
 }
