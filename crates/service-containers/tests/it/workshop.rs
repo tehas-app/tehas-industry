@@ -1190,23 +1190,29 @@ fn a_changed_url_restarts_the_chat() {
     changed_nothing(&third.ran());
 }
 
-#[test]
-fn second_run_changes_nothing() {
-    let w = full_world();
+/// The host after a first run of `w`, as the next run meets it.
+fn applied_once(w: &World) -> Fake {
     let first = fake();
     fresh(&first);
-    fix_repo_answers(&first, &w);
-    run(&first, &w).unwrap();
+    fix_repo_answers(&first, w);
+    run(&first, w).unwrap();
     let applied = first
         .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
-    written_on_the_host(&first, &w);
+    written_on_the_host(&first, w);
 
     let again = fake();
     host_answers(&again);
-    fix_repo_answers(&again, &w);
+    fix_repo_answers(&again, w);
     made(&again);
     applied_is(&again, &applied);
+    again
+}
+
+#[test]
+fn second_run_changes_nothing() {
+    let w = full_world();
+    let again = applied_once(&w);
     let said = run(&again, &w).unwrap();
     assert!(
         said.iter().any(|l| l.contains("already applied")),
@@ -1321,20 +1327,7 @@ fn a_new_gate_key_ends_the_old_one_wherever_the_run_stops() {
 #[test]
 fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
     let w = full_world();
-    let first = fake();
-    fresh(&first);
-    fix_repo_answers(&first, &w);
-    run(&first, &w).unwrap();
-    let applied = first
-        .input_of("/var/lib/industry-workshop.applied")
-        .expect("the run records what it applied");
-    written_on_the_host(&first, &w);
-
-    let again = fake();
-    host_answers(&again);
-    fix_repo_answers(&again, &w);
-    made(&again);
-    applied_is(&again, &applied);
+    let again = applied_once(&w);
     again.answer(
         &["for f; do if [ -e", "INDUSTRY_GITHUB_CLIENT_ID"],
         0,
@@ -1368,20 +1361,7 @@ fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
 #[test]
 fn secrets_that_do_not_answer_stop_the_run() {
     let w = full_world();
-    let first = fake();
-    fresh(&first);
-    fix_repo_answers(&first, &w);
-    run(&first, &w).unwrap();
-    let applied = first
-        .input_of("/var/lib/industry-workshop.applied")
-        .expect("the run records what it applied");
-    written_on_the_host(&first, &w);
-
-    let again = fake();
-    host_answers(&again);
-    fix_repo_answers(&again, &w);
-    made(&again);
-    applied_is(&again, &applied);
+    let again = applied_once(&w);
     again.answer(&["for f; do if [ -e"], 1, "");
     let Err(Stop::Failed(e)) = run(&again, &w) else {
         panic!("the run went on");
@@ -4175,20 +4155,7 @@ fn a_fresh_host_is_refused_under_the_new_names_alone() {
 #[test]
 fn a_sign_in_file_under_the_new_spelling_is_taken_out_too() {
     let w = full_world();
-    let first = fake();
-    fresh(&first);
-    fix_repo_answers(&first, &w);
-    run(&first, &w).unwrap();
-    let applied = first
-        .input_of("/var/lib/industry-workshop.applied")
-        .expect("the run records what it applied");
-    written_on_the_host(&first, &w);
-
-    let again = fake();
-    host_answers(&again);
-    fix_repo_answers(&again, &w);
-    made(&again);
-    applied_is(&again, &applied);
+    let again = applied_once(&w);
     again.answer(
         &["for f; do if [ -e", "INDUSTRY_ADAPTER_CLIENT_ID"],
         0,
