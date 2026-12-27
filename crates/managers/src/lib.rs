@@ -9,12 +9,29 @@
 //! `action` is what a manager can do, and what always goes to a person.
 //!
 //! `charter` is what the settings let each manager do.
+//!
+//! `record` is a decision, and whether it still counts.
+//!
+//! `undo` says who may undo a decision, and how.
+//!
+//! `step_back` lowers what people keep reversing.
 
 mod action;
 mod charter;
 mod names;
+mod record;
+mod refusal;
+mod step_back;
 mod sum;
+mod undo;
 
 pub use action::{Action, Mode, NoAction, PersonOnly, action, belongs};
 pub use charter::{Charter, Problem, RawManagers, RawSeat, Seat, Wrong, charter, in_force};
 pub use names::{About, Manager, MatterNo, QuestionNo, RecordNo};
+pub use record::{
+    By, Did, Grounds, Holds, Now, REASON_MAX, Reason, Record, Subject, holds, same_order,
+    ticket_sums,
+};
+pub use refusal::Refusal;
+pub use step_back::{REVERSALS, REVERSALS_WITHIN, step_back_due, stepped_back};
+pub use undo::{UndoWay, may_undo, undo};
