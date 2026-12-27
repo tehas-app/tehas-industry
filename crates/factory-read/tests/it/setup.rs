@@ -1,6 +1,6 @@
 //! What the commands print that set a reader up, and the running cycle's id.
 
-use factory_read::{Body, Key, KeyState, Pin, Place, running_id};
+use factory_read::{Body, Key, KeyRow, KeyState, Pin, Place, running_id};
 use serde_json::{Value, json};
 
 use crate::samples::{MOST, answer};
@@ -36,7 +36,9 @@ fn the_keys_are_listed_and_removed_by_their_ids() {
     assert_eq!(states, [KeyState::Ended, KeyState::Good, KeyState::Unknown]);
     assert_eq!(list.keys[1].id.as_deref(), Some("0a1b2c3d"));
     assert!(list.keys[0].ends < list.keys[1].ends && list.keys[2].ends.is_none());
-    assert!(list.keys[1].made < list.keys[1].ends && list.keys[2].made.is_none());
+    let life = |k: &KeyRow| Some((k.ends? - k.made?).num_days());
+    let lives: Vec<_> = list.keys.iter().map(life).collect();
+    assert_eq!(lives, [Some(90), Some(90), None]);
 
     let bytes = answer("read-key-remove.full");
     let gone = Body::new(&bytes, MOST).unwrap().keys_removed().unwrap();
