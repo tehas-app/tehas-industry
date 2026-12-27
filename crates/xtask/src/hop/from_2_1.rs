@@ -27,6 +27,8 @@
 //! - The end: a workshop that hangs, or fails later than [`ENDS_WITHIN`] after
 //!   its session's end; and one whose `xtask` was killed, where that
 //!   is a release's, which runs on.
+//! - That the workshop refuses to start where the program's user is its own: it is
+//!   told another uid for itself ([`super::units`]).
 //! - What Caddy sends to the annexes' port: that port is there, and nothing here
 //!   asks it. The hop from 2.2 does, as a sender.
 //! - The owner of the settings and the secrets is compared, but no run has seen
