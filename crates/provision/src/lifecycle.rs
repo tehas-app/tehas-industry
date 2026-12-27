@@ -365,9 +365,14 @@ fn replaces(limit: &Limit, now: DateTime<Utc>) -> Option<String> {
     }
 }
 
+/// The most characters of a reason that `tehas limit` keeps
+/// (`vendor/tehas/host/docs/api.md`, "tehas limit").
+const LIMIT_REASON_MAX: usize = 200;
+
 /// [`replaces`] of a limit that ends at `until`. A person wrote its reason:
-/// one that hides something is shown in plain characters, and is not in the
-/// line that sets the limit again, which would write it back changed.
+/// one that hides something is shown in plain characters, and one longer than
+/// [`LIMIT_REASON_MAX`] is cut. Neither is in the line that sets the limit
+/// again, which would write it back changed.
 fn with_end(limit: &Limit, until: DateTime<Utc>) -> String {
     let until = stamp(until);
     let cycles = match limit.cycles {
@@ -377,11 +382,22 @@ fn with_end(limit: &Limit, until: DateTime<Utc>) -> String {
     };
     let (reason, aside, option) = match limit.reason.as_deref().filter(|r| !r.is_empty()) {
         None => ("no reason".to_owned(), "", String::new()),
-        Some(r) if wire::view_list::hides(r) => (
-            format!("reason {}", quote(&crate::releases::plain(r))),
-            " (its reason stands above and is not in the line)",
-            String::new(),
-        ),
+        Some(r) if wire::view_list::hides(r) || r.chars().count() > LIMIT_REASON_MAX => {
+            let kept: String = r.chars().take(LIMIT_REASON_MAX).collect();
+            let cut = match kept.len() < r.len() {
+                true => " (cut after 200 characters)",
+                false => "",
+            };
+            let shown = match wire::view_list::hides(&kept) {
+                true => crate::releases::plain(&kept),
+                false => kept,
+            };
+            (
+                format!("reason {}{cut}", quote(&shown)),
+                " (its reason stands above and is not in the line)",
+                String::new(),
+            )
+        }
         Some(r) => (
             format!("reason {}", quote(r)),
             "",
@@ -528,7 +544,7 @@ async fn drain_then<B: Backend>(
             Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned().into()),
             Held::No | Held::Drain => replaces(&shown.limit, Utc::now()).and_then(|line| {
                 say(&line);
-                shown.limit.until.is_some().then_some(shown.limit)
+                (shown.limit.state == LimitState::Ok).then_some(shown.limit)
             }),
         },
     };
