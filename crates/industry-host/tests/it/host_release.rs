@@ -1926,7 +1926,7 @@ mod adapter_hosts {
     fn doctor_shows_a_few_copies_and_no_control_sign_of_their_names() {
         let (d, h, s) = host_at("v2.2.0", true);
         let l = Layout::under(&d);
-        let odd = ".tehas-key.\u{1b}[2J\u{7}\r\nfgithub-app.pem\u{9b}";
+        let odd = ".tehas-key.\u{1b}[2J\u{7}\u{9b}\r\nfgithub-app.pem";
         let _odd = machine_with(&h, true, &[odd]);
         let (_, said) = key_lines(&h, &l, &s, false);
         assert_eq!(said.len(), 1, "{said:?}");
