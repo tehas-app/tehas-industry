@@ -9,6 +9,7 @@ use proptest::sample::select;
 use queue::milestone::Version;
 use queue::{Order, Picked, Pin, State, Unnamed, View, meets, rank};
 
+use crate::rank_before;
 use crate::support::{fixed, v, view};
 
 /// The issues of a made-up factory, and one number it does not have.
@@ -35,6 +36,26 @@ impl Asked {
             &self.paths,
             &self.stalled,
         )
+    }
+
+    /// The same, ranked as it was before a blocker took another's place.
+    fn rank_before(&self) -> Picked {
+        rank_before::rank(
+            &self.order,
+            &self.view,
+            self.lanes,
+            &self.paths,
+            &self.stalled,
+        )
+    }
+
+    /// The same with `state` for the state of each issue, by what it was.
+    fn with_states(mut self, state: impl Fn(&State) -> State) -> Self {
+        let parts = self.view.epics.values_mut().flat_map(|e| &mut e.parts);
+        for i in parts.chain(self.view.loose.values_mut()) {
+            i.state = state(&i.state);
+        }
+        self
     }
 
     /// The running work, said apart from `rank`: by state, by a cycle's
@@ -210,5 +231,15 @@ proptest! {
             };
             prop_assert!(there, "#{} is held by #{}", n, o.with);
         }
+    }
+
+    /// Where nothing waits, the ranking is what it was, to the last hold.
+    #[test]
+    fn an_order_in_which_nothing_waits_is_ranked_as_before(a in asked()) {
+        let a = a.with_states(|s| match s {
+            State::Waits(_) => State::NeedsApproval,
+            s => s.clone(),
+        });
+        prop_assert_eq!(a.rank(), a.rank_before());
     }
 }
