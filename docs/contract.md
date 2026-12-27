@@ -1100,19 +1100,25 @@ generator's `NOT_PUBLIC` as building.
   changing one, opening a pull request, changing its title and text, and
   commenting on it, with the reads these methods make before or after their
   write: of the issue, of the pull request, of the comments of either, and of
-  the pull requests of one head. A label whose name has a slash, a backslash, a
-  `?` or a `#` can be put on and not taken off or changed: its escape breaks
-  the path rules, and the request is `400` with `protocol`. The same holds for
-  a name with a `%` or a `;`, and the request is `403` with `destination`. The
-  person's own account is read as before, whatever the method. Each of these
-  methods has its own calls, by verb, path and the keys of the query. The body
-  of the change of a pull request is one JSON object of `title`, `body` or
-  both, each once and as text. Of any other `POST` or `PATCH` the gateway
-  judges that the body has no content coding and that its kind, where it names
-  one, is JSON, and not what it says. A body that comes with a `GET` or a
-  `DELETE` is not judged and goes on. A request that is none of its method's
-  calls is `403` with `destination`; a path that breaks the path rules and a
-  body that is too large, not whole or late are answered as on every other
+  the pull requests of one head. A label whose name has a slash inside can be
+  put on and taken off, the slash written `%2F` and the name in the one
+  spelling the adapter host writes, and not changed. One whose name has a
+  backslash, a `?` or a `#` can be put on and not taken off or changed. What
+  is refused here breaks the path rules, and the request is `400` with
+  `protocol`. In version 2 an escaped slash is taken in a label's name alone,
+  for `adapter` and `person`: in the request that takes the label off an issue
+  or a pull request of the factory's own project, and in the read of that same
+  path. A name with a `%` or a `;` cannot be taken off or changed either, and
+  the request is `403` with `destination`. The person's own account is read as
+  before, whatever the method. Each of these methods has its own calls, by
+  verb, path and the keys of the query. The body of the change of a pull
+  request is one JSON object of `title`, `body` or both, each once and as
+  text. Of any other `POST` or `PATCH` the gateway judges that the body has no
+  content coding and that its kind, where it names one, is JSON, and not what
+  it says. A body that comes with a `GET` or a `DELETE` is not judged and goes
+  on. A request that is none of its method's calls is `403` with
+  `destination`; a path that breaks the path rules and a body that is too
+  large, not whole or late are answered as on every other
   path. Every other method is `503` with `not-served`, those that ask a stored
   query, a search, a merge or a branch among them. Nothing is sent for any of
   these refusals. The text of a `not-served` says why where the method is on
@@ -1404,25 +1410,28 @@ generator's `NOT_PUBLIC` as building.
   pushed, whatever the tag, and the render fails the instance: neither
   line is written, and nothing falls back to the App key. A factory
   given the four lines is given no App key: `tehas setup` gets no
-  `--app-id` and no `--app-key-file`, no key file is pushed, and the
-  factory's
-  files carry none. Every push that writes the four lines, the push before
-  `tehas update` included, removes both files of an App key an earlier
-  setup can leave, the key it installed, `github-app.pem`, and the copy
-  it was given, `github-app.pem.setup`. If `tehas setup` does not take
-  the new files, the install puts the key, `github-app.pem`, back with
-  the factory's other files, and the copy given to setup stays removed
-  and is not put back; the push before the update keeps nothing aside,
-  as it gives the four lines only to a release that takes them. When
-  the kit's words also list `adapter-upstream-login`, the word of the
-  factory release that loads `TEHAS_BOT_LOGIN` from a pushed file, the
-  block opens to a fifth and last line before `TEHAS_MAX_CYCLES`,
-  `TEHAS_BOT_LOGIN="<slug>[bot]"`, under a comment that names it: the
-  login the gateway's minted tokens act as, `<slug>` the slug of
-  industry's App, the value quoted like the four above and holding
-  letters, digits and single hyphens, up to 39, then `[bot]`. It is
-  written exactly when the four lines are, by `factory create`,
-  `factory upgrade` and the render, and never without them; with
+  `--app-id` and no `--app-key-file`, and no key file is pushed. Every push
+  that writes the four lines, the push before `tehas update` included, removes
+  the App key from the factory's `~/.config/tehas` under both names tehas
+  reads, `github-app.pem` and `adapter-app.pem`, with every copy a setup or a
+  push can leave beside them: `<name>.setup`, `<name>.new`, `.<name>.new`,
+  `.<name>.setup.new` and `.tehas-key.*`. If `tehas setup` does not take the
+  new files, the install puts the key back under each of the two names it had,
+  with the factory's other files, and the copies stay removed and are not put
+  back; the push before the update keeps nothing aside, as it gives the four
+  lines only to a release that takes them. Until setup has taken the new files
+  the previous ones, the key among them, stand in
+  `~/.config/tehas/industry-kept`; a run that is killed leaves that folder,
+  the next create or upgrade that installs stops at it, and only a person
+  removes it. When the kit's words also list `adapter-upstream-login`, the
+  word of the factory release that loads `TEHAS_BOT_LOGIN` from a pushed file,
+  the block opens to a fifth and last line before `TEHAS_MAX_CYCLES`,
+  `TEHAS_BOT_LOGIN="<slug>[bot]"`, under a comment that names it: the login
+  the gateway's minted tokens act as, `<slug>` the slug of industry's App, the
+  value quoted like the four above and holding letters, digits and single
+  hyphens, up to 39, then `[bot]`. It is written exactly when the four lines
+  are, by `factory create`, `factory upgrade` and the render, and never
+  without them; with
   `adapter-upstream` alone the block stays the four lines under their
   own comment, since a release without the newer word refuses a
   settings file that sets it: v2.1.0-beta.3 takes the four and is never
@@ -1951,7 +1960,9 @@ later 2.x release sends it as written here, and a reader accepts it now.
   with: trimmed, at most 200 bytes; empty, over that or not a word, the
   answer is 400. A repeat of the same key by the same person (the same
   account, see "Whose a press is") on the same ticket answers with the first
-  press's `url` and posts nothing more.
+  press's `url` and posts nothing more. So does one that finds the comment on
+  the ticket after the first answer was lost. `url` is empty only for a key
+  that a version before 2.3.1 kept without an address.
   While a press of the key has no end yet, a repeat posts nothing and
   answers 409, already on its way; past the pending window the claim ages
   out and a press may go again. A comment without a `key` presses every
@@ -1967,7 +1978,7 @@ it has a name for the case:
 | 0 | Done |
 | 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails after its drain leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. Where a tehas newer than industry carries is out, the run needs the `--tag` that its refusal names. A drain a person set before the upgrade stays (#1074) |
 | 64 | The command line is not one the usage text names |
-| 75 | Busy: another run holds the lock (`factory archive`, `factory create` and `factory upgrade` of one factory), or the gateway cannot say yet what is to be reconciled (`usage reconcile`). Try again later |
+| 75 | Busy: another run holds the lock (`factory archive`; `factory create`, `upgrade`, `drain` and `undrain` of one factory), or the gateway cannot say yet what is to be reconciled (`usage reconcile`). Try again later |
 | 77 | Refused: not root where root is needed, or a word the gate does not run |
 | 78 | The settings, the secrets or an argument they are read with are missing or malformed, checked before anything is touched |
 
@@ -2124,6 +2135,9 @@ order only ranks its parts; it makes no link. What is frozen:
   It retracts only a link whose newest add was by the App's bot, so a
   person's link stays, and none of an issue's links when its comments
   could not all be read. No setting holds it off (2.0, "Changed in 2.0").
+- A link, or the retraction of one, that the code host refuses is said once and
+  left alone until one of its two tickets changes, for a day at most, or for an
+  hour where the App may not write it.
 
 ## Borderline names
 
@@ -4713,7 +4727,7 @@ keeps it: the `init --units-only` of an upgrade takes
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | Ctrl-C, or SIGTERM to the command, ends the work of `sudo industry factory <command>` (all nine: `create`, `adopt`, `upgrade`, `drain`, `undrain`, `start`, `stop`, `destroy`, `archive`), and the command waits for that end, at most 15 minutes. Before, only the command ended and its work ran on. It says `interrupted: its work is asked to end, ...`, then one line on how that came out, and exits 1: `the run was stopped by a signal before its end`, `the run was asked to end but did not end in order`, `its work is still ending in <unit>` (after a second Ctrl-C or SIGTERM, which ends only the wait) or `its work goes on in <unit>` (it could not be asked to end). Work that ends by itself before it can be asked keeps its own status, and the one line is not said. `create` and `upgrade` begin no further step, and put back or finish what must not stay half done; the other seven are cut where they stand, and the line says so, for `drain` and `stop` with the commands that let the factory go on. SIGHUP, a lost terminal, still ends the command alone. With `--repo` there is no unit: `create` and `upgrade` begin no further step at either signal and exit 1, the others end by the signal as before. The unit has a name now, `industry-factory-<command>-<project>-<pid>.service` | behaviour, exit status, log line | Operators, and scripts that send a signal to a factory command or read its status (tehas-app/tehas-industry#3322) |
-| A second `factory create` or `factory upgrade` of one factory, while either of them works on it, exits 75 and changes nothing: `<project>: another create or upgrade of it runs in <unit>: this one changed nothing`, or `runs, its unit not known (...)` where the first has not named it. An argument it cannot use, settings that do not load and a factory they do not name are refused before that, with 64 or 78 as ever; what is refused later, as a release industry does not support, gives 75 while the first runs. The lock is `/run/industry-factory/<project>.lock`, free when the first ends in any way; no other command takes it. A create or upgrade whose factory comes into the settings only while the command begins may end with 1 and `the settings changed as the command began: run it again`. With `--repo` and a user other than root there is no lock until root has made that file since the last boot. | behaviour, exit status, log line | Operators, and scripts that start creates and upgrades (tehas-app/tehas-industry#3322) |
+| A second `factory create` or `factory upgrade` of one factory, while either of them works on it, exits 75 and changes nothing: `<project>: another create or upgrade of it runs in <unit>: this one changed nothing`, or `runs, its unit not known (...)` where the first has not named it. An argument it cannot use, settings that do not load and a factory they do not name are refused before that, with 64 or 78 as ever; what is refused later, as a release industry does not support, gives 75 while the first runs. The lock is `/run/industry-factory/<project>.lock`, free when the first ends in any way; `factory drain` and `factory undrain` take it too ("What 2.3.1 changes"), and no other command does. A create or upgrade whose factory comes into the settings only while the command begins may end with 1 and `the settings changed as the command began: run it again`. With `--repo` and a user other than root there is no lock until root has made that file since the last boot. | behaviour, exit status, log line | Operators, and scripts that start creates and upgrades (tehas-app/tehas-industry#3322) |
 | `factory create` writes its start and its end to the journal under the tag `industry-factory`, as `drain`, `undrain` and `upgrade` do: `factory create <project>: started`, then `factory create <project>: <its last line>` or `factory create <project>: stopped: <why>` | log line | Operators reading `journalctl -t industry-factory` (tehas-app/tehas-industry#3322) |
 
 ### The chat writes no text on a public repository beside a private one
@@ -4835,7 +4849,7 @@ since they sent people to the chat:
 | A ticket's `chat` holds presses and history alone, and `assistant.on` is always false | field's content | Obeya, and the ticket page |
 | The three sentences above, and the refusal of a withdrawal while the ticket is worked on, which ends "Hold it instead." | words | People |
 | "Add to logbook" takes the text and a key of the press. The same press sent again posts nothing twice and answers as the first did. When no word came of the first press, as when the workshop stopped in the middle of it or the code host's answer was lost, that holds for 30 minutes from it; after that the same press posts the comment again, also when the first one is on the ticket. The answer is the whole view, and once the comment is posted no answer says that it was not | page | The ticket page's own script |
-| A press whose comment got an answer from the code host that does not read: the comment may be there, so the same press sent again within 30 minutes looks for it first and posts it only when it is not. Before, a hold, a close and every other press but a withdrawal wrote its comment again, and a repeat of Obeya's `key` was 409 until its claim aged out | behaviour | People on the ticket page and in Obeya |
+| A press whose comment got an answer from the code host that does not read: the comment may be there, so the same press sent again within 30 minutes looks for it first and posts it only when it is not. One such press is kept for each person and ticket: another of theirs that is half done takes its place, and the first press then writes its comment a second time. Before, a hold, a close and every other press but a withdrawal wrote its comment again, and a repeat of Obeya's `key` was 409 until its claim aged out | behaviour | People on the ticket page and in Obeya |
 | The stream of `/annex/obeya/f/<f>/events` sends no `chat` hint any more. It told a person's page to read their own chat about a ticket again, and nothing can cause it now. The other hints stay | stream hint, removed | Obeya, whose sample `events.sse` never had it |
 | A press, and any other request of a page, its live stream among them, may name its person in the header `x-industry-login`, and the number of their account in `x-industry-account`. When that is not who is signed in, whatever the letters' case of the login, the answer is 409 and nothing is done; where the request names no number, or an empty one, the login alone decides, and a number is refused too where the sign-in has none; that answer carries `x-industry-other-person: true`, and no other answer does, not one that an annex gave with that header either; under `/relay/` it carries `x-industry-relay: refused` as well. A request without the header is taken as before, and a call under `/annex/`, whose person is in the annex's session, is not compared. It is no sign-in, and it goes on to no annex | `header`, added | The Interface's pages |
 | `industry-workshop serve --relay` is still taken and held to its shape, and nothing reads it | behaviour | `industry workshop create`, whose unit names it no more |
@@ -5217,6 +5231,34 @@ before its release, and a later patch is newer.
 | --- | --- | --- |
 | `factory upgrade` and `factory create` to a tehas newer than industry carries, of a factory that does not run it yet, end with 78: `<project>: tehas <tag> is newer than <carried>, the newest release this industry knows; nothing was changed. Industry first, then its factories: run sudo industry upgrade, to a release that knows <tag>, then the same command again`, and after it what goes on without that | refusal, exit status | Operators, and scripts that upgrade a factory without `--tag`: upgrade industry first, or give `--tag <carried>` |
 | `industry settings check` has a line on stderr for each factory whose tag is newer than industry carries. Its exit status is as before | log line | Operators |
+
+### What 2.3.1 changes
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory drain` and `factory undrain`, on the host and through the gate, exit 75 and change nothing while a create or an upgrade of the factory runs: `a create or upgrade of it runs in <unit>, and nothing else changes the factory's drain beside it: this one changed nothing. Run it again once that has ended`. They hold the lock of the creates and upgrades until the drain and its note stand or are gone, and not while they wait after that. A create or an upgrade that meets them then exits 75 with `a drain or undrain of it has just begun: this one changed nothing. Run it again`. With `--repo` and a user other than root they take the lock also where that user may read its file and not write it; a create and an upgrade do not | behaviour, exit status, log line | Operators, and scripts that drain a factory (tehas-app/tehas-industry#3294) |
+| `factory stop`, and a `factory create` that restarts the manager of the factory's user, wait up to ten minutes for a poll of the drained factory and say once `a poll of the factory runs; waiting for it to end`. Past that they exit 1: `a poll of the factory still runs after 10m: nothing was changed, and the factory stays drained; run the same command again`. A cycle that runs refuses both at once, as before | behaviour, log line | Operators, and scripts with a time limit of their own (tehas-app/tehas-industry#3284) |
+| `factory drain` and `factory upgrade` say a limit with an end time that industry did not set before the drain replaces it, that an undrain does not put it back, and the command that sets it again; they say too when the factory cannot read its limit. An upgrade that ends its own drain says once more that the limit is not put back | log line | Operators (tehas-app/tehas-industry#3292) |
+| `factory upgrade` asks again, before its drain, whose key the factory holds, the gateway's check, the release and the token of a way back, where one fails for a cause that passes: up to three times in all for one command, after 30, 60 and 90 s, and says each wait. The factory's own `tehas update --check` on a way back and the plugins' tags by git are asked once. A gateway that is busy is said as `the gateway is busy`, by `factory create` too | behaviour, log line | Operators, and scripts with a time limit of their own |
+| The limit of 0 that the loop sends while the disk guard holds has one of three reasons: `industry: the host's disk is over its hold line`, `industry: the host's disk guard has not reported for over five minutes, see systemctl status industry-disk.timer` and `industry: how full the host's disk is could not be read`. `industry status` says `held by the disk guard` for all three | words | People who read a factory's limit (tehas-app/tehas-industry#3446) |
+| `industry init` keeps `/etc/industry/units-stale` from before it changes a unit until it has restarted the running services, and `industry upgrade` from before it writes the units until it has restarted them. The next `industry init` restarts them where it finds the file. `init --units-only` restarts nothing, has systemd read the units, and leaves a file of another run in place. An older industry does not look at it | file added, behaviour | None known (tehas-app/tehas-industry#3342) |
+| A command that changes a layer of the secrets and takes a value out or puts another in its place says on standard error whose earlier value `<layer>.previous` still holds, until when, and the command that takes that copy away. It says names alone, and for a line with no name to show, that there is one. For `secrets unset` this stands in place of the last line, `... the removed names too unless another change came since ...` | log line | Operators (tehas-app/tehas-industry#3440) |
+| `industry upgrade` exits 1 before it downloads or changes anything where a timer of its check is enabled and does not run: `enabled and not running: <timers>. The check at the end of an upgrade fails on that. Start it with sudo systemctl start <timers>, then run the upgrade again; nothing was changed` | behaviour, exit status, log line | Operators |
+| The check at the end of `industry upgrade` says of the `tehas` command only whether it is industry's, where the release in place is not the checking program's | log line | None known |
+| `industry upgrade` from 2.3 to a release below it stops the workshop before the swap and starts it at its end, also after a failed check. Its check says nothing of who answers people meanwhile, and the line that says that the workshop is stopped names what starts it after a cut. `/var/lib/industry-upgrade/cut` then stands until that release's `workshop create` has ended. It ends with 1 and changes nothing on the host where the workshop's container cannot be asked, or where this release cannot read the settings while the container is there, in the run's Incus project or in the one that `[backend] project` names. It ends with 1, with the older release in place, where the container cannot be asked at the end | behaviour, exit status, log line | Operators, and scripts that run `industry upgrade` |
+| The check of `industry doctor`, `industry init` and `industry upgrade` says that nobody answers people also where the workshop's container is stopped or not there, with `sudo industry workshop create`, which starts or makes it. Its last line is then `the check passed, but for what it says of the workshop above`, and it fails nothing. An upgrade that stopped the workshop itself does not say it | log line | Operators, and monitors that read the check's lines |
+| An Incus that ends a command in a machine that is not running or not there with 255, as 7.8 does, is read like one that ends it with 1, where Incus's own whole line is all that was said. A command in the machine that ends with 255 itself is read as its own answer | behaviour | Operators |
+| `industry doctor` says where the workshop's container runs with no record of a whole run of `industry workshop create` and no run is at work on it, with `sudo industry workshop create`. Where the settings checkout in the container is at another commit than the host's, it names the settings pull before that command. It says nothing of this where another of its lines names that command, on a host with names it is the line on the word that says it, and it fails nothing | log line | Operators, and monitors that read the doctor's lines |
+| `industry doctor` fails for a factory whose new MCP key is installed while its chat in the workshop's container has another or none, with `sudo industry workshop create`; where the container does not tell, it says so and does not fail | message, exit status | Operators |
+| `industry workshop create` applies all again, and starts the workshop again, where a copy of a factory's MCP key in the container is gone or is another key, also where it has applied all before: `the chat of <factory> does not have its factory's MCP key: all is applied again` | behaviour, log line | Operators |
+| `industry doctor` names each file of the App's key on the running machine of a factory of tehas 2.2 or later behind the gateway, in `~/.config/tehas` and in its `industry-kept`, by its path and never its content, and exits 1; it does so too when it cannot list the folder. Of the copies `.tehas-key.*` in a folder it names three and says how many more there are. The check of `industry init` and `industry upgrade` fails for `github-app.pem` in `~/.config/tehas` alone, where it is a file and no link, and says the others | log line, exit status | Operators, and monitors that read the check's and the doctor's lines |
+| Two equal presses of one person at once on `act` or `withdraw` from Obeya: the second is 409, `That press is being finished by another one. Nothing is posted twice.` | status | Obeya (tehas-app/tehas-industry#3298) |
+| A comment or a "To the top" no longer ends a press of the same person that is half done: the same press again finishes it, within 30 minutes of the first | behaviour | People on the ticket page and in Obeya (tehas-app/tehas-industry#3298) |
+| The gateway takes the label off whose name has a slash inside, for `adapter` and `person` in version 2; it answered `400` with `protocol` | behaviour | Factories behind the gateway (tehas-app/tehas-factory#5752) |
+| `industry om intake` writes a draft again only once a write whose answer was lost can no longer land: 120 s and then the settle time that the adapter's entry names, 60 s for GitHub's. Until then it says until when it waits and exits 1. It looks for an elevation among the comments of its issue before it writes one again | behaviour, exit status, log line | Operators, and scripts that run `om intake` |
+| Millwright goes by a comment of its own account or of the factory's bot only in the words that account wrote. Where another account may have edited one that says how an issue stopped, or that it was started, millwright starts nothing on that issue by itself; it may ask a person, and a person's `tehas:ready` starts it | behaviour | People on an issue that waits |
+
+No `factory-api` item and no name of the surface changes.
 
 ## Contract changes by date
 
