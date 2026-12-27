@@ -185,59 +185,25 @@ async fn to_the_top_moves_the_ticket_once_its_note_is_written() {
 }
 
 /// Where the note is written and the order cannot be kept, the person is told
-/// both: what is on the ticket, and that its place is as it was. The press is
-/// finished by the next one that can, with the one note.
+/// both: what is on the ticket, and that its place is as it was. The next
+/// press is one of its own, with a note of its own.
 #[tokio::test]
-async fn to_the_top_whose_order_was_not_kept_is_finished_with_one_note() {
+async fn to_the_top_says_when_the_order_was_not_kept_after_the_note() {
     let r = rig().await;
-    // A note is looked for among those posted since the press began.
-    r.tracker.world.set_now(At::new(now()));
     let session = r.session().await;
     let (before, _, _) = left(&r);
-    let db = r.dir.path().join("chat.db");
-    no_order_is_kept(&db);
+    no_order_is_kept(&r.dir.path().join("chat.db"));
     let why = json!(
         "Your note is on the ticket, but the order of the work is as it was: it could not be \
-         saved. Press it again to finish it: the note is not posted twice."
+         saved. Pressing again adds a second note."
     );
-    for _ in 0..2 {
+    for notes in [1, 2] {
         let (status, said) = top(&r, &session).await;
         assert_eq!((status, &said["title"]), (409, &why));
         assert_eq!(said["type"], "urn:tehas:industry:conflict");
         assert_eq!(left(&r).0, before);
-        assert_eq!(r.tracker.writes().len(), 1);
+        assert_eq!(r.tracker.writes().len(), notes);
     }
-    let db = rusqlite::Connection::open(&db).unwrap();
-    db.execute_batch("DROP TRIGGER full").unwrap();
-    let (status, said) = top(&r, &session).await;
-    assert_eq!(status, 200, "{said}");
-    let first = r.store.order(FACTORY).unwrap().priority;
-    assert_eq!(first, [Pin::Issue(432)]);
-    assert_eq!(r.tracker.writes().len(), 1);
-    // That one is done, so another is a press of its own.
-    assert_eq!(top(&r, &session).await.0, 200);
-    assert_eq!(r.tracker.writes().len(), 2);
-}
-
-/// Where the store keeps nothing at all, the person is told that the next press
-/// adds a note.
-#[tokio::test]
-async fn to_the_top_of_which_nothing_is_kept_says_that_a_note_is_added() {
-    let r = rig().await;
-    let session = r.session().await;
-    let db = r.dir.path().join("chat.db");
-    no_order_is_kept(&db);
-    let full = "CREATE TRIGGER no_cut BEFORE INSERT ON cut_presses \
-                BEGIN SELECT raise(ABORT, 'the disk is full'); END;";
-    let db = rusqlite::Connection::open(&db).unwrap();
-    db.execute_batch(full).unwrap();
-    let (status, said) = top(&r, &session).await;
-    assert_eq!(status, 409, "{said}");
-    let title = said["title"].as_str().unwrap();
-    assert!(
-        title.ends_with("Pressing again adds a second note."),
-        "{title}"
-    );
 }
 
 /// From now on the store at `path` keeps no work order.

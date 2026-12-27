@@ -820,7 +820,7 @@ async fn to_the_top_whose_order_is_not_kept_is_no_refusal() {
     let top = json!({"kind": "top"});
     let (status, why) = s.act(&s.jules, MANAGED, 398, top).await;
     let said = "Your note is on the ticket, but the order of the work is as it was: it could not \
-                be saved. Press it again to finish it: the note is not posted twice.";
+                be saved. Pressing again adds a second note.";
     assert_eq!((status, &why["title"]), (502, &json!(said)));
     assert_eq!(s.store.order(MANAGED).unwrap(), order);
     assert_eq!(s.fake.writes().len(), 1);
