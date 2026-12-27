@@ -5325,6 +5325,30 @@ mod rows {
         assert_eq!(shows(&f), [line("acme-web"), line("acme-api")]);
     }
 
+    /// The row of `repo` is gone whole: its `pin` from the gateway's file, and
+    /// its host, unit, certificate and sockets from the container.
+    fn is_gone(w: &World, f: &Fake, repo: &str, pin: &str) {
+        let file = String::from_utf8(bytes(w)).unwrap();
+        assert!(!file.contains(pin), "the pin was kept");
+        let gone = id(repo);
+        let inside = f.input_of("put workshop:/etc/industry/adapter/rows.json ");
+        assert!(!inside.unwrap().contains(&gone));
+        let down = format!("systemctl disable --now industry-adapter@{gone}.service");
+        assert_eq!(told(f), [down]);
+        let ran = f.ran();
+        let rows = "rm -rf -- /etc/systemd/system/industry-adapter@";
+        let clear = ran.iter().find(|l| l.contains(rows));
+        for path in [
+            format!("/etc/systemd/system/industry-adapter@{gone}.service"),
+            format!("/etc/industry/adapter/{gone}"),
+            format!("/var/lib/tehas/{gone}"),
+            format!("/etc/tehas/instances/{gone}"),
+        ] {
+            let held = |l: &String| l.split(' ').any(|word| word == path);
+            assert!(clear.is_some_and(held), "{path}: {ran:#?}");
+        }
+    }
+
     /// A row whose setting is gone goes whole: a factory taken out of
     /// `[workshop] factories` has its pin taken from the gateway's file, and
     /// its host, unit, certificate and sockets from the container.
@@ -5342,25 +5366,7 @@ mod rows {
         let f = next(&before, &w);
         run(&f, &w).unwrap();
         assert_eq!(repositories(&w), [WEB, SETTINGS]);
-        let file = String::from_utf8(bytes(&w)).unwrap();
-        assert!(!file.contains(&pin('e')), "the pin was kept");
-        let gone = id(API);
-        let inside = f.input_of("put workshop:/etc/industry/adapter/rows.json ");
-        assert!(!inside.unwrap().contains(&gone));
-        let down = format!("systemctl disable --now industry-adapter@{gone}.service");
-        assert_eq!(told(&f), [down]);
-        let ran = f.ran();
-        let rows = "rm -rf -- /etc/systemd/system/industry-adapter@";
-        let clear = ran.iter().find(|l| l.contains(rows));
-        for path in [
-            format!("/etc/systemd/system/industry-adapter@{gone}.service"),
-            format!("/etc/industry/adapter/{gone}"),
-            format!("/var/lib/tehas/{gone}"),
-            format!("/etc/tehas/instances/{gone}"),
-        ] {
-            let held = |l: &String| l.split(' ').any(|word| word == path);
-            assert!(clear.is_some_and(held), "{path}: {ran:#?}");
-        }
+        is_gone(&w, &f, API, &pin('e'));
     }
 
     pub(super) const BACKLOG: &str = "acme/backlog";
@@ -5427,25 +5433,7 @@ mod rows {
         let f = answers(next(&before, &w));
         run(&f, &w).unwrap();
         assert_eq!(repositories(&w), [WEB, API, SETTINGS, PARTS]);
-        let file = String::from_utf8(bytes(&w)).unwrap();
-        assert!(!file.contains(&pin('1')), "the pin was kept");
-        let gone = id(BACKLOG);
-        let inside = f.input_of("put workshop:/etc/industry/adapter/rows.json ");
-        assert!(!inside.unwrap().contains(&gone));
-        let down = format!("systemctl disable --now industry-adapter@{gone}.service");
-        assert_eq!(told(&f), [down]);
-        let ran = f.ran();
-        let rows = "rm -rf -- /etc/systemd/system/industry-adapter@";
-        let clear = ran.iter().find(|l| l.contains(rows));
-        for path in [
-            format!("/etc/systemd/system/industry-adapter@{gone}.service"),
-            format!("/etc/industry/adapter/{gone}"),
-            format!("/var/lib/tehas/{gone}"),
-            format!("/etc/tehas/instances/{gone}"),
-        ] {
-            let held = |l: &String| l.split(' ').any(|word| word == path);
-            assert!(clear.is_some_and(held), "{path}: {ran:#?}");
-        }
+        is_gone(&w, &f, BACKLOG, &pin('1'));
     }
 
     /// A value the verbs refuse names nothing, and the create says which
