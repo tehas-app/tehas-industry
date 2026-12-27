@@ -58,9 +58,9 @@ pub use program::{
     AILS_SH, ANSWERS_SH, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers, PAST_PROXY_SH,
     PROGRAM, PROGRAM_USER, PastProxy, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH,
     annexes_led_past, annexes_unheard, annexes_unreached, came_past_the_proxy, nobody_answers,
-    people_wait, program_down_command, program_down_sh, program_is_out_sh, program_out,
-    program_units, program_waits_sh, quoted, say_holds, sockets_not_open, switch_down_sh,
-    workshop_is_down,
+    out_to_the_disk, people_wait, program_down_command, program_down_sh, program_is_out_sh,
+    program_out, program_units, program_waits_sh, quoted, say_holds, sockets_not_open,
+    switch_down_sh, workshop_is_down,
 };
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};

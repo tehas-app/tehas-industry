@@ -5,6 +5,8 @@
 //! programs and skills and restarts the workshop. It never touches a factory.
 //! On the way back to a release before the adapter hosts, it stops and
 //! disables them, once that release has taken the host and the container.
+//! On the way back to one before the workshop's sockets, it takes them out of
+//! the container before that release's first program is in place.
 
 use std::io;
 use std::path::Path;
@@ -22,7 +24,7 @@ use provision::create::{Runner, Step, run_steps};
 use provision::layout::{ENABLE, Layout};
 use provision::{MachineState, Target};
 use service_containers::workshop::{
-    Alone, Stop, program_down_command, program_out, say_holds, workshop_is_down,
+    Alone, Stop, out_to_the_disk, program_down_command, program_out, say_holds, workshop_is_down,
 };
 
 /// The programs every release has had, there on any host `init` set up.
@@ -657,6 +659,23 @@ pub fn run<R: HostRunner>(
                 dir.display()
             ));
         }
+    }
+    // That release's program would finish the upgrade, and it leaves the
+    // workshop's sockets, on which its own workshop never starts. Taking them
+    // out here first is no cure: where it then fails, this release cannot start
+    // the workshop on these settings either.
+    if let Err(e) = &loaded
+        && older
+        && leaves_the_sockets(current, &tag)?
+        && !service_containers::workshop::has_container(r).is_ok_and(|there| !there)
+    {
+        return Err(format!(
+            "v{current} cannot read the settings in {}, so it cannot take out of the workshop's \
+             container what {tag} does not know: correct them so that both read them, merge \
+             that, wait for the settings pull (systemctl status industry-pull.service), then \
+             run the upgrade again; nothing was changed\n{e}",
+            dir.display()
+        ));
     }
     // Said and no more: most hosts that ran such a release have a folder of
     // this kind, and a stop for each would hold the way back up on all of
@@ -1468,6 +1487,17 @@ fn finish<R: HostRunner>(
         service_containers::nftables_first(r, say)
             .map_err(|e| format!("{e}; this run changed nothing on the host"))?;
     }
+    // Once a program of the older release is in place, a cut leaves the rest to
+    // it, so what it does not know goes before.
+    let out_first = s.workshop.is_some()
+        && older
+        && leaves_the_sockets(current, tag)?
+        && service_containers::workshop::has_container(r).map_err(|e| {
+            format!(
+                "cannot tell whether the workshop's container is here: {e}; this run changed \
+                 nothing on the host"
+            )
+        })?;
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten, the old names of the app's secrets first.
     old_secret_names(r, l, tag, say)?;
@@ -1536,12 +1566,25 @@ fn finish<R: HostRunner>(
             let (tag, from) = (tag.to_owned(), before.clone());
             record(l, &Cut { tag, from, sum })
         })
+        .and_then(|()| match out_first {
+            true => sockets_out(r, s, say),
+            false => Ok(()),
+        })
         .and_then(|()| run_steps(r, &put, say));
+    let stopped = match out_first {
+        true => "\nthe workshop is stopped until the upgrade has gone through",
+        false => "",
+    };
     if let Err(e) = swapped {
         // Halfway is worse than either release: the old ones go back.
-        restore(r, l, &kept, &added, installer.as_ref(), say)?;
+        restore(r, l, &kept, &added, installer.as_ref(), say)
+            .map_err(|again| format!("{again}{stopped}"))?;
         whole(l, say);
-        return Err(format!("{e}; v{before} is back in place"));
+        let mut failed = format!("{e}; v{before} is back in place");
+        if out_first {
+            failed.push_str(&started_again(r, l, s, dir, &mut alone, say));
+        }
+        return Err(failed);
     }
     let mut enabled = Vec::new();
     // The release this program is of.
@@ -1578,9 +1621,13 @@ fn finish<R: HostRunner>(
                     &["-rf".to_owned(), format!("{}.prev", i.installed.display())],
                 );
             }
-            whole(l, say);
+            // With the workshop stopped the upgrade is not whole yet: cut from
+            // here on, the record has the doctor name it until its create ran.
+            if !out_first {
+                whole(l, say);
+                take_away_left_out(r, l, tag, &out, say);
+            }
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
-            take_away_left_out(r, l, tag, &out, say);
             say(&format!("upgraded to {tag}"));
             if fetched.is_empty() {
                 if !skill_repos::installed(&l.skills()).is_empty() {
@@ -1616,20 +1663,17 @@ fn finish<R: HostRunner>(
             // so the words here claim only that it did not report taking
             // the new release; a create run once the unit is gone settles
             // it either way, as it is safe to repeat.
-            let brought = workshop(r, l, s, dir, older, &mut alone, say).map_err(|e| {
-                // Taking the program away stops the workshop, here or in the
-                // release's own create, and only that create starts it again.
-                let down = if workshop_is_down(r) {
-                    "; the workshop is stopped until then"
-                } else {
-                    ""
-                };
+            let take_out = older && !out_first;
+            let brought = workshop(r, l, s, dir, take_out, &mut alone, say).map_err(|e| {
                 format!(
-                    "upgraded to {tag}, but the workshop's container did not report taking it: \
-                     {e}\nif {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` \
-                     it first; then sudo industry workshop create brings it up to date again{down}"
+                    "upgraded to {tag}, but the workshop's container did not report taking it: {}",
+                    not_brought(r, &e)
                 )
             });
+            if out_first {
+                whole(l, say);
+                take_away_left_out(r, l, tag, &out, say);
+            }
             let mut failed = Vec::new();
             if !left.is_empty() {
                 failed.push(hosts_left(tag, current, &left));
@@ -1706,7 +1750,7 @@ fn finish<R: HostRunner>(
             }
             say(&format!("{tag} failed its check; putting v{before} back"));
             restore(r, l, &kept, &added, installer.as_ref(), say)
-                .map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
+                .map_err(|e| format!("{failed}\nand putting it back: {e}{stopped}"))?;
             whole(l, say);
             // What the new release turned on goes off again: the old program
             // may not have what those units run.
@@ -1724,8 +1768,13 @@ fn finish<R: HostRunner>(
             let _ = run_steps(r, &off, say);
             // Whether the host came back on the old release decides what a
             // person does next, so a second failure is said with the first.
-            match settle(r, l, s, is_own(&before), None, say) {
-                Ok(()) => Err(failed),
+            let settled = settle(r, l, s, is_own(&before), None, say);
+            let shop = match out_first {
+                true => started_again(r, l, s, dir, &mut alone, say),
+                false => String::new(),
+            };
+            match settled {
+                Ok(()) => Err(format!("{failed}{shop}")),
                 Err(again) if back == Rollback::CannotRead => Err(format!(
                     "{failed}\nv{before} is back in place, but its units did not come back:\n\
                      {again}\nv{before} cannot read the settings in {}, which only {tag} \
@@ -1736,7 +1785,7 @@ fn finish<R: HostRunner>(
                 )),
                 Err(again) => Err(format!(
                     "{failed}\nv{before} is back in place, but its units did not come back:\n\
-                     {again}\nrun industry doctor"
+                     {again}\nrun industry doctor{shop}"
                 )),
             }
         }
@@ -2046,6 +2095,87 @@ fn leaves_the_adapter_hosts(current: &str, tag: &str) -> Result<bool, String> {
         && version(tag)?.version < ADAPTER_HOSTS_SINCE)
 }
 
+/// The release line from which the workshop is handed its sockets, and its
+/// `create` takes away what it finds of another release's.
+const SOCKETS_SINCE: queue::milestone::Version = queue::milestone::Version {
+    major: 2,
+    minor: 3,
+    patch: 0,
+};
+
+/// Whether a move from `current`, this program's version, to `tag` leaves
+/// behind the workshop's sockets, which the program of `tag` does not know.
+fn leaves_the_sockets(current: &str, tag: &str) -> Result<bool, String> {
+    Ok(version(current)?.version >= SOCKETS_SINCE && version(tag)?.version < SOCKETS_SINCE)
+}
+
+/// What an older release's own create does not know, taken out of the
+/// workshop's container. The holds are said while their users' programs are
+/// there. The workshop is left stopped.
+fn chat_out<R: Runner>(
+    r: &R,
+    s: &settings::Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let of_the_chat = s.workshop.iter().flat_map(|w| &w.factories);
+    let factories: Vec<String> = of_the_chat.cloned().collect();
+    say_holds(r, &factories, say)?;
+    run_steps(r, &program_out()?, say)
+}
+
+/// [`chat_out`] before the swap, and on the disk before a program of the older
+/// release is: a host that loses its power has not the one without the other.
+fn sockets_out<R: Runner>(
+    r: &R,
+    s: &settings::Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    chat_out(r, s, say)?;
+    run_steps(r, &[out_to_the_disk()?], say)?;
+    say(
+        "the workshop is stopped until the end of this upgrade, which starts it: run no \
+         industry workshop create meanwhile",
+    );
+    Ok(())
+}
+
+/// The workshop that [`sockets_out`] stopped, brought up by the program put
+/// back. Empty once it is, else the words for a person.
+fn started_again<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &settings::Settings,
+    dir: &Path,
+    alone: &mut Option<Alone>,
+    say: &mut impl FnMut(&str),
+) -> String {
+    let e = match workshop(r, l, s, dir, false, alone, say) {
+        Ok(Brought::Taken) => return String::new(),
+        Ok(Brought::NotThere) => "its container is not here any more".to_owned(),
+        Ok(Brought::Untold(e)) | Err(e) => e,
+    };
+    format!(
+        "\nthe workshop was stopped for the upgrade and did not report starting again: {}",
+        not_brought(r, &e)
+    )
+}
+
+/// `e`, for which the workshop's container was not brought up to date, and what
+/// a person does then.
+fn not_brought<R: Runner>(r: &R, e: &str) -> String {
+    // Taking the program away stops the workshop, here or in the release's own
+    // create, and only that create starts it again.
+    let down = if workshop_is_down(r) {
+        "; the workshop is stopped until then"
+    } else {
+        ""
+    };
+    format!(
+        "{e}\nif {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
+         then sudo industry workshop create brings it up to date again{down}"
+    )
+}
+
 /// When a command for a person's own hands may run: it takes no lock.
 const BY_HAND: &str = "while no industry workshop create, upgrade, annex apply or secrets unset \
      runs";
@@ -2135,13 +2265,14 @@ pub(crate) fn in_container_as<R: Runner>(r: &R, command: &str) -> String {
 /// upgrade makes nothing new. `alone` is this run's hold of the container. It is
 /// let go when that step begins, which waits for its turn and takes it for
 /// itself, where the release does so ([`takes_turns`]); else this run holds it
-/// until that step has ended.
+/// until that step has ended. `take_out` says that an older release is in
+/// place and what its create does not know still stands in the container.
 fn workshop<R: Runner>(
     r: &R,
     l: &Layout,
     current: &settings::Settings,
     dir: &Path,
-    older: bool,
+    take_out: bool,
     alone: &mut Option<Alone>,
     say: &mut impl FnMut(&str),
 ) -> Result<Brought, String> {
@@ -2162,19 +2293,11 @@ fn workshop<R: Runner>(
             return Ok(Brought::Untold(e.to_string()));
         }
     }
-    if older {
-        // Its own create knows nothing of what this release makes for the
-        // program and for each factory, so nothing of that may stand when it
-        // runs. The holds are said while their users' programs are there.
-        let of_the_chat = current.workshop.iter().flat_map(|w| &w.factories);
-        let factories: Vec<String> = of_the_chat.cloned().collect();
-        say_holds(r, &factories, say)
-            .and_then(|()| program_out())
-            .and_then(|steps| run_steps(r, &steps, say))
-            .map_err(|e| {
-                let run = in_container_as(r, &program_down_command());
-                format!("{e}\nfirst see that the container runs, then, {BY_HAND}, run {run}")
-            })?;
+    if take_out {
+        chat_out(r, current, say).map_err(|e| {
+            let run = in_container_as(r, &program_down_command());
+            format!("{e}\nfirst see that the container runs, then, {BY_HAND}, run {run}")
+        })?;
     }
     let layer = l
         .credstore()
