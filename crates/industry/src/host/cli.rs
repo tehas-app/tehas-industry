@@ -1622,6 +1622,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::annex_example::annex_settings;
     use std::cell::RefCell;
 
     thread_local! {
@@ -2135,7 +2136,7 @@ mod tests {
     ) -> (Option<ExitCode>, Vec<String>) {
         let root = testing::TestDir::new("industry-check-plugin");
         let l = Layout::under(&root);
-        let given = annex_settings(&root, plugins);
+        let given = annex_settings(root.join("given"), plugins);
         let at = l.annex_releases(settings::view::annex::NAME).join("v1.1.0");
         std::fs::create_dir_all(&at).unwrap();
         let kept: Vec<String> = embedded
@@ -2170,47 +2171,6 @@ mod tests {
         let code = check_rewritten(&given, &dir, Some(&secrets), SERVED_BY);
         HOST.with(|h| *h.borrow_mut() = None);
         (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
-    }
-
-    /// The example's settings under `root`, with Obeya registered and one
-    /// `[[plugin]]` entry per name of `plugins`.
-    fn annex_settings(root: &Path, plugins: &[&str]) -> PathBuf {
-        use testing::copy_tree as copy;
-        let given = root.join("given");
-        copy(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
-            &given,
-        );
-        // The example names the gateway's listener certificate at a host path
-        // no test host has: the copy carries one that reads beside it.
-        testing::give_example_listener_cert(&given, settings::adapter_cert_set);
-        let toml = given.join(std::path::Path::new("industry").with_extension("toml"));
-        let text = std::fs::read_to_string(&toml).unwrap().replace(
-            "\nservers = []\n",
-            "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
-        );
-        let mut text = format!(
-            "{text}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
-             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
-             annexes = [\"obeya\"]\n\
-             \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
-             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             \n[annex.obeya.release]\ntag = \"v1.1.0\"\nkey = \"obeya-minisign.pub\"\n"
-        );
-        for (i, name) in plugins.iter().enumerate() {
-            text.push_str(&format!(
-                "\n[[plugin]]\nname = \"{name}\"\nrepo = \"https://plugins.example.org/example-org/tehas-plugin-{name}\"\ncommit = \"{commit}\"\nceiling = \"view\"\n",
-                commit = format!("{:02x}", i).repeat(20),
-            ));
-        }
-        std::fs::write(&toml, text).unwrap();
-        std::fs::write(given.join("obeya-minisign.pub"), "a key\n").unwrap();
-        std::fs::write(
-            given.join("factories/acme-web/millwright.env"),
-            "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
-        )
-        .unwrap();
-        given
     }
 
     /// The settings check refuses a `[[plugin]]` entry naming a plugin the
@@ -2258,7 +2218,7 @@ mod tests {
     #[test]
     fn annexes_that_nobody_would_reach_are_said_where_the_program_serves() {
         let root = testing::TestDir::new("industry-check-unreached");
-        let given = annex_settings(&root, &[]);
+        let given = annex_settings(root.join("given"), &[]);
         let loaded = provision::layout::load_settings(&Layout::under(&root), &given);
         let s = loaded.unwrap().settings;
         assert_eq!(annexes_unreached(ServedBy::Program, &s), None);
@@ -2298,7 +2258,7 @@ mod tests {
             (ServedBy::Workshop, 0, "the settings are good"),
         ] {
             let root = testing::TestDir::new("industry-check-reach");
-            let given = annex_settings(&root, &[]);
+            let given = annex_settings(root.join("given"), &[]);
             let toml = given.join(Path::new("industry").with_extension("toml"));
             let text = std::fs::read_to_string(&toml).unwrap();
             let text = text.replace("listen = \"192.0.2.1:8480\"", "listen = \"127.0.0.1:8480\"");
@@ -2329,7 +2289,7 @@ mod tests {
     #[test]
     fn senders_that_nobody_would_reach_are_said_too() {
         let root = testing::TestDir::new("industry-check-senders");
-        let given = annex_settings(&root, &[]);
+        let given = annex_settings(root.join("given"), &[]);
         let toml = given.join(Path::new("industry").with_extension("toml"));
         let text = std::fs::read_to_string(&toml).unwrap();
         let (text, _) = text.split_once("\n[annex.obeya]").unwrap();

@@ -3132,8 +3132,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
 /// path before anything else. A command that loaded the checkout itself
 /// would find no industry.toml there and say so instead.
 #[cfg(test)]
+mod annex_example;
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::annex_example::annex_settings;
     use std::cell::RefCell;
 
     thread_local! {
@@ -3644,7 +3647,7 @@ mod tests {
     /// they ask for, in the shared layer but for `own`, which is in millwright's.
     fn keyed_host(root: &Path, own: &str) -> (provision::layout::Layout, Keystore) {
         let l = provision::layout::Layout::under(root);
-        annex_settings(&l.settings(), &[]);
+        annex_settings(l.settings(), &[]);
         let key = l.settings().join("obeya-minisign.pub");
         std::fs::write(key, industry_host::PUBLIC_KEY).unwrap();
         let answers = provision::layout::Answers {
@@ -3807,7 +3810,7 @@ mod tests {
     fn annex_apply_goes_by_the_annexes_of_when_it_has_the_container() {
         let root = testing::TestDir::new("industry-annexes-now");
         let l = provision::layout::Layout::under(&root);
-        annex_settings(&l.settings(), &[]);
+        annex_settings(l.settings(), &[]);
         let toml = l
             .settings()
             .join(Path::new("industry").with_extension("toml"));
@@ -4027,46 +4030,6 @@ mod tests {
     #[test]
     fn the_loop_loads_the_settings_as_root() {
         refused(|repo, other| block_on(run_loop(repo, other, None, true)));
-    }
-
-    /// The example settings copied into `repo`, Obeya registered on
-    /// acme-web with `PINNED` as its pin's table, and one `[[plugin]]`
-    /// entry per name of `plugins` (#2527 A3).
-    fn annex_settings(repo: &Path, plugins: &[&str]) {
-        use testing::copy_tree as copy;
-        copy(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
-            repo,
-        );
-        // The example names the gateway's listener certificate at a host path
-        // no test host has: the copy carries one that reads beside it.
-        testing::give_example_listener_cert(repo, settings::adapter_cert_set);
-        let toml = repo.join(std::path::Path::new("industry").with_extension("toml"));
-        let text = std::fs::read_to_string(&toml).unwrap().replace(
-            "\nservers = []\n",
-            "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
-        );
-        let mut text = format!(
-            "{text}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
-             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
-             annexes = [\"obeya\"]\n\
-             \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
-             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             \n[annex.obeya.release]\ntag = \"v1.1.0\"\nkey = \"obeya-minisign.pub\"\n"
-        );
-        for (i, name) in plugins.iter().enumerate() {
-            text.push_str(&format!(
-                "\n[[plugin]]\nname = \"{name}\"\nrepo = \"https://plugins.example.org/example-org/tehas-plugin-{name}\"\ncommit = \"{commit}\"\nceiling = \"view\"\n",
-                commit = format!("{:02x}", i).repeat(20),
-            ));
-        }
-        std::fs::write(&toml, text).unwrap();
-        std::fs::write(repo.join("obeya-minisign.pub"), "a key\n").unwrap();
-        std::fs::write(
-            repo.join("factories/acme-web/millwright.env"),
-            "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
-        )
-        .unwrap();
     }
 
     /// The kept set of the pinned tag under `l`, vouching for `plugins`,
