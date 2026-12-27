@@ -1977,7 +1977,7 @@ impl Served {
     /// one socket: past the bound a connection is closed on sight, so no
     /// caller makes threads on the host without end (10.5).
     pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
-        Served::start_making(dir, move |_: &Desk| site.clone(), None, None)
+        Served::start_making(dir, move |_: &Desk| site.clone(), None)
     }
 
     /// As [`Served::start`], each connection answered from the site
@@ -1988,20 +1988,7 @@ impl Served {
         dir: &Path,
         make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
     ) -> io::Result<Served> {
-        Served::start_making(dir, make, None, None)
-    }
-
-    /// As [`Served::start`], with the host's minter for the mint port:
-    /// every socket answers a mint call as `minter` answers it, where
-    /// [`Served::start`] leaves the port with its no-upstream refusal.
-    /// The law that runs a program's ask of the token command over the
-    /// port gives its fake minter here (tehas-app/tehas-factory#5237).
-    pub fn start_minting(
-        dir: &Path,
-        site: Arc<dyn p::Site>,
-        minter: Arc<dyn crate::credential::Minter>,
-    ) -> io::Result<Served> {
-        Served::start_making(dir, move |_: &Desk| site.clone(), Some(minter), None)
+        Served::start_making(dir, make, None)
     }
 
     /// As [`Served::start_with`], with `credential` answering the
@@ -2014,22 +2001,20 @@ impl Served {
         make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
         credential: Arc<dyn crate::credential::CredentialHost>,
     ) -> io::Result<Served> {
-        Served::start_making(dir, make, None, Some(credential))
+        Served::start_making(dir, make, Some(credential))
     }
 
     fn start_making(
         dir: &Path,
         make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
-        mint: Option<Arc<dyn crate::credential::Minter>>,
         credential: Option<Arc<dyn crate::credential::CredentialHost>>,
     ) -> io::Result<Served> {
         let make: Arc<Make> = Arc::new(make);
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
             let make = make.clone();
-            let mint = mint.clone();
             let credential = credential.clone();
             let live = Arc::new(AtomicUsize::new(0));
-            std::thread::spawn(move || accept(&listener, socket, &make, mint, credential, live));
+            std::thread::spawn(move || accept(&listener, socket, &make, credential, live));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
@@ -2179,7 +2164,6 @@ fn accept(
     listener: &UnixListener,
     socket: Socket,
     make: &Arc<Make>,
-    mint: Option<Arc<dyn crate::credential::Minter>>,
     given: Option<Arc<dyn crate::credential::CredentialHost>>,
     live: Arc<AtomicUsize>,
 ) {
@@ -2193,7 +2177,6 @@ fn accept(
                     continue;
                 }
                 let make = make.clone();
-                let mint = mint.clone();
                 let given = given.clone();
                 let live = live.clone();
                 std::thread::spawn(move || {
@@ -2214,14 +2197,7 @@ fn accept(
                     let credential: Option<
                         &dyn crate::credential::CredentialHost,
                     > = given.as_deref();
-                    answer_credentials(
-                        stream,
-                        socket,
-                        site.as_ref(),
-                        &desk,
-                        mint.as_deref(),
-                        credential,
-                    );
+                    answer_credentials(stream, socket, site.as_ref(), &desk, None, credential);
                     // The thread is the connection: when it ends, one
                     // place frees up on this socket.
                     live.fetch_sub(1, Ordering::Relaxed);

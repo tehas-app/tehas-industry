@@ -798,7 +798,7 @@ pub async fn run(
 
 /// The body file's text, or `None` when it does not read. Bytes that are not
 /// UTF-8 are replaced, and still checked for a token or key.
-fn read_body(path: &Path) -> Option<String> {
+pub(crate) fn read_body(path: &Path) -> Option<String> {
     std::fs::read(path)
         .ok()
         .map(|b| String::from_utf8_lossy(&b).into_owned())

@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "2.3.0-rc.1"
+version = "2.3.0-rc.2"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -28,7 +28,6 @@ service-containers = { path = "../service-containers" }
 # setup, bootstrap and the factory commands' list, which host::cli runs.
 industry-host = { path = "../industry-host" }
 chrono.workspace = true
-futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
@@ -55,6 +54,7 @@ nix.workspace = true
 [dev-dependencies]
 # A test app's key, as the base64 of its .pem, in a factory's layer.
 base64.workspace = true
+futures-util.workspace = true
 # The test host: each fake site served on the sockets of its row, with a
 # rows file naming it (the om tests drive intake over real sockets).
 port-site = { path = "../port-site", features = ["testing"] }

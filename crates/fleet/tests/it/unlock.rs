@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::common::host_under;
 use fleet::Seconds;
 use fleet::approval::{self, Key, Refused, TICKET_LIFE, Ticket};
 use fleet::rollout::{self, HELD, Holder, LOCK, Locked};
@@ -14,12 +15,6 @@ use testing::TestDir;
 
 const PLAN: &[u8] = br#"{"format":1,"industry":"tehas","settings":"","release":{"from":"","to":""},"factories":[]}"#;
 const SHOWN: Seconds = 1_794_000_000;
-
-fn host(dir: &Path) -> Layout {
-    let l = Layout::under(dir);
-    std::fs::create_dir_all(l.fleet()).unwrap();
-    l
-}
 
 fn key() -> Key {
     Key::from_bytes(&[3; 32]).unwrap()
@@ -113,7 +108,7 @@ fn every_other_form_is_refused() {
 #[test]
 fn unlock_voids_the_ticket_and_leaves_a_live_holder_running() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let t = approved(&l);
     assert_eq!(holds(&l, &t, SHOWN + 1), Ok(()));
     let held = rollout::take(&l, &holder(4242)).unwrap();
@@ -148,7 +143,7 @@ fn unlock_voids_the_ticket_and_leaves_a_live_holder_running() {
 #[test]
 fn force_never_takes_a_lock_a_live_process_holds() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let t = approved(&l);
     let _held = rollout::take(&l, &holder(4242)).unwrap();
     let before = std::fs::read(l.fleet().join(LOCK)).unwrap();
@@ -168,7 +163,7 @@ fn force_never_takes_a_lock_a_live_process_holds() {
 #[test]
 fn force_clears_what_a_run_that_died_left() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     approved(&l);
     // The kernel lets the lock go when its holder ends; the record stays.
     drop(rollout::take(&l, &holder(4242)).unwrap());
@@ -208,7 +203,7 @@ fn force_clears_what_a_run_that_died_left() {
 #[test]
 fn an_unreadable_record_is_cleared_as_holder_unknown() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     std::fs::write(l.fleet().join(LOCK), "pid=12\nsin").unwrap();
     let u = void_and_clear(&l, "tehas", true).unwrap();
     assert_eq!(u.lock, Lock::Cleared(Record::Unreadable));
@@ -218,7 +213,7 @@ fn an_unreadable_record_is_cleared_as_holder_unknown() {
 #[test]
 fn a_host_where_no_rollout_ran_has_nothing_to_clear_and_gains_nothing() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let u = void_and_clear(&l, "tehas", true).unwrap();
     assert_eq!(u.voided, None);
     assert_eq!(u.lock, Lock::Absent);
@@ -234,7 +229,7 @@ fn a_host_where_no_rollout_ran_has_nothing_to_clear_and_gains_nothing() {
 #[test]
 fn a_bad_industry_name_changes_nothing() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     approved(&l);
     assert!(void_and_clear(&l, "../tehas", true).is_err());
     assert_eq!(std::fs::read(l.plan_file()).unwrap(), PLAN);
@@ -265,7 +260,7 @@ fn snapshot(root: &Path, fleet: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time:
 #[test]
 fn unlock_changes_nothing_outside_the_fleet_state_directory() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     for (file, body) in [
         ("var/lib/industry/state/loop/loop.lock", ""),
         (
@@ -318,7 +313,7 @@ fn the_host_side_starts_no_process_and_reads_no_credential() {
 #[test]
 fn after_an_unlock_a_new_run_is_approved_from_nothing() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let old = approved(&l);
     drop(rollout::take(&l, &holder(4242)).unwrap());
     void_and_clear(&l, "tehas", true).unwrap();
@@ -355,7 +350,7 @@ fn s_written(l: &Layout) -> Seconds {
 #[test]
 fn status_names_the_ticket_and_the_lock_with_what_resolves_each() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let s = status(&l, "tehas", SHOWN).unwrap();
     assert_eq!(s.plan, Plan::None);
     assert_eq!(s.lock, Lock::Absent);
@@ -410,7 +405,7 @@ fn status_names_the_ticket_and_the_lock_with_what_resolves_each() {
 #[test]
 fn host_runs_a_form_and_gives_its_code() {
     let dir = TestDir::new("fleet-unlock");
-    let l = host(&dir);
+    let l = host_under(&dir);
     let _held = rollout::take(&l, &holder(4242)).unwrap();
     let force = Form::Unlock {
         industry: "tehas".to_owned(),

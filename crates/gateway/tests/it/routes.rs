@@ -15,6 +15,8 @@
 //! URL the parse refuses, and the models call past such a server keeps
 //! one too.
 
+use crate::proxy::send_with;
+
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -28,9 +30,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::HeaderMap;
 use hyper::{Request, Response};
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -360,33 +360,6 @@ async fn gateway_at(servers: &[(&str, Option<&[&str]>)]) -> Gw {
     gateway_of(list).await
 }
 
-async fn send(
-    gw: &Gw,
-    method: &str,
-    path: &str,
-    key: Option<&str>,
-    headers: &[(&str, &str)],
-    body: &str,
-) -> Response<Incoming> {
-    let client: Client<HttpConnector, Full<Bytes>> =
-        Client::builder(TokioExecutor::new()).build_http();
-    let mut req = Request::builder()
-        .method(method)
-        .uri(format!("http://{}{path}", gw.addr))
-        .header("content-type", "application/json")
-        .header("accept-encoding", "gzip");
-    for (k, v) in headers {
-        req = req.header(*k, *v);
-    }
-    if let Some(k) = key {
-        req = req.header("authorization", format!("Bearer {k}"));
-    }
-    client
-        .request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap())
-        .await
-        .unwrap()
-}
-
 fn headers_of(h: &HeaderMap) -> Value {
     let get = |k: &str| {
         h.get(k)
@@ -428,7 +401,7 @@ async fn ask(
     headers: &[(&str, &str)],
     body: &str,
 ) -> Value {
-    snap(send(gw, method, path, key, headers, body).await).await
+    snap(send_with(gw.addr, method, path, key, headers, body).await).await
 }
 
 #[tokio::test]
@@ -666,8 +639,8 @@ async fn the_models_side_answers_as_it_does() {
 async fn what_the_forwarder_sends_is_kept_as_a_sample() {
     let up = upstream("").await;
     let gw = gateway_at(&[(&format!("http://{}/v1", up.addr), None)]).await;
-    let resp = send(
-        &gw,
+    let resp = send_with(
+        gw.addr,
         "POST",
         "/main/v1/chat/completions?tag=one",
         Some(KEY),

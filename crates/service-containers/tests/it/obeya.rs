@@ -3303,12 +3303,8 @@ fn only_the_pinned_tag_keeps_a_vouched_set() {
     assert_eq!(v["plugins"].as_array().unwrap().len(), 1, "{text}");
 }
 
-/// The clear of the kept sets comes before every check that can refuse, the
-/// key decode and the architecture of this host among them: a host that
-/// refuses at uname of all things leaves no old set standing, pinned tag or
-/// old tag (#2527 A2).
-#[test]
-fn the_kept_sets_are_cleared_before_the_earliest_refusal() {
+/// A host after a good run on [`TAG`], which keeps its vouched set there.
+fn a_kept_set() -> (World, Fake) {
     let key = TestKey::new();
     let w = world();
     std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
@@ -3321,6 +3317,16 @@ fn the_kept_sets_are_cleared_before_the_earliest_refusal() {
         w.kept().join("vouched.json").exists(),
         "the good run wrote no set"
     );
+    (w, f)
+}
+
+/// The clear of the kept sets comes before every check that can refuse, the
+/// key decode and the architecture of this host among them: a host that
+/// refuses at uname of all things leaves no old set standing, pinned tag or
+/// old tag (#2527 A2).
+#[test]
+fn the_kept_sets_are_cleared_before_the_earliest_refusal() {
+    let (w, f) = a_kept_set();
     // A set an earlier run left for a tag the settings no longer name.
     let old = annex_releases(&w.l, SPEC).join("v1.0.0");
     std::fs::create_dir_all(&old).unwrap();
@@ -3355,18 +3361,7 @@ fn the_kept_sets_are_cleared_before_the_earliest_refusal() {
 /// with it, because the clear runs at the very top of the apply (#2527 A2).
 #[test]
 fn a_settings_refusal_leaves_no_vouched_set_at_either_tag() {
-    let key = TestKey::new();
-    let w = world();
-    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
-    let data = plugin_tarball(&room_files(ANNEX, VERSION));
-    let f = fake();
-    let [requires, _] = requires_files(TAG);
-    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(
-        w.kept().join("vouched.json").exists(),
-        "the good run wrote no set"
-    );
+    let (w, _) = a_kept_set();
     // The settings move to another tag, and its key file is not a key.
     let moved = annex_releases(&w.l, SPEC).join("v1.1.0-beta.2");
     std::fs::create_dir_all(&moved).unwrap();
@@ -3402,18 +3397,7 @@ fn a_settings_refusal_leaves_no_vouched_set_at_either_tag() {
 /// inside `annex_apply`, that the clear runs before the load.
 #[test]
 fn a_load_refusal_keeps_no_vouched_set_at_either_tag() {
-    let key = TestKey::new();
-    let w = world();
-    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
-    let data = plugin_tarball(&room_files(ANNEX, VERSION));
-    let f = fake();
-    let [requires, _] = requires_files(TAG);
-    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(
-        w.kept().join("vouched.json").exists(),
-        "the good run wrote no set"
-    );
+    let (w, _) = a_kept_set();
     // The settings move the pin to another tag and name a key file that
     // is not there; a set an earlier run left stands at the new tag too.
     let moved = annex_releases(&w.l, SPEC).join("v1.1.0-beta.2");

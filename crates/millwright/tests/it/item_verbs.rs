@@ -9,11 +9,10 @@
 use std::process::Command;
 use std::sync::Arc;
 
+use crate::file_issue::writes;
 use millwright::{ItemSettings, item_parse, item_refused_in_audit, item_run};
 use std::num::NonZeroU64;
-use tehas_ports::fake::{
-    BlueprintsOp, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World, Wrote,
-};
+use tehas_ports::fake::{BlueprintsOp, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
 
 use tehas_ports::{
     Act, At, Body, ChangeState, Check, CheckStatus, CloseReason, Conclusion, Happened, Mark,
@@ -71,14 +70,6 @@ async fn run_at(s: &Arc<dyn Site>, args: &[&str]) -> (u8, String, String) {
         String::from_utf8(out).unwrap(),
         String::from_utf8(err).unwrap(),
     )
-}
-
-/// The writes `w` holds, each as its port's own value.
-fn writes(w: &World) -> Vec<Write> {
-    w.wrote()
-        .into_iter()
-        .map(|Wrote { what, .. }| what)
-        .collect()
 }
 
 fn check(name: &str, status: CheckStatus) -> Check {

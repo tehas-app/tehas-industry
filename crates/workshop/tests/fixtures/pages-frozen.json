@@ -4738,10 +4738,10 @@
         "host"
       ]
     },
-    "/page-press.wire.717e6458.js": {
+    "/page-press.wire.9243ee20.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "public, max-age=31536000, immutable",
-      "sha256": "717e6458739b6e52a6f3a7bf71da967331d608097e3196f167f0011c0c1b24c1",
+      "sha256": "9243ee201149117133baa34b9160905bd5eb167aedea6fb75f78113d9301e05b",
       "sites": [
         "chat",
         "landing"
@@ -4750,7 +4750,7 @@
     "/page-press.wire.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "no-cache",
-      "sha256": "717e6458739b6e52a6f3a7bf71da967331d608097e3196f167f0011c0c1b24c1",
+      "sha256": "9243ee201149117133baa34b9160905bd5eb167aedea6fb75f78113d9301e05b",
       "sites": [
         "chat",
         "landing",

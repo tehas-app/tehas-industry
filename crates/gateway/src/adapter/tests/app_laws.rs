@@ -683,3 +683,22 @@ async fn the_grants_hand_on_every_permission_the_installation_holds() {
         "an unknown level drops its permission alone"
     );
 }
+
+/// The two halves of a repository's name go into a path as they are, so a
+/// name with anything else in it is refused, in the gateway's own words.
+#[test]
+fn a_repository_is_two_plain_names_and_nothing_else() {
+    for (good, halves) in [("o/n", ("o", "n")), ("a-b/c_d.e", ("a-b", "c_d.e"))] {
+        assert_eq!(app::split_repo(good), Ok(halves));
+    }
+    for bad in [
+        "", "o", "/n", "o/", "./n", "../n", "o/.", "o/..", "o/n/x", "o/n?x", "o/n#x", "o/%2e",
+        "o/a b", "o\\n/x", "o/ä",
+    ] {
+        assert_eq!(
+            app::split_repo(bad),
+            Err("a repository is owner/name".to_owned()),
+            "{bad:?}"
+        );
+    }
+}
