@@ -103,7 +103,8 @@ fn a_wrong_kind_in_any_field_is_a_value_or_an_error() {
         json!(-1),
         json!(u64::MAX),
         json!(1e300),
-        json!("\u{1b}[2J\u{0}\u{9b}\u{202e}\n"),
+        json!("\u{1b}[2J\u{0}\u{9b}\u{202e}\né"),
+        json!("x".repeat(5000)),
         json!([]),
         json!([[1]]),
         json!({}),
@@ -214,6 +215,8 @@ fn what_a_reader_goes_on_by_is_there_or_the_answer_does_not_read() {
         let body = Body::new(&bytes, MOST).unwrap();
         assert!(body.runs().is_err(), "{field} {bad} was read");
     }
+    let none = Body::new(br#"{"api": 1, "stale": false}"#, MOST).unwrap();
+    assert!(none.runs().is_err(), "a page without its list was read");
     let bytes = with("runs.full", "runs", json!([{"issue": "7"}]));
     assert!(Body::new(&bytes, MOST).unwrap().runs().is_err());
     let bytes = with("run.full", "run", json!(null));

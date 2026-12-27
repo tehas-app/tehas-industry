@@ -69,6 +69,14 @@ fn a_key_is_in_no_text_but_its_own() {
         let error = Body::new(&bytes, MOST).unwrap().key_made().unwrap_err();
         assert!(!format!("{error} {error:?}").contains(secret), "{error:?}");
     }
+    let mut other: Value = serde_json::from_slice(&answer("read-cert-switch.full")).unwrap();
+    other["switched"] = json!(key);
+    let bytes = other.to_string().into_bytes();
+    let error = Body::new(&bytes, MOST)
+        .unwrap()
+        .cert_switched()
+        .unwrap_err();
+    assert!(!format!("{error} {error:?}").contains(secret), "{error:?}");
 }
 
 #[test]
@@ -100,6 +108,7 @@ fn a_running_cycles_id_holds_its_start_in_seconds() {
         (0, "2026-10-20T08:46:07Z"),
         (1_000_000_000, "2026-10-20T08:46:07Z"),
         (12, "1792485967"),
+        (12, "2026-10-2T8:46:07Z"),
         (12, "2026-10-20 08:46:07Z"),
         (12, "2026-10-20T08:46:07.5Z"),
         (12, "1969-12-31T23:59:59Z"),
