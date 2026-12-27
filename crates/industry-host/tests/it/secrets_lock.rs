@@ -502,8 +502,9 @@ fn a_write_that_fails_is_told_and_changes_nothing() {
                 kept.display()
             );
             assert!(e.starts_with(why) && e.ends_with(&end), "{road:?}: {e}");
+            let done = ["before its last change", "still holds"];
             assert!(
-                !said.iter().any(|m| m.contains("before its last change")),
+                !said.iter().any(|m| done.iter().any(|d| m.contains(d))),
                 "{road:?}: {said:?}"
             );
             assert_eq!(bytes(&l, SHARED), before, "{road:?}");
