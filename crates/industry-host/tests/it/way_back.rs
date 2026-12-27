@@ -337,7 +337,7 @@ fn the_words_say_what_starts_the_workshop_after_a_cut() {
 fn a_way_back_that_cannot_start_the_workshop_at_its_end_fails() {
     let asks = |way: &Way| {
         let calls = way.h.port().calls();
-        calls.iter().filter(|c| c.op() == Op::Exists).count()
+        calls.iter().filter(|c| c.op() == Op::State).count()
     };
     let mut whole = Way::new();
     let before = asks(&whole);
@@ -345,7 +345,7 @@ fn a_way_back_that_cannot_start_the_workshop_at_its_end_fails() {
     let last = asks(&whole) - before - 1;
     let mut way = Way::new();
     let gone = Fault::Unreachable(Said::new("cannot reach the machine host"));
-    way.h.port().fail(Op::Exists, Times::After(last), gone);
+    way.h.port().fail(Op::State, Times::After(last), gone);
     let e = way.upgrade(OLD, true, None).unwrap_err();
     assert!(e.starts_with("upgraded to v2.2.3, but"), "{e}");
     assert!(e.contains("cannot reach the machine host"), "{e}");
