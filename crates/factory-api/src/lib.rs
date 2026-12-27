@@ -199,12 +199,6 @@ pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
 /// whose words lack it is managed on the App key path.
 pub const ADAPTER_UPSTREAM: &str = "adapter-upstream";
 
-/// The release has the read interface: plain JSON over HTTPS with keys of
-/// its own (the crate factory-read reads it). It does not say that the
-/// factory has it switched on. tehas is still building it, so the word is
-/// in none of [`NEEDED`], [`OPTIONAL`] and [`PLUGIN_WORDS`].
-pub const READ_INTERFACE: &str = "read-interface";
-
 /// The vendored kit's `api/features.txt`, the words of the kit's release.
 /// A factory's own tag may differ from the kit's, so these are not the
 /// live factory's `tehas api` words.

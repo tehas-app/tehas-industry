@@ -25,7 +25,7 @@ fn own_samples(api: &Path) -> Vec<String> {
             let word = name == "features.txt"
                 && text
                     .split_whitespace()
-                    .any(|w| w == factory_api::READ_INTERFACE);
+                    .any(|w| w == factory_read::FEATURE);
             if word
                 || name.starts_with("read-")
                 || name.starts_with("read.")

@@ -27,6 +27,11 @@ pub use pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
 pub use refusal::{Kind, Refusal};
 pub use time::running_id;
 
+/// The feature word of a release that has the interface. It does not say
+/// that the factory has it switched on. It stands here while the interface is
+/// being built: factory-api's public names are in the frozen list of names.
+pub const FEATURE: &str = "read-interface";
+
 /// The factory's host setting that switches the interface on.
 pub const SETTING: &str = "TEHAS_READ_SERVER";
 
