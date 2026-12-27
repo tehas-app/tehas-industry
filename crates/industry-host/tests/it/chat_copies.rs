@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use industry_host::{check_run, doctor};
 use provision::layout::Layout;
 use provision::{
-    Call, Ended, Install, MachineName, Op, Presence, Ran, Service, Target, Times, Who,
-    install_write, times_out,
+    Bound, Call, Ended, Install, MachineName, Machines as _, Note, Op, Presence, Ran, Service,
+    Target, Times, Who, install_read, install_write, times_out,
 };
 use service_containers::workshop::{Mill, SECRETS, USER};
 
@@ -441,6 +441,51 @@ fn each_chat_is_held_to_what_a_create_would_give_it() {
     let name = settings::mcp_key_env("acme-api");
     let asks = |call: &Call| format!("{call:?}").contains(&name);
     assert!(c.h.port().never(asks), "a factory without a chat is asked");
+}
+
+/// Of a copy no more is read than its first 4096 bytes, however long the file
+/// is, and the question has a limit in the container under the host's own.
+#[test]
+fn a_copy_is_read_to_a_cap_and_within_a_limit() {
+    let c = Chats::new();
+    let of = "k".repeat(4096 - key("acme-web", "").len());
+    c.layer("industry.env", &[("acme-web", &of), ("acme-api", NEW)]);
+    c.has("acme-web", &of);
+    for at in c.chat_has("acme-web", &of) {
+        let long = format!("{}{}", key("acme-web", &of), "x".repeat(4096));
+        std::fs::write(at, long).unwrap();
+    }
+    assert_eq!(c.doctor(), none(), "read past the cap");
+    let mut asked = 0;
+    for call in c.h.port().calls() {
+        let Call::Exec(_, run, _) = call else {
+            continue;
+        };
+        if run
+            .cmd
+            .args()
+            .iter()
+            .any(|a| a.contains("INDUSTRY_MCP_KEY_"))
+        {
+            let Bound::Within(bound) = run.within;
+            assert!(run.guest_limit.is_some_and(|limit| limit < bound));
+            asked += 1;
+        }
+    }
+    assert_eq!(asked, 4, "two copies of each");
+}
+
+/// Where the record of the install does not read, and the factory was in no
+/// record of keys, that is said and fails nothing.
+#[test]
+fn an_install_record_that_does_not_read_leaves_it_open() {
+    let c = Chats::new();
+    c.chat_has("acme-api", OLD);
+    let of = MachineName::new("acme-api").unwrap();
+    c.h.port().set_note(&of, Note::Install, "odd").unwrap();
+    let why = install_read(&c.h, "acme-api").unwrap_err();
+    let open = (Vec::new(), vec![not_known("acme-api", &why)]);
+    assert_eq!(c.doctor(), open);
 }
 
 /// Where the factory was in no record and its machine does not answer, nothing

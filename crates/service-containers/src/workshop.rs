@@ -2700,6 +2700,14 @@ fn create_all<R: Runner>(
         say("the workshop's network fence does not hold");
         applied = None;
     }
+    if applied.as_deref() == Some(digest.as_str()) {
+        for factory in crate::chat_keys::copies_off(r, &mills, &tokens) {
+            say(&format!(
+                "the chat of {factory} does not have its factory's MCP key: all is applied again"
+            ));
+            applied = None;
+        }
+    }
     // Not in the digest: the rest of that file is the container's own.
     let all: Vec<String> = names.into_iter().map(|(_, name)| name).collect();
     if let Some(hosts) = fence::hosts(r, c.bridge, &all).map_err(Stop::Failed)? {

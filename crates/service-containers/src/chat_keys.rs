@@ -10,12 +10,15 @@
 //!
 //! The workshop's container has copies of each key, which `workshop create`
 //! writes. They are asked in the same way, with a record or without one, so a
-//! `create` that is still to come after a factory's install is named.
+//! `create` that is still to come after a factory's install is named. `create`
+//! asks the same ([`copies_off`]), so it writes a copy that is not the key also
+//! where it has applied all before.
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use provision::create::Runner;
 use provision::layout::Layout;
@@ -74,6 +77,10 @@ const COPY_SH: &str = r#"[ ! -L "$1" ] || exit 4
 [ -f "$1" ] && key=$(head -c 4096 -- "$1") && [ -n "$key" ] || exit 4
 printf 'mcp/%s' "$key" | sha256sum"#;
 
+/// How long [`COPY_SH`] may take in the container, which ends it before the
+/// host stops waiting, so nothing of it stays there.
+const COPY_LIMIT: Duration = Duration::from_secs(10);
+
 /// Whether every copy of `factory`'s key in the workshop's container is the key
 /// of `sum`: the workshop's, and the one of the factory's sessions where
 /// `users`, those of the container, have theirs. None where one does not say.
@@ -87,7 +94,10 @@ fn chat_has<R: Runner>(r: &R, users: &[String], factory: &str, sum: &str) -> Opt
     let has = |(user, folder): &(String, String)| {
         let at = format!("{folder}/{name}");
         let run = machine::as_user(user, "/", &[], &["sh", "-c", COPY_SH, "sh", &at]).ok()?;
-        let ran = r.machines().exec(&Target::Service(ON), &run).ok()?;
+        let ran = r
+            .machines()
+            .exec(&Target::Service(ON), &run.limited(COPY_LIMIT));
+        let ran = ran.ok()?;
         match ran.ended {
             Ended::Exit(NOT_THERE) => Some(false),
             _ => Some(said_sum(&ran)? == sum),
@@ -99,6 +109,20 @@ fn chat_has<R: Runner>(r: &R, users: &[String], factory: &str, sum: &str) -> Opt
         true => Some(false),
         false => has.into_iter().collect::<Option<Vec<_>>>().map(|_| true),
     }
+}
+
+/// The factories of `mills`, whose users the container has, with a copy of their
+/// key in it that is gone or is not the one in `secrets`. A copy that does not
+/// tell is none of them.
+pub(crate) fn copies_off<R: Runner>(r: &R, mills: &[Mill], secrets: &str) -> Vec<String> {
+    let mut users: Vec<String> = mills.iter().map(Mill::user).collect();
+    users.push(USER.to_owned());
+    let off = |factory: &&String| {
+        let key = key_of(factory, secrets);
+        key.is_some_and(|key| chat_has(r, &users, factory, &sum(&key)) == Some(false))
+    };
+    let of = mills.iter().map(|mill| &mill.factory);
+    of.filter(off).cloned().collect()
 }
 
 /// The users of the workshop's container, None where there is no container, or
