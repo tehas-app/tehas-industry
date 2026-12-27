@@ -542,7 +542,8 @@ fn a_host_running_obeya_on_2_0_is_refused_with_nothing_changed() {
         assert!(!c.contains(".prev"), "{c}");
         assert!(!c.contains(&format!("{bin}/industry init")), "{c}");
         assert!(!c.contains("systemd-creds encrypt"), "{c}");
-        assert!(!c.contains("systemctl"), "{c}");
+        let asks = c.starts_with("systemctl is-");
+        assert!(asks || !c.contains("systemctl"), "{c}");
     }
 }
 
@@ -600,6 +601,66 @@ fn an_upgrade_enables_a_unit_the_release_adds() {
         "no rollback"
     );
     drop(calls);
+}
+
+/// A timer that is enabled and stands still is found before anything is
+/// fetched or changed, on the way to a release and on the way back, and by the
+/// new release's own program where that one finishes the upgrade. It is named
+/// with the command that starts it, and no upgrade starts it.
+#[test]
+fn an_upgrade_stops_at_a_timer_that_stands_still_and_changes_nothing() {
+    let stops = |h: &Host, l: &Layout, timers: &str, go: &mut dyn FnMut() -> Result<(), String>| {
+        let before = all_of(&l.settings());
+        let e = go().unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "enabled and not running: {}. The check at the end of an upgrade fails on that. \
+                 Start it with sudo systemctl start {timers}, then run the upgrade again; \
+                 nothing was changed",
+                timers.replace(' ', ", ")
+            )
+        );
+        assert!(
+            all_of(&l.settings()) == before && !l.bin().exists(),
+            "{timers}"
+        );
+        assert!(h.2.asked().is_empty(), "nothing is downloaded");
+        let calls = h.calls.borrow();
+        for change in ["start", "enable", "try-restart", "disable"] {
+            let change = format!("systemctl {change} ");
+            assert!(!calls.iter().any(|c| c.starts_with(&change)), "{calls:#?}");
+        }
+        assert!(!calls.iter().any(|c| c.contains("--units-only")));
+    };
+    let still = |h: &Host, timers: &str| {
+        for timer in timers.split(' ') {
+            h.answer(&format!("systemctl is-active --quiet {timer}"), 3, "");
+        }
+    };
+    let both = "industry-pull.timer industry-disk.timer";
+    for timers in ["industry-pull.timer", "industry-disk.timer", both] {
+        for (tag, force) in [("v9.0.0", false), ("v1.0.0", true)] {
+            let (_r, l, h) = host();
+            still(&h, timers);
+            stops(&h, &l, timers, &mut || {
+                run(&h, &l, CURRENT, Some(tag), force, signed, &mut quiet())
+            });
+        }
+        let (_r, l, h) = host();
+        stand_unpack(&l, "v9.0.0");
+        still(&h, timers);
+        stops(&h, &l, timers, &mut || {
+            carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet())
+        });
+    }
+    // Settings that only the new release reads name no fewer of them.
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    still(&h, "industry-pull.timer");
+    stops(&h, &l, "industry-pull.timer", &mut || {
+        run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet())
+    });
 }
 
 #[test]

@@ -19,7 +19,7 @@ use super::settings_phase;
 use super::skill_repos;
 use super::units_mark::Mark;
 use provision::create::{Runner, Step, run_steps};
-use provision::layout::Layout;
+use provision::layout::{ENABLE, Layout};
 use provision::{MachineState, Target};
 use service_containers::workshop::{
     Alone, Stop, program_down_command, program_out, say_holds, workshop_is_down,
@@ -512,6 +512,33 @@ fn table_of(root: &Path, file: &str) -> Result<toml::Table, String> {
         .map_err(|e| format!("{file}: {e}"))
 }
 
+/// Refuse an upgrade while a timer of `units` is enabled and stands still. An
+/// upgrade restarts only what runs, so its check would fail on that timer once
+/// the programs are changed. Why it stands still is a person's to know, so it
+/// is named and not started. One that is not enabled is the upgrade's to turn
+/// on ([`settle`]).
+fn timers_run<R: Runner>(r: &R, units: &[&str]) -> Result<(), String> {
+    let is = |what: &str, unit: &str| {
+        let ask = argv_owners::systemd_argv(what, &["--quiet"], unit);
+        r.ask(ask[0], &strs(&ask[1..])).is_ok_and(|o| o.ok())
+    };
+    let still: Vec<&str> = units
+        .iter()
+        .copied()
+        .filter(|u| u.ends_with(".timer") && is("is-enabled", u) && !is("is-active", u))
+        .collect();
+    if still.is_empty() {
+        return Ok(());
+    }
+    let start = argv_owners::systemd_argv_units("start", &[], &still);
+    Err(format!(
+        "enabled and not running: {}. The check at the end of an upgrade fails on that. Start \
+         it with sudo {}, then run the upgrade again; nothing was changed",
+        still.join(", "),
+        start.join(" ")
+    ))
+}
+
 /// Upgrade to `wanted`, or the newest release. `current` is this
 /// program's version, the binary's (`industry::version`), which a release
 /// is compared with. The tarball is checked against its `.sha256` here
@@ -680,6 +707,8 @@ pub fn run<R: HostRunner>(
             )),
         }
     }
+    let runs = loaded.as_ref().map(|s| check::running(&s.settings));
+    timers_run(r, &runs.unwrap_or_else(|_| ENABLE.to_vec()))?;
     let arch = provision::layout::arch(&output(
         r,
         "the architecture",
@@ -1266,6 +1295,7 @@ pub fn carry_on<R: HostRunner>(
         return Err(refused.join("\n"));
     }
     a_key_is_read(&tokens)?;
+    timers_run(r, &check::running(s))?;
     finish(
         r,
         l,
