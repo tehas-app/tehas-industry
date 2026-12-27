@@ -1942,7 +1942,7 @@ dependencies = [
 [[package]]
 name = "tehas-interface-a2ui"
 version = "0.1.0"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1950,8 +1950,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-auth"
-version = "2.3.0-beta.2"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+version = "2.3.0-rc.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "axum",
  "base64",
@@ -1968,8 +1968,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-inside"
-version = "2.3.0-beta.2"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+version = "2.3.0-rc.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -1984,8 +1984,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-model"
-version = "2.3.0-beta.2"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+version = "2.3.0-rc.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "chrono",
  "serde",
@@ -1994,8 +1994,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-pages"
-version = "2.3.0-beta.2"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+version = "2.3.0-rc.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "askama",
  "chrono",
@@ -2008,11 +2008,10 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-program"
-version = "2.3.0-beta.2"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+version = "2.3.0-rc.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "axum",
- "base64",
  "bytes",
  "futures-util",
  "http-body-util",
@@ -2037,8 +2036,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-routes"
-version = "2.3.0-beta.2"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+version = "2.3.0-rc.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "serde",
  "serde_json",
@@ -2046,8 +2045,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-server"
-version = "2.3.0-beta.2"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+version = "2.3.0-rc.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "axum",
  "base64",
@@ -2069,19 +2068,16 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-site"
-version = "2.3.0-beta.2"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+version = "2.3.0-rc.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "askama",
- "chrono",
- "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "tehas-interface-views"
-version = "2.3.0-beta.2"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-beta.2#1379d3475c0118e562aecabf9aba20fb56f5bbcf"
+version = "2.3.0-rc.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
 dependencies = [
  "axum",
  "bytes",
