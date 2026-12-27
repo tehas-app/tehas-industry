@@ -75,11 +75,13 @@ fn each_verdict_has_one_exit_code() {
     assert_eq!(code(&report("shop", NOW, &[9].into(), Ok(plan))), 1);
 }
 
-/// The host reads at most 1 MiB of a file. The longest report: as many
-/// issues as the graph takes, all held and all in one circle, so each holds
-/// all others. The numbers are longer than any that GitHub gave so far.
+/// The host reads at most 1 MiB of a file. This is the report with the
+/// longest lists of who waits: as many issues as the graph takes, all held
+/// and all in one circle, so each holds all others, under numbers longer than
+/// any that GitHub gave so far. It bounds no report: the links to take back
+/// grow with the links and not with the issues, and none is here.
 #[test]
-fn the_longest_report_fits_what_the_host_reads() {
+fn the_longest_lists_of_who_waits_fit_what_the_host_reads() {
     let first = 1_000_000_000;
     let last = first + MOST as u64 - 1;
     let mut ring: Vec<(u64, u64)> = (first..last).map(|n| (n, n + 1)).collect();
