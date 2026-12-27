@@ -914,14 +914,14 @@ fn pull(args: &[String]) -> Option<ExitCode> {
         Ok(_held) => {
             let commit = tree.join("commit");
             match industry_host::pull_export(&r, &checkout, &to, &commit) {
-                // A plugin's line names the live settings in the command
-                // that confirms its version: the copy is gone by then.
                 Ok(()) => judge_on(
                     &status,
                     &host(),
                     &commit.join(within),
                     None,
-                    (Kept::Left, &repo),
+                    Asker::Pull {
+                        confirms: &pull_confirms(&to, within),
+                    },
                     &mut say,
                 ),
                 Err(e) => Judged::Failed(e),
@@ -1036,15 +1036,7 @@ pub fn check_settings_on(
     given: &Path,
     secrets: Option<&Path>,
 ) -> Option<ExitCode> {
-    let named = settings_judged(&host(), given);
-    let checked = judged_code(judge_on(
-        status,
-        l,
-        given,
-        secrets,
-        (Kept::Read, &named),
-        &mut say,
-    ));
+    let checked = judged_code(judge_on(status, l, given, secrets, Asker::Check, &mut say));
     // Last: an upgrade reads the first line of a check as why it refused.
     if !is_root(status) {
         settings::clear_left(check_pid, &mut say);
@@ -1067,18 +1059,23 @@ enum Judged {
     Failed(String),
 }
 
-/// Whether the check reads the kept vouched sets of the annexes' pinned
-/// releases. They are root's alone ([`service_containers::annex_releases`]),
-/// so only a check that may read them does.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kept {
-    Read,
-    /// The settings pull runs as the industry user, which may not read
-    /// them. A release's kept set is written by `annex apply`, which holds
-    /// the same guard against the set it vouches for, so a set the pull
-    /// does not read is one it leaves to that guard, as the check leaves
-    /// a release not applied yet.
-    Left,
+/// Who asks for the judgement, which sets what the check reads and what a
+/// plugin's line tells a person to run.
+#[derive(Clone, Copy)]
+enum Asker<'a> {
+    /// `industry settings check`. It reads the kept vouched sets of the
+    /// annexes' pinned releases, and a plugin's line names the folder of
+    /// the settings given in the command that confirms its version.
+    Check,
+    /// The settings pull, which runs as the industry user. The kept vouched
+    /// sets are root's alone ([`service_containers::annex_releases`]): a
+    /// release's set is written by `annex apply`, which holds the same guard
+    /// against the set it vouches for, so a set the pull does not read is
+    /// one it leaves to that guard, as the check leaves a release not
+    /// applied yet. The commit it judges is in no folder on the host, and
+    /// the live checkout is still at the last good one, so a plugin's line
+    /// says `confirms` ([`pull_confirms`]).
+    Pull { confirms: &'a str },
 }
 
 /// Say what `judged` holds that is not said yet, and end with its status.
@@ -1099,8 +1096,7 @@ fn judged_code(judged: Judged) -> Option<ExitCode> {
 
 /// [`check_settings_on`]'s judgement, with what is said of a tree that
 /// passes (the rewrite's changes, the notes, the good word) given to
-/// `say`. `named` is the folder the check names for the settings, as
-/// [`judge_rewritten`] takes it. A run as another user than root leaves
+/// `say`, for `asker`. A run as another user than root leaves
 /// the copy of a killed run to [`settings::clear_left`], which the caller
 /// runs once it has said the judgement, so the clearing's lines come last.
 fn judge_on(
@@ -1108,7 +1104,7 @@ fn judge_on(
     l: &Layout,
     given: &Path,
     secrets: Option<&Path>,
-    (kept, named): (Kept, &Path),
+    asker: Asker<'_>,
     say: &mut dyn FnMut(&str),
 ) -> Judged {
     let scratch = match check_scratch(status, l) {
@@ -1124,7 +1120,7 @@ fn judge_on(
             Err(e) => return Judged::Failed(e),
         };
         let _ = std::fs::remove_dir_all(&scratch);
-        let judged = judge_rewritten(given, &scratch, secrets, SERVED_BY, (kept, named), say);
+        let judged = judge_rewritten(given, &scratch, secrets, SERVED_BY, asker, say);
         let _ = std::fs::remove_dir_all(&scratch);
         return judged;
     }
@@ -1138,7 +1134,7 @@ fn judge_on(
         &scratch.join("settings"),
         secrets,
         SERVED_BY,
-        (kept, named),
+        asker,
         say,
     );
     let _ = std::fs::remove_dir_all(&scratch);
@@ -1160,6 +1156,26 @@ fn check_pid(name: &str) -> Option<u32> {
     let pid: u32 = name.strip_prefix(CHECK)?.parse().ok()?;
     // Written again, so that `+7` and `007` are no numbers of ours.
     (name == format!("{CHECK}{pid}")).then_some(pid)
+}
+
+/// What a plugin's line of the settings pull tells a person to run, so that
+/// this host's record follows what its repository says now: the check of
+/// the commit `to` that came in, with `within` the settings' place in the
+/// repository. The live checkout is still at the last good commit, so a
+/// check of it judges none of the commit's entries. The next pull checks
+/// that commit again by itself.
+fn pull_confirms(to: &str, within: &Path) -> String {
+    let dir = match within.as_os_str().is_empty() {
+        true => "DIR a clone of the settings repository".to_owned(),
+        false => format!(
+            "DIR the folder {} in a clone of the settings repository",
+            within.display()
+        ),
+    };
+    format!(
+        "`sudo industry settings check --repo DIR`, with {dir} at the commit {to} \
+         (the next settings pull checks that commit again by itself)"
+    )
 }
 
 /// What the name of each folder of the settings pull's commit begins with.
@@ -1327,26 +1343,23 @@ fn check_rewritten(
     secrets: Option<&Path>,
     served_by: ServedBy,
 ) -> Option<ExitCode> {
-    let named = settings_judged(&host(), given);
     judged_code(judge_rewritten(
         given,
         dir,
         secrets,
         served_by,
-        (Kept::Read, &named),
+        Asker::Check,
         &mut say,
     ))
 }
 
-/// [`check_rewritten`]'s judgement, as [`judge_on`] gives it. `named` is the
-/// folder of the settings that a plugin's line names in the command that
-/// confirms its version.
+/// [`check_rewritten`]'s judgement, as [`judge_on`] gives it.
 fn judge_rewritten(
     given: &Path,
     dir: &Path,
     secrets: Option<&Path>,
     served_by: ServedBy,
-    (kept, named): (Kept, &Path),
+    asker: Asker<'_>,
     say: &mut dyn FnMut(&str),
 ) -> Judged {
     // Said after what is refused: `industry upgrade` reads the first line
@@ -1376,12 +1389,21 @@ fn judge_rewritten(
             refused.extend(service_containers::annex_refused(s));
             refused.extend(annexes_unreached(served_by, s));
             let mut notes = Vec::new();
-            refused.extend(provision::plugin_versions_refused(
-                &provision::create::System,
-                s,
-                named,
-                &mut |l| notes.push(l.to_owned()),
-            ));
+            let mut note = |l: &str| notes.push(l.to_owned());
+            refused.extend(match asker {
+                Asker::Check => provision::plugin_versions_refused(
+                    &provision::create::System,
+                    s,
+                    &settings_judged(&host(), given),
+                    &mut note,
+                ),
+                Asker::Pull { confirms } => provision::plugin_versions_refused_as(
+                    &provision::create::System,
+                    s,
+                    confirms,
+                    &mut note,
+                ),
+            });
             // The plugin list against the kept vouched sets: an entry
             // naming a plugin an annex embeds has no entry of its own
             // (#2527 A3, the trust guard). It judges the copy, as every
@@ -1390,7 +1412,7 @@ fn judge_rewritten(
             // not applied yet on this host names nothing here: `annex
             // apply` holds the guard against the set it vouches for,
             // before that set is written.
-            if kept == Kept::Read {
+            if matches!(asker, Asker::Check) {
                 refused.extend(industry_host::plugin_list_refused(&host(), s, dir));
             }
             let mut doubt = |l: &str| later.push(l.to_owned());
