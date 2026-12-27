@@ -25,5 +25,5 @@ pub use id::{Name, Prefix, Short};
 pub use remote::{HeldRef, Kind, RemoteRef, Role, Site};
 pub use rules::{OnSet, Relation, State};
 pub use store::{
-    About, Appended, Entry, Followed, Linked, Minted, Resolved, Store, Typed, WorkOrder,
+    About, Appended, Change, Entry, Followed, Linked, Minted, Resolved, Store, Typed, WorkOrder,
 };

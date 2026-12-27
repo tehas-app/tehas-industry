@@ -94,4 +94,7 @@ pub struct HeldRef {
     pub live: bool,
     /// When that read was.
     pub verified_at: At,
+    /// When the read was that [`Store::take`](crate::Store::take) last made a
+    /// change by, at this address.
+    pub taken_at: Option<At>,
 }

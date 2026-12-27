@@ -20,6 +20,7 @@ pub fn dir() -> TestDir {
 
 pub fn made(d: &Path) -> Store {
     let prefix = Prefix::new("TA").unwrap();
+    std::fs::create_dir_all(d).unwrap();
     Store::create(&d.join("w.db"), &prefix, NonZeroU64::MIN, at(0)).unwrap()
 }
 

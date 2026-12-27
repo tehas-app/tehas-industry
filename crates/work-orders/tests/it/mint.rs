@@ -39,6 +39,7 @@ fn a_new_ticket_is_a_new_work_order_with_one_origin() {
         role: Role::Origin,
         live: true,
         verified_at: now(),
+        taken_at: None,
     };
     assert_eq!(store.refs(&work_order.id).unwrap(), [held]);
     let log = store.log(&work_order.id).unwrap();

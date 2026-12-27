@@ -344,3 +344,128 @@ fn a_twin_is_named() {
     let report = pass(&mut store, &[renamed]);
     assert_eq!(report.twins, [(0, first)]);
 }
+
+/// Whatever it says, and also when the later pass changed only the state.
+#[test]
+fn an_older_read_says_nothing() {
+    let d = dir();
+    let mut store = made(&d);
+    let mut tickets = [epic(1), part(2, 1)];
+    for s in &mut tickets {
+        s.read_at = at(5);
+    }
+    pass(&mut store, &tickets);
+    let over = above(&store, &tickets[1]);
+    let mut closed = tickets[1].clone();
+    closed.open = false;
+    closed.read_at = at(10);
+    assert_eq!(pass(&mut store, slice::from_ref(&closed)).changed, 1);
+    for secs in [4, 7] {
+        let mut old = tickets[1].clone();
+        old.read_at = at(secs);
+        old.parent = Parent::None;
+        old.remote.display_key = "acme/old#2".into();
+        assert_eq!(pass(&mut store, &[old.clone()]), Report::default());
+        // Nor is its parent looked up, which could not be.
+        old.remote = tickets[1].remote.clone();
+        old.open = false;
+        let mut nobody = ticket("acme/web", 1);
+        nobody.stable_id = None;
+        nobody.display_key.clear();
+        old.parent = Parent::Is(nobody);
+        assert_eq!(pass(&mut store, &[old]), Report::default());
+        let now = of(&store, &closed.remote);
+        assert_eq!(
+            (now.state, now.parent.map(|p| p.0)),
+            (State::Closed, over.clone())
+        );
+    }
+}
+
+#[test]
+fn the_newest_read_in_a_list_counts() {
+    let d = dir();
+    let open = seen(1);
+    let mut closed = seen(1);
+    closed.open = false;
+    closed.read_at = at(5);
+    for (n, list) in [[open.clone(), closed.clone()], [closed, open]]
+        .iter()
+        .enumerate()
+    {
+        let mut store = made(&d.join(n.to_string()));
+        for made in [1, 0, 0] {
+            let report = pass(&mut store, list);
+            assert_eq!((report.made, report.changed), (made, 0));
+            assert_eq!(of(&store, &list[0].remote).state, State::Closed);
+        }
+    }
+}
+
+#[test]
+fn a_parent_that_cannot_be_looked_up_stops_no_other() {
+    let d = dir();
+    let mut store = made(&d);
+    let mut renamed = epic(1);
+    pass(&mut store, slice::from_ref(&renamed));
+    renamed.remote.display_key = "acme/site#1".into();
+    renamed.read_at = at(1);
+    // The key that the first one left, and no key.
+    let mut left = part(2, 1);
+    let mut none = part(3, 1);
+    for (s, key) in [(&mut left, "acme/web#1"), (&mut none, "")] {
+        let mut parent = ticket("acme/web", 1);
+        parent.stable_id = None;
+        parent.display_key = key.into();
+        s.parent = Parent::Is(parent);
+    }
+    let tickets = [renamed, left, none, part(4, 1)];
+    let report = pass(&mut store, &tickets);
+    let which: Vec<usize> = report.refused.iter().map(|(n, _)| *n).collect();
+    assert_eq!((which, report.made), (vec![1, 2], 3));
+    assert!(matches!(report.refused[0].1, Error::Ambiguous { .. }));
+    assert_eq!(report.refused[1].1, Error::BadValue("display key"));
+    assert!(above(&store, &tickets[3]).is_some());
+}
+
+/// Another program that saw the ticket later has its key and type. Of the
+/// state it said nothing.
+#[test]
+fn a_later_read_by_another_program_stays() {
+    let d = dir();
+    let mut store = made(&d);
+    let mut one = seen(1);
+    pass(&mut store, slice::from_ref(&one));
+    let mut renamed = one.remote.clone();
+    renamed.display_key = "acme/site#1".into();
+    store
+        .mint(&renamed, &typed("epic", "Epic"), at(20))
+        .unwrap();
+    one.read_at = at(10);
+    assert_eq!(pass(&mut store, slice::from_ref(&one)), Report::default());
+    one.open = false;
+    assert_eq!(pass(&mut store, slice::from_ref(&one)).changed, 1);
+    let (now, held) = store.held(&one.remote).unwrap().unwrap();
+    assert_eq!((now.type_name.as_str(), now.state), ("epic", State::Closed));
+    assert_eq!(held.remote, renamed);
+}
+
+/// The one with the id is the ticket, whichever the work order had first.
+#[test]
+fn a_twin_that_was_merged_is_left_in_peace() {
+    let d = dir();
+    let mut store = made(&d);
+    let mut tickets = [seen(1), seen(2)];
+    pass(&mut store, &tickets[..1]);
+    let a = of(&store, &tickets[0].remote).id;
+    let mut by_key = ticket("acme/site", 2);
+    by_key.stable_id = None;
+    store.link(&a, &by_key, at(1)).unwrap();
+    pass(&mut store, &tickets);
+    let b = of(&store, &tickets[1].remote).id;
+    tickets[1].remote.display_key = by_key.display_key;
+    tickets[1].read_at = at(2);
+    assert_eq!(pass(&mut store, &tickets).twins, [(1, a.clone())]);
+    store.merge(&a, &[b], "ann", at(3)).unwrap();
+    assert_eq!(pass(&mut store, &tickets), Report::default());
+}

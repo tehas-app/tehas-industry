@@ -29,7 +29,8 @@ const VERSION: i64 = 1;
 /// belongs to a work order and may be its origin, and an address belongs to
 /// an item. `claimed_at` is the latest time somebody said that the item had
 /// moved to this address, and null when nobody did. The live address is the
-/// one with the latest claim, and is worked out by each read.
+/// one with the latest claim, and is worked out by each read. `taken_at` is
+/// the time of the latest read that a program took the ticket in by.
 ///
 /// `INSERT OR REPLACE` takes a row out without its delete trigger, unless the
 /// connection asks for it, and so does `UPDATE OR REPLACE`. So a write over a
@@ -80,6 +81,7 @@ const TABLES: &str = "
       url         TEXT,
       verified_at INTEGER NOT NULL,
       claimed_at  INTEGER,
+      taken_at    INTEGER,
       UNIQUE (system, site, stable, stable_id)
     );
     CREATE INDEX work_order_refs_of ON work_order_refs (item, claimed_at);

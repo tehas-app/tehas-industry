@@ -125,6 +125,18 @@ pub struct Entry {
     pub detail: String,
 }
 
+/// What a read of a ticket changes, for [`Store::take`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change<'a> {
+    /// What [`Store::mint`] does: the ticket has a work order, and its key,
+    /// page and type.
+    Ticket(&'a Typed),
+    /// The state, set by this name.
+    State(State, &'a str),
+    /// The work order above, or none.
+    Parent(Option<&'a WorkOrderId>),
+}
+
 /// What a store says of itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct About {
@@ -205,19 +217,82 @@ impl Store {
     pub fn mint(&mut self, origin: &RemoteRef, typed: &Typed, at: At) -> Result<Minted, Error> {
         check(origin)?;
         full(&typed.name, "type")?;
-        let secs = secs(at)?;
+        secs(at)?;
+        self.write(|tx| mint(tx, origin, typed, at))
+    }
+
+    /// Makes a change that a read of the ticket `origin` at `read_at` asks
+    /// for, and notes the time of the read with it. Gives the work order as it
+    /// is then.
+    ///
+    /// It does nothing, and gives nothing, for a read older than the latest
+    /// one that changed something: a list can bring an old read after a new
+    /// one. A state and a parent are changed only while the ticket is the live
+    /// origin, since no other object speaks for a work order.
+    ///
+    /// A read that finds no difference is not noted, so that it writes
+    /// nothing. An old read from between the latest change and it can still
+    /// change something. The next read that is as new as that one puts it
+    /// right.
+    pub fn take(
+        &mut self,
+        origin: &RemoteRef,
+        change: Change<'_>,
+        read_at: At,
+        at: At,
+    ) -> Result<Option<Minted>, Error> {
+        check(origin)?;
+        match change {
+            Change::Ticket(typed) => full(&typed.name, "type")?,
+            Change::State(_, by) => full(by, "person")?,
+            Change::Parent(_) => {}
+        }
+        let read = secs(read_at)?;
+        let at = secs(at)?;
         self.write(|tx| {
-            let Some(held) = find(tx, origin)? else {
-                return Ok(Minted::New(make(tx, origin, typed, at)?));
-            };
-            let key = refresh(tx, &held, origin, secs)?;
-            if held.origin && held.live && secs >= held.verified_at {
-                retype(tx, &held.work_order, typed, secs)?;
+            let was = find(tx, origin)?;
+            if was.as_ref().is_some_and(|was| was.taken_at > Some(read)) {
+                return Ok(None);
             }
-            Ok(Minted::Known {
-                twin: twin(tx, origin, &key, &held.work_order)?,
-                work_order: known(tx, &held.work_order)?,
-            })
+            let made = match (change, was) {
+                (Change::Ticket(typed), _) => mint(tx, origin, typed, read_at)?,
+                (_, Some(was)) if was.origin && was.live => {
+                    let id = was.work_order;
+                    match change {
+                        Change::Ticket(_) => {}
+                        Change::State(to, by) => set_state(tx, &id, to, by, at)?,
+                        Change::Parent(Some(above)) => set_parent(tx, &id, above, at)?,
+                        Change::Parent(None) => clear_parent(tx, &id, at)?,
+                    }
+                    Minted::Known {
+                        work_order: known(tx, &id)?,
+                        twin: None,
+                    }
+                }
+                _ => return Ok(None),
+            };
+            if let Some(held) = find(tx, origin)? {
+                tx.execute(
+                    "UPDATE work_order_refs SET taken_at = ?1 WHERE id = ?2",
+                    [read, held.row],
+                )?;
+            }
+            Ok(Some(made))
+        })
+    }
+
+    /// The work order that holds this object, with the object as the store
+    /// has it.
+    pub fn held(&self, remote: &RemoteRef) -> Result<Option<(WorkOrder, HeldRef)>, Error> {
+        check(remote)?;
+        self.read(|db| {
+            let Some(found) = find(db, remote)? else {
+                return Ok(None);
+            };
+            let held = db
+                .prepare_cached(&format!("{HELD} WHERE r.id = ?1"))?
+                .query_row([found.row], held_ref)?;
+            Ok(Some((known(db, &found.work_order)?, held)))
         })
     }
 
@@ -434,20 +509,7 @@ impl Store {
     ) -> Result<(), Error> {
         full(by, "person")?;
         let at = secs(at)?;
-        self.write(|tx| {
-            let is = known(tx, id)?.state;
-            match is.on_set(to) {
-                OnSet::Stays => return Ok(()),
-                OnSet::Refused => return Err(refused(id, is).into()),
-                OnSet::Changes => {}
-            }
-            tx.execute(
-                "UPDATE work_orders SET state = ?1 WHERE id = ?2",
-                [to.as_str(), id.as_str()],
-            )?;
-            let detail = json!({ "from": is.as_str(), "to": to.as_str(), "by": by });
-            write_line(tx, id, at, "state-set", &detail)
-        })
+        self.write(|tx| set_state(tx, id, to, by, at))
     }
 
     /// Makes a work order a part of `parent`. Whether the parent's type may
@@ -460,51 +522,14 @@ impl Store {
         at: At,
     ) -> Result<(), Error> {
         let at = secs(at)?;
-        self.write(|tx| {
-            let was = unmerged(tx, id)?.parent;
-            let parent = &standing(tx, parent)?.id;
-            if id == parent {
-                return Err(Error::Itself(id.clone()).into());
-            }
-            match &was {
-                Some((of, Relation::SplitFrom)) => {
-                    return Err(Error::Related(id.clone(), of.clone()).into());
-                }
-                Some((of, Relation::PartOf)) if of == parent => return Ok(()),
-                _ => {}
-            }
-            if is_above(tx, id, parent)? {
-                return Err(Error::Related(id.clone(), parent.clone()).into());
-            }
-            tx.execute(
-                "UPDATE work_orders SET parent = ?1, parent_rel = ?2 WHERE id = ?3",
-                [parent.as_str(), Relation::PartOf.as_str(), id.as_str()],
-            )?;
-            let from = was.as_ref().map(|(of, _)| of.as_str());
-            let detail = json!({ "from": from, "to": parent.as_str() });
-            write_line(tx, id, at, "parent-set", &detail)
-        })
+        self.write(|tx| set_parent(tx, id, parent, at))
     }
 
     /// Takes a part off its parent. One made by a split stays with the one it
     /// was split from.
     pub fn clear_parent(&mut self, id: &WorkOrderId, at: At) -> Result<(), Error> {
         let at = secs(at)?;
-        self.write(|tx| {
-            let (from, relation) = match unmerged(tx, id)?.parent {
-                Some(parent) => parent,
-                None => return Ok(()),
-            };
-            if relation == Relation::SplitFrom {
-                return Err(Error::Related(id.clone(), from).into());
-            }
-            tx.execute(
-                "UPDATE work_orders SET parent = NULL, parent_rel = NULL WHERE id = ?1",
-                [id.as_str()],
-            )?;
-            let detail = json!({ "from": from.as_str() });
-            write_line(tx, id, at, "parent-cleared", &detail)
-        })
+        self.write(|tx| clear_parent(tx, id, at))
     }
 
     /// Joins `others` to `survivor`, as the person `by` said: all of them or
@@ -780,13 +805,14 @@ struct Held {
     display_key: String,
     url: Option<String>,
     verified_at: i64,
+    taken_at: Option<i64>,
 }
 
 /// Each address with its item. A claim of no time comes last, and the row's
 /// number decides between equal times.
 const HELD: &str =
     "SELECT r.id AS id, item, work_order, origin, system, site, kind, stable_id, stable,
-      display_key, url, verified_at,
+      display_key, url, verified_at, taken_at,
       r.id = (SELECT o.id FROM work_order_refs o WHERE o.item = r.item
               ORDER BY o.claimed_at DESC, o.id DESC LIMIT 1) AS live
     FROM work_order_refs r JOIN work_order_items i ON i.id = r.item";
@@ -802,6 +828,7 @@ fn held(r: &Row<'_>) -> rusqlite::Result<Held> {
         display_key: r.get("display_key")?,
         url: r.get("url")?,
         verified_at: r.get("verified_at")?,
+        taken_at: r.get("taken_at")?,
     })
 }
 
@@ -941,6 +968,89 @@ fn twin(
         )
         .optional()?;
     Ok(found)
+}
+
+/// Finds or makes the work order of `origin`, by a read of it at `at`.
+fn mint(tx: &Transaction<'_>, origin: &RemoteRef, typed: &Typed, at: At) -> Result<Minted, Stop> {
+    let Some(held) = find(tx, origin)? else {
+        return Ok(Minted::New(make(tx, origin, typed, at)?));
+    };
+    let at = at.secs();
+    let key = refresh(tx, &held, origin, at)?;
+    if held.origin && held.live && at >= held.verified_at {
+        retype(tx, &held.work_order, typed, at)?;
+    }
+    Ok(Minted::Known {
+        twin: twin(tx, origin, &key, &held.work_order)?,
+        work_order: known(tx, &held.work_order)?,
+    })
+}
+
+fn set_state(
+    tx: &Transaction<'_>,
+    id: &WorkOrderId,
+    to: State,
+    by: &str,
+    at: i64,
+) -> Result<(), Stop> {
+    let is = known(tx, id)?.state;
+    match is.on_set(to) {
+        OnSet::Stays => return Ok(()),
+        OnSet::Refused => return Err(refused(id, is).into()),
+        OnSet::Changes => {}
+    }
+    tx.execute(
+        "UPDATE work_orders SET state = ?1 WHERE id = ?2",
+        [to.as_str(), id.as_str()],
+    )?;
+    let detail = json!({ "from": is.as_str(), "to": to.as_str(), "by": by });
+    write_line(tx, id, at, "state-set", &detail)
+}
+
+fn set_parent(
+    tx: &Transaction<'_>,
+    id: &WorkOrderId,
+    parent: &WorkOrderId,
+    at: i64,
+) -> Result<(), Stop> {
+    let was = unmerged(tx, id)?.parent;
+    let parent = &standing(tx, parent)?.id;
+    if id == parent {
+        return Err(Error::Itself(id.clone()).into());
+    }
+    match &was {
+        Some((of, Relation::SplitFrom)) => {
+            return Err(Error::Related(id.clone(), of.clone()).into());
+        }
+        Some((of, Relation::PartOf)) if of == parent => return Ok(()),
+        _ => {}
+    }
+    if is_above(tx, id, parent)? {
+        return Err(Error::Related(id.clone(), parent.clone()).into());
+    }
+    tx.execute(
+        "UPDATE work_orders SET parent = ?1, parent_rel = ?2 WHERE id = ?3",
+        [parent.as_str(), Relation::PartOf.as_str(), id.as_str()],
+    )?;
+    let from = was.as_ref().map(|(of, _)| of.as_str());
+    let detail = json!({ "from": from, "to": parent.as_str() });
+    write_line(tx, id, at, "parent-set", &detail)
+}
+
+fn clear_parent(tx: &Transaction<'_>, id: &WorkOrderId, at: i64) -> Result<(), Stop> {
+    let (from, relation) = match unmerged(tx, id)?.parent {
+        Some(parent) => parent,
+        None => return Ok(()),
+    };
+    if relation == Relation::SplitFrom {
+        return Err(Error::Related(id.clone(), from).into());
+    }
+    tx.execute(
+        "UPDATE work_orders SET parent = NULL, parent_rel = NULL WHERE id = ?1",
+        [id.as_str()],
+    )?;
+    let detail = json!({ "from": from.as_str() });
+    write_line(tx, id, at, "parent-cleared", &detail)
 }
 
 /// A new work order for `origin`.
@@ -1234,6 +1344,7 @@ fn held_ref(r: &Row<'_>) -> rusqlite::Result<HeldRef> {
         },
         live,
         verified_at: At::new(r.get("verified_at")?),
+        taken_at: r.get::<_, Option<i64>>("taken_at")?.map(At::new),
     })
 }
 

@@ -1,10 +1,10 @@
 //! Taking the tickets of one project in.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use tehas_ports::{At, WorkOrderId};
 use work_orders::{
-    Error, HeldRef, Minted, Relation, RemoteRef, Role, State, Store, Typed, WorkOrder,
+    Change, Error, HeldRef, Minted, Relation, RemoteRef, Role, State, Store, Typed, WorkOrder,
 };
 
 /// A ticket as its latest read said.
@@ -69,6 +69,10 @@ pub fn key(repo: &str, number: u64) -> String {
 /// ticket with no work order gets one, and only a difference is written. So
 /// a pass that was cut short leaves nothing to remember.
 ///
+/// The newest read of a ticket counts, whatever the order of the list, and of
+/// two in one second the later one in the list. A read older than the one that
+/// last changed something is passed over.
+///
 /// Those in `held_back` wait for a later pass. `holds_parts` are the types a
 /// parent may have. `by` is who changes a state in the log. What the store
 /// refuses for one ticket is in the report. An error is a store that does not
@@ -86,12 +90,26 @@ pub fn take_in(
     let mut made = BTreeSet::new();
     // The tickets that speak for their work orders, with what those are now.
     let mut speak = Vec::new();
-    let mut order: Vec<usize> = (0..seen.len()).collect();
-    order.sort_by_key(|&n| (seen[n].created.secs(), n));
-    for n in order {
-        if seen[n].remote.stable_id.is_none() {
+    // The newest read of each ticket, and whether the ticket has to wait.
+    let mut newest: HashMap<_, (usize, bool)> = HashMap::new();
+    for (n, read) in seen.iter().enumerate() {
+        let remote = &read.remote;
+        let Some(id) = &remote.stable_id else {
             report.without_id += 1;
-        } else if held_back.contains(&n) {
+            continue;
+        };
+        let waits = held_back.contains(&n);
+        let newest = newest.entry((&remote.system, &remote.site, id));
+        let (latest, wait) = newest.or_insert((n, waits));
+        if read.read_at.secs() >= seen[*latest].read_at.secs() {
+            *latest = n;
+        }
+        *wait |= waits;
+    }
+    let mut order: Vec<(usize, bool)> = newest.into_values().collect();
+    order.sort_by_key(|&(n, _)| (seen[n].created.secs(), n));
+    for (n, waits) in order {
+        if waits {
             report.held_back += 1;
         } else {
             let took = one(store, &seen[n], by, now);
@@ -112,7 +130,8 @@ pub fn take_in(
     // change places are no loop.
     let mut to_set = Vec::new();
     for (n, of) in speak {
-        let Some(above) = above(store, &seen[n].parent, &of, holds_parts)? else {
+        let above = above(store, &seen[n].parent, &of, holds_parts);
+        let Some(Some(above)) = report.or_refused(n, above)? else {
             continue;
         };
         let was = match &of.parent {
@@ -123,17 +142,17 @@ pub fn take_in(
             continue;
         }
         if was.is_some() {
-            let cleared = store.clear_parent(&of.id, now);
-            if report.or_refused(n, cleared)?.is_none() {
+            let cleared = change(store, &seen[n], Change::Parent(None), now);
+            let Some(Some(_)) = report.or_refused(n, cleared)? else {
                 continue;
-            }
+            };
             changed.insert(n);
         }
-        to_set.extend(above.map(|above| (n, of.id, above)));
+        to_set.extend(above.map(|above| (n, above)));
     }
-    for (n, of, above) in to_set {
-        let set = store.set_parent(&of, &above, now);
-        if report.or_refused(n, set)?.is_some() {
+    for (n, above) in to_set {
+        let set = change(store, &seen[n], Change::Parent(Some(&above)), now);
+        if let Some(Some(_)) = report.or_refused(n, set)? {
             changed.insert(n);
         }
     }
@@ -172,25 +191,44 @@ struct Took {
     speaks_for: Option<WorkOrder>,
 }
 
+/// Makes one change that this read asks for. Nothing when a newer read was
+/// taken in, or the ticket speaks for its work order no more.
+fn change(
+    store: &mut Store,
+    seen: &Seen,
+    change: Change<'_>,
+    now: At,
+) -> Result<Option<Minted>, Error> {
+    store.take(&seen.remote, change, seen.read_at, now)
+}
+
 /// Gives a ticket its work order, or brings that up to it, all but the parent.
 fn one(store: &mut Store, seen: &Seen, by: &str, now: At) -> Result<Took, Error> {
-    let known = held(store, &seen.remote)?;
-    let made = known.is_none();
-    let write = known.is_none_or(|(of, held)| differs(seen, &of, &held));
-    let mut twin = None;
-    if write
-        && let Minted::Known { twin: found, .. } =
-            store.mint(&seen.remote, &seen.typed, seen.read_at)?
-    {
-        twin = found;
-    }
+    let known = store.held(&seen.remote)?;
     let mut took = Took {
-        made,
-        changed: write,
-        twin,
+        made: false,
+        changed: false,
+        twin: None,
         speaks_for: None,
     };
-    let Some((mut of, _)) = held(store, &seen.remote)?.filter(|(_, held)| speaks(held)) else {
+    let newer = |held: &HeldRef| {
+        held.taken_at
+            .is_some_and(|t| t.secs() > seen.read_at.secs())
+    };
+    if known.as_ref().is_some_and(|(_, held)| newer(held)) {
+        return Ok(took);
+    }
+    if known.is_none_or(|(of, held)| differs(seen, &of, &held)) {
+        match change(store, seen, Change::Ticket(&seen.typed), now)? {
+            None => return Ok(took),
+            Some(Minted::New(_)) => took.made = true,
+            Some(Minted::Known { twin, .. }) => {
+                took.changed = true;
+                took.twin = twin;
+            }
+        }
+    }
+    let Some((mut of, _)) = store.held(&seen.remote)?.filter(|(_, held)| speaks(held)) else {
         return Ok(took);
     };
     // Any other state was put there by a person or a rule.
@@ -200,28 +238,14 @@ fn one(store: &mut Store, seen: &Seen, by: &str, now: At) -> Result<Took, Error>
         _ => None,
     };
     if let Some(to) = to {
-        store.set_state(&of.id, to, by, now)?;
+        if change(store, seen, Change::State(to, by), now)?.is_none() {
+            return Ok(took);
+        }
         of.state = to;
         took.changed = true;
     }
     took.speaks_for = Some(of);
     Ok(took)
-}
-
-/// The work order of a ticket, with the ticket as the store has it.
-fn held(store: &Store, remote: &RemoteRef) -> Result<Option<(WorkOrder, HeldRef)>, Error> {
-    let Some(found) = store.holder(remote)? else {
-        return Ok(None);
-    };
-    let of = found.work_order;
-    let refs = store.refs(&of.id)?;
-    let is = |held: &HeldRef| {
-        let has = &held.remote;
-        let by_id = has.stable_id == remote.stable_id;
-        let by_key = has.stable_id.is_none() && has.display_key == remote.display_key;
-        has.system == remote.system && has.site == remote.site && (by_id || by_key)
-    };
-    Ok(refs.into_iter().find(is).map(|held| (of, held)))
 }
 
 /// Whether the ticket says what its work order is: an old address and an
