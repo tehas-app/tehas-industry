@@ -356,7 +356,7 @@ pub fn change<R: Runner>(
     let _held = alone_on(l, layer, lost, say)?;
     let before = load(r, l, layer)?;
     match to(before.as_deref().unwrap_or_default())? {
-        Some(text) => write(r, l, layer, before.is_some(), &text, say),
+        Some(text) => write(r, l, layer, before.as_deref(), &text, say),
         None => Ok(None),
     }
 }
@@ -387,6 +387,37 @@ fn holds(kept: &str, layer: &str) -> String {
     format!("{kept} holds {layer} as it was before its last change")
 }
 
+/// Whose earlier value the copy of `before` holds and `text`, the layer now,
+/// does not: names a person may be shown, each once, and one word for all the
+/// lines told by their number alone. A name that is new, that had an empty
+/// value or that has the same one still is not among them.
+fn superseded(before: &str, text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in before.split('\n') {
+        // A change of any name writes the others with no carriage return.
+        let same = l.strip_suffix('\r').unwrap_or(l);
+        if text.lines().any(|t| t == same) {
+            continue;
+        }
+        let whose = if unnamed(l) {
+            "a line with no name to show".to_owned()
+        } else {
+            let Some(name) = sets(l) else { continue };
+            let value = value_of(l, name).unwrap_or_default();
+            let stays =
+                |t: &str| sets(t) == Some(name) && value_of(t, name).as_ref() == Some(&value);
+            if value.is_empty() || text.lines().any(stays) {
+                continue;
+            }
+            name.to_owned()
+        };
+        if !out.contains(&whose) {
+            out.push(whose);
+        }
+    }
+    out
+}
+
 /// Write `text` as the layer, for [`change`] alone, which holds its lock. The
 /// new one is made beside the layer, under a name that no unit loads, and takes
 /// its place in one step: whoever reads takes no lock and finds a whole one.
@@ -394,14 +425,13 @@ fn write<R: Runner>(
     r: &R,
     l: &Layout,
     layer: &str,
-    existed: bool,
+    before: Option<&str>,
     text: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<Option<String>, String> {
-    let kept = if existed {
-        Some(keep_previous(r, l, layer)?)
-    } else {
-        None
+    let kept = match before {
+        Some(_) => Some(keep_previous(r, l, layer)?),
+        None => None,
     };
     let new = new_beside(l, layer)?;
     let done = encrypt(r, layer, &new, text).and_then(|()| {
@@ -430,6 +460,17 @@ fn write<R: Runner>(
             path(l, layer),
             restart_list(layer)
         ));
+        // A value is often changed or removed because it leaked.
+        let whose = before.map(|b| superseded(b, text)).unwrap_or_default();
+        if !whose.is_empty() {
+            say(&format!(
+                "{kept} still holds the earlier value of {}, until a later change of {layer} puts \
+                 a newer copy in its place. Once the units run and nobody wants to go back, take \
+                 the copy away: sudo rm -- {}",
+                whose.join(", "),
+                provision::quote(kept)
+            ));
+        }
     }
     Ok(kept)
 }
@@ -758,10 +799,6 @@ pub fn unset<R: Runner>(
             gone.push(name);
         }
     }
-    let gone = Gone {
-        what: "names",
-        each: &gone,
-    };
     taken_out(r, l, alone, &layer, kept, &gone, say)
 }
 
@@ -1229,11 +1266,8 @@ pub fn unset_line<R: Runner>(
             .collect();
         Ok(Some(left))
     })?;
-    let gone = Gone {
-        what: "line",
-        each: &[&format!("line {n}")],
-    };
-    taken_out(r, l, alone, &layer, kept, &gone, say)
+    let gone = format!("line {n}");
+    taken_out(r, l, alone, &layer, kept, &[&gone], say)
 }
 
 /// The layer a removal is from, refused unless something reads it or 1.x did.
@@ -1244,12 +1278,6 @@ fn unset_layer(factory: Option<&str>) -> Result<String, String> {
         project_layer(f)?;
     }
     Ok(layer(factory))
-}
-
-/// What a removal takes out of a layer, and the word for it.
-struct Gone<'a> {
-    what: &'a str,
-    each: &'a [&'a str],
 }
 
 /// What comes after a removal: `layer` no longer holds `gone`, and is `kept` as
@@ -1263,28 +1291,19 @@ fn taken_out<R: Runner>(
     alone: Option<&Alone>,
     layer: &str,
     kept: Option<String>,
-    gone: &Gone<'_>,
+    gone: &[&str],
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    for g in gone.each {
+    for g in gone {
         say(&format!("{g} removed from {layer}"));
     }
     handed::at_work(r, layer, say);
     let mut problems: Vec<String> = restart_readers(r, layer, say).err().into_iter().collect();
     if let Some(alone) = alone {
-        problems.extend(take_copies(r, l, alone, layer, gone.each, say).err());
+        problems.extend(take_copies(r, l, alone, layer, gone, say).err());
     }
     if !problems.is_empty() {
         return Err(kept_at(problems.join("\n"), layer, kept.as_deref()));
-    }
-    // A name is often removed because it leaked; the copy still holds it.
-    if let Some(k) = kept {
-        let what = gone.what;
-        say(&format!(
-            "{}, the removed {what} too unless another change came since: delete that file with \
-             rm {k} once the units run",
-            holds(&k, layer)
-        ));
     }
     Ok(())
 }
