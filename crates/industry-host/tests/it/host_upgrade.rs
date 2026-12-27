@@ -5525,6 +5525,10 @@ impl provision::create::Runner for Standing<'_> {
 }
 
 impl industry_host::HostRunner for Standing<'_> {
+    fn on_named_project(&self, name: &str) -> impl provision::create::Runner + '_ {
+        self.h.on_named_project(name)
+    }
+
     fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
         self.h.host()
     }

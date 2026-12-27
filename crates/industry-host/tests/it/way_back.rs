@@ -5,10 +5,12 @@
 //! what the two releases' `workshop create` do.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use industry_host::upgrade::{run, unfinished};
 use provision::layout::Layout;
-use provision::{Fault, Op, Said, Times};
+use provision::{Call, Fault, Op, Presence, Ran, Said, Times};
 
 use crate::common::Host;
 use crate::host_upgrade::{
@@ -21,6 +23,10 @@ const OLD: &str = "v2.2.3";
 const NEW: &str = "v2.3.1";
 /// Another release that has the sockets.
 const OLD_2_3: &str = "v2.3.0";
+/// A release that knows no record of a cut upgrade.
+const NO_RECORD: &str = "v2.2.2";
+/// A candidate of the first release that has the sockets.
+const CANDIDATE: &str = "v2.3.0-rc.1";
 /// The Interface's program, which 2.2 does not have.
 const PROGRAM: &str = service_containers::workshop::PROGRAM;
 
@@ -30,11 +36,13 @@ const TO_THE_DISK: &str = "write that to the container's disk";
 const FIRST_PROGRAM: &str = "put v2.2.3's industry in place";
 const CREATE: &str = "bring the workshop's container up to date";
 
-fn releases() -> [Release; 3] {
+fn releases() -> [Release; 5] {
     [
         Release::new(OLD, "v8.0.0", b"the first files", true),
         Release::new(OLD_2_3, "v8.1.0", b"the next files", true),
         Release::new(NEW, "v8.2.0", b"the last files", true),
+        Release::new(NO_RECORD, "v7.9.0", b"the files before", true),
+        Release::new(CANDIDATE, "v8.0.1", b"the files between", true),
     ]
 }
 
@@ -77,23 +85,55 @@ impl Shop {
     }
 }
 
+/// What the workshop's container answers of its unit and its files, by whether
+/// the workshop was taken `down` and not brought up since.
+fn answers_as_it_is(h: &Host, down: &Arc<AtomicBool>) {
+    let down = Arc::clone(down);
+    h.port().guest(move |_, run, _, _| {
+        let args = run.cmd.args();
+        let has = |word: &str| args.iter().any(|a| a.contains(word));
+        if has("take-down") {
+            down.store(true, Ordering::Relaxed);
+            return None;
+        }
+        let is_down = i32::from(down.load(Ordering::Relaxed));
+        let code = match run.cmd.program() {
+            "systemctl" if has("is-active") && has("industry-workshop.service") => 3 * is_down,
+            "test" if has("zzzz-waits.conf") => 1,
+            "test" if has("industry-workshop.applied") || has("interface.conf") => is_down,
+            _ => return None,
+        };
+        Some(Ran {
+            ended: provision::Ended::Exit(code),
+            stdout: Vec::new(),
+            said: String::new(),
+        })
+    });
+}
+
 /// A host on [`NEW`] whose workshop runs.
 struct Way {
     _root: testing::TestDir,
     l: Layout,
     h: Host,
-    releases: [Release; 3],
+    releases: [Release; 5],
     shop: Shop,
+    down: Arc<AtomicBool>,
     said: Vec<String>,
 }
 
 impl Way {
     fn new() -> Way {
+        Way::on(NEW)
+    }
+
+    /// The same on the release `tag`.
+    fn on(tag: &str) -> Way {
         let (root, l, h) = host();
         let releases = releases();
         for r in &releases {
             let package = match r.tag {
-                OLD => r.package_without(PROGRAM),
+                OLD | NO_RECORD => r.package_without(PROGRAM),
                 _ => r.package(),
             };
             release_package_bytes(&h, r.tag, &package);
@@ -104,9 +144,12 @@ impl Way {
             h,
             releases,
             shop: OF_2_3,
+            down: Arc::default(),
             said: Vec::new(),
         };
-        upgraded_by_2_1_3(&way.standing(), &way.releases[2]);
+        let of_tag = way.releases.iter().find(|r| r.tag == tag);
+        upgraded_by_2_1_3(&way.standing(), of_tag.unwrap());
+        answers_as_it_is(&way.h, &way.down);
         with_workshop_settings(&way.l);
         containers(&way.h, &["workshop"]);
         way.h.calls.borrow_mut().clear();
@@ -145,6 +188,7 @@ impl Way {
                 &mut |s| {
                     if let Some(last) = said.last() {
                         shop.after(last, &in_place(&self.l));
+                        self.down.store(!shop.answers, Ordering::Relaxed);
                     }
                     said.push(s.to_owned());
                     if cut == Some(said.len() - 1) {
@@ -155,6 +199,7 @@ impl Way {
         }));
         if done.is_ok() {
             shop.after(said.last().unwrap(), &in_place(&self.l));
+            self.down.store(!shop.answers, Ordering::Relaxed);
         }
         (self.shop, self.said) = (shop, said);
         done.unwrap_or(Err("cut".to_owned()))
@@ -208,6 +253,121 @@ fn the_sockets_are_out_before_the_first_program_of_2_2() {
     assert_eq!(way.shop, OF_2_2);
     way.all_are(OLD);
     assert_eq!(unfinished(&way.l, OLD), None);
+}
+
+/// The disk is told of it once it is out: the folder systemd reads.
+#[test]
+fn what_was_taken_out_is_written_to_the_containers_disk() {
+    let mut way = Way::new();
+    way.upgrade(OLD, true, None).unwrap();
+    let calls = way.h.port().calls();
+    let at = |is: &dyn Fn(&str, &[String]) -> bool| {
+        calls.iter().position(|c| {
+            matches!(c, Call::Exec(t, run, _) if *t == workshop()
+                && is(run.cmd.program(), run.cmd.args()))
+        })
+    };
+    let out = at(&|_, args| args.iter().any(|a| a == "take-down")).unwrap();
+    let synced = at(&|program, args| program == "sync" && args == ["-f", "/etc/systemd/system"]);
+    assert!(out < synced.expect("no sync"), "{calls:#?}");
+}
+
+/// The run stopped the workshop and starts it itself, so its own check names no
+/// command for that, neither of the release in place nor of the one put back.
+#[test]
+fn the_check_of_a_way_back_does_not_ask_for_the_workshop_it_stopped() {
+    for fails in [false, true] {
+        let mut way = Way::new();
+        if fails {
+            way.check_fails();
+        }
+        assert_eq!(way.upgrade(OLD, true, None).is_err(), fails);
+        let stopped = way.at("the workshop is stopped until the end of this upgrade");
+        let between = &way.said[stopped + 1..way.at(CREATE)];
+        assert!(
+            between.iter().any(|s| s == "the check passed"),
+            "{between:#?}"
+        );
+        for words in ["nobody answers people", "workshop create", "but for"] {
+            let said = between.iter().any(|s| s.contains(words));
+            assert!(!said, "fails {fails}, {words}: {between:#?}");
+        }
+    }
+    // A run that did not stop it says it.
+    let mut way = Way::new();
+    way.shop.answers = false;
+    way.down.store(true, Ordering::Relaxed);
+    way.upgrade(OLD_2_3, true, None).unwrap();
+    assert!(way.says("nobody answers people"), "{:#?}", way.said);
+}
+
+/// While the workshop is stopped, the last words of it say what starts it after
+/// a cut. The doctor of a release before 2.2.3 names no cut upgrade, so they
+/// say that too, and `workshop create` alone leads to one that answers.
+#[test]
+fn the_words_say_what_starts_the_workshop_after_a_cut() {
+    for (tag, silent) in [(OLD, false), (NO_RECORD, true)] {
+        let mut whole = Way::new();
+        whole.upgrade(tag, true, None).unwrap();
+        let second = whole.at(&format!("put {tag}'s industry-gateway in place"));
+        let mut way = Way::new();
+        way.upgrade(tag, true, Some(second)).unwrap_err();
+        assert_eq!(in_place(&way.l), tag);
+        assert!(!way.shop.answers);
+        let line = &way.said[way.at("the workshop is stopped")];
+        let (_, cut) = line.split_once("If the upgrade is cut: ").expect(line);
+        assert!(cut.contains("sudo industry workshop create"), "{line}");
+        let no_word = format!("the doctor of {tag} says nothing of either");
+        assert_eq!(cut.contains(&no_word), silent, "{line}");
+        let again = format!("sudo industry upgrade --version {tag} --force");
+        assert_eq!(cut.contains(&again), silent, "{line}");
+        assert_eq!(
+            cut.contains("sudo industry doctor names"),
+            !silent,
+            "{line}"
+        );
+        way.shop.create(tag);
+        assert!(way.shop.answers);
+    }
+}
+
+/// The container cannot be told when the upgrade comes to start the workshop
+/// that it stopped: it fails, and its last line names the command.
+#[test]
+fn a_way_back_that_cannot_start_the_workshop_at_its_end_fails() {
+    let asks = |way: &Way| {
+        let calls = way.h.port().calls();
+        calls.iter().filter(|c| c.op() == Op::Exists).count()
+    };
+    let mut whole = Way::new();
+    let before = asks(&whole);
+    whole.upgrade(OLD, true, None).unwrap();
+    let last = asks(&whole) - before - 1;
+    let mut way = Way::new();
+    let gone = Fault::Unreachable(Said::new("cannot reach the machine host"));
+    way.h.port().fail(Op::Exists, Times::After(last), gone);
+    let e = way.upgrade(OLD, true, None).unwrap_err();
+    assert!(e.starts_with("upgraded to v2.2.3, but"), "{e}");
+    assert!(e.contains("cannot reach the machine host"), "{e}");
+    let last = e.lines().last().unwrap();
+    assert!(last.contains("sudo industry workshop create"), "{e}");
+    assert!(last.ends_with("the workshop is stopped until then"), "{e}");
+    way.all_are(OLD);
+}
+
+/// A container that does not start had no workshop to stop: the words do not
+/// say that this run stopped one.
+#[test]
+fn a_container_that_does_not_start_stops_the_way_back() {
+    let mut way = Way::new();
+    way.h.port().machine(&workshop(), Presence::Stopped);
+    let gone = Fault::Unreachable(Said::new("it does not start"));
+    way.h.port().fail(Op::Start, Times::Always, gone);
+    let e = way.upgrade(OLD, true, None).unwrap_err();
+    assert!(e.contains("it does not start"), "{e}");
+    assert_eq!(program_taken_down(&way.h), 0);
+    assert!(!e.contains("was stopped"), "{e}");
+    way.all_are(NEW);
 }
 
 /// Who finishes a way back that was cut.
@@ -383,7 +543,7 @@ fn a_way_back_that_fails_its_check_starts_the_workshop_again() {
         assert!(way.at("put the skills back") < way.at(CREATE));
         assert!(workshop_create_line(&way.h).is_some());
         assert_eq!(unfinished(&way.l, NEW), None);
-        let words = "the workshop was stopped for the upgrade and did not report starting again";
+        let words = "may have stopped the workshop, which did not report starting again";
         let command = "then sudo industry workshop create brings it up to date again";
         assert_eq!(e.contains(words) && e.contains(command), create != 0, "{e}");
         assert_eq!(e.contains(words), create != 0, "{e}");
@@ -480,11 +640,56 @@ fn a_move_within_2_3_takes_nothing_out_before_the_swap() {
     assert!(!way.says(TAKES_OUT), "{:#?}", way.said);
     assert_eq!((way.shop, program_taken_down(&way.h)), (OF_2_3, 1));
     way.all_are(NEW);
+    // A candidate of 2.3.0 has them too, on either side.
+    let mut to = Way::new();
+    to.upgrade(CANDIDATE, true, None).unwrap();
+    assert!(to.at("upgraded to v2.3.0-rc.1") < to.at(TAKES_OUT));
+    let mut from = Way::on(CANDIDATE);
+    from.upgrade(OLD, true, None).unwrap();
+    assert!(from.at(TAKES_OUT) < from.at(FIRST_PROGRAM));
     // A check that fails has stopped no workshop, so none is brought up.
     way.check_fails();
     way.h.calls.borrow_mut().clear();
     way.upgrade(OLD_2_3, true, None).unwrap_err();
     assert!(!way.says(TAKES_OUT) && !way.says(CREATE), "{:#?}", way.said);
+}
+
+/// Such settings that name an Incus project of their own: the container is
+/// asked for there too, as 2.2's program goes by that project. A name that does
+/// not read, or a file that is no TOML, tells nothing.
+#[test]
+fn a_container_in_the_project_of_the_settings_refuses_the_hand_over() {
+    let chat = "\nproject = \"chat\"";
+    for (line, run_on, there, refused) in [
+        (chat, None, true, true),
+        (chat, None, false, false),
+        (chat, Some("chat"), true, false),
+        ("\nproject = 7", None, false, true),
+        ("\nproject = [", None, false, true),
+    ] {
+        let case = format!("{line:?}, run on {run_on:?}, there {there}");
+        let mut way = Way::new();
+        let toml = way.l.settings().join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let with = text.replacen("\n[backend]", &format!("\n[backend]{line}"), 1);
+        assert_ne!(with, text);
+        std::fs::write(&toml, with).unwrap();
+        with_an_unknown_table(&way.l);
+        // Not in the run's own project.
+        way.h.port().exists_as(&workshop(), Ok(false));
+        if there {
+            way.h.elsewhere().machine(&workshop(), Presence::Running);
+        }
+        if let Some(name) = run_on {
+            way.h.on_project(name);
+        }
+        way.h.answer_containing("settings check", 0, "");
+        let done = way.upgrade(OLD, true, None);
+        let calls = way.h.calls.borrow();
+        let handed = calls.iter().any(|c| c.contains(" upgrade --continue "));
+        assert_eq!(handed, !refused, "{case}: {done:?}");
+        assert_eq!(done.is_err(), refused, "{case}: {done:?}");
+    }
 }
 
 /// Settings that 2.3 cannot read: 2.2's program would finish the way back and
