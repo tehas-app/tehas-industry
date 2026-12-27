@@ -702,3 +702,43 @@ fn a_killed_pull_leaves_nothing_for_long() {
         .collect();
     assert!(found.is_empty(), "{found:?}: {said}");
 }
+
+/// A plugin version whose repository does not answer refuses the commit
+/// that brings it, and the refusal tells a person to check that commit, by
+/// its full name and the settings' folder in the repository, not the live
+/// checkout: that is still at the last good commit, which lacks the entry,
+/// so a check of it says the settings are good and confirms nothing. Port
+/// 1 of this machine takes no connection.
+#[test]
+fn a_plugin_nobody_answers_for_names_the_commit_to_check() {
+    let h = Host::new();
+    h.add_to_industry_toml(&format!(
+        "[[plugin]]\nname = \"silent\"\nrepo = \"https://127.0.0.1:1/silent\"\nversion = \"1.2.0\"\ncommit = \"{}\"\nceiling = \"view\"",
+        "1".repeat(40)
+    ));
+    h.merge("a plugin nobody answers for");
+    let before = h.head();
+    let (ok, said) = h.pull();
+    assert!(!ok, "{said}");
+    assert_eq!(h.head(), before);
+    let refusal = h.refusal().expect(&said);
+    let merged = h.merged();
+    let hint = format!(
+        "run `sudo industry settings check --repo DIR`, with DIR the folder {SETTINGS} in a clone \
+         of the settings repository at the commit {} (the next settings pull checks that commit \
+         again by itself) once its repository answers: ",
+        merged.trim()
+    );
+    let line = refusal
+        .problems
+        .iter()
+        .find(|p| p.starts_with("plugin silent: never confirmed to this host"))
+        .expect(&said);
+    assert!(line.contains(&hint), "{line}");
+    let live = h.checkout.join(SETTINGS);
+    assert!(
+        !line.contains(&format!("--repo {}`", live.display())),
+        "{line}"
+    );
+    assert!(said.contains(&hint), "{said}");
+}
