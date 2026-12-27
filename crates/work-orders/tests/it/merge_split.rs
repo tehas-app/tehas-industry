@@ -283,3 +283,16 @@ fn a_move_that_names_two_work_orders_ends_in_a_merge() {
     assert_eq!(answer, Ok(Followed::Changed));
     assert_eq!(store.refs(&a).unwrap()[0].remote, moved);
 }
+
+#[test]
+fn a_merge_asked_again_succeeds_when_its_survivor_was_split_since() {
+    let d = dir();
+    let mut store = made(&d);
+    let [a, b] = some(&mut store);
+    store.merge(&a, slice::from_ref(&b), "ann", now()).unwrap();
+    store.split(&a, NonZeroU8::MIN, "ann", now()).unwrap();
+    let before = dump(&d);
+    let last = store.merge(&a, slice::from_ref(&b), "ann", at(5)).unwrap();
+    assert_eq!((&last.id, last.state), (&a, State::Split));
+    assert_eq!(dump(&d), before);
+}

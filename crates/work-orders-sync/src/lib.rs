@@ -6,3 +6,7 @@
 //!
 //! It has the store and the values it is given. It reads no settings, asks no
 //! site and has no clock.
+
+mod take;
+
+pub use take::{Parent, Report, Seen, key, take_in};

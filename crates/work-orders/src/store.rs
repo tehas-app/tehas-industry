@@ -435,6 +435,27 @@ impl Store {
         })
     }
 
+    /// Takes a part off its parent. One made by a split stays with the one it
+    /// was split from.
+    pub fn clear_parent(&mut self, id: &WorkOrderId, at: At) -> Result<(), Error> {
+        let at = secs(at)?;
+        self.write(|tx| {
+            let (from, relation) = match unmerged(tx, id)?.parent {
+                Some(parent) => parent,
+                None => return Ok(()),
+            };
+            if relation == Relation::SplitFrom {
+                return Err(Error::Related(id.clone(), from).into());
+            }
+            tx.execute(
+                "UPDATE work_orders SET parent = NULL, parent_rel = NULL WHERE id = ?1",
+                [id.as_str()],
+            )?;
+            let detail = json!({ "from": from.as_str() });
+            write_line(tx, id, at, "parent-cleared", &detail)
+        })
+    }
+
     /// Joins `others` to `survivor`, as the person `by` said: all of them or
     /// none. Their objects and parts go to the survivor, and their ids and
     /// numbers name it from here. A survivor with no origin takes the one of

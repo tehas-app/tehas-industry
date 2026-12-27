@@ -160,3 +160,32 @@ fn a_persons_type_stays() {
     let used: Vec<String> = store.types_in_use().unwrap().into_iter().collect();
     assert_eq!(used, ["bug", "task"]);
 }
+
+#[test]
+fn a_part_is_taken_off_its_parent() {
+    let d = dir();
+    let mut store = made(&d);
+    let [a, b] = ["a/x#1", "a/x#2"].map(|key| new(&mut store, &ticket(key, None)).id);
+    store.clear_parent(&b, now()).unwrap();
+    assert_eq!(whats(&store.log(&b).unwrap()), ["minted"]);
+    store.set_parent(&b, &a, now()).unwrap();
+    for _ in 0..2 {
+        store.clear_parent(&b, now()).unwrap();
+        let found = store.holder(&ticket("a/x#2", None)).unwrap().unwrap();
+        assert_eq!(found.work_order.parent, None);
+        let log = store.log(&b).unwrap();
+        assert_eq!(whats(&log), ["minted", "parent-set", "parent-cleared"]);
+        assert!(log[2].detail.contains(a.as_str()), "{}", log[2].detail);
+    }
+    let part = store.split(&a, NonZeroU8::MIN, "ann", now()).unwrap();
+    let stays = Err(Error::Related(part[0].id.clone(), a.clone()));
+    assert_eq!(store.clear_parent(&part[0].id, now()), stays);
+    store
+        .merge(&b, &[part[0].id.clone()], "ann", now())
+        .unwrap();
+    let merged = Err(Error::State {
+        id: part[0].id.clone(),
+        is: State::Merged,
+    });
+    assert_eq!(store.clear_parent(&part[0].id, now()), merged);
+}
