@@ -2921,7 +2921,10 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
         // The settings are read again each turn, so a merged change applies
         // without a restart. Malformed ones stop the turn: no limit is set,
-        // and the ones held expire.
+        // and the ones held expire (AGENTS.md rule 2). The settings pull
+        // brings no commit here that the check refuses (#3458), so this is
+        // a change made in the checkout by hand, which a person is there to
+        // see; the loop does not set limits from settings it no longer reads.
         let mut loaded = match provision::layout::load_settings_each(&host(), repo) {
             Ok(loaded) => loaded,
             Err(problems) => {
@@ -3051,12 +3054,19 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             log(&line);
         }
         // After the turn, so a slow container never holds a limit back.
-        let verdicts =
+        let mut verdicts =
             match industry_loop::liveness_gather(&industry::WorkshopProbe(&backend), current).await
             {
                 Some(reading) => industry_loop::verdicts(&reading, &mut live.restarts, t),
                 None => Vec::new(),
             };
+        // The settings pull keeps a commit the check refused out of the
+        // checkout these settings are read from, and says why in its own
+        // state folder, beside this loop's (`@STATE@/pull` and
+        // `@STATE@/loop` in the units).
+        let pull = state.with_file_name("pull");
+        let refused = industry_host::pull_refused(&pull).map(|r| r.map(|r| r.why()));
+        verdicts.extend(industry_loop::pull_verdict(&live, refused));
         for line in industry_loop::step(&mut live, &verdicts, t) {
             log(&line);
         }
@@ -3070,15 +3080,17 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             .as_ref()
             .map(|w| w.factories.clone())
             .unwrap_or_default();
-        let live_alerts = industry_loop::factory_alerts(&live, &workshop_factories, |name| {
-            current.factories.get(name).map(|f| {
-                industry_loop::alerts::Links {
-                    repo: &f.repo,
-                    domain: f.domain.as_deref(),
-                }
-                .page()
-            })
-        });
+        let all_factories: Vec<String> = current.factories.keys().cloned().collect();
+        let live_alerts =
+            industry_loop::factory_alerts(&live, &workshop_factories, &all_factories, |name| {
+                current.factories.get(name).map(|f| {
+                    industry_loop::alerts::Links {
+                        repo: &f.repo,
+                        domain: f.domain.as_deref(),
+                    }
+                    .page()
+                })
+            });
         for line in industry_loop::alerts::write_all(&backend, &mut memory, &live_alerts).await {
             log(&line);
         }

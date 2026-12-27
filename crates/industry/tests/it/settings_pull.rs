@@ -2,7 +2,9 @@
 //! `industry-pull.service` on a real git and this build's `industry`. A
 //! change in the checkout that is the one that comes in stops no pull; any
 //! other stops it as `git pull --ff-only` does, and stays as it was
-//! (tehas-app/tehas-industry#3273).
+//! (tehas-app/tehas-industry#3273). A merged commit whose settings the
+//! check refuses never reaches the checkout: the last good one stays live,
+//! and the refusal is kept for the loop (tehas-app/tehas-industry#3458).
 
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -21,6 +23,10 @@ fn factory(tag: &str) -> String {
     )
 }
 
+/// Where the settings are in the repository: the example's, which pass the
+/// check. The other files of the tests stand beside them.
+const SETTINGS: &str = "settings";
+
 struct Host {
     root: testing::TestDir,
     checkout: PathBuf,
@@ -37,16 +43,17 @@ impl Host {
         symlink(env!("CARGO_BIN_EXE_industry"), l.bin().join("industry")).unwrap();
         let checkout = l.settings();
         std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
-        let unit = provision::layout::units(&l, &checkout, None)
+        let unit = provision::layout::units(&l, &checkout.join(SETTINGS), None)
             .into_iter()
             .find(|(name, _)| name == "industry-pull.service")
             .unwrap()
             .1;
+        // As systemd reads the line: each $$ is a $ for the shell.
         let line = unit
             .lines()
             .find_map(|l| l.strip_prefix("ExecStart="))
             .unwrap()
-            .to_owned();
+            .replace("$$", "$");
         let h = Host {
             root,
             checkout,
@@ -54,6 +61,11 @@ impl Host {
         };
         let upstream = h.upstream();
         h.git(&h.root, &["init", "-q", "-b", "main", "upstream"]);
+        testing::copy_example(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+            &upstream.join(SETTINGS),
+            settings::adapter_cert_set,
+        );
         for (file, text) in [
             (FILE, factory("v1")),
             (OTHER, factory("v1")),
@@ -552,4 +564,141 @@ fn an_older_industry_still_pulls_with_this_line() {
     write(&h.upstream(), FILE, &factory("v2"));
     h.merge("a at v2");
     h.stops();
+}
+
+impl Host {
+    /// The refusal the pull keeps for the loop, None when it keeps none.
+    fn refusal(&self) -> Option<wire::PullRefused> {
+        let at = Layout::under(&self.root)
+            .state("pull")
+            .join(wire::PULL_REFUSED);
+        let bytes = std::fs::read(at).ok()?;
+        Some(serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// The settings' industry.toml in the upstream, with `line` added.
+    fn add_to_industry_toml(&self, line: &str) {
+        let at = self.upstream().join(SETTINGS).join("industry.toml");
+        let text = std::fs::read_to_string(&at).unwrap();
+        std::fs::write(at, format!("{text}\n{line}\n")).unwrap();
+    }
+}
+
+/// A merged commit whose settings the check refuses never reaches the
+/// checkout: the last good commit stays live, the pull ends 78 naming the
+/// refused commit and every problem, and the refusal is kept for the loop.
+/// The next good commit goes live and takes the refusal away.
+#[test]
+fn a_refused_commit_leaves_the_last_good_one_live() {
+    let h = Host::new();
+    h.arrives();
+    let good = h.head().trim().to_owned();
+    let factory = h
+        .upstream()
+        .join(SETTINGS)
+        .join("factories/acme-web/factory.toml");
+    let text = std::fs::read_to_string(&factory).unwrap();
+    std::fs::write(&factory, format!("nor_this = 2\n{text}")).unwrap();
+    h.merge("a key the settings do not know");
+    let bad = h.merged().trim().to_owned();
+    let before = (h.head(), h.status(), h.staged());
+    let out = h.run("/bin/sh", &h.root, &["-c", &h.line]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{said}");
+    assert_eq!((h.head(), h.status(), h.staged()), before, "{said}");
+    assert_eq!(h.head().trim(), good);
+    assert!(
+        said.contains(&format!(
+            "the settings at {bad} are refused, so the checkout stays at {good}"
+        )),
+        "{said}"
+    );
+    let refusal = h.refusal().expect("the refusal is kept");
+    assert_eq!(
+        (refusal.commit.as_str(), refusal.live.as_str()),
+        (bad.as_str(), good.as_str())
+    );
+    assert!(
+        refusal.problems.iter().any(|p| p.contains("nor_this")),
+        "{refusal:?}"
+    );
+    // Every problem the check found, in its words, in the journal too.
+    for line in refusal.problems.iter().flat_map(|p| p.lines()) {
+        assert!(
+            said.contains(&format!("industry:   {line}")),
+            "{line}: {said}"
+        );
+    }
+    assert!(refusal.why().contains("factories/acme-web/factory.toml"));
+    // Pulled again, it is refused again, and stays out.
+    let said = h.stops();
+    assert!(said.contains("are refused"), "{said}");
+    assert_eq!(h.head().trim(), good);
+
+    // The fix is merged: it goes live, with what came between.
+    let text = std::fs::read_to_string(&factory).unwrap();
+    std::fs::write(&factory, text.replace("nor_this = 2\n", "")).unwrap();
+    write(&h.upstream(), "notes", "two\n");
+    h.merge("the keys are gone, and a note");
+    let said = h.arrives();
+    assert!(said.contains("checked"), "{said}");
+    assert_eq!(h.read("notes"), "two\n");
+    assert_eq!(h.refusal(), None, "the refusal is taken away");
+}
+
+/// A good merged change to the settings goes live, and no refusal is kept.
+#[test]
+fn a_good_commit_goes_live() {
+    let h = Host::new();
+    h.add_to_industry_toml("# a comment the check passes");
+    h.merge("a comment");
+    let said = h.arrives();
+    assert!(
+        said.contains(&format!(
+            "the settings checkout is at {}, checked",
+            h.merged().trim()
+        )),
+        "{said}"
+    );
+    let live = std::fs::read_to_string(h.checkout.join(SETTINGS).join("industry.toml")).unwrap();
+    assert!(live.contains("# a comment the check passes"));
+    assert_eq!(h.refusal(), None);
+}
+
+/// A pull that was killed leaves its folder of the commit, and the check's
+/// copy: the next pull takes away each that no run holds, and leaves no
+/// folder of its own.
+#[test]
+fn a_killed_pull_leaves_nothing_for_long() {
+    let h = Host::new();
+    let tmp = h.root.join("tmp");
+    let pid = (2..4_000_000u32)
+        .rev()
+        .find(|p| !Path::new(&format!("/proc/{p}")).exists())
+        .unwrap();
+    let left = [
+        tmp.join(format!("industry-settings-pull-{pid}")),
+        tmp.join(format!("industry-settings-check-{pid}")),
+    ];
+    for dir in &left {
+        std::fs::create_dir_all(dir.join("commit")).unwrap();
+    }
+    h.add_to_industry_toml("# a comment the check passes");
+    h.merge("a comment");
+    let out = Command::new("/bin/sh")
+        .args(["-c", &h.line])
+        .current_dir(&h.root)
+        .env("TMPDIR", &tmp)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let found: Vec<_> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(found.is_empty(), "{found:?}: {said}");
 }

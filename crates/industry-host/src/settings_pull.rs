@@ -13,6 +13,14 @@
 //!
 //! One file that differs from what comes in stops it all before anything is
 //! written, and the checkout stays as the pull left it.
+//!
+//! The pull itself is here too (tehas-app/tehas-industry#3458): [`fetch`]
+//! brings the merged commit into the upstream branch's ref and leaves the
+//! checkout alone, [`export`] writes that commit's files into a folder of
+//! their own for the settings check, and only a commit the check passed is
+//! brought live, by [`bring`]. The refusal of one that did not pass is kept
+//! in the pull's state folder ([`refuse`]), where the loop reads it
+//! ([`refused`]).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -20,6 +28,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use provision::create::Runner;
+use wire::{PULL_REFUSED, PullRefused};
 
 /// A file as git keeps it: its mode and the name of its content.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +99,14 @@ fn already_here(changes: &[Change]) -> Result<Vec<&Change>, String> {
 /// the files it passed over; Err says how the checkout is left, and why.
 /// It fetches nothing.
 pub fn finish<R: Runner>(r: &R, top: &Path) -> Result<Vec<String>, String> {
-    let way = way(r, top).map_err(|e| format!("the settings checkout is left as it is: {e}"))?;
+    finish_to(r, top, UPSTREAM)
+}
+
+/// [`finish`], to the commit `to` names rather than the upstream branch:
+/// the commit [`fetch`] found and the settings check passed.
+fn finish_to<R: Runner>(r: &R, top: &Path, to: &str) -> Result<Vec<String>, String> {
+    let way =
+        way(r, top, to).map_err(|e| format!("the settings checkout is left as it is: {e}"))?;
     way.go(r, top).map_err(|e| {
         // Git may have taken the index entries and then not have moved the
         // branch: a lock on it, a hook. They are not taken back, since a
@@ -113,6 +129,116 @@ pub fn finish<R: Runner>(r: &R, top: &Path) -> Result<Vec<String>, String> {
              A commit made there would take that in; the next settings pull goes on from it"
         )
     })
+}
+
+/// What a fetch found: the checkout already holds what is merged, or a
+/// merged commit comes in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Comes {
+    Nothing,
+    Commit { live: String, to: String },
+}
+
+/// Fetch the checkout's upstream branch, as `git pull` would, with the
+/// checkout's own settings and hooks, and say whether a commit comes in.
+/// Only the upstream's ref moves: HEAD, the index and the files stay. A
+/// checkout that holds a commit the repository does not, or follows no
+/// branch, is an error, as `git pull --ff-only` makes it one, and so is
+/// one where an operation of a person's is under way.
+pub fn fetch<R: Runner>(r: &R, top: &Path) -> Result<Comes, String> {
+    idle(r, top)?;
+    let line = line(top, &[], &["fetch", "--quiet"]);
+    let out = r
+        .run(&line[0], &line[1..])
+        .map_err(|e| format!("git fetch: {e}"))?;
+    if !out.ok() {
+        return Err(format!("git fetch: {}", out.failure()));
+    }
+    let (live, to) = ends(r, top, UPSTREAM)?;
+    if own(r, top, &["merge-base", "--is-ancestor", &to, &live]).is_ok() {
+        return Ok(Comes::Nothing);
+    }
+    own(r, top, &["merge-base", "--is-ancestor", &live, &to])
+        .map_err(|e| format!("it holds a commit that the repository does not: {e}"))?;
+    Ok(Comes::Commit { live, to })
+}
+
+/// Write the files of `commit` into `into`, which must not hold any yet,
+/// through `git archive` and `tar`. The checkout's HEAD, index and files
+/// are not touched, and no hook runs. The archive is kept beside `into`
+/// while it is unpacked.
+pub fn export<R: Runner>(r: &R, top: &Path, commit: &str, into: &Path) -> Result<(), String> {
+    fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
+    let mut tar = into.as_os_str().to_owned();
+    tar.push(".tar");
+    let tar = Path::new(&tar).display().to_string();
+    let done = own(
+        r,
+        top,
+        &[
+            "archive",
+            "--format=tar",
+            &format!("--output={tar}"),
+            commit,
+        ],
+    )
+    .and_then(|_| {
+        let into = into.display().to_string();
+        let args = ["-x", "-f", tar.as_str(), "-C", into.as_str()].map(str::to_owned);
+        match r.ask("tar", &args) {
+            Ok(out) if out.ok() => Ok(()),
+            Ok(out) => Err(format!("tar: {}", out.failure())),
+            Err(e) => Err(format!("tar: {e}")),
+        }
+    });
+    let _ = fs::remove_file(&tar);
+    done
+}
+
+/// Bring the checkout to `to`, a commit [`fetch`] found: the merge of a
+/// pull, and when git stops at a change that is the very one that comes
+/// in, [`finish`]'s way over it. Returns the files passed over that way.
+pub fn bring<R: Runner>(r: &R, top: &Path, to: &str) -> Result<Vec<String>, String> {
+    let line = line(top, &[], &["merge", "--ff-only", "--quiet", to]);
+    let out = r
+        .run(&line[0], &line[1..])
+        .map_err(|e| format!("git merge: {e}"))?;
+    if out.ok() {
+        return Ok(Vec::new());
+    }
+    finish_to(r, top, to)
+}
+
+/// Keep `refusal` in the pull's state folder `state`, in place of any
+/// before it.
+pub fn refuse(state: &Path, refusal: &PullRefused) -> Result<(), String> {
+    let at = state.join(PULL_REFUSED);
+    let text = serde_json::to_vec_pretty(refusal).map_err(|e| format!("{}: {e}", at.display()))?;
+    fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    settings::write_atomic(&at, &text, 0o644).map_err(|e| format!("{}: {e}", at.display()))
+}
+
+/// Take the refusal away: the commit that comes in passed, or none comes.
+pub fn clear(state: &Path) -> Result<(), String> {
+    let at = state.join(PULL_REFUSED);
+    match fs::remove_file(&at) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", at.display())),
+    }
+}
+
+/// The refusal the pull keeps in `state`, None when it keeps none. One that
+/// does not read is an error, never taken as none.
+pub fn refused(state: &Path) -> Result<Option<PullRefused>, String> {
+    let at = state.join(PULL_REFUSED);
+    match fs::read(&at) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", at.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", at.display())),
+    }
 }
 
 /// What is to be done, decided with nothing written yet.
@@ -138,7 +264,31 @@ const UNDER_WAY: [(&str, &str); 7] = [
     ("BISECT_LOG", "a bisect"),
 ];
 
-fn way<R: Runner>(r: &R, top: &Path) -> Result<Way, String> {
+/// The upstream branch's commit, as git names it.
+const UPSTREAM: &str = "@{upstream}";
+
+fn way<R: Runner>(r: &R, top: &Path, to: &str) -> Result<Way, String> {
+    idle(r, top)?;
+    let (from, to) = ends(r, top, to)?;
+    own(r, top, &["merge-base", "--is-ancestor", &from, &to])
+        .map_err(|e| format!("it holds a commit that the repository does not: {e}"))?;
+    let changes = changes(r, top, &from, &to)?;
+    let here = already_here(&changes)?;
+    Ok(Way {
+        entries: here
+            .iter()
+            .filter(|c| !c.index.is(c.to.as_ref()))
+            .filter_map(|c| c.to.as_ref().map(|b| (b, &c.path)))
+            .map(|(b, path)| format!("{},{},{path}", b.mode, b.id))
+            .collect(),
+        files: here.iter().map(|c| c.path.clone()).collect(),
+        from,
+        to,
+    })
+}
+
+/// Err names an operation of a person's that is under way in the checkout.
+fn idle<R: Runner>(r: &R, top: &Path) -> Result<(), String> {
     let mut words = vec!["rev-parse"];
     for (name, _) in UNDER_WAY {
         words.extend(["--git-path", name]);
@@ -155,26 +305,23 @@ fn way<R: Runner>(r: &R, top: &Path) -> Result<Way, String> {
             Err(e) => return Err(format!("{place}: {e}")),
         }
     }
-    let commit =
-        |of: &str| own(r, top, &["rev-parse", "--verify", of]).map(|out| out.trim().to_owned());
-    let from = commit("HEAD^{commit}").map_err(|e| format!("it has no commit: {e}"))?;
-    let to = commit("@{upstream}^{commit}")
+    Ok(())
+}
+
+/// The checkout's commit and the one `to` names, in full.
+fn ends<R: Runner>(r: &R, top: &Path, to: &str) -> Result<(String, String), String> {
+    let commit = |of: &str| {
+        own(
+            r,
+            top,
+            &["rev-parse", "--verify", &format!("{of}^{{commit}}")],
+        )
+        .map(|out| out.trim().to_owned())
+    };
+    let from = commit("HEAD").map_err(|e| format!("it has no commit: {e}"))?;
+    let to = commit(to)
         .map_err(|e| format!("it is on no branch that follows one of the repository: {e}"))?;
-    own(r, top, &["merge-base", "--is-ancestor", &from, &to])
-        .map_err(|e| format!("it holds a commit that the repository does not: {e}"))?;
-    let changes = changes(r, top, &from, &to)?;
-    let here = already_here(&changes)?;
-    Ok(Way {
-        entries: here
-            .iter()
-            .filter(|c| !c.index.is(c.to.as_ref()))
-            .filter_map(|c| c.to.as_ref().map(|b| (b, &c.path)))
-            .map(|(b, path)| format!("{},{},{path}", b.mode, b.id))
-            .collect(),
-        files: here.iter().map(|c| c.path.clone()).collect(),
-        from,
-        to,
-    })
+    Ok((from, to))
 }
 
 impl Way {

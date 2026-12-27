@@ -7,9 +7,9 @@ use std::sync::Mutex;
 
 use factory_api::factory::Output;
 use industry_loop::{
-    ALERTS_KEPT, ANSWER_MAX, FactoryReading, LivenessReading, Probe, RESTART_WINDOW, RESTARTS,
-    Restarts, Service, State, Verdict, factory_alerts, liveness_gather, parts, read_show, step,
-    verdicts,
+    ALERTS_KEPT, ANSWER_MAX, FactoryReading, LivenessReading, PULL, Probe, RESTART_WINDOW,
+    RESTARTS, Restarts, Service, State, Verdict, factory_alerts, liveness_gather, parts,
+    pull_verdict, read_show, step, verdicts,
 };
 use testing::TestDir;
 use wire::Beat;
@@ -741,7 +741,7 @@ fn each_failure_is_an_alert_on_the_pages_it_affects() {
     step(&mut state, &v, T + MAX + 120);
     let factories = ["acme-web".to_owned(), "acme-api".to_owned()];
     let page = |name: &str| (name != "gone").then(|| format!("https://{name}.example.org/"));
-    let by = factory_alerts(&state, &factories, page);
+    let by = factory_alerts(&state, &factories, &factories, page);
     // The workshop's service is on both pages; acme-web's millwright on its
     // own alone.
     let api = &by["acme-api"];
@@ -764,5 +764,63 @@ fn each_failure_is_an_alert_on_the_pages_it_affects() {
     let id = industry_loop::alerts::message(&api[0]).id;
     assert!(id.starts_with("industry-liveness-"), "{id}");
 
-    assert!(factory_alerts(&State::default(), &factories, page).is_empty());
+    assert!(factory_alerts(&State::default(), &factories, &factories, page).is_empty());
+}
+
+/// The settings pull's refusal (tehas-app/tehas-industry#3458): a part that
+/// fails while a refused commit is kept out, on the page of every factory
+/// of the settings, not only those of `[workshop]`; that works again once
+/// when the refusal is gone; and that a host whose pull refuses nothing
+/// never shows.
+#[test]
+fn a_refused_settings_pull_fails_on_every_factory_page_until_it_is_gone() {
+    let mut state = State::default();
+    assert_eq!(pull_verdict(&state, Ok(None)), None, "nothing refused");
+
+    let why = "the settings at 0123456789ab are refused, so fedcba987654 stays live: \
+               industry.toml: bad"
+        .to_owned();
+    let v: Vec<Verdict> = pull_verdict(&state, Ok(Some(why.clone())))
+        .into_iter()
+        .collect();
+    assert_eq!(
+        v,
+        [Verdict {
+            part: PULL.to_owned(),
+            factory: None,
+            failing: Some(why.clone()),
+        }]
+    );
+    let said = step(&mut state, &v, T);
+    assert_eq!(said, [format!("settings pull: failing: {why}")]);
+    let shown = parts(&state, &v);
+    assert_eq!(shown[0].why.as_deref(), Some(why.as_str()));
+
+    let workshop = ["acme-web".to_owned()];
+    let all = ["acme-web".to_owned(), "acme-api".to_owned()];
+    let page = |name: &str| Some(format!("https://{name}.example.org/"));
+    let by = factory_alerts(&state, &workshop, &all, page);
+    for name in &all {
+        let alerts = &by[name];
+        assert_eq!(alerts.len(), 1, "{name}: {alerts:?}");
+        assert_eq!(
+            alerts[0].text,
+            format!("Industry's liveness check: settings pull is failing: {why}.")
+        );
+    }
+
+    // A refusal that does not read fails it too, never read as none.
+    let odd = pull_verdict(&state, Err("refused.json: EOF".to_owned())).unwrap();
+    assert_eq!(
+        odd.failing.as_deref(),
+        Some("its refusal does not read: refused.json: EOF")
+    );
+
+    // Gone: working again, once, and then no part at all.
+    let v: Vec<Verdict> = pull_verdict(&state, Ok(None)).into_iter().collect();
+    assert_eq!(v.len(), 1);
+    let said = step(&mut state, &v, T + 300);
+    assert_eq!(said, ["settings pull: working again after 5 min"]);
+    assert_eq!(pull_verdict(&state, Ok(None)), None);
+    assert!(factory_alerts(&state, &workshop, &all, page).is_empty());
 }

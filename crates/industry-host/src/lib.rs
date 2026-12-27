@@ -58,7 +58,10 @@ pub use ops::Op;
 pub use prompt::{Never, Prompt, Terminal};
 pub use release::{Goes, PUBLIC_KEY, host_programs, programs, verify};
 pub use settings_phase::{Needs, load, run as settings_phase_run, settings_dir};
-pub use settings_pull::finish as finish_pull;
+pub use settings_pull::{
+    Comes as PullComes, bring as pull_bring, clear as pull_clear, export as pull_export,
+    fetch as pull_fetch, finish as finish_pull, refuse as pull_refuse, refused as pull_refused,
+};
 pub use skill_repos::{installed, pending};
 
 use std::io;

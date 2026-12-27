@@ -1,10 +1,19 @@
-# Bring the settings checkout to its merged default branch. Fast-forward
-# only: a checkout that cannot be moved is left as it is, and the loop keeps
-# reading it. The checkout's own core.sshCommand names the deploy key.
+# Bring the settings checkout to its merged default branch, once the
+# settings there pass the check (industry settings pull). The merged commit
+# is fetched into the upstream branch's ref and checked on a copy, as
+# industry settings check checks: a commit the check refuses never reaches
+# the checkout, so the loop keeps reading the last one that passed. The
+# refusal and every problem are kept in the pull's state folder, and the
+# loop says them in industry status and on each factory's page; the pull
+# then fails with 78. Fast-forward only: a checkout that cannot be moved is
+# left as it is, and the loop keeps reading it. The checkout's own
+# core.sshCommand names the deploy key.
 # git also stops at a change here that is the very one that comes in, such
-# as a tag industry factory upgrade wrote, once it is merged: finish-pull
-# then passes over it, compared by content, and stops at any other change.
-# An industry without that command leaves the pull failed, as git left it.
+# as a tag industry factory upgrade wrote, once it is merged: the pull then
+# passes over it, compared by content, and stops at any other change.
+# An industry without the pull command (64), as between the two steps of a
+# way back, pulls as before: git pull, then finish-pull where git stopped.
+# systemd turns each $$ into $ before the shell reads the line.
 # Then the units are written from the settings pulled, so a change to
 # [millwright] factories reaches millwright's credential lines; systemd
 # reads them only when one changed. The + runs that as root: industry
@@ -19,6 +28,7 @@ Description=industry: pull the settings checkout
 Type=oneshot
 User=industry
 SupplementaryGroups=incus-admin
-ExecStart=/bin/sh -c '/usr/bin/git -C @CHECKOUT@ pull --ff-only --quiet || exec @BIN@/industry settings finish-pull --checkout @CHECKOUT@'
+StateDirectory=industry/state/pull
+ExecStart=/bin/sh -c '@BIN@/industry settings pull --checkout @CHECKOUT@ --repo @SETTINGS@ --state @STATE@/pull || { s=$$?; [ "$$s" = 64 ] || exit "$$s"; /usr/bin/git -C @CHECKOUT@ pull --ff-only --quiet || exec @BIN@/industry settings finish-pull --checkout @CHECKOUT@; }'
 ExecStartPost=+@BIN@/industry init --units-only
 ExecStartPost=@BIN@/industry factory grow --repo @SETTINGS@
