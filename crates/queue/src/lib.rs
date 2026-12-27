@@ -50,6 +50,9 @@
 //!
 //! `stall` learns which issues the dispatcher keeps refusing, so `rank`
 //! leaves them out until tehas says why it does not start one.
+//!
+//! `told` keeps which lines of the report were said, so that each dead end is
+//! said once while it stands.
 
 /// A const text with each `{label::NAME}` replaced, when it is built, by
 /// the label of that const of [`ticket`]: a usage, a question or a
@@ -109,6 +112,7 @@ pub mod release;
 mod report;
 mod stall;
 pub mod ticket;
+mod told;
 
 pub use awaiting::awaiting;
 pub use blocked::{
@@ -134,6 +138,7 @@ pub use plan::{Ask, Pair, Plan, Root, Until, Why, plan};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
 pub use report::{Circle, Limit, Report, Verdict, held_without_edge, report, started, text};
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};
+pub use told::Told;
 
 /// `repo` as its owner and name, each only letters, digits and `-_.`, so
 /// either can go into a URL path as it is.

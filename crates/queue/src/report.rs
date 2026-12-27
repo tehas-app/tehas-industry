@@ -197,15 +197,15 @@ pub fn text(report: &Report) -> String {
         (None, Verdict::NotRead) => format!("{factory}, read at {at}: not read in full"),
     };
     let mut lines = vec![head];
-    lines.extend(report.roots.iter().map(root_line));
-    lines.extend(report.cycles.iter().map(cycle_line));
+    lines.extend(report.roots.iter().map(|r| bullet(&root_line(r))));
+    lines.extend(report.cycles.iter().map(|c| bullet(&cycle_line(c))));
     lines.extend(report.take_back.iter().map(|p| {
         format!(
             "- The next sync takes back the link that says #{} waits on #{}",
             p.from, p.on
         )
     }));
-    lines.extend(report.stays.iter().map(|p| format!("- {}", stays_line(p))));
+    lines.extend(report.stays.iter().map(|p| bullet(&stays_line(p))));
     if !report.unread.is_empty() {
         let issues = match report.unread.len() {
             1 => "1 open issue".to_owned(),
@@ -219,9 +219,13 @@ pub fn text(report: &Report) -> String {
         plan: None,
         ..report.limit
     };
-    lines.extend(limit_line(&places).map(|line| format!("- {line}")));
+    lines.extend(limit_line(&places).map(|line| bullet(&line)));
     lines.push(String::new());
     lines.join("\n")
+}
+
+fn bullet(line: &str) -> String {
+    format!("- {line}")
 }
 
 /// `s` with each run of white space and control characters as one space.
@@ -253,7 +257,7 @@ fn first(issues: &[u64]) -> String {
 }
 
 /// A link that industry wants gone and the code host keeps.
-fn stays_line(Pair { from, on }: &Pair) -> String {
+pub(crate) fn stays_line(Pair { from, on }: &Pair) -> String {
     format!(
         "The code host refused to take back industry's link that says #{from} waits on #{on}. \
          A person removes it on #{from}"
@@ -261,7 +265,7 @@ fn stays_line(Pair { from, on }: &Pair) -> String {
 }
 
 /// What is not done for a queue over its limit. None when it is under.
-fn limit_line(limit: &Limit) -> Option<String> {
+pub(crate) fn limit_line(limit: &Limit) -> Option<String> {
     let many = limit.plan.or(limit.places)?;
     let plan = limit.plan.map(|_| "no cycle is looked for");
     let places = limit
@@ -271,7 +275,8 @@ fn limit_line(limit: &Limit) -> Option<String> {
     Some(format!("{many}: {}", not_done.join(", and ")))
 }
 
-fn root_line(root: &Root) -> String {
+/// The line for a held issue, without what marks it in a list.
+pub(crate) fn root_line(root: &Root) -> String {
     let why = match root.why {
         Why::Question => "asks a question that nobody has answered",
         Why::Person => "is held by a person",
@@ -282,10 +287,10 @@ fn root_line(root: &Root) -> String {
         Why::Approval => "needs approval",
         Why::Stopped => "has a stopped pull request that needs a person",
     };
-    format!("- #{} {why}. {}", root.issue, waiting(&root.holds))
+    format!("#{} {why}. {}", root.issue, waiting(&root.holds))
 }
 
-fn cycle_line(cycle: &Circle) -> String {
+pub(crate) fn cycle_line(cycle: &Circle) -> String {
     let Ask {
         cycle: round,
         cut,
@@ -295,11 +300,11 @@ fn cycle_line(cycle: &Circle) -> String {
     let by: Vec<&str> = by.iter().map(|by| writer(*by)).collect();
     let by = by.join(" and ");
     let line = if from == on {
-        format!("- In a cycle of its own, #{from} waits on itself, said by {by}")
+        format!("In a cycle of its own, #{from} waits on itself, said by {by}")
     } else {
         let round: Vec<String> = round.iter().map(hash).collect();
         let round = round.join(" on ");
-        format!("- These wait on each other: {round}. To cut: #{from} waits on #{on}, said by {by}")
+        format!("These wait on each other: {round}. To cut: #{from} waits on #{on}, said by {by}")
     };
     if cycle.holds.is_empty() {
         return line;
