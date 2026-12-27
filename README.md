@@ -1,6 +1,6 @@
-# tehas-industry
+# Industry (tehas-industry)
 
-tehas-industry (industry for short) owns several tehas factories, one per
+Industry (tehas-industry) owns several tehas factories, one per
 project. Together they form an industry.
 
 A tehas factory turns issues into reviewed pull requests for one
