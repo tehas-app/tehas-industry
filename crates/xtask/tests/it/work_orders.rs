@@ -1,7 +1,11 @@
 //! Work orders are being built and are switched off
 //! (tehas-app/tehas-industry#2398): no member of the workspace links
 //! `crates/work-orders`, so no program that ships holds any of it. The
-//! change that gives it its first caller deletes this test.
+//! change that gives it its first caller deletes that test.
+//!
+//! The crate itself links no member either, and keeps that when it has a
+//! caller: the tests' helpers are for its tests alone, which the architecture
+//! test's `work-orders-inward` cannot see, since it reads single lines.
 
 use xtask::root;
 
@@ -51,4 +55,21 @@ fn no_member_links_the_work_orders() {
     // its own, so the list does not have it either.
     let shared = workspace["workspace"].as_table().unwrap();
     assert!(!linked(shared).contains(&CRATE.into()));
+}
+
+#[test]
+fn the_work_orders_link_no_member() {
+    let members: Vec<String> = table("Cargo.toml")["workspace"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap().replace("crates/", ""))
+        .collect();
+    let of = |name: &str| -> Vec<String> {
+        let links = linked(&table(&format!("crates/{name}/Cargo.toml")));
+        links.into_iter().filter(|l| members.contains(l)).collect()
+    };
+    // The search finds what another crate links.
+    assert!(of("industry").contains(&"settings".to_owned()));
+    assert_eq!(of(CRATE), Vec::<String>::new());
 }

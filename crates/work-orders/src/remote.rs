@@ -44,6 +44,11 @@ pub struct RemoteRef {
     /// The key people see. It names the project too, as `owner/name#12`: a
     /// bare `12` is another ticket in each project of a site, and this crate
     /// cannot tell them apart.
+    ///
+    /// `system`, `site` and this key are compared as they are written. Whether
+    /// `Owner/Name` and `owner/name` are one project is the site's own rule,
+    /// which only its adapter knows, so the caller hands in one spelling of
+    /// each. Without a stable id, two spellings are two objects.
     pub display_key: String,
     /// The object's page.
     pub url: Option<String>,
