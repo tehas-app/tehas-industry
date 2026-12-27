@@ -3,6 +3,7 @@
 //! dependency in it again.
 
 mod action;
+mod charter;
 mod linked;
 mod names;
 mod support;

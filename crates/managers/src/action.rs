@@ -49,6 +49,21 @@ impl Action {
             Action::PlanMachine => "plan-machine",
         }
     }
+
+    /// The furthest mode the settings may give it. A no to another factory
+    /// makes that factory's ticket wait, so a person agrees to each one.
+    pub fn at_most(self) -> Mode {
+        match self {
+            Action::DeclineRequest => Mode::Propose,
+            Action::AskDetails
+            | Action::AnswerFact
+            | Action::AcceptRequest
+            | Action::ReturnRequest
+            | Action::OrderFactory
+            | Action::OrderBetween
+            | Action::PlanMachine => Mode::Decide,
+        }
+    }
 }
 
 /// What always goes to a person. No setting takes one of these words: they
