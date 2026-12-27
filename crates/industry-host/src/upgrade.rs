@@ -2181,8 +2181,8 @@ fn sockets_out<R: Runner>(
     Ok(())
 }
 
-/// The workshop that [`sockets_out`] stopped, or was about to, brought up by the program put
-/// back. Empty once it is, else the words for a person.
+/// The workshop that [`sockets_out`] stopped, or was about to, brought up by
+/// the program put back. Empty once it is, else the words for a person.
 fn started_again<R: Runner>(
     r: &R,
     l: &Layout,

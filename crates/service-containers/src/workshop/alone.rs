@@ -103,8 +103,9 @@ fn take(l: &Layout, command: &str, wait: Option<Duration>) -> Result<Result<Alon
 /// Whether the workshop's container runs with no record of a whole `workshop
 /// create` ([`APPLIED`]) while no run has the container: a run takes the record
 /// away before it changes the workshop, and leaves one as its last step. False
-/// where the container does not say, as one that is stopped does not. The lock is looked at on both sides of the
-/// question, so neither a run that ends nor one that begins at it counts.
+/// where the container does not say, as one that is stopped does not. The lock is
+/// looked at on both sides of the question, so neither a run that ends nor one
+/// that begins at it counts.
 pub fn create_did_not_end<R: Runner>(r: &R, l: &Layout) -> bool {
     let free = || !files::is_held(&lock_file(l));
     free() && matches!(machine::read(r, ON, APPLIED), Ok(None)) && free()
