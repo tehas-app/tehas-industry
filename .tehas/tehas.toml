@@ -15,6 +15,7 @@ typescript = "7.x"
 # each file's sha256 (coding standard v2.1 section 4.3). Written by
 # tehas-standard's tools/dot_tehas.py; never edited by hand.
 profiles = []
+synced = "2026-12-27"
 
 [sha256]
 "prototype/oracle/kit.sha256" = "c4a43a576f2c6699446eb9181adb26ec780a4887baea67619e7e1b1b00791463"
@@ -30,5 +31,5 @@ profiles = []
 "prototype/oracle/kit/scenario.js" = "8197de794f566eebdfcde15efd6c27842d17f483773935a5d96e890b9dc9cbe5"
 "prototype/oracle/kit/serve.js" = "dd6e1f4c09c485dd4fa79bff3afaf3927ddfd11427363e7209538d95733ac680"
 "prototype/oracle/kit/types.js" = "33d2072c48ee3859c13c04e2c156ef270a871aa30ca5d42f5e716310c33fb8c6"
-"scripts/architecture.py" = "a18e4dff34468ccb1762b2e0c76940de35c85013c4005502eccefd472e361907"
-"scripts/architecture_test.py" = "425fdb769f33b0e1724eb77ca10b2460b47a7aa664371a0f811afd98c0eba8eb"
+"scripts/architecture.py" = "6816c03fc9972e86697abf1122885b9ccdd03a4021c399f2ded8a6b793841526"
+"scripts/architecture_test.py" = "3d13988e82ec1aa22cf459a91ffed3d43a755f6db473dbf4bb5ac709cf3d1754"
