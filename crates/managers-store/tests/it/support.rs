@@ -1,0 +1,166 @@
+//! Samples the tests share.
+
+use std::num::NonZeroU64;
+use std::path::PathBuf;
+
+use managers::{
+    About, Action, Audience, Charter, Manager, MatterNo, Now, Press, QuestionNo, RawManagers,
+    RawSeat, Reason, RecordNo, Rights, Subject, charter, ticket_sums,
+};
+use managers_store::{Error, NewMatter, NewQuestion, Proposal, Store};
+use messages::{FactoryName, Id, Login, TicketRef};
+use queue::{Move, Order};
+use tehas_ports::{At, TicketKey};
+use testing::TestDir;
+
+pub fn at(secs: i64) -> At {
+    At::new(secs)
+}
+
+pub fn web() -> Manager {
+    Manager::Project(FactoryName::new("web"))
+}
+
+pub fn ticket(factory: &str, n: u64) -> TicketRef {
+    TicketRef {
+        factory: FactoryName::new(factory),
+        ticket: TicketKey::Number(NonZeroU64::new(n).unwrap()),
+    }
+}
+
+/// The ticket `n` of the factory `web`.
+pub fn on_ticket(n: u64, body: &str) -> Subject {
+    let (title, body) = ticket_sums("A title", body);
+    let ticket = ticket("web", n);
+    Subject::Ticket {
+        ticket,
+        title,
+        body,
+    }
+}
+
+pub fn order(loose: &[u64]) -> Order {
+    Order {
+        priority: Vec::new(),
+        epics: Vec::new(),
+        loose: loose.to_vec(),
+    }
+}
+
+/// The move of ticket 3 to the top of 1, 2 and 3.
+pub fn on_order() -> Subject {
+    Subject::Order {
+        factory: FactoryName::new("web"),
+        before: order(&[1, 2, 3]),
+        moved: Move::Loose { issue: 3, at: 0 },
+        after: order(&[3, 1, 2]),
+    }
+}
+
+/// A charter with both managers, and these lines for the factory `web`.
+pub fn lets(lines: &[(&str, &str)]) -> Charter {
+    let seat = |lines: &[(&str, &str)]| RawSeat {
+        pool: "managers".into(),
+        model: "coder".into(),
+        tokens_per_day: 1,
+        charter: lines
+            .iter()
+            .map(|(a, m)| ((*a).into(), (*m).into()))
+            .collect(),
+    };
+    let raw = RawManagers {
+        people: vec!["alice".into()],
+        program: Some(seat(&[])),
+        projects: [(FactoryName::new("web"), seat(lines))].into(),
+    };
+    charter(&raw).unwrap()
+}
+
+pub fn why() -> Reason {
+    Reason::new("the port waits for it").unwrap()
+}
+
+pub fn wish(action: Action, on: Subject) -> NewMatter {
+    NewMatter {
+        manager: web(),
+        action,
+        on,
+        why: why(),
+    }
+}
+
+/// Three choices, the second of which agrees.
+pub fn proposal() -> Proposal {
+    Proposal {
+        ask: "Accept the request for a port?".into(),
+        choices: ["No", "Yes", "Send it back"].map(String::from).into(),
+        recommend: 1,
+        agrees: 1,
+        reason: "Two tickets wait for it.".into(),
+        blocks: [ticket("web", 1), ticket("port", 2)].into(),
+    }
+}
+
+pub fn overdue(message: u64) -> NewQuestion {
+    NewQuestion {
+        about: About::Overdue(Id(message)),
+        to: Audience::Factory(FactoryName::new("web")),
+        from: None,
+        ask: "Nobody answered the request. Accept it?".into(),
+        choices: ["Yes", "No"].map(String::from).into(),
+        recommend: 0,
+        reason: "It is four hours old.".into(),
+        blocks: Default::default(),
+    }
+}
+
+pub fn login(text: &str) -> Login {
+    Login::new(text).unwrap()
+}
+
+/// The rights of one who may approve in the factory `web`.
+pub fn rights() -> Rights {
+    Rights {
+        approves: [(FactoryName::new("web"), true)].into(),
+        industry: None,
+    }
+}
+
+/// A file of one test.
+pub struct File {
+    dir: TestDir,
+}
+
+impl File {
+    pub fn new() -> File {
+        File {
+            dir: TestDir::new("managers-store"),
+        }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.dir.join("managers.db")
+    }
+
+    pub fn open(&self) -> Store {
+        Store::open(&self.path()).unwrap()
+    }
+}
+
+/// Asks about accepting the ticket `n`: the matter and its question.
+pub fn proposed(s: &mut Store, n: u64) -> (MatterNo, QuestionNo) {
+    let m = wish(Action::AcceptRequest, on_ticket(n, "Words."));
+    let m = s.propose(m, proposal(), &lets(&[]), at(10)).unwrap();
+    (m, s.matter(m).unwrap().unwrap().question.unwrap())
+}
+
+/// Alice's press on `choice`, with the ticket `n` as it was.
+pub fn press(s: &mut Store, q: QuestionNo, n: u64, choice: usize) -> Result<RecordNo, Error> {
+    let press = Press {
+        who: &login("alice"),
+        rights: &rights(),
+        choice,
+        now: &Now::Read(on_ticket(n, "Words.")),
+    };
+    s.answer(q, &press, at(20))
+}

@@ -16,7 +16,20 @@ pub enum UndoWay {
     /// The ticket gets a note. What runs already goes on.
     Note(TicketRef),
     /// No program can tell what to do, for this reason.
-    AskPerson(&'static str),
+    AskPerson(Doubt),
+}
+
+/// Why a person must say how a decision is undone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doubt {
+    /// The order was moved since.
+    Moved,
+    /// The order could not be read.
+    NotRead,
+    /// The record holds no plan from before the one it made.
+    NoPlan,
+    /// No program does what would undo it.
+    NoProgram,
 }
 
 /// Whether `who` may undo `r`: a manager only its own, and a person
@@ -62,8 +75,8 @@ pub fn undo(
             Now::Order(order, view) if same_order(after, order, view) => {
                 UndoWay::SetOrder(in_step(before, view))
             }
-            Now::Order(..) => UndoWay::AskPerson("the order was moved since"),
-            _ => UndoWay::AskPerson("the order could not be read"),
+            Now::Order(..) => UndoWay::AskPerson(Doubt::Moved),
+            _ => UndoWay::AskPerson(Doubt::NotRead),
         },
         // A ticket is told whatever its text says by now, and a declined one
         // is closed.
@@ -71,11 +84,9 @@ pub fn undo(
             UndoWay::Reopen(ticket.clone())
         }
         Subject::Ticket { ticket, .. } => UndoWay::Note(ticket.clone()),
-        Subject::Between { .. } => {
-            UndoWay::AskPerson("the record holds no plan from before this one")
-        }
+        Subject::Between { .. } => UndoWay::AskPerson(Doubt::NoPlan),
         Subject::Change { .. } | Subject::Mode { .. } | Subject::About(_) => {
-            UndoWay::AskPerson("no program undoes this")
+            UndoWay::AskPerson(Doubt::NoProgram)
         }
     })
 }

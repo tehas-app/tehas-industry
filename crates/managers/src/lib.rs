@@ -54,4 +54,4 @@ pub use record::{
 };
 pub use refusal::Refusal;
 pub use step_back::{REVERSALS, REVERSALS_WITHIN, may_restore, step_back_due, stepped_back};
-pub use undo::{UndoWay, may_undo, undo};
+pub use undo::{Doubt, UndoWay, may_undo, undo};

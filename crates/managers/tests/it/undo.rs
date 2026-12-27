@@ -1,7 +1,7 @@
 //! Who may undo a decision, and how.
 
 use managers::{
-    Action, By, Did, Manager, Now, Record, Refusal, Rights, Subject, UndoWay, may_undo, undo,
+    Action, By, Did, Doubt, Manager, Now, Record, Refusal, Rights, Subject, UndoWay, may_undo, undo,
 };
 use queue::{Order, View};
 
@@ -275,6 +275,6 @@ fn a_plan_asks_a_person() {
         let by = By::Manager(manager_of(action));
         let r = record(7, by.clone(), Did::Action(action), on.clone());
         let way = undo(&by, &all_rights(), &r, &[], &Now::Read(on)).unwrap();
-        assert!(matches!(way, UndoWay::AskPerson(why) if !why.is_empty()));
+        assert!(matches!(way, UndoWay::AskPerson(Doubt::NoPlan)));
     }
 }
