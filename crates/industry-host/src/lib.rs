@@ -109,6 +109,14 @@ pub trait HostRunner: Runner {
         None::<OnProject>
     }
 
+    /// The runner for the machines of the Incus project `name`.
+    fn on_named_project(&self, name: &str) -> impl Runner + '_
+    where
+        Self: Sized,
+    {
+        OnProject::new(Some(name.to_owned()))
+    }
+
     /// Put the `tehas` command in place, read through the adapter files
     /// that stand on `l`. A test gives its own release in place of the
     /// child host and the network.

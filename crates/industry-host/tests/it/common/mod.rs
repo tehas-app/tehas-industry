@@ -425,6 +425,10 @@ impl HostRunner for Host {
         self.10.get().map(Elsewhere)
     }
 
+    fn on_named_project(&self, _: &str) -> impl Runner + '_ {
+        Elsewhere(self.elsewhere())
+    }
+
     fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
         &self.3
     }

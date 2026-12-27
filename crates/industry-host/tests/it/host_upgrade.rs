@@ -1564,7 +1564,7 @@ fn paths(l: &Layout) -> (String, String, String) {
 /// The folder the programs of a `tag` unpacking stand in: the flat top
 /// for a release that stands flat, `<top>/bin` under the one top folder
 /// of a new one.
-fn programs_folder(l: &Layout, tag: &str) -> String {
+pub(crate) fn programs_folder(l: &Layout, tag: &str) -> String {
     let new = work(l).join("new");
     (if provision::layout::release_is_new(tag) {
         new.join(provision::layout::top_folder(tag)).join("bin")
@@ -1792,13 +1792,13 @@ pub(crate) fn with_workshop_settings(l: &Layout) {
 }
 
 /// The workshop's container is here when `there` names it.
-fn containers(h: &Host, there: &[&str]) {
+pub(crate) fn containers(h: &Host, there: &[&str]) {
     if there.contains(&"workshop") {
         h.port().machine(&workshop(), Presence::Running);
     }
 }
 
-fn workshop() -> Target {
+pub(crate) fn workshop() -> Target {
     Target::Service(Service::Workshop)
 }
 
@@ -1808,7 +1808,7 @@ fn asked_for_the_workshop(h: &Host) -> bool {
 }
 
 /// The `workshop create` an upgrade runs, as `systemd-run` is called for it.
-fn workshop_create_line(h: &Host) -> Option<String> {
+pub(crate) fn workshop_create_line(h: &Host) -> Option<String> {
     h.calls
         .borrow()
         .iter()
@@ -3082,7 +3082,7 @@ fn an_upgrade_driven_by_this_release_whose_check_fails_puts_them_back_too() {
 
 /// The settings with a table this release does not know, as a newer
 /// release's settings are when they are merged before the upgrade.
-fn with_an_unknown_table(l: &Layout) {
+pub(crate) fn with_an_unknown_table(l: &Layout) {
     let toml = l.settings().join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str("\n[from_a_newer_release]\nsetting = 1\n");
@@ -5367,24 +5367,29 @@ fn a_prev_left_from_before_is_cleared_and_the_kept_folder_lands_whole() {
 /// carries, stands its adapter program up. Everything else the fake
 /// answers. So a placing that is refused fails the check of the upgrade
 /// that asked for it, and the upgrade goes the way it would on a host.
-struct Standing<'a> {
-    h: &'a Host,
-    l: &'a Layout,
-    releases: &'a [Release],
+pub(crate) struct Standing<'a> {
+    pub(crate) h: &'a Host,
+    pub(crate) l: &'a Layout,
+    pub(crate) releases: &'a [Release],
 }
 
 /// A release of the laws of the steps: its tag, the pin it carries, the
 /// bytes of its adapter files, and whether its init sweeps the flat tar.
 /// The releases that went out before that sweep leave it.
-struct Release {
-    tag: &'static str,
+pub(crate) struct Release {
+    pub(crate) tag: &'static str,
     pin: industry_host::adapter::Pin,
     body: &'static [u8],
     sweeps: bool,
 }
 
 impl Release {
-    fn new(tag: &'static str, adapter: &str, body: &'static [u8], sweeps: bool) -> Release {
+    pub(crate) fn new(
+        tag: &'static str,
+        adapter: &str,
+        body: &'static [u8],
+        sweeps: bool,
+    ) -> Release {
         let mut pin = law_pin(body);
         pin.tag = adapter.to_owned();
         Release {
@@ -5397,12 +5402,12 @@ impl Release {
 
     /// Its package in the new shape: each program holds the tag, so the
     /// host says which release stands, and the adapter folder its files.
-    fn package(&self) -> Vec<u8> {
+    pub(crate) fn package(&self) -> Vec<u8> {
         self.package_of(release_members(self.tag))
     }
 
     /// [`Release::package`] of a release that has no `program`.
-    fn package_without(&self, program: &str) -> Vec<u8> {
+    pub(crate) fn package_without(&self, program: &str) -> Vec<u8> {
         let mut made = release_members(self.tag);
         let whole = made.len();
         made.retain(|(name, _, _)| !name.ends_with(&format!("/bin/{program}")));
@@ -5435,7 +5440,7 @@ impl Release {
 }
 
 /// The tag of the release whose program stands on the host.
-fn in_place(l: &Layout) -> String {
+pub(crate) fn in_place(l: &Layout) -> String {
     std::fs::read_to_string(l.bin().join("industry")).unwrap()
 }
 
@@ -5474,6 +5479,9 @@ impl Standing<'_> {
 impl provision::create::Runner for Standing<'_> {
     fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
         let mut out = self.h.ask(program, args)?;
+        if !out.ok() {
+            return Ok(out);
+        }
         let (ok, stderr) = if ["cp", "install", "rm", "mv"].contains(&program) {
             // Root's umask: the tests' own may let the group write.
             let did = std::process::Command::new("sh")
@@ -5511,12 +5519,20 @@ impl provision::create::Runner for Standing<'_> {
         self.h.machines()
     }
 
+    fn project(&self) -> Option<&str> {
+        self.h.project()
+    }
+
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
         self.h.machine_host()
     }
 }
 
 impl industry_host::HostRunner for Standing<'_> {
+    fn on_named_project(&self, name: &str) -> impl provision::create::Runner + '_ {
+        self.h.on_named_project(name)
+    }
+
     fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
         self.h.host()
     }
@@ -5526,7 +5542,7 @@ impl industry_host::HostRunner for Standing<'_> {
 /// end: the flat package `first` is unpacked in the work folder, every
 /// file named as a program goes into the programs folder, the adapter tar
 /// among them, and nothing of 2.1.3 takes that tar away again.
-fn upgraded_by_2_1_3(s: &Standing, first: &Release) {
+pub(crate) fn upgraded_by_2_1_3(s: &Standing, first: &Release) {
     use provision::create::Runner;
     let (l, new) = (s.l, work(s.l).join("new"));
     stand_host_files(l);
@@ -5839,7 +5855,7 @@ fn release_without_the_program(h: &Host, tag: &str) {
 
 /// How often the workshop's container was told to take the Interface's
 /// program away.
-fn program_taken_down(h: &Host) -> usize {
+pub(crate) fn program_taken_down(h: &Host) -> usize {
     let calls = h.port().calls();
     let told = calls.iter().filter(|c| {
         matches!(c, Call::Exec(t, run, _) if *t == workshop()

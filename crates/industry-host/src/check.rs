@@ -825,18 +825,21 @@ pub fn run<R: HostRunner>(
     s: &Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
-    check(r, l, s, (SERVED_BY, LastRun::Said, true), say)
+    check(r, l, s, (SERVED_BY, LastRun::Said, true, false), say)
 }
 
-/// [`run`], where the release in place is not this program's. The `tehas`
-/// command there is of that release's pin, so it is not held to this one's.
-pub(crate) fn run_of_another<R: HostRunner>(
+/// [`run`] in an upgrade. Where the release in place is not this program's
+/// `own`, the `tehas` command there is of that release's pin, so it is not held
+/// to this one's. Where the upgrade has `stopped` the workshop, which it starts
+/// itself at its end, nothing is said of who answers people.
+pub(crate) fn run_in_upgrade<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
+    (own, stopped): (bool, bool),
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
-    check(r, l, s, (SERVED_BY, LastRun::Said, false), say)
+    check(r, l, s, (SERVED_BY, LastRun::Said, own, stopped), say)
 }
 
 /// The check `doctor` runs: as `run`, and millwright's last run, a secret not
@@ -867,7 +870,7 @@ pub fn doctor_served_by<R: HostRunner>(
     unnamed_pairs(l, s, say);
     let shared = service_containers::public_text_notes(r, s);
     shared.iter().for_each(|n| say(n));
-    check(r, l, s, (by, LastRun::Fails, true), say)
+    check(r, l, s, (by, LastRun::Fails, true, false), say)
 }
 
 /// Says each line of the host's secrets that may be a value with no name, by
@@ -993,7 +996,7 @@ fn check<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
-    (by, last, own_front): (ServedBy, LastRun, bool),
+    (by, last, own_front, stopped): (ServedBy, LastRun, bool, bool),
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
@@ -1081,7 +1084,8 @@ fn check<R: HostRunner>(
         proxy.extend(service_containers::names::word_off(r, l, s));
     }
     proxy.iter().for_each(|line| say(line));
-    let amiss = s.workshop.as_ref().and_then(|chat| {
+    let chat = s.workshop.as_ref().filter(|_| !stopped);
+    let amiss = chat.and_then(|chat| {
         if service_containers::workshop::people_wait(r) {
             Some(
                 "people's requests wait: an industry workshop create has not started the \

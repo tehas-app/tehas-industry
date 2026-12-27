@@ -801,6 +801,15 @@ pub fn program_out() -> Built<Vec<Step>> {
     Ok(steps)
 }
 
+/// What [`program_out`] did, written to the disk.
+pub fn out_to_the_disk() -> Built<Step> {
+    machine::in_root(
+        "write that to the container's disk",
+        ON,
+        &["sync", "-f", UNITS],
+    )
+}
+
 /// Says the holds that stand in the memory of each of `factories`, before a
 /// way back to a release that reads the memory of before: it knows none that
 /// was set since. One that does not read is said and stops nothing.
