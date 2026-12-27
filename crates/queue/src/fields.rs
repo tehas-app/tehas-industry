@@ -15,7 +15,7 @@
 //! the organisation's issue types, and writes the changes as the App. Labels stay tehas's; nothing here changes
 //! one.
 
-use crate::graph::{self, Graph};
+use crate::graph::{self, By, Graph, Hard};
 
 /// Where the ticket stands: what the queue and the epic say of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -103,6 +103,35 @@ pub fn retract(place: &Place, now: &Fields) -> Vec<u64> {
         .filter(|l| l.by_app && l.open && !named.contains(&l.number))
         .map(|l| l.number)
         .collect()
+}
+
+/// The hard edges of ticket `n`, by the same reading as [`retract`]: an edge
+/// for each open blocker, once for each writer. A link is the App's only when
+/// the App wrote it and every marker was read, else its writer is unknown: a
+/// [`Link`] does not say that a person wrote it. A marker of any account
+/// stands behind a link that it names.
+pub fn hard(n: u64, place: &Place, now: &Fields) -> Vec<Hard> {
+    let edge = |on, by| Hard { from: n, on, by };
+    let mut out = Vec::new();
+    for l in now.blocked_by.iter().filter(|l| l.open) {
+        out.push(match &place.named {
+            Some(_) if l.by_app => edge(l.number, By::AppLink),
+            _ => edge(l.number, By::UnknownLink),
+        });
+        if place.named.iter().flatten().any(|m| *m == l.number) {
+            out.push(edge(l.number, By::Marker));
+        }
+    }
+    // What it waits on without an open link, only a marker can have named.
+    let linked = |on: &u64| now.blocked_by.iter().any(|l| l.open && l.number == *on);
+    out.extend(
+        place
+            .waits_on
+            .iter()
+            .filter(|on| !linked(on))
+            .map(|&on| edge(on, By::Marker)),
+    );
+    out
 }
 
 /// The changes that put `now` in step with ticket `n`. A person's own

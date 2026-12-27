@@ -83,7 +83,9 @@ pub fn would_cycle(g: &Graph, from: u64, on: u64) -> Option<Vec<u64>> {
 /// back only what is surely its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum By {
-    /// A blocked marker in a comment.
+    /// A blocked marker: the one that holds the issue, or any other that
+    /// names the blocker of a link that stands, since industry keeps its link
+    /// for that one too ([`crate::hard`]).
     Marker,
     /// A "blocked by" link by a person.
     PersonLink,
@@ -95,8 +97,9 @@ pub enum By {
     UnknownLink,
 }
 
-/// A hard edge: `from` waits on `on`, an open issue. The same pair may stand
-/// once for each writer.
+/// A hard edge: `from` waits on `on`, an open issue. A closed one holds
+/// nothing, so a link to it is no edge. The same pair may stand once for each
+/// writer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hard {
     pub from: u64,
@@ -159,5 +162,83 @@ impl<const N: usize> Core<N> {
                 .filter_map(|from| ranks[from])
                 .min()
         })
+    }
+}
+
+/// The most issues with an edge that [`Holds`] takes.
+pub const MOST: usize = 256;
+
+/// More issues have an edge than [`Holds`] takes, so it says nothing of any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooMany {
+    /// How many issues have an edge.
+    pub found: usize,
+    /// How many it takes: [`MOST`].
+    pub most: usize,
+}
+
+/// The hard edges of a factory by issue number, over a [`Core`]. An issue
+/// has one place however often the caller met it, and waits when any edge
+/// says so. It is told edges alone: an issue that no view lists, because its
+/// read failed, holds what waits on it as any other does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holds {
+    /// The issues with an edge, sorted: where one stands is its place.
+    issues: Vec<u64>,
+    /// Sorted, each once.
+    edges: Vec<Hard>,
+    core: Box<Core<MOST>>,
+}
+
+impl Holds {
+    /// The graph of `edges`, in any order. Fails above [`MOST`] issues with
+    /// an edge, and then gives no part of an answer.
+    pub fn build(edges: &[Hard]) -> Result<Self, TooMany> {
+        let mut edges = edges.to_vec();
+        edges.sort_unstable();
+        edges.dedup();
+        let issues: BTreeSet<u64> = edges.iter().flat_map(|e| [e.from, e.on]).collect();
+        let issues: Vec<u64> = issues.into_iter().collect();
+        if issues.len() > MOST {
+            return Err(TooMany {
+                found: issues.len(),
+                most: MOST,
+            });
+        }
+        let mut table = [[false; MOST]; MOST];
+        for e in &edges {
+            // Both are there: `issues` is made of these edges.
+            if let (Ok(from), Ok(on)) = (issues.binary_search(&e.from), issues.binary_search(&e.on))
+            {
+                table[from][on] = true;
+            }
+        }
+        Ok(Self {
+            issues,
+            edges,
+            core: Box::new(Core::new(table)),
+        })
+    }
+
+    fn place(&self, issue: u64) -> Option<usize> {
+        self.issues.binary_search(&issue).ok()
+    }
+
+    /// Whether `from` waits on `on`, directly or through others. An issue
+    /// without an edge waits on nothing here, and nothing on it.
+    pub fn reaches(&self, from: u64, on: u64) -> bool {
+        self.place(from)
+            .zip(self.place(on))
+            .is_some_and(|(from, on)| self.core.reaches(from, on))
+    }
+
+    /// Whether `issue` waits on itself, directly or through others.
+    pub fn on_cycle(&self, issue: u64) -> bool {
+        self.reaches(issue, issue)
+    }
+
+    /// Whether `a` and `b` wait on each other.
+    pub fn same_cycle(&self, a: u64, b: u64) -> bool {
+        self.reaches(a, b) && self.reaches(b, a)
     }
 }

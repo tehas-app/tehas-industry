@@ -110,10 +110,10 @@ pub use budget::{
 };
 pub use epic::{Read, titled, to_label};
 pub use fields::{
-    Changes, Fields, Link as FieldsLink, Options, Place, REFUSED_HOLD_SECS, Refused, fields,
+    Changes, Fields, Link as FieldsLink, Options, Place, REFUSED_HOLD_SECS, Refused, fields, hard,
     retract, type_of,
 };
-pub use graph::{By, Core, Graph, Hard, would_cycle};
+pub use graph::{By, Core, Graph, Hard, Holds, MOST, TooMany, would_cycle};
 pub use order::{Move, apply, describe, held_back, keep, put_back, reconcile, settle};
 pub use paths::{meets, path, paths, shared};
 pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};

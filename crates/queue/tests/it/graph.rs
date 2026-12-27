@@ -4,9 +4,13 @@ use std::collections::BTreeSet;
 
 use proptest::collection::vec;
 use proptest::prelude::*;
-use queue::{Core, Graph, would_cycle};
+use proptest::sample::select;
+use queue::{
+    By, Core, Fields, FieldsLink, Graph, Hard, Holds, MOST, Place, State, TooMany, View, hard,
+    would_cycle,
+};
 
-use crate::support::fixed;
+use crate::support::{fixed, view};
 
 /// Places enough for two cycles with a way between them.
 const N: usize = 8;
@@ -24,7 +28,7 @@ fn core<const N: usize>(edges: &[Edge]) -> Core<N> {
 
 /// All that `from` waits on, through others too: `from` itself only when a
 /// way leads back to it.
-fn walk(edges: &[Edge], from: usize) -> BTreeSet<usize> {
+fn walk<T: Copy + Ord>(edges: &[(T, T)], from: T) -> BTreeSet<T> {
     let mut found = BTreeSet::new();
     let mut next = vec![from];
     while let Some(at) = next.pop() {
@@ -93,6 +97,152 @@ fn a_cycle_shares_its_best_rank() {
     assert_eq!(c.inherited(&ranks), [Some(3); 3]);
 }
 
+/// Edges between issues, by a marker each.
+fn marked(edges: &[(u64, u64)]) -> Vec<Hard> {
+    edges
+        .iter()
+        .map(|&(from, on)| Hard {
+            from,
+            on,
+            by: By::Marker,
+        })
+        .collect()
+}
+
+fn link(number: u64, open: bool, by_app: bool) -> FieldsLink {
+    FieldsLink {
+        number,
+        open,
+        by_app,
+    }
+}
+
+/// `n`'s edges when it waits on `waits_on`, its markers name `named` and it
+/// has these links.
+fn edges_of(
+    n: u64,
+    waits_on: &[u64],
+    named: Option<&[u64]>,
+    links: &[FieldsLink],
+) -> Vec<(u64, By)> {
+    let place = Place {
+        waits_on: waits_on.to_vec(),
+        named: named.map(<[u64]>::to_vec),
+        ..Place::default()
+    };
+    let now = Fields {
+        blocked_by: links.to_vec(),
+        ..Fields::default()
+    };
+    let edges = hard(n, &place, &now);
+    assert!(edges.iter().all(|e| e.from == n));
+    edges.into_iter().map(|e| (e.on, e.by)).collect()
+}
+
+#[test]
+fn a_link_to_a_closed_issue_is_no_edge() {
+    let closed = link(4, false, false);
+    assert_eq!(edges_of(9, &[], Some(&[4]), &[closed]), []);
+    let open = link(5, true, false);
+    let got = edges_of(9, &[5], Some(&[4]), &[closed, open]);
+    assert_eq!(got, [(5, By::UnknownLink)], "only the open one");
+}
+
+#[test]
+fn a_link_is_the_apps_only_when_every_marker_was_read() {
+    let ours = [link(4, true, true)];
+    assert_eq!(edges_of(9, &[4], Some(&[]), &ours), [(4, By::AppLink)]);
+    assert_eq!(edges_of(9, &[4], None, &ours), [(4, By::UnknownLink)]);
+    let both = [(4, By::AppLink), (4, By::Marker)];
+    assert_eq!(edges_of(9, &[4], Some(&[4]), &ours), both);
+}
+
+#[test]
+fn a_marker_holds_without_a_link() {
+    assert_eq!(edges_of(9, &[4], Some(&[4]), &[]), [(4, By::Marker)]);
+    // The marker that counts reads, and another on the issue does not.
+    assert_eq!(edges_of(9, &[4], None, &[]), [(4, By::Marker)]);
+}
+
+/// An issue that no view lists, as one whose read failed, holds what waits
+/// on it: it is never taken for closed.
+#[test]
+fn an_issue_outside_the_view_holds_what_waits_on_it() {
+    let v = view(vec![], vec![(2, State::Waits(vec![7]))]);
+    assert_eq!(v.state(7), None);
+    let holds = Holds::build(&waits(&v)).unwrap();
+    assert!(holds.reaches(2, 7));
+    assert!(!holds.reaches(7, 2) && !holds.reaches(2, 8));
+}
+
+/// The edges of every item of a view, each copy of an issue read.
+fn waits(v: &View) -> Vec<Hard> {
+    let items = v.epics.values().flat_map(|e| &e.parts);
+    let edges: Vec<(u64, u64)> = items
+        .chain(v.loose.values())
+        .flat_map(|i| match &i.state {
+            State::Waits(on) => on.iter().map(|&on| (i.issue, on)).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    marked(&edges)
+}
+
+/// A view that lists an issue twice, waiting in one epic and free in the
+/// other: it has one place, and it waits, whichever epic comes first.
+#[test]
+fn an_issue_in_two_epics_waits_when_either_says_so() {
+    for (first, second) in [
+        (State::Waits(vec![3]), State::CanStart),
+        (State::CanStart, State::Waits(vec![3])),
+    ] {
+        let v = view(
+            vec![(21, vec![(7, first)]), (22, vec![(7, second)])],
+            vec![(3, State::CanStart), (8, State::Waits(vec![7]))],
+        );
+        let holds = Holds::build(&waits(&v)).unwrap();
+        assert!(holds.reaches(7, 3));
+        assert!(holds.reaches(8, 3), "what waits on it waits too");
+    }
+}
+
+#[test]
+fn more_issues_with_an_edge_than_the_limit_give_no_answer() {
+    let chain = |issues: u64| marked(&(1..issues).map(|n| (n, n + 1)).collect::<Vec<_>>());
+    let most = MOST as u64;
+    let holds = Holds::build(&chain(most)).unwrap();
+    assert!(holds.reaches(1, most));
+    let found = MOST + 1;
+    let refused = Holds::build(&chain(most + 1));
+    assert_eq!(refused, Err(TooMany { found, most: MOST }));
+    // The limit is of issues, not of edges.
+    let twice = [chain(most), chain(most)].concat();
+    assert_eq!(Holds::build(&twice), Ok(holds));
+}
+
+/// The number of a place: far apart, and not in the order of the places.
+fn number(place: usize) -> u64 {
+    [40, 7, 1300, 12, 11, 999, 3, 500][place]
+}
+
+fn any_by() -> impl Strategy<Value = By> {
+    select(vec![
+        By::Marker,
+        By::PersonLink,
+        By::AppLink,
+        By::UnknownLink,
+    ])
+}
+
+fn any_hard() -> impl Strategy<Value = Vec<Hard>> {
+    let edge = (0..N, 0..N, any_by()).prop_map(|(from, on, by)| Hard {
+        from: number(from),
+        on: number(on),
+        by,
+    });
+    vec(edge, 0..=2 * N)
+}
+
 proptest! {
     #![proptest_config(fixed())]
 
@@ -125,6 +275,25 @@ proptest! {
             let best = waiting.chain([on]).filter_map(|at| ranks[at]).min();
             prop_assert_eq!(got, best, "{}", on);
         }
+    }
+
+    /// The adapter agrees with a walk over the issue numbers, in any order
+    /// of the edges. An issue without an edge reaches nothing.
+    #[test]
+    fn holds_agree_with_a_walk(edges in any_hard()) {
+        let holds = Holds::build(&edges).unwrap();
+        let pairs: Vec<(u64, u64)> = edges.iter().map(|e| (e.from, e.on)).collect();
+        for a in (0..N).map(number).chain([1]) {
+            let found = walk(&pairs, a);
+            prop_assert_eq!(holds.on_cycle(a), found.contains(&a), "#{}", a);
+            for b in (0..N).map(number).chain([1]) {
+                prop_assert_eq!(holds.reaches(a, b), found.contains(&b), "#{} to #{}", a, b);
+                let both = found.contains(&b) && walk(&pairs, b).contains(&a);
+                prop_assert_eq!(holds.same_cycle(a, b), both, "#{} with #{}", a, b);
+            }
+        }
+        let turned: Vec<Hard> = edges.iter().rev().copied().collect();
+        prop_assert_eq!(Holds::build(&turned), Ok(holds));
     }
 
     /// I6a: `would_cycle` refuses an edge exactly when a walk finds the way
