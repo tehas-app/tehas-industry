@@ -423,13 +423,16 @@ fn developers(s: &Settings, text: Option<String>, named: bool, say: &mut impl Fn
 /// container has its pin there, and a factory of the 2.2 line on the gateway
 /// holds no App key on its machine. Off the gateway a create and an upgrade
 /// give it that key themselves, so nothing is said of it: a failed check
-/// rolls `industry upgrade` back. The credential host is gone and is knocked
-/// no more, nor said.
+/// rolls `industry upgrade` back. For the same reason `init` and `upgrade`
+/// fail on [`create::app_key_on_machine`] alone, and say each other name of the
+/// key and a folder that cannot be listed: those fail `doctor`. The credential
+/// host is gone and is knocked no more, nor said.
 /// No rows file says nothing: `init` has not stood the hosts up yet.
 fn adapter_hosts<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
+    last: LastRun,
     failed: &mut Vec<String>,
     say: &mut impl FnMut(&str),
 ) {
@@ -459,7 +462,7 @@ fn adapter_hosts<R: HostRunner>(
         knock(&row.id, &row.repository);
     }
     workshop_pins(r, l, s, &rows, say);
-    let settings::Backend::Incus { user, .. } = &s.backend;
+    let settings::Backend::Incus { user, image, .. } = &s.backend;
     for (name, f) in &s.factories {
         // The question a create and an upgrade ask before they give the key.
         let pair = create::upstream_push(s, f, &r.kit_words(), &f.tag);
@@ -480,13 +483,33 @@ fn adapter_hosts<R: HostRunner>(
                 continue;
             }
         }
-        let path = create::app_key_on_machine(user);
-        match keeps_key(r, name, user, &path) {
-            Ok(true) => failed.push(format!(
-                "{name}: its machine still holds the key of the adapter's app at {path}, which it no longer uses: it reaches the code host through the gateway (drain it, then sudo industry factory create {name}, which takes the key away, then undrain it)"
-            )),
-            Ok(false) => {}
-            Err(e) => failed.push(format!("{name}: the key of the adapter's app on its machine cannot be read: {e}")),
+        let m = create::Machine {
+            name,
+            user,
+            image,
+            cpus: f.limits.cpus,
+            memory_gib: f.limits.memory_gib,
+        };
+        let (line, fails) = match keys_kept(r, &m) {
+            Ok(keys) if keys.is_empty() => continue,
+            Ok(keys) => (
+                format!(
+                    "{name}: its machine still holds the key of the adapter's app at {}, which it no longer uses: it reaches the code host through the gateway (drain it, then sudo industry factory create {name}, which takes the key away, then undrain it)",
+                    keys.join(" and ")
+                ),
+                keys.contains(&create::app_key_on_machine(user)),
+            ),
+            Err(e) => (
+                format!(
+                    "{name}: whether its machine still holds the key of the adapter's app cannot be read: {e}"
+                ),
+                false,
+            ),
+        };
+        if fails || last == LastRun::Fails {
+            failed.push(line);
+        } else {
+            say(&line);
         }
     }
 }
@@ -646,18 +669,19 @@ fn settings_repo(l: &Layout) -> String {
         .unwrap_or_default()
 }
 
-/// Whether factory `name`'s machine runs on the gateway and holds the App's
-/// key at `path` all the same. Settings that name a pair only ask for the
-/// gateway, and no upgrade moves a running factory there: the machine is on
-/// it once an install has put the client certificate in root's folder.
-fn keeps_key<R: Runner>(r: &R, name: &str, user: &str, path: &str) -> Result<bool, String> {
-    let machine = Target::Factory(MachineName::new(name).map_err(|e| e.to_string())?);
-    let holds = |path: &str| {
-        let guest = GuestPath::new(path).map_err(|e| e.to_string())?;
-        let read = r.machines().read(&machine, &guest);
-        read.map(|b| b.is_some()).map_err(|e| e.to_string())
-    };
-    Ok(holds(&create::client_cert_on_machine(user))? && holds(path)?)
+/// The App's keys that machine `m` holds though it runs on the gateway, by
+/// their paths. Settings that name a pair only ask for the gateway, and no
+/// upgrade moves a running factory there: the machine is on it once an install
+/// has put the client certificate in root's folder.
+fn keys_kept<R: Runner>(r: &R, m: &create::Machine<'_>) -> Result<Vec<String>, String> {
+    let machine = Target::Factory(MachineName::new(m.name).map_err(|e| e.to_string())?);
+    let cert =
+        GuestPath::new(&create::client_cert_on_machine(m.user)).map_err(|e| e.to_string())?;
+    let cert = r.machines().read(&machine, &cert);
+    if cert.map_err(|e| e.to_string())?.is_none() {
+        return Ok(Vec::new());
+    }
+    create::app_keys_there(r, m, create::ids(r, m)?)
 }
 
 /// Each factory machine whose limits or tehas.slice differ from its size,
@@ -990,7 +1014,7 @@ fn check<R: HostRunner>(
         ));
         failed.extend(chat_keys(r, l, s));
     }
-    adapter_hosts(r, l, s, &mut failed, say);
+    adapter_hosts(r, l, s, last, &mut failed, say);
     let proxy = s.workshop.iter().flat_map(|_| -> Vec<String> {
         let have = r.host().bridge().map_err(|f| f.to_string());
         let want = settings::bridge::bridge(s).map(|(at, _)| at);

@@ -1,0 +1,4 @@
+### Changes
+
+- A factory behind the gateway holds no key of the adapter's app: `sudo industry factory create <project>`, and a `sudo industry factory upgrade <project>` that moves it to another tag, take the key away under both its names, `github-app.pem` and `adapter-app.pem`, with every copy that a setup leaves beside them in the factory's `~/.config/tehas`. `sudo industry doctor` looks for the same files and names each path it finds, never what is in it. Where it names one, run `sudo industry factory drain <project>`, `sudo industry factory create <project>` and `sudo industry factory undrain <project>`. `init` and `industry upgrade` say `adapter-app.pem` and the copies, and do not fail for them.
+- A create or an upgrade of a factory that fails before the factory has taken its new files puts the key back under both names, with the other files. A factory that is not behind the gateway keeps its key.

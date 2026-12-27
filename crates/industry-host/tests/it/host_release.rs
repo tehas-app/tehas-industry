@@ -1629,7 +1629,8 @@ mod adapter_hosts {
         // The App's key on the machine of a 2.2 factory on the gateway
         // fails the check, named.
         name_pair(&l, &mut s);
-        let path = machine_with(&h, &s, &[Holds::Client, Holds::Key]);
+        let path = format!("{CONFIG}/github-app.pem");
+        let _home = machine_with(&h, true, &["github-app.pem"]);
         let outcome =
             industry_host::check_run(&h, &l, &s, &mut |_| {}).expect_err("a kept key passed");
         assert!(
@@ -1662,31 +1663,65 @@ mod adapter_hosts {
         }
     }
 
-    /// What a law puts on acme-web's machine.
-    #[derive(Clone, Copy)]
-    enum Holds {
-        /// The client certificate an install on the gateway puts there.
-        Client,
-        Key,
-    }
+    /// Where acme-web's machine keeps the factory's files.
+    const CONFIG: &str = "/home/tehas/.config/tehas";
 
-    /// acme-web's machine, running, with `holds`: the path of the App's key.
-    fn machine_with(h: &common::Host, s: &settings::Settings, holds: &[Holds]) -> String {
-        let settings::Backend::Incus { user, .. } = &s.backend;
-        let path = provision::create::app_key_on_machine(user);
+    /// What a key file of these laws holds.
+    const MADE_UP: &str = "made-up-words-of-a-key";
+
+    /// Each name a file of the App's key can have there, one of the copies
+    /// whose names end in what a run drew among them.
+    const KEY_NAMES: [&str; 11] = [
+        "github-app.pem",
+        "github-app.pem.setup",
+        "github-app.pem.new",
+        ".github-app.pem.new",
+        ".github-app.pem.setup.new",
+        "adapter-app.pem",
+        "adapter-app.pem.setup",
+        "adapter-app.pem.new",
+        ".adapter-app.pem.new",
+        ".adapter-app.pem.setup.new",
+        ".tehas-key.0a1b2c",
+    ];
+
+    /// acme-web's machine, running, with the certificate an install on the
+    /// gateway puts there where `client`, and `keys` among the factory's
+    /// files. Those stand in the folder this gives, and the real `find` looks
+    /// there.
+    fn machine_with(h: &common::Host, client: bool, keys: &[&str]) -> testing::TestDir {
+        let user = provision::UserName::new("tehas").unwrap();
         let acme = Target::Factory(MachineName::new("acme-web").unwrap());
-        h.port().machine(&acme, provision::Presence::Running);
-        for held in holds {
-            let (at, bytes): (_, &[u8]) = match held {
-                Holds::Client => (
-                    provision::create::client_cert_on_machine(user),
-                    b"a certificate",
-                ),
-                Holds::Key => (path.clone(), b"the App's key"),
-            };
-            h.port().file(&acme, &GuestPath::new(&at).unwrap(), bytes);
+        let ids = provision::Ids {
+            uid: 1001,
+            gid: 1001,
+        };
+        let port = h.port();
+        port.machine(&acme, provision::Presence::Running);
+        port.user(&acme, &user, ids);
+        if client {
+            let at = provision::create::client_cert_on_machine("tehas");
+            port.file(&acme, &GuestPath::new(&at).unwrap(), b"a certificate");
         }
-        path
+        let home = testing::TestDir::new("factory-files");
+        for name in keys.iter().chain(&["env", "adapter-app.client-id"]) {
+            std::fs::write(home.join(name), MADE_UP).unwrap();
+        }
+        let at = home.path().display().to_string();
+        port.guest(move |_, run, _, _| {
+            if run.cmd.program() != "find" {
+                return None;
+            }
+            let args = run.cmd.args().iter().map(|a| a.replace(CONFIG, &at));
+            let out = std::process::Command::new("find").args(args).output();
+            let out = out.unwrap();
+            Some(provision::Ran {
+                ended: provision::Ended::Exit(out.status.code().unwrap()),
+                stdout: out.stdout,
+                said: String::from_utf8(out.stderr).unwrap(),
+            })
+        });
+        home
     }
 
     /// acme-web's settings name its client pair: it asks for the gateway.
@@ -1697,40 +1732,66 @@ mod adapter_hosts {
         f.adapter_client_key = Some(pair.join("client.key"));
     }
 
-    /// The lines of a check, failed and said, that speak of acme-web's
-    /// machine or of the key at `path`.
+    /// The lines, failed and said, that speak of the App's key on a machine:
+    /// of `doctor`, or of the check that `init` and `upgrade` end with. No
+    /// line shows a word of a key, and no file of the factory's is read.
     fn key_lines(
         h: &common::Host,
         l: &Layout,
         s: &settings::Settings,
-        path: &str,
+        doctor: bool,
     ) -> (Vec<String>, Vec<String>) {
         let mut said = Vec::new();
-        let mut failed = industry_host::check_run(h, l, s, &mut |e| said.push(e.to_owned()))
-            .err()
-            .unwrap_or_default();
+        let mut say = |e: &str| said.push(e.to_owned());
+        let ended = if doctor {
+            industry_host::doctor(h, l, s, &mut say)
+        } else {
+            industry_host::check_run(h, l, s, &mut say)
+        };
+        let mut failed = ended.err().unwrap_or_default();
+        assert!(
+            failed.iter().chain(&said).all(|e| !e.contains(MADE_UP)),
+            "a word of a key is shown: {failed:?} {said:?}"
+        );
+        let read = |c: &provision::Call| matches!(c, provision::Call::Read(_, p) if p.as_str().starts_with(CONFIG));
+        assert!(!h.port().calls().iter().any(read), "a file is read");
         for lines in [&mut failed, &mut said] {
-            lines.retain(|e| e.contains(path) || e.starts_with("acme-web:"));
+            lines.retain(|e| e.contains("key of the adapter's app"));
         }
         (failed, said)
     }
 
+    /// A host whose adapter's hosts stand, with acme-web at `tag` and its
+    /// settings naming the client pair where `pair`.
+    fn host_at(tag: &str, pair: bool) -> (testing::TestDir, common::Host, settings::Settings) {
+        let (d, _at, mut s) = example("adapter-factory-key", tag);
+        let l = Layout::under(&d);
+        let h = common::Host::default();
+        rows_sync(&h, &l, &s);
+        if pair {
+            name_pair(&l, &mut s);
+        }
+        (d, h, s)
+    }
+
     /// A plain create and a plain upgrade give a factory the App's key, so
-    /// one off the gateway that holds it fails no check, on the beta or the
-    /// final: a failed check rolls `industry upgrade` back. One whose
-    /// settings name a pair its machine was never given is off it still.
+    /// one off the gateway that holds it, under any name, fails no check, on
+    /// the beta or the final: a failed check rolls `industry upgrade` back.
+    /// One whose settings name a pair its machine was never given is off it
+    /// still.
     #[test]
     fn a_factory_off_the_gateway_keeps_the_key_it_was_given() {
-        for tag in ["v2.2.0-beta.1", "v2.2.0"] {
-            let (d, _at, mut s) = example("adapter-plain-key", tag);
-            let l = Layout::under(&d);
-            let h = common::Host::default();
-            rows_sync(&h, &l, &s);
-            let path = machine_with(&h, &s, &[Holds::Key]);
-            let none = (Vec::new(), Vec::new());
-            assert_eq!(key_lines(&h, &l, &s, &path), none, "{tag}, plain");
-            name_pair(&l, &mut s);
-            assert_eq!(key_lines(&h, &l, &s, &path), none, "{tag}, not moved");
+        for (tag, pair) in [
+            ("v2.2.0-beta.1", false),
+            ("v2.2.0", false),
+            ("v2.2.0", true),
+        ] {
+            let (d, h, s) = host_at(tag, pair);
+            let _home = machine_with(&h, false, &KEY_NAMES);
+            for doctor in [true, false] {
+                let lines = key_lines(&h, &Layout::under(&d), &s, doctor);
+                assert_eq!(lines, (vec![], vec![]), "{tag}, pair {pair}");
+            }
         }
     }
 
@@ -1745,22 +1806,80 @@ mod adapter_hosts {
             ("v2.2.0-beta.1", true),
             ("v2.2.0", true),
         ] {
-            let (d, _at, mut s) = example("adapter-gateway-key", tag);
+            let (d, h, s) = host_at(tag, true);
             let l = Layout::under(&d);
-            let h = common::Host::default();
-            rows_sync(&h, &l, &s);
-            name_pair(&l, &mut s);
-            let path = machine_with(&h, &s, &[Holds::Client]);
-            let (failed, _) = key_lines(&h, &l, &s, &path);
-            assert!(failed.is_empty(), "{tag}, no key: {failed:?}");
-            machine_with(&h, &s, &[Holds::Key]);
-            let (failed, _) = key_lines(&h, &l, &s, &path);
+            let _none = machine_with(&h, true, &[]);
+            assert_eq!(key_lines(&h, &l, &s, false), (vec![], vec![]), "{tag}");
+            let _key = machine_with(&h, true, &["github-app.pem"]);
+            let (failed, _) = key_lines(&h, &l, &s, false);
             assert_eq!(failed.len(), usize::from(asked), "{tag}: {failed:?}");
             // An upgrade to the tag the machine runs installs nothing: the
             // way out is a create.
+            let path = format!("{CONFIG}/github-app.pem,");
             let named = |f: &String| f.contains(&path) && f.contains("factory create acme-web");
             assert!(failed.iter().all(named), "{tag}: {failed:?}");
         }
+    }
+
+    /// `doctor` fails for the key under each name it can have, names the path
+    /// it found, and of several each. `init` and `upgrade` say what they did
+    /// not make: they fail for the name industry gives a factory alone.
+    #[test]
+    fn doctor_names_each_key_file_and_an_upgrade_is_not_rolled_back_for_it() {
+        let (d, h, s) = host_at("v2.2.0", true);
+        let l = Layout::under(&d);
+        let _none = machine_with(&h, true, &[]);
+        assert_eq!(key_lines(&h, &l, &s, true), (vec![], vec![]));
+        for name in KEY_NAMES {
+            let _home = machine_with(&h, true, &[name]);
+            let (failed, said) = key_lines(&h, &l, &s, true);
+            let at = format!("adapter's app at {CONFIG}/{name}, which");
+            assert!(failed.len() == 1 && said.is_empty(), "{name}: {failed:?}");
+            assert!(failed[0].contains(&at), "{name}: {failed:?}");
+            assert!(failed[0].contains("sudo industry factory create acme-web"));
+            let (upgrade, said) = key_lines(&h, &l, &s, false);
+            let ours = name == "github-app.pem";
+            assert_eq!((upgrade.len(), said.len()), (ours.into(), (!ours).into()));
+            assert_eq!([upgrade, said].concat(), failed, "{name}");
+        }
+        let _both = machine_with(&h, true, &["github-app.pem", "adapter-app.pem"]);
+        let (failed, _) = key_lines(&h, &l, &s, true);
+        for name in ["github-app.pem", "adapter-app.pem"] {
+            assert!(
+                failed[0].contains(&format!("{CONFIG}/{name}")),
+                "{failed:?}"
+            );
+        }
+    }
+
+    /// A link in the key's place is told by its own path, whatever it names,
+    /// and a folder that cannot be listed is told as such: `doctor` fails for
+    /// it, and `init` and `upgrade` say it.
+    #[test]
+    fn doctor_follows_no_link_and_says_a_folder_that_cannot_be_listed() {
+        let (d, h, s) = host_at("v2.2.0", true);
+        let l = Layout::under(&d);
+        let home = machine_with(&h, true, &[]);
+        for to in ["/nowhere/a-key", "/etc", "env"] {
+            let link = home.join("adapter-app.pem");
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            let (failed, _) = key_lines(&h, &l, &s, true);
+            assert!(
+                failed.len() == 1 && failed[0].contains("/adapter-app.pem, which"),
+                "{to}: {failed:?}"
+            );
+            assert!(!failed[0].contains(to), "{to}: {failed:?}");
+            std::fs::remove_file(link).unwrap();
+        }
+        let gone = machine_with(&h, true, &[]);
+        std::fs::remove_dir_all(gone.path()).unwrap();
+        let (failed, _) = key_lines(&h, &l, &s, true);
+        assert!(
+            failed.len() == 1 && failed[0].contains("cannot be read"),
+            "{failed:?}"
+        );
+        let (upgrade, said) = key_lines(&h, &l, &s, false);
+        assert_eq!((upgrade, said), (vec![], failed));
     }
 
     /// A factory whose settings name its pair before its create has no
@@ -1776,9 +1895,9 @@ mod adapter_hosts {
         let acme = Target::Factory(MachineName::new("acme-web").unwrap());
         h.port().machine(&acme, provision::Presence::Missing);
         let none = (Vec::new(), Vec::new());
-        assert_eq!(key_lines(&h, &l, &s, "github-app.pem"), none, "not made");
+        assert_eq!(key_lines(&h, &l, &s, false), none, "not made");
         h.port().machine(&acme, provision::Presence::Stopped);
-        let (failed, said) = key_lines(&h, &l, &s, "github-app.pem");
+        let (failed, said) = key_lines(&h, &l, &s, false);
         assert!(failed.is_empty(), "{failed:?}");
         assert!(
             said.iter().any(|e| e.contains("is not checked")),

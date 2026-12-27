@@ -1106,3 +1106,38 @@ pub fn ended(status: i32, stdout: &str, stderr: &str) -> provision::Output {
         stderr_bytes: 0,
     }
 }
+
+/// Each file of the adapter's app's key that a machine can hold in
+/// `~/.config/tehas`, written out: under both names the key itself, the copy
+/// for setup, setup's own copy and what a killed put leaves, and the copies of
+/// tehas 2.3, whose names end in what the run drew.
+pub const KEY_FILES: [&str; 12] = [
+    "github-app.pem",
+    "github-app.pem.setup",
+    "github-app.pem.new",
+    ".github-app.pem.new",
+    ".github-app.pem.setup.new",
+    "adapter-app.pem",
+    "adapter-app.pem.setup",
+    "adapter-app.pem.new",
+    ".adapter-app.pem.new",
+    ".adapter-app.pem.setup.new",
+    ".tehas-key.0a1b2c",
+    ".tehas-key.0a1b2c.new",
+];
+
+/// The step that takes every one of [`KEY_FILES`] away, as its line shows it.
+pub fn key_removal() -> String {
+    let config = "/home/tehas/.config/tehas";
+    let named: String = KEY_FILES[..10]
+        .iter()
+        .map(|n| format!(" {config}/{n}"))
+        .collect();
+    let script = provision::create::KEYS_GONE_SH;
+    format!("sh -c {script} keys {config}/.tehas-key.{named}")
+}
+
+/// Whether a removal of the keys with `args` takes `path` away.
+pub fn key_goes(args: &[String], path: &str) -> bool {
+    args[4..].iter().any(|a| a == path) || path.starts_with(&args[3])
+}

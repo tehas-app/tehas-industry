@@ -7510,7 +7510,7 @@ async fn from_a_release_before_the_kit_only_the_push_after_the_update_carries_th
     assert!(
         !calls
             .iter()
-            .any(|c| c.contains("github-app.pem.setup") && !c.ends_with(KEY_REMOVAL)),
+            .any(|c| c.contains("github-app.pem.setup") && !c.ends_with(&common::key_removal())),
         "{calls:#?}"
     );
 }
@@ -7570,9 +7570,6 @@ async fn to_a_release_before_the_kit_no_push_writes_the_pair() {
     );
 }
 
-/// The step that removes both App key files on the upstream path.
-const KEY_REMOVAL: &str = "rm -f -- /home/tehas/.config/tehas/github-app.pem /home/tehas/.config/tehas/github-app.pem.setup /home/tehas/.config/tehas/.github-app.pem.new /home/tehas/.config/tehas/.github-app.pem.setup.new";
-
 /// With the word open, from a release that takes the upstream: the push
 /// before `tehas update` writes the pair, so it removes the App key with
 /// it, before the update; the install after it removes it again.
@@ -7581,18 +7578,65 @@ async fn the_push_before_the_update_that_writes_the_pair_removes_the_app_key() {
     let (envs, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
     assert!(envs[0].ends_with(&upstream_block()), "{}", envs[0]);
     let up = update_cmd("v2.31.0");
+    let removal = common::key_removal();
     in_order(
         &calls,
         &[
             "instance/instance.env",
             "/.config/tehas/env as ",
-            KEY_REMOVAL,
+            &removal,
             up.as_str(),
             "instance/instance.env",
-            KEY_REMOVAL,
+            &removal,
             "/bin/tehas setup ",
         ],
     );
+}
+
+/// An upgrade of a factory on the gateway ends with no file of the key on its
+/// machine, whichever it held, and the update already runs without one. One
+/// that is at its tag has nothing to do and changes nothing: there a create
+/// takes the key away.
+#[tokio::test]
+async fn an_upgrade_on_the_gateway_leaves_no_key_file_and_one_at_its_tag_changes_none() {
+    for from in ["v2.2.0", "v2.30.0", "v2.31.0"] {
+        let to = "v2.31.0";
+        let mut d = Dirs::release(to);
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let f = upgradable(from, to);
+        *f.words.lock().unwrap() = Some(upstream_open());
+        publish(&f, to);
+        runs_on(&f, &upstream_block());
+        let paths = common::KEY_FILES.map(|n| format!("/home/tehas/.config/tehas/{n}"));
+        for p in &paths {
+            f.port().file(&a(), &GuestPath::new(p).unwrap(), b"a key\n");
+        }
+        let key = |p: &GuestPath| paths.iter().any(|k| k == p.as_str());
+        let at_update = std::sync::Arc::new(Mutex::new(None));
+        let (seen, all, up) = (at_update.clone(), paths.clone(), update_cmd(to));
+        f.port().guest(move |_, run, _, files| {
+            let args = run.cmd.args();
+            if args
+                .get(1)
+                .is_some_and(|s| s == provision::create::KEYS_GONE_SH)
+            {
+                files.retain(|p, _| !common::key_goes(args, p.as_str()));
+            }
+            if args.join(" ").contains(&up) {
+                let left = files.keys().filter(|p| all.iter().any(|k| k == p.as_str()));
+                *seen.lock().unwrap() = Some(left.count());
+            }
+            None
+        });
+        run_upgrade(&f, &d).await.0.unwrap();
+        let left = f.port().files(&a()).keys().filter(|p| key(p)).count();
+        let update = *at_update.lock().unwrap();
+        if from == to {
+            assert_eq!((update, left), (None, paths.len()), "{from}");
+        } else {
+            assert_eq!((update, left), (Some(0), 0), "{from}");
+        }
+    }
 }
 
 /// With the word open, from a release before the kit's: the push before
@@ -7604,11 +7648,15 @@ async fn the_push_before_the_update_without_the_pair_leaves_the_app_key() {
     let up = update_cmd("v2.31.0");
     let update = calls.iter().position(|c| c.contains(&up)).unwrap();
     assert!(
-        !calls[..update].iter().any(|c| c.contains(KEY_REMOVAL)),
+        !calls[..update]
+            .iter()
+            .any(|c| c.contains(&common::key_removal())),
         "{calls:#?}"
     );
     assert!(
-        calls[update..].iter().any(|c| c.contains(KEY_REMOVAL)),
+        calls[update..]
+            .iter()
+            .any(|c| c.contains(&common::key_removal())),
         "{calls:#?}"
     );
 }
@@ -8028,7 +8076,9 @@ async fn the_upgrade_of_a_factory_that_names_the_pair_gets_no_app_key_before_the
         "the factory that names its pair is given no key: {calls:#?}"
     );
     assert!(
-        calls[..at].iter().any(|c| c.ends_with(KEY_REMOVAL)),
+        calls[..at]
+            .iter()
+            .any(|c| c.ends_with(&common::key_removal())),
         "the removal stands in the key's place: {calls:#?}"
     );
     assert!(envs[0].ends_with(&upstream_block()), "{}", envs[0]);
@@ -9747,6 +9797,8 @@ async fn the_way_back_from_the_gateway_leaves_the_key_where_two_one_reads_it() {
         "the key goes up after the update and before the install: {:#?}",
         u.calls
     );
+    let gone = common::key_removal();
+    assert!(!u.calls.iter().any(|c| c.contains(&gone)), "{:#?}", u.calls);
 }
 
 /// After the update of a way back whose second push of the key did not go
