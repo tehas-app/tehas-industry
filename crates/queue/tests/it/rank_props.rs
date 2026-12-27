@@ -8,7 +8,8 @@ use proptest::prelude::*;
 use proptest::sample::select;
 use queue::milestone::Version;
 use queue::{
-    By, Hard, MOST, Order, Picked, Pin, State, Unnamed, View, awaiting, meets, places, rank,
+    By, Hard, MOST, Order, Picked, Pin, State, TooMany, Unnamed, View, awaiting, meets, over,
+    places, rank,
 };
 
 use crate::graph::walk;
@@ -509,8 +510,9 @@ fn epics_that_pass_the_limit_are_not_followed() {
     let places = |n| places(&order, &v(n));
     let at = places(rest);
     assert!(at[&8000] < at[&1] && at[&4] < at[&2]);
-    let over = places(rest + 1);
-    assert!(over[&8000] > over[&1] && over[&4] < over[&2]);
+    let past = places(rest + 1);
+    assert!(past[&8000] > past[&1] && past[&4] < past[&2]);
+    assert_eq!(over(&v(rest + 1)), None, "who waits still inherits");
 }
 
 #[test]
@@ -575,7 +577,11 @@ fn above_the_limit_the_ranking_is_as_before() {
         ranked(&[], 1, &view(vec![], loose.clone()), &ids),
         [top + 1, top]
     );
+    let found = MOST + 1;
+    let refused = Some(TooMany { found, most: MOST });
+    assert_eq!(over(&view(vec![], loose.clone())), refused);
     // One fewer waits: at the limit the blocker comes first.
     loose.remove(0);
+    assert_eq!(over(&view(vec![], loose.clone())), None);
     assert_eq!(ranked(&[], 1, &view(vec![], loose), &ids), [top, top + 1]);
 }

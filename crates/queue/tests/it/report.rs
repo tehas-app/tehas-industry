@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 use queue::{
-    By, Hard, MOST, Pair, Report, State, Unnamed, Verdict, View, Why, held_without_edge, plan,
-    report, started, text,
+    By, Hard, Limit, MOST, Pair, Report, State, TooMany, Unnamed, Verdict, View, Why,
+    held_without_edge, plan, report, started, text,
 };
 
 use crate::graph::any_hard;
@@ -368,6 +368,75 @@ fn an_old_link_of_an_issue_at_work_is_taken_back() {
     let r = of_view(&queue, &by(By::AppLink, &[(5, 6)]));
     assert_eq!(r.take_back, [Pair { from: 5, on: 6 }]);
     assert_eq!(r.verdict, Verdict::Moving);
+}
+
+/// A refused link and an order without inheritance are said whatever the
+/// verdict is, and change none.
+#[test]
+fn what_the_caller_adds_is_said() {
+    let many = |found| Some(TooMany { found, most: MOST });
+    let add = |mut r: Report| {
+        r.stays = vec![Pair { from: 3, on: 2 }];
+        r.limit.places = many(300);
+        text(&r)
+    };
+    let lines = "- The code host refused to take back industry's link that says #3 waits on #2. \
+                 A person removes it on #3\n\
+                 - 300 issues have an edge, more than the 256 that are taken: \
+                 what others wait on keeps its own place in the order\n";
+    let moving = add(of(&[], &BTreeMap::new()));
+    assert_eq!(
+        moving,
+        format!("shop, read at 12:00 UTC: no dead ends\n{lines}")
+    );
+    let mut refused = report("shop", TWELVE, &BTreeSet::new(), Err("no plan".into()));
+    refused.limit.plan = many(301);
+    let want = format!("shop, at 12:00 UTC: not read: no plan\n{lines}");
+    assert_eq!(add(refused), want, "the first line has the plan's reason");
+}
+
+/// The report goes into a file and to another program, which can be of
+/// another version: its words are held here.
+#[test]
+fn a_report_is_the_same_in_json() {
+    let mut edges = by(By::Marker, &[(2, 1), (3, 3)]);
+    edges.extend(by(By::AppLink, &[(4, 2)]));
+    let mut r = with_unread(&edges, &[(1, Why::Approval)].into(), &[9]);
+    r.stays = vec![Pair { from: 3, on: 2 }];
+    r.limit.plan = Some(TooMany {
+        found: 300,
+        most: MOST,
+    });
+    let want = serde_json::json!({
+        "factory": "shop",
+        "read_at": 43200,
+        "verdict": "dead_ends",
+        "roots": [{"issue": 1, "why": "approval", "holds": [2]}],
+        "cycles": [{
+            "ask": {"cycle": [3, 3], "cut": {"from": 3, "on": 3}, "by": ["marker"]},
+            "holds": [],
+        }],
+        "take_back": [{"from": 4, "on": 2}],
+        "unread": [9],
+        "not_read": null,
+        "stays": [{"from": 3, "on": 2}],
+        "limit": {"plan": {"found": 300, "most": 256}, "places": null},
+    });
+    assert_eq!(serde_json::to_value(&r).unwrap(), want);
+    assert_eq!(serde_json::from_value::<Report>(want.clone()).unwrap(), r);
+    // One written before the caller's two fields were there.
+    let mut older = want;
+    let fields = older.as_object_mut().unwrap();
+    fields.remove("stays");
+    fields.remove("limit");
+    let r = Report {
+        stays: vec![],
+        limit: Limit::default(),
+        ..r
+    };
+    assert_eq!(serde_json::from_value::<Report>(older).unwrap(), r);
+    let word = |by: By| serde_json::to_value(by).unwrap();
+    assert_eq!(word(By::AppLinkStays), "app_link_stays");
 }
 
 proptest! {

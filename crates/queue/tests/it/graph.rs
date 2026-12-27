@@ -118,12 +118,22 @@ fn link(number: u64, open: bool, by_app: bool) -> FieldsLink {
 }
 
 /// `n`'s edges when it waits on `waits_on`, its markers name `named` and it
-/// has these links.
+/// has these links. No marker that counts is told.
 fn edges_of(
     n: u64,
     waits_on: &[u64],
     named: Option<&[u64]>,
     links: &[FieldsLink],
+) -> Vec<(u64, By)> {
+    with_counted(n, waits_on, named, links, &[])
+}
+
+fn with_counted(
+    n: u64,
+    waits_on: &[u64],
+    named: Option<&[u64]>,
+    links: &[FieldsLink],
+    counted: &[u64],
 ) -> Vec<(u64, By)> {
     let place = Place {
         waits_on: waits_on.to_vec(),
@@ -134,7 +144,7 @@ fn edges_of(
         blocked_by: links.to_vec(),
         ..Fields::default()
     };
-    let edges = hard(n, &place, &now);
+    let edges = hard(n, &place, &now, counted);
     assert!(edges.iter().all(|e| e.from == n));
     edges.into_iter().map(|e| (e.on, e.by)).collect()
 }
@@ -155,6 +165,23 @@ fn a_link_is_the_apps_only_when_every_marker_was_read() {
     assert_eq!(edges_of(9, &[4], None, &ours), [(4, By::UnknownLink)]);
     let both = [(4, By::AppLink), (4, By::Marker)];
     assert_eq!(edges_of(9, &[4], Some(&[4]), &ours), both);
+}
+
+/// Another marker of the issue does not read, so the read does not say all
+/// that its markers name. The one that counts reads, and holds beside a link.
+#[test]
+fn the_marker_that_counts_is_an_edge_beside_a_link() {
+    let links = [
+        link(4, true, true),
+        link(5, true, false),
+        link(6, false, false),
+    ];
+    let got = with_counted(9, &[4, 5], None, &links, &[4, 6]);
+    let want = [(4, By::UnknownLink), (4, By::Marker), (5, By::UnknownLink)];
+    assert_eq!(got, want, "a closed blocker holds nothing");
+    // Every marker was read: they say it, the one that counts among them.
+    let got = with_counted(9, &[4], Some(&[]), &links[..1], &[4]);
+    assert_eq!(got, [(4, By::AppLink)]);
 }
 
 #[test]
@@ -232,6 +259,7 @@ fn any_by() -> impl Strategy<Value = By> {
         By::AppLink,
         By::UnknownLink,
         By::Part,
+        By::AppLinkStays,
     ])
 }
 

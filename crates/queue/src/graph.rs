@@ -13,6 +13,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 /// Hard edges by the issue that waits: `from` waits on each of its set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Graph {
@@ -81,7 +83,8 @@ pub fn would_cycle(g: &Graph, from: u64, on: u64) -> Option<Vec<u64>> {
 
 /// Who wrote a hard edge. It decides who may take it away: industry takes
 /// back only what is surely its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum By {
     /// A blocked marker: the one that holds the issue, or any other that
     /// names the blocker of a link that stands, since industry keeps its link
@@ -99,6 +102,9 @@ pub enum By {
     /// `on` closes. It is no link, so nobody takes it away
     /// ([`crate::View::follow_epics`]).
     Part,
+    /// A link by industry's app that the next sync does not take back, so it
+    /// goes on holding: the caller says so.
+    AppLinkStays,
 }
 
 /// A hard edge: `from` waits on `on`, an open issue. A closed one holds
@@ -173,12 +179,26 @@ impl<const N: usize> Core<N> {
 pub const MOST: usize = 256;
 
 /// More issues have an edge than [`Holds`] takes, so it says nothing of any.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TooMany {
     /// How many issues have an edge.
     pub found: usize,
     /// How many it takes: [`MOST`].
     pub most: usize,
+}
+
+impl TooMany {
+    /// The issues of `edges`, sorted, or that they are more than [`MOST`].
+    pub(crate) fn of(edges: &[Hard]) -> Result<Vec<u64>, Self> {
+        let issues: BTreeSet<u64> = edges.iter().flat_map(|e| [e.from, e.on]).collect();
+        if issues.len() > MOST {
+            return Err(Self {
+                found: issues.len(),
+                most: MOST,
+            });
+        }
+        Ok(issues.into_iter().collect())
+    }
 }
 
 impl std::fmt::Display for TooMany {
@@ -211,14 +231,7 @@ impl Holds {
         let mut edges = edges.to_vec();
         edges.sort_unstable();
         edges.dedup();
-        let issues: BTreeSet<u64> = edges.iter().flat_map(|e| [e.from, e.on]).collect();
-        let issues: Vec<u64> = issues.into_iter().collect();
-        if issues.len() > MOST {
-            return Err(TooMany {
-                found: issues.len(),
-                most: MOST,
-            });
-        }
+        let issues = TooMany::of(&edges)?;
         let mut table = [[false; MOST]; MOST];
         for e in &edges {
             // Both are there: `issues` is made of these edges.

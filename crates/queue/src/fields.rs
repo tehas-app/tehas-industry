@@ -111,10 +111,12 @@ pub fn retract(place: &Place, now: &Fields) -> Vec<u64> {
 /// [`Link`] does not say that a person wrote it. A marker of any account
 /// stands behind a link that it names.
 ///
-/// When a marker does not read, [`Place`] does not say whether the one that
-/// counts names a linked blocker too. Then the edge has the unknown writer
-/// alone, and the issue may still wait once the link is gone.
-pub fn hard(n: u64, place: &Place, now: &Fields) -> Vec<Hard> {
+/// `counted` is what the marker that holds the ticket names, when that one
+/// reads ([`crate::held_by`]). When another marker does not read, [`Place`]
+/// does not say what they name, and `counted` alone says which linked blocker
+/// the ticket waits on once the link is gone. It adds nothing where every
+/// marker was read.
+pub fn hard(n: u64, place: &Place, now: &Fields, counted: &[u64]) -> Vec<Hard> {
     let edge = |on, by| Hard { from: n, on, by };
     let mut out = Vec::new();
     for l in now.blocked_by.iter().filter(|l| l.open) {
@@ -122,7 +124,12 @@ pub fn hard(n: u64, place: &Place, now: &Fields) -> Vec<Hard> {
             Some(_) if l.by_app => edge(l.number, By::AppLink),
             _ => edge(l.number, By::UnknownLink),
         });
-        if place.named.iter().flatten().any(|m| *m == l.number) {
+        if place
+            .named
+            .as_deref()
+            .unwrap_or(counted)
+            .contains(&l.number)
+        {
             out.push(edge(l.number, By::Marker));
         }
     }

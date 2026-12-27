@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::graph::{By, Hard, Holds};
+use crate::graph::{By, Hard, Holds, TooMany};
 use crate::milestone::Version;
 
 /// Where an issue stands, as the factory reports it.
@@ -411,6 +411,12 @@ fn candidates(order: &Order, view: &View, lanes: u32, stalled: &BTreeMap<u64, St
         });
 
     pinned.into_iter().chain(kept).chain(rest).collect()
+}
+
+/// Whether more issues of `view` wait or are waited on than the graph takes:
+/// then nobody inherits a place ([`places`]).
+pub fn over(view: &View) -> Option<TooMany> {
+    TooMany::of(&view.waits()).err()
 }
 
 /// Where an open issue stands among all of them, the first with the least:

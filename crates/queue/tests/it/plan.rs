@@ -128,6 +128,14 @@ fn a_link_of_the_app_beside_an_epic_s_list_is_taken_back() {
 }
 
 #[test]
+fn a_link_of_the_app_that_stays_is_not_taken_back() {
+    let edges = by(By::AppLinkStays, &[(2, 1), (1, 2)]);
+    let p = plan(&edges, &FREE).unwrap();
+    assert_eq!(p.take_back, []);
+    assert_eq!(p.asks[0].by, [By::AppLinkStays]);
+}
+
+#[test]
 fn an_issue_that_waits_on_itself_is_a_question() {
     let p = plan(&by(By::PersonLink, &[(6, 6)]), &FREE).unwrap();
     let ask = Ask {
@@ -373,7 +381,7 @@ proptest! {
             ..Place::default()
         };
         let now = Fields { blocked_by, ..Fields::default() };
-        let p = plan(&hard(20, &place, &now), &FREE).unwrap();
+        let p = plan(&hard(20, &place, &now, &[]), &FREE).unwrap();
         let back: Vec<u64> = p.take_back.iter().map(|p| p.on).collect();
         prop_assert_eq!(back, retract(&place, &now));
     }

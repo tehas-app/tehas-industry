@@ -8,11 +8,14 @@ use std::cmp::Reverse;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use serde::{Deserialize, Serialize};
+
 use crate::graph::{By, Hard, Holds, TooMany};
 
 /// Why an issue is held on something that is no edge between two issues of
 /// the factory, so that only a person can free it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Why {
     /// It asks a question that nobody has answered.
     Question,
@@ -29,7 +32,7 @@ pub enum Why {
 }
 
 /// "`from` waits on `on`", whoever wrote it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Pair {
     pub from: u64,
     pub on: u64,
@@ -37,7 +40,7 @@ pub struct Pair {
 
 /// One question for a person: issues wait on each other in a circle, and an
 /// edge has to go.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
     /// The shortest cycle among them, from the edge to cut round to its first
     /// issue again, as [`crate::would_cycle`] gives one.
@@ -52,7 +55,7 @@ pub struct Ask {
 }
 
 /// An issue held for another reason than an edge.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Root {
     pub issue: u64,
     pub why: Why,

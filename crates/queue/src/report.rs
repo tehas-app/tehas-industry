@@ -6,8 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::clock;
-use crate::graph::By;
+use crate::graph::{By, TooMany};
 use crate::pick::{State, Unnamed, View};
 use crate::plan::{Ask, Pair, Plan, Root, Until, Why};
 
@@ -71,7 +73,8 @@ pub fn started(view: &View) -> BTreeSet<u64> {
 const NAMED: usize = 10;
 
 /// What the report says of the queue as a whole.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Verdict {
     /// Nothing waits on a cycle, or on an issue that only a person can free.
     Moving,
@@ -83,7 +86,7 @@ pub enum Verdict {
 }
 
 /// A cycle, with what stands behind it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Circle {
     pub ask: Ask,
     /// All that wait on it and are not in the cycle that the ask names,
@@ -91,8 +94,19 @@ pub struct Circle {
     pub holds: Vec<u64>,
 }
 
+/// The graphs that have more issues than they take. Each says nothing then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limit {
+    /// The one that [`crate::plan`] builds: no cycle is looked for.
+    #[serde(default)]
+    pub plan: Option<TooMany>,
+    /// The one of the start order ([`crate::over`]).
+    #[serde(default)]
+    pub places: Option<TooMany>,
+}
+
 /// Why one factory's queue stands still, or that it does not.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub factory: String,
     /// When the queue was read, in seconds since the epoch.
@@ -109,11 +123,18 @@ pub struct Report {
     pub unread: Vec<u64>,
     /// Why there is no plan. Then there is no root, no cycle and no link.
     pub not_read: Option<String>,
+    /// The links that the code host refused to take back, from the caller.
+    /// They change no verdict: such an issue is free once its blocker closes.
+    #[serde(default)]
+    pub stays: Vec<Pair>,
+    /// Which graphs are over their limit, from the caller.
+    #[serde(default)]
+    pub limit: Limit,
 }
 
 /// The report on `factory`, whose queue was read at `read_at`. `plan` is what
 /// [`crate::plan`] gave, or why there is none, and `unread` the open issues
-/// whose read failed ([`View::unread`]).
+/// whose read failed ([`View::unread`]). The caller sets `stays` and `limit`.
 pub fn report(
     factory: &str,
     read_at: i64,
@@ -156,12 +177,14 @@ pub fn report(
         take_back: plan.take_back,
         unread: unread.iter().copied().collect(),
         not_read,
+        stays: Vec::new(),
+        limit: Limit::default(),
     }
 }
 
 /// The report for a person: a line for the queue, then one for each root,
-/// each cycle and each link to be taken back, and one for the issues that did
-/// not read.
+/// each cycle and each link to be taken back or refused, and one each for the
+/// issues that did not read and for an order that is over its limit.
 pub fn text(report: &Report) -> String {
     let (factory, at) = (one_line(&report.factory), clock(report.read_at));
     let head = match (&report.not_read, report.verdict) {
@@ -179,6 +202,7 @@ pub fn text(report: &Report) -> String {
             p.from, p.on
         )
     }));
+    lines.extend(report.stays.iter().map(|p| format!("- {}", stays_line(p))));
     if !report.unread.is_empty() {
         let issues = match report.unread.len() {
             1 => "1 open issue".to_owned(),
@@ -187,6 +211,12 @@ pub fn text(report: &Report) -> String {
         let first = first(&report.unread);
         lines.push(format!("- {issues} did not read: {first}"));
     }
+    // That the plan is over its limit is the reason in the first line.
+    let places = Limit {
+        plan: None,
+        ..report.limit
+    };
+    lines.extend(limit_line(&places).map(|line| format!("- {line}")));
     lines.push(String::new());
     lines.join("\n")
 }
@@ -217,6 +247,25 @@ fn first(issues: &[u64]) -> String {
         0 => named,
         more => format!("{named} and {more} more"),
     }
+}
+
+/// A link that industry wants gone and the code host keeps.
+fn stays_line(Pair { from, on }: &Pair) -> String {
+    format!(
+        "The code host refused to take back industry's link that says #{from} waits on #{on}. \
+         A person removes it on #{from}"
+    )
+}
+
+/// What is not done for a queue over its limit. None when it is under.
+fn limit_line(limit: &Limit) -> Option<String> {
+    let many = limit.plan.or(limit.places)?;
+    let plan = limit.plan.map(|_| "no cycle is looked for");
+    let places = limit
+        .places
+        .map(|_| "what others wait on keeps its own place in the order");
+    let not_done: Vec<&str> = plan.into_iter().chain(places).collect();
+    Some(format!("{many}: {}", not_done.join(", and ")))
 }
 
 fn root_line(root: &Root) -> String {
@@ -262,6 +311,7 @@ fn writer(by: By) -> &'static str {
         By::AppLink => "industry's link",
         By::UnknownLink => "a link of an unknown author",
         By::Part => "the epic's own list",
+        By::AppLinkStays => "industry's link, which stays",
     }
 }
 
