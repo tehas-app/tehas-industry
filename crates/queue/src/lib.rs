@@ -51,6 +51,9 @@
 //! `stall` learns which issues the dispatcher keeps refusing, so `rank`
 //! leaves them out until tehas says why it does not start one.
 //!
+//! `check` says whether a report that the workshop left still counts, and the
+//! exit code of a command that prints it.
+//!
 //! `told` keeps which lines of the report were said, so that each dead end is
 //! said once while it stands.
 
@@ -97,6 +100,7 @@ macro_rules! fill {
 mod awaiting;
 mod blocked;
 mod budget;
+mod check;
 mod epic;
 mod fields;
 mod graph;
@@ -122,6 +126,7 @@ pub use blocked::{
 pub use budget::{
     Asked, FIELDS_EVERY_SECS, SYNC_FLOOR_SECS, WRITES_PER_PASS, first, may_write, sync_wait,
 };
+pub use check::{OLDEST_REPORT, checked, code, report_file};
 pub use epic::{Read, titled, to_label};
 pub use fields::{
     Changes, Fields, Link as FieldsLink, Options, Place, REFUSED_HOLD_SECS, Refused, fields, hard,

@@ -5,6 +5,7 @@
 mod awaiting;
 mod blocked;
 mod budget;
+mod check;
 mod epic;
 mod fields;
 mod graph;
