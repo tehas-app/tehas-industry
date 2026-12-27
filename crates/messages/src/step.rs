@@ -8,6 +8,11 @@ use crate::{DoneWhen, Landed, Request, Seconds, State};
 /// How long nothing changes before the operator is told: 14 days.
 pub const QUIET: Seconds = 14 * 24 * 60 * 60;
 
+/// How many readings in a row may be answered and decide nothing before a
+/// person is told. A guess: an hour, as a pass reads a request once at the
+/// most, every two minutes. A count, so setting a clock does not move it.
+pub const UNCLEAR: u32 = 30;
+
 /// A part of a reading: None when it could not be read. That is never the
 /// same as having read that there is nothing, and it changes nothing.
 pub type Read<T> = Option<T>;
@@ -24,6 +29,23 @@ pub struct Reading {
     /// The room the request was answered in since its issue was last opened,
     /// if one was.
     pub room: Read<Option<WebLink>>,
+    /// What the site answered that leaves a part not read, and will most
+    /// likely answer again. None when each part was read, or when the site
+    /// could not be asked, which passes.
+    pub unclear: Option<Unclear>,
+}
+
+/// Why a request cannot be decided though the site answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unclear {
+    /// The issue is not shown to us: deleted, moved, or no right to see it.
+    IssueNotShown,
+    /// The asking ticket is not shown to us.
+    AskingNotShown,
+    /// When the issue was last opened cannot be told.
+    NoOpening,
+    /// A change closed the issue, and the site gives no commit for it.
+    NoCommit,
 }
 
 /// What was read of the asked factory.
@@ -65,14 +87,38 @@ pub enum Step {
     /// Nothing changed for [`QUIET`]: tell the operator, this once. A
     /// request is never cancelled for it.
     Tell,
+    /// One more reading that decided nothing.
+    Count,
+    /// It was the last of [`UNCLEAR`]: tell a person, this once. The request
+    /// stays as it is, open, until they or a new reading decide.
+    Ask(Unclear),
+    /// A reading decides again: the count starts anew.
+    Clear,
 }
 
 /// What `read` changes of the request `now`, or None. A part that was not
 /// read stops it as soon as the answer hangs on that part. The same reading
 /// of the request as [`Request::after`] leaves it changes nothing more, but
 /// for one opened again: that is [`State::Sent`] first, and then where the
-/// reading puts it.
+/// reading puts it. One that decides nothing is counted each time.
 pub fn step(now: &Request, read: &Reading) -> Option<Step> {
+    match decided(now, read) {
+        Some(None) => (now.unclear > 0).then_some(Step::Clear),
+        Some(step) => step,
+        None if now.state.ended() || now.unclear >= UNCLEAR => None,
+        None => {
+            let why = read.unclear?;
+            Some(if now.unclear + 1 < UNCLEAR {
+                Step::Count
+            } else {
+                Step::Ask(why)
+            })
+        }
+    }
+}
+
+/// What `read` changes, as far as it was read.
+fn decided(now: &Request, read: &Reading) -> Read<Option<Step>> {
     let issue = match read.asked.as_ref()? {
         Asked::Gone => None,
         Asked::Issue(issue) if issue.key == now.issue => Some(issue),
@@ -84,7 +130,8 @@ pub fn step(now: &Request, read: &Reading) -> Option<Step> {
         None => now.opened,
     };
     if now.state.ended() {
-        return (opened > now.opened && read.waits?).then_some(Step::To(State::Sent));
+        let again = opened > now.opened && read.waits?;
+        return Some(again.then_some(Step::To(State::Sent)));
     }
     let done = match issue {
         Some(issue) => arrived(now.done, issue)?,
@@ -99,19 +146,19 @@ pub fn step(now: &Request, read: &Reading) -> Option<Step> {
             TicketState::Closed(CloseReason::Duplicate(other))
                 if !now.followed && *other != now.issue =>
             {
-                return Some(Step::Follow(other.clone()));
+                return Some(Some(Step::Follow(other.clone())));
             }
             _ => state_of(issue, &read.room)?,
         }
     } else {
         State::Unreachable
     };
-    if to != now.state {
+    Some(if to != now.state {
         Some(Step::To(to))
     } else {
         let quiet = read.at.saturating_sub(now.since) >= QUIET;
         (quiet && !now.told).then_some(Step::Tell)
-    }
+    })
 }
 
 /// The change that brought what was asked for, if one did. An issue closed
@@ -168,7 +215,8 @@ impl Request {
             since: read.at,
             opened: opened.unwrap_or(self.opened),
             told: false,
-            ..self
+            unclear: 0,
+            ..self.clone()
         };
         match step {
             Step::To(state) => Request { state, ..moved },
@@ -183,6 +231,11 @@ impl Request {
                 told: true,
                 ..moved
             },
+            Step::Count | Step::Ask(_) => Request {
+                unclear: self.unclear.saturating_add(1),
+                ..self
+            },
+            Step::Clear => Request { unclear: 0, ..self },
         }
     }
 }

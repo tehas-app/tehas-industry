@@ -5,7 +5,7 @@ use tehas_ports::{
     TicketState, Took, WithCloser,
 };
 
-use crate::{Asked, Issue, Landed, Read, Reading, Seconds};
+use crate::{Asked, Issue, Landed, Read, Reading, Seconds, Unclear};
 
 /// The answers that were read for one request.
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +50,14 @@ impl Reads<'_> {
             // Nothing reads rooms yet. Not read would hold every open issue
             // where it is.
             room: Some(None),
+            unclear: self
+                .asked
+                .as_ref()
+                .and_then(AskedReads::unclear)
+                .or_else(|| {
+                    let asking = self.asking?.as_ref().err()?;
+                    stays(asking).then_some(Unclear::AskingNotShown)
+                }),
         }
     }
 }
@@ -67,6 +75,24 @@ impl AskedReads<'_> {
                 gone.then_some(Asked::Gone)
             }
             Err(_) => None,
+        }
+    }
+
+    /// Why the issue is not read whole though the site answered.
+    fn unclear(&self) -> Option<Unclear> {
+        let read = self.read();
+        if read == Some(Asked::Gone) {
+            return None;
+        }
+        match (self.issue, self.reopened) {
+            (Err(failed), _) => stays(failed).then_some(Unclear::IssueNotShown),
+            (_, Err(failed)) => stays(failed).then_some(Unclear::NoOpening),
+            _ => match read {
+                Some(Asked::Issue(issue)) if issue.opened.is_some() => {
+                    issue.landed.is_none().then_some(Unclear::NoCommit)
+                }
+                _ => Some(Unclear::NoOpening),
+            },
         }
     }
 
@@ -99,6 +125,15 @@ impl AskedReads<'_> {
             None => (!took.more).then(|| issue.digest.created.secs()),
         }
     }
+}
+
+/// Whether the site answered, and will most likely answer the same again.
+/// The others say that it could not be asked.
+fn stays(failed: &Outcome) -> bool {
+    !matches!(
+        failed,
+        Outcome::Unavailable { .. } | Outcome::Spent { .. } | Outcome::SignedOut
+    )
 }
 
 /// The commit that landed for the issue since it was last opened: of the one

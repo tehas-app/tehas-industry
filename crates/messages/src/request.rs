@@ -84,6 +84,8 @@ pub struct Request {
     pub followed: bool,
     /// Whether the operator was told that nothing changes.
     pub told: bool,
+    /// How many readings in a row were answered and still decided nothing.
+    pub unclear: u32,
 }
 
 impl Request {

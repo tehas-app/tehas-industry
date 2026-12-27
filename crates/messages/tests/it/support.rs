@@ -97,5 +97,6 @@ pub fn filed(id: u64, asking: &TicketRef, filed: &TicketRef, through: &[&str]) -
         opened: 0,
         followed: false,
         told: false,
+        unclear: 0,
     }
 }

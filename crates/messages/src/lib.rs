@@ -50,7 +50,7 @@ pub use names::{FactoryName, Id, Kind, Login, TicketRef};
 pub use put::{Key, Put, Receiver, Sender};
 pub use request::{Landed, Request, State};
 pub use seen::{AskedReads, Reads};
-pub use step::{Asked, Issue, QUIET, Read, Reading, Step, step};
+pub use step::{Asked, Issue, QUIET, Read, Reading, Step, UNCLEAR, Unclear, step};
 pub use verdict::{Verdict, Why};
 pub use way::{
     Agents, Inbox, OnDone, Policy, Press, PrivateLine, Rights, Sending, TextSum, Visibility,

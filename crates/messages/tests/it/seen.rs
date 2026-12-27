@@ -1,12 +1,14 @@
 //! What the ports answered, as a reading, and what a request makes of it.
 
 use messages::{
-    Asked, AskedReads, DoneWhen, Issue, Landed, Reading, Reads, Request, State, Step, step,
+    Asked, AskedReads, DoneWhen, Issue, Landed, Reading, Reads, Request, State, Step, UNCLEAR,
+    Unclear, step,
 };
 use tehas_ports::{
     Account, AccountKind, At, Branch, ChangeDigest, ChangeNo, ChangeState, CloseReason, Closer,
-    CommitId, Facts, Got, Happened, Login, Outcome, Passing, ProjectName, Realm, Revision, Sent,
-    TicketDigest, TicketEvent, TicketState, Took, WebLink, WithCloser,
+    CommitId, Facts, Got, Happened, Login, Lost, Outcome, Passing, Pool, ProjectName, Realm,
+    Refusal, Revision, Sent, TicketDigest, TicketEvent, TicketState, Took, Unread, WebLink,
+    WithCloser,
 };
 
 use crate::support::{filed, number, ticket};
@@ -56,6 +58,11 @@ impl Answers {
     /// Where the request comes to.
     fn step(&self) -> Option<Step> {
         step(&request(), &self.reading())
+    }
+
+    /// It stays where it is, whether or not that is counted.
+    fn decides_nothing(&self) -> bool {
+        matches!(self.step(), None | Some(Step::Count))
     }
 }
 
@@ -198,6 +205,7 @@ fn an_open_issue_is_read_whole() {
         })),
         // Nothing reads rooms yet.
         room: Some(None),
+        unclear: None,
     };
     assert_eq!(open.reading(), want);
     assert_eq!(
@@ -282,7 +290,7 @@ fn a_closed_issue_older_than_its_opening_is_not_read() {
             if read {
                 continue;
             }
-            assert_eq!(mixed.step(), None);
+            assert!(mixed.decides_nothing());
             // The next pass reads it open, and the request goes on.
             let mut open = answers();
             open.issue.as_mut().unwrap().digest.updated = At::new(again);
@@ -297,7 +305,7 @@ fn a_closed_issue_older_than_its_opening_is_not_read() {
 fn a_merged_change_without_its_commit_is_not_read() {
     let none = closed(by_change(7), vec![change(7, 600, None)]);
     assert_eq!(none.issue().landed, None);
-    assert_eq!(none.step(), None);
+    assert!(none.decides_nothing());
     // The site names a change and does not list it.
     let unlisted = closed(by_change(7), vec![]);
     assert_eq!(unlisted.issue().landed, None);
@@ -318,7 +326,7 @@ fn a_failed_read_is_never_read_as_nothing() {
         let mut one = answers();
         one.asking = Some(Err(failure.clone()));
         assert_eq!(one.reading().waits, None, "{failure:?}");
-        assert_eq!(one.step(), None);
+        assert!(one.decides_nothing());
 
         let mut one = answers();
         one.issue = Err(failure.clone());
@@ -330,7 +338,7 @@ fn a_failed_read_is_never_read_as_nothing() {
         let mut one = answers();
         one.reopened = Err(failure.clone());
         assert_eq!(one.issue().opened, None, "{failure:?}");
-        assert_eq!(one.step(), None);
+        assert!(one.decides_nothing());
 
         // The issue was read, and that is enough.
         let mut one = answers();
@@ -343,6 +351,105 @@ fn a_failed_read_is_never_read_as_nothing() {
         let issue = one.issue();
         let read = [issue.approved, issue.running, issue.in_review];
         assert_eq!(read, one.queue);
+    }
+}
+
+/// An answer that will come again is told apart from a site that could not be
+/// asked, which passes.
+#[test]
+fn an_answer_that_decides_nothing_says_why() {
+    let passing = [
+        Outcome::SignedOut,
+        Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::No,
+        },
+        Outcome::Spent {
+            pool: Pool::Calls,
+            until: At::new(9),
+        },
+    ];
+    let staying = [
+        Outcome::NotFound,
+        Outcome::Forbidden,
+        Outcome::Conflict(Lost::Elsewhere),
+        Outcome::Unread(Unread::TooLarge),
+        Outcome::Refused(Refusal::Unknown),
+    ];
+    let all = passing.map(|o| (o, false)).into_iter();
+    for (failure, stays) in all.chain(staying.map(|o| (o, true))) {
+        let says = |why| stays.then_some(why);
+        let mut one = answers();
+        one.asking = Some(Err(failure.clone()));
+        let got = one.reading().unclear;
+        assert_eq!(got, says(Unclear::AskingNotShown), "{failure:?}");
+
+        let mut one = answers();
+        one.reopened = Err(failure.clone());
+        let got = one.reading().unclear;
+        assert_eq!(got, says(Unclear::NoOpening), "{failure:?}");
+
+        // Whatever is known of its repository, as long as it is not gone.
+        for facts in [Ok(facts()), Err(Outcome::NotFound), Err(Outcome::SignedOut)] {
+            let mut one = answers();
+            one.issue = Err(failure.clone());
+            one.facts = facts;
+            let got = one.reading().unclear;
+            assert_eq!(got, says(Unclear::IssueNotShown), "{failure:?}");
+        }
+    }
+    let no_commit = Some(Unclear::NoCommit);
+    let merged = closed(by_change(7), vec![change(7, 600, None)]);
+    assert_eq!(merged.reading().unclear, no_commit);
+    assert_eq!(closed(by_change(7), vec![]).reading().unclear, no_commit);
+    let mut untimed = answers();
+    untimed.reopened = Ok(took(vec![reopened(None)], false));
+    assert_eq!(untimed.reading().unclear, Some(Unclear::NoOpening));
+    let mut mixed = closed(by_hand(), vec![]);
+    mixed.reopened = Ok(took(vec![reopened(Some(CLOSED))], false));
+    assert_eq!(mixed.reading().unclear, Some(Unclear::NoOpening));
+
+    // What is read whole says nothing, and neither does a factory that is
+    // gone.
+    let mut gone = answers();
+    gone.issue = Err(Outcome::NotFound);
+    gone.facts.as_mut().unwrap().archived = true;
+    let mut unlisted = answers();
+    unlisted.issue = Err(Outcome::NotFound);
+    unlisted.listed = false;
+    for whole in [answers(), closed(by_hand(), vec![]), gone, unlisted] {
+        assert_eq!(whole.reading().unclear, None);
+    }
+}
+
+/// From the site's answers to the person, for a deleted issue and for a
+/// merge without its commit.
+#[test]
+fn a_request_nobody_can_decide_is_told_once_and_stays_open() {
+    let mut deleted = answers();
+    deleted.issue = Err(Outcome::NotFound);
+    let no_commit = closed(by_change(7), vec![change(7, 600, None)]);
+    for (stuck, why) in [
+        (deleted, Unclear::IssueNotShown),
+        (no_commit, Unclear::NoCommit),
+    ] {
+        let mut now = request();
+        let mut told = Vec::new();
+        for _ in 0..3 * UNCLEAR {
+            let read = stuck.reading();
+            if let Some(step) = step(&now, &read) {
+                now = now.after(step.clone(), &read);
+                told.extend(Some(step).filter(|s| *s != Step::Count));
+            }
+            assert_eq!((&now.state, now.opened), (&State::Sent, FILED));
+        }
+        assert_eq!(told, [Step::Ask(why)]);
+        // A new reading decides.
+        let read = closed(by_change(7), vec![change(7, 600, Some(commit('a')))]).reading();
+        let done = step(&now, &read).unwrap();
+        let now = now.after(done, &read);
+        assert!(matches!(now.state, State::Done(_)));
+        assert_eq!(now.unclear, 0);
     }
 }
 

@@ -1,6 +1,8 @@
 //! The states of a request, one test for each way a reading moves it.
 
-use messages::{Asked, DoneWhen, Issue, Landed, QUIET, Reading, Request, State, Step, step};
+use messages::{
+    Asked, DoneWhen, Issue, Landed, QUIET, Reading, Request, State, Step, UNCLEAR, Unclear, step,
+};
 use tehas_ports::{CloseReason, CommitId, TagName, TicketState, WebLink};
 
 use crate::support::{filed, number, ticket};
@@ -71,6 +73,7 @@ fn reading(asked: Option<Asked>) -> Reading {
         waits: Some(true),
         asked,
         room: Some(None),
+        unclear: None,
     }
 }
 
@@ -139,6 +142,7 @@ fn readings() -> Vec<Reading> {
                         at,
                         waits: Some(waits),
                         asked: Some(asked.clone()),
+                        unclear: None,
                         room: Some(room.clone()),
                     });
                 }
@@ -635,4 +639,71 @@ fn what_landed_for_one_issue_is_not_the_next_ones() {
         ..closed(CloseReason::Done)
     });
     assert_eq!(step(&request, &next), to(answered(None)));
+}
+
+/// A reading that decides nothing though the site answered.
+fn undecided() -> Reading {
+    Reading {
+        unclear: Some(Unclear::IssueNotShown),
+        ..reading(None)
+    }
+}
+
+#[test]
+fn a_person_is_told_after_so_many_readings_and_once() {
+    assert_eq!(UNCLEAR, 30);
+    let ask = Some(Step::Ask(Unclear::IssueNotShown));
+    for state in open_states() {
+        for (before, want) in [
+            (0, Some(Step::Count)),
+            (UNCLEAR - 2, Some(Step::Count)),
+            (UNCLEAR - 1, ask.clone()),
+            (UNCLEAR, None),
+        ] {
+            let now = Request {
+                unclear: before,
+                ..at(state.clone())
+            };
+            assert_eq!(step(&now, &undecided()), want, "{state:?} {before}");
+            let Some(step) = want else { continue };
+            // It moves in nothing but the count.
+            let counted = Request {
+                unclear: before + 1,
+                ..now.clone()
+            };
+            assert_eq!(now.after(step, &undecided()), counted);
+        }
+    }
+}
+
+#[test]
+fn a_site_that_could_not_be_asked_neither_counts_nor_clears() {
+    for unclear in [0, 5, UNCLEAR] {
+        let now = Request {
+            unclear,
+            ..at(State::Sent)
+        };
+        assert_eq!(step(&now, &reading(None)), None);
+    }
+}
+
+#[test]
+fn a_reading_that_decides_starts_the_count_anew() {
+    // It says the same state as before, so there is nothing else to do.
+    let now = Request {
+        unclear: 5,
+        ..at(State::Sent)
+    };
+    let read = read(issue());
+    assert_eq!(step(&now, &read), Some(Step::Clear));
+    let after = now.after(Step::Clear, &read);
+    assert_eq!(after, at(State::Sent));
+    assert_eq!(step(&after, &read), None);
+}
+
+#[test]
+fn a_request_that_is_over_asks_nobody() {
+    for state in states().into_iter().filter(State::ended) {
+        assert_eq!(step(&at(state), &undecided()), None);
+    }
 }
