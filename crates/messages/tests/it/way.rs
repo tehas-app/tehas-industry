@@ -1,10 +1,14 @@
 //! Whether a message goes, waits for a person or is refused.
 
 use messages::{
-    Agents, Body, DoneWhen, FactoryName, Id, Inbox, Kind, Login, OnDone, Policy, Press,
-    PrivateLine, Put, Receiver, Refusal, Request, RequestLimits, Rights, Sender, Sending, TextSum,
-    Verdict, Visibility, Why, may_cross, may_put, way,
+    Agents, Body, DoneWhen, FactoryName, Id, Inbox, Item, Kind, Login, OnDone, Policy, Press,
+    PrivateLine, Put, Receiver, Refusal, Request, RequestLimits, Rights, Sender, Sending, Side,
+    Sides, TextSum, Verdict, Visibility, Why, may_cross, may_put, way,
 };
+
+use std::sync::LazyLock;
+
+use tehas_ports::ProjectName;
 
 use crate::support::{answer, factory, filed, note, person, request, senders, ticket};
 
@@ -22,6 +26,8 @@ struct Case {
     request: Option<Request>,
     from: Option<Visibility>,
     to: Option<Visibility>,
+    /// The sender's when it was put. None: as it is now.
+    was: Option<Option<Visibility>>,
     same_repository: bool,
     chain: Vec<FactoryName>,
     press: Option<Press>,
@@ -34,8 +40,8 @@ impl Case {
             put: &self.put,
             inbox: self.inbox.as_ref(),
             request: self.request.as_ref(),
-            from: self.from,
-            to: self.to,
+            put_in: sides(self.was.unwrap_or(self.from), self.to),
+            now: sides(self.from, self.to),
             same_repository: self.same_repository,
             chain: &self.chain,
             press: self.press.as_ref(),
@@ -46,6 +52,33 @@ impl Case {
     fn way(&self, policy: &Policy) -> Verdict {
         way(&self.sending(), policy)
     }
+}
+
+fn side(project: &str, seen: Option<Visibility>) -> Side {
+    Side {
+        project: Some(Item {
+            project: ProjectName::new(project),
+            project_id: None,
+            id: None,
+        }),
+        seen,
+    }
+}
+
+/// web's side and port's, for each pair of what is seen of them.
+fn sides(from: Option<Visibility>, to: Option<Visibility>) -> &'static Sides {
+    static ALL: LazyLock<Vec<Sides>> = LazyLock::new(|| {
+        let pair = |from, to| Sides {
+            from: side("acme/web", from),
+            to: side("acme/port", to),
+        };
+        let all = SIDES.into_iter();
+        all.flat_map(|from| SIDES.map(|to| pair(from, to)))
+            .collect()
+    });
+    let mut all = ALL.iter();
+    all.find(|s| (s.from.seen, s.to.seen) == (from, to))
+        .unwrap()
 }
 
 fn sum() -> TextSum {
@@ -63,8 +96,8 @@ fn press() -> Press {
             reads_asked: Some(true),
         },
         // Of private words, to be read by everybody: it covers every pair.
-        from: PRIVATE,
-        to: PUBLIC,
+        from: side("acme/web", PRIVATE),
+        to: side("acme/port", PUBLIC),
     }
 }
 
@@ -79,6 +112,7 @@ fn case(put: Put) -> Case {
         request: Some(filed(1, &ticket("web", 1), &ticket("port", 5), &["web"])),
         from: PUBLIC,
         to: PUBLIC,
+        was: None,
         same_repository: false,
         chain: vec![factory("web")],
         press: Some(press()),
@@ -432,8 +466,8 @@ fn an_unknown_side_never_loosens() {
         let mut presses = vec![None];
         for (from, to) in SIDES.into_iter().flat_map(|f| SIDES.map(|t| (f, t))) {
             presses.push(Some(Press {
-                from,
-                to,
+                from: side("acme/web", from),
+                to: side("acme/port", to),
                 ..press()
             }));
         }
@@ -528,8 +562,8 @@ fn a_press_counts_only_for_the_visibility_it_was_given_for() {
                             from,
                             to,
                             press: Some(Press {
-                                from: shown_from,
-                                to: shown_to,
+                                from: side("acme/web", shown_from),
+                                to: side("acme/port", shown_to),
                                 ..press()
                             }),
                             ..case(put.clone())
@@ -554,7 +588,7 @@ fn a_press_counts_only_for_the_visibility_it_was_given_for() {
     // The one that was found: private to private, and then it is public.
     let mut opened = case(note(person(), "port", "the disk is at 99%"));
     (opened.from, opened.to) = (PRIVATE, PRIVATE);
-    opened.press.as_mut().unwrap().to = PRIVATE;
+    opened.press.as_mut().unwrap().to.seen = PRIVATE;
     assert_eq!(opened.way(&LOOSEST), Verdict::Take);
     opened.to = PUBLIC;
     let asked = Verdict::AskPerson(Why::PrivateToPublic);
@@ -567,7 +601,7 @@ fn a_note_in_ones_own_factory_asks_nothing_of_its_sides() {
     let mut own = case(note(person(), "web", "the disk is at 99%"));
     (own.from, own.to) = (None, None);
     let press = own.press.as_mut().unwrap();
-    (press.from, press.to) = (None, PRIVATE);
+    (press.from.seen, press.to.seen) = (None, PRIVATE);
     assert_eq!(own.way(&STRICTEST), Verdict::Take);
 }
 
@@ -604,6 +638,7 @@ fn a_private_side_asks_where_the_policy_says_so() {
             press: None,
             from: PRIVATE,
             to: PRIVATE,
+            was: None,
             ..case(put)
         };
         let waits = Verdict::AskPerson(Why::PrivateSide);
@@ -617,6 +652,7 @@ fn a_private_side_asks_where_the_policy_says_so() {
         press: None,
         from: None,
         to: None,
+        was: None,
         ..case(note(agents()[2].clone(), "web", "a note to myself"))
     };
     assert_eq!(own.way(&STRICTEST), Verdict::Take);
@@ -724,6 +760,7 @@ fn the_owners_answer_opens_no_note() {
             press: None,
             from: PRIVATE,
             to: PRIVATE,
+            was: None,
             ..case(put)
         };
         assert_eq!(one.way(&Policy::OWNER_ANSWERS), waits, "{:?}", one.put);
@@ -772,5 +809,90 @@ fn no_policy_lets_a_request_past_the_rules() {
             crossing.press = Some(press());
             assert_eq!(crossing.way(&policy), not_taken);
         }
+    }
+}
+
+/// Every side at the put, now and at the press: words that were not public at
+/// the put, or that nobody knew to be, stand on a public one after a press
+/// for a private side only.
+#[test]
+fn words_keep_the_side_they_were_put_in() {
+    for by in agents().into_iter().chain([person()]) {
+        for (was, from) in SIDES.into_iter().flat_map(|w| SIDES.map(|f| (w, f))) {
+            for to in [PUBLIC, None] {
+                let mut one = Case {
+                    was: Some(was),
+                    from,
+                    to,
+                    press: None,
+                    ..asks(by.clone())
+                };
+                let open = (was, from, to) == (PUBLIC, PUBLIC, PUBLIC);
+                let agent = !matches!(by, Sender::Person { .. });
+                let alone = one.way(&LOOSEST) == Verdict::Take;
+                assert_eq!(alone, open && agent, "{by:?} {was:?} {from:?} {to:?}");
+                if to != PUBLIC {
+                    continue;
+                }
+                let words_public = (was, from) == (PUBLIC, PUBLIC);
+                for shown in SIDES {
+                    let mut given = press();
+                    given.from.seen = shown;
+                    one.press = Some(given);
+                    let goes = one.way(&LOOSEST) == Verdict::Take;
+                    let want = shown == PRIVATE || words_public;
+                    assert_eq!(goes, want, "{by:?} {was:?} {from:?}, shown {shown:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A factory that works on another repository now than at the put waits for a
+/// person, and a press counts for the two repositories it was given for.
+#[test]
+fn another_repository_waits_for_a_press_of_its_own() {
+    let was = sides(PUBLIC, PUBLIC);
+    let asks_person = Verdict::AskPerson(Why::OtherRepository);
+    let of = |put_in: &Sides, now: &Sides, press: Option<Press>| {
+        let one = Case {
+            press,
+            ..asks(agents()[0].clone())
+        };
+        let sending = Sending {
+            put_in,
+            now,
+            ..one.sending()
+        };
+        way(&sending, &LOOSEST)
+    };
+    assert_eq!(of(was, was, None), Verdict::Take);
+    let other = |project| {
+        [
+            side(project, PUBLIC),
+            Side {
+                project: None,
+                seen: PUBLIC,
+            },
+        ]
+    };
+    let changed = |from: Side, to: Side| Sides { from, to };
+    let mut all: Vec<Sides> = other("acme/pier")
+        .map(|to| changed(was.from.clone(), to))
+        .into();
+    all.extend(other("acme/pages").map(|from| changed(from, was.to.clone())));
+    // The two changed places.
+    all.push(changed(was.to.clone(), was.from.clone()));
+    for now in &all {
+        assert_eq!(of(was, now, None), asks_person, "{now:?}");
+        assert_eq!(of(now, was, None), asks_person, "{now:?}");
+        // It was given for the two that were there before.
+        assert_eq!(of(was, now, Some(press())), asks_person, "{now:?}");
+        let mut own = press();
+        own.from.project.clone_from(&now.from.project);
+        own.to.project.clone_from(&now.to.project);
+        let known = now.from.project.is_some() && now.to.project.is_some();
+        let goes = of(was, now, Some(own)) == Verdict::Take;
+        assert_eq!(goes, known, "{now:?}");
     }
 }

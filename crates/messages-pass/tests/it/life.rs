@@ -10,9 +10,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
-use messages::{Id, Policy, Request, State, Token};
+use messages::{Id, Policy, Request, State, TextSum, Token};
 use messages_pass::{OnQueue, Waits, once};
-use messages_store::{Fate, Notice, Store};
+use messages_store::{Fate, Notice, Placed, Store};
 use rusqlite::Connection;
 use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op, TicketsOp, World as Site};
 use tehas_ports::{Act, At, CloseReason, Closer, Pool, Site as _, TicketKey, TicketState};
@@ -49,13 +49,25 @@ impl Dice {
     }
 }
 
-/// One ticket for good: its side, the repository behind that side's name,
-/// and its number there.
+/// One repository for good: whether it was made for web, and whether it was
+/// behind that name first.
+type Repo = (bool, bool);
+
+/// One ticket for good.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Spot {
-    web: bool,
-    home: bool,
+    repo: Repo,
     no: u64,
+}
+
+/// What was true when a request was put.
+struct Asked {
+    /// The sender could see which repository the ticket is in.
+    known: bool,
+    /// Everybody could read its words, and the sender knew that.
+    public: bool,
+    /// Where it was to go, if the sender could see that.
+    to: Option<Repo>,
 }
 
 struct Life {
@@ -66,17 +78,28 @@ struct Life {
     ids: bool,
     /// The repository that is not behind the name now, of web and of port.
     away: [Site; 2],
-    at_home: [bool; 2],
-    /// The private repositories: whether web's, and whether its first one.
-    hidden: HashSet<(bool, bool)>,
+    /// Which one is behind the name of web and of port, and which is not.
+    behind: [Repo; 2],
+    away_is: [Repo; 2],
+    /// The private repositories.
+    hidden: HashSet<Repo>,
     /// What the other program knows. Both use one file.
     other: Waits,
-    /// Which ticket asked, as it was when the request was read first.
+    asked: HashMap<Id, Asked>,
+    /// The texts that a person said yes to, and for which repository.
+    presses: Vec<(Id, TextSum, Repo)>,
+    /// Which ticket asked, as it was at the put. Where that was not known, it
+    /// is the one that the last press was for.
     askers: HashMap<Id, Spot>,
+    /// The requests whose ticket was read since.
+    read: HashSet<Id>,
     /// The repository each request's issue is in.
     issues: HashMap<Id, Spot>,
     /// The requests whose ticket a person released since it asked.
     freed: HashSet<Id>,
+    /// The requests whose ticket was closed or gone in some pass. That ends a
+    /// request for good, also when the ticket is there again.
+    unneeded: HashSet<Id>,
     /// port's issues that a change closed.
     merged: HashSet<Spot>,
     /// port's issues as they were when they were last behind its name.
@@ -94,7 +117,7 @@ impl Life {
     fn new(seed: u64) -> Life {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let ids = dice.one_in(2);
-        let private = [dice.one_in(3), dice.one_in(3)];
+        let private = [0; 4].map(|_| dice.one_in(3));
         let side = |site: Site, private: bool| {
             let site = (3..=TICKETS).fold(site, |site, n| site.ticket(n, |t| t.title("A page")));
             let site = if private { site.private() } else { site };
@@ -110,8 +133,18 @@ impl Life {
         };
         all.policy.limits = LOOSEST.limits;
         let away = [("acme/web", "acme/pages"), ("acme/port", "acme/pier")];
+        let mut strangers = private[2..].iter();
         let away = away.map(|(same, new)| {
             let site = another(if dice.one_in(2) { same } else { new });
+            if same == "acme/port" {
+                site.made_again();
+                site.made_again();
+            }
+            let site = if *strangers.next().unwrap() {
+                site.private()
+            } else {
+                site
+            };
             let without = |site: Site, n| site.ticket(n, |t| t.no_stable());
             if ids {
                 site
@@ -119,18 +152,27 @@ impl Life {
                 (1..=STRANGERS).fold(site, without)
             }
         });
-        let first = [(true, true), (false, true)].into_iter().zip(private);
+        let (behind, away_is) = (
+            [(true, true), (false, true)],
+            [(true, false), (false, false)],
+        );
+        let every = behind.into_iter().chain(away_is).zip(private);
         Life {
-            hidden: first.filter(|(_, is)| *is).map(|(of, _)| of).collect(),
+            hidden: every.filter(|(_, is)| *is).map(|(of, _)| of).collect(),
             all,
             dice,
             ids,
             away,
-            at_home: [true; 2],
+            behind,
+            away_is,
             other: Waits::default(),
+            asked: HashMap::new(),
+            presses: Vec::new(),
             askers: HashMap::new(),
+            read: HashSet::new(),
             issues: HashMap::new(),
             freed: HashSet::new(),
+            unneeded: HashSet::new(),
             merged: HashSet::new(),
             states: HashMap::new(),
             seen: HashMap::new(),
@@ -146,21 +188,31 @@ impl Life {
     }
 
     fn here(&self, web: bool, no: u64) -> Spot {
-        let home = self.at_home[usize::from(!web)];
-        Spot { web, home, no }
+        let repo = self.behind[usize::from(!web)];
+        Spot { repo, no }
+    }
+
+    /// The factory that works on this repository now.
+    fn at(&self, repo: Repo) -> Option<&Side> {
+        let web = self.behind.iter().position(|is| *is == repo)? == 0;
+        Some(self.side(web))
     }
 
     /// The ticket's state, if it is still behind its name and number.
     fn state(&self, of: Spot) -> Option<TicketState> {
-        if self.at_home[usize::from(!of.web)] != of.home {
-            return None;
-        }
-        let side = self.side(of.web);
+        let side = self.at(of.repo)?;
         let key = side.world.key(of.no);
         let site = tehas_ports::fake::FakeSite::new(&side.world);
         let mut tickets = site.tickets(&US, CALLER).unwrap();
         let got = tickets.several(&[key]).pop().unwrap().1;
         got.ok().map(|t| t.state)
+    }
+
+    /// The same, for a ticket of web's or one of port's: a factory sees none
+    /// that is behind the other one's name.
+    fn seen_by(&self, web: bool, of: Spot) -> Option<TicketState> {
+        let own = self.behind[usize::from(!web)] == of.repo;
+        self.state(of).filter(|_| own)
     }
 
     fn later(&mut self, secs: i64) {
@@ -180,7 +232,7 @@ impl Life {
             let at = self.dice.below(issues.len() as u64);
             number(&issues[usize::try_from(at).unwrap()].issue)
         });
-        let what = self.dice.below(25);
+        let what = self.dice.below(27);
         self.log.push(format!("+{secs}s {what} on {web} {issue:?}"));
         match (what, issue) {
             (0..=5, _) => self.put(web),
@@ -215,6 +267,7 @@ impl Life {
                 let why = self.dice.below(3);
                 self.close(false, n, why);
             }
+            (25, _) => self.trade(),
             _ => {}
         }
     }
@@ -231,9 +284,26 @@ impl Life {
             self.dice.of(&words)
         };
         let put = saying(request(web), words);
-        let (now, limits) = (self.now(), self.all.policy.limits);
-        let mut store = self.all.store();
-        store.put(&put, &Ok(()), &limits, now).unwrap();
+        let known = [!self.dice.one_in(6), !self.dice.one_in(6)];
+        if let Placed::New(id) = self.all.try_put(&put, known) {
+            let [from, to] = self.behind;
+            let asked = Asked {
+                known: known[0],
+                public: known[0] && !self.hidden.contains(&from),
+                to: known[1].then_some(to),
+            };
+            self.log.push(format!("{id:?} known {known:?}"));
+            self.asked.insert(id, asked);
+            if known[0] {
+                self.askers.insert(id, self.here(true, web));
+            }
+        }
+        // Before anybody read it.
+        match self.dice.below(12) {
+            0 => self.elsewhere(),
+            1 => self.trade(),
+            _ => {}
+        }
     }
 
     fn now(&self) -> i64 {
@@ -247,7 +317,8 @@ impl Life {
         }
         let ready = |t: tehas_ports::fake::TicketSpec| t.act(Act::Approve, PERSON);
         let _ = self.all.web.world.clone().ticket(web, ready);
-        let waits = self.askers.iter().filter(|(_, asker)| **asker == at);
+        let waits = self.askers.iter();
+        let waits = waits.filter(|(id, asker)| **asker == at && self.read.contains(id));
         self.freed.extend(waits.map(|(id, _)| *id));
     }
 
@@ -261,11 +332,14 @@ impl Life {
         let draft = drafts.find(|m| goes(m.id));
         if let Some(draft) = draft
             && let Some(asking) = &draft.put.about
-            && self
-                .state(self.here(true, number(&asking.ticket)))
-                .is_some()
+            && let at = self.here(true, number(&asking.ticket))
+            && self.state(at).is_some()
         {
-            self.all.press(draft.id, self.all.person());
+            let sum = self.all.press(draft.id, self.all.person());
+            self.presses.push((draft.id, sum, self.behind[1]));
+            if !self.asked[&draft.id].known {
+                self.askers.insert(draft.id, at);
+            }
         }
     }
 
@@ -327,15 +401,21 @@ impl Life {
         let [web, port] = own;
         let own = if side == 0 { web } else { port };
         std::mem::swap(&mut own.world, &mut self.away[side]);
-        self.at_home[side] = !self.at_home[side];
-        self.log
-            .push(format!("side {side} home {}", self.at_home[side]));
+        std::mem::swap(&mut self.behind[side], &mut self.away_is[side]);
+        self.log.push(format!("behind {:?}", self.behind));
+    }
+
+    /// The two factories change places.
+    fn trade(&mut self) {
+        std::mem::swap(&mut self.all.web.world, &mut self.all.port.world);
+        self.behind.swap(0, 1);
+        self.log.push(format!("behind {:?}", self.behind));
     }
 
     fn hide(&mut self) {
         let web = self.dice.one_in(2);
         let _ = self.side(web).world.clone().private();
-        self.hidden.insert((web, self.at_home[usize::from(!web)]));
+        self.hidden.insert(self.behind[usize::from(!web)]);
     }
 
     fn queue(&mut self) -> OnQueue {
@@ -472,15 +552,20 @@ impl Life {
         }
     }
 
-    /// Notes which ticket asked and which issue was filed, the first time
-    /// that this is kept.
+    /// Notes which issue was filed, the first time that this is kept, and
+    /// whose ticket was read.
     fn keep(&mut self) {
+        for (id, at) in &self.askers {
+            if self.seen_by(true, *at) != Some(TicketState::Open) {
+                self.unneeded.insert(*id);
+            }
+        }
         for r in self.all.requests() {
             let issue = self.here(false, number(&r.issue));
-            let home = self.issues.get(&r.id).map_or(issue.home, |was| was.home);
-            let at = Spot { home, ..issue };
+            let repo = self.issues.get(&r.id).map_or(issue.repo, |was| was.repo);
+            let at = Spot { repo, ..issue };
             self.issues.insert(r.id, at);
-            if let Some(state) = self.state(at) {
+            if let Some(state) = self.seen_by(false, at) {
                 self.states.insert(at, state);
             }
         }
@@ -489,9 +574,8 @@ impl Life {
             let Some(m) = store.message(id).unwrap() else {
                 break;
             };
-            if m.asker.is_some() && !self.askers.contains_key(&id) {
-                let asking = number(&m.put.about.unwrap().ticket);
-                self.askers.insert(id, self.here(true, asking));
+            if m.asker.is_some() {
+                self.read.insert(id);
             }
         }
     }
@@ -500,7 +584,10 @@ impl Life {
     /// where others read it.
     fn one_issue_each(&mut self, tokens: &HashMap<String, Id>) {
         let mut filed: BTreeMap<Id, u32> = BTreeMap::new();
-        for world in [self.all.port.world.clone(), self.away[1].clone()] {
+        let [web, port] = [&self.all.web, &self.all.port].map(|side| side.world.clone());
+        let worlds = [web, port].into_iter().chain(self.away.clone());
+        let repos = self.behind.into_iter().chain(self.away_is);
+        for (world, repo) in worlds.zip(repos).collect::<Vec<_>>() {
             for ticket in Side::new(world.clone()).filed() {
                 let of = tokens.get(word(&ticket.text)).expect("a word of ours");
                 if !self.ids && ticket.digest.stable_id.is_some() {
@@ -508,8 +595,10 @@ impl Life {
                 }
                 *filed.entry(*of).or_default() += 1;
                 if self.issue_seen.insert(*of) {
-                    let at = self.here(false, number(&ticket.digest.key));
-                    self.names_nothing_private(at, &ticket.text);
+                    let no = number(&ticket.digest.key);
+                    let sum = TextSum::of(&ticket.digest.title, &ticket.text);
+                    self.may_stand_there(*of, repo, &sum);
+                    self.names_nothing_private(Spot { repo, no }, &ticket.text);
                 }
             }
         }
@@ -522,6 +611,29 @@ impl Life {
         }
     }
 
+    /// An issue is new in `repo`: a person pressed for this very text and
+    /// repository, unless everybody could read the words from the first and it
+    /// went where it was to go. The ticket that asked is behind its name.
+    fn may_stand_there(&self, of: Id, repo: Repo, sum: &TextSum) {
+        assert_eq!(repo, self.behind[1], "filed elsewhere");
+        let from = self.behind[0];
+        let mut own = self.presses.iter().filter(|(id, ..)| *id == of);
+        let pressed = own.any(|(_, text, to)| text == sum && *to == repo);
+        let asked = &self.asked[&of];
+        let words = asked.public && !self.hidden.contains(&from);
+        let open = !self.hidden.contains(&repo);
+        assert!(
+            pressed || words || !open,
+            "{of:?}: private words are public, and nobody pressed"
+        );
+        assert!(
+            pressed || asked.to == Some(repo),
+            "{of:?} went to another repository, and nobody pressed"
+        );
+        let asker = self.askers.get(&of).map(|at| at.repo);
+        assert_eq!(asker, Some(from), "{of:?} was asked for by nobody here");
+    }
+
     fn comment(&mut self, at: Spot, text: &str, tokens: &HashMap<String, Id>) {
         let word = word(text);
         let Some(of) = tokens.get(word).copied() else {
@@ -530,7 +642,7 @@ impl Life {
         };
         if let Some(before) = self.seen.insert(word.to_owned(), at) {
             assert_eq!(before, at, "said twice: {text}");
-            let all = self.side(at.web).comments(at.no);
+            let all = self.at(at.repo).unwrap().comments(at.no);
             let same = all.iter().filter(|c| c.contains(word)).count();
             assert_eq!(same, 1, "said twice: {text}");
             return;
@@ -553,16 +665,18 @@ impl Life {
     /// Others who read `text` where it stands learn of no repository that
     /// they cannot read.
     fn names_nothing_private(&self, at: Spot, text: &str) {
-        let other = self.here(!at.web, 1);
-        let hidden = |of: Spot| self.hidden.contains(&(of.web, of.home));
-        let name = self.side(other.web).world.project();
-        let told = !hidden(at) && hidden(other) && text.contains(name.as_str());
-        assert!(!told, "names {name:?}: {text}");
+        let own = self.at(at.repo).unwrap().world.project();
+        for repo in self.behind {
+            let name = self.at(repo).unwrap().world.project();
+            let hidden = !self.hidden.contains(&at.repo) && self.hidden.contains(&repo);
+            let told = hidden && name != own && text.contains(name.as_str());
+            assert!(!told, "names {name:?}: {text}");
+        }
     }
 
     /// Whether `text` is true of the tickets as they are.
     fn is_true(&self, of: Id, r: Option<&Request>, text: &str) -> bool {
-        let asking = self.askers.get(&of).and_then(|at| self.state(*at));
+        let asking = self.askers.get(&of).and_then(|at| self.seen_by(true, *at));
         let issue = self.issues.get(&of).copied();
         // What became of an issue stays true when its repository is not
         // behind the name any more, or it was moved away.
@@ -582,11 +696,11 @@ impl Life {
         } else if text.contains("ended without a change") {
             matches!(state, Some(TicketState::Closed(_))) && !merged
         } else if text.contains("is open again") {
-            issue.and_then(|at| self.state(at)) == Some(TicketState::Open)
+            issue.and_then(|at| self.seen_by(false, at)) == Some(TicketState::Open)
         } else if text.contains("takes no requests") {
-            issue.is_some_and(|at| self.at_home[1] != at.home)
+            issue.is_some_and(|at| self.behind[1] != at.repo)
         } else if text.contains("No longer needed") {
-            asking != Some(TicketState::Open)
+            self.unneeded.contains(&of)
         } else {
             text.contains("goes on in another issue") && r.is_some_and(|r| r.followed)
         }
@@ -641,7 +755,10 @@ impl Life {
                     .any(|(of, t)| *of == id && t.contains(words))
             };
             let known = match (&m.fate, requests.iter().find(|r| r.id == id)) {
-                (Fate::Refused(_) | Fate::Dropped, _) => said("was not filed") || told(id, stopped),
+                (Fate::Refused(_) | Fate::Dropped, _) => {
+                    let no_ticket = |n: &Notice| format!("{n:?}") == "NoTicket";
+                    said("was not filed") || told(id, stopped) || told(id, no_ticket)
+                }
                 (Fate::Asks(_), _) => told(id, |n| format!("{n:?}").starts_with("Press")),
                 (_, None) => told(id, stopped),
                 (_, Some(r)) => {
@@ -766,7 +883,7 @@ fn many_drafts_stay_under_the_bound() {
             |web| (3..=DRAFTS).fold(web.private(), |web, n| web.ticket(n, |t| t)),
             |port| port,
         );
-        life.hidden = HashSet::from([(true, true)]);
+        life.hidden = HashSet::from([life.behind[0]]);
         life.all.policy.limits.open = 999;
         life.all.policy.limits.a_day = 999;
         for n in 1..=DRAFTS {

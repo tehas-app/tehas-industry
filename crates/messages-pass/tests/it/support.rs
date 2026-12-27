@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use messages::{
     Agents, Body, DoneWhen, FactoryName, Id, Inbox, Kind, Login, OnDone, Policy, Press,
-    PrivateLine, Put, Receiver, Request, RequestLimits, Rights, Seconds, Sender, State, TextSum,
-    TicketRef, Visibility,
+    PrivateLine, Put, Receiver, Request, RequestLimits, Rights, Seconds, Sender, Sides, State,
+    TextSum, TicketRef, Visibility,
 };
 use messages_pass::{Clock, Factory, OnQueue, Queue, Report, Waits, World, once};
 use messages_store::{Errand, Error, Fate, Notice, Placed, Pressed, Store, Writing};
@@ -207,7 +207,11 @@ impl Industry {
         let web = web(site("acme/web"))
             .ticket(1, |t| t.title("A page needs a port"))
             .ticket(2, |t| t.title("Another page"));
-        let port = port(site("acme/port")).ticket(1, |t| t.title("Old work"));
+        // The sites in memory all begin with one project id.
+        let of_port = site("acme/port");
+        of_port.made_again();
+        of_port.made_again();
+        let port = port(of_port).ticket(1, |t| t.title("Old work"));
         let web = Side::new(web);
         for n in [1, 2] {
             web.queued(n, FREE);
@@ -293,13 +297,41 @@ impl Industry {
         self.waits = Waits::default();
     }
 
+    /// The sides of `put` as the sites say now, past every fault. One that
+    /// is not `known` could not be asked.
+    fn sides(&self, put: &Put, known: [bool; 2]) -> Sides {
+        let side = |of: Option<&FactoryName>, known: bool| {
+            let of = match of.map(FactoryName::as_str) {
+                Some("web") => Some(&self.web),
+                Some("port") => Some(&self.port),
+                _ => None,
+            };
+            let Some(of) = of.filter(|_| known) else {
+                return messages::Side::UNKNOWN;
+            };
+            let mut host = FakeSite::new(&of.world).code_host(&US, CALLER).unwrap();
+            messages::Side::read(&host.facts())
+        };
+        let to = match &put.to {
+            Receiver::Factory(to) => Some(to),
+            _ => None,
+        };
+        Sides {
+            from: side(put.by.factory(), known[0]),
+            to: side(to, known[1]),
+        }
+    }
+
+    /// Puts it while only the sides that are `known` can be asked.
+    pub fn try_put(&self, put: &Put, known: [bool; 2]) -> Placed {
+        let (now, sides) = (self.times.now(), self.sides(put, known));
+        let limits = &self.policy.limits;
+        let mut store = self.store();
+        store.put(put, &sides, &Ok(()), limits, now).unwrap()
+    }
+
     pub fn put(&self, put: &Put) -> Id {
-        let now = self.times.now();
-        match self
-            .store()
-            .put(put, &Ok(()), &self.policy.limits, now)
-            .unwrap()
-        {
+        match self.try_put(put, [true; 2]) {
             Placed::New(id) => id,
             other => panic!("{other:?}"),
         }
@@ -374,8 +406,13 @@ impl Industry {
         messages::request_text(&put, token, &way).unwrap().sum()
     }
 
-    /// Somebody with every right presses for the text as it is now.
-    pub fn press(&self, of: Id, account: AccountId) {
+    /// Somebody with every right presses for the text as it is now, and is
+    /// shown a private side and a public one. Gives the sum of the text.
+    pub fn press(&self, of: Id, account: AccountId) -> TextSum {
+        let put = self.store().message(of).unwrap().unwrap().put;
+        let mut shown = self.sides(&put, [true; 2]);
+        shown.from.seen = Some(Visibility::Private);
+        shown.to.seen = Some(Visibility::Public);
         let press = Pressed {
             press: Press {
                 by: Login::new(PERSON).unwrap(),
@@ -386,13 +423,14 @@ impl Industry {
                     approves_asked: Some(true),
                     reads_asked: Some(true),
                 },
-                from: Some(Visibility::Private),
-                to: Some(Visibility::Public),
+                from: shown.from,
+                to: shown.to,
             },
             account,
         };
         let mut store = self.store();
         store.press(of, &press.press, &press.account).unwrap();
+        press.press.sum
     }
 
     pub fn person(&self) -> AccountId {

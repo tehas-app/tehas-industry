@@ -114,7 +114,13 @@ fn a_write_that_stopped_is_told_once() {
     assert_eq!(s.notices().unwrap().read, []);
     // The request is still open.
     let again = s
-        .put(&request(1), &Ok(()), &crate::support::LIMITS, 80)
+        .put(
+            &request(1),
+            &crate::support::sides(),
+            &Ok(()),
+            &crate::support::LIMITS,
+            80,
+        )
         .unwrap();
     assert!(matches!(again, messages_store::Placed::Refused { .. }));
 }
@@ -185,7 +191,7 @@ fn who_asked_is_kept_once() {
     let mut s = file.open();
     let id = placed(&mut s, &request(1), 1);
     let other = Asker {
-        item: project("acme/other"),
+        item: project("acme/web"),
         seen: 99,
     };
     s.asked_by(id, &other).unwrap();

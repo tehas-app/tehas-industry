@@ -5,8 +5,8 @@ use messages_store::{Errand, Error, Fate, Notice, Store};
 use rusqlite::Connection;
 
 use crate::support::{
-    File, LIMITS, comment, filed, go, keyed, landed, make, note, open, placed, press, request, us,
-    writing,
+    File, LIMITS, comment, filed, go, keyed, landed, make, note, open, placed, press, request,
+    sides, us, writing,
 };
 
 #[test]
@@ -49,7 +49,7 @@ fn full(s: &mut Store) {
     quiet.at = 100 + 15 * 24 * 60 * 60;
     go(s, &three, &quiet);
     for n in 0..11 {
-        s.put(&note(&n.to_string()), &Ok(()), &LIMITS, 5_000)
+        s.put(&note(&n.to_string()), &sides(), &Ok(()), &LIMITS, 5_000)
             .unwrap();
     }
 }
@@ -182,6 +182,7 @@ fn what_a_row_was_made_with_never_changes() {
         ("message_puts", "body = 'x'"),
         ("message_puts", "through = 'x'"),
         ("message_puts", "at = 1"),
+        ("message_puts", "put_in = 'x'"),
         ("message_puts", "asker = 'x'"),
         ("message_puts", "asker = NULL"),
         ("message_presses", "sum = 'x'"),
@@ -240,7 +241,7 @@ fn a_row_that_does_not_read_hides_no_other() {
     assert_eq!((writes.read.len(), writes.unread), (1, vec![1]));
     // Whether its ticket has an open request cannot be told.
     assert!(matches!(
-        s.put(&request(1), &Ok(()), &LIMITS, 3),
+        s.put(&request(1), &sides(), &Ok(()), &LIMITS, 3),
         Err(Error::Unreadable(_))
     ));
     assert!(matches!(s.message(one), Err(Error::Unreadable(_))));

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use messages::{
     Asked, Asker, Body, DoneWhen, FactoryName, Id, Issue, Item, Key, Landed, Login, Made, Press,
-    Put, Reading, Receiver, Request, RequestLimits, Rights, Sender, Start, Step, TextSum,
-    TicketRef, Visibility, Write, step,
+    Put, Reading, Receiver, Request, RequestLimits, Rights, Sender, Side, Sides, Start, Step,
+    TextSum, TicketRef, Visibility, Write, step,
 };
 use messages_store::{Errand, Lock, Placed, Store, Writing};
 use tehas_ports::{
@@ -87,8 +87,8 @@ pub fn press(sum: &str) -> Press {
             approves_asked: None,
             reads_asked: Some(false),
         },
-        from: Some(Visibility::Private),
-        to: None,
+        from: sides().from,
+        to: Side::UNKNOWN,
     }
 }
 
@@ -101,6 +101,18 @@ pub fn project(name: &str) -> Item {
         project: ProjectName::new(name),
         project_id: None,
         id: None,
+    }
+}
+
+/// web is private, and port is public.
+pub fn sides() -> Sides {
+    let side = |name, seen| Side {
+        project: Some(project(name)),
+        seen: Some(seen),
+    };
+    Sides {
+        from: side("acme/web", Visibility::Private),
+        to: side("acme/port", Visibility::Public),
     }
 }
 
@@ -134,7 +146,7 @@ impl File {
 }
 
 pub fn placed(s: &mut Store, put: &Put, at: i64) -> Id {
-    match s.put(put, &Ok(()), &LIMITS, at).unwrap() {
+    match s.put(put, &sides(), &Ok(()), &LIMITS, at).unwrap() {
         Placed::New(id) => {
             s.asked_by(id, &asker()).unwrap();
             id

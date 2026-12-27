@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use messages::{
     Again, Asker, Body, Counts, FactoryName, Id, Item, Kind, Login, Made, News, Press, Put,
-    Reading, Receiver, Refusal, Request, RequestLimits, Seconds, Seen, Sender, Start, State, Step,
-    Stop, TextSum, Token, Unclear, Verdict, Why, Write, again, answer_text, chain, within,
+    Reading, Receiver, Refusal, Request, RequestLimits, Seconds, Seen, Sender, Sides, Start, State,
+    Step, Stop, TextSum, Token, Unclear, Verdict, Why, Write, again, answer_text, chain, within,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use tehas_ports::{AccountId, Sha256, StableId};
@@ -43,6 +43,7 @@ CREATE TABLE message_puts (
     at        INTEGER NOT NULL,
     fate      TEXT NOT NULL,
     delivered INTEGER,
+    put_in    TEXT NOT NULL,
     asker     TEXT,
     UNIQUE (sender, key)
 );
@@ -54,7 +55,8 @@ CREATE TRIGGER message_puts_stay BEFORE UPDATE ON message_puts
 WHEN OLD.id IS NOT NEW.id OR OLD.sender IS NOT NEW.sender OR OLD.factory IS NOT NEW.factory
   OR OLD.receiver IS NOT NEW.receiver OR OLD.about IS NOT NEW.about OR OLD.key IS NOT NEW.key
   OR OLD.kind IS NOT NEW.kind OR OLD.body IS NOT NEW.body OR OLD.through IS NOT NEW.through
-  OR OLD.at IS NOT NEW.at OR (OLD.asker IS NOT NULL AND OLD.asker IS NOT NEW.asker)
+  OR OLD.at IS NOT NEW.at OR OLD.put_in IS NOT NEW.put_in
+  OR (OLD.asker IS NOT NULL AND OLD.asker IS NOT NEW.asker)
 BEGIN SELECT RAISE(ABORT, 'a message is never changed'); END;
 CREATE TRIGGER message_puts_last BEFORE DELETE ON message_puts
 BEGIN SELECT RAISE(ABORT, 'a message is never deleted'); END;
@@ -66,8 +68,8 @@ CREATE TABLE message_presses (
     at         INTEGER NOT NULL,
     sum        TEXT NOT NULL,
     rights     TEXT NOT NULL,
-    shown_from TEXT,
-    shown_to   TEXT
+    shown_from TEXT NOT NULL,
+    shown_to   TEXT NOT NULL
 );
 CREATE TRIGGER message_presses_once BEFORE INSERT ON message_presses
 WHEN EXISTS (SELECT 1 FROM message_presses WHERE no = NEW.no)
@@ -185,6 +187,8 @@ pub struct Message {
     pub through: Vec<FactoryName>,
     pub at: Seconds,
     pub fate: Fate,
+    /// The two sides as they were when it was put.
+    pub put_in: Sides,
     /// The asking ticket, once it was read for this request.
     pub asker: Option<Asker>,
 }
@@ -272,6 +276,10 @@ pub enum Notice {
     Quiet,
     /// The request waits for their press.
     Press(Why),
+    /// The request ended without its issue, and no ticket was told: its
+    /// factory works on another repository now, or nobody knows in which one
+    /// it was put.
+    NoTicket,
 }
 
 /// The number of a notice.
@@ -343,12 +351,16 @@ impl Store {
     /// put before or is one too many. The issue of a request is to be filed
     /// from then on.
     ///
+    /// `sides` is what the site says of both now, or [`messages::Side::UNKNOWN`]
+    /// where it could not be asked. It stays with the message.
+    ///
     /// `reach` is what [`messages::reaches`] said. It is asked before all
     /// else: a limit, or what was sent before, would tell of a factory that
     /// the sender may not reach.
     pub fn put(
         &mut self,
         put: &Put,
+        sides: &Sides,
         reach: &Result<(), Refusal>,
         limits: &RequestLimits,
         at: Seconds,
@@ -374,8 +386,8 @@ impl Store {
         };
         tx.execute(
             "INSERT INTO message_puts
-             (sender, factory, receiver, about, key, kind, body, through, at, fate)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (sender, factory, receiver, about, key, kind, body, through, at, fate, put_in)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 put.by.text()?,
                 put.by.factory().map(FactoryName::as_str),
@@ -387,6 +399,7 @@ impl Store {
                 through.text()?,
                 at,
                 Fate::Open.text()?,
+                sides.text()?,
             ],
         )?;
         let id = id(tx.last_insert_rowid())?;
@@ -430,7 +443,7 @@ impl Store {
             return Err(Error::Changed);
         }
         let waited = matches!(m.fate, Fate::Asks(_));
-        set_fate(&tx, &m, &fate)?;
+        set_fate(&tx, &m, &fate, at)?;
         if let (Fate::Asks(why), false) = (&fate, waited) {
             add_notice(&tx, of, &Notice::Press(*why), at)?;
         }
@@ -440,21 +453,42 @@ impl Store {
 
     /// The asking ticket needs its request no longer, and the issue was not
     /// sent. False when it may have been: then it is looked for as ever.
-    pub fn dropped(&mut self, of: Id) -> Result<bool, Error> {
+    pub fn dropped(&mut self, of: Id, at: Seconds) -> Result<bool, Error> {
         let tx = self.write()?;
         let m = message(&tx, of)?.ok_or(Error::Unknown("message"))?;
         if m.fate.dead() || may_be_made(&tx, of)? {
             return Ok(m.fate.dead());
         }
-        set_fate(&tx, &m, &Fate::Dropped)?;
+        set_fate(&tx, &m, &Fate::Dropped, at)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// The same where the ticket that asked is not behind its name any more. A
+    /// person is told, and no ticket.
+    pub fn elsewhere(&mut self, of: Id, at: Seconds) -> Result<bool, Error> {
+        let tx = self.write()?;
+        let m = message(&tx, of)?.ok_or(Error::Unknown("message"))?;
+        if m.fate.dead() || may_be_made(&tx, of)? {
+            return Ok(m.fate.dead());
+        }
+        drop_waiting(&tx, of, &Errand::Issue)?;
+        keep_fate(&tx, of, &Fate::Dropped)?;
+        add_notice(&tx, of, &Notice::NoTicket, at)?;
         tx.commit()?;
         Ok(true)
     }
 
     /// Keeps which ticket asks, as it was read for the request the first time.
-    /// One that is kept stays.
+    /// One that is kept stays. [`Error::OtherProject`] when the message was
+    /// put in another repository than its ticket is in.
     pub fn asked_by(&mut self, of: Id, asker: &Asker) -> Result<(), Error> {
         let tx = self.write()?;
+        let m = message(&tx, of)?.ok_or(Error::Unknown("message"))?;
+        let put_in = m.put_in.from.project;
+        if put_in.is_some_and(|put_in| !put_in.is_in(&asker.item)) {
+            return Err(Error::OtherProject);
+        }
         tx.execute(
             "UPDATE message_puts SET asker = ?2 WHERE id = ?1 AND asker IS NULL",
             params![sql(of)?, asker.text()?],
@@ -489,8 +523,8 @@ impl Store {
                 press.at,
                 press.sum.sha256().as_str(),
                 press.rights.text()?,
-                press.from.as_ref().map(Column::text).transpose()?,
-                press.to.as_ref().map(Column::text).transpose()?,
+                press.from.text()?,
+                press.to.text()?,
             ],
         )?;
         tx.commit()?;
@@ -602,7 +636,7 @@ impl Store {
                 params![sql(was.message)?, request.text()?],
             )?;
             if m.fate != Fate::Taken {
-                set_fate(&tx, &m, &Fate::Taken)?;
+                keep_fate(&tx, m.id, &Fate::Taken)?;
             }
         }
         tx.commit()?;
@@ -726,7 +760,7 @@ fn before(tx: &Transaction, put: &Put) -> Result<Vec<Seen>, Error> {
         asks.then(|| put.by.factory().map(FactoryName::as_str)),
     ];
     let all = read_all(tx, &of, with, |r| {
-        let request: Option<Request> = maybe(r, 11)?;
+        let request: Option<Request> = maybe(r, 12)?;
         Ok((read_message(r)?, request))
     })?;
     let counts = |m: &Message| {
@@ -757,7 +791,7 @@ fn counts(tx: &Transaction, put: &Put, now: Seconds) -> Result<Counts, Error> {
             );
             let since = now.saturating_sub(HOUR);
             for (m, waits) in read_all(tx, &to, params![receiver, since], |r| {
-                Ok((read_message(r)?, r.get::<_, Option<i64>>(11)?.is_none()))
+                Ok((read_message(r)?, r.get::<_, Option<i64>>(12)?.is_none()))
             })? {
                 if by_hand(&m) {
                     continue;
@@ -776,7 +810,7 @@ fn counts(tx: &Transaction, put: &Put, now: Seconds) -> Result<Counts, Error> {
             let factory = put.by.factory().map(FactoryName::as_str);
             let since = now.saturating_sub(DAY);
             for (m, request) in read_all(tx, &of, params![factory], |r| {
-                Ok((read_message(r)?, maybe::<Request>(r, 11)?))
+                Ok((read_message(r)?, maybe::<Request>(r, 12)?))
             })? {
                 if by_hand(&m) {
                     continue;
@@ -817,8 +851,9 @@ fn first_in_hour(tx: &Transaction, by: &Sender, at: Seconds) -> Result<bool, Err
     Ok(there.is_none())
 }
 
-/// One that ends without its issue is told on its ticket, once.
-fn set_fate(tx: &Transaction, m: &Message, fate: &Fate) -> Result<(), Error> {
+/// One that ends without its issue is told on its ticket, once. Where nobody
+/// knows which repository that ticket is in, a person is told.
+fn set_fate(tx: &Transaction, m: &Message, fate: &Fate, at: Seconds) -> Result<(), Error> {
     let of = m.id;
     if fate.dead() {
         // Its ticket can ask anew then, and there would be two.
@@ -831,9 +866,17 @@ fn set_fate(tx: &Transaction, m: &Message, fate: &Fate) -> Result<(), Error> {
                 Fate::Refused(why) => Some(why.clone()),
                 _ => None,
             };
-            add_write(tx, of, 0, &Errand::NotFiled(why))?;
+            if m.asker.is_some() || m.put_in.from.project.is_some() {
+                add_write(tx, of, 0, &Errand::NotFiled(why))?;
+            } else {
+                add_notice(tx, of, &Notice::NoTicket, at)?;
+            }
         }
     }
+    keep_fate(tx, of, fate)
+}
+
+fn keep_fate(tx: &Transaction, of: Id, fate: &Fate) -> Result<(), Error> {
     tx.execute(
         "UPDATE message_puts SET fate = ?2 WHERE id = ?1",
         params![sql(of)?, fate.text()?],
@@ -927,7 +970,8 @@ fn all_requests(tx: &Transaction) -> Result<Vec<Request>, Error> {
     })
 }
 
-const MESSAGE: &str = "id, sender, receiver, about, key, body, through, at, fate, kind, asker";
+const MESSAGE: &str = "id, sender, receiver, about, key, body, through, at, fate, kind, asker,
+    put_in";
 
 fn message(db: &Connection, of: Id) -> Result<Option<Message>, Error> {
     let one = format!("SELECT {MESSAGE} FROM message_puts WHERE id = ?1");
@@ -989,6 +1033,7 @@ fn read_message(r: &Row) -> Result<Message, Error> {
         at: r.get(7)?,
         fate: value(r, 8)?,
         asker: maybe(r, 10)?,
+        put_in: value(r, 11)?,
     })
 }
 
@@ -1003,8 +1048,8 @@ fn read_press(r: &Row) -> Result<Pressed, Error> {
             at: r.get(2)?,
             sum: TextSum::kept(sum),
             rights: value(r, 4)?,
-            from: maybe(r, 5)?,
-            to: maybe(r, 6)?,
+            from: value(r, 5)?,
+            to: value(r, 6)?,
         },
         account: AccountId::new(account),
     })

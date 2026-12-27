@@ -171,11 +171,7 @@ fn no_policy_files_past_the_rules() {
             all
         };
         all.put(&request(1));
-        let now = crate::support::NOW;
-        let got = all
-            .store()
-            .put(&request(2), &Ok(()), &policy.limits, now)
-            .unwrap();
+        let got = all.try_put(&request(2), [true; 2]);
         assert!(matches!(got, Placed::Refused { .. }), "{got:?}");
     }
 }
@@ -577,4 +573,139 @@ fn a_refusal_is_told_to_the_ticket_that_asked_or_to_a_person() {
     let [Notice::Stopped(_, Stop::NotSent)] = all.notices()[..] else {
         panic!("{:?}", all.notices());
     };
+}
+
+/// Nothing was filed or written, and a person knows that it is over.
+fn over_untouched(all: &Industry, id: messages::Id) {
+    assert_eq!(all.port.filed(), []);
+    assert_eq!(all.web.filed(), []);
+    for side in [&all.web, &all.port] {
+        assert_eq!(side.comments(1), Vec::<String>::new());
+    }
+    assert_eq!(all.fate(id), Fate::Dropped);
+    assert_eq!(all.writes(), []);
+    let notices = all.notices();
+    assert_eq!(notices.last(), Some(&Notice::NoTicket), "{notices:?}");
+}
+
+/// web was private when it asked, and works on a public repository before
+/// anybody read its ticket. The ticket that has the number there did not ask.
+#[test]
+fn a_factory_pointed_elsewhere_before_the_first_read_asks_nothing() {
+    for policy in policies() {
+        let mut all = Industry::of(Site::private, |port| port);
+        all.policy = policy;
+        let id = all.put(&request(1));
+        all.web.world = another("acme/web");
+        all.web.faulty(|f| f);
+        all.pass();
+        over_untouched(&all, id);
+        // Also where no ticket has that number.
+        let id = all.put(&request(2));
+        all.web.world = Site::same_item().named("acme/pages");
+        all.web.faulty(|f| f);
+        all.pass();
+        assert_eq!(all.port.filed(), []);
+        assert_eq!(all.fate(id), Fate::Dropped);
+        assert_eq!(all.writes(), []);
+    }
+}
+
+/// Another ticket got the number while the request waited for its press.
+#[test]
+fn a_ticket_that_took_the_number_is_told_nothing() {
+    let mut all = Industry::of(Site::private, |port| port);
+    let id = all.put(&request(1));
+    all.pass();
+    assert_eq!(all.fate(id), Fate::Asks(Why::PrivateToPublic));
+    let world = all.web.world.clone();
+    assert!(world.move_ticket(&world.key(1), world.key(90)));
+    let _ = world.ticket(1, |t| t.title("Of others"));
+    all.later(DAY);
+    all.pass();
+    over_untouched(&all, id);
+}
+
+/// The sites could not be asked at the put. What is not known counts as
+/// private, and only the person who presses says which ticket asked.
+#[test]
+fn a_side_unknown_at_the_put_waits_for_a_press() {
+    for known in [[false, true], [true, false], [false, false]] {
+        let mut all = Industry::new();
+        let Placed::New(id) = all.try_put(&request(1), known) else {
+            panic!("{known:?}");
+        };
+        all.pass();
+        assert_eq!(all.port.filed(), []);
+        let why = if known[0] {
+            Why::OtherRepository
+        } else {
+            Why::PrivateToPublic
+        };
+        assert_eq!(all.fate(id), Fate::Asks(why), "{known:?}");
+        // It is pointed elsewhere after the press: that one did not ask.
+        all.press(id, all.person());
+        let web = std::mem::replace(&mut all.web.world, another("acme/pages"));
+        all.web.faulty(|f| f);
+        all.pass();
+        assert_eq!(all.port.filed(), []);
+        assert_eq!(all.web.comments(1), Vec::<String>::new());
+        if known[0] {
+            assert_eq!(all.fate(id), Fate::Dropped);
+            continue;
+        }
+        all.web.world = web;
+        all.web.faulty(|f| f);
+        all.later(DAY);
+        all.pass();
+        assert_eq!(all.port.filed().len(), 1, "{known:?}");
+        assert_eq!(all.fate(id), Fate::Taken);
+    }
+}
+
+/// port works on another repository after the put, and again after the press.
+#[test]
+fn a_press_is_for_the_repository_that_was_shown() {
+    let mut all = Industry::new();
+    let id = all.put(&request(1));
+    let point = |all: &mut Industry, to| {
+        let was = std::mem::replace(&mut all.port.world, to);
+        all.port.faulty(|f| f);
+        was
+    };
+    let first = point(&mut all, another("acme/pier"));
+    all.pass();
+    assert_eq!(all.fate(id), Fate::Asks(Why::OtherRepository));
+    all.press(id, all.person());
+    let dock = another("acme/dock");
+    dock.made_again();
+    dock.made_again();
+    point(&mut all, dock);
+    all.pass();
+    assert_eq!(all.port.filed(), []);
+    assert_eq!(all.fate(id), Fate::Asks(Why::OtherRepository));
+    // The one that it was put for needs nobody.
+    point(&mut all, first);
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+}
+
+/// web and port change places, before anybody read the ticket, and between
+/// the press and the write.
+#[test]
+fn two_factories_that_change_places_ask_nothing() {
+    for pressed in [false, true] {
+        let mut all = Industry::of(Site::private, |port| port);
+        let id = all.put(&request(1));
+        if pressed {
+            all.pass();
+            assert_eq!(all.fate(id), Fate::Asks(Why::PrivateToPublic));
+            all.press(id, all.person());
+        }
+        std::mem::swap(&mut all.web.world, &mut all.port.world);
+        all.web.faulty(|f| f);
+        all.port.faulty(|f| f);
+        all.pass();
+        over_untouched(&all, id);
+    }
 }

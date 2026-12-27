@@ -6,7 +6,7 @@ use tehas_ports::Sha256;
 
 use crate::{
     Body, DoneWhen, FactoryName, Kind, Login, Put, Receiver, Refusal, Request, RequestLimits,
-    Seconds, Sender, TicketRef, Verdict, Why, may_go_on,
+    Seconds, Sender, Side, Sides, TicketRef, Verdict, Why, may_go_on,
 };
 
 /// The owner's answers. Nothing else in the workspace holds one of them.
@@ -102,10 +102,11 @@ pub struct Press {
     pub at: Seconds,
     pub sum: TextSum,
     pub rights: Rights,
-    /// The visibility of the two repositories, as the person was shown it.
-    /// None: that it is not known.
-    pub from: Option<Visibility>,
-    pub to: Option<Visibility>,
+    /// The two repositories, as the person was shown them. A sender's that
+    /// was not public when the message was put is to be shown as private: the
+    /// words are of then, and the press does not count otherwise.
+    pub from: Side,
+    pub to: Side,
 }
 
 /// A message, with all that was read to decide on it.
@@ -116,12 +117,13 @@ pub struct Sending<'a> {
     pub inbox: Option<&'a Inbox>,
     /// The open request that an answer answers.
     pub request: Option<&'a Request>,
-    /// The visibility of the sender's repository. A sender with none, such as
-    /// the program manager, counts as private as soon as one factory is.
-    /// None: not read.
-    pub from: Option<Visibility>,
-    /// The visibility of the receiver's repository. None: not read.
-    pub to: Option<Visibility>,
+    /// The two sides when the message was put. Its words are of then: those
+    /// of a private repository stay private when the factory works on a public
+    /// one later. What was not known then counts as private.
+    pub put_in: &'a Sides,
+    /// The two sides now. A sender with no repository, such as the program
+    /// manager, counts as private as soon as one factory is.
+    pub now: &'a Sides,
     /// Whether the two factories work on one repository.
     pub same_repository: bool,
     /// What [`crate::chain`] gave for the asking ticket.
@@ -189,13 +191,29 @@ fn fits(a: &Sending) -> Result<(), Refusal> {
     }
 }
 
-/// What the visibility of the two sides says to the message.
+/// What the visibility of the two sides says to the message: that of now,
+/// and for words that were not public when they were put, that of a private
+/// sender too.
 fn crossing(a: &Sending) -> Verdict {
-    if crosses(a.put) {
-        may_cross(a.put.kind(), &a.put.by, a.from, a.to)
-    } else {
-        Verdict::Take
+    if !crosses(a.put) {
+        return Verdict::Take;
     }
+    let cross = |from| may_cross(a.put.kind(), &a.put.by, from, a.now.to.seen);
+    let now = cross(a.now.from.seen);
+    if words_public(a) || matches!(now, Verdict::Refuse(_)) {
+        return now;
+    }
+    match cross(Some(Visibility::Private)) {
+        Verdict::Take => now,
+        stricter => stricter,
+    }
+}
+
+/// Whether everybody could read the sender's repository when the message was
+/// put, and can now.
+fn words_public(a: &Sending) -> bool {
+    let public = Some(Visibility::Public);
+    a.put_in.from.seen == public && a.now.from.seen == public
 }
 
 /// The table, for a person with or without the rights that it takes.
@@ -329,11 +347,15 @@ fn asks(a: &Sending, policy: &Policy) -> Option<Why> {
         Sender::Industry | Sender::Operator => return None,
         _ => {}
     }
+    let same = a.put_in.from.is_that(&a.now.from) && a.put_in.to.is_that(&a.now.to);
+    if crosses(a.put) && !same {
+        return Some(Why::OtherRepository);
+    }
     if a.put.kind() == Kind::Request && policy.agents == Agents::AfterPress {
         return Some(Why::AgentsAsk);
     }
     let public = Some(Visibility::Public);
-    let private_side = crosses(a.put) && (a.from != public || a.to != public);
+    let private_side = crosses(a.put) && (a.now.from.seen != public || a.now.to.seen != public);
     let asks = match policy.private {
         PrivateLine::EveryCrossingAsks => true,
         PrivateLine::RequestsAsWritten => a.put.kind() != Kind::Request,
@@ -347,18 +369,20 @@ fn asks(a: &Sending, policy: &Policy) -> Option<Why> {
 fn pressed(a: &Sending) -> bool {
     has_rights(a)
         && a.press
-            .is_some_and(|p| p.sum == *a.sum && (!crosses(a.put) || covers(p, a.from, a.to)))
+            .is_some_and(|p| p.sum == *a.sum && (!crosses(a.put) || covers(p, a)))
 }
 
-/// Whether what the person was shown of the two sides was no better than what
+/// Whether the person was shown these two repositories, and what they were
+/// shown of who reads them was no better than what
 /// they are now. A side that is not known is taken as the worse one now. At
 /// the press it was shown as such: a receiver counts as public then, and of a
 /// sender the person did not know that the words are private.
-fn covers(press: &Press, from: Option<Visibility>, to: Option<Visibility>) -> bool {
+fn covers(press: &Press, a: &Sending) -> bool {
     let private = Some(Visibility::Private);
-    let words = press.from == private || from == Some(Visibility::Public);
-    let readers = press.to != private || to == private;
-    words && readers
+    let these = press.from.is_that(&a.now.from) && press.to.is_that(&a.now.to);
+    let words = press.from.seen == private || words_public(a);
+    let readers = press.to.seen != private || a.now.to.seen == private;
+    these && words && readers
 }
 
 /// Whether the person who pressed may let this message go. For a person's own

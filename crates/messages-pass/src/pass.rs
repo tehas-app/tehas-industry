@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use messages::{
-    CALL, Came, Do, FactoryName, Id, Item, Look, Made, Policy, Read, Seconds, TicketRef,
+    CALL, Came, Do, FactoryName, Id, Item, Look, Made, Policy, Read, Seconds, Side, TicketRef,
     Visibility, Write, came, kept_out, next,
 };
 use messages_store::{Errand, Error, Fate, Lock, Store, WriteNo, Writing};
@@ -276,7 +276,7 @@ impl Pass<'_> {
         call: impl FnOnce(&mut dyn TicketWrites) -> Got<Made>,
     ) -> Result<Went, Error> {
         // What is kept of it says where to look for it.
-        let Ok(project) = self.facts(at).as_ref().map(project) else {
+        let Ok(project) = self.facts(at).as_ref().map(Item::project) else {
             return Ok(Went::Not);
         };
         if !self.counted() {
@@ -399,7 +399,7 @@ impl Pass<'_> {
             let was = self.facts.remove(&at.name);
             match (was, self.facts(at)) {
                 (_, Err(why)) => !passes(&why),
-                (Some(Ok(was)), Ok(now)) => was.id == now.id,
+                (Some(Ok(was)), Ok(now)) => Item::project(&was).is_in(&Item::project(&now)),
                 (_, Ok(_)) => true,
             }
         })
@@ -413,6 +413,14 @@ impl Pass<'_> {
             Ok(_) => Ok(Some(Visibility::Private)),
             Err(why) if passes(&why) => Err(Blocked),
             Err(_) => Ok(None),
+        }
+    }
+
+    /// One side of a message as it is now. Err: it could not be asked.
+    pub fn side(&mut self, of: &Factory) -> Result<Side, Blocked> {
+        match self.facts(of) {
+            Err(why) if passes(&why) => Err(Blocked),
+            facts => Ok(Side::read(&facts)),
         }
     }
 
@@ -445,15 +453,6 @@ impl Pass<'_> {
             && self.waits.drafts.get(&of).is_some_and(|(was, at)| {
                 was == by && seconds(steady.saturating_sub(*at)) < crate::file::LOOK_AGAIN
             })
-    }
-}
-
-/// The project that these are of, with no item.
-pub(crate) fn project(facts: &Facts) -> Item {
-    Item {
-        project: facts.name.clone(),
-        project_id: facts.id.clone(),
-        id: None,
     }
 }
 

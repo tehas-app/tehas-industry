@@ -5,16 +5,16 @@ use std::num::NonZeroU32;
 
 use messages::{
     Asker, FactoryName, Inbox, Item, Made, Policy, Press, Put, Read, Receiver, Refusal, Seconds,
-    Sending, Token, Verdict, Visibility, Way, request_text, way,
+    Sending, Sides, Token, Verdict, Visibility, Way, request_text, way,
 };
-use messages_store::{Error, Pressed, Writing};
+use messages_store::{Error, Message, Pressed, Writing};
 use tehas_ports::{
     AccountKind, Body, Filter, NewTicket, Outcome, Priority, ProjectName, TicketDigest, TicketKey,
     TicketState,
 };
 
 use crate::Factory;
-use crate::pass::{Blocked, Pass, US, Went, project};
+use crate::pass::{Blocked, Pass, US, Went};
 
 /// How long a draft that waits for a person is left alone when nothing here
 /// changed. The site does not tell that its ticket was closed, and its
@@ -28,13 +28,6 @@ pub(crate) struct Basis {
     inbox: Option<Inbox>,
     policy: Policy,
     projects: Vec<(FactoryName, ProjectName)>,
-}
-
-/// The two sides of a request as they are now.
-struct Sides<'a> {
-    asked: &'a Factory,
-    from: Option<Visibility>,
-    to: Option<Visibility>,
 }
 
 impl Pass<'_> {
@@ -68,15 +61,24 @@ impl Pass<'_> {
         if self.filed_to.contains(to) {
             return Ok(Went::Turn);
         }
+        // The factory may work on another repository now than when this was
+        // put, and another ticket may have the number. That one did not ask.
+        let put_from = m.put_in.from.project.as_ref();
+        if self.same_project(asker, put_from) == Some(false) {
+            return self.elsewhere(w);
+        }
         let Ok(ticket) = self.ticket(asker, &asking.ticket) else {
             return Ok(Went::Not);
         };
-        // The ticket as it was when it was first read for this request. One
-        // that is another today did not ask.
-        match self.asks(w, m.asker.as_ref(), asker, &ticket)? {
-            Some(true) if ticket.state == TicketState::Open => {}
-            Some(_) => return self.dropped(w),
-            None => return Ok(Went::Not),
+        if self.facts(asker).is_err() {
+            return Ok(Went::Not);
+        }
+        match self.asks(&m, None, asker, &ticket)? {
+            Some(false) => return self.elsewhere(w),
+            _ if ticket.state != TicketState::Open => return self.dropped(w),
+            // None: nobody knows yet which repository it was put in, and the
+            // person who presses says it.
+            _ => {}
         }
         let Ok(press) = self.persons(asker, pressed) else {
             return Ok(Went::Not);
@@ -92,15 +94,11 @@ impl Pass<'_> {
         let site_now = newest.items.first().map(|t| t.updated);
         let mut read_last = false;
         let filing = loop {
-            let (Ok(from), Ok(to_is)) = (self.visibility(asker), self.visibility(asked)) else {
+            let (Ok(from), Ok(to)) = (self.side(asker), self.side(asked)) else {
                 return Ok(Went::Not);
             };
-            let sides = Sides {
-                asked,
-                from,
-                to: to_is,
-            };
-            let filing = match self.text(&m.put, w.token, &ticket, &sides) {
+            let now = Sides { from, to };
+            let filing = match self.text(&m.put, w.token, &ticket, asked, &now) {
                 Ok(filing) => filing,
                 Err(Some(why)) => return self.refused(w, why),
                 Err(None) => return Ok(Went::Not),
@@ -110,8 +108,8 @@ impl Pass<'_> {
                     put: &m.put,
                     inbox: asked.inbox.as_ref(),
                     request: None,
-                    from,
-                    to: to_is,
+                    put_in: &m.put_in,
+                    now: &now,
                     same_repository: same(&asker.project, &asked.project),
                     chain: &m.through,
                     press: press.as_ref(),
@@ -129,6 +127,9 @@ impl Pass<'_> {
                     read_last = true;
                 }
                 Verdict::Take => {
+                    if self.asks(&m, press.as_ref(), asker, &ticket)? != Some(true) {
+                        return Ok(Went::Not);
+                    }
                     self.store.decided(w.message, &verdict, self.clock.now())?;
                     break filing;
                 }
@@ -161,29 +162,40 @@ impl Pass<'_> {
         })
     }
 
-    /// Whether `ticket` is the one that asked. When it is read for its request
-    /// for the first time, it is kept as that one.
+    /// Whether `ticket` is the one that asked for `m`. When it is read for it
+    /// for the first time, it is kept as that one: in the repository that the
+    /// message was put in or, where that was not known, in the one that a
+    /// person pressed for. None: that cannot be told.
     pub fn asks(
         &mut self,
-        w: &Writing,
-        was: Option<&Asker>,
+        m: &Message,
+        press: Option<&Press>,
         at: &Factory,
         ticket: &TicketDigest,
     ) -> Result<Read<bool>, Error> {
         let facts = self.facts(at);
-        if let Some(was) = was {
+        if let Some(was) = &m.asker {
             return Ok(was.item.is(&facts, Some(ticket)));
         }
         // By its name alone it could not be told from another one later.
         let Ok(facts) = facts else {
             return Ok(None);
         };
+        let own = Item::project(&facts);
+        let put_in = m.put_in.from.project.as_ref();
+        let shown = press.and_then(|press| press.from.project.as_ref());
+        match (put_in, shown) {
+            (Some(put_in), _) if !put_in.is_in(&own) => return Ok(Some(false)),
+            (Some(_), _) => {}
+            (None, Some(shown)) if shown.is_in(&own) => {}
+            (None, _) => return Ok(None),
+        }
         let item = Item {
             id: ticket.stable_id.clone(),
-            ..project(&facts)
+            ..own
         };
         let seen = ticket.updated.secs();
-        self.store.asked_by(w.message, &Asker { item, seen })?;
+        self.store.asked_by(m.id, &Asker { item, seen })?;
         Ok(Some(true))
     }
 
@@ -193,11 +205,12 @@ impl Pass<'_> {
         put: &Put,
         token: Token,
         ticket: &TicketDigest,
-        sides: &Sides,
+        asked: &Factory,
+        now: &Sides,
     ) -> Result<messages::Filing, Option<Refusal>> {
         let world = self.world;
         let (mut private, mut unread) = (Vec::new(), Vec::new());
-        if sides.to != Some(Visibility::Private) {
+        if now.to.seen != Some(Visibility::Private) {
             for f in &world.factories {
                 match self.visibility(f) {
                     Ok(Some(Visibility::Public)) => {}
@@ -208,21 +221,21 @@ impl Pass<'_> {
         }
         let text = |private: &[ProjectName]| {
             let way = Way {
-                from: sides.from,
-                to: sides.to,
+                from: now.from.seen,
+                to: now.to.seen,
                 asking: Some(&ticket.link),
-                home: sides.asked.home(),
+                home: asked.home(),
                 private,
             };
             request_text(put, token, &way)
         };
         let filing = text(&private).map_err(|why| match why {
             // It may turn out that nobody else reads it.
-            Refusal::NamesPrivate if sides.to.is_none() => None,
+            Refusal::NamesPrivate if now.to.seen.is_none() => None,
             why => Some(why),
         })?;
         let named = text(&unread).is_err();
-        let site = &sides.asked.site;
+        let site = &asked.site;
         let marked = site.holds_marker(&filing.title) || site.holds_marker(&filing.body);
         if named || marked {
             Err(None)
@@ -276,7 +289,14 @@ impl Pass<'_> {
 
     fn dropped(&mut self, w: &Writing) -> Result<Went, Error> {
         self.with_a_person(w)?;
-        self.store.dropped(w.message)?;
+        self.store.dropped(w.message, self.clock.now())?;
+        Ok(Went::On)
+    }
+
+    /// The ticket that asked is not behind its name any more.
+    fn elsewhere(&mut self, w: &Writing) -> Result<Went, Error> {
+        self.with_a_person(w)?;
+        self.store.elsewhere(w.message, self.clock.now())?;
         Ok(Went::On)
     }
 

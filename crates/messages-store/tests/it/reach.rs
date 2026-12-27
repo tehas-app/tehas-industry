@@ -1,16 +1,29 @@
 //! What a sender hears of a factory that it may not reach.
 
 use messages::{
-    Body, DoneWhen, FactoryName, Inbox, Kind, Put, Receiver, Refusal, Sender, Sending, TextSum,
-    Visibility, reaches, says,
+    Body, DoneWhen, FactoryName, Inbox, Kind, Put, Receiver, Refusal, Sender, Sending, Side, Sides,
+    TextSum, Visibility, reaches, says,
 };
 use messages_store::{Placed, Store};
 
-use crate::support::{File, LIMITS, filed, go, keyed, note, open, placed, request, ticket, web};
+use crate::support::{
+    File, LIMITS, filed, go, keyed, note, open, placed, request, sides, ticket, web,
+};
 
 const HIDDEN: &str = "That factory takes no messages from here.";
 const PUBLIC: Option<Visibility> = Some(Visibility::Public);
 const PRIVATE: Option<Visibility> = Some(Visibility::Private);
+
+fn seen(from: Option<Visibility>, to: Option<Visibility>) -> Sides {
+    let side = |seen| Side {
+        project: None,
+        seen,
+    };
+    Sides {
+        from: side(from),
+        to: side(to),
+    }
+}
 
 /// Whatever is true of port, by its settings and by its repository.
 fn receivers() -> Vec<(Option<Inbox>, Option<Visibility>, bool)> {
@@ -93,12 +106,13 @@ fn a_factory_that_may_not_be_reached_says_one_thing() {
         for put in &puts {
             for from in [PUBLIC, None] {
                 for (inbox, to, same_repository) in receivers() {
+                    let now = seen(from, to);
                     let reach = reaches(&Sending {
                         put,
                         inbox: inbox.as_ref(),
                         request: None,
-                        from,
-                        to,
+                        put_in: &now,
+                        now: &now,
                         same_repository,
                         chain: &[],
                         press: None,
@@ -116,7 +130,7 @@ fn a_factory_that_may_not_be_reached_says_one_thing() {
                         continue;
                     }
                     hidden += 1;
-                    let got = store.put(put, &reach, &LIMITS, 90_000).unwrap();
+                    let got = store.put(put, &sides(), &reach, &LIMITS, 90_000).unwrap();
                     let Placed::Refused { why, tell: true } = got else {
                         panic!("{put:?} {inbox:?} {from:?} {to:?}: {got:?}");
                     };
@@ -139,12 +153,13 @@ fn a_factory_that_is_not_there_says_the_same() {
         ..request(1)
     };
     let sum = TextSum::of("", "");
+    let now = seen(PUBLIC, None);
     let reach = reaches(&Sending {
         put: &nobody,
         inbox: None,
         request: None,
-        from: PUBLIC,
-        to: None,
+        put_in: &now,
+        now: &now,
         same_repository: false,
         chain: &[],
         press: None,

@@ -355,7 +355,10 @@ impl<'a> Pass<'a> {
         };
         let is = match &place.item {
             Some(item) => item.is(&self.facts(place.at), Some(&ticket)),
-            None => self.asks(w, None, place.at, &ticket)?,
+            None => match self.store.message(w.message)? {
+                Some(m) => self.asks(&m, None, place.at, &ticket)?,
+                None => None,
+            },
         };
         Ok((is == Some(true)).then_some((me, ticket)))
     }

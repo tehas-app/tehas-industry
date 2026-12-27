@@ -3,7 +3,7 @@
 
 use tehas_ports::{Facts, Got, ProjectId, ProjectName, StableId, TicketDigest};
 
-use crate::{Read, Seconds};
+use crate::{Read, Seconds, Visibility};
 
 /// The project and the item as the site itself keeps them apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,15 +39,73 @@ impl Item {
         }
     }
 
-    /// Whether `facts` are of its project. A name can move, so it counts only
+    /// The project that `facts` are of, with no item.
+    pub fn project(facts: &Facts) -> Item {
+        Item {
+            project: facts.name.clone(),
+            project_id: facts.id.clone(),
+            id: None,
+        }
+    }
+
+    /// Whether both are of one project. A name can move, so it counts only
     /// where there is no id.
-    fn is_of(&self, facts: &Facts) -> bool {
-        match (&self.project_id, &facts.id) {
-            (Some(kept), Some(now)) => kept == now,
+    pub fn is_in(&self, other: &Item) -> bool {
+        match (&self.project_id, &other.project_id) {
+            (Some(one), Some(two)) => one == two,
             _ => {
-                let (kept, now) = (self.project.as_str(), facts.name.as_str());
-                kept.eq_ignore_ascii_case(now)
+                let (one, two) = (self.project.as_str(), other.project.as_str());
+                one.eq_ignore_ascii_case(two)
             }
         }
     }
+
+    fn is_of(&self, facts: &Facts) -> bool {
+        self.is_in(&Item::project(facts))
+    }
+}
+
+/// One side of a message at one moment: which repository its factory works
+/// on, and who can read that. A factory can be pointed at another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Side {
+    /// The project, with no item. None: it was not read.
+    pub project: Option<Item>,
+    /// None: it was not read.
+    pub seen: Option<Visibility>,
+}
+
+impl Side {
+    pub const UNKNOWN: Side = Side {
+        project: None,
+        seen: None,
+    };
+
+    /// The side as the site says.
+    pub fn read(facts: &Got<Facts>) -> Side {
+        match facts {
+            Ok(facts) => Side {
+                project: Some(Item::project(facts)),
+                seen: Some(if facts.public {
+                    Visibility::Public
+                } else {
+                    Visibility::Private
+                }),
+            },
+            Err(_) => Side::UNKNOWN,
+        }
+    }
+
+    /// Whether both are known to be of one repository.
+    pub fn is_that(&self, other: &Side) -> bool {
+        let both = self.project.as_ref().zip(other.project.as_ref());
+        both.is_some_and(|(one, two)| one.is_in(two))
+    }
+}
+
+/// The two sides of a message at one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sides {
+    pub from: Side,
+    pub to: Side,
 }

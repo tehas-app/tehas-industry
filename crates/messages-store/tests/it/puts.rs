@@ -1,11 +1,11 @@
 //! A message that is put, and what is decided on it.
 
-use messages::{FactoryName, Limit, Put, Refusal, Sender, State, Step, Verdict, Why};
-use messages_store::{Errand, Error, Fate, Placed, Store};
+use messages::{FactoryName, Limit, Put, Refusal, Sender, Side, Sides, State, Step, Verdict, Why};
+use messages_store::{Errand, Error, Fate, Notice, Placed, Store};
 
 use crate::support::{
-    File, LIMITS, START, filed, go, keyed, landed, lock, note, person, placed, press, request,
-    the_request, ticket, to, us, writing,
+    File, LIMITS, START, asker, filed, go, keyed, landed, lock, note, person, placed, press,
+    project, request, sides, the_request, ticket, to, us, writing,
 };
 
 const HOUR: i64 = 3_600;
@@ -44,12 +44,15 @@ fn the_same_message_is_kept_once() {
     let mut s = file.open();
     let put = keyed(request(1), "k");
     let id = placed(&mut s, &put, 1);
-    assert_eq!(s.put(&put, &Ok(()), &LIMITS, 2).unwrap(), Placed::Same(id));
+    assert_eq!(
+        s.put(&put, &sides(), &Ok(()), &LIMITS, 2).unwrap(),
+        Placed::Same(id)
+    );
     let refused = |why| Placed::Refused { why, tell: true };
     let other = keyed(request(2), "k");
-    let got = s.put(&other, &Ok(()), &LIMITS, 2).unwrap();
+    let got = s.put(&other, &sides(), &Ok(()), &LIMITS, 2).unwrap();
     assert_eq!(got, refused(Refusal::KeyTaken));
-    let got = s.put(&request(1), &Ok(()), &LIMITS, 2).unwrap();
+    let got = s.put(&request(1), &sides(), &Ok(()), &LIMITS, 2).unwrap();
     assert_eq!(got, refused(Refusal::StillOpen(id)));
     // Another sender's key is another key.
     let by = Sender::ProjectManager(FactoryName::new("web"));
@@ -72,8 +75,8 @@ fn a_refused_request_stands_in_nobodys_way() {
     let refused = Errand::NotFiled(Some(Refusal::NotTaken));
     assert_eq!(errands(&s), std::slice::from_ref(&refused));
     let two = placed(&mut s, &request(1), 2);
-    assert!(s.dropped(two).unwrap());
-    assert!(s.dropped(two).unwrap());
+    assert!(s.dropped(two, 9).unwrap());
+    assert!(s.dropped(two, 9).unwrap());
     assert_eq!(errands(&s), [refused, Errand::NotFiled(None)]);
     placed(&mut s, &request(1), 3);
 }
@@ -105,7 +108,10 @@ fn a_limit_counts_what_the_store_holds_and_is_told_once_an_hour() {
     for n in 0..10 {
         placed(&mut s, &note(&n.to_string()), HOUR + n);
     }
-    let mut more = |at| s.put(&note("one more"), &Ok(()), &LIMITS, at).unwrap();
+    let mut more = |at| {
+        s.put(&note("one more"), &sides(), &Ok(()), &LIMITS, at)
+            .unwrap()
+    };
     let again = Some(2 * HOUR);
     assert_eq!(more(HOUR + 20), too_many(Limit::NotesAnHour, again, true));
     assert_eq!(more(HOUR + 30), too_many(Limit::NotesAnHour, again, false));
@@ -114,7 +120,7 @@ fn a_limit_counts_what_the_store_holds_and_is_told_once_an_hour() {
     for n in 1..=3 {
         placed(&mut s, &request(n), 10 * HOUR);
     }
-    let mut ask = |n, at| s.put(&request(n), &Ok(()), &LIMITS, at).unwrap();
+    let mut ask = |n, at| s.put(&request(n), &sides(), &Ok(()), &LIMITS, at).unwrap();
     let got = ask(4, 10 * HOUR);
     assert_eq!(got, too_many(Limit::RequestsOpen, None, true));
     // A person's own is in no count.
@@ -133,7 +139,9 @@ fn a_note_waits_until_it_is_delivered_and_a_request_until_it_is_over() {
         let by = Sender::Millwright(FactoryName::new(format!("web-{n}")));
         last = Some(placed(&mut s, &Put { by, ..note("x") }, 89_000 + n));
     }
-    let full = s.put(&note("x"), &Ok(()), &LIMITS, 90_000).unwrap();
+    let full = s
+        .put(&note("x"), &sides(), &Ok(()), &LIMITS, 90_000)
+        .unwrap();
     assert!(matches!(full, Placed::Refused { .. }), "{full:?}");
     s.delivered(last.unwrap(), 91_000).unwrap();
     placed(&mut s, &note("x"), 92_000);
@@ -142,7 +150,7 @@ fn a_note_waits_until_it_is_delivered_and_a_request_until_it_is_over() {
     for n in 2..=3 {
         placed(&mut s, &request(n), 10);
     }
-    let full = s.put(&request(4), &Ok(()), &LIMITS, 10).unwrap();
+    let full = s.put(&request(4), &sides(), &Ok(()), &LIMITS, 10).unwrap();
     assert!(matches!(full, Placed::Refused { .. }), "{full:?}");
     let (step, _) = go(&mut s, &one, &landed(&one, 100));
     assert!(matches!(step, Step::To(State::Done(_))));
@@ -210,10 +218,55 @@ fn a_draft_is_dropped_only_before_it_is_sent() {
             &crate::support::project("acme/port"),
         )
         .unwrap();
-    assert!(!s.dropped(id).unwrap());
+    assert!(!s.dropped(id, 9).unwrap());
     assert_eq!(writing(&s, id, &Errand::Issue), begun);
     drop(held);
     let one = filed(&mut s, 2, 6);
-    assert!(!s.dropped(one.id).unwrap());
+    assert!(!s.dropped(one.id, 9).unwrap());
     assert_eq!(the_request(&s, one.id), one);
+}
+
+/// Where a request was put stays with it. Its ticket is in that repository, or
+/// it is over: a person is told, and no comment is to be written.
+#[test]
+fn a_request_keeps_the_sides_it_was_put_in() {
+    let file = File::new();
+    let mut s = file.open();
+    let unknown = Sides {
+        from: Side::UNKNOWN,
+        to: sides().to,
+    };
+    let mut put = |n, of: &Sides| match s.put(&request(n), of, &Ok(()), &LIMITS, 1).unwrap() {
+        Placed::New(id) => id,
+        other => panic!("{other:?}"),
+    };
+    let (one, two, three) = (put(1, &sides()), put(2, &unknown), put(3, &sides()));
+    let kept = |s: &Store, of| s.message(of).unwrap().unwrap().put_in;
+    assert_eq!(kept(&s, one), sides());
+    assert_eq!(kept(&s, two), unknown);
+
+    let mut other = asker();
+    other.item = project("acme/pages");
+    let refused = s.asked_by(one, &other);
+    assert!(matches!(refused, Err(Error::OtherProject)), "{refused:?}");
+    assert_eq!(s.message(one).unwrap().unwrap().asker, None);
+    s.asked_by(one, &asker()).unwrap();
+
+    assert!(s.elsewhere(one, 5).unwrap());
+    assert!(s.elsewhere(one, 6).unwrap());
+    assert!(s.dropped(two, 7).unwrap());
+    assert!(s.dropped(three, 8).unwrap());
+    for id in [one, two, three] {
+        assert_eq!(s.message(id).unwrap().unwrap().fate, Fate::Dropped);
+    }
+    let told = s.notices().unwrap().read;
+    let told: Vec<_> = told.iter().map(|n| (n.message, n.what, n.at)).collect();
+    assert_eq!(
+        told,
+        [(one, Notice::NoTicket, 5), (two, Notice::NoTicket, 7)]
+    );
+    // Only the third one's ticket is known, and is told.
+    let left = s.writes().unwrap().read;
+    let left: Vec<_> = left.into_iter().map(|w| (w.message, w.errand)).collect();
+    assert_eq!(left, [(three, Errand::NotFiled(None))]);
 }

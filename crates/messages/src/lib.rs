@@ -54,7 +54,7 @@ pub use filing::{
     CALL, Came, Do, GIVE_UP, Hit, LOST_MAX, Look, Made, SETTLE, Start, Stop, Write, came, kept_out,
     next,
 };
-pub use item::{Asker, Item};
+pub use item::{Asker, Item, Side, Sides};
 pub use names::{FactoryName, Id, Kind, Login, TicketRef};
 pub use put::{Key, Put, Receiver, Sender};
 pub use request::{Landed, Request, State};
