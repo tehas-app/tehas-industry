@@ -46,10 +46,11 @@ fn issue() -> Issue {
     Issue {
         key: number(5),
         state: TicketState::Open,
-        approved: true,
-        running: false,
-        in_review: false,
-        landed: None,
+        opened: Some(0),
+        approved: Some(true),
+        running: Some(false),
+        in_review: Some(false),
+        landed: Some(None),
     }
 }
 
@@ -69,7 +70,7 @@ fn reading(asked: Option<Asked>) -> Reading {
         at: AT,
         waits: Some(true),
         asked,
-        room: None,
+        room: Some(None),
     }
 }
 
@@ -102,10 +103,10 @@ fn open_states() -> impl Iterator<Item = State> {
     states().into_iter().filter(|s| !s.ended())
 }
 
-/// Every reading of the request's own issue, of another one, of a factory
-/// that is gone and of nothing.
+/// Every reading with all its parts: of the request's own issue, of another
+/// one, and of a factory that is gone.
 fn readings() -> Vec<Reading> {
-    let mut asked = vec![None, Some(Asked::Gone)];
+    let mut asked = vec![Asked::Gone];
     for key in [5, 6] {
         for state in [
             TicketState::Open,
@@ -114,36 +115,84 @@ fn readings() -> Vec<Reading> {
             TicketState::Closed(CloseReason::Duplicate(number(5))),
             TicketState::Closed(CloseReason::Duplicate(number(6))),
         ] {
-            for bits in 0..8 {
+            for bits in 0..16 {
                 for landed in [None, Some(merged()), Some(released())] {
-                    asked.push(Some(Asked::Issue(Issue {
+                    asked.push(Asked::Issue(Issue {
                         key: number(key),
                         state: state.clone(),
-                        approved: bits & 1 != 0,
-                        running: bits & 2 != 0,
-                        in_review: bits & 4 != 0,
-                        landed,
-                    })));
+                        opened: Some(i64::from(bits & 8 != 0)),
+                        approved: Some(bits & 1 != 0),
+                        running: Some(bits & 2 != 0),
+                        in_review: Some(bits & 4 != 0),
+                        landed: Some(landed),
+                    }));
                 }
             }
         }
     }
     let mut all = Vec::new();
     for asked in asked {
-        for waits in [None, Some(true), Some(false)] {
+        for waits in [true, false] {
             for room in [None, Some(room())] {
                 for at in [AT, QUIET] {
                     all.push(Reading {
                         at,
-                        waits,
-                        asked: asked.clone(),
-                        room: room.clone(),
+                        waits: Some(waits),
+                        asked: Some(asked.clone()),
+                        room: Some(room.clone()),
                     });
                 }
             }
         }
     }
     all
+}
+
+/// `full` with one part not read, once for each part.
+fn with_a_part_unread(full: &Reading) -> Vec<Reading> {
+    let mut all = vec![
+        Reading {
+            waits: None,
+            ..full.clone()
+        },
+        Reading {
+            asked: None,
+            ..full.clone()
+        },
+        Reading {
+            room: None,
+            ..full.clone()
+        },
+    ];
+    if let Some(Asked::Issue(issue)) = &full.asked {
+        let unread: [fn(&mut Issue); 5] = [
+            |i| i.opened = None,
+            |i| i.approved = None,
+            |i| i.running = None,
+            |i| i.in_review = None,
+            |i| i.landed = None,
+        ];
+        for part in unread {
+            let mut issue = issue.clone();
+            part(&mut issue);
+            all.push(Reading {
+                asked: Some(Asked::Issue(issue)),
+                ..full.clone()
+            });
+        }
+    }
+    all
+}
+
+/// Where `request` stands once `read` has nothing more to say.
+fn settled(mut request: Request, read: &Reading) -> Request {
+    for _ in 0..3 {
+        match step(&request, read) {
+            Some(step) => request = request.after(step, read),
+            None => return request,
+        }
+    }
+    panic!("it never settles: {request:?} {read:?}");
 }
 
 /// Every request: each state, each "done when", followed or not, told or not.
@@ -167,7 +216,7 @@ fn requests() -> Vec<Request> {
 #[test]
 fn an_issue_nobody_approved_waits_for_approval() {
     let read = read(Issue {
-        approved: false,
+        approved: Some(false),
         ..issue()
     });
     assert_eq!(step(&at(State::Sent), &read), to(State::WaitingApproval));
@@ -187,8 +236,8 @@ fn a_running_cycle_is_building() {
     // Whoever started it: a cycle that runs was approved.
     for approved in [true, false] {
         let read = read(Issue {
-            approved,
-            running: true,
+            approved: Some(approved),
+            running: Some(true),
             ..issue()
         });
         assert_eq!(step(&at(State::Sent), &read), to(State::Building));
@@ -199,8 +248,8 @@ fn a_running_cycle_is_building() {
 fn an_open_pr_is_in_review() {
     for running in [true, false] {
         let read = read(Issue {
-            running,
-            in_review: true,
+            running: Some(running),
+            in_review: Some(true),
             ..issue()
         });
         assert_eq!(step(&at(State::Building), &read), to(State::InReview));
@@ -212,7 +261,7 @@ fn a_merged_pr_is_merged_with_its_commit() {
     for state in [TicketState::Open, TicketState::Closed(CloseReason::Done)] {
         let read = read(Issue {
             state,
-            landed: Some(merged()),
+            landed: Some(Some(merged())),
             ..issue()
         });
         assert_eq!(
@@ -227,7 +276,7 @@ fn done_when_released_waits_for_the_tag() {
     let waiting = at(State::Merged(commit()));
     let landed = |landed| {
         read(Issue {
-            landed: Some(landed),
+            landed: Some(Some(landed)),
             ..closed(CloseReason::Done)
         })
     };
@@ -245,7 +294,7 @@ fn done_when_merged_is_done_at_the_merge() {
         ..at(State::InReview)
     };
     let read = read(Issue {
-        landed: Some(merged()),
+        landed: Some(Some(merged())),
         ..closed(CloseReason::Done)
     });
     assert_eq!(step(&request, &read), to(State::Done(merged())));
@@ -255,8 +304,8 @@ fn done_when_merged_is_done_at_the_merge() {
 fn a_change_landed_by_a_train_is_not_declined() {
     // Its own pull request closed with no merge; the train's brought it.
     let read = read(Issue {
-        in_review: false,
-        landed: Some(merged()),
+        in_review: Some(false),
+        landed: Some(Some(merged())),
         ..closed(CloseReason::Done)
     });
     assert_eq!(
@@ -282,13 +331,13 @@ fn an_issue_completed_with_no_change_is_answered() {
         step(&at(State::Building), &read(closed(CloseReason::Done))),
         to(answered(None))
     );
-    // A change that landed stays landed, though this reading missed it.
+    // Opened again and completed between two readings: what landed is over.
     assert_eq!(
         step(
             &at(State::Merged(commit())),
             &read(closed(CloseReason::Done))
         ),
-        None
+        to(answered(None))
     );
 }
 
@@ -297,9 +346,10 @@ fn a_duplicate_is_followed_once() {
     let first = at(State::Building);
     let followed = step(&first, &read(duplicate(6)));
     assert_eq!(followed, Some(Step::Follow(number(6))));
-    let request = first.after(followed.unwrap(), AT);
+    let request = first.after(followed.unwrap(), &read(duplicate(6)));
     assert_eq!(request.filed(), ticket("port", 6));
-    assert_eq!(request.state, State::Building);
+    // Nothing is known of the other one yet.
+    assert_eq!(request.state, State::Sent);
     let of_other = |issue| {
         read(Issue {
             key: number(6),
@@ -335,27 +385,29 @@ fn a_reading_of_another_issue_changes_nothing() {
 
 #[test]
 fn an_issue_opened_again_goes_back_to_sent() {
-    for state in [State::Done(released()), State::Declined, answered(None)] {
-        assert_eq!(
-            step(&at(state.clone()), &read(issue())),
-            to(State::Sent),
-            "{state:?}"
-        );
+    for state in states().into_iter().filter(State::ended) {
+        // Closed again already, too: it was opened in between.
+        for issue in [issue(), closed(CloseReason::NotPlanned)] {
+            let request = at(state.clone());
+            assert_eq!(step(&request, &read(issue.clone())), None, "{state:?}");
+            let again = read(Issue {
+                opened: Some(1),
+                ..issue
+            });
+            assert_eq!(step(&request, &again), to(State::Sent), "{state:?}");
+            let nobody = Reading {
+                waits: Some(false),
+                ..again
+            };
+            assert_eq!(step(&request, &nobody), None, "{state:?}");
+        }
     }
-    // A change that landed can leave its issue open: nobody opened it again.
-    let still_open = read(Issue {
-        landed: Some(released()),
-        ..issue()
-    });
-    assert_eq!(step(&at(State::Done(released())), &still_open), None);
-    // Nobody waits for one that was withdrawn.
-    assert_eq!(step(&at(State::Withdrawn), &read(issue())), None);
 }
 
 #[test]
 fn an_answer_in_a_room_ends_it_with_the_link() {
     let answer = Reading {
-        room: Some(room()),
+        room: Some(Some(room())),
         ..read(issue())
     };
     let ended = answered(Some(room()));
@@ -384,7 +436,7 @@ fn a_factory_that_is_gone_is_unreachable() {
 #[test]
 fn a_ticket_that_waits_no_more_withdraws_its_request() {
     for state in open_states() {
-        for asked in [None, Some(Asked::Gone), Some(Asked::Issue(issue()))] {
+        for asked in [Some(Asked::Gone), Some(Asked::Issue(issue()))] {
             let over = Reading {
                 waits: Some(false),
                 ..reading(asked)
@@ -400,7 +452,7 @@ fn a_ticket_that_waits_no_more_withdraws_its_request() {
     let there = Reading {
         waits: Some(false),
         ..read(Issue {
-            landed: Some(released()),
+            landed: Some(Some(released())),
             ..issue()
         })
     };
@@ -416,7 +468,6 @@ fn a_read_that_fails_changes_nothing() {
         for at in [AT, QUIET, i64::MAX] {
             let failed = Reading {
                 at,
-                waits: None,
                 ..reading(None)
             };
             assert_eq!(step(&request, &failed), None, "{request:?}");
@@ -434,23 +485,25 @@ fn fourteen_quiet_days_are_told_once() {
     };
     assert_eq!(step(&request, &late(QUIET - 1)), None);
     assert_eq!(step(&request, &late(QUIET)), Some(Step::Tell));
-    let told = request.after(Step::Tell, QUIET);
+    let told = request.after(Step::Tell, &late(QUIET));
     assert_eq!((&told.state, told.since), (&State::Sent, 0));
     assert_eq!(step(&told, &late(QUIET * 9)), None);
     // A change of state starts the days anew.
-    let moved = told.after(Step::To(State::Building), QUIET);
+    let moved = told;
     let building = |at| Reading {
         at,
         ..read(Issue {
-            running: true,
+            running: Some(true),
             ..issue()
         })
     };
+    let moved = moved.after(Step::To(State::Building), &building(QUIET));
     assert_eq!(step(&moved, &building(2 * QUIET - 1)), None);
     assert_eq!(step(&moved, &building(2 * QUIET)), Some(Step::Tell));
 }
 
-/// Over every request and reading: a reading is used up by its step.
+/// Over every request and reading: a reading is used up by its step. One
+/// opened again goes on from the start by the same reading.
 #[test]
 fn the_same_reading_twice_steps_once() {
     let mut steps = 0;
@@ -460,22 +513,19 @@ fn the_same_reading_twice_steps_once() {
                 continue;
             };
             steps += 1;
-            let reopened = request.state.ended();
-            let mut after = request.clone().after(first.clone(), read.at);
-            if reopened {
-                assert_eq!(first, Step::To(State::Sent), "{request:?} {read:?}");
-                if let Some(second) = step(&after, &read) {
-                    after = after.after(second, read.at);
-                }
+            let after = request.clone().after(first, &read);
+            if request.state.ended() {
+                settled(after, &read);
+            } else {
+                assert_eq!(step(&after, &read), None, "{request:?} {read:?}");
             }
-            assert_eq!(step(&after, &read), None, "{request:?} {read:?}");
         }
     }
     assert!(steps > 0);
 }
 
 /// Over every request and reading: one that ended moves only when its own
-/// issue is read as open, and only back to the start.
+/// issue was opened again, and only back to the start.
 #[test]
 fn an_ended_request_moves_only_when_its_issue_is_opened_again() {
     let mut moved = 0;
@@ -489,11 +539,100 @@ fn an_ended_request_moves_only_when_its_issue_is_opened_again() {
             assert!(
                 matches!(
                     &read.asked,
-                    Some(Asked::Issue(i)) if i.key == request.issue && i.state == TicketState::Open
+                    Some(Asked::Issue(i)) if i.key == request.issue && i.opened > Some(request.opened)
                 ),
                 "{request:?} {read:?}"
             );
         }
     }
     assert!(moved > 0);
+}
+
+/// Over every request and reading of its own issue: what the issue does is
+/// always noticed. Where a request ends up is where one just sent would, so
+/// no state before it holds it back. One that ended needs an opening for it.
+#[test]
+fn no_state_holds_a_request_back() {
+    let mut compared = 0;
+    for request in requests() {
+        for read in readings() {
+            let Some(Asked::Issue(issue)) = &read.asked else {
+                continue;
+            };
+            let opened = issue.opened > Some(request.opened) && read.waits == Some(true);
+            if issue.key != request.issue || (request.state.ended() && !opened) {
+                continue;
+            }
+            compared += 1;
+            let sent = Request {
+                state: State::Sent,
+                ..request.clone()
+            };
+            let (got, want) = (settled(request.clone(), &read), settled(sent, &read));
+            assert_eq!(
+                (&got.state, &got.issue),
+                (&want.state, &want.issue),
+                "{request:?} {read:?}"
+            );
+        }
+    }
+    assert!(compared > 0);
+}
+
+/// Over every request and reading: with one part not read, a request makes
+/// the step that the whole reading makes, or none.
+#[test]
+fn a_part_not_read_changes_nothing() {
+    for request in requests() {
+        for full in readings() {
+            let whole = step(&request, &full);
+            for read in with_a_part_unread(&full) {
+                let got = step(&request, &read);
+                assert!(
+                    got.is_none() || got == whole,
+                    "{request:?} {read:?}: {got:?}, and the whole {whole:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The opening is what a request that ends is later held to, so none ends
+/// without it.
+#[test]
+fn no_request_ends_on_an_issue_whose_opening_was_not_read() {
+    for request in requests() {
+        for mut read in readings() {
+            if let Some(Asked::Issue(issue)) = &mut read.asked {
+                issue.opened = None;
+                assert_eq!(step(&request, &read), None, "{request:?} {read:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_change_whose_landing_was_not_read_is_not_answered() {
+    let request = at(State::InReview);
+    let missed = read(Issue {
+        landed: None,
+        ..closed(CloseReason::Done)
+    });
+    assert_eq!(step(&request, &missed), None);
+    let found = read(Issue {
+        landed: Some(Some(released())),
+        ..closed(CloseReason::Done)
+    });
+    assert_eq!(step(&request, &found), to(State::Done(released())));
+}
+
+#[test]
+fn what_landed_for_one_issue_is_not_the_next_ones() {
+    let first = at(State::Merged(commit()));
+    let request = first.after(Step::Follow(number(6)), &read(duplicate(6)));
+    let next = read(Issue {
+        key: number(6),
+        ..closed(CloseReason::Done)
+    });
+    assert_eq!(step(&request, &next), to(answered(None)));
 }

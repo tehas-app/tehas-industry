@@ -8,18 +8,22 @@ use crate::{DoneWhen, Landed, Request, Seconds, State};
 /// How long nothing changes before the operator is told: 14 days.
 pub const QUIET: Seconds = 14 * 24 * 60 * 60;
 
-/// What was read for a request. What could not be read is None, and changes
-/// nothing.
+/// A part of a reading: None when it could not be read. That is never the
+/// same as having read that there is nothing, and it changes nothing.
+pub type Read<T> = Option<T>;
+
+/// What was read for a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {
     /// When it was read.
     pub at: Seconds,
     /// Whether the asking ticket still waits: false when it is closed, or
     /// its factory is gone.
-    pub waits: Option<bool>,
-    pub asked: Option<Asked>,
-    /// The room the request was answered in, if one was.
-    pub room: Option<WebLink>,
+    pub waits: Read<bool>,
+    pub asked: Read<Asked>,
+    /// The room the request was answered in since its issue was last opened,
+    /// if one was.
+    pub room: Read<Option<WebLink>>,
 }
 
 /// What was read of the asked factory.
@@ -37,15 +41,17 @@ pub struct Issue {
     /// Which issue it is: a reading of another one changes nothing.
     pub key: TicketKey,
     pub state: TicketState,
+    /// When it was last opened: when it was filed, or opened again.
+    pub opened: Read<Seconds>,
     /// Whether it is approved to start.
-    pub approved: bool,
+    pub approved: Read<bool>,
     /// Whether a cycle runs on it.
-    pub running: bool,
+    pub running: Read<bool>,
     /// Whether a change for it is open.
-    pub in_review: bool,
+    pub in_review: Read<bool>,
     /// The change that landed for it since it was last opened, by whichever
-    /// pull request brought it.
-    pub landed: Option<Landed>,
+    /// pull request brought it. Not read when its release could not be.
+    pub landed: Read<Option<Landed>>,
 }
 
 /// What a reading changes of a request.
@@ -54,40 +60,51 @@ pub enum Step {
     /// It comes to this state.
     To(State),
     /// Its issue is a duplicate: read this one of the same factory from now
-    /// on. The state stays.
+    /// on. It starts at [`State::Sent`]: what is known is of the first one.
     Follow(TicketKey),
     /// Nothing changed for [`QUIET`]: tell the operator, this once. A
     /// request is never cancelled for it.
     Tell,
 }
 
-/// What `read` changes of the request `now`, or None. The same reading of
-/// the request as [`Request::after`] leaves it changes nothing more, but for
-/// one opened again: that is [`State::Sent`] first, and then where the
+/// What `read` changes of the request `now`, or None. A part that was not
+/// read stops it as soon as the answer hangs on that part. The same reading
+/// of the request as [`Request::after`] leaves it changes nothing more, but
+/// for one opened again: that is [`State::Sent`] first, and then where the
 /// reading puts it.
 pub fn step(now: &Request, read: &Reading) -> Option<Step> {
-    let over = read.waits == Some(false);
+    let issue = match read.asked.as_ref()? {
+        Asked::Gone => None,
+        Asked::Issue(issue) if issue.key == now.issue => Some(issue),
+        Asked::Issue(_) => return None,
+    };
+    // Every step keeps the opening, so none is made without it.
+    let opened = match issue {
+        Some(issue) => issue.opened?,
+        None => now.opened,
+    };
     if now.state.ended() {
-        return (!over && opened_again(now, read)).then_some(Step::To(State::Sent));
+        return (opened > now.opened && read.waits?).then_some(Step::To(State::Sent));
     }
-    let done = own_issue(now, read).and_then(|issue| arrived(now.done, issue));
+    let done = match issue {
+        Some(issue) => arrived(now.done, issue)?,
+        None => None,
+    };
     let to = if let Some(landed) = done {
         State::Done(landed.clone())
-    } else if over {
+    } else if !read.waits? {
         State::Withdrawn
-    } else {
-        match read.asked.as_ref()? {
-            Asked::Gone => State::Unreachable,
-            Asked::Issue(issue) if issue.key != now.issue => return None,
-            Asked::Issue(issue) => match &issue.state {
-                TicketState::Closed(CloseReason::Duplicate(other))
-                    if !now.followed && *other != now.issue =>
-                {
-                    return Some(Step::Follow(other.clone()));
-                }
-                _ => state_of(now, issue, read.room.as_ref()),
-            },
+    } else if let Some(issue) = issue {
+        match &issue.state {
+            TicketState::Closed(CloseReason::Duplicate(other))
+                if !now.followed && *other != now.issue =>
+            {
+                return Some(Step::Follow(other.clone()));
+            }
+            _ => state_of(issue, &read.room)?,
         }
+    } else {
+        State::Unreachable
     };
     if to != now.state {
         Some(Step::To(to))
@@ -97,93 +114,75 @@ pub fn step(now: &Request, read: &Reading) -> Option<Step> {
     }
 }
 
-/// The reading of the request's own issue, if it is one.
-fn own_issue<'a>(now: &Request, read: &'a Reading) -> Option<&'a Issue> {
-    match &read.asked {
-        Some(Asked::Issue(issue)) if issue.key == now.issue => Some(issue),
-        _ => None,
+/// The change that brought what was asked for, if one did. An issue closed
+/// as not planned, or as a duplicate, says otherwise, whatever landed.
+fn arrived(done: DoneWhen, issue: &Issue) -> Read<Option<&Landed>> {
+    match issue.state {
+        TicketState::Open | TicketState::Closed(CloseReason::Done) => {
+            let landed = issue.landed.as_ref()?.as_ref();
+            Some(landed.filter(|l| done == DoneWhen::Merged || l.tag.is_some()))
+        }
+        TicketState::Closed(CloseReason::NotPlanned | CloseReason::Duplicate(_)) => Some(None),
     }
 }
 
-/// Whether the issue of a request that ended was opened again. An issue can
-/// stay open though its request ended: after a change that landed, an answer
-/// in a room, or a withdrawal. That is no opening.
-fn opened_again(now: &Request, read: &Reading) -> bool {
-    own_issue(now, read).is_some_and(|issue| {
-        issue.state == TicketState::Open
-            && match &now.state {
-                State::Declined | State::Answered { room: None } => true,
-                State::Done(_) => issue.landed.is_none(),
-                _ => false,
-            }
+/// Where its issue puts a request that has not what it asked for. It asks
+/// nothing of the state before, so none can hold the request back.
+fn state_of(issue: &Issue, room: &Read<Option<WebLink>>) -> Read<State> {
+    let open = match issue.state {
+        TicketState::Closed(CloseReason::NotPlanned) => return Some(State::Declined),
+        // Followed once already, or a duplicate of itself.
+        TicketState::Closed(CloseReason::Duplicate(_)) => {
+            return Some(State::Answered {
+                room: room.clone()?,
+            });
+        }
+        TicketState::Closed(CloseReason::Done) => false,
+        TicketState::Open => true,
+    };
+    if let Some(landed) = issue.landed.as_ref()? {
+        return Some(State::Merged(landed.commit.clone()));
+    }
+    let room = room.clone()?;
+    Some(if !open || room.is_some() {
+        State::Answered { room }
+    } else if issue.in_review? {
+        State::InReview
+    } else if issue.running? {
+        State::Building
+    } else if issue.approved? {
+        State::Sent
+    } else {
+        State::WaitingApproval
     })
 }
 
-/// The change that brought what was asked for. An issue closed as not
-/// planned, or as a duplicate, says otherwise, whatever landed.
-fn arrived(done: DoneWhen, issue: &Issue) -> Option<&Landed> {
-    let stands = matches!(
-        issue.state,
-        TicketState::Open | TicketState::Closed(CloseReason::Done)
-    );
-    let landed = issue.landed.as_ref().filter(|_| stands)?;
-    match done {
-        DoneWhen::Merged => Some(landed),
-        DoneWhen::Released => landed.tag.is_some().then_some(landed),
-    }
-}
-
-/// Where its own issue puts a request that is not there yet.
-fn state_of(now: &Request, issue: &Issue, room: Option<&WebLink>) -> State {
-    let answered = || State::Answered {
-        room: room.cloned(),
-    };
-    match &issue.state {
-        TicketState::Closed(CloseReason::NotPlanned) => State::Declined,
-        // Followed once already, or a duplicate of itself.
-        TicketState::Closed(CloseReason::Duplicate(_)) => answered(),
-        TicketState::Open | TicketState::Closed(CloseReason::Done) => {
-            if let Some(landed) = &issue.landed {
-                State::Merged(landed.commit.clone())
-            } else if issue.state != TicketState::Open {
-                match &now.state {
-                    // What landed stays landed, though this reading missed it.
-                    State::Merged(commit) => State::Merged(commit.clone()),
-                    _ => answered(),
-                }
-            } else if room.is_some() {
-                answered()
-            } else if issue.in_review {
-                State::InReview
-            } else if issue.running {
-                State::Building
-            } else if issue.approved {
-                State::Sent
-            } else {
-                State::WaitingApproval
-            }
-        }
-    }
-}
-
 impl Request {
-    /// The request after a step that was read `at`.
-    pub fn after(self, step: Step, at: Seconds) -> Request {
+    /// The request after the step that `read` made.
+    pub fn after(self, step: Step, read: &Reading) -> Request {
+        let opened = match &read.asked {
+            Some(Asked::Issue(issue)) if issue.key == self.issue => issue.opened,
+            _ => None,
+        };
+        let moved = Request {
+            since: read.at,
+            opened: opened.unwrap_or(self.opened),
+            told: false,
+            ..self
+        };
         match step {
-            Step::To(state) => Request {
-                state,
-                since: at,
-                told: false,
-                ..self
-            },
+            Step::To(state) => Request { state, ..moved },
             Step::Follow(issue) => Request {
                 issue,
                 followed: true,
-                since: at,
-                told: false,
-                ..self
+                state: State::Sent,
+                ..moved
             },
-            Step::Tell => Request { told: true, ..self },
+            Step::Tell => Request {
+                since: self.since,
+                told: true,
+                ..moved
+            },
         }
     }
 }

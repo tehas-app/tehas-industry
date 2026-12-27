@@ -36,6 +36,6 @@ pub use circle::{CHAIN_MAX, chain, circle, may_go_on};
 pub use names::{FactoryName, Id, Kind, Login, TicketRef};
 pub use put::{Key, Put, Receiver, Sender};
 pub use request::{Landed, Request, State};
-pub use step::{Asked, Issue, QUIET, Reading, Step, step};
+pub use step::{Asked, Issue, QUIET, Read, Reading, Step, step};
 pub use verdict::{Verdict, Why};
 pub use within::{Counts, Limit, NOTES_AN_HOUR, NOTES_WAITING, RequestLimits, Seconds, within};
