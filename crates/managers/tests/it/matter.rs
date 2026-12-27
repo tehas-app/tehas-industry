@@ -9,8 +9,8 @@ use managers::{
 use queue::Order;
 
 use crate::support::{
-    matter, no, on_order, on_plan, on_ticket, order, person, project, raw, record, subjects,
-    ticket, view,
+    matter, no, on_change, on_order, on_plan, on_ticket, order, person, project, raw, record,
+    subjects, ticket, view,
 };
 
 fn in_state(state: MatterState) -> Matter {
@@ -232,4 +232,12 @@ fn an_old_yes_does_not_answer_a_new_matter() {
     let yes = Event::Recorded(by_alice(Did::Action(Action::AcceptRequest)));
     let undone = record(10, person("bob"), Did::Undo(no(9)), first.on.clone());
     assert_eq!(step(&first, &yes, &[undone]), None);
+}
+
+#[test]
+fn a_new_commit_ends_it() {
+    let m = matter(Action::AnswerFact, on_change("abcdef1"));
+    let read = |commit| step(&m, &Event::Read(Now::Read(on_change(commit))), &[]);
+    assert_eq!(read("abcdef1"), None);
+    assert_eq!(read("abcdef2"), Some(MatterState::Stale));
 }

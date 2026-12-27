@@ -142,10 +142,9 @@ pub fn manager_of(action: Action) -> Manager {
 pub fn action_on(on: &Subject) -> Option<Action> {
     match on {
         Subject::Ticket { .. } => Some(Action::AcceptRequest),
-        Subject::Change { .. } => Some(Action::AnswerFact),
         Subject::Order { .. } => Some(Action::OrderFactory),
         Subject::Between { .. } => Some(Action::PlanMachine),
-        Subject::Mode { .. } | Subject::About(_) => None,
+        Subject::Change { .. } | Subject::Mode { .. } | Subject::About(_) => None,
     }
 }
 

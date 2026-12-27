@@ -212,16 +212,13 @@ pub fn fits(who: &Manager, action: Action, on: &Subject) -> bool {
             ),
             Some(&ticket.factory),
         ),
-        Subject::Change { factory, .. } => (
-            matches!(action, Action::AskDetails | Action::AnswerFact),
-            Some(factory),
-        ),
         Subject::Order { factory, .. } => (action == Action::OrderFactory, Some(factory)),
         Subject::Between { .. } => (
             matches!(action, Action::OrderBetween | Action::PlanMachine),
             None,
         ),
-        Subject::Mode { .. } | Subject::About(_) => (false, None),
+        // No action of the first version is on a change.
+        Subject::Change { .. } | Subject::Mode { .. } | Subject::About(_) => (false, None),
     };
     let its_own = match who {
         Manager::Project(own) => factory.is_none_or(|f| f == own),

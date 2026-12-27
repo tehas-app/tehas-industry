@@ -49,11 +49,17 @@ fn a_decision_holds_while_its_subject_is_the_same() {
     }
 }
 
+/// No action of the first version is on a change, so nothing decided on one
+/// counts, whatever its commit is.
 #[test]
-fn a_new_commit_ends_it() {
-    let r = decided(on_change("abcdef1"));
-    let now = Now::Read(on_change("abcdef2"));
-    assert_eq!(holds(&r, &[], &now), Holds::Moved);
+fn no_decision_on_a_change_counts() {
+    let on = on_change("abcdef1");
+    for action in Action::ALL {
+        for by in [By::Manager(manager_of(action)), person("alice")] {
+            let r = record(7, by, Did::Action(action), on.clone());
+            assert_eq!(holds(&r, &[], &Now::Read(on.clone())), Holds::Unfounded);
+        }
+    }
 }
 
 #[test]
@@ -134,7 +140,7 @@ fn after_an_undo_nothing_makes_it_hold() {
 
 #[test]
 fn an_undo_of_another_record_changes_nothing() {
-    let on = on_change("abcdef1");
+    let on = on_ticket("A title", "Words.");
     let other = record(9, person("alice"), Did::Undo(no(6)), on.clone());
     let now = Now::Read(on.clone());
     assert_eq!(holds(&decided(on), &[other], &now), Holds::Yes);

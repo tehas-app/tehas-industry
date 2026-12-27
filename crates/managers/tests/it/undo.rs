@@ -264,7 +264,7 @@ fn a_ticket_is_opened_again_or_gets_a_note() {
 
 /// A record holds the sum of a plan and not the plan before it.
 #[test]
-fn a_plan_and_a_change_ask_a_person() {
+fn a_plan_asks_a_person() {
     for on in subjects() {
         let Some(action) = action_on(&on) else {
             continue;
