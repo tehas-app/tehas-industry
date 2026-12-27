@@ -641,7 +641,6 @@ dependencies = [
  "redact",
  "ring",
  "rustls",
- "rustls-webpki",
  "serde",
  "serde_json",
  "settings",

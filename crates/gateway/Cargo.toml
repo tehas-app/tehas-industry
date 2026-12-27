@@ -36,7 +36,6 @@ redact = { path = "../redact" }
 # The adapter listener's mutual TLS (#1773).
 rustls.workspace = true
 tokio-rustls.workspace = true
-rustls-webpki.workspace = true
 serde.workspace = true
 settings = { path = "../settings" }
 serde_json.workspace = true
