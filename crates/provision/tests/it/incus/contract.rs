@@ -553,7 +553,12 @@ fn a_zero_memory_names_limits_memory() {
 /// The live samples recorded under each step named in `froms`, in the
 /// order they were recorded.
 fn live(froms: &[&str]) -> IncusMachines<Replay> {
-    let all = super::samples("live/recorded.json");
+    live_of("live/recorded.json", froms)
+}
+
+/// [`live`], of the recording in `file`.
+fn live_of(file: &str, froms: &[&str]) -> IncusMachines<Replay> {
+    let all = super::samples(file);
     let picked: Vec<_> = all
         .into_iter()
         .filter(|s| froms.contains(&s.from.as_str()))
@@ -706,6 +711,42 @@ fn a_live_exec_in_a_missing_machine_is_not_found() {
         m.state(&factory("industry-record-x-gone")),
         Ok(Presence::Missing)
     );
+    no_misses(&m);
+}
+
+/// Incus 7.8 ends an exec with 255 where the machine is stopped or not
+/// there, and says a missing one in the short words: each reads as with
+/// exit 1. Streamed, a run is its exit alone.
+#[test]
+fn a_live_exec_that_incus_7_8_refuses_is_no_answer_of_the_guest() {
+    let of = |froms: &[&str]| live_of("live/recorded-7.8.json", froms);
+    let m = of(&["--version"]);
+    assert_eq!(m.version(), Ok(Some(Version { major: 7, minor: 8 })));
+    no_misses(&m);
+
+    let stopped = ["exec in a stopped instance: not running"];
+    let m = of(&stopped);
+    let e = m.exec(&recorded(), &sh("true")).unwrap_err();
+    assert!(matches!(e, Fault::NotRunning(_)), "{e:?}");
+    assert_eq!(e.to_string(), "exit 255: Error: Instance is not running");
+    no_misses(&m);
+    let m = of(&stopped);
+    let run = Run {
+        keep: Keep::Stream,
+        ..sh("true")
+    };
+    assert_eq!(m.exec(&recorded(), &run).unwrap().ended, Ended::Exit(255));
+    no_misses(&m);
+
+    let m = of(&[
+        "exec in an instance that is not there: not found",
+        "query of an instance that is not there: not found",
+    ]);
+    let gone = factory("industry-record-x-gone");
+    let e = m.exec(&gone, &sh("true")).unwrap_err();
+    assert!(matches!(e, Fault::NotFound(_)), "{e:?}");
+    assert_eq!(e.to_string(), "exit 255: Error: Instance not found");
+    assert_eq!(m.state(&gone), Ok(Presence::Missing));
     no_misses(&m);
 }
 

@@ -213,13 +213,17 @@ pub(crate) fn already(out: &Output) -> bool {
 /// exits 1 and prints an `Error:` line of its own: exit 1 and one of Incus's
 /// own lines as the first line the runner keeps of standard error,
 /// matched whole. A guest's `Error: ... permission denied` is the guest's
-/// answer.
+/// answer. Incus 7.8 exits 255 for a machine that is not running or not
+/// there, as a guest's `ssh` does too: there its line has to be all that
+/// was said, and the bytes counted beside it tell.
 pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
-    if out.status != Some(1) {
-        return None;
-    }
     let e = super::factory::first_said(&out.stderr);
-    let incus = instance_not_found(e) || e == "Error: Instance is not running" || daemon_down(e);
+    let no_machine = instance_not_found(e) || e == "Error: Instance is not running";
+    let incus = match out.status {
+        Some(1) => no_machine || daemon_down(e),
+        Some(255) => no_machine && e == out.stderr && out.stderr_bytes <= e.len() + "\r\n".len(),
+        _ => false,
+    };
     incus.then(|| {
         let own = Output {
             status: out.status,
@@ -519,6 +523,61 @@ mod tests {
         assert!(!refused(1, "Error: open /x: permission denied"));
         assert!(!refused(3, "Error: Instance not found"));
         assert!(!refused(1, "cat: /x: No such file or directory"));
+    }
+
+    /// Incus says the same whole lines with exit 1 or, from 7.8 on, 255.
+    #[test]
+    fn a_refused_exec_reads_the_same_with_exit_1_and_255() {
+        let named = "Error: Failed to fetch instance \"a\" in project \"default\": \
+                     Instance not found";
+        for status in [1, 255] {
+            let read = |e: &str| {
+                let kept = Output {
+                    stderr_bytes: e.len() + 1,
+                    ..out(status, e)
+                };
+                exec_refused(&kept, None)
+            };
+            let f = read("Error: Instance is not running");
+            assert!(matches!(f, Some(Fault::NotRunning(_))), "{status}: {f:?}");
+            for gone in ["Error: Instance not found", named] {
+                let f = read(gone);
+                assert!(matches!(f, Some(Fault::NotFound(_))), "{status}: {f:?}");
+            }
+        }
+    }
+
+    /// A command in the machine may end with 255 itself, as `ssh` does. What
+    /// it says stays its own, also where Incus's words are among it.
+    #[test]
+    fn a_guest_that_ends_with_255_is_the_guest_s() {
+        let said = |e: &str, bytes| {
+            let kept = Output {
+                stderr_bytes: bytes,
+                ..out(255, e)
+            };
+            exec_refused(&kept, None)
+        };
+        for line in [
+            "Error: Instance is not running",
+            "Error: Instance not found",
+        ] {
+            for own in [
+                String::new(),
+                "ssh: connect to host a.invalid port 22: Connection refused".to_owned(),
+                format!("{line}, said the guest"),
+                format!("ssh: {line}"),
+                format!("{line} / more"),
+                "Error: Project not found".to_owned(),
+                "Error: Failed to connect to local daemon".to_owned(),
+            ] {
+                let f = said(&own, own.len() + 1);
+                assert!(f.is_none(), "{own:?}: {f:?}");
+            }
+            // The runner keeps the first line and counts all of them.
+            let f = said(line, line.len() + "\nmore\n".len());
+            assert!(f.is_none(), "{line:?} and another line: {f:?}");
+        }
     }
 
     #[test]
