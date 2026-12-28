@@ -421,7 +421,10 @@ async fn a_container_that_does_not_answer_fails_every_part() {
     assert!(r.services.iter().all(Result::is_err), "{:?}", r.services);
     assert_eq!(
         r.factories[0].beat,
-        Err("its liveness file does not read: exit 1: cat: No such file or directory".to_owned())
+        Err(
+            "its liveness file does not read: exit 1: it said \"cat: No such file or directory\""
+                .to_owned()
+        )
     );
     assert_eq!(failing(&judge(&r, T)).len(), 4);
 }

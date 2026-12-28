@@ -259,7 +259,11 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Json(e) => write!(f, "unreadable factory answer: {e}"),
+            // The words name what the answer holds.
+            Error::Json(e) => {
+                let e = bounded::quoted(&e.to_string());
+                write!(f, "unreadable factory answer: {e}")
+            }
             Error::Missing(feature) => write!(f, "the factory lacks {feature:?}"),
         }
     }

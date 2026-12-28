@@ -464,6 +464,7 @@ dependencies = [
 name = "factory-api"
 version = "2.3.0-rc.1"
 dependencies = [
+ "bounded",
  "chrono",
  "serde",
  "serde_json",

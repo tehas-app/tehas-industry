@@ -341,11 +341,14 @@ fn kept_reason(why: &str) -> String {
     // Where the line is cut if it must be: the end of the last whole
     // shown character that leaves room for the ellipsis.
     let mut cut = 0;
-    for ch in why.chars() {
+    let mut rest = why;
+    while let Some(ch) = rest.chars().next() {
+        let unit = &rest[..unit_len(rest)];
+        rest = &rest[unit.len()..];
         let piece = if crate::view_list::hides_char(ch) {
             ch.escape_default().collect::<String>()
         } else {
-            ch.to_string()
+            unit.to_owned()
         };
         let n = piece.chars().count();
         if count + n > WHY_MAX {
@@ -360,6 +363,24 @@ fn kept_reason(why: &str) -> String {
         }
     }
     shown
+}
+
+/// How many bytes of `text` its first shown character takes: a backslash goes
+/// with what it stands before, as the words of a program come here in quotes
+/// with their escapes made.
+fn unit_len(text: &str) -> usize {
+    let one = |t: &str| t.chars().next().map_or(0, char::len_utf8);
+    let Some(after) = text.strip_prefix('\\') else {
+        return one(text);
+    };
+    let escape = after
+        .strip_prefix("u{")
+        .and_then(|hex| hex.find('}').filter(|end| *end <= 6))
+        .map(|end| "u{}".len() + end);
+    // One that hides is shown as an escape of its own.
+    let next = after.chars().next();
+    let plain = next.filter(|c| !crate::view_list::hides_char(*c));
+    1 + escape.unwrap_or_else(|| plain.map_or(0, char::len_utf8))
 }
 
 /// The events list, read and written one envelope at a time: an envelope

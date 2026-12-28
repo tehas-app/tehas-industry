@@ -601,7 +601,7 @@ async fn status_shows_the_asks() {
         json!([
             {"pr": 50, "head_sha": HEAD, "since": T, "at": T, "outcome": "declined", "why": "it does not conflict"},
             {"pr": 51, "head_sha": HEAD, "since": T, "at": T, "outcome": "asked", "why": null},
-            {"pr": 52, "head_sha": HEAD, "since": T, "at": T, "outcome": "retry", "why": "exit 1: GitHub did not answer"}
+            {"pr": 52, "head_sha": HEAD, "since": T, "at": T, "outcome": "retry", "why": "exit 1: it said \"GitHub did not answer\""}
         ])
     );
     assert_eq!(json["refreshes"]["hold"], Value::Null);
@@ -612,7 +612,7 @@ async fn status_shows_the_asks() {
     );
     assert!(
         text.contains(
-            "refreshes: declined #50 at abc1234: it does not conflict; asked #51 at abc1234 4m ago; ask of #52 at abc1234 failed: exit 1: GitHub did not answer"
+            "refreshes: declined #50 at abc1234: it does not conflict; asked #51 at abc1234 4m ago; ask of #52 at abc1234 failed: exit 1: it said \"GitHub did not answer\""
         ),
         "{text}"
     );

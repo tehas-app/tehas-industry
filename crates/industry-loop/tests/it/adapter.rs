@@ -106,7 +106,10 @@ async fn a_plugin_read_that_fails_is_said_and_costs_the_loop_nothing() {
     let why = f.adapter.why.clone().expect("the read says why");
     // The reason says which command failed and which exit it was, and
     // names the command once.
-    assert_eq!(why, "tehas plugin: exit 78: TEHAS_PLUGINS names no plugin");
+    assert_eq!(
+        why,
+        "tehas plugin: exit 78: it said \"TEHAS_PLUGINS names no plugin\""
+    );
     assert!(
         !log.iter().any(|l| l.contains("adapter")),
         "the refused read was said as a problem: {log:?}"
@@ -341,7 +344,7 @@ async fn a_refused_exit_s_reason_is_cleaned_too() {
     let (why, _) = kept_reason(super::r#loop::failed(78, &msg)).await;
     one_clean_line(&why);
     assert!(
-        why.starts_with("tehas plugin: exit 78: \\u{1b}[31mred"),
+        why.starts_with("tehas plugin: exit 78: it said \"\\u{1b}[31mred"),
         "{why}"
     );
 }

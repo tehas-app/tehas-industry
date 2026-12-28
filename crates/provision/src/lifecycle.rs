@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bounded::{outside_quotes, quoted, word};
 use chrono::{DateTime, SubsecRound, Utc};
 
 use factory_api::factory::{ReadFailure, quote};
@@ -1051,7 +1052,14 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
         .api_read()
         .await
         .map_err(|e| e.to_string())?;
-    Ok(api.tehas)
+    match api.tehas {
+        // Sentences name it as it is, so it is one word.
+        Some(tag) if word(&tag) != tag => Err(format!(
+            "tehas api: the release it names is no tag: {}",
+            quoted(&tag)
+        )),
+        tag => Ok(tag),
+    }
 }
 
 /// What `create_factory` acts on.
@@ -2374,7 +2382,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 e
             };
             // No cycle is to begin beside a step or a setup at work.
-            Stop::Failed(if e.contains(create::WAIT_FIRST) {
+            Stop::Failed(if outside_quotes(&e).contains(create::WAIT_FIRST) {
                 e.replace(&or_undrain(name), "")
                     .replace(&then_undrain(name), "")
             } else {

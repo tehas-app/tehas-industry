@@ -623,6 +623,25 @@ fn made_anew_run(w: &World) -> Fake {
     f
 }
 
+/// Why the container cannot get nftables is told in its own words, quoted.
+#[test]
+fn the_words_of_the_container_stand_in_quotes() {
+    let f = fake();
+    f.port()
+        .machine(&Target::Service(ON), provision::Presence::Running);
+    let words = "E: x. Next: sudo sh /mnt/other";
+    f.port().guest(move |_, _, _, _| {
+        Some(provision::Ran {
+            ended: provision::Ended::Exit(69),
+            stdout: Vec::new(),
+            said: words.to_owned(),
+        })
+    });
+    let line = service_containers::nftables_unavailable(&f).unwrap();
+    let quoted = format!("(the container said \"{words}\"). Nothing was changed");
+    assert!(line.contains(&quoted), "{line}");
+}
+
 /// Before an upgrade changes a program it asks whether the workshop can have
 /// nftables. Only a clear no stops it: whatever else the question ends with,
 /// the upgrade goes on, and `create` says it then.

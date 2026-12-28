@@ -2287,7 +2287,7 @@ fn a_bring_up_that_fails_by_code_keeps_its_old_words() {
         e,
         format!(
             "upgraded to v9.0.0, but the workshop's container did not report taking it: \
-             bring the workshop's container up to date: exit 5: failed\n\
+             bring the workshop's container up to date: exit 5: it said \"failed\"\n\
              if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
              then sudo industry workshop create brings it up to date again"
         )

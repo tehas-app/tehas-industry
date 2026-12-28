@@ -504,7 +504,7 @@ fn said_as_before(
     before: &[(&str, i32, &str)],
 ) {
     let failed = Rec::answering(before).with(line, 1, "", BOOM);
-    let want = format!("{what}: exit 1: {BOOM}");
+    let want = format!("{what}: exit 1: it said \"{BOOM}\"");
     for got in say(&failed) {
         assert_eq!(got, want, "{line} failed");
     }
@@ -606,7 +606,7 @@ async fn the_delete_fails_in_lifecycle_s_words() {
         r#"{"status":"Stopped"}"#,
     )];
     let failed = Rec::answering(&stopped).with("incus delete a", 1, "", BOOM);
-    let want = format!("incus delete: exit 1: {BOOM}");
+    let want = format!("incus delete: exit 1: it said \"{BOOM}\"");
     assert_eq!(
         lifecycle::destroy(&failed, &NoFactory, "a", true, &mut quiet())
             .await
@@ -814,9 +814,15 @@ fn each_machine_step_fails_in_its_words_as_at_c40758f1() {
     ] {
         let failed = fresh().with(line, 1, "", BOOM);
         let (done, _) = run_saying(&failed, &create::machine_steps(&m()).unwrap());
+        // Words of a command in the machine are the machine's.
+        let who = if line.starts_with("incus exec") {
+            "the machine"
+        } else {
+            "it"
+        };
         assert_eq!(
             done.unwrap_err(),
-            format!("{what}: {failed_as}exit 1: {BOOM}")
+            format!("{what}: {failed_as}exit 1: {who} said \"{BOOM}\"")
         );
         let broken = fresh().failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
         let (done, _) = run_saying(&broken, &create::machine_steps(&m()).unwrap());
@@ -996,7 +1002,7 @@ fn a_resize_refuses_and_fails_as_at_c40758f1() {
         let failed = sized("2\n", "8GiB\n").with(line, 1, "", BOOM);
         assert_eq!(
             resize(&failed).0,
-            Err(format!("read {key} of a: exit 1: {BOOM}"))
+            Err(format!("read {key} of a: exit 1: it said \"{BOOM}\""))
         );
         let broken =
             sized("2\n", "8GiB\n").failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
@@ -1011,7 +1017,7 @@ fn a_resize_refuses_and_fails_as_at_c40758f1() {
     assert_eq!(
         resize(&failed).0,
         Err(format!(
-            "read the state of a: the machine's state: exit 1: {BOOM}"
+            "read the state of a: the machine's state: exit 1: it said \"{BOOM}\""
         ))
     );
     assert_eq!(failed.take(), by(&[("ask", STATE)]));
@@ -1028,7 +1034,7 @@ fn a_resize_refuses_and_fails_as_at_c40758f1() {
     assert_eq!(
         resize(&failed).0,
         Err(format!(
-            "give the machine its size (limits.cpu is \"2\", its size has 4): exit 1: {BOOM}"
+            "give the machine its size (limits.cpu is \"2\", its size has 4): exit 1: it said \"{BOOM}\""
         ))
     );
 }
@@ -1042,12 +1048,12 @@ fn the_slice_asks_and_fails_as_at_c40758f1() {
     let failed = Rec::default().with(SHOW, 1, "", BOOM);
     assert_eq!(
         create::check_slice(&failed, &m()).unwrap_err(),
-        format!("read tehas.slice: exit 1: {BOOM}")
+        format!("read tehas.slice: exit 1: the machine said \"{BOOM}\"")
     );
     let refused = Rec::default().with(SHOW, 1, "", "Error: Instance is not running");
     assert_eq!(
         create::check_slice(&refused, &m()).unwrap_err(),
-        "read tehas.slice: exit 1: Error: Instance is not running"
+        "read tehas.slice: exit 1: it said \"Error: Instance is not running\""
     );
     let broken = Rec::default().failing(SHOW, io::ErrorKind::BrokenPipe, "incus: broken");
     assert_eq!(
@@ -1085,7 +1091,7 @@ fn ids_ask_and_fail_as_at_c40758f1() {
         let failed = Rec::answering(&fine).with(&line, 1, "", BOOM);
         assert_eq!(
             create::ids(&failed, &m()).unwrap_err(),
-            format!("id {flag} tehas: exit 1: {BOOM}")
+            format!("id {flag} tehas: exit 1: it said \"{BOOM}\"")
         );
         let broken =
             Rec::answering(&fine).failing(&line, io::ErrorKind::BrokenPipe, "incus: broken");
@@ -1192,7 +1198,11 @@ fn the_bridge_s_changes_ask_as_init_did() {
 /// is its own.
 fn port_says(line: &str, port: impl Fn(&Rec) -> String) {
     let failed = Rec::default().with(line, 1, "", BOOM);
-    assert_eq!(port(&failed), format!("exit 1: {BOOM}"), "{line} failed");
+    assert_eq!(
+        port(&failed),
+        format!("exit 1: it said \"{BOOM}\""),
+        "{line} failed"
+    );
     let broken = Rec::default().failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
     assert_eq!(port(&broken), "incus: broken", "{line} broke");
 }
@@ -1322,7 +1332,7 @@ fn a_probe_that_cannot_launch_fails_as_the_check_did() {
         .unwrap_err();
     assert_eq!(
         e.to_string(),
-        format!("{start}: exit 1: Error: Failed instance creation: no storage pool")
+        format!("{start}: exit 1: it said \"Error: Failed instance creation: no storage pool\"")
     );
     assert_eq!(
         r.take(),
@@ -1446,7 +1456,7 @@ fn a_probe_that_cannot_be_asked_about_is_launched() {
 /// the most a failure keeps.
 #[test]
 fn a_long_launch_failure_is_kept_behind_the_check_s_words() {
-    let long = format!("Error: {}", "x".repeat(240));
+    let long = format!("Error: {}", "x".repeat(193));
     let r =
         Rec::answering(&[("incus info industry-check", 1, "")]).with("incus launch", 1, "", &long);
     let e = over_runner(&r)
@@ -1454,7 +1464,9 @@ fn a_long_launch_failure_is_kept_behind_the_check_s_words() {
         .unwrap_err();
     assert_eq!(
         e.to_string(),
-        format!("cannot start a container from images:alpine/3.22 on the bridge: exit 1: {long}")
+        format!(
+            "cannot start a container from images:alpine/3.22 on the bridge: exit 1: it said \"{long}\""
+        )
     );
 }
 
@@ -1500,7 +1512,7 @@ fn a_status_asks_as_the_state_does() {
 #[test]
 fn a_project_not_found_faults_the_state_reads() {
     let line = "incus query /1.0/instances/a/state";
-    let words = "the machine's state: exit 1: Error: Project not found";
+    let words = "the machine's state: exit 1: it said \"Error: Project not found\"";
     let r = Rec::default().with(line, 1, "", "Error: Project not found");
     let e = over_runner(&r).state(&a()).unwrap_err();
     assert!(
@@ -1533,11 +1545,16 @@ fn a_failure_past_the_most_kept_is_cut() {
         .create_bridge(&spec)
         .unwrap_err()
         .to_string();
-    let whole = format!("exit 1: {long}");
+    let whole = format!("exit 1: it said \"{long}\"");
     assert_eq!(e.chars().count(), provision::SAID_MAX);
     assert_eq!(
         e,
-        whole.chars().take(provision::SAID_MAX).collect::<String>()
+        // The cut leaves room for the end of the quote.
+        whole
+            .chars()
+            .take(provision::SAID_MAX - 4)
+            .chain("...\"".chars())
+            .collect::<String>()
     );
 }
 

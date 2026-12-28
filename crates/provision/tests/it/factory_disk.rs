@@ -83,13 +83,13 @@ async fn an_answer_that_does_not_read_is_a_failure_never_an_empty_disk() {
         (
             out(1, "", "no tehas"),
             out(0, DISK, ""),
-            "tehas api: exit 1: no tehas",
+            "tehas api: exit 1: it said \"no tehas\"",
         ),
         (out(0, "{}", ""), out(0, DISK, ""), "tehas api: "),
         (
             out(0, API, ""),
             out(78, "", "settings"),
-            "tehas disk --json: exit 78: settings",
+            "tehas disk --json: exit 78: it said \"settings\"",
         ),
         (
             out(0, API, ""),

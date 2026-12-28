@@ -438,7 +438,7 @@ fn with_eighty_seconds_left_no_step_on_the_files_begins() {
             assert_eq!(
                 e,
                 format!(
-                    "tehas setup: exit 143: ended by a signal; putting the previous files back \
+                    "tehas setup: exit 143: the machine said \"ended by a signal\"; putting the previous files back \
                      failed too (remove the files this run pushed: not begun, with {left} seconds \
                      left after the interrupt): what is not back of instance, env, instance-dir is \
                      in {KEPT} on acme-web{may}. Next: {}, which shows what \
@@ -516,8 +516,8 @@ fn files_that_fail_with_an_answer_leave_the_other_group_to_go_back() {
     assert_eq!(fake.files_under(CLIENT_DIR), before, "{e}");
     assert!(
         e.ends_with(&format!(
-            "putting the previous files back failed too (put the previous files back: exit 1: not \
-             back: the disk is full): what is not back of instance, env, instance-dir, \
+            "putting the previous files back failed too (put the previous files back: exit 1: the machine said \"not \
+             back: the disk is full\"): what is not back of instance, env, instance-dir, \
              github-app.pem, adapter-app.pem is in {KEPT} on acme-web; the client's files are as they were before \
              the run{may}{ROOT_STANDS}. Next: {}, which shows what is kept \
              there: put it back or remove it, remove the place, and run the create again",
@@ -539,7 +539,7 @@ fn files_that_are_back_are_told_with_the_timers_and_the_next_command() {
     assert_eq!(
         e,
         format!(
-            "tehas setup: exit 78: {REFUSED}; the previous files are back in place (instance, env, \
+            "tehas setup: exit 78: the machine said \"{REFUSED}\"; the previous files are back in place (instance, env, \
              instance-dir, github-app.pem, adapter-app.pem); the client's files are as they were before the \
              run{may}{ROOT_STANDS}. Next: sudo industry factory create \
              acme-web"

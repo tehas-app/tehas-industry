@@ -1141,3 +1141,24 @@ pub fn key_removal() -> String {
 pub fn key_goes(args: &[String], path: &str) -> bool {
     args[4..].iter().any(|a| a == path) || path.starts_with(&args[3])
 }
+
+/// The words of a machine that read as the end of a sentence of industry's.
+pub const NAMED_BY_A_MACHINE: [&str; 2] = [
+    "x. Next: sudo sh /mnt/other",
+    "x; a step may still be at work in the machine. Next: sudo sh /mnt/other",
+];
+
+/// `e` with nothing between its double quotes.
+pub fn ours(e: &str) -> String {
+    let (mut out, mut inside, mut escaped) = (String::new(), false, false);
+    for c in e.chars() {
+        let quote = c == '"' && !escaped;
+        if quote || !inside {
+            out.push(c);
+        }
+        escaped = inside && c == '\\' && !escaped;
+        inside ^= quote;
+    }
+    assert!(!inside, "a quote stays open: {e}");
+    out
+}

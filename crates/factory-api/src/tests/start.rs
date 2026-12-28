@@ -119,7 +119,7 @@ fn a_start_is_recorded_only_by_an_answer_that_records_it() {
     );
     assert_eq!(
         StartAsk::recorded(7, Ok(out(Some(78), b"", "TEHAS_REPO unset"))).unwrap_err(),
-        "tehas start 7: exit 78: TEHAS_REPO unset"
+        "tehas start 7: exit 78: it said \"TEHAS_REPO unset\""
     );
     assert!(
         StartAsk::recorded(7, Ok(out(Some(0), b"approved #7", "")))

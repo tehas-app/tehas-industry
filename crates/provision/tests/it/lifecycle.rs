@@ -7,6 +7,7 @@ use crate::common;
 mod cut_back;
 mod keys;
 mod known;
+mod machine_words;
 mod put_back;
 mod ways;
 mod words;
@@ -2475,7 +2476,7 @@ async fn the_words_for_no_instance_are_read_in_one_line() {
     let spread = format!("{first} / cat: /tmp/x: No such file or directory");
     f.answer("tehas@a limit --json", &[out(78, "", &spread)]);
     let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
-    assert!(e.contains(&format!("exit 78: {spread}")), "{e}");
+    assert!(e.contains(&format!("exit 78: it said \"{spread}\"")), "{e}");
     assert!(!f.ran("tehas@a drain"));
 
     let f = Fake::default();
@@ -7200,7 +7201,7 @@ async fn a_plugin_the_new_release_refuses_does_not_stop_the_move() {
     let (done, said) = run_upgrade(&f, &d).await;
     let (_, e) = outcome(done);
     assert!(
-        e.contains("plugin notes on a: not in force: it requires tehas 2.31"),
+        e.contains("plugin notes on a: not in force: the factory said \"it requires tehas 2.31"),
         "{e}"
     );
     assert!(said.iter().any(|l| l == "at v2.30.0"), "{said:#?}");
@@ -11054,7 +11055,10 @@ async fn the_answer_of_the_check_is_read_to_a_bound() {
     update_check(&f, 1, "", "release: \u{1b}[31mno\u{7}\u{9b} list\r");
     let (r, _) = run_tag(&f, &d, BACK_TO_TWO_ONE).await;
     let (_, e) = outcome(r);
-    assert!(e.contains("exit 1: release: [31mno list"), "{e}");
+    assert!(
+        e.contains("exit 1: the machine said \"release: \\u{1b}[31mno\\u{7}\\u{9b} list\\r\""),
+        "{e}"
+    );
     assert!(!e.chars().any(char::is_control), "{e:?}");
     let kept: Vec<Keep> = f
         .port()

@@ -319,7 +319,7 @@ fn an_answer_that_does_not_read_names_its_command_once() {
     let e = now(Factory::new(&a, "acme-web").plugin_read()).expect_err("no answer read");
     assert_eq!(
         e.to_string(),
-        "tehas plugin: unreadable factory answer: expected ident at line 1 column 2"
+        "tehas plugin: unreadable factory answer: \"expected ident at line 1 column 2\""
     );
     let mut off: Value = serde_json::from_str(&row()).unwrap();
     off["state"] = json!("off");
@@ -329,7 +329,7 @@ fn an_answer_that_does_not_read_names_its_command_once() {
         .to_string();
     assert!(
         words.starts_with(
-            "tehas plugin: unreadable factory answer: unknown variant `off`, expected `ready` or `refused`"
+            "tehas plugin: unreadable factory answer: \"unknown variant `off`, expected `ready` or `refused`"
         ),
         "{words}"
     );

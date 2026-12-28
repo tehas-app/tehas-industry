@@ -822,7 +822,10 @@ pub(crate) fn ask_served<R: Runner>(
     let text = String::from_utf8_lossy(&out.stdout);
     let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));
     if status.trim() != "200" {
-        return Err(format!("the workshop answered {}", status.trim()));
+        return Err(format!(
+            "the workshop answered {}",
+            bounded::word(status.trim())
+        ));
     }
     let v: Value = serde_json::from_str(body).map_err(|_| "the workshop's answer does not read")?;
     v["factories"]

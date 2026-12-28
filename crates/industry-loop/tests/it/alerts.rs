@@ -830,7 +830,7 @@ async fn a_full_list_is_said_and_the_rest_still_goes() {
     let log = alerts::write_all(&f, &mut memory, &BTreeMap::new()).await;
     assert_eq!(log.len(), 1);
     assert!(
-        log[0].contains("not set: exit 64: tehas host-message: at most 20 messages"),
+        log[0].contains("not set: exit 64: it said \"tehas host-message: at most 20 messages\""),
         "{log:?}"
     );
     assert_eq!(f.ids("web").len(), 20);

@@ -518,7 +518,10 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(e.to_string(), "sh: no answer in 500ms: building");
+        assert_eq!(
+            e.to_string(),
+            "sh: no answer in 500ms: it said \"building\""
+        );
         assert!(began.elapsed() < Duration::from_secs(4));
     }
 

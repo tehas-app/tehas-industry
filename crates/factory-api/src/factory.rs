@@ -77,7 +77,8 @@ impl Output {
         }
     }
 
-    /// Why it did not succeed, in a few words for the log.
+    /// Why it did not succeed, in a few words for the log. What the command
+    /// wrote is named as its own and stands in quotes ([`bounded::quoted`]).
     pub fn failure(&self) -> String {
         let status = match self.status {
             Some(s) => format!("exit {s}"),
@@ -86,7 +87,7 @@ impl Output {
         if self.stderr.is_empty() {
             status
         } else {
-            format!("{status}: {}", self.stderr)
+            format!("{status}: it said {}", bounded::quoted(&self.stderr))
         }
     }
 }
@@ -925,10 +926,8 @@ fn first_line(bytes: &[u8]) -> String {
 /// `text`, a factory's own words, as one line of a log: each control
 /// character a space, and cut to [`REASON_LINE_MAX`] characters.
 fn one_line(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(REASON_LINE_MAX)
-        .collect()
+    let line = text.replace(char::is_control, " ");
+    bounded::cut(&line, REASON_LINE_MAX)
 }
 
 /// Room for an exit status and the two error lines a backend may keep, each
