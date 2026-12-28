@@ -27,7 +27,8 @@ pub use queue::ticket::{ESCALATED, NEEDS_PERSON as PARKED, READY};
 /// The mark a person's approval is.
 pub const APPROVE: Mark = Mark::Act(Act::Approve);
 /// The mark of an ask that starts nothing any more. It approves nothing, and
-/// an approval beneath it no longer counts.
+/// millwright counts no approval beneath it. The factory still does: it holds
+/// the start only while the mark is on.
 const REFINE: Mark = Mark::Act(Act::Refine);
 /// The mark of a stopped cycle that needs a person.
 pub const NEEDS_PERSON: Mark = Mark::State(State::NeedsPerson);
@@ -415,7 +416,7 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
 
     // The person's approval a start rests on: the newest tehas:ready from an
     // allowed labeller. Without one, without a time to weigh it by, or with a
-    // tehas:refine after it, whoever put that on, nothing starts.
+    // tehas:refine after it, whoever put that on, millwright starts nothing.
     let newest = events.iter().rev().find_map(|e| match &e.what {
         Happened::Marked(m) if *m == REFINE => Some(None),
         Happened::Marked(m) if *m == APPROVE && f.allows(e.by.as_ref()) => Some(Some((e, at(e)?))),

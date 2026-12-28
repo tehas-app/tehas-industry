@@ -262,12 +262,29 @@ Read why the cycle stopped (the bot's last comments,
 A changed body ends the approval, so the owner approves it again with
 `tehas:ready`.
 
+### An issue that still carries `tehas:refine`
+
 `tehas:refine` is no approval, and no step of yours. The factory starts
-nothing for it, and while it is on an issue it holds every start there,
-`tehas:ready` too. Where an issue still carries one, ask the owner to take it
-off, and to apply `tehas:plan` where the issue needs a plan. An approval from
-before the `tehas:refine` no longer counts: the owner applies `tehas:ready`
-again.
+nothing for it. While it is on an issue it holds a start by `tehas:ready`,
+`tehas:blocked` or `tehas start`, and the start again after an outage of the
+model's provider. An answered retry of a park, a refresh and `tehas:finish`
+go on.
+
+The factory keeps `tehas:ready` and the approval. Where the issue has them,
+**a cycle starts at the first poll after `tehas:refine` is taken off**, and a
+start that `tehas start` approved goes on then too. So before you ask the owner to
+take it off, look what else is on the issue, and ask for what they want:
+
+- **no cycle:** take `tehas:ready` and `tehas:blocked` off first, then
+  `tehas:refine`. The factory's comment on the issue says what starts once
+  `tehas:refine` is off;
+- **a plan:** the same, then apply `tehas:plan`;
+- **the cycle:** take `tehas:refine` off.
+
+For you alone, an approval from before the `tehas:refine` no longer counts:
+`industry-millwright` passes the issue over as `not-approved` until the owner
+applies `tehas:ready` anew (off first where it is still on). That changes
+nothing of what the factory starts.
 
 ## Epics made ready
 
@@ -332,7 +349,8 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   `index(...)` on the list: it answered "running" for an issue that was not,
   and a chain of edits then skipped the body but kept the relabel.
 - `tehas:ready` from an allowed labeller starts a fresh cycle whatever other
-  labels the issue carries, but for `tehas:refine`, which holds it.
+  labels the issue carries, but for `tehas:refine`, which holds that start
+  until it is taken off.
 - The dispatcher starts the ranked ready issues in the start order, then
   refreshes, then other ready issues lowest number first; with `--only`,
   which the workshop sends with every order it sends, ready issues outside

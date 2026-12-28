@@ -5233,7 +5233,7 @@ reads it as an approval (tehas-app/tehas-industry#3472).
 | --- | --- | --- |
 | `{"kind": "refine"}` on `POST /api/<factory>/ticket/<n>/act` and `POST /annex/obeya/f/<f>/ticket/<n>/act` is a 400 with `Refine was removed. Ask for a blueprint instead, or split the ticket if it is too large for one pull request.` Nothing is written to the ticket | refusal | Obeya and the ticket's page |
 | A `refine` that waited in the workshop's store, or that the code host took part of, is dropped when the store is opened. The ticket keeps its comment and its label | state file | Operators |
-| Only `tehas:ready` approves an issue for the millwright. A `tehas:refine` put on after it ends that approval until an allowed account applies `tehas:ready` again. `tehas:refine` alone makes no issue busy, and `industry-millwright approvals` lists an issue that has it without `tehas:ready` | behaviour | Operators and the millwright's agent |
+| Only `tehas:ready` approves an issue for the millwright. A `tehas:refine` put on after it ends that approval for the millwright until an allowed account applies `tehas:ready` again. The factory keeps the approval: its cycle starts once `tehas:refine` is off. `tehas:refine` alone makes no issue busy, and `industry-millwright approvals` lists an issue that has it without `tehas:ready` | behaviour | Operators and the millwright's agent |
 | The history of a ticket still says who asked to refine it. Closing a ticket still takes `tehas:refine` off | none | People |
 
 `refine` stays in the `a2ui` 2.0 catalog and in `api/chat-catalog.schema.json`
@@ -5329,7 +5329,7 @@ means and who reads it, and win where the two differ.
 | 2026-12-26 | #3449 | The workshop's relay answers 400 to a request whose target has no path (`not a path the gateway can take`), a `CONNECT` and a `TRACE` (`the gateway takes no TRACE and no CONNECT`), and passes on no header that `Connection` names | no |
 | 2026-12-27 | #3448 | If no answer to a model call has begun 110 seconds after the gateway has the whole call, however many model servers were asked, the gateway ends the call with a 502 that carries `x-should-retry: false`; a call that asks for its answer in one piece has 29 minutes. An answer that has begun is never ended by this. A call that ends so is recorded with usage `unknown`; it counts as 32,768 tokens against the budgets of its factory and its pool, one with a person's key against none, so a model server that hangs can use up a budget and so stop new cycles | no |
 | 2026-12-27 | #3462 | `factory upgrade` and `factory create` to a tehas newer than the one industry carries, of a factory that does not run it yet, end with 78 and change nothing; `industry settings check` names a factory whose tag is newer, and passes | no |
-| DATE-AT-LANDING | #PR-AT-LANDING | A press of `refine` on a ticket is a 400 that names the blueprint, and writes nothing. For the millwright `tehas:ready` alone approves an issue, and a `tehas:refine` put on after it ends that approval (#3472) | no |
+| DATE-AT-LANDING | #PR-AT-LANDING | A press of `refine` on a ticket is a 400 that names the blueprint, and writes nothing. For the millwright alone, only `tehas:ready` approves an issue, and a `tehas:refine` put on after it ends that approval (#3472) | no |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader

@@ -3577,11 +3577,6 @@ fn note_posts(r: &Rig, text: &str) -> usize {
         .count()
 }
 
-/// A press GitHub answered nothing has left a cut: its note is at GitHub
-/// and its end is not. One repeat is finishing that cut; a second repeat
-/// of the same key must not become a fresh press of the same comment once
-/// the cut is taken. The read that lets the second repeat through is the
-/// read it acts on, and the cut is taken once.
 /// Refine was removed: Obeya's press of it is told so and what to ask for
 /// instead, and nothing is written.
 #[tokio::test]
@@ -3605,6 +3600,11 @@ async fn a_refine_press_from_obeya_is_refused_with_what_to_ask_instead() {
     assert!(r.tracker.writes().is_empty());
 }
 
+/// A press GitHub answered nothing has left a cut: its note is at GitHub
+/// and its end is not. One repeat is finishing that cut; a second repeat
+/// of the same key must not become a fresh press of the same comment once
+/// the cut is taken. The read that lets the second repeat through is the
+/// read it acts on, and the cut is taken once.
 #[tokio::test]
 async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
     let r = rig().await;
