@@ -197,8 +197,9 @@ mod replay {
     }
 
     /// An Incus on which no machine runs: each is `there` and stopped, or none
-    /// is there. It says the state, where that `reads`, and refuses each command
-    /// in a machine with `exit`, 1 or, as 7.8 does, 255. For a test of what a person is told then.
+    /// is there, which a list says too. It says the state, where that `reads`,
+    /// and refuses each command in a machine with `exit`, 1 or, as 7.8 does, 255.
+    /// For a test of what a person is told then.
     #[derive(Clone, Copy, Debug)]
     pub struct NoneRuns {
         pub there: bool,
@@ -211,6 +212,7 @@ mod replay {
             let gone = "Error: Instance not found";
             let (status, stdout, stderr) = match (line.args.first().map(String::as_str), self.there)
             {
+                (Some("list"), false) => (0, "", ""),
                 (Some("query"), _) if !self.reads => (0, r#"{"status":"Error"}"#, ""),
                 (Some("query"), true) => (0, r#"{"status":"Stopped"}"#, ""),
                 (Some("query"), false) => (1, "", gone),

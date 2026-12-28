@@ -12,6 +12,7 @@ mod chat_copies;
 mod client_pairs;
 mod cut_upgrade;
 mod doctor_given;
+mod doctor_project;
 mod handed;
 mod host_annexes;
 mod host_check;

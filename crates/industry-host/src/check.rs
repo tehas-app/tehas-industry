@@ -8,7 +8,7 @@
 
 use service_containers::workshop::{
     NobodyAnswers, PastProxy, SERVED_BY, ServedBy, annexes_led_past, annexes_unheard,
-    came_past_the_proxy, create_did_not_end, nobody_answers, sockets_not_open,
+    came_past_the_proxy, create_did_not_end, has_container, nobody_answers, sockets_not_open,
     what_leaves_the_record,
 };
 use settings::bridge::ANNEXES_PORT;
@@ -937,6 +937,23 @@ fn in_words<R: Runner>(r: &R, why: NobodyAnswers) -> String {
     )
 }
 
+/// What is said where the workshop's container is not in the Incus project that
+/// was asked, and the client has another one selected: `industry workshop create`
+/// names no project, so the workshop may run in the client's. None where the run
+/// names no project, or the client's is the same or is not known.
+fn not_looked_at<R: HostRunner>(r: &R) -> Option<String> {
+    let asked = r.project()?;
+    let selected = r.host().project().ok().flatten()?;
+    let elsewhere = selected != asked && matches!(has_container(r), Ok(false));
+    elsewhere.then(|| {
+        format!(
+            "whether the workshop answers people, annexes and senders is not known, and nothing \
+             in its container was looked at: the container is not in the Incus project \
+             {asked:?}, where it was looked for, and the incus client has {selected:?} selected"
+        )
+    })
+}
+
 /// What `doctor` says where the bridge, whose address the host has as `have`,
 /// is not where the settings `want` it. The people's proxy calls from the
 /// bridge's address, and the Interface's program believes it from the settings'
@@ -1087,7 +1104,9 @@ fn check<R: HostRunner>(
     proxy.iter().for_each(|line| say(line));
     let chat = s.workshop.as_ref().filter(|_| !stopped);
     let amiss = chat.and_then(|chat| {
-        if service_containers::workshop::people_wait(r) {
+        if let Some(line) = not_looked_at(r) {
+            Some(line)
+        } else if service_containers::workshop::people_wait(r) {
             Some(
                 "people's requests wait: an industry workshop create has not started the \
                  workshop at their address yet. If none runs now, run it again: sudo industry \
