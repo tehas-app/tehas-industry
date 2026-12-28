@@ -5278,7 +5278,7 @@ async fn the_read_server_is_off_before_a_move_to_a_release_without_it() {
     // One that does not go off is said and stops nothing.
     let d = Dirs::release("v2.4.0");
     let f = upgradable("v2.4.0", "v2.3.1");
-    user_exits(&f, &["systemctl", "--user", "disable"], &[1]);
+    user_exits(&f, &OFF.split(' ').collect::<Vec<_>>(), &[1]);
     let (r, said) = run_tag(&f, &d, "v2.3.1").await;
     r.unwrap();
     assert!(

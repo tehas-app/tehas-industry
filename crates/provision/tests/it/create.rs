@@ -9481,7 +9481,6 @@ fn stopped_factory(d: &Dirs, limit: Ran) -> (Fake, settings::Settings) {
 /// person is told, and the create goes on in each case.
 #[tokio::test]
 async fn a_create_touches_the_network_of_no_factory_that_works() {
-    const CYCLES: &str = "tehas-cycle@*.service";
     let cycle = b"tehas-cycle@12.service loaded active running a cycle\n";
     let open = br#"{"api":1,"state":"none"}"#;
     for (case, limit, cycles, held) in [
