@@ -12,7 +12,7 @@ use provision::layout::{READ_FORWARD, READ_PASS};
 use provision::{Ended, GuestPath, Ran};
 
 use super::*;
-use crate::read::{gone, is_left_over, leave, led_back, moved_back, over_https};
+use crate::read::{files_out, gone, is_left_over, leave, led_back, moved_back, over_https};
 
 /// The host: its commands and the container of the workshop, whose key files
 /// are in `keys`. From the step `ends` on nothing is done any more.
@@ -419,7 +419,7 @@ async fn a_factory_is_led_back_only_when_it_says_that_it_moved() {
         let host = Host::new(&l);
         write_list(&l, &host.machines, But::Without("acme"), now()).unwrap();
         let factories = Factories::with(features);
-        let said = moved_back(&l, &host.machines, &factories, "acme").await;
+        let said = moved_back(&l, &host.machines, None, &factories, "acme").await;
         assert!(!said.unwrap().is_empty());
         assert_eq!(is_https(&l, "acme"), https, "{features:?}");
         assert_eq!(list(&l).contains("acme.incus"), listed, "{features:?}");
@@ -434,7 +434,7 @@ async fn a_factory_is_led_back_only_when_it_says_that_it_moved() {
 async fn a_destroyed_factory_leaves_nothing_and_its_name_is_free() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
-    let said = gone(&l, &host.machines, "acme").await.unwrap();
+    let said = gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!(said, Vec::<String>::new());
     assert_eq!(road(&l, "acme"), Err(RecordError::Missing));
     assert!(!list(&l).contains("acme") && list(&l).contains("beta"));
@@ -446,14 +446,17 @@ async fn a_destroyed_factory_leaves_nothing_and_its_name_is_free() {
             .iter()
             .any(|f| f.starts_with("acme"))
     );
-    assert_eq!(gone(&l, &host.machines, "acme").await.unwrap().len(), 0);
+    assert_eq!(
+        gone(&l, &host.machines, None, "acme").await.unwrap().len(),
+        0
+    );
     // Another of that name is a new one.
     assert_eq!(first(&l, &["acme"]), Vec::<String>::new());
     assert_eq!(road(&l, "acme"), Ok(Road::Mcp));
 
     // Ended before the name went: the same command does the rest.
     fs::remove_file(l.read_records().join("beta/record.json")).unwrap();
-    gone(&l, &host.machines, "beta").await.unwrap();
+    gone(&l, &host.machines, None, "beta").await.unwrap();
     assert_eq!(fs::read_to_string(l.read_known()).unwrap(), "acme\ngamma\n");
 }
 
@@ -479,7 +482,7 @@ async fn a_destroy_takes_the_key_files_whatever_the_record_says() {
         .lock()
         .unwrap()
         .insert("gamma.watch.00030001".to_owned());
-    let said = gone(&l, &host.machines, "gamma").await.unwrap();
+    let said = gone(&l, &host.machines, None, "gamma").await.unwrap();
     assert_eq!((keys_of(&host, "gamma"), said), (vec![], vec![]));
 
     host.machines.machine(&workshop(), Presence::Stopped);
@@ -491,7 +494,7 @@ async fn a_destroy_takes_the_key_files_whatever_the_record_says() {
         "{said:#?}"
     );
     host.machines.machine(&workshop(), Presence::Running);
-    let said = gone(&l, &host.machines, "acme").await.unwrap();
+    let said = gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!((keys_of(&host, "acme"), said), (vec![], vec![]));
     assert!(!keys_of(&host, "beta").is_empty());
 }
@@ -504,7 +507,7 @@ async fn a_destroy_goes_by_each_trace_that_is_left() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::remove_file(l.read_known()).unwrap();
-    gone(&l, &host.machines, "acme").await.unwrap();
+    gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!(keys_of(&host, "acme"), Vec::<String>::new());
     assert_eq!(road(&l, "acme"), Err(RecordError::Missing));
     assert!(!list(&l).contains("acme") && list(&l).contains("beta"));
@@ -513,7 +516,7 @@ async fn a_destroy_goes_by_each_trace_that_is_left() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::remove_dir_all(l.read_records()).unwrap();
-    gone(&l, &host.machines, "acme").await.unwrap();
+    gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!(keys_of(&host, "acme"), Vec::<String>::new());
     assert!(!list(&l).contains("acme") && !l.read_records().exists());
     assert_eq!(fs::read_to_string(l.read_known()).unwrap(), "beta\ngamma\n");
@@ -525,7 +528,7 @@ async fn a_destroy_leaves_no_folder() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::write(l.read_records().join("acme/.record.json.tmp.1.1"), "").unwrap();
-    gone(&l, &host.machines, "acme").await.unwrap();
+    gone(&l, &host.machines, None, "acme").await.unwrap();
     assert!(!l.read_records().join("acme").exists());
     assert!(l.read_records().join("beta").exists());
 }
@@ -673,7 +676,7 @@ async fn a_moved_factory_with_a_damaged_record_is_told() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::write(l.read_records().join("acme/record.json"), "{").unwrap();
-    let said = moved_back(&l, &host.machines, &Factories::with(Some("")), "acme").await;
+    let said = moved_back(&l, &host.machines, None, &Factories::with(Some("")), "acme").await;
     let said = said.unwrap();
     assert_eq!(of(&said, "its reads stay stopped").len(), 1, "{said:#?}");
     assert!(matches!(road(&l, "acme"), Err(RecordError::Damaged(_))));
@@ -724,4 +727,72 @@ fn a_session_is_shown_a_folder_and_not_a_file() {
     let same = |at: &Path| fs::metadata(at).unwrap().ino() == before.metadata().unwrap().ino();
     assert!(own.is_dir() && same(&own));
     assert_eq!(mode(&own), 0o755);
+}
+
+/// The command that a person is told to run, run here: it takes the key files of
+/// the factories that it is for, those that a cut step staged too, and nothing
+/// else. It names the project of the machines.
+#[test]
+fn the_command_for_the_files_takes_what_is_left_and_no_more() {
+    let (acme, beta) = (("acme".to_owned(), true), ("beta".to_owned(), true));
+    let keys = [
+        "acme.watch.00010001",
+        ".new-acme.watch.00010002",
+        "beta.console.00020001",
+        ".new-beta.console.00020002",
+        "acme-web.watch.00030001",
+        ".new-acme-web.watch.00030002",
+    ];
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    // Each step fails: a command for each folder of a factory. Nobody could
+    // look: one for all.
+    host.machines.guest(|_, run, _, _| {
+        let first = run.cmd.args().first().map(String::as_str);
+        (first == Some("read-keys")).then(|| ended(74, String::new()))
+    });
+    let told = |of: &[(String, bool)]| {
+        let said = files_out(&host.machines, Some("made-up"), of, Instant::now);
+        let named = |line: &String| line.contains(" --project made-up exec workshop -- ");
+        assert!(said.iter().all(named), "{said:#?}");
+        said
+    };
+    let single = told(std::slice::from_ref(&acme));
+    assert_eq!(single.len(), 2, "{single:#?}");
+    host.machines.machine(&workshop(), Presence::Stopped);
+    let both = told(&[acme, beta]);
+    assert_eq!(both.len(), 1, "{both:#?}");
+
+    let mill = crate::workshop::Mill::of("acme").read_keys();
+    let shared = crate::read::keys_folder();
+    let of_both = [shared.as_str(), mill.as_str()];
+    for (line, folders, left) in [
+        (&single[0], &of_both[..1], 4),
+        (&single[1], &of_both[1..], 4),
+        (&both[0], &of_both[..], 2),
+    ] {
+        let dir = TestDir::new("industry-read-by-hand");
+        let here = |folder: &str| dir.join(folder.trim_start_matches('/'));
+        for folder in of_both {
+            fs::create_dir_all(here(folder)).unwrap();
+            for name in keys {
+                fs::write(here(folder).join(name), "").unwrap();
+            }
+        }
+        // What stands in the container is in a folder of the test's own here.
+        let from = line.find("find /").unwrap();
+        let to = line.find("-delete").unwrap() + "-delete".len();
+        let root = format!(" {}/var/lib/", dir.display());
+        let command = line[from..to].replace(" /var/lib/", &root);
+        let mut sh = std::process::Command::new("sh");
+        assert!(sh.args(["-c", &command]).status().unwrap().success());
+        for folder in folders {
+            let names = fs::read_dir(here(folder)).unwrap();
+            let names = names.map(|e| e.unwrap().file_name().into_string().unwrap());
+            let names: BTreeSet<String> = names.collect();
+            assert_eq!(names.len(), left, "{command}: {names:?}");
+            assert!(names.contains(keys[4]) && names.contains(keys[5]));
+            assert!(!names.contains(keys[0]) && !names.contains(keys[1]));
+        }
+    }
 }

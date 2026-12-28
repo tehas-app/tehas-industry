@@ -120,8 +120,8 @@ fn a_way_back_of_a_factory_and_a_destroy_that_are_cut_are_ended_by_the_next() {
             let run = |cut| {
                 steps.run(cut, async {
                     match destroy {
-                        true => gone(&l, &host.machines, "acme").await,
-                        false => moved_back(&l, &host.machines, &f, "acme").await,
+                        true => gone(&l, &host.machines, None, "acme").await,
+                        false => moved_back(&l, &host.machines, None, &f, "acme").await,
                     }
                 })
             };
@@ -155,12 +155,12 @@ async fn a_destroy_forgets_the_name_last() {
     };
     // Nothing goes out of the folder of the records.
     open(0o555);
-    let said = gone(&l, &host.machines, "acme").await;
+    let said = gone(&l, &host.machines, None, "acme").await;
     open(0o755);
     said.unwrap_err();
     let names = || fs::read_to_string(l.read_known()).unwrap();
     assert_eq!(names(), "acme\nbeta\ngamma\n");
-    gone(&l, &host.machines, "acme").await.unwrap();
+    gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!(names(), "beta\ngamma\n");
     assert!(!l.read_records().join("acme").exists());
 }

@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::commands::KeyId;
 use crate::record::Reader;
 
+/// What the name of a file begins with that a [`KeyPlace::put`] has not given its
+/// own name yet. It may hold a whole key. No key's file is named so.
+pub const STAGED: &str = ".new-";
+
 /// Why a key's file could not be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

@@ -202,10 +202,12 @@ pub fn is_left_over(l: &Layout, factory: &str) -> Result<bool, String> {
 /// Forgets how `factory` was read, once its machine is destroyed. It goes by all
 /// that may be left: the name, the record, the line of the list and the files in
 /// the container. The name goes last: cut off before, the same command again
-/// does the rest. Names that were lost are not begun anew here.
+/// does the rest. Names that were lost are not begun anew here. `project` is that
+/// of `machines`, for what a person is told to run.
 pub async fn gone(
     l: &Layout,
     machines: &(impl Machines + Sync),
+    project: Option<&str>,
     factory: &str,
 ) -> Result<Vec<String>, String> {
     let records = l.read_records();
@@ -224,7 +226,7 @@ pub async fn gone(
     if l.read_factories().exists() {
         said.extend(write_list(l, machines, But::Without(factory), Utc::now())?);
     }
-    said.extend(files_out(machines, &left, Instant::now));
+    said.extend(files_out(machines, project, &left, Instant::now));
     if let Some(held) = held {
         Record::remove(held).map_err(|e| e.to_string())?;
     }

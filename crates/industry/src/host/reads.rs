@@ -101,21 +101,23 @@ impl Reads {
             Reads::Nothing | Reads::Destroy(_) => return Ok(()),
         };
         let (on, name) = (machine.on(), machine.name.as_str());
+        let project = machine.project.as_deref();
         let backend = Incus {
             user: machine.user.clone(),
             project: machine.project.clone(),
         };
-        let said = alone(|| async {
-            match back {
-                true => moved_back(l, &on.machines(), &backend, name).await,
-                false => reads_gone(l, &on.machines(), name).await.map_err(|e| {
+        let said =
+            alone(|| async {
+                match back {
+                true => moved_back(l, &on.machines(), project, &backend, name).await,
+                false => reads_gone(l, &on.machines(), project, name).await.map_err(|e| {
                     format!(
                         "{name} is destroyed, but the host still has how it was read: {e}. Run \
                          the same command again"
                     )
                 }),
             }
-        })?;
+            })?;
         said.iter().for_each(|line| say(line));
         Ok(())
     }

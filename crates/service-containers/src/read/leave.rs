@@ -19,10 +19,11 @@ use crate::fence;
 /// After the move of `factory` to a release without the interface, done or not.
 /// Its reads go by MCP again once its own answer says that the interface is
 /// gone, and not before: until then they stop. What a person is to know comes
-/// back.
+/// back. `project` is that of `machines`, for what a person is told to run.
 pub async fn moved_back<B: Backend>(
     l: &Layout,
     machines: &(impl Machines + Sync),
+    project: Option<&str>,
     backend: &B,
     factory: &str,
 ) -> Result<Vec<String>, String> {
@@ -46,7 +47,7 @@ pub async fn moved_back<B: Backend>(
                 )),
             }
             let left = [(factory.to_owned(), true)];
-            said.extend(files::files_out(machines, &left, Instant::now));
+            said.extend(files::files_out(machines, project, &left, Instant::now));
         }
         Features::With => said.push(format!(
             "{factory} has not moved, and is read over HTTPS as before once its read server runs. \
@@ -174,17 +175,18 @@ pub async fn leave<R: Runner, B: Backend>(
             for (name, why) in remove_keys(backend, &asked, mark).await {
                 say(&format!(
                     "factory {name}: its keys to the read port may be left there: {why}. {}",
-                    ENDED_THERE
+                    ended_there(&mark.names())
                 ));
             }
         }
         None => say(&format!(
             "{}: this host has no machine id, by which it knows its keys at a factory, so those \
-             to the read ports are left there. {ENDED_THERE}",
-            asked.join(", ")
+             to the read ports are left there. {}. Those of a second host begin so too",
+            asked.join(", "),
+            ended_there("industry-")
         )),
     }
-    let files = files::files_out(machines, &left, Instant::now);
+    let files = files::files_out(machines, r.project(), &left, Instant::now);
     files.iter().for_each(|line| say(line));
     unit_away(r, l, READ_FORWARD, say)?;
     if has_workshop {
@@ -204,10 +206,15 @@ pub async fn leave<R: Runner, B: Backend>(
     Ok(())
 }
 
-/// How a person ends the keys that stay at a factory.
-const ENDED_THERE: &str = "No reader uses them any more, and each ends by itself within 90 days. \
-                           To end them now, as the factory's user: tehas read-key list, then tehas \
-                           read-key remove ID for each whose name begins with industry-";
+/// How a person ends the keys that stay at a factory, whose names begin with
+/// `names`.
+fn ended_there(names: &str) -> String {
+    format!(
+        "No reader uses them any more, and each ends by itself within 90 days. To end them now, \
+         as the factory's user: tehas read-key list, then tehas read-key remove ID for each whose \
+         name begins with {names}"
+    )
+}
 
 /// Stops and disables the host's unit `unit` and removes its file. The file
 /// goes last, so a run that was cut off does it again.

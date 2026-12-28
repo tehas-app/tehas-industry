@@ -67,7 +67,7 @@ impl From<Unread> for Unasked {
 /// that made them. Industry removes the keys of its own mark that it does not
 /// hold, and no others: a second host leaves the first one's alone.
 pub(super) fn key_name(mark: &Mark, reader: Reader) -> String {
-    format!("industry-{}-{}", mark.as_str(), reader.word())
+    format!("{}{}", mark.names(), reader.word())
 }
 
 /// What a reader's key may read.
