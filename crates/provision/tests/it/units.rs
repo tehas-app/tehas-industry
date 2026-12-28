@@ -4,17 +4,20 @@
 use std::path::Path;
 
 use provision::layout::Layout;
-use provision::layout::{ADAPTER_TEMPLATE, ENABLE, INSTANCE_ONLY, read_forward_unit, units};
+use provision::layout::{
+    ADAPTER_TEMPLATE, ENABLE, INSTANCE_ONLY, READ_PASS, read_forward_unit, units,
+};
 
 fn all(millwright: bool) -> Vec<(String, String)> {
     let l = Layout::system();
     units(&l, &l.settings(), millwright.then_some(&[]))
 }
 
+/// All but the pass over the factories' reads, whose records are root's.
 #[test]
 fn every_service_runs_as_industry_with_incus_admin() {
     for (name, text) in all(true) {
-        if name.ends_with(".service") {
+        if name.ends_with(".service") && name != READ_PASS[1] {
             assert!(text.contains("\nUser=industry\n"), "{name}");
             assert!(
                 text.contains("\nSupplementaryGroups=incus-admin\n"),
@@ -135,6 +138,36 @@ fn the_disk_guard_is_a_oneshot_turn_on_a_timer() {
     let timer = find("industry-disk.timer");
     assert!(timer.contains("\nOnUnitActiveSec=1min\n"), "{timer}");
     assert!(ENABLE.contains(&"industry-disk.timer"));
+}
+
+/// The pass over the factories' reads: a turn of root's, whose records it writes, every
+/// hour by a timer that no host starts by itself. It ends a hang of its own, long after
+/// what each factory is given.
+#[test]
+fn the_pass_over_the_reads_is_a_oneshot_of_roots_on_an_hourly_timer() {
+    let l = Layout::under(Path::new("/tmp/x"));
+    let units = units(&l, &l.settings(), None);
+    let find = |name: &str| {
+        let unit = units.iter().find(|(n, _)| n == name);
+        unit.unwrap_or_else(|| panic!("{name} is not written"))
+            .1
+            .clone()
+    };
+    let service = find(READ_PASS[1]);
+    for line in [
+        "Type=oneshot",
+        "User=root",
+        "ExecStart=/tmp/x/usr/local/bin/industry read pass",
+        "TimeoutStartSec=3h",
+    ] {
+        assert!(
+            service.contains(&format!("\n{line}\n")),
+            "{line}: {service}"
+        );
+    }
+    assert!(!service.contains("LoadCredential"), "{service}");
+    assert!(find(READ_PASS[0]).contains("\nOnUnitActiveSec=1h\n"));
+    assert!(READ_PASS.iter().all(|unit| !ENABLE.contains(unit)));
 }
 
 /// The archive job's units are templates, one instance per project: every

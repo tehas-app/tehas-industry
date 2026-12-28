@@ -1,0 +1,20 @@
+# One pass over the factories that are read over HTTPS: the record of each is
+# compared with the factory's own word and its read port, and its certificate
+# and its readers' keys are renewed when they are due. Then the list that
+# industry-read-forward.service reads is written. The records are root's, and it
+# reaches the machines through Incus. It holds no secret: the readers' keys go
+# from a factory to the workshop's container and are kept there alone. It can be
+# stopped at any point, and the next pass goes on. Each factory has a bound of
+# its own; the one here ends a pass that hangs all the same.
+[Unit]
+Description=industry: compare and renew what reads the factories over HTTPS
+After=incus.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=@BIN@/industry read pass
+TimeoutStartSec=3h
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
