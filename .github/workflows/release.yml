@@ -84,7 +84,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   proofs:
-    # The Kani proofs beside the code (std5 repository section 7,
+    # The Kani proofs beside the code (std4 repository section 7,
     # tehas-app/tehas-industry#2437): every `#[kani::proof]` harness, on
     # the tag's own commit, before anything is published. A release
     # candidate and a final are released only when every proof passed on
@@ -328,7 +328,7 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
       - name: the gate
         # An alpha runs the gate without the property tests at their larger
-        # numbers and the hop (std5 section 7, and the owner: the whole
+        # numbers and the hop (std4 section 7, and the owner: the whole
         # suite from the first beta on). A beta, a candidate and a final run
         # all of it.
         run: |
@@ -495,7 +495,7 @@ jobs:
     # `!cancelled()` GitHub puts its own success() in front, which a skipped
     # job does not meet, and no alpha or beta would ever be released; so the
     # results of the gate and the build are asked for by name. A failed or
-    # cancelled proof stops the release: std5 section 7 releases a candidate
+    # cancelled proof stops the release: std4 section 7 releases a candidate
     # and a final only when every proof passed on that exact commit.
     needs: [proofs, gate, build]
     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.build.result == 'success' && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}
