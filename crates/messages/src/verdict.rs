@@ -19,4 +19,16 @@ pub enum Why {
     ComesBack,
     /// The request came through as many factories as it may.
     LongChain,
+    /// Words of a private repository would stand on a public one.
+    PrivateToPublic,
+    /// An agent asks for work in another factory.
+    AgentsAsk,
+    /// A side is private, or was not read.
+    PrivateSide,
+    /// A side works on another repository than when the message was put, or
+    /// it was not known then which one that is.
+    OtherRepository,
+    /// It is a person's own message, and they did not press for this text, or
+    /// not for repositories that are read by these.
+    PressedOther,
 }

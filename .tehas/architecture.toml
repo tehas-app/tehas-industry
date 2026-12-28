@@ -482,6 +482,37 @@ max = 0
 why = "Added at 0 by the pull request that creates managers-store (tehas-app/tehas-factory#3438). Dev-dependencies count too; testing is the only one."
 
 [[check]]
+id = "message-tables"
+rule = "R1"
+what = "the messages' tables are named only by the crate that creates them, messages-store"
+pattern = '\bmessage_(puts|presses|requests|writes|limits|notices)\b'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/messages-store/**"]
+comment = "//"
+max = 0
+why = "Added at 0 by the pull request that creates messages-store (tehas-app/tehas-industry#660)."
+
+[[check]]
+id = "messages-store-inward"
+rule = "R8"
+what = "messages-store depends on the core alone: no settings, shared, other adapter or shell crate"
+pattern = '^\s*(settings|factory-api|wire|net|site|files|gate-client|mcp|model-client|gateway|millwright|workshop|workshop-sessions|workshop-auth|workshop-sync|industry|industry-loop|industry-host|provision|service-containers|messages-pass)\s*='
+files = ["crates/messages-store/Cargo.toml"]
+comment = "#"
+max = 0
+why = "Added at 0 by the pull request that creates messages-store (tehas-app/tehas-industry#660). Dev-dependencies count too; testing is the only one."
+
+[[check]]
+id = "messages-pass-inward"
+rule = "R8"
+what = "messages-pass depends on the core, its store and the seam to the ports: no settings, no factory's client and no shell crate"
+pattern = '^\s*(settings|factory-api|wire|net|site|files|gate-client|mcp|model-client|gateway|millwright|workshop|workshop-sessions|workshop-auth|workshop-sync|industry|industry-loop|industry-host|provision|service-containers)\s*='
+files = ["crates/messages-pass/Cargo.toml"]
+comment = "#"
+max = 0
+why = "Added at 0 by the pull request that creates messages-pass (tehas-app/tehas-industry#663). Dev-dependencies count too."
+
+[[check]]
 id = "pi-wire"
 rule = "R1"
 what = "pi's RPC records are read only in workshop_sessions::rpc"
@@ -580,7 +611,7 @@ why = "0 at tehas-app/tehas-factory#3438: the managers' rules join the core (wha
 id = "core-inward"
 rule = "R8"
 what = "the core's crates depend on no shell or adapter crate"
-pattern = '^\s*(settings|factory-api|wire|net|site|files|github-client|gate-client|mcp|model-client|millwright|workshop|workshop-sessions|workshop-auth|workshop-sync|industry|industry-loop|industry-host|provision|service-containers|managers-store)\s*='
+pattern = '^\s*(settings|factory-api|wire|net|site|files|github-client|gate-client|mcp|model-client|millwright|workshop|workshop-sessions|workshop-auth|workshop-sync|industry|industry-loop|industry-host|provision|service-containers|managers-store|messages-store|messages-pass)\s*='
 files = ["crates/decision/Cargo.toml", "crates/queue/Cargo.toml", "crates/messages/Cargo.toml", "crates/managers/Cargo.toml", "crates/ticket-text/Cargo.toml", "crates/sandbox/Cargo.toml"]
 comment = "#"
 max = 0

@@ -1,21 +1,21 @@
 //! Who and what a message can name. A name is a part of the industry, never
 //! a session: it stays the same when a session starts again.
 
-use queue::login::{is_login_or_bot, same_login};
+use queue::login::{is_login, is_login_or_bot, is_name};
 use tehas_ports::TicketKey;
 
 /// A message's id, as the store gave it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Id(pub u64);
 
-/// A factory's name in the settings. The settings own the rule for a name,
-/// so this holds the text it is given: the caller takes it from there.
+/// A factory's name in the settings, by their rule for a name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FactoryName(String);
 
 impl FactoryName {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self(name.into())
+    /// None for a text that the settings take for no name.
+    pub fn new(name: &str) -> Option<Self> {
+        is_name(name).then(|| Self(name.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -23,8 +23,12 @@ impl FactoryName {
     }
 }
 
-/// A person's login on the code host. Two are equal when they are one
-/// account, whatever their case.
+/// A login on the code host. Two are equal when they are the same name in any
+/// case. `acme` and `acme[bot]` are two accounts, a person's and an app's, so
+/// neither has the other's rights, although the rest of the industry folds
+/// them ([`queue::login::same_login`]). An app whose `[bot]` was left out
+/// looks like a person here: whoever makes a [`crate::Sender::Person`] or a
+/// [`crate::Press`] asks the code host for the kind of the account.
 #[derive(Clone, Debug)]
 pub struct Login(String);
 
@@ -37,11 +41,16 @@ impl Login {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether it is written as an app's.
+    pub(crate) fn is_app(&self) -> bool {
+        !is_login(&self.0)
+    }
 }
 
 impl PartialEq for Login {
     fn eq(&self, other: &Self) -> bool {
-        same_login(&self.0, &other.0)
+        self.0.eq_ignore_ascii_case(&other.0)
     }
 }
 

@@ -1,0 +1,21 @@
+[package]
+name = "messages-store"
+version = "0.1.0"
+description = "The messages' file: what was put, who pressed, the requests and each write to the code host, each change in one transaction"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+messages = { path = "../messages" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tehas-ports.workspace = true
+
+[dev-dependencies]
+testing = { path = "../testing" }
+
+[lints]
+workspace = true

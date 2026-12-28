@@ -3,7 +3,7 @@
 
 use tehas_ports::{CommitId, TagName, TicketKey, WebLink};
 
-use crate::{DoneWhen, FactoryName, Id, Seconds, TicketRef};
+use crate::{Asker, DoneWhen, FactoryName, Id, Item, Seconds, TicketRef};
 
 /// How far a request has come.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,10 +65,12 @@ pub struct Request {
     pub id: Id,
     /// The ticket that waits.
     pub asking: TicketRef,
+    pub asker: Asker,
     /// The asked factory.
     pub to: FactoryName,
     /// The issue filed there.
     pub issue: TicketKey,
+    pub item: Item,
     pub done: DoneWhen,
     /// The factories it came through, the first one first and the asking one
     /// last, as [`crate::chain`] gave them when it was put.
@@ -84,6 +86,8 @@ pub struct Request {
     pub followed: bool,
     /// Whether the operator was told that nothing changes.
     pub told: bool,
+    /// How many readings in a row were answered and still decided nothing.
+    pub unclear: u32,
 }
 
 impl Request {

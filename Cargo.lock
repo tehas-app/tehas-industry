@@ -1187,7 +1187,34 @@ version = "0.1.0"
 dependencies = [
  "queue",
  "redact",
+ "sha2",
  "tehas-ports",
+ "ticket-text",
+]
+
+[[package]]
+name = "messages-pass"
+version = "0.1.0"
+dependencies = [
+ "messages",
+ "messages-store",
+ "queue",
+ "rusqlite",
+ "tehas-ports",
+ "testing",
+ "ticket-text",
+]
+
+[[package]]
+name = "messages-store"
+version = "0.1.0"
+dependencies = [
+ "messages",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tehas-ports",
+ "testing",
 ]
 
 [[package]]

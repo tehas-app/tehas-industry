@@ -56,6 +56,17 @@ pub fn is_app_slug(s: &str) -> bool {
         && !s.contains("--")
 }
 
+/// A name that can be a DNS label: the project's name is its dashboard's
+/// (`<project>.<domain>`).
+pub fn is_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+}
+
 /// `owner/name` on GitHub, as industry's own settings name a repository.
 pub fn is_repo(s: &str) -> bool {
     let ok = |p: &str| {

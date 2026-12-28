@@ -3,12 +3,13 @@
 use std::num::NonZeroU64;
 
 use messages::{
-    Body, DoneWhen, FactoryName, Id, Key, Login, Put, Receiver, Request, Sender, State, TicketRef,
+    Asker, Body, DoneWhen, FactoryName, Id, Item, Key, Login, Put, Receiver, Request, Sender,
+    State, TicketRef,
 };
-use tehas_ports::TicketKey;
+use tehas_ports::{ProjectName, TicketKey};
 
 pub fn factory(name: &str) -> FactoryName {
-    FactoryName::new(name)
+    FactoryName::new(name).unwrap()
 }
 
 pub fn number(n: u64) -> TicketKey {
@@ -72,7 +73,7 @@ pub fn answer(by: Sender, asking: &TicketRef) -> Put {
             request: Id(1),
             text: "it is in the next release".into(),
         },
-        ..note(by, "", "")
+        ..note(by, "web", "")
     }
 }
 
@@ -83,13 +84,26 @@ pub fn keyed(put: Put, key: &str) -> Put {
     }
 }
 
+pub fn item(project: &str) -> Item {
+    Item {
+        project: ProjectName::new(project),
+        project_id: None,
+        id: None,
+    }
+}
+
 /// A request of `asking` that was filed as `filed`, through `through`.
 pub fn filed(id: u64, asking: &TicketRef, filed: &TicketRef, through: &[&str]) -> Request {
     Request {
         id: Id(id),
         asking: asking.clone(),
+        asker: Asker {
+            item: item("acme/web"),
+            seen: 0,
+        },
         to: filed.factory.clone(),
         issue: filed.ticket.clone(),
+        item: item("acme/port"),
         done: DoneWhen::Released,
         through: through.iter().map(|f| factory(f)).collect(),
         state: State::Sent,
@@ -97,5 +111,6 @@ pub fn filed(id: u64, asking: &TicketRef, filed: &TicketRef, through: &[&str]) -
         opened: 0,
         followed: false,
         told: false,
+        unclear: 0,
     }
 }

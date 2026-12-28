@@ -1,6 +1,9 @@
 //! The states of a request, one test for each way a reading moves it.
 
-use messages::{Asked, DoneWhen, Issue, Landed, QUIET, Reading, Request, State, Step, step};
+use messages::{
+    Asked, DoneWhen, Issue, Landed, QUIET, Reading, Request, State, Step, UNCLEAR, Unclear, stands,
+    step,
+};
 use tehas_ports::{CloseReason, CommitId, TagName, TicketState, WebLink};
 
 use crate::support::{filed, number, ticket};
@@ -71,6 +74,7 @@ fn reading(asked: Option<Asked>) -> Reading {
         waits: Some(true),
         asked,
         room: Some(None),
+        unclear: None,
     }
 }
 
@@ -139,6 +143,7 @@ fn readings() -> Vec<Reading> {
                         at,
                         waits: Some(waits),
                         asked: Some(asked.clone()),
+                        unclear: None,
                         room: Some(room.clone()),
                     });
                 }
@@ -463,14 +468,17 @@ fn a_ticket_that_waits_no_more_withdraws_its_request() {
 }
 
 #[test]
-fn a_read_that_fails_changes_nothing() {
+fn a_read_that_fails_changes_nothing_and_is_told_once_after_the_quiet_days() {
     for request in requests() {
         for at in [AT, QUIET, i64::MAX] {
             let failed = Reading {
                 at,
                 ..reading(None)
             };
-            assert_eq!(step(&request, &failed), None, "{request:?}");
+            let long = at.saturating_sub(request.since) >= QUIET;
+            let tell = long && !request.told && !request.state.ended();
+            let want = tell.then_some(Step::Tell);
+            assert_eq!(step(&request, &failed), want, "{request:?}");
         }
     }
 }
@@ -580,7 +588,7 @@ fn no_state_holds_a_request_back() {
 }
 
 /// Over every request and reading: with one part not read, a request makes
-/// the step that the whole reading makes, or none.
+/// the step that the whole reading makes, or none, or tells a person.
 #[test]
 fn a_part_not_read_changes_nothing() {
     for request in requests() {
@@ -589,7 +597,7 @@ fn a_part_not_read_changes_nothing() {
             for read in with_a_part_unread(&full) {
                 let got = step(&request, &read);
                 assert!(
-                    got.is_none() || got == whole,
+                    matches!(got, None | Some(Step::Tell)) || got == whole,
                     "{request:?} {read:?}: {got:?}, and the whole {whole:?}"
                 );
             }
@@ -605,7 +613,11 @@ fn no_request_ends_on_an_issue_whose_opening_was_not_read() {
         for mut read in readings() {
             if let Some(Asked::Issue(issue)) = &mut read.asked {
                 issue.opened = None;
-                assert_eq!(step(&request, &read), None, "{request:?} {read:?}");
+                let got = step(&request, &read);
+                assert!(
+                    matches!(got, None | Some(Step::Tell)),
+                    "{request:?} {read:?}: {got:?}"
+                );
             }
         }
     }
@@ -635,4 +647,116 @@ fn what_landed_for_one_issue_is_not_the_next_ones() {
         ..closed(CloseReason::Done)
     });
     assert_eq!(step(&request, &next), to(answered(None)));
+}
+
+/// A reading that decides nothing though the site answered.
+fn undecided() -> Reading {
+    Reading {
+        unclear: Some(Unclear::IssueNotShown),
+        ..reading(None)
+    }
+}
+
+#[test]
+fn a_person_is_told_after_so_many_readings_and_once() {
+    assert_eq!(UNCLEAR, 30);
+    let ask = Some(Step::Ask(Unclear::IssueNotShown));
+    for state in open_states() {
+        for (before, want) in [
+            (0, Some(Step::Count)),
+            (UNCLEAR - 2, Some(Step::Count)),
+            (UNCLEAR - 1, ask.clone()),
+            (UNCLEAR, None),
+        ] {
+            let now = Request {
+                unclear: before,
+                ..at(state.clone())
+            };
+            assert_eq!(step(&now, &undecided()), want, "{state:?} {before}");
+            let Some(step) = want else { continue };
+            // It moves in nothing but the count.
+            let counted = Request {
+                unclear: before + 1,
+                ..now.clone()
+            };
+            assert_eq!(now.after(step, &undecided()), counted);
+        }
+    }
+}
+
+#[test]
+fn a_site_that_could_not_be_asked_neither_counts_nor_clears() {
+    for unclear in [0, 5, UNCLEAR] {
+        let now = Request {
+            unclear,
+            ..at(State::Sent)
+        };
+        assert_eq!(step(&now, &reading(None)), None);
+    }
+}
+
+#[test]
+fn a_reading_that_decides_starts_the_count_anew() {
+    // It says the same state as before, so there is nothing else to do.
+    let now = Request {
+        unclear: 5,
+        ..at(State::Sent)
+    };
+    let read = read(issue());
+    assert_eq!(step(&now, &read), Some(Step::Clear));
+    let after = now.after(Step::Clear, &read);
+    assert_eq!(after, at(State::Sent));
+    assert_eq!(step(&after, &read), None);
+}
+
+#[test]
+fn a_request_that_is_over_asks_nobody() {
+    for state in states().into_iter().filter(State::ended) {
+        assert_eq!(step(&at(state), &undecided()), None);
+    }
+}
+
+/// Being told of the silence is no reading that decided something.
+#[test]
+fn a_silence_that_is_told_keeps_the_count() {
+    let silent = Reading {
+        at: QUIET,
+        ..reading(None)
+    };
+    let counted = Request {
+        unclear: 7,
+        since: 0,
+        ..at(State::Sent)
+    };
+    assert_eq!(step(&counted, &silent), Some(Step::Tell));
+    let after = counted.after(Step::Tell, &silent);
+    assert_eq!((after.unclear, after.told, after.since), (7, true, 0));
+}
+
+/// Before anything is said of a request: what is kept of it is so by the
+/// reading, and what cannot be told is not taken as so.
+#[test]
+fn a_request_stands_only_by_what_was_read() {
+    let mut told = [0; 3];
+    for request in requests() {
+        for read in readings() {
+            let got = stands(&request, &read);
+            let next = step(&request, &read);
+            match got {
+                Some(true) => {
+                    told[0] += 1;
+                    let stays = !matches!(next, Some(Step::To(_) | Step::Follow(_)));
+                    assert!(stays, "{request:?} {read:?}");
+                }
+                Some(false) => {
+                    told[1] += 1;
+                    let moves = matches!(next, Some(Step::To(_) | Step::Follow(_)));
+                    assert!(moves, "{request:?} {read:?}");
+                }
+                None => told[2] += 1,
+            }
+        }
+        assert_eq!(stands(&request, &reading(None)), None);
+    }
+    assert!(told.iter().all(|n| *n > 0), "{told:?}");
 }
