@@ -1216,7 +1216,7 @@ fn a_real_caddy_passes_the_gateways_events_on_one_by_one() {
     };
     let mut through = call_through(&real);
     // Caddy 2.6.2 may cut a call with a body whose streamed answer begins at
-    // once. A model begins later than this.
+    // once. Whether a model ever begins this soon is not measured.
     std::thread::sleep(std::time::Duration::from_millis(100));
     let mut send = |text: &str| through.gateway.write_all(text.as_bytes()).unwrap();
     send(
