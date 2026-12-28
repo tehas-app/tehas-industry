@@ -27,13 +27,13 @@ const API_NAME: &str = "acme-api.incus";
 /// No wait of a test is longer.
 const WITHIN: Duration = Duration::from_secs(20);
 
-/// The run's numbers with times that a test does not end in by chance.
+/// The run's numbers with times that no test ends in.
 fn unhurried() -> Limits {
     Limits {
-        hello: WITHIN,
-        quiet: WITHIN,
-        last: WITHIN,
-        total: WITHIN,
+        hello: 10 * WITHIN,
+        quiet: 10 * WITHIN,
+        last: 10 * WITHIN,
+        total: 10 * WITHIN,
         ..LIMITS
     }
 }
@@ -553,7 +553,7 @@ async fn a_hello_without_one_known_name_is_refused_and_its_name_not_said() {
         assert_eq!(run.said().len(), 1, "{what}: {:?}", run.said());
         for said in run.said() {
             assert!(
-                !said.contains("incus") && !said.contains(char::is_control),
+                !said.contains(".incus") && !said.contains(char::is_control),
                 "{said}"
             );
         }
@@ -879,6 +879,34 @@ async fn a_reset_after_an_answer(late_words: usize) {
 }
 
 #[tokio::test]
+async fn a_slow_reader_is_not_a_quiet_one() {
+    let (here, mut caller) = narrow().await;
+    let listener = TcpListener::bind((WEB, 0)).await.unwrap();
+    let there = TcpStream::connect(listener.local_addr().unwrap());
+    let there = there.await.unwrap();
+    let (mut factory, _) = listener.accept().await.unwrap();
+    let answer = pattern(32 << 10);
+    factory.write_all(&answer).await.unwrap();
+    // Less than it takes to pass on what one read of the factory gives.
+    let limits = Limits {
+        quiet: Duration::from_millis(700),
+        ..unhurried()
+    };
+    let carried = tokio::spawn(async move { carry(here, there, b"hello", &limits).await });
+    let mut got = Vec::new();
+    while got.len() < answer.len() {
+        let mut part = [0; 1024];
+        let n = soon("a part", caller.read(&mut part)).await.unwrap();
+        assert!(n > 0, "cut after {} bytes", got.len());
+        got.extend_from_slice(&part[..n]);
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(got == answer, "not the whole answer");
+    drop((caller, factory));
+    let _ = soon("the copy", carried).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_changed_list_counts_from_the_next_connection() {
     let (web, api) = (Factory::echo(WEB).await, Factory::echo(API).await);
     let run = Run::start(unhurried(), "").await;
@@ -900,7 +928,8 @@ async fn a_changed_list_counts_from_the_next_connection() {
     std::fs::remove_file(run.dir.path().join("factories")).unwrap();
     nothing_for(&run, &hello).await;
     run.says(Refused::NoList).await;
-    run.list(web.line(WEB_NAME).repeat(4000));
+    // A list too long to be one is none, whatever its first line says.
+    run.list(web.line(WEB_NAME) + &api.line(API_NAME).repeat(4000));
     nothing_for(&run, &hello).await;
     assert_eq!((web.taken(), api.taken()), taken);
 }

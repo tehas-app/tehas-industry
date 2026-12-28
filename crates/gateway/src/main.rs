@@ -148,7 +148,16 @@ fn given(dir: &Path, s: &settings::Settings) -> Result<BTreeMap<String, String>,
 async fn main() -> ExitCode {
     let mut words = std::env::args().skip(1);
     if words.next().as_deref() == Some("read-forward") {
-        return read_forward::run(words).await;
+        return match read_forward::run(words).await {
+            read_forward::Stopped::Words(why) => {
+                eprintln!("{why}\n{USAGE}");
+                ExitCode::from(64)
+            }
+            read_forward::Stopped::Listen(why) => {
+                eprintln!("{why}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let Some(source) = args() else {
         eprintln!("{USAGE}");

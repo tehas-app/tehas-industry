@@ -22,7 +22,6 @@ use std::mem::{Discriminant, discriminant};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::pin::pin;
-use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -170,14 +169,20 @@ impl fmt::Display for Refused {
     }
 }
 
-/// `industry-gateway read-forward`, with the `words` after it.
-pub async fn run(words: impl Iterator<Item = String>) -> ExitCode {
+/// Why a start came to nothing.
+pub enum Stopped {
+    /// Its words are not right.
+    Words(String),
+    /// The address cannot be listened on.
+    Listen(String),
+}
+
+/// `industry-gateway read-forward`, with the `words` after it. It comes back
+/// only when it could not start.
+pub async fn run(words: impl Iterator<Item = String>) -> Stopped {
     let setup = match Setup::of(words) {
         Ok(setup) => setup,
-        Err(why) => {
-            eprintln!("{NAME}: {why}\n{}", super::USAGE);
-            return ExitCode::from(64);
-        }
+        Err(why) => return Stopped::Words(format!("{NAME}: {why}")),
     };
     let bound = TcpListener::bind(setup.listen).await;
     match bound.and_then(|l| l.local_addr().map(|at| (l, at))) {
@@ -187,10 +192,7 @@ pub async fn run(words: impl Iterator<Item = String>) -> ExitCode {
                 .serve(listener)
                 .await
         }
-        Err(e) => {
-            eprintln!("{NAME}: cannot listen on {}: {e}", setup.listen);
-            ExitCode::FAILURE
-        }
+        Err(e) => Stopped::Listen(format!("{NAME}: cannot listen on {}: {e}", setup.listen)),
     }
 }
 
