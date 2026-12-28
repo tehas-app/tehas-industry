@@ -3,8 +3,11 @@
 # and the workspace's tests. An ordinary pull request gets the light check,
 # scripts/verify.sh --changed: the tests of the packages its change touches
 # and of what depends on them, stopping at the first failure. A batch's pull
-# request (a head branch under train/) and every push get the whole gate,
-# and release.yml runs it again before it builds a release. The one secret
+# request (a head branch train/..., choo-choore-... or epic-express-...) and
+# every push get the whole gate, and release.yml runs it again before it
+# builds a release. The whole gate has two jobs: `hops` runs the upgrades from
+# the released versions, which need a sandbox that the org's runners do not
+# have, and `verify` runs all the rest. The one secret
 # it may use is GENERIC_NAMES, the private list of names for
 # scripts/check-generic.sh; a run without it checks addresses only and says
 # so. The tests run a script in Node, which a step here installs. The last
@@ -135,10 +138,12 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           INDUSTRY_VERIFY_BASE: origin/${{ github.base_ref }}
         run: |
+          # The whole gate leaves the hops to the job of that name, which runs
+          # for the same events (crates/testing/tests/it/workflows.rs).
           case "$EVENT:$HEAD_REF" in
-            pull_request:train/*) scripts/verify.sh ;;
+            pull_request:train/* | pull_request:choo-choore-* | pull_request:epic-express-*) INDUSTRY_HOPS_JOB=hops scripts/verify.sh ;;
             pull_request:*) scripts/verify.sh --changed ;;
-            *) scripts/verify.sh ;;
+            *) INDUSTRY_HOPS_JOB=hops scripts/verify.sh ;;
           esac
       - name: remove the names list
         if: always()
@@ -228,3 +233,46 @@ jobs:
             exit 1
           fi
           echo "::warning::the oracle, disabled and so not failing the job: $counted. $way"
+  hops:
+    # The upgrades from 2.0, 2.1 and 2.2 to this tree (cargo xtask hop), for
+    # each run that has the whole gate. A GitHub-hosted machine of its own, gone
+    # after the job: there bubblewrap can be installed.
+    if: (github.event.action != 'labeled' || github.event.label.name == 'express-lane') && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'push' || startsWith(github.head_ref, 'train/') || startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: the commit is the one the run is of
+        run: |
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA" >&2; exit 1; }
+      - name: bubblewrap, and a sandbox that starts
+        run: |
+          # The image lets no plain user make a namespace. This machine is the
+          # job's own and goes with it, so it is let here.
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --version
+          test "$(bwrap --unshare-all --ro-bind / / --proc /proc --dev /dev --tmpfs /run sh -c 'echo a sandbox starts')" = "a sandbox starts"
+      - name: rust at the pinned version
+        run: |
+          # rustup at the version and hash vendor/tehas/host/versions.env
+          # names, and the Rust of rust-toolchain.toml, in homes of the job's
+          # own.
+          . vendor/tehas/host/versions.env
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$rust"
+          { echo "RUSTUP_HOME=$RUSTUP_HOME"; echo "CARGO_HOME=$CARGO_HOME"; } >>"$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
+      - name: every hop, none left out
+        env:
+          # A hop that finds no sandbox fails, and is not passed over.
+          MW_REQUIRE_SANDBOX: 1
+        run: cargo run -q -p xtask --locked -- hop

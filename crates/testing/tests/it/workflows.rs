@@ -55,18 +55,34 @@ const OWN: [&str; 9] = [
 ];
 
 /// The jobs of a release.
-const JOBS: [&str; 4] = ["proofs", "gate", "build", "release"];
+const JOBS: [&str; 5] = ["proofs", "gate", "build", "release", HOPS];
 
 /// The actions of a release, each at one commit, and what each job uses.
 const CHECKOUT: &str = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803";
 const UPLOAD: &str = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
 const DOWNLOAD: &str = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
-const USES: [&[&str]; 4] = [
+const USES: [&[&str]; 5] = [
     &[CHECKOUT],
     &[CHECKOUT],
     &[CHECKOUT, UPLOAD],
     &[CHECKOUT, DOWNLOAD],
+    &[CHECKOUT],
 ];
+
+/// The job that runs the hops from the released versions, in verify.yml and in
+/// release.yml. scripts/verify.sh leaves them to it where a workflow names it.
+const HOPS: &str = "hops";
+
+/// Its steps after the checkout, by name and in their order.
+const HOPS_STEPS: [&str; 4] = [
+    COMMIT,
+    "bubblewrap, and a sandbox that starts",
+    "rust at the pinned version",
+    "every hop, none left out",
+];
+
+/// How the branch of a batch's pull request begins: it gets the whole gate.
+const BATCHES: [&str; 3] = ["train/", "choo-choore-", "epic-express-"];
 
 /// The steps of the job that builds, by name and in their order.
 const BUILDS: [&str; 10] = [
@@ -110,7 +126,7 @@ const SIGN: &str = "sign, and check each signature with the key in the tree";
 
 /// The sum of the head of a release and of each part of each of its jobs, their
 /// comments too.
-const KEPT: [(&str, &str); 42] = [
+const KEPT: [(&str, &str); 48] = [
     (
         "before the jobs",
         "9a31b29b297b9ac33393b3bbc9c4843ce64635403f0bb2b18224ea310c43ec40",
@@ -169,7 +185,7 @@ const KEPT: [(&str, &str); 42] = [
     ),
     (
         "gate: the gate",
-        "0c91e2ecf1b0517ce1cbf152bf09c85a8f9cd9d046b1bb5f75a403d977b81069",
+        "386b783594676d5b1f0d673958b697e084bff602efb4bc49d7fd432b87294031",
     ),
     (
         "gate: minisign at the pinned version",
@@ -229,7 +245,7 @@ const KEPT: [(&str, &str); 42] = [
     ),
     (
         "release: before its steps",
-        "aafe19b98c13bbc61b0b7164e23fe78f14cab97a226c152449ad4d828e6eef0b",
+        "8ed1d3988152b1ed6e559209f74244c86e368384403058b610ccdb8adb8e6354",
     ),
     (
         "release: uses: actions/checkout",
@@ -278,6 +294,30 @@ const KEPT: [(&str, &str); 42] = [
     (
         "release: publish the release",
         "795e46d7f0d401e03d6843068c6045eaf9e544365cd8c58f4978c2cbd0011803",
+    ),
+    (
+        "hops: before its steps",
+        "81c5c988edb9dd018858a68fc204897cc74087bb37557ce951a6dab787a4b4e6",
+    ),
+    (
+        "hops: uses: actions/checkout",
+        "980576152c6a374a458e9ada2c80fa6cdfc438981c1d0380dbc13ff135cdc62e",
+    ),
+    (
+        "hops: the commit is the one the run is of",
+        "8ada106531bc3ef264529950c61beeadb534751072f2c30e9f5130c8207f9f89",
+    ),
+    (
+        "hops: bubblewrap, and a sandbox that starts",
+        "221cf2d6715ad9888ec540e237916889bd3733ad6a8c52081796b6d43fba7040",
+    ),
+    (
+        "hops: rust at the pinned version",
+        "ff41c65d0c56000d279f9add157326e498a172c4395f5a3f84802adfc5e4d6c6",
+    ),
+    (
+        "hops: every hop, none left out",
+        "301e38f0bdc33ea0ea7992fa3b3babfc722a61c151736e273bc7e8c95b2c059d",
     ),
 ];
 
@@ -741,7 +781,7 @@ fn the_gate_of_a_release_runs_every_check_and_nothing_goes_on_past_a_failure() {
             "        run: |",
             "          case $TAG in",
             "            *-alpha.*) scripts/verify.sh --alpha ;;",
-            "            *) scripts/verify.sh ;;",
+            "            *) INDUSTRY_HOPS_JOB=hops scripts/verify.sh ;;",
             "          esac",
         ]
     );
@@ -759,6 +799,72 @@ fn the_gate_of_a_release_runs_every_check_and_nothing_goes_on_past_a_failure() {
         "cargo update -p tehas-interface-pages --dry-run\n\
          echo \"INDUSTRY_TEST_PIN=1\" >> \"$GITHUB_ENV\"\n"
     );
+}
+
+/// The hops run in a job of their own wherever scripts/verify.sh is told that they
+/// do: for the same events, on a machine where a sandbox starts, all of them, and
+/// none passed over.
+#[test]
+fn the_hops_run_in_the_job_that_the_gate_leaves_them_to() {
+    let (verify, release) = (read("verify.yml"), read("release.yml"));
+    let of = |flow: &Workflow| {
+        let mut jobs = flow.jobs.iter().filter(|j| j.name == HOPS);
+        let job = jobs.next().unwrap_or_else(|| panic!("{}", flow.file));
+        assert_eq!(job.says("runs-on"), Some(HOSTED), "{}", job.at);
+        assert_eq!(job.named(), HOPS_STEPS, "{}", job.at);
+        assert_eq!(
+            job.step(HOPS_STEPS[3])[1..],
+            [
+                "        env:",
+                "          MW_REQUIRE_SANDBOX: 1",
+                "        run: cargo run -q -p xtask --locked -- hop",
+            ],
+            "{}",
+            job.at
+        );
+        for line in &job.lines {
+            assert!(!line.contains("|| true"), "{}: {line}", job.at);
+            assert!(!line.contains("continue-on-error"), "{}: {line}", job.at);
+        }
+        let steps = job.steps().concat();
+        let steps: Vec<String> = steps.into_iter().map(str::to_owned).collect();
+        (job.says("if").map(str::to_owned), steps)
+    };
+    let ((when, here), (always, there)) = (of(&verify), of(&release));
+    assert_eq!(here, there, "the job is the same in both");
+    assert_eq!(always, None, "the hops run for every tag");
+    let begins = BATCHES.map(|b| format!("startsWith(github.head_ref, '{b}')"));
+    let whole = format!(
+        "{} && (github.event_name == 'push' || {})",
+        VERIFY_IF,
+        begins.join(" || ")
+    );
+    assert_eq!(when.as_deref(), Some(&whole[..]), "verify.yml, {HOPS}");
+    let batches = BATCHES.map(|b| format!("pull_request:{b}*")).join(" | ");
+    assert_eq!(
+        verify.jobs[0].script("scripts/verify.sh"),
+        format!(
+            "case \"$EVENT:$HEAD_REF\" in\n  \
+             {batches}) INDUSTRY_HOPS_JOB={HOPS} scripts/verify.sh ;;\n  \
+             pull_request:*) scripts/verify.sh --changed ;;\n  \
+             *) INDUSTRY_HOPS_JOB={HOPS} scripts/verify.sh ;;\n\
+             esac\n"
+        )
+    );
+    // Nobody else says that a job has them.
+    for flow in every_workflow() {
+        let said = flow
+            .whole
+            .iter()
+            .chain(flow.jobs.iter().flat_map(|j| &j.lines));
+        let said = said.filter(|l| l.contains("INDUSTRY_HOPS_JOB")).count();
+        let known = match &flow.file[..] {
+            "verify.yml" => 2,
+            "release.yml" => 1,
+            _ => 0,
+        };
+        assert_eq!(said, known, "{}", flow.file);
+    }
 }
 
 /// The names list is gone before the packages of the oracle run.
@@ -838,11 +944,12 @@ fn every_job_of_a_release_works_on_the_tagged_commit() {
     for line in [lines[0], lines[2]] {
         assert!(line.ends_with(" >&2; exit 1; }"), "{line}");
     }
-    let first: [&[&str]; 4] = [
+    let first: [&[&str]; 5] = [
         &[COMMIT],
         &[PLACE, COMMIT, tag],
         &[COMMIT, tag],
         &[PLACE, COMMIT, tag],
+        &[COMMIT],
     ];
     for (job, first) in flow.jobs.iter().zip(first) {
         assert_eq!(job.named()[..first.len()], *first, "{}", job.at);
