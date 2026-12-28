@@ -13,6 +13,8 @@ publish.workspace = true
 # The check of JSON against a schema in api/.
 schema = ["dep:regex", "dep:serde_json"]
 fakes = ["dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:serde_json", "dep:tokio"]
+# A factory's read interface over TLS, for those who read one.
+read = ["fakes", "dep:rustls", "dep:tokio-rustls"]
 
 [dependencies]
 # A terminal of a test's own ([`terminal`]).
@@ -22,8 +24,10 @@ http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
 
 [lints]
 workspace = true

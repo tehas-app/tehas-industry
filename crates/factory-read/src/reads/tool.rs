@@ -15,9 +15,12 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 
 use super::ReadError;
-use crate::answers::damaged;
+use crate::answers::{damaged, no_more};
 use crate::pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};
 use crate::refusal::soft;
+
+/// How `factory_events` begins to say that it does not take the marker.
+const MARKER_REFUSED: &str = "factory_events: after ";
 
 /// One factory's MCP server.
 pub struct Tool(Client);
@@ -108,7 +111,14 @@ impl Tool {
     }
 
     pub(super) async fn events(&self, after: Option<&str>) -> Result<EventsPage, ReadError> {
-        let page: ToolEvents = self.0.events_as(after).await?;
+        // The tool has no word for it but its sentence on the argument.
+        let refuses = |e: McpError| match e {
+            McpError::Failed(why) if after.is_some() && why.starts_with(MARKER_REFUSED) => {
+                ReadError::Marker
+            }
+            e => e.into(),
+        };
+        let page: ToolEvents = self.0.events_as(after).await.map_err(refuses)?;
         Ok(EventsPage {
             events: page.events,
             more: page.more.unwrap_or(false),
@@ -117,7 +127,12 @@ impl Tool {
     }
 
     pub(super) async fn decisions(&self, limit: u32) -> Result<Decisions, ReadError> {
-        Ok(self.0.decisions(limit).await?)
+        let text = self.0.decisions_text(limit).await?;
+        let unread = |e: serde_json::Error| McpError::Unreadable(format!("factory_decisions: {e}"));
+        let read: Decisions = serde_json::from_str(&text).map_err(unread)?;
+        let given: ToolDecisions = serde_json::from_str(&text).map_err(unread)?;
+        no_more(given.decisions.len(), limit)?;
+        Ok(read)
     }
 
     pub(super) async fn decisions_line(&self, limit: u32) -> Result<String, ReadError> {
@@ -176,6 +191,12 @@ impl Tool {
     pub(super) async fn call(&self, tool: &str, args: &ToolArgs) -> Result<String, ReadError> {
         Ok(self.0.call_text(tool, args).await?)
     }
+}
+
+/// How many decisions an answer of the tool has.
+#[derive(Deserialize)]
+struct ToolDecisions {
+    decisions: Vec<IgnoredAny>,
 }
 
 /// Whether an answer of the tool has a list of cycles.

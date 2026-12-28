@@ -7,12 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use factory_read::{Record, RecordError, Writing};
 use provision::layout::{release_is_new, top_folder};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -568,6 +570,34 @@ impl Host {
         browser
     }
 
+    /// What this tree's workshop is told of how each factory is read, once the
+    /// host has it on record as an upgrade does. A release has no word for it.
+    fn read_by(&self, p: &Programs) -> Result<Vec<OsString>, String> {
+        if p.interface.is_none() {
+            return Ok(Vec::new());
+        }
+        let [records, keys] = ["records", "keys"].map(|d| self.dir.join("read").join(d));
+        for d in [&records, &keys] {
+            std::fs::create_dir_all(d)
+                .and_then(|()| std::fs::set_permissions(d, PermissionsExt::from_mode(0o755)))
+                .map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        for f in &self.factories {
+            let held = Writing::take_now(&records, f).map_err(|e| format!("{f}: {e}"))?;
+            match Record::first_mcp(&held, chrono::Utc::now()) {
+                Ok(()) | Err(RecordError::Stands) => {}
+                Err(e) => return Err(format!("{f}: {e}")),
+            }
+        }
+        let told = [
+            "--read-records".into(),
+            records.into(),
+            "--read-keys".into(),
+            keys.into(),
+        ];
+        Ok(told.into())
+    }
+
     /// The process of [`Host::serve_with`], just started, with the sockets of
     /// `units` where the workshop is handed any, and the folder in which each
     /// factory's stand-in pi has its log.
@@ -610,6 +640,7 @@ impl Host {
             .arg(at("secrets"))
             .arg("--pi")
             .arg(at("bin/pi"))
+            .args(self.read_by(p)?)
             .args(more)
             .stdout(Stdio::null())
             .stderr(Stdio::piped());

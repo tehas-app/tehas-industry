@@ -726,12 +726,12 @@ async fn each_read_asks_its_own_address() {
     assert_eq!(
         asked,
         [
-            "/v1/events?after=1.0.a",
+            "/v1/events?after=1.0.a&limit=100",
             "/v1/runs?issue=7&kind=work&outcome=a%20b%26c%3D%C3%A9&limit=10&before=work-7-1",
             &format!("{log}?offset=40&bytes=1048576"),
             "/v1/decisions?limit=200",
             "/v1/decisions?limit=200",
-            "/v1/events",
+            "/v1/events?limit=100",
             "/v1/issues/7/stop",
             "/v1/runs",
             "/v1/runs",

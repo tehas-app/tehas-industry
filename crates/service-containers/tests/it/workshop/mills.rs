@@ -959,14 +959,36 @@ fn a_session_is_shown_the_record_of_its_own_factory_alone() {
         assert!(!unit.iter().any(|line| line.contains(other.factory)));
     }
     let whole = lines(&f, &format!("{UNITS}/industry-workshop.service"));
-    assert!(
-        !whole
-            .iter()
-            .any(|line| line.contains("/var/lib/industry-read"))
-    );
+    let of_records = |line: &&String| line.contains("/var/lib/industry-read");
+    let named: Vec<_> = whole.iter().filter(of_records).collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    let told: Vec<_> = words(&whole, "ExecStart=");
+    let after = |flag: &str| told[told.iter().position(|w| w == flag).unwrap() + 1].clone();
+    assert_eq!(after("--read-records"), at.as_str());
+    let keys = service_containers::read_keys_folder();
+    assert_eq!(after("--read-keys"), keys);
     let adapter = adapter(&f, MILLS[0].repository);
     let hidden = words(&adapter, "InaccessiblePaths=");
     assert!(hidden.contains(&"-/var/lib/industry-read".to_owned()));
+}
+
+/// A host of before has no record of how a factory is read, and one that is
+/// missing stops its reads. So each has its first, and the container is shown
+/// them, before the workshop that goes by them starts.
+#[test]
+fn the_records_are_there_before_the_workshop_starts() {
+    let w = rows_world();
+    let records = w.l.read_records();
+    assert!(!records.exists());
+    let f = with_users(first(&w));
+    f.fail(STARTS);
+    assert!(run(&f, &w).is_err());
+    for mill in &MILLS {
+        let record = factory_read::Record::read(&records, mill.factory, chrono::Utc::now());
+        assert_eq!(*record.unwrap().road(), factory_read::Road::Mcp);
+    }
+    let ran = f.ran();
+    assert!(position(&ran, "show workshop ") < position(&ran, STARTS));
 }
 
 /// Nothing that is written for a factory's sessions tells of another.

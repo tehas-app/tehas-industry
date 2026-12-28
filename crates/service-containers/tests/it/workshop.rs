@@ -3153,6 +3153,8 @@ fn the_unit_runs_serve_as_millwright() {
         serve.contains(
             "ExecStart=/usr/local/bin/industry-workshop serve --repo /var/lib/industry-workshop/settings \
              --state /var/lib/industry-workshop --secrets /var/lib/industry-workshop/secrets \
+             --read-records /var/lib/industry-read/records \
+             --read-keys /var/lib/industry-workshop/read-keys \
              --keys /var/lib/industry-workshop-keys --user millwright \
              --pi /usr/local/bin/pi --gate gate \
              --agent /run/industry-agent-{mill}.sock \
