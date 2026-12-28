@@ -31,7 +31,7 @@ use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout_at};
 
 /// From the first packet to the end of the handshake.
 const HANDSHAKE_TIME: Duration = Duration::from_secs(5);
@@ -41,8 +41,7 @@ const ANSWER_TIME: Duration = Duration::from_secs(20);
 /// before the first. The factory may take 5 s to know the key, 3 to come to the
 /// file and 58 to send the largest part.
 ///
-/// So a log read ends within 303 s: 70 for its place, three tries of 70 with
-/// [`END_TIME`] after each, and two waits of 10. Any other ends within 83.
+/// The wait for the first place is all that is not in [`Ask::whole`].
 const LOG_TIME: Duration = Duration::from_secs(70);
 /// The answer's status line and headers, and as much again for its trailers.
 const HEAD_MOST: usize = 16 << 10;
@@ -56,6 +55,11 @@ pub(crate) const ANSWER_MOST: usize = 8 << 20;
 const TAKEN_MOST: usize = ANSWER_MOST + (1 << 20);
 /// How often a busy factory is asked, the first time in it.
 const TRIES: u32 = 3;
+/// How often a read is tried again whose connection was refused, or closed
+/// before the first byte of an answer, and the wait before each. A factory, or
+/// what forwards to it, closes so when it has no place for a new caller.
+const AGAIN: u32 = 5;
+const AGAIN_WAIT: Duration = Duration::from_secs(1);
 /// The wait before the next try when the factory names none that reads.
 const WAIT: Duration = Duration::from_secs(5);
 /// The least and the most of a wait that the factory names.
@@ -111,6 +115,14 @@ impl Ask {
             Ask::Log => LOG_TIME,
         }
     }
+
+    /// All of a read, whichever of its tries were busy and which were closed:
+    /// what three busy ones take, each with [`END_TIME`] after it, and the two
+    /// waits between them. That is 83 s, and for a log 233 s, with up to 70 s
+    /// before them for its first place: 303 s.
+    fn whole(self) -> Duration {
+        (self.time() + END_TIME) * TRIES + WAIT_MOST * (TRIES - 1)
+    }
 }
 
 /// A refusal as the factory sent it. `Debug` shows the length of its body
@@ -135,8 +147,9 @@ impl fmt::Debug for Said {
 pub enum Failure {
     /// What was given cannot be used, and nothing was sent.
     Unusable(&'static str),
-    /// The connection was refused, or it closed before the answer's head was
-    /// whole. A factory that waits for a person's `tehas read confirm` keeps
+    /// The connection was refused, or closed before the first byte of an
+    /// answer, at each of [`AGAIN`] more tries; or it closed before the
+    /// answer's head was whole, which is not tried again. A factory that waits for a person's `tehas read confirm` keeps
     /// its port shut and is seen as this too. Where packets are dropped
     /// without a word the time runs out instead: [`Failure::TooSlow`].
     NotReached,
@@ -257,8 +270,9 @@ impl Client {
     }
 
     /// The answer at `path`, its query in it, read with `key`. A busy factory
-    /// is asked [`TRIES`] times. All of it ends in a bounded time, whatever
-    /// the other side does.
+    /// is asked [`TRIES`] times, and one whose connection fails before an answer
+    /// has begun [`AGAIN`] times more. Each try looks at the certificate anew.
+    /// All of it ends in a bounded time, whatever the other side does.
     ///
     /// The bytes are given as they came, also when there are none: whoever
     /// parses them refuses an empty body.
@@ -284,40 +298,60 @@ impl Client {
             host: self.host.clone(),
             key: bearer(key)?,
         };
-        let _place = match ask {
-            Ask::Facts => None,
-            Ask::Log => Some(
-                timeout(LOG_TIME, self.logs.acquire())
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .ok_or(Failure::Busy)?,
-            ),
+        let place = async |until: Instant| match ask {
+            Ask::Facts => Ok(None),
+            Ask::Log => match timeout_at(until, self.logs.acquire()).await {
+                Ok(Ok(place)) => Ok(Some(place)),
+                _ => Err(Failure::Busy),
+            },
         };
-        for tried in 1.. {
-            let until = Instant::now() + ask.time();
+        let mut held = place(Instant::now() + LOG_TIME).await?;
+        // The end of the last try, which END_TIME can follow.
+        let end = Instant::now() + ask.whole() - END_TIME;
+        let (mut busy, mut closed) = (0, 0);
+        loop {
+            let until = end.min(Instant::now() + ask.time());
             let room = AtomicUsize::new(TAKEN_MOST);
             let once = async {
-                let shown = timeout(HANDSHAKE_TIME, async {
+                let shake = end.min(Instant::now() + HANDSHAKE_TIME);
+                let shown = timeout_at(shake, async {
                     let stream = dial().await.map_err(|_| Failure::NotReached)?;
                     let stream = talk::Bounded::new(stream, &room);
                     tls::shake(&self.tls, &self.name, stream).await
                 });
-                let stream = shown.await.map_err(|_| Failure::TooSlow)??;
-                talk::ask(stream, &request, until).await
+                match shown.await.map_err(|_| Failure::TooSlow)? {
+                    Ok(stream) => talk::ask(stream, &request, until).await,
+                    // Nothing was asked yet, so no answer has begun.
+                    Err(Failure::NotReached) => Ok(talk::Heard::Nothing),
+                    Err(failure) => Err(failure),
+                }
             };
-            match once.await {
+            let (wait, last) = match once.await {
                 Ok(talk::Heard::Answer(body)) => return Ok(body),
                 Ok(talk::Heard::Refusal(failure)) => return Err(failure),
-                Err(_) if room.load(Ordering::Relaxed) == 0 => return Err(Failure::TooLarge),
-                Err(failure) => return Err(failure),
-                Ok(talk::Heard::Busy(_)) if tried == TRIES => break,
-                Ok(talk::Heard::Busy(wait)) => {
-                    sleep(wait.unwrap_or(WAIT).clamp(WAIT_LEAST, WAIT_MOST)).await;
+                Err(_) | Ok(talk::Heard::Nothing) if room.load(Ordering::Relaxed) == 0 => {
+                    return Err(Failure::TooLarge);
                 }
-            }
+                Err(failure) => return Err(failure),
+                Ok(talk::Heard::Busy(wait)) => {
+                    busy += 1;
+                    let wait = wait.unwrap_or(WAIT).clamp(WAIT_LEAST, WAIT_MOST);
+                    ((busy < TRIES).then_some(wait), Failure::Busy)
+                }
+                Ok(talk::Heard::Nothing) => {
+                    closed += 1;
+                    let wait = (closed <= AGAIN).then_some(AGAIN_WAIT);
+                    (wait, Failure::NotReached)
+                }
+            };
+            let Some(wait) = wait.filter(|wait| Instant::now() + *wait < end) else {
+                return Err(last);
+            };
+            // Another log read may have the place meanwhile.
+            drop(held.take());
+            sleep(wait).await;
+            held = place(end).await?;
         }
-        Err(Failure::Busy)
     }
 }
 

@@ -19,6 +19,7 @@ fn raw(text: &str) -> Vec<Say> {
 
 /// Asserts that each of `answers`, by its name, becomes `want`, on the one
 /// connection.
+/// Each of `answers`, which has begun or is whole, is asked for once.
 async fn each_is(want: Failure, answers: Vec<(&str, Vec<Say>)>) {
     for (what, say) in answers {
         let (got, server) = told(say).await;
@@ -178,12 +179,13 @@ async fn what_is_no_answer_of_the_interface_is_not_understood() {
 }
 
 #[tokio::test]
-async fn a_connection_closed_without_an_answer_is_not_reached() {
+async fn a_connection_closed_in_an_answers_head_is_not_reached() {
     each_is(
         Failure::NotReached,
         vec![
-            ("nothing", vec![]),
+            ("a byte", raw("H")),
             ("half a head", raw("HTTP/1.1 200 OK\nConte")),
+            ("early words", raw("HTTP/1.1 100 Continue\n\n")),
         ],
     )
     .await;

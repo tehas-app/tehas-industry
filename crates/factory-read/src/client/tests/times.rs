@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rustls::ServerConfig;
-use tokio::io::{DuplexStream, duplex};
+use tokio::io::{AsyncReadExt, DuplexStream, duplex};
 use tokio::time::Instant;
 
 use super::server::{Seen, serve};
@@ -243,4 +243,204 @@ async fn the_wait_for_a_log_read_ends() {
     assert_eq!(piped.read(Ask::Log).await, Err(Failure::Busy));
     assert_eq!(began.elapsed().as_secs(), 70);
     assert_eq!(piped.seen.connections(), 0);
+}
+
+/// How a connection of the tests fails before an answer has begun.
+#[derive(Clone, Copy, Debug)]
+enum Fails {
+    Refused,
+    Closed,
+    /// After the client's hello.
+    AfterHello,
+    /// After the whole request.
+    AfterRequest,
+}
+
+impl Piped {
+    /// A connection that fails as `fails` says.
+    async fn dial_failing(&self, fails: Fails) -> std::io::Result<DuplexStream> {
+        let (ours, mut theirs) = duplex(64 << 10);
+        match fails {
+            Fails::Refused => return Err(std::io::ErrorKind::ConnectionRefused.into()),
+            Fails::Closed => drop(theirs),
+            Fails::AfterHello => {
+                tokio::spawn(async move { theirs.read(&mut [0; 4096]).await });
+            }
+            Fails::AfterRequest => return self.dial_to(vec![]),
+        }
+        Ok(ours)
+    }
+
+    /// What a read gives whose first `failing` connections fail, the seconds
+    /// it takes, and its connections.
+    async fn read_after(
+        &self,
+        fails: Fails,
+        failing: usize,
+        ask: Ask,
+    ) -> (Result<bytes::Bytes, Failure>, u64, usize) {
+        let dialled = Cell::new(0);
+        let dial = async || {
+            dialled.set(dialled.get() + 1);
+            if dialled.get() <= failing {
+                self.dial_failing(fails).await
+            } else {
+                self.dial().await
+            }
+        };
+        let (key, began) = (key(), Instant::now());
+        let read = self.client.read_over(dial, &key, PATH, ask);
+        let got = tokio::time::timeout(86_400 * SECOND, read).await;
+        let took = began.elapsed().as_secs();
+        (got.expect("it never ended"), took, dialled.get())
+    }
+}
+
+const FAILS: [Fails; 4] = [
+    Fails::Refused,
+    Fails::Closed,
+    Fails::AfterHello,
+    Fails::AfterRequest,
+];
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_fails_before_an_answer_is_made_again() {
+    for fails in FAILS {
+        for ask in [Ask::Facts, Ask::Log] {
+            let piped = Piped::new(vec![Say::Bytes(answer("200 OK", b"{}"))]);
+            let (got, took, dialled) = piped.read_after(fails, 2, ask).await;
+            assert_eq!(got.as_deref(), Ok(&b"{}"[..]), "{fails:?}");
+            assert_eq!((took, dialled), (2, 3), "{fails:?}");
+        }
+    }
+}
+
+/// Five times more and no sixth, a second before each.
+#[tokio::test(start_paused = true)]
+async fn a_connection_is_made_again_five_times_at_most() {
+    for fails in FAILS {
+        let piped = Piped::new(vec![Say::Bytes(answer("200 OK", b"{}"))]);
+        let (got, took, dialled) = piped.read_after(fails, 5, Ask::Facts).await;
+        assert!(got.is_ok(), "{fails:?}: {got:?}");
+        assert_eq!((took, dialled), (5, 6), "{fails:?}");
+        let got = piped.read_after(fails, 6, Ask::Facts).await;
+        assert_eq!(got, (Err(Failure::NotReached), 5, 6), "{fails:?}");
+    }
+}
+
+/// Each new connection shows its certificate: one that is not pinned is sent
+/// nothing, and is not asked again.
+#[tokio::test(start_paused = true)]
+async fn a_try_again_looks_at_the_certificate_and_ends_at_a_wrong_one() {
+    let mut piped = Piped::new(vec![Say::Bytes(answer("200 OK", b"{}"))]);
+    piped.config = Arc::new(Pair::make().config());
+    let (got, took, dialled) = piped.read_after(Fails::Closed, 1, Ask::Facts).await;
+    let wrong = matches!(got, Err(Failure::NotThisFactory { .. }));
+    assert!(wrong, "{got:?}");
+    assert_eq!((took, dialled), (1, 2));
+    assert_eq!(piped.seen.requests(), "");
+}
+
+/// An answer that has begun, or time that ran out, is not asked for again.
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_has_begun_is_not_asked_for_again() {
+    let cut = |text: &str| vec![Say::Bytes(text.replace('\n', "\r\n").into_bytes())];
+    for (what, say, failure, took) in [
+        ("a byte", cut("H"), Failure::NotReached, 0),
+        (
+            "a body",
+            cut("HTTP/1.1 200 OK\nContent-Length: 9\n\n{"),
+            Failure::NotUnderstood,
+            0,
+        ),
+        ("silence", vec![Say::Hold], Failure::TooSlow, 20),
+    ] {
+        let got = timed(say, Ask::Facts).await;
+        assert_eq!(got, (Err(failure), took, 1), "{what}");
+    }
+}
+
+/// Busy tries and closed ones have a count of their own each, and one end:
+/// however slow each of them is, a read takes no longer than three busy tries.
+#[tokio::test(start_paused = true)]
+async fn busy_and_closed_tries_have_one_end() {
+    assert_eq!(Ask::Facts.whole(), 83 * SECOND);
+    assert_eq!(Ask::Log.whole(), 233 * SECOND);
+    let busy = |pause: Duration, wait: u32| {
+        let head = format!("503 Busy\nRetry-After: {wait}");
+        vec![
+            Say::Pause(pause),
+            Say::Bytes(answer(&head, b"{}")),
+            Say::Hold,
+        ]
+    };
+    let closed = |pause: Duration| vec![Say::Pause(pause)];
+    let half = SECOND / 2;
+    // The answers in their order, from the first again at the end.
+    let run = async |ask: Ask, says: Vec<Vec<Say>>| {
+        let piped = Piped::new(vec![]);
+        let dialled = Cell::new(0);
+        let dial = || {
+            let say = says[dialled.get() % says.len()].clone();
+            dialled.set(dialled.get() + 1);
+            std::future::ready(piped.dial_to(say))
+        };
+        let (key, began) = (key(), Instant::now());
+        let read = piped.client.read_over(dial, &key, PATH, ask);
+        let got = tokio::time::timeout(86_400 * SECOND, read).await;
+        (got.expect("it never ended"), began.elapsed(), dialled.get())
+    };
+
+    // Quick ones: both counts go to their end, 2 waits and 5.
+    let quick = vec![
+        closed(Duration::ZERO),
+        closed(Duration::ZERO),
+        busy(Duration::ZERO, 1),
+        closed(Duration::ZERO),
+    ];
+    let (got, _, dialled) = run(Ask::Facts, quick).await;
+    assert_eq!((got, dialled), (Err(Failure::NotReached), 8));
+
+    for (ask, last) in [(Ask::Facts, 20), (Ask::Log, 70)] {
+        let slow = last * SECOND - half;
+        for says in [
+            vec![closed(slow)],
+            vec![closed(slow), busy(slow, 10)],
+            vec![busy(slow, 10), closed(slow)],
+            vec![busy(slow, 10), busy(slow, 10), closed(slow)],
+        ] {
+            let (got, took, dialled) = run(ask, says).await;
+            assert!(got.is_err() && dialled < 6, "{dialled} tries");
+            let whole = ask.whole();
+            assert!(took <= whole, "{ask:?}: {took:?} of {whole:?}");
+            assert!(took + 12 * SECOND > whole, "{ask:?}: {took:?} alone");
+        }
+    }
+}
+
+/// A log read that waits for its next try has no place meanwhile, and takes
+/// one again for the try.
+#[tokio::test(start_paused = true)]
+async fn a_log_read_that_waits_holds_no_place() {
+    let head = "503 Busy\nRetry-After: 9";
+    for (what, say) in [
+        ("closed", vec![]),
+        ("busy", vec![Say::Bytes(answer(head, b"{}"))]),
+    ] {
+        let piped = Piped::new(say);
+        let seen = async {
+            tokio::time::sleep(SECOND / 2).await;
+            let free = piped.client.logs.available_permits();
+            assert_eq!(free, 2, "{what}: it holds a place while it waits");
+            // With no place to have, no further try is made.
+            let both = piped.client.logs.acquire_many(2).await.unwrap();
+            let before = piped.seen.connections();
+            tokio::time::sleep(30 * SECOND).await;
+            assert_eq!(piped.seen.connections(), before, "{what}: no place");
+            drop(both);
+        };
+        let (got, ()) = tokio::join!(piped.read(Ask::Log), seen);
+        assert!(got.is_err(), "{what}");
+        assert_eq!(piped.client.logs.available_permits(), 2, "{what}");
+    }
 }

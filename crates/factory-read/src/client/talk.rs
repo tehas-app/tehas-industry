@@ -33,6 +33,8 @@ pub(super) enum Heard {
     Answer(Bytes),
     /// It is [`Failure::Refused`] or [`Failure::Declined`].
     Refusal(Failure),
+    /// The connection ended before the first byte of an answer.
+    Nothing,
     /// It is busy, and when to ask again, if it says so in seconds.
     Busy(Option<Duration>),
 }
@@ -100,11 +102,15 @@ where
         .header(CONNECTION, "close")
         .body(Empty::<Bytes>::new())
         .map_err(|_| Failure::Unusable("the request"))?;
-    let (mut sender, conn) = http1::Builder::new()
+    // It counts what is heard, and bounds nothing: that is done below TLS.
+    let room = AtomicUsize::new(usize::MAX);
+    let http = http1::Builder::new()
         .max_buf_size(HEAD_MOST)
-        .handshake(TokioIo::new(stream))
-        .await
-        .map_err(|_| Failure::NotReached)?;
+        .handshake(TokioIo::new(Bounded::new(stream, &room)))
+        .await;
+    let Ok((mut sender, conn)) = http else {
+        return Ok(Heard::Nothing);
+    };
 
     let mut heard = std::pin::pin!(async {
         let answer = sender.send_request(request).await;
@@ -121,7 +127,12 @@ where
             }
         }
     });
-    let heard = heard.await.map_err(|_| Failure::TooSlow)??;
+    let heard = match heard.await.map_err(|_| Failure::TooSlow)? {
+        Err(Failure::NotReached) if room.load(Ordering::Relaxed) == usize::MAX => {
+            return Ok(Heard::Nothing);
+        }
+        heard => heard?,
+    };
 
     // The answer, or the refusal, is whole. A byte after it is a second one,
     // and then neither is taken. Silence spoils nothing.
