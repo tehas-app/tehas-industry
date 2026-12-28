@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use industry_host::HostRunner;
-use industry_host::Prompt;
+use industry_host::{NoAnswer, Prompt};
 use provision::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
@@ -486,25 +486,25 @@ pub struct Script {
 }
 
 impl Prompt for Script {
-    fn line(&mut self, question: &str, default: Option<&str>) -> Result<String, String> {
+    fn line(&mut self, question: &str, default: Option<&str>) -> Result<String, NoAnswer> {
         self.asked.push(question.to_owned());
         match self.lines.pop_front() {
             Some(a) if a.is_empty() => default
                 .map(str::to_owned)
-                .ok_or_else(|| "no answer".to_owned()),
+                .ok_or_else(|| NoAnswer::Empty(question.to_owned())),
             Some(a) => Ok(a),
-            None => Err(format!("needs an answer: {question}")),
+            None => Err(NoAnswer::Nobody(question.to_owned())),
         }
     }
 
-    fn hidden(&mut self, question: &str) -> Result<String, String> {
+    fn hidden(&mut self, question: &str) -> Result<String, NoAnswer> {
         self.asked_hidden.push(question.to_owned());
         self.hidden
             .pop_front()
-            .ok_or_else(|| format!("needs an answer: {question}"))
+            .ok_or_else(|| NoAnswer::Nobody(question.to_owned()))
     }
 
-    fn wait(&mut self, message: &str) -> Result<(), String> {
+    fn wait(&mut self, message: &str) -> Result<(), NoAnswer> {
         self.waits.push(message.to_owned());
         Ok(())
     }

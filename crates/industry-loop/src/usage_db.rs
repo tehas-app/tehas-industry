@@ -840,7 +840,7 @@ pub fn spending(
         .parent()
         .filter(|d| d.is_dir())
         .ok_or_else(|| format!("{}: no state directory there", records.display()))?;
-    let live = dir.join("live.json");
+    let live = dir.join(gateway::live::FILE);
     let text = match std::fs::read_to_string(&live) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -911,7 +911,7 @@ pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<An
     let mut store = Store::open(&dir.join("usage.db"))?;
     let reading = store.catch_up(records, MAX_READ_BYTES, now)?;
     let stored = store.stored(now, factory)?;
-    let live = std::fs::read_to_string(dir.join("live.json")).ok();
+    let live = std::fs::read_to_string(dir.join(gateway::live::FILE)).ok();
     Ok(usage::answer(
         now,
         usage::read_live(live.as_deref(), now),

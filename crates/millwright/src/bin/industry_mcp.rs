@@ -26,7 +26,7 @@ use std::time::Duration;
 use factory_api::mcp as answers;
 use mcp::chat::{self, Answer, Chat, ChatError};
 use mcp::{Client, FactoryTool, McpError, SessionsAsk, ToolArgs, verbs};
-use millwright::{Records, Store};
+use millwright::{NotRead, Records, Store};
 use net::now;
 use serde_json::Value;
 
@@ -1003,6 +1003,7 @@ fn asked(settings: &Millwright, project: Option<&String>) -> Result<Vec<String>,
 fn records_verb(command: &Command) -> Result<(), String> {
     let settings = millwright()?;
     let store = Store::open(&settings.db)?;
+    let said = |e: NotRead| e.to_string();
     let asked = match command {
         Command::Decisions { project, .. } | Command::Inbox { project } => {
             asked(&settings, project.as_ref())?
@@ -1012,7 +1013,7 @@ fn records_verb(command: &Command) -> Result<(), String> {
     // A factory whose history millwright is still reading answers in part:
     // said, never silent.
     for name in &asked {
-        if store.catching_up(name)? {
+        if store.catching_up(name).map_err(said)? {
             eprintln!(
                 "industry-mcp: {name}: millwright's tickets index is still reading this factory's history; these records may be partial"
             );
@@ -1026,7 +1027,11 @@ fn records_verb(command: &Command) -> Result<(), String> {
             for name in &asked {
                 let only = [name.clone()];
                 let bot = settings.bot(name);
-                found.extend(store.decisions(&only, &settings.login, bot, RECORDS_MAX)?);
+                found.extend(
+                    store
+                        .decisions(&only, &settings.login, bot, RECORDS_MAX)
+                        .map_err(said)?,
+                );
             }
             let found: Vec<millwright::Decision> = found
                 .into_iter()
@@ -1038,7 +1043,9 @@ fn records_verb(command: &Command) -> Result<(), String> {
             }
         }
         Command::Inbox { .. } => {
-            let found = store.left(&asked, millwright::STOP_LABEL, RECORDS_MAX)?;
+            let found = store
+                .left(&asked, millwright::STOP_LABEL, RECORDS_MAX)
+                .map_err(said)?;
             for line in millwright::inbox(&found, &settings.names()) {
                 println!("{line}");
             }

@@ -35,6 +35,7 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 mod config_check;
 pub mod quick;
@@ -1221,17 +1222,43 @@ pub fn check_folder(dir: &Path) -> Result<Manifest, String> {
     }
 }
 
+/// How long one git command may take. Most ask a local repository. The two
+/// that go out ask for one tag, or fetch a branch's commits with no trees or
+/// files, which takes seconds: 10 minutes leave room for a slow line.
+const GIT_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// How long one download may take, curl's three new tries among it. The
+/// largest is the factory's tarball, 67 MB in December 2026: 30 minutes are
+/// enough for it at 40 KB a second.
+const FETCH_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// The most that is read of one answer. The largest is the kit's archive,
+/// under 256 KB packed; a download goes to a file and not through here.
+const ANSWER_MAX: usize = 8 << 20;
+
 /// A git command whose words git's argv owner writes, run as [`run`] runs.
 fn git(args: &[&str]) -> Result<Vec<u8>, String> {
     let words = argv_owners::git_argv(args);
-    run(words[0], &words[1..])
+    run(words[0], &words[1..], GIT_LIMIT)
 }
 
-fn run(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new(program)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{program}: {e}"))?;
+/// `program` on `args`, whatever it exits with. At `limit` it is ended, with
+/// what it started, and that is no answer.
+fn answer(program: &str, args: &[&str], limit: Duration) -> Result<bounded::Ran, String> {
+    let mut command = Command::new(program);
+    command.args(args);
+    let (kill, out) = (bounded::Kill::Group, bounded::Out::Capture(ANSWER_MAX));
+    bounded::run(program, &mut command, None, limit, kill, out).map_err(|f| match f.timed_out {
+        true => format!(
+            "{program} {}: stopped after {limit:?} with no answer",
+            args.join(" ")
+        ),
+        false => f.why,
+    })
+}
+
+fn run(program: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+    let out = answer(program, args, limit)?;
     if !out.status.success() {
         return Err(format!(
             "{program} {}: {}",
@@ -1251,7 +1278,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     ));
     fetch_file(&tmp)?;
     let tmp_name = tmp.to_string_lossy().into_owned();
-    let got = run("curl", &fetch_args(url, &tmp_name))
+    let got = run("curl", &fetch_args(url, &tmp_name), FETCH_LIMIT)
         .and_then(|_| std::fs::read(&tmp).map_err(|e| format!("{}: {e}", tmp.display())));
     let _ = std::fs::remove_file(&tmp);
     got
@@ -1391,13 +1418,10 @@ pub fn on_branch(
     // A commit the branch does not reach is not fetched, so either fails it.
     let git_ok = |args: &[&str]| {
         let words = argv_owners::git_argv(&[&["-C", &*dir][..], args].concat());
-        Command::new(words[0])
-            .args(&words[1..])
-            .output()
-            .is_ok_and(|o| o.status.success())
+        answer(words[0], &words[1..], GIT_LIMIT).map(|o| o.status.success())
     };
-    let found = git_ok(&["cat-file", "-e", &format!("{commit}^{{commit}}")]);
-    if found && git_ok(&["merge-base", "--is-ancestor", commit.as_str(), "FETCH_HEAD"]) {
+    let found = git_ok(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?;
+    if found && git_ok(&["merge-base", "--is-ancestor", commit.as_str(), "FETCH_HEAD"])? {
         Ok(())
     } else {
         Err(format!("{remote}: {branch} does not reach {commit}"))
@@ -1474,6 +1498,46 @@ pub fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `timeout` leads a group of its own, so that its children are ended with
+    /// it on a terminal too.
+    #[test]
+    fn a_program_that_hangs_is_ended_with_its_children_and_the_line_says_so() {
+        let dir = testing::TestDir::new("xtask-hang");
+        let pid = dir.join("pid");
+        let line = "sleep 8 & echo $! >\"$1\"; wait";
+        let args = ["60", "sh", "-c", line, "sh", &pid.to_string_lossy()];
+        let began = std::time::Instant::now();
+        let limit = Duration::from_millis(600);
+        let e = run("timeout", &args, limit).expect_err("it hangs");
+        assert!(began.elapsed() < Duration::from_secs(5));
+        let words = args.join(" ");
+        assert_eq!(
+            e,
+            format!("timeout {words}: stopped after 600ms with no answer")
+        );
+        // One that has ended and that nobody has waited for yet is gone too.
+        let child = std::fs::read_to_string(&pid).unwrap();
+        let runs = || {
+            std::fs::read_to_string(format!("/proc/{}/stat", child.trim()))
+                .is_ok_and(|stat| !stat.contains(") Z "))
+        };
+        let gone = std::time::Instant::now() + Duration::from_secs(2);
+        while runs() && std::time::Instant::now() < gone {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!runs(), "its child still runs");
+    }
+
+    #[test]
+    fn a_program_that_ends_answers_as_before() {
+        let sh = |line: &str| run("sh", &["-c", line], GIT_LIMIT);
+        assert_eq!(sh("echo yes").unwrap(), b"yes\n");
+        let e = sh("echo no >&2; exit 3").unwrap_err();
+        assert_eq!(e, "sh -c echo no >&2; exit 3: no");
+        let e = run("no-such-program", &["x"], GIT_LIMIT).unwrap_err();
+        assert_eq!(e, "no-such-program: No such file or directory (os error 2)");
+    }
 
     #[test]
     fn fetch_retries_every_curl_error() {
