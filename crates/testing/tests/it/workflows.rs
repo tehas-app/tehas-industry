@@ -627,7 +627,69 @@ fn a_pull_request_of_this_repository_starts_the_jobs_and_so_does_a_push() {
             }
         }
     }
-    assert_eq!(held, 5, "the jobs a pull request starts");
+    assert_eq!(held, 7, "the jobs a pull request starts");
+}
+
+/// The jobs `jigs` and `types` have these steps. Each program comes at one version,
+/// from one address, and is held to its sum before anything is done with it.
+#[test]
+fn the_checkers_of_the_standard_are_held_to_their_sums_before_they_run() {
+    let sum = "sha256sum -c -";
+    let gets: [(&str, &str, &[&str]); 3] = [
+        (
+            "jigs",
+            "tehas-jig at the pinned version",
+            &["curl -q ", sum, "chmod 755 ", "--version"],
+        ),
+        (
+            "types",
+            "mypy at the pinned version",
+            &["curl -q ", sum, "--without-pip", "--require-hashes"],
+        ),
+        (
+            "types",
+            "shellcheck at the pinned version",
+            &["curl -q ", sum, "tar -xJf ", "--version"],
+        ),
+    ];
+    let runs: [(&str, &[&str], &[&str]); 2] = [
+        ("jigs", &["tehas-jig check"], &["tehas-jig check"]),
+        (
+            "types",
+            &["mypy, strict", "shellcheck"],
+            &["mypy --strict ", "shellcheck -x "],
+        ),
+    ];
+    for (name, last, commands) in runs {
+        let flow = read(&format!("{name}.yml"));
+        let [job] = &flow.jobs[..] else {
+            panic!("{}: one job", flow.file);
+        };
+        assert_eq!(job.name, name);
+        let own = gets.iter().filter(|(of, ..)| *of == name);
+        let mut steps: Vec<&str> = own.map(|(_, step, _)| *step).collect();
+        steps.extend(last);
+        assert_eq!(job.named(), steps, "{}", job.at);
+        for (step, command) in last.iter().zip(commands) {
+            let step = job.step(step).join("\n");
+            assert!(step.contains(command), "{}: {step}", job.at);
+        }
+        for line in &job.lines {
+            assert!(!line.contains("|| true"), "{}: {line}", job.at);
+            assert!(!line.contains("continue-on-error"), "{}: {line}", job.at);
+        }
+    }
+    for (name, step, order) in gets {
+        let flow = read(&format!("{name}.yml"));
+        let script = flow.jobs[0].script(step);
+        assert_eq!(script.matches("curl ").count(), 1, "{step}: {script}");
+        let at = order.iter().map(|word| {
+            let at = script.find(word);
+            at.unwrap_or_else(|| panic!("{step}: no {word}: {script}"))
+        });
+        let at: Vec<usize> = at.collect();
+        assert!(at.is_sorted(), "{step}: {order:?} in this order: {script}");
+    }
 }
 
 #[test]
@@ -1145,7 +1207,7 @@ fn the_calls_of_a_workflow_go_where_they_say() {
                 // Behind a `#` stands a comment.
                 let said = words.iter().take_while(|w| **w != "#");
                 for (at, word) in said.enumerate() {
-                    if ["release.yml", "verify.yml"].contains(&&*flow.file)
+                    if ["release.yml", "verify.yml", "jigs.yml", "types.yml"].contains(&&*flow.file)
                         && word.rsplit(['(', '"', '`', '=', ';']).next() == Some("curl")
                     {
                         let next = words.get(at + 1);

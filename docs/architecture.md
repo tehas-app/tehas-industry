@@ -763,6 +763,32 @@ What ends the departure: the release workflow makes this provenance for every
 package that a host installs, and says how to check it. The ticket for it is
 tehas-app/tehas-factory#5950.
 
+### Written departure: what the job `types` leaves out
+
+The standard has every module that a person writes checked by the one pinned
+checker of its language in a CI job named `types` (std5 `coding.md`, R12, and
+`repository.md`, section 3). The job is `.github/workflows/types.yml`. It
+checks the Python and the shell scripts, and leaves out two languages:
+
+- **Rust.** Its checker, clippy with every warning an error, runs on every pull
+  request too, but in the job `verify`: it is a step of `scripts/verify.sh`,
+  which a person runs as well. A second run in `types` would build the
+  workspace once more, on a runner and in a folder of its own, and find the
+  same. It ends when the standard says that such a checker may stand in
+  another job.
+- **JavaScript.** No `tsc` runs here. Two places hold JavaScript of our own. The
+  scenarios in `prototype/oracle` leave industry with the prototype, which is
+  step 5 of tehas-app/tehas-interface#186, so they get no types before that.
+  `crates/workshop/tests/it/inside_presses/cut_press.mjs`, a test's helper, sets
+  Node's own `lookup` and a stand-in for `document`, and would be the one file
+  that the job needs Node's types and `tsc` for. It ends with that ticket: once
+  the prototype is out, this helper gets its types and the job its `tsc`, or the
+  helper goes too.
+
+The standard's own `scripts/architecture.py` and `scripts/architecture_test.py`
+are not checked here either. They are vendored byte for byte, and their types
+are the standard's to give.
+
 ### Fork values
 
 Each check measured at the fork, industry 033fd78a, by today's

@@ -1,0 +1,82 @@
+# The pinned strict checker of each language that people write here (std5
+# coding.md, rule R12, and repository.md, section 3), on every pull request
+# and on main:
+#
+#   Python      mypy --strict, on every script but the standard's own two,
+#               scripts/architecture.py and scripts/architecture_test.py.
+#               They are vendored byte for byte and never edited here.
+#   Shell       shellcheck, on every script but the fixtures of tests. An
+#               error and a warning fail; the notes below them do not.
+#   Rust        not here: clippy with -D warnings is a step of
+#               scripts/verify.sh, which the job `verify` runs on the same
+#               pull requests. A second run would need a build of its own.
+#   JavaScript  not here yet.
+#
+# The last two are a written departure in docs/architecture.md. The last two
+# steps are one command each, and a person runs the same (AGENTS.md, "The
+# gate"). The network is used for the two checkers alone.
+name: types
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: types-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  types:
+    # A push starts it, and a pull request from a branch of this repository.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # The org's own runner: hosted minutes are billed. It has python3 and git.
+    runs-on: [self-hosted, tehas]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: mypy at the pinned version
+        env:
+          # The pip that installs it: a Debian python3 has none and cannot
+          # make one. A new version: the address and the sha256 that
+          # pypi.org gives for its wheel.
+          PIP_WHEEL: https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl
+          PIP_SHA256: 5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb
+        run: |
+          dir=$RUNNER_TEMP/mypy
+          rm -rf "$dir" && mkdir -p "$dir"
+          pip=$dir/${PIP_WHEEL##*/}
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$pip" "$PIP_WHEEL"
+          echo "$PIP_SHA256  $pip" | sha256sum -c -
+          python3 -I -m venv --without-pip "$dir/venv"
+          # The versions and their sums are in the file. Wheels alone, so
+          # nothing of a package runs while it is installed.
+          "$dir/venv/bin/python" -I "$pip/pip" --isolated --disable-pip-version-check install \
+            --no-deps --require-hashes --only-binary :all: -r scripts/types-requirements.txt
+          "$dir/venv/bin/mypy" --version
+          echo "$dir/venv/bin" >> "$GITHUB_PATH"
+      - name: shellcheck at the pinned version
+        run: |
+          # The version and the sha256 are the ones the factory pins.
+          . vendor/tehas/host/versions.env
+          dir=$RUNNER_TEMP/shellcheck
+          rm -rf "$dir" && mkdir -p "$dir"
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$dir/shellcheck.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+          echo "$SHELLCHECK_SHA256  $dir/shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf "$dir/shellcheck.tar.xz" -C "$dir" --no-same-owner --strip-components=1 \
+            "shellcheck-v$SHELLCHECK_VERSION/shellcheck"
+          "$dir/shellcheck" --version | grep -xF "version: $SHELLCHECK_VERSION"
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: mypy, strict
+        run: |
+          git ls-files -z '*.py' ':!vendor' ':!scripts/architecture.py' ':!scripts/architecture_test.py' |
+            xargs -0 mypy --strict --python-version 3.11 --follow-imports=silent
+      - name: shellcheck
+        run: |
+          { git ls-files -z '*.sh' ':!vendor' ':!crates/*/tests/*'
+            git grep -zlIE '^#!.*sh$' -- ':!*.sh' ':!*.rs' ':!*.md' ':!vendor' ':!crates/*/tests/*'; } |
+            xargs -0 shellcheck -x -P SCRIPTDIR -S warning
