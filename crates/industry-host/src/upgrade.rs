@@ -2285,17 +2285,19 @@ fn settle<R: HostRunner>(
 /// ([`service_containers::nftables_unavailable`]), where `exe`, the program
 /// running, is the one an upgrade unpacked. The release before asks this one's
 /// settings check before it changes a program, so this is asked there; a
-/// person's own check of the settings asks nothing of the workshop.
+/// person's own check of the settings asks nothing of the workshop. `within` is
+/// the time that the question has.
 pub fn fence_refused<R: Runner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,
     exe: &Path,
+    within: Duration,
 ) -> Option<String> {
     if s.workshop.is_none() || !is_unpacked(l, exe) {
         return None;
     }
-    service_containers::nftables_unavailable(r)
+    service_containers::nftables_unavailable(r, within)
 }
 
 /// Whether `exe`, the program running, is one that an upgrade unpacked, of this
