@@ -17,8 +17,8 @@
 #                        signed v2.0.0 release on the settings of
 #                        deploy/README.md, "Obeya from 2.0", and
 #                        this tree after the signed v2.1.0 release and
-#                        after the signed v2.2.3 one, with a way back to
-#                        it, on their settings, secrets and state
+#                        after the signed v2.2.3 and v2.3.1 ones, with a
+#                        way back to each, on their settings, secrets and state
 #                        (cargo xtask hop)
 #   scripts/verify.sh --changed
 #                        the light check of a pull request: the steps up
@@ -30,8 +30,8 @@
 #                        checks scan the whole tree. The millwright scripts'
 #                        cases and the hops run when the change reaches a
 #                        package they run (millwright; xtask, for the
-#                        hops from 2.1 and 2.2 industry too, and for the
-#                        one from 2.2 millwright) through its normal
+#                        hops from 2.1, 2.2 and 2.3 industry too, and for the
+#                        ones from 2.2 and 2.3 millwright) through its normal
 #                        dependencies. A change outside crates/ and
 #                        docs/ tests everything. It stops at the first step
 #                        that fails and names on a "note" line what it left
@@ -46,9 +46,9 @@
 # installed cargo test runs them, one program after the other, and a "note"
 # line says so, except under CI, where that fails. Needs cargo with rustfmt
 # and clippy, git and python3. Any other missing tool is a failure, not a
-# skip, but for bwrap in the light check: without it the hops from 2.1 and 2.2 are
+# skip, but for bwrap in the light check: without it the hops from 2.1, 2.2 and 2.3 are
 # skipped there, and the line says so. The whole gate fails without it. Cargo fetches the crates the first time it builds, and the hop steps
-# download the v2.0.0, v2.1.0 and v2.2.3 releases the first time they run,
+# download the v2.0.0, v2.1.0, v2.2.3 and v2.3.1 releases the first time they run,
 # keeping them in ~/.cache/tehas-industry-hop by tag: without the network and with
 # nothing kept, a step fails and says why. Prints one line per step, "ok" for one
 # that ran whole, "skip" for one that did not, and under it what it left out.
@@ -298,16 +298,16 @@ else
     step "the 2.0 release on the guide from 2.0 (cargo xtask hop)" \
       cargo run -q -p xtask --locked -- hop 2.0
   fi
-  # What 2.1 and 2.2 wrote on a host, this tree goes on from
-  # (tehas-app/tehas-industry#3199), side by side in one run. Both hops start
+  # What 2.1, 2.2 and 2.3 wrote on a host, this tree goes on from
+  # (tehas-app/tehas-industry#3199), side by side in one run. All three start
   # this tree's industry, which xtask is not built from, and its
   # industry-workshop, which is of a package xtask is built from, and its
-  # industry-interface. The one from 2.2 starts its industry-millwright too.
+  # industry-interface. Those from 2.2 and 2.3 start its industry-millwright too.
   hops=()
   if reaches xtask || reaches industry || reaches interface; then
-    hops=(2.1 2.2)
+    hops=(2.1 2.2 2.3)
   elif reaches millwright; then
-    hops=(2.2)
+    hops=(2.2 2.3)
   fi
   if [ "${#hops[@]}" -gt 0 ]; then
     # The gate of a beta, a candidate and a final leaves nothing out.
