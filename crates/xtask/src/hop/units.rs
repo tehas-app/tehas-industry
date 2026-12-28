@@ -99,6 +99,11 @@ impl Units {
         self.units.workshop_pid()
     }
 
+    /// The Interface's program's own process.
+    pub(super) fn program_pid(&self) -> Result<u32, String> {
+        self.units.program_pid()
+    }
+
     /// Kills the workshop, whose sandbox is `child`, with SIGKILL, and sees that it
     /// is gone.
     pub(super) async fn kill_workshop(&self, child: &mut Child) -> Result<(), String> {

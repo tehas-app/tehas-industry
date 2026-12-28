@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::super::host::{Host, Programs, WITHIN, hex};
+use super::super::host::{Host, MILLWRIGHT, Programs, WITHIN, hex};
 use super::{FACTORIES, Factory};
 
 /// The industry whose memory it is, as a session has it in its environment.
@@ -61,6 +61,7 @@ impl Memory<'_> {
         f: &Factory,
         args: &[&str],
     ) -> Result<String, String> {
+        self.host.runs(MILLWRIGHT, &p.millwright)?;
         let out = self
             .host
             .command(&p.millwright)

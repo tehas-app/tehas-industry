@@ -254,11 +254,13 @@ async fn parts(
 ) -> Result<(), String> {
     let host = w.host;
     let said = &host.said;
+    new.differ_from(old)?;
     said.line("     A, on 2.2:");
     settings_read(host, old, new, &NEW_LINES)?;
     let looped = host.loop_wrote(old, FACTORIES[0].name)?;
     w.on_2_2(old, "said on 2.2").await?;
     let shared = memory.set_on_2_2(old)?;
+    host.ran(old, new)?;
 
     said.line("     B, this tree, cut:");
     w.first_start_cut(new).await?;
@@ -270,18 +272,21 @@ async fn parts(
     w.behind_the_program(new, On::Tree, "said on this tree")
         .await?;
     let owned = memory.parted(new, &shared)?;
+    host.ran(new, old)?;
 
     said.line("     D, back on 2.2:");
     host.loop_read(old, "this tree", &looped)?;
     let looped = host.turn(old)?;
     w.on_2_2(old, "said on the way back").await?;
     let late = memory.set_on_the_way_back(old, new, &shared, &owned)?;
+    host.ran(old, new)?;
 
     said.line("     E, this tree again:");
     host.loop_read(new, "2.2 on the way back", &looped)?;
     w.behind_the_program(new, On::Tree, "said forward again")
         .await?;
-    memory.parted_again(new, &owned, &late)
+    memory.parted_again(new, &owned, &late)?;
+    host.ran(new, old)
 }
 
 impl Factory {
