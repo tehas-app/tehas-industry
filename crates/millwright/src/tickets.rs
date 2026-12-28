@@ -16,7 +16,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use tehas_ports::{ChangeDigest, ChangeState, CloseReason, Comment, TicketChange, TicketState};
+use tehas_ports::{At, ChangeDigest, ChangeState, CloseReason, Comment, TicketChange, TicketState};
 
 use tehas_ports::AccountKind;
 
@@ -260,10 +260,13 @@ pub struct Past {
 }
 
 pub struct Index {
-    db: Connection,
+    pub(crate) db: Connection,
+    /// When this run reads the site, for an index that keeps where each
+    /// issue came from ([`Index::keep_origins`]).
+    pub(crate) origins: Option<At>,
 }
 
-fn sqlerr(e: rusqlite::Error) -> String {
+pub(crate) fn sqlerr(e: rusqlite::Error) -> String {
     format!("tickets index: {e}")
 }
 
@@ -272,13 +275,13 @@ fn sqlerr(e: rusqlite::Error) -> String {
 // by field and row instead of a bare number from rusqlite.
 
 /// `n`, the `field` of `row`, as SQLite keeps it.
-fn stored(n: u64, field: &str, row: impl Display) -> Result<i64, String> {
+pub(crate) fn stored(n: u64, field: &str, row: impl Display) -> Result<i64, String> {
     i64::try_from(n)
         .map_err(|_| format!("tickets index: {field} {n} of {row} is too large to keep"))
 }
 
 /// `n`, the `field` of `row` as SQLite kept it, as the index's number.
-fn unsigned(n: i64, field: &str, row: impl Display) -> Result<u64, String> {
+pub(crate) fn unsigned(n: i64, field: &str, row: impl Display) -> Result<u64, String> {
     u64::try_from(n).map_err(|_| format!("tickets index: {field} {n} of {row} is below zero"))
 }
 
@@ -307,6 +310,75 @@ fn cut(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// Puts the cursor `what` of `project` at `since`.
+pub(crate) fn write_cursor(
+    db: &Connection,
+    project: &str,
+    what: &str,
+    since: &str,
+) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO cursors (project, what, since) VALUES (?1, ?2, ?3)
+         ON CONFLICT (project, what) DO UPDATE SET since = excluded.since",
+        params![project, what, since],
+    )
+    .map(|_| ())
+    .map_err(sqlerr)
+}
+
+/// Writes `tickets` of `project`, replacing what the index held of them. The
+/// caller has begun the transaction.
+pub(crate) fn write_tickets(
+    db: &Connection,
+    project: &str,
+    tickets: &[Ticket],
+) -> Result<(), String> {
+    for t in tickets {
+        let number = stored(
+            t.number,
+            "number",
+            format_args!("ticket {project}#{}", t.number),
+        )?;
+        let labels = serde_json::to_string(&t.labels).expect("strings");
+        db.execute(
+            "INSERT INTO tickets (project, number, pull, title, body, state, state_reason, merged,
+               labels, created_at, updated_at, closed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT (project, number) DO UPDATE SET pull = excluded.pull,
+               title = excluded.title, body = excluded.body, state = excluded.state,
+               state_reason = excluded.state_reason, merged = excluded.merged,
+               labels = excluded.labels, created_at = excluded.created_at,
+               updated_at = excluded.updated_at, closed_at = excluded.closed_at",
+            params![
+                project,
+                number,
+                t.pull,
+                t.title,
+                t.body,
+                t.state,
+                t.state_reason,
+                t.merged,
+                labels,
+                t.created_at,
+                t.updated_at,
+                t.closed_at
+            ],
+        )
+        .map_err(sqlerr)?;
+        db.execute(
+            "DELETE FROM search WHERE project = ?1 AND number = ?2",
+            params![project, number],
+        )
+        .map_err(sqlerr)?;
+        db.execute(
+            "INSERT INTO search (project, number, title, body) VALUES (?1, ?2, ?3, ?4)",
+            params![project, number, t.title, t.body],
+        )
+        .map_err(sqlerr)?;
+    }
+    Ok(())
+}
+
 impl Index {
     /// The index at `path`, made or opened. An index below the version
     /// is emptied first: what it held is read again from the site.
@@ -324,7 +396,7 @@ impl Index {
             tx.commit().map_err(sqlerr)?;
         }
         db.execute_batch(SCHEMA).map_err(sqlerr)?;
-        let index = Index { db };
+        let index = Index { db, origins: None };
         index
             .db
             .execute_batch(&format!("PRAGMA user_version = {VERSION}"))
@@ -358,7 +430,7 @@ impl Index {
     pub fn memory() -> Index {
         let db = Connection::open_in_memory().expect("an in-memory database");
         db.execute_batch(SCHEMA).expect("the schema");
-        Index { db }
+        Index { db, origins: None }
     }
 
     /// Where the last sync of `what` of `project` got to.
@@ -374,52 +446,13 @@ impl Index {
     }
 
     pub fn set_cursor(&self, project: &str, what: &str, since: &str) -> Result<(), String> {
-        self.db
-            .execute(
-                "INSERT INTO cursors (project, what, since) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (project, what) DO UPDATE SET since = excluded.since",
-                params![project, what, since],
-            )
-            .map(|_| ())
-            .map_err(sqlerr)
+        write_cursor(&self.db, project, what, since)
     }
 
     /// Write `tickets` of `project`, replacing what the index held of them.
     pub fn put_tickets(&mut self, project: &str, tickets: &[Ticket]) -> Result<(), String> {
         let tx = self.db.transaction().map_err(sqlerr)?;
-        for t in tickets {
-            let number = stored(
-                t.number,
-                "number",
-                format_args!("ticket {project}#{}", t.number),
-            )?;
-            let labels = serde_json::to_string(&t.labels).expect("strings");
-            tx.execute(
-                "INSERT INTO tickets (project, number, pull, title, body, state, state_reason, merged,
-                   labels, created_at, updated_at, closed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-                 ON CONFLICT (project, number) DO UPDATE SET pull = excluded.pull,
-                   title = excluded.title, body = excluded.body, state = excluded.state,
-                   state_reason = excluded.state_reason, merged = excluded.merged,
-                   labels = excluded.labels, created_at = excluded.created_at,
-                   updated_at = excluded.updated_at, closed_at = excluded.closed_at",
-                params![
-                    project, number, t.pull, t.title, t.body, t.state, t.state_reason, t.merged,
-                    labels, t.created_at, t.updated_at, t.closed_at
-                ],
-            )
-            .map_err(sqlerr)?;
-            tx.execute(
-                "DELETE FROM search WHERE project = ?1 AND number = ?2",
-                params![project, number],
-            )
-            .map_err(sqlerr)?;
-            tx.execute(
-                "INSERT INTO search (project, number, title, body) VALUES (?1, ?2, ?3, ?4)",
-                params![project, number, t.title, t.body],
-            )
-            .map_err(sqlerr)?;
-        }
+        write_tickets(&tx, project, tickets)?;
         tx.commit().map_err(sqlerr)
     }
 
