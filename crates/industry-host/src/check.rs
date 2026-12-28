@@ -938,20 +938,32 @@ fn in_words<R: Runner>(r: &R, why: NobodyAnswers) -> String {
 }
 
 /// What is said where the workshop's container is not in the Incus project that
-/// was asked, and the client has another one selected: `industry workshop create`
-/// names no project, so the workshop may run in the client's. None where the run
-/// names no project, or the client's is the same or is not known.
+/// the run names. `industry workshop create` names none, so the same is asked
+/// once more with none named: where the container is there, or that is not
+/// known, nobody can tell by this run whether the workshop answers. None where
+/// the run names no project, and where the container is in neither.
 fn not_looked_at<R: HostRunner>(r: &R) -> Option<String> {
     let asked = r.project()?;
-    let selected = r.host().project().ok().flatten()?;
-    let elsewhere = selected != asked && matches!(has_container(r), Ok(false));
-    elsewhere.then(|| {
-        format!(
-            "whether the workshop answers people, annexes and senders is not known, and nothing \
-             in its container was looked at: the container is not in the Incus project \
-             {asked:?}, where it was looked for, and the incus client has {selected:?} selected"
-        )
-    })
+    if !matches!(has_container(r), Ok(false)) {
+        return None;
+    }
+    let but = match has_container(&r.on_clients_project()) {
+        Ok(false) => return None,
+        Ok(true) => {
+            let name = r.host().project().ok().flatten();
+            let name = name.filter(|name| name != asked);
+            let name = name.map_or(String::new(), |name| format!(", {name:?}"));
+            format!("but in the one that the incus client has selected{name}")
+        }
+        Err(e) => format!(
+            "and whether it is in the one that the incus client has selected is not known: {e}"
+        ),
+    };
+    Some(format!(
+        "whether the workshop answers people, annexes and senders is not known, and nothing in \
+         its container was looked at: the container is not in the Incus project {asked:?}, where \
+         it was looked for, {but}"
+    ))
 }
 
 /// What `doctor` says where the bridge, whose address the host has as `have`,
