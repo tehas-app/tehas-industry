@@ -2917,7 +2917,7 @@ async fn move_at<R: Runner, B: Backend>(
         Some((job, clock)) => {
             say("archive before the upgrade");
             let now = u64::try_from(clock()).unwrap_or(0);
-            archive::archive(runner, &m, &job.dir, now, say).map_err(|e| {
+            archive::archive(runner, &m, job, now, say).map_err(|e| {
                 format!("the archive before the upgrade: {e}. {WITHOUT_ARCHIVE}{stays}")
             })?;
         }

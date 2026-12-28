@@ -167,7 +167,11 @@ fn machine() -> Rec {
 
 fn run(r: &Rec, d: &Path) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
-    let done = provision::archive(r, &m(), d, NOW, &mut |l: &str| said.push(l.to_owned()));
+    let job = provision::Job {
+        dir: d.to_owned(),
+        factories: ["a".to_owned()].into(),
+    };
+    let done = provision::archive(r, &m(), &job, NOW, &mut |l: &str| said.push(l.to_owned()));
     (done, said)
 }
 

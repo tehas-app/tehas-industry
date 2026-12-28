@@ -170,8 +170,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   failure; any other 78 is). Industry sends the copies
                   nowhere: a program that wants the numbers reads them
                   there. After a good fetch the run deletes each copy that
-                  is older than 14 days and not the last of its month. The
-                  newest of each project stays. The run needs no secret,
+                  is older than 14 days and not the last of its month, but
+                  none in a run that moved copies of 2.3 there. The newest
+                  of each project stays. The run needs no secret,
                   and --secrets does nothing for it
   factory add     make factories/<project>/ from a tehas instance directory
   factory set     change a factory's factory.toml. --app-id N --app-slug S,
@@ -1549,7 +1550,7 @@ async fn factory(
             // The export of a factory's history takes longer than a command:
             // the archive gives it, and the copy down, bounds of their own.
             let now = u64::try_from(now()).unwrap_or(0);
-            provision::archive(&runner, &m, dir, now, &mut say).map_err(lifecycle::Stop::Failed)
+            provision::archive(&runner, &m, &job, now, &mut say).map_err(lifecycle::Stop::Failed)
         }
     };
     note(&match &done {

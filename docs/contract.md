@@ -5320,13 +5320,16 @@ A public place, for a program on the host that reads the numbers:
   times 24 hours) and not the last one of its month, in UTC. So it keeps every
   copy of the last 14 days, the last one of each month, and always the newest of
   each project, whatever its age. A copy whose time is still to come is kept.
-  The rule is the same for a project that is no longer in the settings.
+  The rule is the same for a project that is no longer in the settings: the run
+  of any factory applies it.
 - Only a plain file with such a name in this folder is ever deleted. One that
   cannot be deleted is said and does not fail the run.
 - A reader takes a copy that is gone as one it cannot have, not as an error.
-- The first run of 2.4 for a factory moves the copies that waited for a post in
-  `analytics/pending/` here. None is dropped by the move or written over; from
-  then on the rule above holds for them too.
+- The first run of 2.4 for a factory moves its copies that waited for a post in
+  `analytics/pending/` here. None is dropped or written over. A run that moved
+  copies deletes none; the rule above begins with the factory's next run. The
+  copies of a project that is no longer in the settings stay in
+  `analytics/pending/`.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |

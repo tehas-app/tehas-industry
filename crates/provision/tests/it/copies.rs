@@ -77,16 +77,25 @@ fn a_month_ends_at_midnight_utc() {
     );
 }
 
-/// The newest copy of a project stays whatever its age, also beside the newer
-/// ones of another.
+/// The newest copy of a project stays whatever its age.
 #[test]
 fn the_one_old_copy_of_a_project_is_kept() {
     let now = noon(2027, 1, 10);
-    let old = copy_name("acme-old", noon(2020, 2, 3));
+    let old = copy_name("acme", noon(2020, 2, 3));
     assert_eq!(past_bound(&[&old], now), [""; 0]);
-    let of_others = [copy_name("acme", now), copy_name("acme", now - DAY)];
-    let all = [&old, &of_others[0], &of_others[1]].map(String::as_str);
-    assert_eq!(past_bound(&all, now), [""; 0]);
+}
+
+/// So does it beside later copies, of its month and of today, of a project whose
+/// name begins the same, whichever of the two names is the longer.
+#[test]
+fn the_one_old_copy_is_kept_beside_a_project_whose_name_begins_the_same() {
+    let now = noon(2027, 1, 10);
+    for (project, other) in [("acme", "acme-web"), ("acme-web", "acme")] {
+        let old = copy_name(project, noon(2020, 2, 3));
+        let of_other = [copy_name(other, noon(2020, 2, 20)), copy_name(other, now)];
+        let all = [&old, &of_other[0], &of_other[1]].map(String::as_str);
+        assert_eq!(past_bound(&all, now), [""; 0], "{project} beside {other}");
+    }
 }
 
 /// After a clock that went back copies lie in the time to come: they are kept,

@@ -23,6 +23,7 @@
 //! The export and `mktemp` are asked quietly, because what matters is their
 //! answer and not their progress; the copy and the cleanup are said.
 
+use std::collections::BTreeSet;
 use std::fs::{File, Permissions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown};
@@ -596,7 +597,8 @@ fn ask_api<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<factory_a
 /// is skipped and said. Anything else that keeps the copy from arriving is
 /// an error, another 78 among them: `upgrade` stops on it. The copy lands
 /// under a partial name and is renamed only once whole and a plain file, so a
-/// reader of the folder never finds half a file under a copy's name.
+/// reader of the folder never finds half a file under a copy's name. Answers
+/// whether a copy came.
 fn fetch_analytics<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -605,11 +607,11 @@ fn fetch_analytics<R: Runner>(
     (tmp, dir): (&str, &Path),
     now: u64,
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let home = m.home();
     if !api.has(analytics::FEATURE) {
         say("analytics: the factory's tehas has no analytics; not copied");
-        return Ok(());
+        return Ok(false);
     }
     let on_machine = format!("{tmp}/{ANALYTICS_FILE}");
     let what = "copy the analytics";
@@ -631,7 +633,7 @@ fn fetch_analytics<R: Runner>(
     if ran.ended == Ended::Exit(analytics::SETTINGS) {
         if ran.said.contains(analytics::SAYS_OFF) {
             say("analytics: off on the factory; not copied");
-            return Ok(());
+            return Ok(false);
         }
         return Err(format!(
             "{what}: {}: the factory's settings are missing or malformed, or \
@@ -665,8 +667,7 @@ fn fetch_analytics<R: Runner>(
     state.fetched = Some(now);
     analytics::write_state(dir, m.name, &state)?;
     say(&format!("analytics: copied to {}", whole.display()));
-    analytics::delete_past_bound(dir, now, say);
-    Ok(())
+    Ok(true)
 }
 
 /// The export and the copy of one run, in the order that keeps the promise:
@@ -956,8 +957,10 @@ fn same_store<R: Runner>(
 
 /// Copy one factory's history into the archive `dir` and keep its cursor,
 /// then fetch its analytics, and delete the copies of them that are past the
-/// bound ([`analytics::past_bound`]). `dir` is `[archive] dir`, and [`check_dir`]
-/// has said it is there. `now` names the analytics copy. A host
+/// bound ([`analytics::past_bound`]): those of this factory and of the projects
+/// that are no longer in the settings. A run that moved copies which waited for a
+/// post deletes none, so that their reader finds each of them. `job` has
+/// `[archive] dir`, and [`check_dir`] has said it is there. `now` names the analytics copy. A host
 /// whose Incus does not copy a history is refused first ([`copies_here`]).
 ///
 /// The export and the copy are one step of the run, and the temporary
@@ -976,17 +979,18 @@ fn same_store<R: Runner>(
 pub fn archive<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
-    dir: &Path,
+    job: &Job,
     now: u64,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let project = m.name;
+    let (project, dir) = (m.name, job.dir.as_path());
     // Before anything that can end the run: one that is never good is late from
     // here on.
     if let Err(e) = analytics::first_try(dir, project, now) {
         say(&format!("the time of this try is not kept: {e}"));
     }
-    match analytics::keep_waiting(dir, project, say) {
+    let waited = analytics::keep_waiting(dir, project, say);
+    match &waited {
         Ok(0) => {}
         Ok(n) => say(&format!(
             "analytics: moved to {}, copies from before: {n}",
@@ -1028,7 +1032,7 @@ pub fn archive<R: Runner>(
     let done = export_and_copy(runner, m, ids, &tmp, &cursor, &history, say);
     let fetched = match &done {
         Ok(_) => api.and_then(|api| fetch_analytics(runner, m, ids, &api, (&tmp, dir), now, say)),
-        Err(_) => Ok(()),
+        Err(_) => Ok(false),
     };
     // A run from the start has asked for every cycle already. One that goes on
     // knows what the factory holds, or its history was not read.
@@ -1053,7 +1057,9 @@ pub fn archive<R: Runner>(
         // Said above: the archive lacks a cycle, or may lack one.
         None => say("the cursor stays"),
     }
-    fetched?;
+    if fetched? && waited == Ok(0) {
+        analytics::delete_past_bound(dir, now, |of| job.bounds(project, of), say);
+    }
     let kept = analytics::read_state(dir, project).and_then(|state| {
         let state = analytics::State {
             archived: Some(now),
@@ -1101,14 +1107,23 @@ pub fn lock(dir: &Path, project: &str) -> Result<settings::Held, settings::Locke
 }
 
 /// What a run of the archive job needs besides the machine: `[archive]
-/// dir`, checked. `factory archive` and `factory upgrade` both make it before
-/// they touch a machine.
+/// dir`, checked, and which factories the settings have. `factory archive` and
+/// `factory upgrade` both make it before they touch a machine.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Job {
     pub dir: PathBuf,
+    /// The settings' factories, those refused for their own files among them.
+    pub factories: BTreeSet<String>,
 }
 
 impl Job {
+    /// Whether a run of `project` holds the analytics copies of `of` to their
+    /// bound: its own, and those of a project that has no run any more. Another
+    /// factory's own run does it, which knows whether it has just moved some.
+    fn bounds(&self, project: &str, of: &str) -> bool {
+        of == project || !self.factories.contains(of)
+    }
+
     /// The job of these settings, or None without `[archive]`. Fails for a
     /// directory industry cannot write into.
     pub fn new(settings: &settings::Settings) -> Result<Option<Job>, String> {
@@ -1118,6 +1133,12 @@ impl Job {
         check_dir(&archive.dir)?;
         Ok(Some(Job {
             dir: archive.dir.clone(),
+            factories: settings
+                .factories
+                .keys()
+                .chain(settings.refused.keys())
+                .cloned()
+                .collect(),
         }))
     }
 }

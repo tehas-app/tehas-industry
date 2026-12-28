@@ -212,22 +212,28 @@ pub fn past_bound<'a>(names: &[&'a str], now: u64) -> Vec<&'a str> {
         .collect()
 }
 
-/// Delete the kept copies that are past the bound ([`past_bound`]), those of
-/// every project: also of one that is no longer in the settings. Never fails:
-/// what is not deleted is said, and the next run tries again.
-pub(crate) fn delete_past_bound(dir: &Path, now: u64, say: &mut impl FnMut(&str)) {
+/// Delete the kept copies that are past the bound ([`past_bound`]), of each
+/// project that `whose` takes. Never fails: what is not deleted is said, and the
+/// next run tries again.
+pub(crate) fn delete_past_bound(
+    dir: &Path,
+    now: u64,
+    whose: impl Fn(&str) -> bool,
+    say: &mut impl FnMut(&str),
+) {
     let kept = copies_dir(dir);
     let names = match names_in(&kept) {
         Ok(names) => names,
         Err(e) => return say(&format!("analytics: no old copy is deleted: {e}")),
     };
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let ours = |name: &&str| copy_of(name).is_some_and(|(project, _)| whose(project));
+    let names: Vec<&str> = names.iter().map(String::as_str).filter(ours).collect();
     for name in past_bound(&names, now) {
         match std::fs::remove_file(kept.join(name)) {
             Ok(()) => say(&format!(
                 "analytics: deleted {name}: older than 14 days and not the last of its month"
             )),
-            // The run of another factory deleted it.
+            // Another factory's run deleted it: a project that is gone has none.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => say(&format!("analytics: {name} is not deleted: {e}")),
         }
@@ -338,7 +344,7 @@ mod tests {
             let root = std::fs::write(kept.join("probe"), "x").is_ok() && mode == 0o500;
             let mut said = Vec::new();
             if !root {
-                delete_past_bound(d.path(), 1_792_800_000, &mut |l: &str| {
+                delete_past_bound(d.path(), 1_792_800_000, |_| true, &mut |l: &str| {
                     said.push(l.to_owned());
                 });
             }

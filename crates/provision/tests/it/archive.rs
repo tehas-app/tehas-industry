@@ -352,7 +352,11 @@ const NOW: u64 = 1_792_800_000;
 /// A run at `now`.
 fn run_archive_at(f: &Fake, dir: &Path, now: u64) -> Result<(), String> {
     let mut said = f.said.borrow_mut();
-    archive(f, &machine(), dir, now, &mut |line: &str| {
+    let job = provision::Job {
+        dir: dir.to_owned(),
+        factories: ["acme-web", "acme-site"].map(str::to_owned).into(),
+    };
+    archive(f, &machine(), &job, now, &mut |line: &str| {
         said.push(line.to_owned());
     })
 }
@@ -2216,7 +2220,8 @@ fn left_by_2_3(dir: &Path, project: &str, at: u64) -> PathBuf {
 /// A good fetch deletes what is past the bound, of a project that is no longer
 /// in the settings too, and nothing but a copy by its exact name: no folder, no
 /// link, no other file and none in another folder. A copy that is being written
-/// is neither deleted nor taken for the last one of its month.
+/// is neither deleted nor taken for the last one of its month. The copies of
+/// another factory of the settings wait for that one's own run.
 #[test]
 fn a_good_fetch_deletes_the_copies_past_the_bound_and_nothing_else() {
     let d = dir();
@@ -2225,21 +2230,21 @@ fn a_good_fetch_deletes_the_copies_past_the_bound_and_nothing_else() {
     // The 1st, the 2nd and the 3rd of September, NOW being the 24th of October.
     let [first, second, third] = [53, 52, 51].map(|days| NOW - days * DAY);
     let put = |name: &str| std::fs::write(at.join(name), name).unwrap();
-    for project in ["acme-web", "acme-gone"] {
+    for project in ["acme-web", "acme-gone", "acme-site"] {
         put(&provision::copy_name(project, first));
         put(&provision::copy_name(project, second));
     }
     put(&provision::copy_name("acme-web", NOW - DAY));
     // Names a copy has, on things that are none.
-    let folder = provision::copy_name("acme-site", first);
+    let folder = provision::copy_name("gone-folder", first);
     std::fs::create_dir(at.join(&folder)).unwrap();
     std::fs::write(at.join(&folder).join("kept"), "x").unwrap();
-    put(&provision::copy_name("acme-site", second));
-    std::fs::create_dir(at.join(provision::copy_name("acme-site", third))).unwrap();
-    let link = provision::copy_name("acme-api", first);
+    put(&provision::copy_name("gone-folder", second));
+    std::fs::create_dir(at.join(provision::copy_name("gone-folder", third))).unwrap();
+    let link = provision::copy_name("gone-link", first);
     std::os::unix::fs::symlink(d.path().join("outside.db"), at.join(link)).unwrap();
     std::fs::write(d.path().join("outside.db"), "x").unwrap();
-    put(&provision::copy_name("acme-api", second));
+    put(&provision::copy_name("gone-link", second));
     // Written now, and left by a run that was cut.
     put(&format!("{}.part", provision::copy_name("acme-web", third)));
     let odd = [
@@ -2272,6 +2277,45 @@ fn a_good_fetch_deletes_the_copies_past_the_bound_and_nothing_else() {
         let said = format!("analytics: deleted {name}: ");
         assert!(f.said().iter().any(|l| l.starts_with(&said)), "{name}");
     }
+}
+
+/// A run that moved copies which waited for a post deletes none, so that their
+/// reader finds each of them: the bound begins with that factory's next run.
+#[test]
+fn the_run_that_moves_the_waiting_copies_deletes_none() {
+    let d = dir();
+    let [first, second] = [NOW - 53 * DAY, NOW - 52 * DAY];
+    left_by_2_3(d.path(), "acme-web", first);
+    left_by_2_3(d.path(), "acme-web", second);
+    let times = || -> Vec<u64> {
+        let kept = provision::copies(d.path(), "acme-web").unwrap();
+        kept.iter().map(|(t, _)| *t).collect()
+    };
+    let run = |now| {
+        let f = Fake::new();
+        analytics_steps(&f, "/var/tmp/industry-archive.exp");
+        run_archive_at(&f, d.path(), now).unwrap();
+    };
+    run(NOW);
+    assert_eq!(times(), [first, second, NOW], "each one is there");
+    run(NOW + DAY);
+    assert_eq!(times(), [second, NOW, NOW + DAY], "the bound holds");
+}
+
+/// A factory that is refused for its own files is still one of the settings, so
+/// no other factory's run holds its copies to the bound.
+#[test]
+fn the_job_knows_the_factories_of_the_settings_with_the_refused_ones() {
+    let d = dir();
+    let mut s = crate::common::loaded();
+    s.archive = Some(settings::view::ArchiveSection {
+        dir: d.path().to_owned(),
+    });
+    s.refused = [("acme-refused".to_owned(), Vec::new())].into();
+    let job = provision::Job::new(&s).unwrap().unwrap();
+    assert!(job.factories.contains("acme-refused"));
+    assert!(!s.factories.is_empty() && s.factories.keys().all(|f| job.factories.contains(f)));
+    assert_eq!(job.factories.len(), s.factories.len() + 1);
 }
 
 /// A copy whose name is taken, as after a clock that went back, gets the name

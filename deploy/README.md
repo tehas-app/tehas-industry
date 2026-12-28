@@ -1048,17 +1048,23 @@ What it does, in order:
    the fetch fails the run, after the cursor has moved.
 
 Before any of this it moves the copies that an industry before 2.4 left
-waiting in `<dir>/analytics/pending/` to `<dir>/analytics/copies/`. It writes
-over none.
+waiting for this factory in `<dir>/analytics/pending/` to
+`<dir>/analytics/copies/`. It writes over none. The move is a rename and takes no
+more room. Where `copies` is on another file system it does not go: the run says
+so, the copies stay in `pending/`, and a person moves them. So do those of a
+project that is no longer in the settings.
 
 Industry sends the copies nowhere. After a good fetch the job deletes each copy
-that is older than 14 days and not the last one of its month, in UTC. So it
-keeps every copy of the last 14 days, the last one of each month, and always the
-newest of each project, also of a project that is no longer in the settings.
-Only a plain file with a copy's exact name in that folder is deleted, and the
+of the factory that is older than 14 days and not the last one of its month, in
+UTC. So it keeps every copy of the last 14 days, the last one of each month, and
+always the newest. The copies of a project that is no longer in the settings are
+held to the same rule by the run of any factory. A run that has just moved copies
+from `pending/` deletes none, so that their reader finds each of them. Only a
+plain file with a copy's exact name in that folder is deleted, and the
 journal names each one. One that cannot be deleted is said and does not fail the
-run. A copy that would leave the archive's disk under 10 GiB free fails the
-run, and stops an upgrade. A program that wants the numbers reads the files
+run. A copy that would leave the archive's disk under 10 GiB free, or under half
+of the free room where that is less than 20 GiB, is not begun: it fails the run,
+and stops an upgrade. A program that wants the numbers reads the files
 there (`docs/contract.md`, "The analytics copies stay in the archive"). Give it
 that folder alone, read only: the folder's group is that of `[archive] dir`, and
 may read it.
