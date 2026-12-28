@@ -544,7 +544,7 @@ pub fn links_of(item: &WorkItem, repo: &str) -> Vec<BlockedLink> {
 
 /// Each note of a ticket as a hold reads it: its author, its editor and
 /// its markers.
-fn notes(item: &WorkItem) -> Vec<Note> {
+pub(crate) fn notes(item: &WorkItem) -> Vec<Note> {
     item.ticket_comments()
         .items
         .iter()

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::graph::{By, Hard, Holds, TooMany};
 use crate::milestone::Version;
 
 /// Where an issue stands, as the factory reports it.
@@ -131,11 +132,64 @@ impl View {
             .map(|p| &p.state)
     }
 
-    pub(crate) fn startable_parts(&self, epic: u64) -> impl Iterator<Item = u64> + '_ {
+    /// Every item of the view: one listed twice is here twice.
+    pub(crate) fn items(&self) -> impl Iterator<Item = &Item> {
         self.epics
-            .get(&epic)
-            .into_iter()
+            .values()
             .flat_map(|e| &e.parts)
+            .chain(self.loose.values())
+    }
+
+    /// Who waits on whom, from every item: [`View::state`] sees one of an
+    /// issue that is listed twice, and the other may be the one that waits.
+    /// The view does not say who wrote an edge.
+    fn waits(&self) -> Vec<Hard> {
+        let on = |i: &Item| match &i.state {
+            State::Waits(on) => on.clone(),
+            _ => Vec::new(),
+        };
+        self.items()
+            .flat_map(|i| {
+                on(i).into_iter().map(|on| Hard {
+                    from: i.issue,
+                    on,
+                    by: By::UnknownLink,
+                })
+            })
+            .collect()
+    }
+
+    /// `edges`, and one from each epic that they wait on to each open issue
+    /// under it: its parts, and those that name it and did not read. An issue
+    /// that waits on an epic waits until all of these close, and the epic is
+    /// no item that could say so. An epic that nothing waits on gets none.
+    pub fn follow_epics(&self, mut edges: Vec<Hard>) -> Vec<Hard> {
+        let mut followed = BTreeSet::new();
+        let mut at = 0;
+        // The edges that this adds are gone through too: a part can be an
+        // epic itself.
+        while let Some(epic) = edges.get(at).map(|e| e.on) {
+            at += 1;
+            if !followed.insert(epic) {
+                continue;
+            }
+            let unread = self.unread.iter().filter(|(_, of)| **of == Some(epic));
+            let under = self.parts(epic).map(|i| i.issue);
+            edges.extend(under.chain(unread.map(|(&n, _)| n)).map(|on| Hard {
+                from: epic,
+                on,
+                by: By::Part,
+            }));
+        }
+        edges
+    }
+
+    fn parts(&self, epic: u64) -> impl Iterator<Item = &Item> {
+        self.epics.get(&epic).into_iter().flat_map(|e| &e.parts)
+    }
+
+    pub(crate) fn startable_parts(&self, epic: u64) -> impl Iterator<Item = u64> + '_ {
+        self.parts(epic)
             .filter(|p| p.state == State::CanStart)
             .map(|p| p.issue)
     }
@@ -168,12 +222,6 @@ impl View {
             epics,
             loose,
         }
-    }
-
-    fn loose_can_start(&self, issue: u64) -> bool {
-        self.loose
-            .get(&issue)
-            .is_some_and(|i| i.state == State::CanStart)
     }
 }
 
@@ -247,6 +295,10 @@ impl Picked {
 /// An issue in `stalled` (from [`crate::stall::Stalls::stalled`]) counts as
 /// one that cannot start: it is left out of the ranking, keeps no lane for a
 /// loose issue and holds no path, and [`Picked::skipped`] says why.
+///
+/// What others wait on is taken at the best place among its own and theirs
+/// ([`places`]), after the pins and the lane kept for a loose issue. That
+/// changes the order of what can start, never what can.
 pub fn rank(
     order: &Order,
     view: &View,
@@ -305,52 +357,125 @@ pub fn rank(
     out
 }
 
+/// The issues of the order that one reading takes, in the order they start,
+/// repeats included.
+pub(crate) struct Line {
+    /// What a person pinned, in the order of the pins.
+    pub(crate) pinned: Vec<u64>,
+    /// The epics' parts and the loose issues, each at the best place among
+    /// its own and those of all that wait on it ([`places`]).
+    pub(crate) rest: Vec<u64>,
+}
+
+/// The line of the issues that `takes` takes, by number and state. A blocker
+/// passes no issue that a person pinned: the pins are not sorted.
+pub(crate) fn line(order: &Order, view: &View, takes: impl Fn(u64, &State) -> bool) -> Line {
+    let order = &view.by_release(order);
+    let taken = |i: &&Item| takes(i.issue, &i.state);
+    let parts = |e: u64| view.parts(e).filter(taken).map(|i| i.issue);
+    let mut pinned = Vec::new();
+    for pin in &order.priority {
+        match *pin {
+            Pin::Issue(n) => pinned.extend(view.state(n).filter(|s| takes(n, s)).map(|_| n)),
+            Pin::Epic(e) => pinned.extend(parts(e)),
+        }
+    }
+    let loose = order.loose.iter().filter_map(|n| view.loose.get(n));
+    let mut rest: Vec<u64> = order.epics.iter().flat_map(|&e| parts(e)).collect();
+    rest.extend(loose.filter(taken).map(|i| i.issue));
+    let places = places(order, view);
+    rest.sort_by_key(|n| places.get(n).copied());
+    Line { pinned, rest }
+}
+
 /// Every issue the rule would start, in order, repeats included. A stalled
 /// issue is none of them.
 fn candidates(order: &Order, view: &View, lanes: u32, stalled: &BTreeMap<u64, String>) -> Vec<u64> {
-    let order = &view.by_release(order);
-    let starts = |n: &u64| !stalled.contains_key(n);
-    let mut candidates = Vec::new();
-    let mut epic_pinned = false;
-
-    for pin in &order.priority {
-        match *pin {
-            Pin::Issue(n) => {
-                if view.state(n) == Some(&State::CanStart) && starts(&n) {
-                    candidates.push(n);
-                }
-            }
-            Pin::Epic(e) => {
-                let before = candidates.len();
-                candidates.extend(view.startable_parts(e).filter(starts));
-                epic_pinned |= candidates.len() > before;
-            }
-        }
-    }
+    let starts = |n: u64, s: &State| *s == State::CanStart && !stalled.contains_key(&n);
+    let Line { pinned, rest } = line(order, view, starts);
 
     // With more than one lane, one is kept for a loose issue (a bug), unless
-    // a pinned epic asks for every lane or a loose issue already runs.
+    // a pinned epic asks for every lane or a loose issue already runs. It is
+    // the first by its own place: no blocker takes that lane.
+    let epic_pinned = order.priority.iter().any(|pin| match *pin {
+        Pin::Epic(e) => view.parts(e).any(|i| starts(i.issue, &i.state)),
+        Pin::Issue(_) => false,
+    });
     let loose_running = view.loose.values().any(|i| i.state == State::Running);
-    if lanes > 1
-        && !epic_pinned
-        && !loose_running
-        && let Some(&n) = order
-            .loose
-            .iter()
-            .find(|&&n| view.loose_can_start(n) && starts(&n))
-    {
-        candidates.push(n);
-    }
+    let kept = (lanes > 1 && !epic_pinned && !loose_running)
+        .then(|| view.by_release(order).loose)
+        .and_then(|loose| {
+            loose
+                .into_iter()
+                .find(|n| view.loose.get(n).is_some_and(|i| starts(*n, &i.state)))
+        });
 
-    for &e in &order.epics {
-        candidates.extend(view.startable_parts(e).filter(starts));
+    pinned.into_iter().chain(kept).chain(rest).collect()
+}
+
+/// Whether more issues of `view` wait or are waited on than the graph takes:
+/// then nobody inherits a place ([`places`]).
+pub fn over(view: &View) -> Option<TooMany> {
+    TooMany::of(&view.waits()).err()
+}
+
+/// Where an open issue stands among all of them, the first with the least:
+/// by its best place, then by how many it waits on, then by its own place.
+/// So a blocker stands before all that wait on it. On a cycle, where each is
+/// a blocker of each, its own place decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Standing {
+    /// The best place among its own and those of all that wait on it,
+    /// directly or through others.
+    pub best: u32,
+    /// How many issues it waits on, directly or through others, epics too.
+    pub waits_on: u32,
+    /// Its place in the order, counted from 0, as if every issue could start.
+    pub own: u32,
+}
+
+/// Where each open issue stands, whether it can start or not. The order is
+/// read as [`rank`] reads it: the Priority pins, then the epics' parts and
+/// the loose issues in release order. An issue the order lacks comes after
+/// those, the lowest number first. An epic has no place, only its parts have:
+/// what waits on the epic waits on each of them ([`View::follow_epics`]).
+///
+/// When the epics' parts make it more issues than the graph takes
+/// ([`crate::MOST`]), epics are not followed. When more wait or are waited on
+/// without them, nobody inherits: each stands at its own place.
+pub fn places(order: &Order, view: &View) -> BTreeMap<u64, Standing> {
+    let order = &view.by_release(order);
+    let pinned = order.priority.iter().flat_map(|pin| match *pin {
+        Pin::Issue(n) => view.state(n).map(|_| n).into_iter().collect(),
+        Pin::Epic(e) => view.parts(e).map(|p| p.issue).collect::<Vec<u64>>(),
+    });
+    let parts = order.epics.iter().flat_map(|&e| view.parts(e));
+    let loose = order.loose.iter().copied();
+    let walk = pinned
+        .chain(parts.map(|p| p.issue))
+        .chain(loose.filter(|n| view.loose.contains_key(n)))
+        .chain(view.items().map(|i| i.issue).collect::<BTreeSet<_>>());
+    let mut own: BTreeMap<u64, u32> = BTreeMap::new();
+    let mut next = 0;
+    for n in walk {
+        own.entry(n).or_insert_with(|| {
+            next += 1;
+            next - 1
+        });
     }
-    candidates.extend(
-        order
-            .loose
-            .iter()
-            .copied()
-            .filter(|&n| view.loose_can_start(n) && starts(&n)),
-    );
-    candidates
+    let waits = view.waits();
+    let holds = Holds::build(&view.follow_epics(waits.clone()))
+        .or_else(|_| Holds::build(&waits))
+        .ok();
+    let best = holds.as_ref().map(|h| h.inherited(&own));
+    own.into_iter()
+        .map(|(n, own)| {
+            let standing = Standing {
+                best: best.as_ref().and_then(|b| b.get(&n)).map_or(own, |&b| b),
+                waits_on: holds.as_ref().map_or(0, |h| h.count(n)),
+                own,
+            };
+            (n, standing)
+        })
+        .collect()
 }

@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use proptest::prelude::ProptestConfig;
+use proptest::test_runner::RngSeed;
 use queue::milestone::Version;
 use queue::{Epic, Item, State, View};
 
@@ -45,4 +47,15 @@ pub fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> V
 
 pub fn v(s: &str) -> Version {
     Version::parse(s).unwrap()
+}
+
+/// How the property tests run: the same cases each time, so a red run is the
+/// change's and not the day's, and no file of failures beside the tests.
+/// `PROPTEST_CASES` asks for more cases.
+pub fn fixed() -> ProptestConfig {
+    ProptestConfig {
+        rng_seed: RngSeed::Fixed(1408),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    }
 }

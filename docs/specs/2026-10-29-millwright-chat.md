@@ -260,6 +260,10 @@ container, and a host figure would be about something else.
    can start; the rest go to epic parts, the top epic's first. When no bug
    or chore can start, its lane goes to an epic too, so no lane idles
    *(builder's call)*.
+5. **An issue that others wait on** goes where the first of them stands,
+   directly or through others, when that is before its own place. It does
+   not pass an issue in Priority, and it does not take the lane kept for a
+   bug or chore.
 
 **How the factory follows it** (#1001). The rule gives the whole ranking:
 every issue it would start, in order, without what the overlap hold and

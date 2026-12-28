@@ -29,6 +29,7 @@ mod liveness;
 mod news;
 mod ports;
 mod progress;
+mod standing;
 mod store;
 mod tickets;
 mod watch;
@@ -56,6 +57,7 @@ pub use ports::{AnswerFault, Answering, Floor, Orders};
 pub use progress::{
     Change as ProgressChange, Facts, Place, change_of_link, doing, line, ordinal, place_of,
 };
+pub use standing::{Seen, counted, edges, questions, report};
 pub use store::{
     ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, SAID_KEPT, SAID_KEYS_MAX,
     SENT_KEPT, Sent, Store, Whose,

@@ -5,39 +5,25 @@
 
 use std::collections::BTreeSet;
 
-use crate::pick::{Order, Pin, State, View};
+use crate::pick::{Line, Order, State, View, line};
 
-/// Every issue in `NeedsApproval`, once each, in start order: the pins of
-/// priority first (an epic pin gives its parts in chain order), then the
-/// epics in their order, then the loose issues in theirs, both in release
-/// order ([`View::by_release`]). That is the order
-/// `pick` walks. `pick` keeps one lane for a loose issue when there are
-/// lanes to spare; that turns on what runs at the time of the start, not on
-/// the approval, so it is left out here.
+/// Every issue in `NeedsApproval`, once each, in start order: the line that
+/// [`crate::rank`] goes through. The pins of priority come first (an epic pin
+/// gives its parts in chain order), then the epics and the loose issues in
+/// release order, each where the first of those that wait on it stands
+/// ([`crate::places`]).
+///
+/// Three things turn on the time of the start and not on the approval, so
+/// they are left out here. With lanes to spare one is kept for a loose issue,
+/// which can then start before others listed ahead of it. An issue whose
+/// paths meet running work, or work ranked ahead, is held. And one that the
+/// dispatcher keeps refusing is passed over.
 pub fn awaiting(order: &Order, view: &View) -> Vec<u64> {
-    let order = &view.by_release(order);
-    let needs = |n: &u64| view.state(*n) == Some(&State::NeedsApproval);
-    let parts = |e: u64| {
-        view.epics
-            .get(&e)
-            .into_iter()
-            .flat_map(|epic| &epic.parts)
-            .map(|p| p.issue)
-    };
-    let mut found = Vec::new();
-    for pin in &order.priority {
-        match *pin {
-            Pin::Issue(n) => found.push(n),
-            Pin::Epic(e) => found.extend(parts(e)),
-        }
-    }
-    for &e in &order.epics {
-        found.extend(parts(e));
-    }
-    found.extend(order.loose.iter().copied());
+    let Line { pinned, rest } = line(order, view, |_, state| *state == State::NeedsApproval);
     let mut seen = BTreeSet::new();
-    found
+    pinned
         .into_iter()
-        .filter(|n| needs(n) && seen.insert(*n))
+        .chain(rest)
+        .filter(|n| seen.insert(*n))
         .collect()
 }

@@ -25,14 +25,22 @@
 //! `fields` puts GitHub's own fields in step on a managed factory's tickets
 //! (spec `docs/specs/2026-11-05-ticket-state.md`).
 //!
-//! `graph` holds the hard edges between issues and says when one more would
-//! close a cycle.
+//! `graph` holds the hard edges between issues, says when one more would
+//! close a cycle, and who waits on whom through others.
+//!
+//! `plan` says what frees a queue that those edges hold for good: the links
+//! to take back, the one question about each cycle, and what waits on a
+//! person.
 //!
 //! `release` keeps the three releases of a factory whose milestones
 //! industry keeps: current, next and the backlog, Auto release, the refill
 //! of an empty next, and the roll after a minor release (spec
 //! `docs/specs/2026-11-12-release-target.md`). Obeya plans with the same
 //! three.
+//!
+//! `report` says why a queue stands still: the issues that something else
+//! than an edge holds, each with why, and the report on a plan, with its
+//! text.
 //!
 //! `paths` reads the paths an issue says it changes. `rank` holds an
 //! issue whose paths meet running work or an issue ranked ahead of it: the
@@ -42,6 +50,12 @@
 //!
 //! `stall` learns which issues the dispatcher keeps refusing, so `rank`
 //! leaves them out until tehas says why it does not start one.
+//!
+//! `check` says whether a report that the workshop left still counts, and the
+//! exit code of a command that prints it.
+//!
+//! `told` keeps which lines of the report were said, so that each dead end is
+//! said once while it stands.
 
 /// A const text with each `{label::NAME}` replaced, when it is built, by
 /// the label of that const of [`ticket`]: a usage, a question or a
@@ -86,6 +100,7 @@ macro_rules! fill {
 mod awaiting;
 mod blocked;
 mod budget;
+mod check;
 mod epic;
 mod fields;
 mod graph;
@@ -95,10 +110,13 @@ pub mod milestone;
 mod order;
 mod paths;
 mod pick;
+mod plan;
 mod pull;
 pub mod release;
+mod report;
 mod stall;
 pub mod ticket;
+mod told;
 
 pub use awaiting::awaiting;
 pub use blocked::{
@@ -108,17 +126,24 @@ pub use blocked::{
 pub use budget::{
     Asked, FIELDS_EVERY_SECS, SYNC_FLOOR_SECS, WRITES_PER_PASS, first, may_write, sync_wait,
 };
+pub use check::{OLDEST_REPORT, checked, code, report_file};
 pub use epic::{Read, titled, to_label};
 pub use fields::{
     Changes, FORBIDDEN_HOLD_SECS, Fields, Link as FieldsLink, Options, Part as FieldsPart, Place,
-    REFUSED_HOLD_SECS, Refused, fields, retract, type_of,
+    REFUSED_HOLD_SECS, Refused, fields, hard, retract, type_of,
 };
-pub use graph::{Graph, would_cycle};
+pub use graph::{By, Core, Graph, Hard, Holds, MOST, TooMany, would_cycle};
 pub use order::{Move, apply, describe, held_back, keep, put_back, reconcile, settle};
 pub use paths::{meets, path, paths, shared};
-pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};
+pub use pick::{
+    Epic, Item, Order, Overlap, Picked, Pin, Standing, State, Unnamed, View, over, pick, places,
+    rank,
+};
+pub use plan::{Ask, Pair, Plan, Root, Until, Why, plan};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
+pub use report::{Circle, Limit, Report, Verdict, held_without_edge, report, started, text};
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};
+pub use told::Told;
 
 /// `repo` as its owner and name, each only letters, digits and `-_.`, so
 /// either can go into a URL path as it is.
@@ -194,13 +219,13 @@ pub const WORKS_AGAIN: &str = "it works again";
 /// with the code host named by `host_s`, its possessive ("GitHub's", or
 /// "the code host's" for a reader whose words never name the product).
 pub fn spent_named(host_s: &str, until: i64) -> String {
-    let day = until.rem_euclid(86_400);
-    format!(
-        "{host_s} {} until {:02}:{:02} UTC",
-        spent_words!(),
-        day / 3600,
-        (day % 3600) / 60
-    )
+    format!("{host_s} {} until {}", spent_words!(), clock(until))
+}
+
+/// The time of day of `at`, seconds since the epoch: "12:04 UTC".
+fn clock(at: i64) -> String {
+    let day = at.rem_euclid(86_400);
+    format!("{:02}:{:02} UTC", day / 3600, (day % 3600) / 60)
 }
 
 /// `UNREACHABLE`'s words with the code host named by `host` ("GitHub", or
