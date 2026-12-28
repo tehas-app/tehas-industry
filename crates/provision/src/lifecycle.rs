@@ -1593,6 +1593,18 @@ fn drained_since_the_start<R: Runner>(
     ))
 }
 
+/// Whether nobody works on the machine `m`: it has no factory yet, or
+/// industry's drain holds it and no cycle runs. A question that is not answered
+/// is an error: a cycle may run.
+pub(crate) fn at_rest<R: Runner>(runner: &R, m: &create::Machine<'_>) -> Result<bool, String> {
+    if !create::path_there(runner, m.name, &installed_tehas(&m.home()))? {
+        return Ok(true);
+    }
+    let limit = limit_on(runner, m)?;
+    let drained = matches!(held_by(&limit), Held::Drain) && limit.cycles == Some(0);
+    Ok(drained && create::running_cycles(runner, m, ids(runner, m)?)?.is_empty())
+}
+
 /// The release that the factory on the machine `m` says it runs, asked from
 /// within a create as [`limit_on`] asks. None where it names none.
 pub(crate) fn says_it_runs<R: Runner>(runner: &R, m: &create::Machine<'_>) -> Option<String> {
@@ -2860,7 +2872,13 @@ async fn move_at<R: Runner, B: Backend>(
             let all = pre
                 .map(|p| p.tokens.clone())
                 .ok_or_else(|| format!("{name}: the upgrade carried no tokens of its own"))?;
-            Some(create::upgrade_tokens(settings, f, &all, industry_version)?)
+            Some(create::upgrade_tokens(
+                settings,
+                f,
+                &all,
+                industry_version,
+                &runner.kit_words(),
+            )?)
         }
         _ => None,
     };
@@ -3225,6 +3243,21 @@ async fn move_at<R: Runner, B: Backend>(
                 begun(to, &stays)?;
                 stays = stays_if(back);
                 same_again.store(back, Ordering::Relaxed);
+            }
+        }
+        // A release without the read interface knows neither its unit nor how
+        // to stop it.
+        if from.as_deref().is_some_and(create::has_reads) && create::before_the_reads(to) {
+            let words =
+                argv_owners::systemd_user_argv("disable", &["--now"], &[settings::READ_UNIT]);
+            let off = as_user(&m, ids, &m.home(), "stop the factory's read server", &words)
+                .and_then(|step| run_steps(runner, &[step], say));
+            if let Err(e) = off {
+                say(&format!(
+                    "{e}; {to} does not know that unit, so its health may warn of it until, as \
+                     the factory's user, systemctl --user disable --now {}",
+                    settings::READ_UNIT
+                ));
             }
         }
         // tehas update downloads the release with gh, signed in as the bot.

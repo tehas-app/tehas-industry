@@ -1,11 +1,21 @@
 //! The one address of a machine on the bridge, held: the host gives it to that
 //! machine alone, and lets it send from no other. So what a machine's address
 //! says can be gone by, as the read interface's forwarder does.
+//!
+//! No machine gets another address by this, and one that is refused stays as it
+//! was. All the same it changes the network device of a machine that runs, so it
+//! is for one that nobody works on: a factory that is drained or new.
 
 use std::net::Ipv4Addr;
 
 use crate::create::{ASK_BOUND, ISOLATED, Runner};
-use crate::machines::{GuestCommand, Machines, Nic, Run, Target, Who};
+use crate::machines::{Fault, Got, GuestCommand, Machines, Nic, Run, Target, Who};
+
+/// The address that the machine `on` is held to, or none.
+pub fn held(machines: &impl Machines, on: &Target) -> Got<Option<Ipv4Addr>> {
+    let nic = machines.nic(on)?;
+    Ok(nic.filter(|nic| nic.ipv4_filtered).and_then(|nic| nic.ipv4))
+}
 
 /// Holds the machine `on` to the address that it has now, and gives it. One that
 /// is held already stays so. The addresses that the settings give by themselves
@@ -13,9 +23,15 @@ use crate::machines::{GuestCommand, Machines, Nic, Run, Target, Who};
 ///
 /// The machine is asked for its address, since the host's list of leases does
 /// not name one that a person fixed inside. What it says is taken only where it
-/// says one on the bridge. One that another machine is held to is refused by
-/// Incus, so the workshop is held to its own before any factory is.
-pub fn hold<R: Runner>(runner: &R, on: &Target, bridge: Ipv4Addr) -> Result<Ipv4Addr, String> {
+/// says one on the bridge. Incus refuses one that another machine is held to, so
+/// the workshop is held to its own before any factory is. `anew` is how a person
+/// has the machine start again for another address, in the words of a command.
+pub fn hold<R: Runner>(
+    runner: &R,
+    on: &Target,
+    bridge: Ipv4Addr,
+    anew: &str,
+) -> Result<Ipv4Addr, String> {
     let machines = runner.machines();
     let name = on.name();
     let not_held = |why: String| format!("{name} is not held to one address: {why}");
@@ -30,7 +46,7 @@ pub fn hold<R: Runner>(runner: &R, on: &Target, bridge: Ipv4Addr) -> Result<Ipv4
     };
     if settings::bridge::is_fixed(bridge, at) {
         return Err(not_held(format!(
-            "it has {at}, which the settings give to another. Restart its container for a new one"
+            "it has {at}, which the settings give to another. For another address: {anew}"
         )));
     }
     let want = Nic {
@@ -38,9 +54,17 @@ pub fn hold<R: Runner>(runner: &R, on: &Target, bridge: Ipv4Addr) -> Result<Ipv4
         ipv4_filtered: true,
         ..ISOLATED
     };
-    machines
-        .set_nic(on, &want)
-        .map_err(|e| not_held(e.to_string()))?;
+    machines.set_nic(on, &want).map_err(|e| {
+        not_held(match e {
+            Fault::NoAnswer { .. } | Fault::Lost { .. } => {
+                format!("the host gave no answer, so it may be by now: {e}. Run this again")
+            }
+            _ => format!(
+                "the host refused {at}, and the machine stays as it was: {e}. If another machine \
+                 is held to that address, this one needs another: {anew}"
+            ),
+        })
+    })?;
     Ok(at)
 }
 

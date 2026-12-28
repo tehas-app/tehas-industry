@@ -7683,7 +7683,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
             settings::gateway_key_env(&f.name),
             settings::mcp_key_env(&f.name),
         );
-        let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0").unwrap();
+        let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0", &[]).unwrap();
         let stand_ins = [&gateway, &chat];
         let pushed: Vec<String> = env
             .lines()
@@ -7699,6 +7699,29 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
         checked >= 2,
         "a gateway key and the MCP key were checked: {checked}"
     );
+}
+
+/// The read server is switched on for a release that has the interface, and for
+/// one alone: any other stops every command on the setting.
+#[test]
+fn the_read_server_is_industrys_to_switch_on() {
+    use provision::create::{takes_reads, with_read_server};
+    let kit = [settings::READ_WORD];
+    for (tag, words, takes) in [
+        ("v2.4.0", &kit[..], true),
+        ("v2.4.0-alpha.1", &kit, true),
+        ("v2.5.1", &kit, true),
+        ("v2.4.0", &[], false),
+        ("v2.3.1", &kit, false),
+        ("main", &kit, false),
+    ] {
+        assert_eq!(takes_reads(tag, words), takes, "{tag} {words:?}");
+    }
+    let own = "A=1\nTEHAS_READ_SERVER=off\nexport TEHAS_READ_SERVER=on\nB=2\n";
+    assert_eq!(with_read_server(own, false), "A=1\nB=2\n");
+    let on = with_read_server(own, true);
+    assert_eq!(on.matches(settings::READ_SERVER).count(), 1, "{on}");
+    assert!(on.ends_with("\nTEHAS_READ_SERVER=on\n"), "{on}");
 }
 
 /// A step on the machine takes no environment, input, last line or host

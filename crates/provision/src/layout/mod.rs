@@ -39,7 +39,8 @@ pub(crate) use root_settings::as_root;
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
 pub use units::{
     ADAPTER_DROPIN_NAME, ADAPTER_TEMPLATE, AdapterSpec, ENABLE, INSTANCE_ONLY, READ_FORWARD,
-    READ_FORWARD_PORT, adapter_dropin, adapter_unit, adapter_unit_name, read_forward_unit, units,
+    READ_FORWARD_PORT, READ_PASS, adapter_dropin, adapter_unit, adapter_unit_name,
+    read_forward_unit, units,
 };
 
 use std::path::{Path, PathBuf};

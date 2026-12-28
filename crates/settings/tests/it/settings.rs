@@ -997,6 +997,13 @@ fn every_setting_after_a_here_document_is_read() {
         &format!("{ENV}{WORKSHOP_ENV_MORE}cat <<EOF\nit's\nEOF\nTEHAS_MCP=1\n"),
     );
     refused(&repo, "TEHAS_MCP is set");
+
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}{WORKSHOP_ENV_MORE}TEHAS_READ_SERVER=on\n"),
+    );
+    refused(&repo, "TEHAS_READ_SERVER is set");
 }
 
 #[test]

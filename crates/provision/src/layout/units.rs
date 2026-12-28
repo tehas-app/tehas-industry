@@ -88,6 +88,9 @@ pub fn adapter_unit_name(id: &str) -> String {
 /// The unit of the workshop's way to the factories' read interface.
 pub const READ_FORWARD: &str = "industry-read-forward.service";
 
+/// The units of the hourly pass over the factories' reads, the timer first.
+pub const READ_PASS: [&str; 2] = ["industry-read-pass.timer", "industry-read-pass.service"];
+
 /// The port it listens on, on the bridge's address.
 pub const READ_FORWARD_PORT: u16 = 8483;
 

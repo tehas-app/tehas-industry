@@ -5008,6 +5008,42 @@ pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The first tehas release whose factory can be read over HTTPS.
+const READS_SINCE: &str = "v2.4.0-alpha.1";
+
+/// Whether industry switches the read server of a factory at `release` on. While
+/// the interface is being built a release refuses the setting with every
+/// command, so the vendored kit must have the word too.
+pub fn takes_reads(release: &str, words: &[&str]) -> bool {
+    words.contains(&settings::READ_WORD) && at_or_past(release, READS_SINCE)
+}
+
+/// Whether a factory at `release` has the unit of the read interface.
+pub(crate) fn has_reads(release: &str) -> bool {
+    at_or_past(release, READS_SINCE)
+}
+
+/// Whether `release` is a release without the read interface. A tag that is no
+/// release is not known to be one.
+pub fn before_the_reads(release: &str) -> bool {
+    before(release, READS_SINCE)
+}
+
+/// `tokens` with the factory's read server switched on, or with no word of it. A
+/// line of the secrets that sets it is left out: it is industry's to set. The
+/// server starts only once a person said yes to it.
+pub fn with_read_server(tokens: &str, on: bool) -> String {
+    let own = tokens
+        .lines()
+        .filter(|l| sets(l).is_none_or(|n| n != settings::READ_SERVER));
+    let mut out: String = own.map(|l| format!("{l}\n")).collect();
+    if on {
+        out.push_str("# Set by industry: the read interface, for the workshop.\n");
+        out.push_str(&format!("{}=on\n", settings::READ_SERVER));
+    }
+    out
+}
+
 /// The name in the factory's `~/.config/tehas/env` that tells it which
 /// industry runs it: its health (`checks.manager`) and footer name it.
 pub const MANAGER_VERSION: &str = "TEHAS_MANAGER_VERSION";
@@ -5148,10 +5184,13 @@ fn env_tokens(
     all: &str,
     gateway: Option<&[String]>,
     industry_version: &str,
+    words: &[&str],
 ) -> Result<String, String> {
     let mut tokens = factory_tokens(all, name, gateway)?;
     if mcp_readers(settings, name) {
         tokens = with_mcp(&tokens, all, name)?;
+        let tag = settings.factories.get(name).map(|f| f.tag.as_str());
+        tokens = with_read_server(&tokens, tag.is_some_and(|tag| takes_reads(tag, words)));
     }
     Ok(with_industry_version(&tokens, industry_version))
 }
@@ -5167,6 +5206,7 @@ pub fn upgrade_tokens(
     f: &settings::Factory,
     all: &str,
     industry_version: &str,
+    words: &[&str],
 ) -> Result<String, String> {
     let refused = settings::refused_secrets(all);
     if !refused.is_empty() {
@@ -5176,7 +5216,14 @@ pub fn upgrade_tokens(
         Some(text) => Some(providers(&text)?),
         None => None,
     };
-    env_tokens(settings, &f.name, all, gateway.as_deref(), industry_version)
+    env_tokens(
+        settings,
+        &f.name,
+        all,
+        gateway.as_deref(),
+        industry_version,
+        words,
+    )
 }
 
 /// Make or bring up to date the machine of factory `name`.
@@ -5962,7 +6009,11 @@ fn restart_user_manager<R: Runner>(
 
 /// The units of the cycles that run now, by the factory user's own manager.
 /// No answer is an error: a cycle may run.
-fn running_cycles<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<Vec<String>, String> {
+pub(crate) fn running_cycles<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+) -> Result<Vec<String>, String> {
     let words = argv_owners::systemd_user_argv(
         "list-units",
         &[
@@ -6636,6 +6687,50 @@ fn stopped<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<bool, String> {
     Ok(state.map_err(|e| format!("read the state of {}: {e}", m.name))? == Presence::Stopped)
 }
 
+/// Holds the factory's machine to its address on the bridge
+/// ([`crate::address`]), which its reads over HTTPS need. Nothing else does, so
+/// what stops it is said and stops no install. An upgrade has `drained` the
+/// factory; a create may be of one that works, whose network nobody touches.
+fn hold_address<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    m: &Machine<'_>,
+    drained: bool,
+    say: &mut impl FnMut(&str),
+) {
+    let Ok((bridge, _)) = settings::bridge::bridge(settings) else {
+        return;
+    };
+    let name = m.name;
+    let hold = || -> Result<(), String> {
+        let on = m.target()?;
+        if crate::address::held(&runner.machines(), &on)
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Ok(());
+        }
+        if !drained && !crate::lifecycle::at_rest(runner, m)? {
+            return Err(format!(
+                "{name} is not held to one address, since it is not drained: sudo industry \
+                 factory drain {name}, then this create again, then sudo industry factory \
+                 undrain {name}"
+            ));
+        }
+        let anew = format!(
+            "sudo industry factory stop {name}, sudo industry factory start {name}, then sudo \
+             industry factory create {name} while it is drained"
+        );
+        crate::address::hold(runner, &on, bridge, &anew).map(drop)
+    };
+    if let Err(why) = hold() {
+        say(&format!(
+            "{why}. The factory works on, and its reads go as before; they cannot go over HTTPS \
+             until that is done"
+        ));
+    }
+}
+
 /// Keep that a create's install of the factory's tag has begun, once its
 /// machine is there to carry the record ([`installed`]): the create that ends
 /// keeps it as done. An upgrade has kept its own before its `tehas update`.
@@ -6872,6 +6967,7 @@ pub fn install<R: Runner>(
         &all_tokens,
         gateway_providers.as_deref(),
         industry_version,
+        &words,
     )?;
     let mcp = mcp_readers(settings, name);
     let instance_files = settings::view::files(f, true);
@@ -6961,6 +7057,7 @@ pub fn install<R: Runner>(
             }
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
+            hold_address(runner, settings, &m, upgrade, say);
             begun(runner, f, upgrade)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
@@ -7136,6 +7233,7 @@ pub fn install<R: Runner>(
                     crate::lifecycle::started_takes_a_drain(runner, settings, &m)?;
                 }
             }
+            hold_address(runner, settings, &m, upgrade, say);
             begun(runner, f, upgrade)?;
             // The installer refuses a credential file that is not there,
             // so on the upstream's path the client's files go on first,

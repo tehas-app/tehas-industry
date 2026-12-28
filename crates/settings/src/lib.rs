@@ -1927,6 +1927,14 @@ pub fn gateway_key_fault(key: &str) -> Option<String> {
 /// "Switching it on").
 pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
 
+/// The setting of a factory that switches its read interface on, which industry
+/// sets as it sets [`MCP_SETTINGS`], and the feature word of a release that has
+/// the interface.
+pub const READ_SERVER: &str = "TEHAS_READ_SERVER";
+pub const READ_WORD: &str = "read-interface";
+/// The unit of the factory's user that runs it.
+pub const READ_UNIT: &str = "tehas-read.service";
+
 /// Whether `key` is one tehas takes in `TEHAS_MCP_KEYS`: at least 32
 /// characters of `A-Za-z0-9_-`. tehas stops the server on any other.
 pub fn is_mcp_key(key: &str) -> bool {
@@ -6667,7 +6675,7 @@ fn workshop(
         match std::fs::read_to_string(f.dir.join("instance.env")) {
             Err(e) => problems.push(format!("{at}/instance.env: {e}")),
             Ok(text) => {
-                for name in MCP_SETTINGS {
+                for name in MCP_SETTINGS.into_iter().chain([READ_SERVER]) {
                     if assignments(&text).iter().any(|(n, _)| n == name) {
                         problems.push(format!(
                             "{at}/instance.env: {name} is set; industry sets it in the factory's ~/.config/tehas/env for the workshop, take it out"
