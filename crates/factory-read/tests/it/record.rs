@@ -143,46 +143,98 @@ fn a_damaged_record_does_not_read() {
     let file = dir.join("acme.json");
     let good = std::fs::read_to_string(&file).unwrap();
     let whole: Value = serde_json::from_str(&good).unwrap();
-    let late = "2027-12-29T22:30:00Z";
+    use RecordError::{Damaged, Mixed};
     let changes = [
-        ("", json!([1, "acme", "https"])),
-        ("/record", json!(2)),
-        ("/factory", json!("other")),
-        ("/road", json!("http")),
-        ("/road", json!("HTTPS")),
-        ("/road", json!(null)),
-        ("/road", json!({"https": null})),
-        ("/road", json!("mcp")),
-        ("/https", json!(null)),
-        ("/https/at", json!("10.20.30.40")),
-        ("/https/at", json!("factory.example:8083")),
-        ("/https/at", json!("0.0.0.0:8083")),
-        ("/https/at", json!("10.20.30.40:0")),
-        ("/https/at", json!("10.20.30.40:08083")),
-        ("/https/name", json!("other.incus")),
-        ("/https/pins", json!([])),
+        (
+            "",
+            json!([1, "acme", "https"]),
+            Damaged("its road has no address"),
+        ),
+        ("/record", json!(2), Damaged("its version is not known")),
+        ("/factory", json!("other"), Mixed("the factory's name")),
+        ("/road", json!("http"), Damaged("it does not read")),
+        ("/road", json!("HTTPS"), Damaged("it does not read")),
+        ("/road", json!(null), Damaged("it does not read")),
+        (
+            "/road",
+            json!({"https": null}),
+            Damaged("it is not in the form it is written in"),
+        ),
+        ("/road", json!("mcp"), Damaged("it names two roads")),
+        ("/https", json!(null), Damaged("it does not read")),
+        ("/https/at", json!("10.20.30.40"), Damaged("the address")),
+        (
+            "/https/at",
+            json!("factory.example:8083"),
+            Damaged("the address"),
+        ),
+        ("/https/at", json!("0.0.0.0:8083"), Damaged("the address")),
+        ("/https/at", json!("224.0.0.1:8083"), Damaged("the address")),
+        ("/https/at", json!("10.20.30.40:0"), Damaged("the address")),
+        (
+            "/https/name",
+            json!("other.incus"),
+            Mixed("the name for the hello"),
+        ),
+        ("/https/pins", json!([]), Damaged("it has no pin")),
         (
             "/https/pins/0",
             json!(["a".repeat(64), "2027-03-27T22:30:00Z"]),
+            Damaged("it is not in the form it is written in"),
         ),
-        ("/https/pins/0/pin", json!("b".repeat(64))),
-        ("/https/pins/0/pin", json!("A".repeat(64))),
-        ("/https/pins/0/pin", json!("a".repeat(63))),
-        ("/https/pins/0/ends", json!(late)),
-        ("/https/pins/0/ends", json!("2027-03-27")),
-        ("/https/keys/watch", json!("other.watch.0a1b2c30")),
-        ("/https/keys/watch", json!("acme.console.0a1b2c30")),
-        ("/https/keys/watch", json!("../acme.watch.0a1b2c30")),
-        ("/https/keys/watch", json!("acme.watch.0a1b2c31")),
-        ("/https/compared", json!("yesterday")),
+        (
+            "/https/pins/0/pin",
+            json!("b".repeat(64)),
+            Damaged("it has one pin twice"),
+        ),
+        ("/https/pins/0/pin", json!("A".repeat(64)), Damaged("a pin")),
+        ("/https/pins/0/pin", json!("a".repeat(63)), Damaged("a pin")),
+        (
+            "/https/pins/0/ends",
+            json!("2027-12-29T22:30:00Z"),
+            Damaged("a pin ends too late"),
+        ),
+        (
+            "/https/pins/0/ends",
+            json!("2027-03-27"),
+            Damaged("a pin's end"),
+        ),
+        (
+            "/https/keys/watch",
+            json!("other.watch.0a1b2c30"),
+            Mixed("the name of a key's file"),
+        ),
+        (
+            "/https/keys/watch",
+            json!("acme.console.0a1b2c30"),
+            Mixed("the name of a key's file"),
+        ),
+        (
+            "/https/keys/watch",
+            json!("../acme.watch.0a1b2c30"),
+            Mixed("the name of a key's file"),
+        ),
+        (
+            "/https/keys/watch",
+            json!("acme.watch.0a1b2c31"),
+            Damaged("two readers have one key"),
+        ),
+        (
+            "/https/compared",
+            json!("yesterday"),
+            Damaged("the time of the comparison"),
+        ),
+        (
+            "/https/at",
+            json!("[0:0::1]:8083"),
+            Damaged("it is not in the form it is written in"),
+        ),
     ];
-    for (at, bad) in changes {
+    for (at, bad, error) in changes {
         let mut record = whole.clone();
         *record.pointer_mut(at).unwrap() = bad.clone();
         std::fs::write(&file, record.to_string()).unwrap();
-        let got = read(&dir, "acme");
-        let stops = matches!(got, Err(RecordError::Damaged(_) | RecordError::Mixed(_)));
-        assert!(stops, "{at} {bad}: {got:?}");
+        assert_eq!(read(&dir, "acme"), Err(error), "{at} {bad}");
     }
     for at in [
         "/record",

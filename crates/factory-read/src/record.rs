@@ -166,7 +166,6 @@ pub(crate) fn compared_within(compared: DateTime<Utc>, now: DateTime<Utc>) -> bo
 
 /// The record's file, as it is written.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Form {
     record: u32,
     factory: String,
@@ -187,7 +186,6 @@ enum Word {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct HttpsForm {
     at: String,
     name: String,
@@ -197,7 +195,6 @@ struct HttpsForm {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PinForm {
     pin: String,
     ends: String,
@@ -205,7 +202,6 @@ struct PinForm {
 
 /// The names of the keys' files.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct KeysForm {
     watch: String,
     console: String,
@@ -317,7 +313,8 @@ impl Record {
             road,
         };
         // What reads and is not in the form that the host writes, such as a
-        // list in the place of an object, is damage too.
+        // list in the place of an object or a field with no meaning here, is
+        // damage too.
         let given: Value = serde_json::from_slice(text).map_err(|_| NOT_JSON)?;
         match serde_json::to_value(record.form()) {
             Ok(own) if own == given => Ok(record),
@@ -438,8 +435,10 @@ impl HttpsForm {
             .map(|p| p.read(now))
             .collect::<Result<Vec<_>, _>>()?;
         match pins.as_slice() {
-            [_] => {}
-            [one, two] if one.pin() != two.pin() => {}
+            [one, two] if one.pin() == two.pin() => {
+                return Err(RecordError::Damaged("it has one pin twice"));
+            }
+            [_] | [_, _] => {}
             [] => return Err(RecordError::Damaged("it has no pin")),
             _ => return Err(RecordError::Damaged("it has too many pins")),
         }

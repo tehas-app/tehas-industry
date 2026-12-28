@@ -369,13 +369,15 @@ async fn a_changed_record_makes_a_new_client_and_a_new_comparison_does_not() {
         Reads::Https(https) => https.client(),
         Reads::Mcp(_) => panic!("the road is MCP"),
     };
+    // Each once: their ends count from the second they are made in.
+    let (old, new) = (vec![pinned(&one, 30)], vec![pinned(&two, 30)]);
     let factory = bench.factory();
-    bench.record(first.at, vec![pinned(&one, 30)], now() - TimeDelta::days(1));
+    bench.record(first.at, old.clone(), now() - TimeDelta::days(1));
     let before = factory.reads().unwrap();
     assert!(Arc::ptr_eq(&before, &factory.reads().unwrap()));
     before.status().await.unwrap();
 
-    bench.record(first.at, vec![pinned(&one, 30)], now());
+    bench.record(first.at, old.clone(), now());
     let compared = factory.reads().unwrap();
     assert!(
         !Arc::ptr_eq(&before, &compared),
@@ -384,11 +386,11 @@ async fn a_changed_record_makes_a_new_client_and_a_new_comparison_does_not() {
     assert!(Arc::ptr_eq(&client(&before), &client(&compared)));
 
     // Another pin alone, and then another address.
-    bench.record(first.at, vec![pinned(&two, 30)], now());
+    bench.record(first.at, new.clone(), now());
     let e = factory.reads().unwrap().status().await.unwrap_err();
     let wrong = matches!(e, ReadError::Failed(Failure::NotThisFactory { .. }));
     assert!(wrong, "the old pins are held: {e:?}");
-    bench.record(second.at, vec![pinned(&two, 30)], now());
+    bench.record(second.at, new.clone(), now());
     factory.reads().unwrap().status().await.unwrap();
     assert_eq!(second.seen.connections(), 1);
     bench.asked_nothing("a changed record");
