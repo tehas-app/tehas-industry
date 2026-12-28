@@ -194,9 +194,11 @@ const PAGES: [(&str, &str); 4] = [
 ];
 
 /// What this tree's `settings check` says of 2.1's settings and 2.1 did not,
-/// each line whole: two keys that 2.3 left, one that 2.4 left, and the app's
+/// each line whole: two keys that 2.3 left, two that 2.4 left, and the app's
 /// table under its old name in the two files that hold it. No other line is known.
-const NEW_LINES: [&str; 5] = [
+const NEW_LINES: [&str; 6] = [
+    "industry: industry.toml: [fleet] is ignored, since 2.4 has no industry-fleet; take it out of \
+     the settings repository once no host that shares it runs industry 2.3.x",
     "industry: industry.toml: [warehouse] is ignored, since 2.4 posts no analytics copy: the \
      copies stay in the archive, in analytics/copies, for the program that reads them there; take \
      it out of the settings repository once no host that shares it runs industry 2.3.x",

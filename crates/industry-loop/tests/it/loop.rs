@@ -217,7 +217,7 @@ impl Backend for Fake {
     }
 }
 
-/// The example tree, loaded. It has no `[fleet]` or `[obeya]`,
+/// The example tree, loaded. It has no `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 fn loaded() -> Settings {
@@ -229,7 +229,6 @@ fn loaded() -> Settings {
     let s = settings::load(&dir).unwrap();
     testing::keep(dir);
     assert!(!s.obeya_on());
-    assert!(settings::view::Fleet::of(&s).is_err());
     s
 }
 

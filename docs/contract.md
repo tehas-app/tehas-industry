@@ -94,6 +94,9 @@ for them.
   (`[workshop] vision_model`, with the chat about a ticket). For
   the 2.1 prereleases this add-only rule is superseded by the amendment
   of 2026-12-07 below.
+- **A name without effect.** A public name whose code goes in 2.x stays valid
+  until 3.0: it is still taken and does nothing. `api/frozen-2.x.txt` holds
+  those names, each with what it did and since when it does nothing.
 - **What 2.2 renames.** The rule above is lifted once, for the names that
   spoke of GitHub and now speak of the adapter. The old names are still read,
   each with a notice. Rename them now: a later release ends them and says so
@@ -172,6 +175,9 @@ v2.0.2 released it, and is never written again. `api/surface-2.1-departures.txt`
 names, by hand, each 2.0 name that 2.1 removes: the name as the 2.0 list
 has it, a tab, and the issue that removes it. `api/surface-2.3-departures.txt`
 does the same for each name of 2.2's list that 2.3 removes.
+`api/frozen-2.x.txt` holds, by hand, each name that stands without effect until
+3.0: the name as the list has it, a tab, and its words. The generator adds
+these names to those the code has, so they stay on the list.
 
 `crates/xtask/tests/it/surface.rs`, part of the gate, holds three rules
 (#2263) and fails when:
@@ -181,6 +187,8 @@ does the same for each name of 2.2's list that 2.3 removes.
   public name went;
 - a line of a departures file is still in the code, or is not a name of
   the list it takes from, 2.0's for 2.1 and 2.2's for 2.3;
+- a line of `api/frozen-2.x.txt` is no name of 2.3's list, has no words, or
+  names what the code still has;
 - the list of the line the tree is on is not what the generator writes: run `cargo xtask surface`
   and commit the result, so a new name shows in the pull request's diff;
 - a name on the list is also in `retired.names`;
@@ -701,8 +709,7 @@ whatever uses it.
 - `industry-millwright`, the `mw-*` scripts and `skills/millwright/scripts/`.
   They are versioned with the skill (Decisions). Their medium bugs are still
   required for 1.0.
-- `industry-fleet` and `industry-workshop`. The `industry` verbs of each
-  part are public.
+- `industry-workshop`. Its `industry` verbs are public.
 - `industry-mcp` and its tools. They are internal, not part of the 2.x
   contract, and the millwright's agent is their only caller.
 - The gate's own words, what `millwright-gate` runs from
@@ -2165,7 +2172,8 @@ plan's Decisions say so.
    `industry.toml` and a settings change that refuses them breaks a host;
    the `MW_*` keys of `millwright.env` internal, versioned with the skill as
    its scripts are. Applied that way. `[patrol]` removed in 2.0: see
-   "Changed in 2.0".
+   "Changed in 2.0". `[fleet.<industry>]` is ignored from 2.4: see
+   "industry-fleet is removed".
 7. **`[[app]]` and `INDUSTRY_DEPLOY_TOKEN`.** Recommended: building. The
    settings say nothing reads them yet. Applied: building. Removed in 2.0
    (#1668): see "Changed in 2.0".
@@ -5223,6 +5231,47 @@ before its release, and a later patch is newer.
 What industry 2.4 changes in this contract, with the readers of each change.
 No public name leaves. A name that stands without effect has its line in
 `api/frozen-2.x.txt` and is listed here.
+
+### industry-fleet is removed
+
+`industry-fleet`, the program for an operator's laptop, is not in the release
+any more, by the owner's decision of 2026-12-26. `industry upgrade` moves a
+host and `industry factory upgrade` a factory, as before.
+
+Its seven public names stay valid until 3.0 and do nothing: `command industry
+fleet`, `command industry fleet status`, `command industry fleet unlock`,
+`flag industry fleet unlock --force`, `section industry.toml
+[fleet.<industry>]`, and `setting industry.toml [fleet.<industry>] factories`
+and `tag`.
+
+- `industry fleet unlock <industry>`, with `--force` or without, and `industry
+  fleet status <industry>` say on standard error `fleet: does nothing since
+  industry 2.4; move the host with industry upgrade, and each factory with
+  industry factory upgrade`, and end with 0. They read and write nothing. Any
+  other form ends with 64, as before. The usage text does not name them. An
+  `industry-fleet` that is still on a laptop takes the 0 for its answer and shows
+  nothing of that sentence.
+- A `[fleet]` in `industry.toml` loads with any value, and nothing reads it.
+  Its note: `industry.toml: [fleet] is ignored, since 2.4 has no
+  industry-fleet; take it out of the settings repository once no host that
+  shares it runs industry 2.3.x`.
+- An upgrade to 2.4 leaves an `industry-fleet` that a person put on a host, and
+  the folder `/var/lib/industry/state/fleet` with all that is in it. A lock
+  held there stops nothing. The way back to 2.3 leaves both too, and a
+  `[fleet]` that is still in the settings is read again there, by 2.3's rules.
+
+Adopter action: take `industry fleet` out of your scripts, and `[fleet]` out of
+`industry.toml` once no host that shares the settings repository runs 2.3.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry fleet unlock [--force]` and `status` do nothing, say so and end with 0 | `command`, `flag`, deprecated | Operators and scripts; an `industry-fleet` of 2.3 or before on a laptop, which asks a host by them |
+| `[fleet.<industry>]` with `factories` and `tag` loads ignored with a note | `section`, `setting`, deprecated | Settings repository authors, `industry settings check` and `cargo xtask config-check` |
+| A release carries no `industry-fleet`. A way back to a release that carries it does not put it on the host | package | Who took it from a release's package |
+| `industry init` makes no `/var/lib/industry/state/fleet`. One that is there is left | state | Operators who clean up a host by hand |
+
+The exit status 75 stays: a pass of the loop, and a second `factory create` or
+`factory upgrade`, end with it. No `factory-api` item changes.
 
 ### The analytics copies stay in the archive
 
