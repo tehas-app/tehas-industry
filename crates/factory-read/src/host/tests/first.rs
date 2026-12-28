@@ -165,7 +165,10 @@ async fn what_the_first_step_refuses_makes_nothing() {
     // A record that is not there is not one of MCP.
     std::fs::remove_file(bench.records().join(format!("{NAME}.json"))).unwrap();
     let missing = Fault::Record(RecordError::Missing);
-    assert_eq!(begun(&bench, &yes).await, only(&[], &[missing.clone()]));
+    assert_eq!(
+        begun(&bench, &yes).await,
+        only(&[], std::slice::from_ref(&missing))
+    );
     assert_eq!(bench.host().first_offer(NAME).await.unwrap_err(), missing);
     assert_eq!(made(), 0);
 }
@@ -195,9 +198,13 @@ async fn a_closed_store_changes_no_key_and_no_certificate() {
         let fault = Fault::StoreClosed(read);
 
         let passed = bench.host().pass(&bench.asked()).await;
-        assert_eq!(passed, only(&[Did::Compared], &[fault.clone()]), "{word}");
+        assert_eq!(
+            passed,
+            only(&[Did::Compared], std::slice::from_ref(&fault)),
+            "{word}"
+        );
         let passed = bench.host().renew_keys(&bench.asked()).await;
-        assert_eq!(passed, only(&[], &[fault.clone()]), "{word}");
+        assert_eq!(passed, only(&[], std::slice::from_ref(&fault)), "{word}");
         {
             let held = Writing::take_now(&bench.records(), NAME).unwrap();
             let served = bench.pins().remove(0);
@@ -208,7 +215,7 @@ async fn a_closed_store_changes_no_key_and_no_certificate() {
         // The keys are refused too: that has the one cause.
         bench.world().state().says = Some(("401 Unauthorized", "{}".into()));
         let passed = bench.host().pass(&bench.asked()).await;
-        assert_eq!(passed, only(&[], &[fault.clone()]), "{word}");
+        assert_eq!(passed, only(&[], std::slice::from_ref(&fault)), "{word}");
         bench.world().state().says = None;
 
         for done in ["read-key make", "read-key remove", "read-cert make"] {
