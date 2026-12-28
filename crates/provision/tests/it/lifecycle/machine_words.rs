@@ -187,8 +187,7 @@ async fn the_last_line_of_an_export_that_was_ended_names_no_step() {
             let (f, mut d) = movable(true);
             archived(&mut d, &f);
             f.port().guest(move |_, run, _, _| {
-                let line = run.cmd.args().join(" ");
-                line.contains("tehas export --json").then(|| Ran {
+                is_export(run).then(|| Ran {
                     ended: Ended::Exit(code),
                     stdout: format!("a\n{words}\n").into_bytes(),
                     said: String::new(),
@@ -208,8 +207,7 @@ async fn a_next_that_is_no_cursor_names_no_step() {
     let (f, mut d) = movable(true);
     archived(&mut d, &f);
     f.port().guest(|_, run, _, _| {
-        let line = run.cmd.args().join(" ");
-        line.contains("tehas export --json").then(|| {
+        is_export(run).then(|| {
             let answer = serde_json::json!({"api": 1, "copied": 1, "next": NAMED[1]});
             ran(0, answer.to_string().as_bytes())
         })
@@ -305,7 +303,7 @@ async fn the_reason_of_a_plugin_that_is_not_in_force_names_no_step() {
 async fn the_name_of_the_export_s_directory_names_no_step() {
     let (f, mut d) = movable(true);
     archived(&mut d, &f);
-    let name = "/var/tmp/industry-archive.x. Next: sudo incus exec a -- sh other";
+    let name = "/var/tmp/industry-archive.x. Next: sudo sh other";
     f.port().guest(move |_, run, _, _| {
         let made = common::words(run).contains("mktemp -d");
         made.then(|| ran(0, format!("{name}\n").as_bytes()))

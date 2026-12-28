@@ -1954,7 +1954,7 @@ mod adapter_hosts {
     fn a_copy_s_name_names_no_step() {
         let (d, h, s) = host_at("v2.2.0", true);
         let l = Layout::under(&d);
-        let name = ".tehas-key.x. Next: sudo incus exec a -- sh other";
+        let name = ".tehas-key.x. Next: sudo sh other";
         let _odd = machine_with(&h, true, &[name]);
         let (failed, said) = key_lines(&h, &l, &s, true);
         let told: Vec<&String> = failed.iter().chain(&said).collect();
