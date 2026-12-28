@@ -319,6 +319,57 @@ async fn what_does_not_answer_holds_no_way_back_up() {
     );
 }
 
+/// What `workshop create` does for the reads: the container is held to its
+/// address and shown the records, and the forwarder's unit is written. Nothing
+/// starts before a factory is in the list.
+#[tokio::test]
+async fn a_create_makes_the_way_in_and_starts_nothing() {
+    let way_in = |host: &Host, l: &Layout| {
+        let mut said = Vec::new();
+        let mut say = |line: &str| said.push(line.to_owned());
+        crate::read::way_in(host, l, ["acme", "beta"], BRIDGE, &mut say).unwrap();
+        (said, std::mem::take(&mut *host.ran.borrow_mut()))
+    };
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    left(&host, &l, &Factories::with(Some(""))).await.0.unwrap();
+    host.ran.borrow_mut().clear();
+    machine(&host.machines, "workshop", pin_at(9));
+    let (_, ran) = way_in(&host, &l);
+    assert_eq!(ran, ["systemctl daemon-reload"]);
+    let unit = fs::read_to_string(l.units().join(READ_FORWARD)).unwrap();
+    let words = "--listen 192.0.2.1:8483 --workshop 192.0.2.9 ";
+    assert!(unit.contains(words), "{unit}");
+    let (from, to) = host.machines.shown(&workshop()).unwrap();
+    assert_eq!(from.as_path(), l.read_records());
+    assert_eq!(to.as_str(), crate::read::SHOWN);
+    assert_eq!(way_in(&host, &l).1, Vec::<String>::new());
+
+    // With a factory in the list it runs, by this program from now on.
+    to_https(&l, "acme", 1);
+    write_list(&l, &host.machines, But::None, now()).unwrap();
+    let again = [
+        "systemctl daemon-reload",
+        "systemctl try-restart industry-read-forward.service",
+    ];
+    assert_eq!(way_in(&host, &l).1, again);
+
+    // An address that cannot be held stops nothing else.
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    fs::remove_file(l.units().join(READ_FORWARD)).unwrap();
+    machine(&host.machines, "workshop", None);
+    let (said, ran) = way_in(&host, &l);
+    assert!(
+        said.iter()
+            .any(|line| line.contains("not held to one address")),
+        "{said:?}"
+    );
+    assert_eq!(ran, Vec::<String>::new());
+    assert!(!l.units().join(READ_FORWARD).exists());
+    assert!(host.machines.shown(&workshop()).is_some());
+}
+
 /// A factory is led to MCP by its own word alone. Until it says so its line is
 /// away and its record stays, so its reads stop.
 #[tokio::test]

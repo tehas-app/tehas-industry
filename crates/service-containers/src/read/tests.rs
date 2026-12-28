@@ -3,7 +3,7 @@ mod leaving;
 use std::net::Ipv4Addr;
 
 use factory_read::{CertPin, HttpsRoad, KeyId, Keys, Pinned};
-use provision::{FakeMachines, Fault, MachineName, Nic, Op, Presence, Said, Sent, Times};
+use provision::{FakeMachines, Fault, Nic, Op, Presence, Said, Sent, Times};
 use testing::TestDir;
 
 use super::*;
@@ -54,13 +54,9 @@ fn to_https(l: &Layout, name: &str, n: u8) {
     Record::https(name, road).write(&held, now()).unwrap();
 }
 
-fn on(name: &str) -> Target {
-    Target::Factory(MachineName::new(name).unwrap())
-}
-
 fn machine(m: &FakeMachines, name: &str, nic: Option<Nic>) {
-    m.machine(&on(name), Presence::Running)
-        .with_nic(&on(name), nic);
+    let on = Target::of(name).unwrap();
+    m.machine(&on, Presence::Running).with_nic(&on, nic);
 }
 
 fn pin_at(last: u8) -> Option<Nic> {

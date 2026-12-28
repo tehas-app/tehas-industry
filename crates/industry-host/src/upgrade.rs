@@ -2564,3 +2564,30 @@ pub fn fence_refused<R: Runner>(
     }
     service_containers::nftables_unavailable(r)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_way_back_past_the_read_interface_leaves_it() {
+        for (from, to, leaves) in [
+            ("2.4.0", "v2.3.1", true),
+            ("2.4.0-alpha.1", "v2.3.1", true),
+            ("2.5.0", "v2.2.3", true),
+            ("2.4.1", "v2.4.0", false),
+            ("2.4.0", "v2.4.0-rc.1", false),
+            ("2.3.1", "v2.3.0", false),
+            ("2.3.1", "v2.4.0", false),
+        ] {
+            assert_eq!(leaves_the_reads(from, to), Ok(leaves), "{from} {to}");
+        }
+    }
+
+    #[test]
+    fn a_way_back_that_failed_names_each_factory_it_led_back() {
+        assert_eq!(reads_led(&[]), "");
+        let said = reads_led(&["acme".to_owned(), "beta".to_owned()]);
+        assert!(said.ends_with(": acme, beta"), "{said}");
+    }
+}

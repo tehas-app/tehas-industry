@@ -27,6 +27,8 @@ const OLD_2_3: &str = "v2.3.0";
 const NO_RECORD: &str = "v2.2.2";
 /// A candidate of the first release that has the sockets.
 const CANDIDATE: &str = "v2.3.0-rc.1";
+/// The first release that reads its factories over HTTPS.
+const READS: &str = "v2.4.0";
 /// The Interface's program, which 2.2 does not have.
 const PROGRAM: &str = service_containers::workshop::PROGRAM;
 
@@ -36,13 +38,14 @@ const TO_THE_DISK: &str = "write that to the container's disk";
 const FIRST_PROGRAM: &str = "put v2.2.3's industry in place";
 const CREATE: &str = "bring the workshop's container up to date";
 
-fn releases() -> [Release; 5] {
+fn releases() -> [Release; 6] {
     [
         Release::new(OLD, "v8.0.0", b"the first files", true),
         Release::new(OLD_2_3, "v8.1.0", b"the next files", true),
         Release::new(NEW, "v8.2.0", b"the last files", true),
         Release::new(NO_RECORD, "v7.9.0", b"the files before", true),
         Release::new(CANDIDATE, "v8.0.1", b"the files between", true),
+        Release::new(READS, "v8.3.0", b"the files of now", true),
     ]
 }
 
@@ -67,7 +70,7 @@ impl Shop {
     /// `industry workshop create` of the release `tag`: 2.3's makes its sockets,
     /// and 2.2's leaves those that it finds, on which its workshop never starts.
     fn create(&mut self, tag: &str) {
-        let knows = tag.starts_with("v2.3.");
+        let knows = tag.starts_with("v2.3.") || tag == READS;
         self.answers = knows || !self.sockets;
         self.sockets |= knows;
     }
@@ -116,7 +119,7 @@ struct Way {
     _root: testing::TestDir,
     l: Layout,
     h: Host,
-    releases: [Release; 5],
+    releases: [Release; 6],
     shop: Shop,
     down: Arc<AtomicBool>,
     said: Vec<String>,
@@ -253,6 +256,45 @@ fn the_sockets_are_out_before_the_first_program_of_2_2() {
     assert_eq!(way.shop, OF_2_2);
     way.all_are(OLD);
     assert_eq!(unfinished(&way.l, OLD), None);
+}
+
+/// The read interface is out before the first program of a release that does not
+/// know it, by the command of the program in place. Where that fails nothing is
+/// replaced. A host that never had it is not asked for it.
+#[test]
+fn the_read_interface_is_out_before_the_first_program_without_it() {
+    const OUT: &str = "lead the factories' reads back to MCP";
+    const FIRST: &str = "put v2.3.1's industry in place";
+    let ran = |way: &Way| {
+        let calls = way.h.calls.borrow();
+        let leaves = calls.iter().filter(|c| c.contains("industry read leave"));
+        leaves.count()
+    };
+    let with_it = || {
+        let way = Way::on(READS);
+        let unit = way.l.units().join(provision::layout::READ_FORWARD);
+        std::fs::write(unit, "[Unit]\n").unwrap();
+        way
+    };
+    let mut way = with_it();
+    way.h.answer_containing("industry read leave", 0, "");
+    way.upgrade(NEW, true, None).unwrap();
+    assert!(way.at(OUT) < way.at(FIRST), "{:#?}", way.said);
+    assert_eq!(ran(&way), 1);
+    way.all_are(NEW);
+
+    let mut way = with_it();
+    way.h.answer_containing("industry read leave", 1, "");
+    let why = way.upgrade(NEW, true, None).unwrap_err();
+    assert!(why.contains("the way out of HTTPS"), "{why}");
+    assert!(why.contains("v2.4.0 is back in place"), "{why}");
+    assert!(!way.says(FIRST), "{:#?}", way.said);
+    way.all_are(READS);
+    assert_eq!(unfinished(&way.l, READS), None);
+
+    let mut way = Way::on(READS);
+    way.upgrade(NEW, true, None).unwrap();
+    assert_eq!((ran(&way), way.says(OUT)), (0, false));
 }
 
 /// The disk is told of it once it is out: the folder systemd reads.

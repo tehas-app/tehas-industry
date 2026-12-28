@@ -24,7 +24,6 @@ use files::{Held, Lock, Locked};
 use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::{Layout, READ_FORWARD, read_forward_unit};
 use provision::{GuestPath, HostPath, Machines, Service, Target};
-use settings::Settings;
 
 pub use leave::{is_here, leave, moved_back, over_https};
 pub use place::{ContainerKeys, keys_folder};
@@ -244,18 +243,17 @@ pub fn is_https(l: &Layout, factory: &str) -> bool {
 /// is shown the records as the host writes them. A copy would be older than
 /// what the host does next. Nothing is read otherwise than before by this.
 ///
-/// The factories of the settings `s` have their first records before the
+/// The `factories` of the settings have their first records before the
 /// container sees the folder. One that has none stops itself alone.
 /// An address that cannot be held stops nothing that worked before.
-pub(crate) fn way_in<R: Runner>(
+pub(crate) fn way_in<'a, R: Runner>(
     r: &R,
     l: &Layout,
-    s: &Settings,
+    factories: impl IntoIterator<Item = &'a str>,
     bridge: Ipv4Addr,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let names = s.factories.keys().map(String::as_str);
-    for why in first_records(l, names) {
+    for why in first_records(l, factories) {
         say(&why);
     }
     let on = Target::Service(Service::Workshop);

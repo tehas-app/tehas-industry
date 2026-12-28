@@ -2563,7 +2563,8 @@ fn create_all<R: Runner>(
         ))
     })?;
     // Before anything goes by its address, or by a record.
-    crate::read::way_in(r, l, s, bridge, say).map_err(Stop::Failed)?;
+    let names = s.factories.keys().map(String::as_str);
+    crate::read::way_in(r, l, names, bridge, say).map_err(Stop::Failed)?;
     // Asked once the container runs: one that is stopped says of no user that
     // it is there. What was applied before is forgotten before a user is made
     // again, since the workshop knows its uid only from a start after that.
