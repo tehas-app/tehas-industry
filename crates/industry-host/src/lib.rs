@@ -37,6 +37,7 @@ mod release;
 mod settings_phase;
 mod settings_pull;
 mod skill_repos;
+mod sockets;
 mod units_mark;
 
 pub use adapter_app_setup::{
@@ -61,6 +62,7 @@ pub use release::{Goes, PUBLIC_KEY, host_programs, programs, verify};
 pub use settings_phase::{Needs, load, run as settings_phase_run, settings_dir};
 pub use settings_pull::finish as finish_pull;
 pub use skill_repos::{installed, pending};
+pub use sockets::{LAST_2_3, workshop_refused};
 
 use std::io;
 use std::path::Path;

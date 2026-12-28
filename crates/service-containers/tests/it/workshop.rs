@@ -4256,9 +4256,8 @@ fn with_github_the_workshop_gets_no_old_app_id() {
 /// on the host's gate.
 ///
 /// Where the workshop has the people's address, that is whether the container
-/// may hold the program, which would be taken out. Where the program has it
-/// there is nothing to take out, so nothing asks that, and the first question is
-/// the launch's own: whether the container is there already.
+/// may hold the program, which would be taken out. Where the program has it, that
+/// is whether the workshop has its sockets.
 #[test]
 fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let w = full_world();
@@ -4269,28 +4268,33 @@ fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("the run must stop");
     };
-    let (says, ran): (_, &[&str]) = match SERVED_BY {
-        ServedBy::Workshop => (
-            "cannot tell whether the workshop's container is there: ",
-            &[],
-        ),
-        ServedBy::Program => (
-            "make the container workshop: cannot reach the machine host",
-            &["launch workshop"],
-        ),
+    let says = match SERVED_BY {
+        ServedBy::Workshop => "cannot tell whether the workshop's container is there: ",
+        ServedBy::Program => {
+            "the workshop's container does not say whether the workshop has its sockets: cannot \
+             reach the machine host"
+        }
     };
     assert!(e.starts_with(says), "{e}");
     assert!(f.port().bodies().is_empty());
+    assert_eq!(f.ran(), [""; 0]);
+
+    // The host answers, and makes no container: nothing comes after that.
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let fault = provision::Fault::Refused(provision::Refusal::Invalid, provision::Said::new("no"));
+    f.port()
+        .fail(provision::Op::Launch, provision::Times::Always, fault);
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the run must stop");
+    };
+    assert!(e.starts_with("make the container workshop: "), "{e}");
+    assert!(f.port().bodies().is_empty());
+    let ran = f.ran();
     assert!(
-        !f.ran().iter().any(|l| l.contains("sudoers")),
-        "{:#?}",
-        f.ran()
-    );
-    let all = f.ran();
-    assert_eq!(all.len(), ran.len(), "{all:#?}");
-    assert!(
-        all.iter().zip(ran).all(|(l, r)| l.starts_with(r)),
-        "{all:#?}"
+        ran.len() == 1 && ran[0].starts_with("launch workshop"),
+        "{ran:#?}"
     );
 }
 

@@ -30,5 +30,6 @@ mod new_mcp_key;
 mod ops;
 mod secrets_lock;
 mod settings_pull;
+mod sockets;
 mod sums;
 mod way_back;

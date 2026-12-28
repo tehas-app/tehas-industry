@@ -391,6 +391,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     if !needs.nothing() {
         return Ok(Outcome::Waiting(needs));
     }
+    let mut unnamed = false;
     if let Some(domain) = &a.names {
         // A `workshop create` at work may be handing the people's address over,
         // and the names go by who has it. This waits for its end, as the rest of
@@ -405,7 +406,16 @@ pub fn run<R: HostRunner, P: Prompt>(
                 }
                 settings => settings,
             })
-            .and_then(|held| names::write(r, l, &held, domain, &loaded, say))
+            .and_then(|held| match super::sockets::names_refused(r, l, s) {
+                // The host's units start all the same: the command that hands
+                // the workshop its sockets goes through the gateway.
+                Some(why) => {
+                    say(&why);
+                    unnamed = true;
+                    Ok(false)
+                }
+                None => names::write(r, l, &held, domain, &loaded, say),
+            })
             .map_err(of_the_names)?;
     } else if !s.developers.is_empty() {
         say(
@@ -471,6 +481,12 @@ pub fn run<R: HostRunner, P: Prompt>(
         if check::found(r, name) == Ok(check::Found::Missing) {
             say(&format!("next: sudo industry factory create {name}"));
         }
+    }
+    if unnamed {
+        return Err(Stop::Failed(
+            "all but Caddy's names is done: what is said of the workshop above comes first"
+                .to_owned(),
+        ));
     }
     Ok(Outcome::Done)
 }
