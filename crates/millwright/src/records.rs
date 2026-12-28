@@ -19,6 +19,8 @@ pub use store::Store;
 
 use serde_json::{Map, Value, json};
 
+use crate::NotRead;
+
 /// The most comments kept with one decision, so one long argument cannot
 /// crowd the answer out.
 pub const COMMENTS_MAX: usize = 10;
@@ -364,8 +366,8 @@ pub trait Records {
         me: &str,
         bot: &str,
         limit: u64,
-    ) -> Result<Vec<Decision>, String>;
+    ) -> Result<Vec<Decision>, NotRead>;
 
     /// The tickets of `projects` that carry `label`, newest first.
-    fn left(&self, projects: &[String], label: &str, limit: u64) -> Result<Vec<Left>, String>;
+    fn left(&self, projects: &[String], label: &str, limit: u64) -> Result<Vec<Left>, NotRead>;
 }

@@ -925,7 +925,7 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
 // --- The id source (IND-G10 S8) ------------------------------------------
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use workshop_auth::IdSource;
+use workshop_auth::{IdSource, NoId};
 
 /// The id `n` takes in the shape the rules keep: 64 lowercase hex
 /// characters, so a cookie holding one reads back.
@@ -939,7 +939,7 @@ fn hid(n: u32) -> String {
 struct Counting(AtomicU32);
 
 impl IdSource for Counting {
-    fn next_id(&self) -> Result<String, String> {
+    fn next_id(&self) -> Result<String, NoId> {
         Ok(hid(self.0.fetch_add(1, Ordering::Relaxed)))
     }
 }
@@ -948,8 +948,8 @@ impl IdSource for Counting {
 struct NoIds;
 
 impl IdSource for NoIds {
-    fn next_id(&self) -> Result<String, String> {
-        Err("no ids left".to_owned())
+    fn next_id(&self) -> Result<String, NoId> {
+        Err(NoId("no ids left".to_owned()))
     }
 }
 
@@ -1051,10 +1051,10 @@ fn a_source_without_ids_stops_the_flows_that_need_one() {
 struct Few(AtomicU32, u32);
 
 impl IdSource for Few {
-    fn next_id(&self) -> Result<String, String> {
+    fn next_id(&self) -> Result<String, NoId> {
         match self.0.fetch_add(1, Ordering::Relaxed) {
             n if n < self.1 => Ok(hid(n)),
-            _ => Err("no ids left".to_owned()),
+            _ => Err(NoId("no ids left".to_owned())),
         }
     }
 }
@@ -1428,7 +1428,7 @@ struct EndsAt {
 struct Shared(std::sync::Arc<EndsAt>);
 
 impl IdSource for Shared {
-    fn next_id(&self) -> Result<String, String> {
+    fn next_id(&self) -> Result<String, NoId> {
         use std::sync::atomic::Ordering::SeqCst;
         let n = self.0.next.fetch_add(1, SeqCst) + 1;
         if n == self.0.at.load(SeqCst) {

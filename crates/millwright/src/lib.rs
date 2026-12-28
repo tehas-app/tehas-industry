@@ -32,6 +32,7 @@ mod hold;
 mod item;
 pub mod marker;
 pub mod mem;
+mod not_read;
 mod overlap;
 mod pseudonym;
 mod pulls;
@@ -75,15 +76,16 @@ pub use factory::{
     park_evidence, queued, run as factory_run, stops, sweep,
 };
 pub use file_issue::{
-    ADAPTER_FAILED, BAD_USAGE, Finding, IN_AUDIT, MARKER, Places as FileIssuePlaces, SETTINGS,
-    Settings as FileIssueSettings, TOKEN, USAGE, Verb, comment, file, parse, refused_in_audit,
-    run as file_issue_run, search,
+    ADAPTER_FAILED, BAD_USAGE, Finding, IN_AUDIT, MARKER, NoSite, Places as FileIssuePlaces,
+    SETTINGS, Settings as FileIssueSettings, TOKEN, USAGE, Verb, comment, file, parse,
+    refused_in_audit, run as file_issue_run, search,
 };
 pub use hold::{line as hold_line, live};
 pub use item::{
     Call as ItemCall, NOT_READ, Settings as ItemSettings, Verb as ItemVerb, WRITE_FAILED,
     parse as item_parse, refused_in_audit as item_refused_in_audit, run as item_run,
 };
+pub use not_read::NotRead;
 pub use overlap::{
     Change, FILES_MAX, Found as OverlapFound, Kind as OverlapKind, LINE_MAX, Line, Running, exit,
     line as overlap_line, meets, overlap, paths, shared,
@@ -105,7 +107,7 @@ pub use reserved::{
     NotDropped, Settings as ReservedSettings, added, dropped as reserved_dropped, rewritten,
     run as reserved_run, settings,
 };
-pub use run::{DELTA_MAX, HostStart, Report, gateway, run, sync};
+pub use run::{DELTA_MAX, HostStart, NotStarted, Report, gateway, run, sync};
 pub use site::{
     API_SETTING, BATCH, OPERATOR, Operator, Said, read_hold, runtime as site_runtime,
     say as say_once, set_adapter_rows,

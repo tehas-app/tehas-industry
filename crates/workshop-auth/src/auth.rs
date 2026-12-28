@@ -414,7 +414,18 @@ pub trait IdSource: Send + Sync {
     /// must be unguessable and never repeat: whoever holds a session's id is
     /// its person, and a repeated id would replace another's session. The
     /// rules check neither.
-    fn next_id(&self) -> Result<String, String>;
+    fn next_id(&self) -> Result<String, NoId>;
+}
+
+/// The source gave no id, and why. What asked for one stops, and keeps
+/// nothing under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoId(pub String);
+
+impl std::fmt::Display for NoId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// The system's source, what [`Auth::new`] gives the rules. The only one
@@ -422,8 +433,8 @@ pub trait IdSource: Send + Sync {
 struct SystemIds;
 
 impl IdSource for SystemIds {
-    fn next_id(&self) -> Result<String, String> {
-        random_id()
+    fn next_id(&self) -> Result<String, NoId> {
+        random_id().map_err(NoId)
     }
 }
 
@@ -651,8 +662,8 @@ impl Auth {
         now: i64,
         from: Option<Caller>,
     ) -> Result<(String, String), String> {
-        let state = self.ids.next_id()?;
-        let nonce = self.ids.next_id()?;
+        let state = self.ids.next_id().map_err(|e| e.to_string())?;
+        let nonce = self.ids.next_id().map_err(|e| e.to_string())?;
         let mut states = lock(&self.states);
         states.retain(|_, p| now - p.at <= STATE_TTL);
         while states.len() >= STATES_MAX {
@@ -734,7 +745,7 @@ impl Auth {
             .ok_or_else(refused)?;
         let pending = lock(&self.states).remove(state).ok_or_else(refused)?;
         let handoff_site = site.clone();
-        let code = self.ids.next_id()?;
+        let code = self.ids.next_id().map_err(|e| e.to_string())?;
         let mut handoffs = lock(&self.handoffs);
         handoffs.retain(|_, h| now - h.at <= HANDOFF_TTL);
         while handoffs.len() >= STATES_MAX {
@@ -786,7 +797,7 @@ impl Auth {
         {
             return Err(refused());
         }
-        let id = self.ids.next_id()?;
+        let id = self.ids.next_id().map_err(|e| e.to_string())?;
         let (family, person) = (handoff.family, handoff.person.clone());
         let kept = Kept {
             person: handoff.person,
@@ -867,7 +878,7 @@ impl Auth {
     /// [`Auth::finish`] gave was traded for them, or a test with a token
     /// had some other way. Returns the session id the cookie carries.
     pub fn open_session(&self, person: Person, now: i64) -> Result<String, String> {
-        let id = self.ids.next_id()?;
+        let id = self.ids.next_id().map_err(|e| e.to_string())?;
         let mut sessions = lock(&self.sessions);
         sessions.retain(|_, k| now - k.last <= IDLE);
         sessions.insert(
@@ -1007,7 +1018,7 @@ impl Auth {
         challenge: &str,
         now: i64,
     ) -> Result<String, String> {
-        let code = self.ids.next_id()?;
+        let code = self.ids.next_id().map_err(|e| e.to_string())?;
         let mut codes = lock(&self.frame_codes);
         codes.retain(|_, c| now - c.at <= HANDOFF_TTL);
         // Each program has its own room for them: a flood of one's codes

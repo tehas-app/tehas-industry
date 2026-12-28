@@ -1,7 +1,7 @@
 //! What is in flight: the gateway's open requests, counted in memory by
 //! caller, pool and model, and the output tokens of the last 300 seconds, both
 //! written to `live.json` beside the records for the gate to read. Counts
-//! only, as in a record. See `docs/specs/2026-11-03-live-token-line.md`.
+//! only, as in a record. [`LiveFile`] is the file as its readers take it. See `docs/specs/2026-11-03-live-token-line.md`.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -10,45 +10,49 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use tokio::time::MissedTickBehavior;
 
 /// How often `live.json` is written.
 pub const EVERY: Duration = Duration::from_secs(1);
 /// How many whole seconds of tokens are kept and written.
 pub const SECONDS: usize = 300;
-const FILE: &str = "live.json";
+/// The file's name, beside the records.
+pub const FILE: &str = "live.json";
 /// The model of a request that named none, as the totals write it.
 const NO_MODEL: &str = "-";
 
 type Key = (String, Option<String>, String, String);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     pub caller: String,
     /// A person's project, as in a record.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub pool: String,
+    #[serde(default = "no_model", deserialize_with = "model_or_none")]
     pub model: String,
     pub requests: u64,
 }
 
 /// The tokens of one caller, pool and model in the last `SECONDS` whole
 /// seconds, the last for `Seconds::end`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecondsRow {
     pub caller: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub pool: String,
+    #[serde(default = "no_model", deserialize_with = "model_or_none")]
     pub model: String,
     pub tokens: Vec<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seconds {
     /// The last whole second.
+    #[serde(deserialize_with = "whole_second")]
     pub end: String,
     pub rows: Vec<SecondsRow>,
 }
@@ -118,9 +122,7 @@ impl InFlight {
             }
         }
         Seconds {
-            end: DateTime::from_timestamp(end, 0)
-                .unwrap_or(now)
-                .to_rfc3339_opts(SecondsFormat::Secs, true),
+            end: stamp(DateTime::from_timestamp(end, 0).unwrap_or(now)),
             rows: rows
                 .into_iter()
                 .filter(|(_, tokens)| tokens.iter().any(|n| *n > 0))
@@ -234,6 +236,44 @@ struct File<'a> {
     records: &'a crate::records::Health,
 }
 
+/// `live.json` as its readers take it. A file with a part that does not read
+/// is an error as a whole, never one with less in it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LiveFile {
+    pub at: DateTime<Utc>,
+    pub in_flight: Vec<Row>,
+    /// None in the file an older gateway left, until the new one writes
+    /// after an upgrade.
+    #[serde(default)]
+    pub seconds: Option<Seconds>,
+    /// How the gateway's records writer is doing. None as `seconds`.
+    #[serde(default)]
+    pub records: Option<crate::records::Health>,
+}
+
+/// The file's `text`, read.
+pub fn read(text: &str) -> Result<LiveFile, serde_json::Error> {
+    serde_json::from_str(text)
+}
+
+fn stamp(when: DateTime<Utc>) -> String {
+    when.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn no_model() -> String {
+    NO_MODEL.to_owned()
+}
+
+/// A row's model: null is none, as one left out is.
+fn model_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_else(no_model))
+}
+
+/// A stamp that reads, as the file writes its own: whole seconds of UTC.
+fn whole_second<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    DateTime::<Utc>::deserialize(d).map(stamp)
+}
+
 /// What `live.json` holds.
 pub fn render(
     at: DateTime<Utc>,
@@ -242,7 +282,7 @@ pub fn render(
     records: &crate::records::Health,
 ) -> String {
     serde_json::to_string(&File {
-        at: at.to_rfc3339_opts(SecondsFormat::Secs, true),
+        at: stamp(at),
         in_flight: rows,
         seconds,
         records,

@@ -19,7 +19,8 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use common::Script;
 use industry_host::{
     Clock, GithubDone as Done, GithubOptions as Options, GithubReport as Report,
-    GithubStop as Stop, Never, On, Prompt, code_of, data_link, factory_repos, form_url, manifest,
+    GithubStop as Stop, Never, NoAnswer, On, Prompt, code_of, data_link, factory_repos, form_url,
+    manifest,
 };
 use provision::Output;
 use provision::create::Runner;
@@ -539,21 +540,21 @@ struct Meanwhile<'a> {
 }
 
 impl Prompt for Meanwhile<'_> {
-    fn line(&mut self, question: &str, default: Option<&str>) -> Result<String, String> {
+    fn line(&mut self, question: &str, default: Option<&str>) -> Result<String, NoAnswer> {
         if question.starts_with(self.at) {
             (self.then)();
         }
         self.person.line(question, default)
     }
 
-    fn hidden(&mut self, question: &str) -> Result<String, String> {
+    fn hidden(&mut self, question: &str) -> Result<String, NoAnswer> {
         if question.starts_with(self.at) {
             (self.then)();
         }
         self.person.hidden(question)
     }
 
-    fn wait(&mut self, message: &str) -> Result<(), String> {
+    fn wait(&mut self, message: &str) -> Result<(), NoAnswer> {
         self.person.wait(message)
     }
 }
@@ -724,8 +725,18 @@ fn poll_gives_up_after_ten_minutes() {
     let e = done.unwrap_err().to_string();
     let link = "https://github.com/apps/example-org-industry/installations/new";
     assert!(e.contains(link), "{e}");
-    let waited = clock.now - NOW;
-    assert!((600..=610).contains(&waited), "{waited}");
+    // Every 20 seconds for ten minutes, asked first and once more at the end.
+    assert_eq!(clock.slept, vec![Duration::from_secs(20); 30]);
+    assert_eq!(r.asked("app").len(), 31);
+    let end = format!(
+        "the app is not installed after ten minutes: install it at {link}, then, once the lines \
+         above are merged, run sudo industry github check\nthe app's ID is kept nowhere else: \
+         once the merge has reached this host (sudo systemctl start industry-pull), run sudo \
+         industry init, which restarts the gateway and the loop with the app's key"
+    );
+    assert_eq!(e, end);
+    let waits = "waiting for the installation (at most ten minutes)";
+    assert_eq!(said.matches(waits).count(), 1, "{said}");
     // The ID is kept nowhere else: the person has it, whatever the wait ends
     // with.
     let (before, _) = said.split_once("waiting for the installation").unwrap();
