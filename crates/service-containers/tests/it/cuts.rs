@@ -953,7 +953,11 @@ fn starts_again_after_each_cut(name: &str, host: fn(&World) -> State) {
             put_back(&w.l.root, &was);
             let what = format!("{name}, to {to:?}, cut before {cut:?}");
             let mut at = start.clone();
-            let _ = only_runs(&mut at, &w, to, Some(cut));
+            let ended = only_runs(&mut at, &w, to, Some(cut)).0;
+            if ended.is_ok() && matches!(cut, Cut::Call(_, Op::SetNic, _)) {
+                // An address that is refused is said and stops no run.
+                continue;
+            }
             let left = tree(&w.l.root);
             if seen.as_ref().is_some_and(|(s, l)| *s == at && *l == left) {
                 continue;

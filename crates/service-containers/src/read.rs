@@ -275,11 +275,11 @@ pub(crate) fn way_in<'a, R: Runner>(
     run_steps(r, &[Step::machine(what, on.name(), show)], say)
 }
 
-/// The forwarder's unit, for the container at `workshop`. It is written and not
-/// started: a person's first yes does that. Where a factory is in its list it was
-/// started by one, and it is started again: its program may be another now, and
-/// systemd may not have read what a run that was cut off wrote. The readers
-/// connect anew.
+/// The forwarder's unit, for the container at `workshop`. It is written, and
+/// neither read by systemd nor started: a person's first yes does both. Where a
+/// factory is in its list there was one, and it is read and started again
+/// whatever changed: its program may be another now, and a run that was cut off
+/// may have written it. The readers connect anew.
 fn forwarder<R: Runner>(
     r: &R,
     l: &Layout,
@@ -288,17 +288,17 @@ fn forwarder<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let unit = l.units().join(READ_FORWARD);
-    let changed = crate::names::put(&unit, &read_forward_unit(l, bridge, workshop))?;
+    crate::names::put(&unit, &read_forward_unit(l, bridge, workshop))?;
     let list = fs::read(l.read_factories()).unwrap_or_default();
-    let mut steps = Vec::new();
-    if changed || !list.is_empty() {
-        let words = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
-        steps.push(step("systemd: read the units", &words));
+    if list.is_empty() {
+        return Ok(());
     }
-    if !list.is_empty() {
-        let words = argv_owners::systemd_argv("try-restart", &[], READ_FORWARD);
-        steps.push(step("restart the way to the read ports", &words));
-    }
+    let read = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
+    let again = argv_owners::systemd_argv("try-restart", &[], READ_FORWARD);
+    let steps = [
+        step("systemd: read the units", &read),
+        step("restart the way to the read ports", &again),
+    ];
     run_steps(r, &steps, say)
 }
 

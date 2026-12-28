@@ -336,7 +336,7 @@ async fn a_create_makes_the_way_in_and_starts_nothing() {
     host.ran.borrow_mut().clear();
     machine(&host.machines, "workshop", pin_at(9));
     let (_, ran) = way_in(&host, &l);
-    assert_eq!(ran, ["systemctl daemon-reload"]);
+    assert_eq!(ran, Vec::<String>::new());
     let unit = fs::read_to_string(l.units().join(READ_FORWARD)).unwrap();
     let words = "--listen 192.0.2.1:8483 --workshop 192.0.2.9 ";
     assert!(unit.contains(words), "{unit}");

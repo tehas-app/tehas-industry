@@ -133,10 +133,11 @@ pub(crate) fn made(f: &Fake) {
     f.made(ON, held);
 }
 
-/// A container that a whole run of `w` left is shown how the factories are read.
+/// A container that is there and runs is shown how the factories are read, as an
+/// earlier run of `w` left it.
 pub(crate) fn as_it_was_left(f: &Fake, w: &World) {
     let on = Target::Service(ON);
-    if f.port().files(&on).keys().any(|p| p.as_str() == APPLIED) {
+    if f.port().presence(&on) == Presence::Running {
         let from = provision::HostPath::new(&w.l.read_records()).unwrap();
         let at = provision::GuestPath::new(service_containers::read::SHOWN).unwrap();
         f.port().with_shown(&on, from, at);
