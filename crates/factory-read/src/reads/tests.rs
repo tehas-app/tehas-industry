@@ -1,6 +1,7 @@
 //! Both roads against a factory that has both doors open: its read interface
 //! and, beside it, an MCP server and a health page that would answer.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -19,6 +20,7 @@ use crate::commands::{CertPin, KeyId};
 use crate::pin::Pinned;
 use crate::record::{HttpsRoad, Keys};
 use crate::road::Features;
+use crate::writing::Writing;
 
 const NAME: &str = "acme-web";
 const RUN: &str = "work-406-1700000002";
@@ -73,11 +75,16 @@ impl Bench {
         for id in ["0a1b2c30", "0a1b2c31", "0a1b2c32"] {
             for reader in [Reader::Watch, Reader::Console, Reader::Session] {
                 let file = reader.key_file(NAME, &KeyId::new(id).unwrap());
-                std::fs::write(dir.join(file), key(id) + "\n").unwrap();
+                files::write_atomic(&dir.join(file), (key(id) + "\n").as_bytes(), 0o600).unwrap();
             }
         }
+        std::fs::set_permissions(&*dir, PermissionsExt::from_mode(0o755)).unwrap();
         let fake = fake_mcp::start(script);
         Bench { dir, fake }
+    }
+
+    fn hold(&self) -> Writing {
+        Writing::take_now(self.folder(), NAME).unwrap()
     }
 
     fn folder(&self) -> &Path {
@@ -85,21 +92,23 @@ impl Bench {
     }
 
     fn record(&self, at: std::net::SocketAddr, pins: Vec<Pinned>, compared: DateTime<Utc>) {
+        let mut pins = pins.into_iter();
         let road = HttpsRoad {
             at,
-            pins,
+            pin: pins.next(),
+            waiting: pins.next(),
             keys: keys(0x0a1b_2c30),
             compared,
         };
         let record = Record::https(NAME, road);
-        record.write(self.folder(), now()).unwrap();
+        record.write(&self.hold(), now()).unwrap();
     }
 
     /// The record says MCP from here on, whatever it said.
     fn goes_by_mcp(&self) {
         match Record::read(self.folder(), NAME, now()) {
-            Err(RecordError::Missing) => Record::first_mcp(self.folder(), NAME, now()).unwrap(),
-            _ => Record::back_to_mcp(self.folder(), NAME, Features::Without, now()).unwrap(),
+            Err(RecordError::Missing) => Record::first_mcp(&self.hold(), now()).unwrap(),
+            _ => Record::back_to_mcp(&self.hold(), Features::Without, now()).unwrap(),
         }
     }
 
@@ -351,6 +360,33 @@ async fn an_old_comparison_stops_the_reads_before_the_first_byte() {
     }
 }
 
+/// Another pin that waits in the record does not help, though the port shows it.
+#[tokio::test]
+async fn a_record_whose_pin_was_disowned_stops_the_reads_at_once() {
+    let bench = Bench::new();
+    let pair = Pair::make();
+    let server = Server::start(pair.config(), says("200 OK", &body("status.full"))).await;
+    bench.record(server.at, vec![pinned(&pair, 30)], now());
+    let factory = bench.factory();
+    factory.reads().unwrap().status().await.unwrap();
+    for waiting in [None, Some(pinned(&pair, 30))] {
+        let road = HttpsRoad {
+            at: server.at,
+            pin: None,
+            waiting,
+            keys: keys(0x0a1b_2c30),
+            compared: now(),
+        };
+        let record = Record::https(NAME, road);
+        record.write(&bench.hold(), now()).unwrap();
+        let e = factory.reads().unwrap_err();
+        assert_eq!(e, ReadError::NoPin);
+        plain_line(&e);
+    }
+    assert_eq!(server.seen.connections(), 1);
+    bench.asked_nothing("a record without a pin");
+}
+
 #[tokio::test]
 async fn a_key_the_record_does_not_name_is_not_sent() {
     let bench = Bench::new();
@@ -370,6 +406,14 @@ async fn a_key_the_record_does_not_name_is_not_sent() {
         }
         let errors = all_fail(&bench, &reads, why).await;
         assert_eq!(errors[0], ReadError::Key(why));
+    }
+    // The right key, in a file that others can read or write.
+    std::fs::write(&file, key("0a1b2c30")).unwrap();
+    for mode in [0o640, 0o604, 0o620] {
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+        let errors = all_fail(&bench, &reads, "an open key file").await;
+        let why = "is not this program's own, mode 0600";
+        assert_eq!(errors[0], ReadError::Key(why), "{mode:o}");
     }
     assert_eq!(server.seen.connections(), 0);
 }
@@ -629,6 +673,8 @@ async fn an_answer_of_another_place_or_issue_is_none() {
     };
     for (asked, given, good) in [
         (None, 0, true),
+        (None, 1, false),
+        (Some(0), 3, false),
         (Some(6), 6, true),
         // The rest of a character of four bytes is passed over.
         (Some(6), 9, true),

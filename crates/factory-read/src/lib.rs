@@ -16,6 +16,7 @@
 mod answers;
 mod client;
 mod commands;
+mod host;
 mod pages;
 mod pin;
 mod reads;
@@ -24,12 +25,17 @@ mod refusal;
 mod road;
 mod shape;
 mod time;
+mod writing;
 
 pub use answers::{Body, Unread};
 pub use client::{Ask, Client, Failure, Pin, Said};
 pub use commands::{
     Cert, CertMade, CertPin, CertShow, CertSwitched, Key, KeyGone, KeyId, KeyList, KeyMade,
     KeyName, KeyRow, KeyState, KeysRemoved, Place, PortState, PortWord,
+};
+pub use host::{
+    Answer, Asked, Did, Facts, Fault, Host, KeyFacts, KeyPlace, LastPass, Mark, Offer, Passed,
+    PlaceFault, Port, ProbeFault, Stood, Unasked,
 };
 pub use pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};
 pub use pin::{NotTaken, Pinned};
@@ -38,6 +44,7 @@ pub use record::{HttpsRoad, Keys, Reader, Record, RecordError, Road};
 pub use refusal::{Kind, Refusal};
 pub use road::{Choice, Features, LastRead, NoRoad, Recorded, choose};
 pub use time::running_id;
+pub use writing::Writing;
 
 /// The feature word of a release that has the interface. It does not say
 /// that the factory has it switched on. It stands here while the interface is

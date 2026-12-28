@@ -4,7 +4,8 @@
 //!
 //! No failed read leads from HTTPS back to MCP. Only a factory that answered
 //! its features over the command channel, without the word for the interface,
-//! does, and only from a sound record.
+//! does, and only from a sound record. That answer is the factory's own, so a
+//! factory can lead its own reads back to MCP, and no other's.
 //!
 //! A record that is not there is no road, whatever else is known: it cannot be
 //! told from one that was lost, and a lost one may have said HTTPS.

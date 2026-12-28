@@ -444,3 +444,10 @@ async fn a_log_read_that_waits_holds_no_place() {
         assert_eq!(piped.client.logs.available_permits(), 2, "{what}");
     }
 }
+
+#[tokio::test]
+async fn a_connection_sends_each_packet_at_once() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stream = crate::client::dial(listener.local_addr().unwrap()).await;
+    assert!(stream.unwrap().nodelay().unwrap(), "TCP_NODELAY is not set");
+}

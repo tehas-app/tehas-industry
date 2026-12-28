@@ -38,6 +38,10 @@ pub enum ReadError {
     /// The pins were last compared with the factory's own at this time, which
     /// is three days ago or more, or lies ahead. Nothing was asked.
     NotCompared(DateTime<Utc>),
+    /// The factory disowned the certificate that was trusted, and no person has
+    /// said yes to another, or the host has not read with that one yet. Nothing
+    /// was asked.
+    NoPin,
     /// The file with this reader's key cannot be used. Nothing was asked.
     Key(&'static str),
     /// The road is MCP and this program has no address and key for it.
@@ -66,6 +70,10 @@ impl fmt::Display for ReadError {
                 "reading stopped: the factory's certificate was last compared at {}, \
                  and that is good for 3 days",
                 time::text(*at)
+            ),
+            ReadError::NoPin => f.write_str(
+                "reading stopped: the factory has another certificate than the one that was \
+                 trusted, and a person has to say yes to it and the host to read with it once",
             ),
             ReadError::Key(why) => write!(f, "the key for the factory's reads {why}"),
             ReadError::NoMcp => {
@@ -167,7 +175,8 @@ impl Factory {
                 // log reads under way goes on.
                 let same = before.and_then(|(old, reads)| match (old.road(), &*reads) {
                     (Road::Https(old), Reads::Https(https))
-                        if (old.at, &old.pins) == (road.at, &road.pins) =>
+                        if (old.at, &old.pin, &old.waiting)
+                            == (road.at, &road.pin, &road.waiting) =>
                     {
                         Some(https.client())
                     }
@@ -281,7 +290,8 @@ impl Reads {
     /// and the log is one of seven words. Over MCP the size can be left out
     /// before the log's end, and any word is asked for. A part from another
     /// place than `offset` is an error over HTTPS, but for the few bytes to the
-    /// next character that the factory goes on when `offset` is inside one.
+    /// next character that the factory goes on when `offset` is inside one. The
+    /// first part starts at 0.
     pub async fn log(
         &self,
         id: &str,

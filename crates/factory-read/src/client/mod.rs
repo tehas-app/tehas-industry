@@ -245,7 +245,7 @@ impl Client {
         Client::with_clock(at, name, pins, Arc::new(tls::SystemClock))
     }
 
-    fn with_clock(
+    pub(crate) fn with_clock(
         at: SocketAddr,
         name: &str,
         pins: Vec<Pin>,
@@ -277,8 +277,7 @@ impl Client {
     /// The bytes are given as they came, also when there are none: whoever
     /// parses them refuses an empty body.
     pub async fn read(&self, key: &Secret, path: &str, ask: Ask) -> Result<Bytes, Failure> {
-        self.read_over(|| TcpStream::connect(self.at), key, path, ask)
-            .await
+        self.read_over(|| dial(self.at), key, path, ask).await
     }
 
     /// [`Client::read`] over the connections that `dial` makes.
@@ -353,6 +352,14 @@ impl Client {
             held = place(end).await?;
         }
     }
+}
+
+/// A connection to `at` that sends each packet at once. Without that a small
+/// one waits for the other side's word on the packet before it.
+async fn dial(at: SocketAddr) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect(at).await?;
+    stream.set_nodelay(true)?;
+    Ok(stream)
 }
 
 /// `path` as the request line has it: from its first slash on, in printable

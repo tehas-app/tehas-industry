@@ -18,6 +18,7 @@ use crate::commands::{Key, KeyId};
 use crate::pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
 use crate::record::{self, HttpsRoad, Reader};
 use crate::refusal::Refusal;
+use crate::writing::{is_private, own_user};
 
 /// The most of a log that the factory gives in one answer.
 const PART_MOST: usize = 1 << 20;
@@ -49,7 +50,12 @@ impl Https {
         let client = match client {
             Some(client) => client,
             None => {
-                let pins = road.pins.iter().map(|p| p.held()).collect();
+                // One that waits is not enough: nothing has shown that the
+                // factory has its private key.
+                if road.pin.is_none() {
+                    return Err(ReadError::NoPin);
+                }
+                let pins = road.pins().map(|p| p.held()).collect();
                 let client = Client::new(road.at, &record::host_name(factory), pins);
                 Arc::new(client.map_err(ReadError::Failed)?)
             }
@@ -123,7 +129,9 @@ impl Https {
         );
         let part = self.read(&path, Ask::Log, |b| b.log()).await?;
         let asked = offset.unwrap_or(0);
-        let there = |at: u64| (asked..=asked.saturating_add(CHARACTER_REST)).contains(&at);
+        // The log's start is always the start of a character.
+        let rest = if asked == 0 { 0 } else { CHARACTER_REST };
+        let there = |at: u64| (asked..=asked.saturating_add(rest)).contains(&at);
         if part.id != id || part.file != file || !part.part.offset.is_some_and(there) {
             return Err(ReadError::NotAsked("log"));
         }
@@ -164,6 +172,12 @@ impl Https {
     /// factory's.
     fn key(&self) -> Result<Secret, ReadError> {
         let file = record::open(&self.key).map_err(|_| ReadError::Key("cannot be read"))?;
+        let about = file
+            .metadata()
+            .map_err(|_| ReadError::Key("cannot be read"))?;
+        if !is_private(&about, own_user()) {
+            return Err(ReadError::Key("is not this program's own, mode 0600"));
+        }
         let mut text = String::new();
         file.take(KEY_MOST)
             .read_to_string(&mut text)
