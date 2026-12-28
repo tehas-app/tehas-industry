@@ -164,6 +164,11 @@ fn judge(ours: &Record, theirs: &Record) -> (Vec<String>, Vec<String>) {
         };
         pairs += 1;
         let here = ours.features.contains_key(old);
+        // An unfinished feature is off in a release, the old one too.
+        let offered = ours
+            .features
+            .get(old)
+            .is_some_and(|f| matches!(f.state, State::Shipped | State::Retiring));
         let removed = ours.removed.get(old);
         let failures = bad.len();
         let mut fail = |why: String| bad.push(format!("FAIL  {new} of the Interface {why}"));
@@ -173,9 +178,9 @@ fn judge(ours: &Record, theirs: &Record) -> (Vec<String>, Vec<String>) {
                  both. What to do: take the code of {old} out of industry, and move its name in \
                  {RECORD} to [removed] with the release that goes without it"
             )),
-            State::Building if !here => fail(format!(
-                "is still building and {old} is no feature of industry any more: nobody offers \
-                 it. What to do: ship {new} in the same set, or keep {old} until then"
+            State::Building if !offered => fail(format!(
+                "is still building and industry does not offer {old}: nobody offers it. What to \
+                 do: ship {new} in the same set, or keep {old} until then"
             )),
             State::Experimental => fail(format!(
                 "is experimental and replaces {old}: an experimental feature replaces nothing, \

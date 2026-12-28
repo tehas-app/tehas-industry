@@ -56,6 +56,10 @@ fn a_part_that_both_offer_fails_and_says_what_to_do() {
 fn a_part_that_nobody_offers_fails() {
     let line = refused(REMOVED, &ui("building", OLD));
     assert!(line.contains("nobody offers it"), "{line}");
+    for state in ["building", "experimental"] {
+        let line = refused(&feature("web", state, ""), &ui("building", OLD));
+        assert!(line.contains("nobody offers it"), "{state}: {line}");
+    }
 }
 
 #[test]
