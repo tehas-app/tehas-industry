@@ -198,6 +198,27 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
             offer => offer,
         };
         let offer = offer.map_err(|e| self.told(name, &e))?;
+        if !is_started && let Some(why) = self.may_be_old(name)? {
+            say(&format!("{name}: {why}"));
+            let question = format!(
+                "is {name} as it was, and was its machine never restored, copied or on a release \
+                 before 2.4 since it had this certificate?"
+            );
+            // A pin says nothing of this, so --yes is no answer.
+            if !ask
+                .as_mut()
+                .filter(|_| yes.is_none())
+                .is_some_and(|ask| ask(&question))
+            {
+                let wrong = format!("{stands}, as its state may be an old one: {why}");
+                let steps = steps_of_old(name, self.user());
+                let next = format!(
+                    "{steps}; then {again} at a terminal, without --yes. Where it is as it was, \
+                     that command alone"
+                );
+                return Err(line(name, &wrong, &next));
+            }
+        }
         let pin = offer.pin().as_str();
         say(&format!("{name} serves a certificate with the pin {pin}"));
         say(&format!(
@@ -205,16 +226,6 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
             time(offer.made()),
             time(offer.ends())
         ));
-        // Within its first hour a state that came back is not seen by the factory
-        // itself.
-        if !is_started && self.unit(name)?.0 != "active" {
-            say(&format!(
-                "that server does not run now, and {name} has had this certificate before. If it \
-                 was restored, copied or on a release before 2.4 since then, answer no, and first, \
-                 {}",
-                steps_of_old(name, self.user())
-            ));
-        }
         let question = format!(
             "read {name} over HTTPS from now on, where this certificate is shown, and never by \
              MCP when that fails?"
@@ -247,6 +258,20 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         listed?;
         say(&format!("factory {name} is read over HTTPS from now on"));
         Ok(())
+    }
+
+    /// Why the state of a factory that has a certificate may be an old one. Within its
+    /// first hour the factory itself does not see that. Its read server must not run,
+    /// and nobody may confirm it, before a person has said what it is.
+    fn may_be_old(&self, name: &str) -> Result<Option<&'static str>, String> {
+        if Record::was_led_back(&self.records(), name, Utc::now()) {
+            return Ok(Some(
+                "it was read over HTTPS until this host went back to an older release, and may \
+                 have gone back too",
+            ));
+        }
+        Ok((self.unit(name)?.0 != "active")
+            .then_some("it has had its certificate from before, and its read server does not run"))
     }
 
     fn list(&self, but: But<'_>, say: &mut impl FnMut(&str)) -> Result<(), String> {

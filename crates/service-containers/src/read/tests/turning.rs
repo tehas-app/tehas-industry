@@ -278,35 +278,77 @@ async fn without_a_yes_to_the_pin_nothing_is_begun() {
     town.is_settled(ACME, "a yes by its pin");
 }
 
-/// A factory that has a certificate while its server is off may be back from an older
-/// release: the steps are said before the question, and a no leaves it off.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_certificate_from_before_is_said_before_its_server_starts() {
-    let town = Town::new();
-    town.of(ACME, |f| {
+/// A factory whose state may be an old one: its certificate is from before and its
+/// server is off, or this host went back to an older release and up again.
+fn may_be_old() -> [(&'static str, Town); 2] {
+    let off = Town::new();
+    off.of(ACME, |f| {
         f.served = Some(super::town::Pair::make());
         f.word = "good";
     });
-    let done = town.does(0, Some(&[false]), async |c, ask, said| {
-        c.on(ACME, None, ask, &mut |l: &str| said.push(l.to_owned()))
-            .await
-    });
-    let (done, said, _) = done.unwrap();
-    assert!(done.unwrap_err().contains("nothing was changed"));
-    let last = said.last().unwrap();
-    assert!(
-        last.contains("answer no") && last.contains("read-key remove --all"),
-        "{said:?}"
-    );
-    is_untouched(&town, ACME, "a no");
+    let back = Town::new();
+    assert_eq!(back.turned_on(ACME).0, Ok(()));
+    let held = Writing::take_now(&back.l.read_records(), ACME).unwrap();
+    assert_eq!(Record::leave(&held, now()), Ok(true));
+    drop(held);
+    [("off", off), ("led back", back)]
+}
 
-    // A yes starts it, before any key.
-    let (done, _, asked) = town.turned_on(ACME);
-    assert_eq!((done, asked.len()), (Ok(()), 1));
-    town.is_settled(ACME, "a yes");
-    let log = town.log();
-    let at = |what: &str| log.iter().position(|l| l.contains(what)).unwrap();
-    assert!(at(ON) < at("read-key make"), "{log:#?}");
+/// Neither a pin that was given nor a silence is an answer to that, and nothing is
+/// changed: no server is started, nothing is confirmed, no key is made. The steps of the
+/// specification are said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_that_may_be_old_stops_a_yes_by_its_pin() {
+    for (when, town) in may_be_old() {
+        let pin = town.of(ACME, |f| f.served.as_ref().unwrap().pin.clone());
+        let steps = town.log().len();
+        let keys = town.files();
+        for (answers, yes) in [
+            (None, Some(pin.clone())),
+            (Some(&[][..]), Some(pin)),
+            (None, None),
+            (Some(&[false][..]), None),
+        ] {
+            let done = town.does(0, answers, async |c, ask, said| {
+                c.on(ACME, yes.as_deref(), ask, &mut |l: &str| {
+                    said.push(l.to_owned())
+                })
+                .await
+            });
+            let why = done.unwrap().0.unwrap_err();
+            assert!(why.contains("nothing was changed"), "{when}: {why}");
+            assert_eq!(why.matches(NEXT).count(), 1, "{when}: {why}");
+            let next = why.split_once(NEXT).unwrap().1;
+            assert!(next.contains("read-key remove --all"), "{when}: {why}");
+            assert!(
+                next.contains("at a terminal, without --yes"),
+                "{when}: {why}"
+            );
+        }
+        assert_eq!(road(&town.l, ACME), Ok(Road::Mcp), "{when}");
+        assert_eq!(town.files(), keys, "{when}");
+        let begun = [ON, "read-key make", "read confirm", "systemctl enable"];
+        let log = &town.log()[steps..];
+        let of = |l: &&String| begun.iter().any(|b| l.contains(b));
+        assert_eq!(log.iter().find(of), None, "{when}");
+    }
+}
+
+/// A person at a terminal is asked for just that, and then for the pin. The server
+/// starts before any key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_may_say_that_a_state_is_not_old() {
+    for (when, town) in may_be_old() {
+        let steps = town.log().len();
+        let (done, _, asked) = town.turned_on(ACME);
+        assert_eq!((done, asked.len()), (Ok(()), 2), "{when}");
+        assert!(asked[0].contains("restored, copied"), "{when}: {asked:?}");
+        assert!(asked[1].contains("never by MCP"), "{when}: {asked:?}");
+        town.is_settled(ACME, when);
+        let log = &town.log()[steps..];
+        let at = |what: &str| log.iter().position(|l| l.contains(what)).unwrap();
+        assert!(at(ON) < at("read-key make"), "{when}: {log:#?}");
+    }
 }
 
 /// A server that does not serve is told with its status and the factory's own words,
