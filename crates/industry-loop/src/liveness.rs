@@ -319,6 +319,13 @@ pub fn parts(state: &State, verdicts: &[Verdict]) -> Vec<Part> {
 /// failing while the pull keeps a refused commit out of the checkout.
 pub const PULL: &str = "settings pull";
 
+/// The settings pull's alert on a factory's page. A refusal's problems
+/// can name any factory and quote its settings, and every factory's page
+/// shows the alert, so it says only that the pull is refused. The full
+/// text is in `industry status` and the journal.
+pub const PULL_ALERT: &str =
+    "Industry's liveness check: settings pull is failing. `industry status` on the host says why.";
+
 /// The settings pull's verdict this turn, from `refused`, what the loop
 /// read of the pull's refusal: why the commit that came in is refused, or
 /// none, or why the refusal does not read. A refusal kept, or one that does
@@ -343,7 +350,7 @@ pub fn pull_verdict(state: &State, refused: Result<Option<String>, String>) -> O
 /// single factory, such as the workshop's service, on the page of each of
 /// `workshop`, the factories of `[workshop]`. The settings pull ([`PULL`])
 /// holds back every factory's settings, so it goes on the page of each of
-/// `all`, the factories of the settings. `page` is where a factory's
+/// `all`, the factories of the settings, as [`PULL_ALERT`] alone. `page` is where a factory's
 /// alert points; a factory without one is left out. They reach each factory
 /// as host messages (`alerts::write_all`), so a failure shows there while
 /// the workshop, which shows it in the chat, is down.
@@ -360,6 +367,11 @@ pub fn factory_alerts(
             None if part == PULL => all.iter().collect(),
             None => workshop.iter().collect(),
         };
+        let text = if part == PULL {
+            PULL_ALERT.to_owned()
+        } else {
+            format!("Industry's liveness check: {part} is failing: {}.", f.why)
+        };
         for name in on {
             let Some(link) = page(name) else {
                 continue;
@@ -367,7 +379,7 @@ pub fn factory_alerts(
             out.entry(name.clone()).or_default().push(alerts::Alert {
                 kind: alerts::Kind::Liveness,
                 since: f.since,
-                text: format!("Industry's liveness check: {part} is failing: {}.", f.why),
+                text: text.clone(),
                 link,
             });
         }

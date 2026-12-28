@@ -7,9 +7,9 @@ use std::sync::Mutex;
 
 use factory_api::factory::Output;
 use industry_loop::{
-    ALERTS_KEPT, ANSWER_MAX, FactoryReading, LivenessReading, PULL, Probe, RESTART_WINDOW,
-    RESTARTS, Restarts, Service, State, Verdict, factory_alerts, liveness_gather, parts,
-    pull_verdict, read_show, step, verdicts,
+    ALERTS_KEPT, ANSWER_MAX, FactoryReading, LivenessReading, PULL, PULL_ALERT, Probe,
+    RESTART_WINDOW, RESTARTS, Restarts, Service, State, Verdict, factory_alerts, liveness_gather,
+    parts, pull_verdict, read_show, step, verdicts,
 };
 use testing::TestDir;
 use wire::Beat;
@@ -758,7 +758,8 @@ fn each_failure_is_an_alert_on_the_pages_it_affects() {
 
 /// The settings pull's refusal (tehas-app/tehas-industry#3458): a part that
 /// fails while a refused commit is kept out, on the page of every factory
-/// of the settings, not only those of `[workshop]`; that works again once
+/// of the settings, not only those of `[workshop]`, saying only that the
+/// pull is refused; that works again once
 /// when the refusal is gone; and that a host whose pull refuses nothing
 /// never shows.
 #[test]
@@ -792,10 +793,11 @@ fn a_refused_settings_pull_fails_on_every_factory_page_until_it_is_gone() {
     for name in &all {
         let alerts = &by[name];
         assert_eq!(alerts.len(), 1, "{name}: {alerts:?}");
-        assert_eq!(
-            alerts[0].text,
-            format!("Industry's liveness check: settings pull is failing: {why}.")
-        );
+        assert_eq!(alerts[0].text, PULL_ALERT);
+        // No settings words and no factory's name reach a factory's page.
+        for word in ["0123456789ab", "industry.toml", "bad", "acme"] {
+            assert!(!alerts[0].text.contains(word), "{name}: {word}");
+        }
     }
 
     // A refusal that does not read fails it too, never read as none.
