@@ -38,16 +38,19 @@
 #                        out.
 #   scripts/verify.sh --alpha
 #                        the gate of an alpha's release: the whole gate
-#                        without the hop, which std4 section 7 and the
-#                        owner leave to a beta, a candidate and a final.
+#                        without the hops, which a job of the release runs
+#                        for every tag.
 #
 # The steps run by cost, the cheapest first. The tests run under cargo
 # nextest, every test of every program in one pool; where nextest is not
 # installed cargo test runs them, one program after the other, and a "note"
 # line says so, except under CI, where that fails. Needs cargo with rustfmt
 # and clippy, git and python3. Any other missing tool is a failure, not a
-# skip, but for bwrap in the light check: without it the hops from 2.1, 2.2 and 2.3 are
-# skipped there, and the line says so. The whole gate fails without it. Cargo fetches the crates the first time it builds, and the hop steps
+# skip, but for bwrap in the light check: without it the hops from 2.1, 2.2 and
+# 2.3 are skipped there, and the line says so. The whole gate fails without it,
+# but where its workflow gives the hops to a job of their own and names it in
+# INDUSTRY_HOPS_JOB: then it names that job in their place. Cargo fetches the
+# crates the first time it builds, and the hop steps
 # download the v2.0.0, v2.1.0, v2.2.3 and v2.3.1 releases the first time they run,
 # keeping them in ~/.cache/tehas-industry-hop by tag: without the network and with
 # nothing kept, a step fails and says why. Prints one line per step, "ok" for one
@@ -75,6 +78,12 @@ case "${1:-}" in
     ;;
 esac
 left=()
+# The whole gate leaves the hops to another job where its workflow names one.
+# Only there: anywhere else they run here, or fail. The gate's own cases do not
+# inherit the name.
+hops_job=
+if [ "$changed" = 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then hops_job=${INDUSTRY_HOPS_JOB:-}; fi
+unset INDUSTRY_HOPS_JOB
 
 # The red list of the alpha stage (tehas-app/tehas-industry#2989): while this
 # file stands, a tests step whose every failure is a test it names ends green
@@ -289,7 +298,9 @@ if reaches millwright; then
     skills/millwright/scripts/test.sh
 fi
 if [ "$alpha" = 1 ]; then
-  echo "skip  the hop (an alpha: a beta runs it)"
+  echo "skip  the hops (an alpha's gate: a job of the release runs them)"
+elif [ -n "$hops_job" ]; then
+  echo "skip  the hops from the released versions: the job $hops_job of this workflow runs them all, and is red where it cannot"
 else
   # A host on 2.0 follows the guide with 2.0's program: it must read each
   # state before the upgrade and refuse the one in 2.1's names (#2335). It

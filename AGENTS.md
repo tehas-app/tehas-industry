@@ -63,6 +63,8 @@ order:
    that fails with `cargo: command not found`, or a job with no steps, is
    the runner, not the code: rerun it once. The tag of a candidate or a
    final runs the Kani proofs first, and nothing is published without them.
+   Every tag, an alpha's too, runs the upgrades from the released versions in the
+   job `hops`, and nothing is published without them either.
    When a proof is red, cure the code and tag the next candidate; a tag is
    never moved. When the job waits or runs out of time, look at its runner,
    then rerun the failed job. Rerun `release` by itself: it takes the packs of

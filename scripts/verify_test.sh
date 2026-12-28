@@ -119,6 +119,22 @@ check "it is a skip" has "$out" "skip  $hops"
 check "and never ok" lacks "$out" "ok    $hops"
 check "what it left out is told" has "$out" "      SKIPPED the hop from 2.1, nothing of it was run: no sandbox"
 check "and the rest is not" lacks "$out" "a part of 2.2"
+# On GitHub a workflow can give the hops to a job of their own. Its name counts
+# there alone, and for the whole gate alone.
+export INDUSTRY_HOPS_JOB=hops GITHUB_ACTIONS=false
+run
+check "a name of a job lets no gate off outside GitHub" [ "$rc" = 1 ]
+export GITHUB_ACTIONS=true
+run
+check "where a job has the hops, the whole gate passes without a sandbox" [ "$rc" = 0 ]
+check "it runs none" lacks "$calls" "-- hop"
+check "and says who does" has "$out" "skip  the hops from the released versions: the job hops of this workflow runs them all"
+run --changed
+check "the light check still runs its own" has "$calls" "-- hop 2.1 2.2"
+unset INDUSTRY_HOPS_JOB
+run
+check "with no job named, a run on GitHub fails without a sandbox" [ "$rc" = 1 ]
+unset GITHUB_ACTIONS
 touch "$T/on.hop"
 run --changed
 check "a failure stays one, whatever else was left out" [ "$rc" = 1 ]
@@ -274,7 +290,7 @@ check "an alpha's gate passes" [ "$rc" = 0 ]
 check "and runs every test" has "$(grep '^nextest run' <<<"$calls")" "--no-fail-fast"
 check "but not the property tests at their larger numbers" lacks "$calls" "the_property_files_run_at_their_larger_numbers"
 check "nor the hop" lacks "$calls" "-- hop"
-check "and says so" has "$out" "skip  the hop (an alpha: a beta runs it)"
+check "and says so" has "$out" "skip  the hops (an alpha's gate: a job of the release runs them)"
 check "the millwright cases still run" has "$calls" "ran skills/millwright/scripts/test.sh"
 
 # The red list of the alpha stage (.tehas/riphub-red.list): while it stands,
