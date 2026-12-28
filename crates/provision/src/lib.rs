@@ -34,6 +34,7 @@
 //! name in its
 //! own module.
 
+pub mod address;
 pub mod create;
 pub mod disk;
 pub mod layout;

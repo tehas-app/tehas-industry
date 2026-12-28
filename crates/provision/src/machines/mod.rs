@@ -17,7 +17,8 @@ pub(crate) use call_bounds::HISTORY_MAX;
 pub use call_bounds::{ANSWER_MAX, ASK_BOUND, USER_BOUND};
 pub(crate) use call_bounds::{
     DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND,
-    PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, WriteBound, put_bound,
+    PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND, SHOW_BOUND, SHUTDOWN, STOP_BOUND, WriteBound,
+    put_bound,
 };
 pub use fault::{
     Boot, Did, Ended, Fault, Got, Op, Presence, Refusal, SAID_MAX, Said, Sent, Status,

@@ -35,7 +35,8 @@ use crate::machines::{
 };
 use crate::machines::{
     DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND,
-    PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, WriteBound, put_bound,
+    PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND, SHOW_BOUND, SHUTDOWN, STOP_BOUND, WriteBound,
+    put_bound,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -358,8 +359,14 @@ impl<T: Transport> IncusMachines<T> {
     /// A device setting: None only when Incus says the machine has no
     /// device of its own; any other failure is a fault, never "not set".
     fn device(&self, n: &str, key: &str) -> Got<Option<String>> {
+        self.setting(Op::Nic, &argv::device_get(&self.project, n, key))
+    }
+
+    /// The setting of a device that `line` asks for, or none where the machine
+    /// has no such device of its own.
+    fn setting(&self, op: Op, line: &Line) -> Got<Option<String>> {
         let what = What::none();
-        let out = self.ask(Op::Nic, &what, &argv::device_get(&self.project, n, key))?;
+        let out = self.ask(op, &what, line)?;
         if out.ok() {
             return Ok(Some(classify::line(&out.stdout)));
         }
@@ -581,6 +588,24 @@ impl<T: Transport> Machines for IncusMachines<T> {
             NIC_BOUND,
         )?;
         Ok(was)
+    }
+
+    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Got<bool> {
+        let (p, n) = (&self.project, t.name());
+        let has = |key| self.setting(Op::Show, &argv::shown_get(p, n, key));
+        let before = has(argv::SHOWN_FROM)?;
+        if before.as_deref() == Some(from.as_str())
+            && has(argv::SHOWN_AT)?.as_deref() == Some(at.as_str())
+        {
+            return Ok(false);
+        }
+        // Another folder, or at another place. One that was cut off here is
+        // finished by the next call.
+        if before.is_some() {
+            self.write(Op::Show, &argv::shown_remove(p, n), SHOW_BOUND)?;
+        }
+        self.write(Op::Show, &argv::shown_add(p, n, from, at), SHOW_BOUND)?;
+        Ok(true)
     }
 
     fn stop_hard(&self, t: &Target) -> Did {

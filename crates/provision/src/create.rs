@@ -90,6 +90,11 @@ pub enum MachineAct {
     /// has `nic` already is left as it is, and when its card can't be read
     /// the step fails with nothing touched.
     PlugIn(Nic),
+    /// The host's folder `from` shown at `at`, read only ([`Machines::show`]).
+    Show {
+        from: HostPath,
+        at: GuestPath,
+    },
     Exec(Run),
     /// A file of the host, or with `tree` its directory, put at `to`.
     Push {
@@ -4745,6 +4750,10 @@ fn on_machine(
             }
             port.plug_in(&t).map_err(&failed)?;
             port.set_nic(&t, nic).map_err(failed)?;
+        }
+        MachineAct::Show { from, at } => {
+            let changed = port.show(&t, from, at).map_err(&failed)?;
+            say(if changed { what } else { &done });
         }
         MachineAct::Exec(run) => {
             say(what);

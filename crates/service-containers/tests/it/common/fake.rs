@@ -384,6 +384,7 @@ impl Fake {
                 Call::State(t) => adapter.status(t).map(|_| ()),
                 Call::Nic(t) => adapter.nic(t).map(|_| ()),
                 Call::SetNic(t, nic) => adapter.set_nic(t, nic).map(|_| ()),
+                Call::Show(t, from, at) => adapter.show(t, from, at).map(|_| ()),
                 Call::Stop(t) => adapter.stop(t),
                 Call::StopHard(t) => adapter.stop_hard(t),
                 Call::Unplug(t) => adapter.unplug(t).map(|_| ()),
@@ -640,6 +641,7 @@ fn on(c: &Call) -> Option<&Target> {
         | Call::Resize(t, _)
         | Call::Nic(t)
         | Call::SetNic(t, _)
+        | Call::Show(t, ..)
         | Call::StopHard(t)
         | Call::Unplug(t)
         | Call::PlugIn(t)
@@ -725,6 +727,9 @@ pub fn told(c: &Call) -> String {
         Call::State(t) => format!("state {}", t.name()),
         Call::WaitBooted(t, _) => format!("wait for {} to boot", t.name()),
         Call::Nic(t) => format!("nic {}", t.name()),
+        Call::Show(t, from, at) => {
+            format!("show {} {} at {}", t.name(), from.as_str(), at.as_str())
+        }
         Call::SetNic(t, nic) => format!("set nic {} {}", t.name(), nic_text(nic)),
         Call::Push(t, from, to, tree) => format!(
             "push{}{} {} {}:{}",

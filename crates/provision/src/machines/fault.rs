@@ -22,6 +22,8 @@ pub enum Op {
     Resize,
     Nic,
     SetNic,
+    /// A folder of the host shown in a machine, read only.
+    Show,
     Note,
     SetNote,
     ClearNote,

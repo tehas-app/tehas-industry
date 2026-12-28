@@ -473,6 +473,32 @@ pub(crate) fn device_set(p: &Project, n: &str, nic: &Nic) -> Line {
     Line::incus(p.first(out))
 }
 
+/// The name of the device by which a machine is shown a folder of the host.
+const SHOWN: &str = "shown";
+pub(crate) const SHOWN_FROM: &str = "source";
+pub(crate) const SHOWN_AT: &str = "path";
+
+pub(crate) fn shown_get(p: &Project, n: &str, key: &str) -> Line {
+    Line::incus(p.first(words(&["config", "device", "get", n, SHOWN, key])))
+}
+
+/// The folder `from` at `at`, which nobody in the machine can write. Without
+/// `required` a machine whose folder is gone starts without it.
+pub(crate) fn shown_add(p: &Project, n: &str, from: &HostPath, at: &GuestPath) -> Line {
+    let mut out = words(&["config", "device", "add", n, SHOWN, "disk"]);
+    out.extend([
+        format!("{SHOWN_FROM}={}", from.as_str()),
+        format!("{SHOWN_AT}={}", at.as_str()),
+        "readonly=true".to_owned(),
+        "required=false".to_owned(),
+    ]);
+    Line::incus(p.first(out))
+}
+
+pub(crate) fn shown_remove(p: &Project, n: &str) -> Line {
+    Line::incus(p.first(words(&["config", "device", "remove", n, SHOWN])))
+}
+
 pub(crate) fn device_remove(p: &Project, n: &str) -> Line {
     Line::incus(p.first(words(&["config", "device", "remove", n, "eth0"])))
 }

@@ -1592,6 +1592,43 @@ fn a_card_is_taken_out_once() {
     assert_eq!(words(&done), [kind]);
 }
 
+/// A folder is shown once, read only and not needed for a start. Where another
+/// one is shown it goes first, which a cut in between leaves undone.
+#[test]
+fn a_folder_of_the_host_is_shown_read_only() {
+    let on = Target::of("workshop").unwrap();
+    let from = HostPath::new(Path::new("/var/lib/made-up")).unwrap();
+    let at = GuestPath::new("/shown").unwrap();
+    let source = "incus config device get workshop shown source";
+    let path = "incus config device get workshop shown path";
+    let remove = "incus config device remove workshop shown";
+    let add = "incus config device add workshop shown disk source=/var/lib/made-up path=/shown \
+               readonly=true required=false";
+    let none = Rec::answering(&[(add, 0, "")]).with(source, 1, "", "Error: Device doesn't exist");
+    assert_eq!(over_runner(&none).show(&on, &from, &at), Ok(true));
+    assert_eq!(words(&none), [source, add]);
+    let same = Rec::answering(&[(source, 0, "/var/lib/made-up\n"), (path, 0, "/shown\n")]);
+    assert_eq!(over_runner(&same).show(&on, &from, &at), Ok(false));
+    assert_eq!(words(&same), [source, path]);
+    for (was, where_to) in [
+        ("/var/lib/other\n", "/shown\n"),
+        ("/var/lib/made-up\n", "/else\n"),
+    ] {
+        let other = Rec::answering(&[
+            (source, 0, was),
+            (path, 0, where_to),
+            (remove, 0, ""),
+            (add, 0, ""),
+        ]);
+        assert_eq!(over_runner(&other).show(&on, &from, &at), Ok(true));
+        let ran = words(&other);
+        assert_eq!(ran[ran.len() - 2..], [remove, add], "{was}");
+    }
+    let unread = Rec::answering(&[]).with(source, 1, "", "Error: boom");
+    over_runner(&unread).show(&on, &from, &at).unwrap_err();
+    assert_eq!(words(&unread), [source]);
+}
+
 /// The card comes back as the profile has it, and only where it was out.
 #[test]
 fn a_card_that_was_taken_out_is_put_back() {

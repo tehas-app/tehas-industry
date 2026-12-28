@@ -17,7 +17,7 @@ use super::{
 };
 use super::{
     DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND,
-    RESIZE_BOUND, WriteBound, put_bound,
+    RESIZE_BOUND, SHOW_BOUND, WriteBound, put_bound,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -38,6 +38,7 @@ pub enum Call {
     StopHard(Target),
     Unplug(Target),
     PlugIn(Target),
+    Show(Target, HostPath, GuestPath),
     Annexes,
     Note(MachineName, Note),
     SetNote(MachineName, Note, String),
@@ -81,6 +82,7 @@ impl Call {
             Call::Resize(..) => Op::Resize,
             Call::Nic(_) => Op::Nic,
             Call::SetNic(..) | Call::Unplug(_) | Call::PlugIn(_) => Op::SetNic,
+            Call::Show(..) => Op::Show,
             Call::Note(..) => Op::Note,
             Call::SetNote(..) => Op::SetNote,
             Call::ClearNote(..) => Op::ClearNote,
@@ -179,6 +181,7 @@ fn write_bound(op: Op) -> Option<WriteBound> {
         Op::Resize => Some(RESIZE_BOUND),
         Op::Delete => Some(DELETE_BOUND),
         Op::SetNic => Some(NIC_BOUND),
+        Op::Show => Some(SHOW_BOUND),
         Op::Push => Some(PUSH_BOUND),
         Op::InstallProgram => Some(PROGRAM_PUSH_BOUND),
         Op::Reach => Some(PROBE_LAUNCH_BOUND),
@@ -234,6 +237,8 @@ struct Machine {
     nic: Option<Nic>,
     /// Its card is taken out: a device that is none.
     unplugged: bool,
+    /// The host's folder it is shown, and where.
+    shown: Option<(HostPath, GuestPath)>,
     notes: BTreeMap<Note, String>,
     users: BTreeMap<UserName, Ids>,
     files: Files,
@@ -330,6 +335,7 @@ impl FakeMachines {
                 limits: Limits::of(size),
                 nic: None,
                 unplugged: false,
+                shown: None,
                 notes: BTreeMap::new(),
                 users: BTreeMap::new(),
                 files: BTreeMap::new(),
@@ -365,6 +371,11 @@ impl FakeMachines {
     /// none while it is its profile's.
     pub fn with_nic(&self, t: &Target, nic: Option<Nic>) -> &Self {
         self.with_machine(t, |m| m.nic = nic)
+    }
+
+    /// The host's folder that the machine is shown, and where.
+    pub fn shown(&self, t: &Target) -> Option<(HostPath, GuestPath)> {
+        self.world().machines.get(t).and_then(|m| m.shown.clone())
     }
 
     pub fn sized(&self, t: &Target, size: Size) -> &Self {
@@ -845,6 +856,18 @@ impl Machines for FakeMachines {
                     ipv4_filtered: nic.ipv4_filtered || had.ipv4_filtered,
                 });
                 Ok(was)
+            })
+        })
+    }
+
+    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Got<bool> {
+        self.apply(|| -> Got<bool> {
+            self.call(Call::Show(t.clone(), from.clone(), at.clone()))?;
+            self.there(t, |m| {
+                let new = Some((from.clone(), at.clone()));
+                let changes = m.shown != new;
+                m.shown = new;
+                Ok(changes)
             })
         })
     }
