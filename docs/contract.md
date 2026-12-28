@@ -95,8 +95,9 @@ for them.
   the 2.1 prereleases this add-only rule is superseded by the amendment
   of 2026-12-07 below.
 - **A name without effect.** A public name whose code goes in 2.x stays valid
-  until 3.0: it is still taken and does nothing. `api/frozen-2.x.txt` holds
-  those names, each with what it did and since when it does nothing.
+  until 3.0, unless it is removed by the owner's decision, as above: it is still
+  taken and does nothing. `api/frozen-2.x.txt` holds those names, each with what
+  it did and since when it does nothing.
 - **What 2.2 renames.** The rule above is lifted once, for the names that
   spoke of GitHub and now speak of the adapter. The old names are still read,
   each with a notice. Rename them now: a later release ends them and says so
@@ -5251,10 +5252,11 @@ and `tag`.
   other form ends with 64, as before. The usage text does not name them. An
   `industry-fleet` that is still on a laptop takes the 0 for its answer and shows
   nothing of that sentence.
-- A `[fleet]` in `industry.toml` loads with any value, and nothing reads it.
-  Its note: `industry.toml: [fleet] is ignored, since 2.4 has no
-  industry-fleet; take it out of the settings repository once no host that
-  shares it runs industry 2.3.x`.
+- A `[fleet]` in `industry.toml` is ignored whatever it holds, but a value that
+  looks like a secret is still refused. `industry settings check` names it once:
+  `industry.toml: [fleet] is ignored, since 2.4 has no industry-fleet; take it
+  out of the settings repository once no host that shares it runs industry
+  2.3.x`.
 - An upgrade to 2.4 leaves an `industry-fleet` that a person put on a host, and
   the folder `/var/lib/industry/state/fleet` with all that is in it. A lock
   held there stops nothing. The way back to 2.3 leaves both too, and a

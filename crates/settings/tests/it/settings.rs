@@ -4733,6 +4733,20 @@ fn a_2_3_fleet_loads_ignored_with_a_note_whatever_it_holds() {
     }
 }
 
+/// What is ignored is still looked at for a secret, which has no place in a
+/// repository.
+#[test]
+fn a_2_3_fleet_that_holds_a_secret_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let held = "[fleet.acme]\ntag = \"https://bot:ghp_x@github.com/acme/tehas.git\"\n";
+    repo.write("industry.toml", &format!("{INDUSTRY}\n{held}"));
+    refused(
+        &repo,
+        "industry.toml: fleet.acme.tag holds what looks like a secret (UrlPassword)",
+    );
+}
+
 #[test]
 fn the_front_reads_its_settings_beside_a_1_0_concierge() {
     let repo = front_repo();
