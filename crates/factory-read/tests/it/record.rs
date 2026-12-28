@@ -546,6 +546,32 @@ fn a_removed_factory_leaves_nothing() {
     assert_eq!(said, RecordError::Unreadable);
 }
 
+/// Factories of one name come and go at once. Nobody has the right to write by a
+/// lock that was removed while it was waited for.
+#[test]
+fn a_removed_lock_gives_no_right() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let dir = TestDir::new("factory-read-record");
+    let (inside, taken) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let one = || {
+        for _ in 0..3000 {
+            let Ok(held) = Writing::take_now(&dir, "acme") else {
+                continue;
+            };
+            assert_eq!(inside.fetch_add(1, SeqCst), 0, "two write at once");
+            taken.fetch_add(1, SeqCst);
+            inside.fetch_sub(1, SeqCst);
+            let _ = Record::remove(held);
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(one);
+        }
+    });
+    assert!(taken.load(SeqCst) > 100);
+}
+
 /// Of many first records at once one is written, and every other writer hears
 /// that it stands.
 #[test]

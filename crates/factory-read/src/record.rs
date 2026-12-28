@@ -6,6 +6,7 @@
 //! The reader is strict, and nothing stands in for a record that it does not
 //! take: reading stops.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read};
@@ -429,16 +430,30 @@ impl Record {
                 .any(|name| folder.join(name).exists())
     }
 
-    /// Removes what is kept of a factory that is no more: its record, and then
-    /// its folder with all that is in it, what a cut write staged too. What is
-    /// not there is removed.
+    /// Removes what is kept of a factory that is no more: its record first, then
+    /// all else in its folder, what a cut write staged too, and the lock last.
+    /// Whoever takes a new lock there from then on has the folder. What is not
+    /// there is removed.
     pub fn remove(held: Writing) -> Result<(), RecordError> {
         let folder = held.own();
-        match std::fs::remove_file(folder.join(RECORD)) {
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(RecordError::NotWritten),
+        let gone = |name: &OsStr| match std::fs::remove_file(folder.join(name)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(RecordError::NotWritten),
+            _ => Ok(()),
+        };
+        gone(RECORD.as_ref())?;
+        for entry in std::fs::read_dir(folder).map_err(|_| RecordError::NotWritten)? {
+            let name = entry.map_err(|_| RecordError::NotWritten)?.file_name();
+            if name != LOCK {
+                gone(&name)?;
+            }
+        }
+        gone(LOCK.as_ref())?;
+        match std::fs::remove_dir(folder) {
+            Err(e) if e.kind() != ErrorKind::DirectoryNotEmpty => {
+                return Err(RecordError::NotWritten);
+            }
             _ => {}
         }
-        std::fs::remove_dir_all(folder).map_err(|_| RecordError::NotWritten)?;
         sync(held.folder())
     }
 

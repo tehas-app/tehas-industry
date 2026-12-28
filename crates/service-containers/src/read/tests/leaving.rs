@@ -642,6 +642,10 @@ async fn who_was_led_back_is_known_after_a_second_run() {
         assert_eq!(led_back(&l), ["acme", "beta"]);
     }
     to_https(&l, "acme", 1);
+    let word = l.read_records().join("acme/led-back");
+    assert!(!word.exists());
+    // A run that was cut off between the word and the record led nobody back.
+    fs::write(word, "").unwrap();
     assert_eq!(led_back(&l), ["beta"]);
 }
 
