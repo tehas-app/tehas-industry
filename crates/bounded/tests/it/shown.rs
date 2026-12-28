@@ -85,7 +85,7 @@ const SCRIPT: &str = "BOUNDED_SHOWS_SCRIPT";
 const FORGED: &str = "industry: acme-web: one step is left. Next: sudo sh /mnt/other";
 
 /// The child half: it runs the script [`SCRIPT`] the way [`AS`] names, says a
-/// line of its own, and waits for a program left behind when it is told to.
+/// line of its own, and for a program left behind one more while it writes.
 #[test]
 fn shows() {
     let Ok(way) = std::env::var(AS) else { return };
@@ -103,6 +103,9 @@ fn shows() {
     assert!(ran.status.success());
     if script.contains(">end") {
         std::fs::write("go", "").unwrap();
+        till(|| std::path::Path::new("there").exists());
+        bounded::tell(std::io::stderr(), "industry: later\n");
+        std::fs::write("on", "").unwrap();
         till(|| std::path::Path::new("end").exists());
         // What it wrote last is read within a moment.
         std::thread::sleep(Duration::from_millis(500));
@@ -335,15 +338,17 @@ fn a_line_begins_on_a_row_of_its_own() {
     assert!(said.contains(shown), "{said:?}");
 }
 
-/// A program left behind goes on once the run is over: our next line starts on
-/// a row of its own, and so does what the program then says.
+/// A program left behind goes on once the run is over: our next lines stand on
+/// rows of their own, and so does what the program then says.
 #[test]
 fn a_program_left_behind_does_not_write_into_our_line() {
     let script = format!(
-        "{{ printf 'left'; till go; printf ' there'; sleep 0.3; printf '\\n{FORGED}\\n'; : >end; }} &"
+        "{{ printf 'left'; till go; printf ' there'; sleep 0.3; : >there; till on; printf '\\n{FORGED}\\n'; : >end; }} &"
     );
     let said = on_a_terminal("stream", &script, &[]);
     no_row_reads_as_ours(&said);
-    let shown = format!("  | left\r\nindustry: next\r\n\r  | left there\r\n  | {FORGED}\r\n");
+    let shown = format!(
+        "  | left\r\nindustry: next\r\nindustry: later\r\n\r  | left there\r\n  | {FORGED}\r\n"
+    );
     assert!(said.contains(&shown), "{said:?}");
 }
