@@ -322,6 +322,36 @@ fn an_upgrade_asks_for_nftables_in_both_projects() {
     }
 }
 
+/// The release that runs waits 25 seconds for the whole check, so the second
+/// question on nftables has only what the first left of the time of one.
+#[test]
+fn the_two_questions_on_nftables_have_the_time_of_one() {
+    let (_r, l, h) = with_workshop();
+    let shop = shop();
+    handed(h.port());
+    handed(shop.port());
+    h.port().guest(|_, run, _, _| {
+        if run.cmd.program() == "sh" {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+        None
+    });
+    assert_eq!(check_both(&l, &h, &shop, "v2.3.0"), None);
+    let seconds = |on: &Host| {
+        let calls = on.port().calls();
+        let mut asked = calls.iter().filter_map(|c| match c {
+            Call::Exec(_, run, _) if run.cmd.program() == "sh" => run.cmd.args().last(),
+            _ => None,
+        });
+        let script = asked.next().expect("it is asked");
+        assert_eq!(asked.next(), None);
+        let (_, after) = script.split_once("$(timeout ").unwrap();
+        after.split_once(' ').unwrap().0.parse::<u32>().unwrap()
+    };
+    assert_eq!(seconds(&h), 12);
+    assert!((1..=10).contains(&seconds(&shop)), "{}", seconds(&shop));
+}
+
 /// The way that a refused upgrade names leads through, wherever the workshop is:
 /// each of its commands does what it does on a host, and the upgrade after them
 /// goes on. A command that hands the workshop its sockets reaches the one that

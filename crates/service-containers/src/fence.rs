@@ -5,6 +5,7 @@
 //! behind it. Whether it holds is asked of the fence itself, as the user.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use port_site::sites::is_mill_user;
 use provision::create::{Runner, Step, run_steps};
@@ -100,10 +101,11 @@ pub fn runs<R: Runner>(r: &R) -> bool {
 
 /// Has the package fetched into the container's own cache, and installs
 /// nothing. It ends with 0 where nft is there or the package came, and where
-/// that is not clear: out of time, or apt held by another.
+/// that is not clear: out of time, or apt held by another. `@SECONDS@` is the
+/// time it has.
 const FETCH: &str = "command -v nft >/dev/null && exit 0\n\
-    out=$(timeout 12 sh -c 'apt-get update -q; apt-get install -y -q --download-only \
-    --no-install-recommends -o DPkg::Lock::Timeout=12 nftables' 2>&1)\n\
+    out=$(timeout @SECONDS@ sh -c 'apt-get update -q; apt-get install -y -q --download-only \
+    --no-install-recommends -o DPkg::Lock::Timeout=@SECONDS@ nftables' 2>&1)\n\
     code=$?; [ $code = 124 ] && exit 0\n\
     case $out in *'Could not get lock'*) exit 0;; esac\n\
     [ $code = 0 ] && exit 0\n\
@@ -113,14 +115,19 @@ const FETCH: &str = "command -v nft >/dev/null && exit 0\n\
 /// an answer.
 const NONE_TO_HAVE: i32 = 69;
 
+/// The time that an upgrade's check has for its questions on nftables, all of
+/// them together: the release before waits 25 seconds for the whole check.
+pub const NFTABLES_BOUND: Duration = Duration::from_secs(12);
+
 /// Why the workshop cannot have nftables, where that is clear, asked before
-/// an upgrade changes anything. The answer comes within the bound on a
-/// question. None too where no workshop runs.
-pub fn nftables_unavailable<R: Runner>(r: &R) -> Option<String> {
+/// an upgrade changes anything. The fetch has the whole seconds of `within`,
+/// at least one. None too where no workshop runs.
+pub fn nftables_unavailable<R: Runner>(r: &R, within: Duration) -> Option<String> {
     if !runs(r) {
         return None;
     }
-    let run = root(&["sh", "-c", FETCH]).ok()?;
+    let fetch = FETCH.replace("@SECONDS@", &within.as_secs().max(1).to_string());
+    let run = root(&["sh", "-c", &fetch]).ok()?;
     let ran = r.machines().exec(&Target::Service(ON), &run).ok()?;
     (ran.ended == Ended::Exit(NONE_TO_HAVE)).then(|| {
         format!(

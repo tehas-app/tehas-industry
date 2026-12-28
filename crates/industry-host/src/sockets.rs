@@ -2,9 +2,11 @@
 //! workshop answers nobody without them, and 2.3 is the release that hands them.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use provision::create::Runner;
 use provision::layout::Layout;
+use service_containers::NFTABLES_BOUND;
 use service_containers::workshop::{CONTAINER, Handed, handed};
 use settings::Settings;
 
@@ -33,7 +35,8 @@ const HANDS_OVER_SINCE: &str = "v2.3.0";
 /// client pointed at the project of the settings, which `r` names: where there is
 /// one, it is asked too, and a workshop without its sockets in either place stops
 /// the upgrade. So does one that cannot have nftables. The sockets come first:
-/// the question on nftables has the container fetch a package.
+/// the question on nftables has the container fetch a package. Asked in both
+/// places, which may be one, it has the time of one question.
 pub fn workshop_refused<C: Runner, R: Runner>(
     client: &C,
     r: &R,
@@ -56,11 +59,20 @@ pub fn workshop_refused<C: Runner, R: Runner>(
     };
     refused(handed(client), None)
         .or_else(|| r.project().and_then(|p| refused(handed(r), Some(p))))
-        .or_else(|| upgrade::fence_refused(client, l, s, exe))
         .or_else(|| {
-            r.project()
-                .and_then(|_| upgrade::fence_refused(r, l, s, exe))
+            let start = Instant::now();
+            upgrade::fence_refused(client, l, s, exe, NFTABLES_BOUND).or_else(|| {
+                r.project()?;
+                upgrade::fence_refused(r, l, s, exe, left(start.elapsed())?)
+            })
         })
+}
+
+/// What is left of the time for the questions on nftables once the first took
+/// `spent`; None where no second is.
+fn left(spent: Duration) -> Option<Duration> {
+    let left = NFTABLES_BOUND.saturating_sub(spent);
+    (left >= Duration::from_secs(1)).then_some(left)
 }
 
 /// Why `init` writes no names for Caddy: they are those of a workshop that is
@@ -145,6 +157,16 @@ fn in_place<R: Runner>(r: &R, l: &Layout) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_question_on_nftables_has_what_the_first_left() {
+        let of = |ms| left(Duration::from_millis(ms)).map(|d| d.as_millis());
+        assert_eq!(of(0), Some(12_000));
+        assert_eq!(of(11_000), Some(1000));
+        for spent in [11_001, 12_000, 13_000] {
+            assert_eq!(of(spent), None, "{spent}");
+        }
+    }
 
     /// The tag a person is sent to is the newest 2.3 of the changelog, wherever
     /// its entry stands there.

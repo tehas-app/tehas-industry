@@ -23,7 +23,8 @@ pub mod workshop;
 pub use annex_key::{first as first_annex_key, off as annex_key_off};
 pub use chat_keys::chat_keys_left;
 pub use fence::{
-    fence_problem, nftables_first, nftables_unavailable, records_shut, runs as workshop_runs,
+    NFTABLES_BOUND, fence_problem, nftables_first, nftables_unavailable, records_shut,
+    runs as workshop_runs,
 };
 
 // The annex recipe stays a private module: the binary and the tests name
