@@ -145,8 +145,8 @@ pub struct Facts<'a> {
     /// Who closed it and when, Unix seconds.
     pub closed_by: Option<&'a str>,
     pub closed_at: Option<i64>,
-    /// `tehas:plan` or `tehas:refine` is on it: what tells a planning
-    /// question from a production one when the history was not read.
+    /// `tehas:plan` is on it: what tells a planning question from a
+    /// production one when the history was not read.
     pub planning_labels: bool,
     pub place: Option<&'a Place>,
     /// The epic it is a part of, and its place among the parts.

@@ -17,8 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use tehas_ports::{Act, BlueprintNo, Depth, Mark, PortName, Site, TicketKey};
+use tehas_ports::{BlueprintNo, Depth, Mark, PortName, Site, TicketKey};
 
+use crate::facts::APPROVE;
 use crate::pulls::iso;
 use crate::site::{self, OPERATOR, Said};
 
@@ -30,11 +31,6 @@ pub const SHOWN_MAX: usize = 5;
 /// minutes old, so some of the first may already carry the label or be
 /// closed; this many is more than a digest skips in practice, and one query.
 pub const READ_MAX: usize = 30;
-
-/// The marks that approve an issue as it is (`tehas:ready` and
-/// `tehas:refine`). One of them on the issue means the owner already
-/// answered, so it is not asked again.
-pub const APPROVED: [Mark; 2] = [Mark::Act(Act::Approve), Mark::Act(Act::Refine)];
 
 /// What the record keeps for an issue that was never edited.
 pub const NEVER_EDITED: &str = "-";
@@ -133,7 +129,8 @@ pub fn digest(waiting: &[Waiting], unread: &[u64], asked: &BTreeMap<u64, String>
     let mut record = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for w in waiting {
-        let approved = w.marks.iter().any(|m| APPROVED.contains(m));
+        // On the issue, the owner already answered: it is not asked again.
+        let approved = w.marks.contains(&APPROVE);
         if !w.open || approved || !seen.insert(w.number) {
             continue;
         }

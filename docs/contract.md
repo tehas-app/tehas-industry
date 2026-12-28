@@ -3259,7 +3259,7 @@ going through the ports changes:
 | Two jobs of one name | behaviour | `stuck`'s readers, and People and Obeya through the version bump's gate (`Whether a bump can be merged`). Every check run is read (`filter=all`) and the newest of each App, workflow, event and name is kept where GitHub's workflow runs place the suite, else of each App, check suite and name, the ports' law (Decided 129 as amended by tehas#3251): a failed `test` of one workflow beside a passing `test` of another is `failing`, whatever GitHub's own latest fold would take, and a newer run of the same workflow and event, a re-run's later attempt among them, supersedes the older. A run waits when its status is not completed or in progress, and a run that waits and names no start is not started. Where any run of one App, workflow, event and name that does not wait names no start, those runs are ordered by id alone, since ids rise with creation, so a newer failure with no start is never read as older. Where one App has two runs of one name, the commit's workflow runs and each earlier attempt of a re-run are read too, at most 20 requests: a refusal of them is `Forbidden`, an answer that cannot place the suites or more than 20 requests `Unread`, and so `checks=unreadable` where v2.0.0-beta.5 answered. The workshop's version bump reads the same fold (workshop-sync's milestones, through `reach.rs`): its Release gate and `release.can` refuse with `Whether the version bump can be merged is not known yet.` there, and a bump whose failed job passed in a newer run of the same workflow and event now passes where nothing else failed. Two limits of the amended law as this adapter reads it, which the port does not name: a check run's writer sets its start, so a run that says it started in the far future stays the newest of its workflow and event wherever every run of it that does not wait names a start; and the key has no branch, so a later pass of the same workflow and event on the same commit, from another branch or pull request, supersedes a failure; on a public repository a fork's pull request of the same commit can do that from outside |
 | An unknown end of a check | output | `stuck`'s readers. A check that ended in a word industry does not fold (GitHub's `action_required` or `stale`, and any word GitHub adds) is `checks=unreadable`, where 1.x read it as `failing`; a failed check beside it is still `failing`. A cancelled check is `failing`, as before |
 | `titles`' writes | behaviour | Operators. A mark goes on or off and a title is written through the ports as the operator; the adapter takes the operator's writes of a change's title and marks alone (a body or a marker from the operator is `Forbidden` before any request), its standing on GitHub deciding. A failed write's line names the outcome in industry's words (`failed #<pr> <outcome>`), never GitHub's message |
-| `approvals`' record | behaviour | Operators. An issue counts as approved by the `tehas:ready` or `tehas:refine` mark, and its edit time is the body's last edit as the ports read it, to the second in UTC, as GitHub wrote it, so a record 1.x wrote reads the same |
+| `approvals`' record | behaviour | Operators. An issue counts as approved by the `tehas:ready` or `tehas:refine` mark (since 2.4 by `tehas:ready` alone: "Refine is removed"), and its edit time is the body's last edit as the ports read it, to the second in UTC, as GitHub wrote it, so a record 1.x wrote reads the same |
 | `overlap`'s lists | behaviour | Operators. The running and readied issues are one list of at most 200 (100 each before), and each open pull request's files are read whole up to 3000, GitHub's own most; one past it fails the read (1.x read a hundred pages). An issue of the line that does not read fails the read |
 | The sweep's stops | behaviour | `scripts/industry` and the millwright's agent. `status --sweep`'s `stopped` lines are `Board::open_work` of the open issues carrying `needs-human-attention`, read whole up to 200, where 1.x took the first 50 of a search; past 200, or with one stopped issue that does not read, or more than 20 open pull requests closing one, the sweep fails (exit 1, `<factory>: the stops not read: <why>`). An issue is in review only when an open pull request of the same repository closes it. A stop's time is the newest of the 20 newest times the mark went on, else the issue's last update, in UTC to the second |
 | The sweep's `queued` | behaviour | `scripts/industry`. The ready issues are read whole up to 1000, where 1.x counted the first 200; past 1000 the sweep fails rather than count short |
@@ -5217,6 +5217,27 @@ before its release, and a later patch is newer.
 | --- | --- | --- |
 | `factory upgrade` and `factory create` to a tehas newer than industry carries, of a factory that does not run it yet, end with 78: `<project>: tehas <tag> is newer than <carried>, the newest release this industry knows; nothing was changed. Industry first, then its factories: run sudo industry upgrade, to a release that knows <tag>, then the same command again`, and after it what goes on without that | refusal, exit status | Operators, and scripts that upgrade a factory without `--tag`: upgrade industry first, or give `--tag <carried>` |
 | `industry settings check` has a line on stderr for each factory whose tag is newer than industry carries. Its exit status is as before | log line | Operators |
+
+## Changed in 2.4
+
+What industry 2.4 changes in this contract, with the readers of each
+change.
+
+### Refine is removed
+
+The factory starts nothing for `tehas:refine` from tehas 2.4 on
+(tehas-app/tehas-factory#5992), and industry neither writes the label nor
+reads it as an approval (tehas-app/tehas-industry#3472).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `{"kind": "refine"}` on `POST /api/<factory>/ticket/<n>/act` and `POST /annex/obeya/f/<f>/ticket/<n>/act` is a 400 with `Refine was removed. Ask for a blueprint instead, or split the ticket if it is too large for one pull request.` Nothing is written to the ticket | refusal | Obeya and the ticket's page |
+| A `refine` that waited in the workshop's store, or that the code host took part of, is dropped when the store is opened. The ticket keeps its comment and its label | state file | Operators |
+| Only `tehas:ready` approves an issue for the millwright. A `tehas:refine` put on after it ends that approval until an allowed account applies `tehas:ready` again. `tehas:refine` alone makes no issue busy, and `industry-millwright approvals` lists an issue that has it without `tehas:ready` | behaviour | Operators and the millwright's agent |
+| The history of a ticket still says who asked to refine it. Closing a ticket still takes `tehas:refine` off | none | People |
+
+`refine` stays in the `a2ui` 2.0 catalog and in `api/chat-catalog.schema.json`
+until 3.0. Nothing offers it, and its press gets the 400 above.
 
 ## Contract changes by date
 

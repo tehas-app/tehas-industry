@@ -3582,6 +3582,29 @@ fn note_posts(r: &Rig, text: &str) -> usize {
 /// of the same key must not become a fresh press of the same comment once
 /// the cut is taken. The read that lets the second repeat through is the
 /// read it acts on, and the cut is taken once.
+/// Refine was removed: Obeya's press of it is told so and what to ask for
+/// instead, and nothing is written.
+#[tokio::test]
+async fn a_refine_press_from_obeya_is_refused_with_what_to_ask_instead() {
+    let r = rig().await;
+    let session = r.session().await;
+    for body in [
+        json!({"kind": "refine"}),
+        json!({"kind": "refine", "by": "jules"}),
+    ] {
+        let (status, why) = r
+            .obeya(&session, "POST", "ticket/432/act", Some(body.clone()))
+            .await;
+        assert_eq!(status, 400, "{body}: {why}");
+        assert!(
+            why.to_string()
+                .contains(workshop_sync::ticket_chat::REFINE_REMOVED),
+            "{why}"
+        );
+    }
+    assert!(r.tracker.writes().is_empty());
+}
+
 #[tokio::test]
 async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
     let r = rig().await;

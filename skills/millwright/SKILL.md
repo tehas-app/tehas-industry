@@ -237,11 +237,10 @@ pass `security` as the last word of `file-issue new`.
   comment that does.
 - An approval covers the issue as it was when approved. Change the issue
   first, approve after.
-- A person's `tehas:refine` (the adapter's ask for a refining session) is
-  an approval beside `tehas:ready`, on the same terms: the newest of them
-  from an allowed account counts, and an edit since ends it. A refine that
-  failed or parked is the millwright's to pick up and work to an outcome:
-  a filed issue or a named ask to the owner, never a silent park.
+- Only `tehas:ready` from an allowed account is an approval. An issue whose
+  run stopped because it is too large or says too little is worked to an
+  outcome: a split, a clearer body or a named ask to the owner, never a
+  silent park.
 - Never edit an issue while a run owns it. Never relabel an issue in review.
 - Never stop, pause or resume runs or the factory unless the owner said so
   for this job. A drain and an undrain (`factory drain` and `factory

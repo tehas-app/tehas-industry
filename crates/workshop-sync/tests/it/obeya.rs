@@ -439,13 +439,13 @@ fn an_ask_is_open_only_while_the_millwright_reads_answers_on_the_ticket() {
     };
     assert!(open(&[ticket::NEEDS_PERSON]));
     assert!(open(&[ticket::NEEDS_PERSON, "bug"]));
+    assert!(open(&[ticket::NEEDS_PERSON, ticket::REFINE]));
     assert!(!open(&[]), "not waiting for a person");
     for busy in [
         ticket::RUNNING,
         ticket::READY,
         ticket::PLAN,
         ticket::PLANNING,
-        ticket::REFINE,
     ] {
         assert!(!open(&[ticket::NEEDS_PERSON, busy]), "{busy}");
     }

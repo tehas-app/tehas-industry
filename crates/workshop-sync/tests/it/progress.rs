@@ -1085,7 +1085,8 @@ fn a_plan_mark_is_a_planning_flow() {
         &[tehas_ports::Mark::Act(tehas_ports::Act::Plan)],
         &[]
     )));
-    assert!(ticket_chat::planning_labels(&issue(
+    // A refine left on a ticket starts no planning.
+    assert!(!ticket_chat::planning_labels(&issue(
         true,
         &[
             tehas_ports::Mark::Act(tehas_ports::Act::Refine),

@@ -5760,6 +5760,9 @@ impl App {
         a: &Asker,
         mut asked: Value,
     ) -> Result<Value, Box<Response<Out>>> {
+        if asked["kind"] == "refine" {
+            return Err(refuse(StatusCode::BAD_REQUEST, ticket_chat::REFINE_REMOVED));
+        }
         let (t, setup, n) = self.ticket_of(f, n)?;
         let person = &a.person;
         // The question the page showed the person, beside every form of a

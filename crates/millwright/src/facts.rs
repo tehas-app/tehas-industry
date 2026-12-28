@@ -22,27 +22,24 @@ use crate::comment;
 use crate::hold;
 use crate::marker::{self, Action, Park};
 
-/// A person's ask for a refining session: an approval too, of the request as
-/// it reads then (owner decision of 2026-11-01).
-pub use queue::ticket::REFINE;
 pub use queue::ticket::{ESCALATED, NEEDS_PERSON as PARKED, READY};
 
 /// The mark a person's approval is.
 pub const APPROVE: Mark = Mark::Act(Act::Approve);
-/// The mark of a person's ask for a refining session.
-pub const ASK_REFINE: Mark = Mark::Act(Act::Refine);
+/// The mark of an ask that starts nothing any more. It approves nothing, and
+/// an approval beneath it no longer counts.
+const REFINE: Mark = Mark::Act(Act::Refine);
 /// The mark of a stopped cycle that needs a person.
 pub const NEEDS_PERSON: Mark = Mark::State(State::NeedsPerson);
 /// The mark millwright leaves an issue to a person with.
 pub const LEFT_TO_PERSON: Mark = Mark::State(State::Escalated);
 
 /// A cycle or a planning session owns the issue, or a start is asked for.
-pub const BUSY: [Mark; 5] = [
+pub const BUSY: [Mark; 4] = [
     Mark::State(State::Running),
     APPROVE,
     Mark::Act(Act::Plan),
     Mark::State(State::Planning),
-    ASK_REFINE,
 ];
 
 /// The factory, as millwright deals with it.
@@ -74,8 +71,8 @@ pub const MAX_STARTS: u32 = 2;
 pub enum Skip {
     NotParked,
     Busy(Mark),
-    /// No allowed person applied `tehas:ready` or `tehas:refine` to it:
-    /// nobody asked for work.
+    /// No allowed person applied `tehas:ready` to it, or a `tehas:refine` came
+    /// after it: nobody asked for work.
     NotApproved,
     /// The body or title changed since that approval: the factory would refuse.
     Changed,
@@ -129,11 +126,9 @@ pub struct Answer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Facts {
     pub number: u64,
-    /// The label of the person's approval: `tehas:ready` or `tehas:refine`.
-    pub approval: String,
-    /// The allowed person who applied it. A start millwright asks for is
-    /// this person's act, carried out from the host: authority stays with a
-    /// person, and millwright starts nothing no person approved.
+    /// The allowed person who applied `tehas:ready`. A start millwright asks
+    /// for is this person's act, carried out from the host: authority stays
+    /// with a person, and millwright starts nothing no person approved.
     pub approved_by: String,
     pub actions: Vec<Action>,
     /// Millwright's starts since the person's approval, and the limit.
@@ -162,30 +157,9 @@ pub const NO_PARK_OPTIONS: [&str; 2] = [
     "A person takes it: reply so, and millwright leaves it.",
 ];
 
-/// Asked instead when a person's `tehas:refine` is the approval: the stop
-/// was a planning session's, and millwright's `tehas start` starts none.
-pub const NO_PARK_REFINE_QUESTION: &str = queue::fill!(
-    "A person's `{label::REFINE}` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's `tehas start` starts no planning session. Should a person apply `{label::REFINE}` again as it is, or change the request first?"
-);
-
-/// The key of either question above, in the comment's
+/// The key of the question above, in the comment's
 /// [`marker::asked_marker`]: millwright knows it asked by that mark.
 pub const NO_PARK_KEY: &str = "no-park";
-
-/// The refining question's words before the asked line existed. A comment
-/// written then carries no asked line, so it is known by these words until
-/// industry 2.0 ships (I12 removes this).
-const NO_PARK_REFINE_QUESTION_BEFORE: &str = queue::fill!(
-    "A person's `{label::REFINE}` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's grant starts no planning session. Should a person apply `{label::REFINE}` again as it is, or change the request first?"
-);
-pub const NO_PARK_REFINE_OPTIONS: [&str; 2] = [
-    queue::fill!(
-        "Refine it again as it is: a person takes `{label::REFINE}` off and applies it again."
-    ),
-    queue::fill!(
-        "Change the request first: a person edits the body, then applies `{label::REFINE}`."
-    ),
-];
 
 pub enum Read {
     Skip(Skip),
@@ -439,19 +413,17 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
     let events = &item.ticket.history.items;
     let all = comments(item);
 
-    // The person's approval a start rests on: the newest tehas:ready or
-    // tehas:refine from an allowed labeller. Without one, or without a
-    // time to weigh it by, nothing starts.
-    let approved = events.iter().rev().find_map(|e| match &e.what {
-        Happened::Marked(m) if (*m == APPROVE || *m == ASK_REFINE) && f.allows(e.by.as_ref()) => {
-            Some((e, at(e)?, m))
-        }
+    // The person's approval a start rests on: the newest tehas:ready from an
+    // allowed labeller. Without one, without a time to weigh it by, or with a
+    // tehas:refine after it, whoever put that on, nothing starts.
+    let newest = events.iter().rev().find_map(|e| match &e.what {
+        Happened::Marked(m) if *m == REFINE => Some(None),
+        Happened::Marked(m) if *m == APPROVE && f.allows(e.by.as_ref()) => Some(Some((e, at(e)?))),
         _ => None,
     });
-    let Some((approved, approved_at, approval)) = approved else {
+    let Some(Some((approved, approved_at))) = newest else {
         return Read::Skip(Skip::NotApproved);
     };
-    let refine = *approval == ASK_REFINE;
     // The start needs the body the person approved: any edit since breaks it.
     // A rename counts only from outside the allowed list, as in tehas; one
     // with no time counts.
@@ -569,10 +541,7 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
         None
     };
     let mut actions = Vec::new();
-    // A refine's stop was a planning session's. Millwright's `tehas start`
-    // would build the unrefined request and starts no planning session, so
-    // it picks the issue up with a note or a question.
-    if only_person.is_none() && !refine && starts == 0 {
+    if only_person.is_none() && starts == 0 {
         actions.push(Action::Retry);
     }
     actions.push(Action::Person);
@@ -585,28 +554,19 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
         .filter(|m| m.action == Action::Ask && !edited_past_millwright(m.comment, f))
         .filter_map(|m| comment::question_of(&m.comment.body))
         .collect();
-    let no_park = if refine {
-        NO_PARK_REFINE_QUESTION
-    } else {
-        NO_PARK_QUESTION
-    };
     // Known by the question's mark; a comment from before that mark by the
     // words it was asked in. An edited one was asked too: it is not asked
     // again.
     let asked_no_park = mine.iter().filter(|m| m.action == Action::Ask).any(|m| {
         marker::asked(&m.comment.markers).as_deref() == Some(NO_PARK_KEY)
-            || comment::question_of(&m.comment.body).is_some_and(|q| {
-                [NO_PARK_QUESTION, NO_PARK_REFINE_QUESTION_BEFORE]
-                    .iter()
-                    .any(|old| comment::norm(&q) == comment::norm(old))
-            })
+            || comment::question_of(&m.comment.body)
+                .is_some_and(|q| comment::norm(&q) == comment::norm(NO_PARK_QUESTION))
     });
-    let script_question =
-        (parks.is_empty() && answer.is_none() && !asked_no_park).then(|| no_park.to_owned());
+    let script_question = (parks.is_empty() && answer.is_none() && !asked_no_park)
+        .then(|| NO_PARK_QUESTION.to_owned());
 
     Read::Decide(Box::new(Facts {
         number,
-        approval: if refine { REFINE } else { READY }.to_owned(),
         approved_by: login(approved.by.as_ref()),
         actions,
         starts,
