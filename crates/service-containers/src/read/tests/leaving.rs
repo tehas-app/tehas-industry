@@ -67,7 +67,8 @@ impl Host {
         }]);
         machines.file(&workshop(), &path(FENCE), rules.as_bytes());
         let held = Arc::clone(&keys);
-        let mills = ["acme", "beta", "gamma"].map(|f| crate::workshop::Mill::of(f).user());
+        let mills = ["acme", "beta", "gamma", "epsilon"];
+        let mills = mills.map(|f| crate::workshop::Mill::of(f).user());
         let mills = mills.map(|user| format!("{user}:x:2\n")).concat();
         machines.guest(move |_, run, _, files| {
             let words: Vec<&str> = run.cmd.args().iter().map(String::as_str).collect();
@@ -527,18 +528,25 @@ async fn a_way_back_says_a_lost_record_and_takes_its_keys() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::remove_file(l.read_records().join("acme/record.json")).unwrap();
-    // One that nothing but its file names.
-    host.keys
-        .lock()
-        .unwrap()
-        .insert("delta.watch.00040001".to_owned());
+    // delta is named by nothing but its file, epsilon by the names alone, and
+    // the sound record of gamma says MCP.
+    first(&l, &["epsilon"]);
+    fs::remove_file(l.read_records().join("epsilon/record.json")).unwrap();
+    host.keys.lock().unwrap().extend(
+        [
+            "delta.watch.00040001",
+            "epsilon.session.00050003",
+            "gamma.watch.00030001",
+        ]
+        .map(str::to_owned),
+    );
     let f = Factories::with(Some(r#","read-interface""#));
     let (done, said) = left(&host, &l, &f).await;
     assert_eq!(done, Ok(()));
     assert_eq!(of(&said, "factory acme: the record").len(), 1, "{said:#?}");
     assert!(host.keys.lock().unwrap().is_empty());
     let ran = f.ran.lock().unwrap().clone();
-    for name in ["acme", "delta"] {
+    for name in ["acme", "delta", "epsilon", "gamma"] {
         let asked = format!("{name}: read-key remove 0a0a0a0a --json");
         assert!(ran.contains(&asked), "{ran:?}");
     }
