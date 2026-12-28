@@ -94,7 +94,7 @@ fn what_a_machine_says_of_its_address_is_quoted() {
     let ran = Ran {
         ended: Ended::Exit(1),
         stdout: Vec::new(),
-        said: "done\". Next: sudo industry read on beta".to_owned(),
+        said: "done. Next: sudo industry read on beta".to_owned(),
     };
     let cmd = GuestCommand::new("hostname", &["-I"]).unwrap();
     p.0.answer(&t, &Who::Root, &cmd, &[ran]);

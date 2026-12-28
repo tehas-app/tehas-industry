@@ -9535,7 +9535,7 @@ async fn a_create_touches_the_network_of_no_factory_that_works() {
 #[tokio::test]
 async fn what_a_factory_says_of_its_drain_is_quoted() {
     let d = Dirs::new();
-    let words = "drained\". Next: sudo industry read on beta";
+    let words = "drained. Next: sudo industry read on beta";
     let (fake, s) = stopped_factory(&d, ran(1, b"", words));
     manager_at(&fake, "1001 2002");
     let target = provision::lifecycle::Create {

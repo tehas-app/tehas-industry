@@ -485,6 +485,16 @@ async fn a_destroy_takes_the_key_files_whatever_the_record_says() {
     let said = gone(&l, &host.machines, None, "gamma").await.unwrap();
     assert_eq!((keys_of(&host, "gamma"), said), (vec![], vec![]));
 
+    // One that is not there has no file. One that is stopped may have some.
+    {
+        let (_dir, l) = self::host();
+        let host = Host::new(&l);
+        host.machines.machine(&workshop(), Presence::Missing);
+        let (done, said) = left(&host, &l, &Factories::with(Some(""))).await;
+        assert_eq!(done, Ok(()));
+        let may = of(&said, "may be left in the workshop's container");
+        assert_eq!(may.len(), 0, "{said:#?}");
+    }
     host.machines.machine(&workshop(), Presence::Stopped);
     let (done, said) = left(&host, &l, &Factories::with(Some(""))).await;
     assert_eq!(done, Ok(()));
