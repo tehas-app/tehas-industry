@@ -172,7 +172,7 @@ async fn a_second_host_leaves_the_keys_of_the_first() {
     let asked = bench.asked();
     assert_eq!(bench.host().renew_keys(&asked).await.faults, []);
     let first = bench.road().keys;
-    let file = bench.records().join(format!("{NAME}.json"));
+    let file = bench.records().join(NAME).join("record.json");
     files::write_atomic(&file, &copy, 0o644).unwrap();
     let second = Mark::of(&"1".repeat(32)).unwrap();
     assert_ne!(second, world::mark());

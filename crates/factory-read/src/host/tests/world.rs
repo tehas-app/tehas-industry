@@ -643,7 +643,7 @@ impl Bench {
 
     /// The record's own bytes.
     pub(super) fn written(&self, factory: &str) -> Vec<u8> {
-        std::fs::read(self.records().join(format!("{factory}.json"))).unwrap()
+        std::fs::read(self.records().join(factory).join("record.json")).unwrap()
     }
 
     /// The first factory as `reader` reads it, who has a key of its MCP server
