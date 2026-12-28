@@ -111,15 +111,21 @@ pub fn check_question(q: &Question) -> Result<(), Refusal> {
     }
 }
 
-/// The question that is shown to `to` now. One that was shown stays until it
+/// The question of `open` that is shown to `to` now. One that was shown stays until it
 /// ends. Else it is the one most tickets wait for, then the oldest, then the
 /// one with the lowest number.
-pub fn next<'a>(open: &'a [Question], to: &Audience) -> Option<&'a Question> {
-    let mine = || open.iter().filter(|q| q.to == *to && q.ended.is_none());
-    let shown = mine().filter(|q| q.shown.is_some());
-    shown
-        .min_by_key(|q| (q.shown, q.no))
-        .or_else(|| mine().min_by_key(|q| (Reverse(q.blocks.len()), q.asked, q.no)))
+pub fn next<'a>(
+    open: impl IntoIterator<Item = &'a Question>,
+    to: &Audience,
+) -> Option<&'a Question> {
+    let mine = open
+        .into_iter()
+        .filter(|q| q.to == *to && q.ended.is_none());
+    mine.min_by_key(|q| {
+        let unseen = q.shown.is_none();
+        let order = unseen.then_some((Reverse(q.blocks.len()), q.asked));
+        (unseen, q.shown, order, q.no)
+    })
 }
 
 /// Whether `who` is a person who answers for `manager`, by these rights. Who
@@ -129,7 +135,7 @@ pub fn answers_for(who: &Login, rights: &Rights, manager: &Manager) -> bool {
     has_right(who, rights, &Audience::of(manager))
 }
 
-fn has_right(who: &Login, rights: &Rights, to: &Audience) -> bool {
+pub(crate) fn has_right(who: &Login, rights: &Rights, to: &Audience) -> bool {
     let right = match to {
         Audience::Factory(factory) => rights.approves.get(factory).copied(),
         Audience::Industry => rights.industry,

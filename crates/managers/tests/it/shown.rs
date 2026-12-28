@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use managers::{
     About, Action, Also, Asking, Audience, By, Did, Manager, Matter, MatterNo, Question,
-    QuestionNo, Reads, Record, RecordNo, Shown, Subject, Unread, candidate, factories, shown,
-    waiting,
+    QuestionNo, Reads, Record, RecordNo, Rights, Shown, Subject, Unread, factories, may_read,
+    shown,
 };
-use messages::{DoneWhen, FactoryName, Id, Request, TicketRef};
+use messages::{DoneWhen, FactoryName, Id, Login, Request, TicketRef};
 use tehas_ports::{At, KeyText, TicketKey};
 
 use crate::support::{
@@ -58,12 +58,32 @@ fn reads(of: &[(&str, Reads)]) -> BTreeMap<FactoryName, Reads> {
     of.iter().map(|(n, r)| (factory(n), *r)).collect()
 }
 
-/// What one who may answer gets of `q`.
-fn show(q: &Question, of: &[(&str, Reads)]) -> Result<Shown, Unread> {
-    shown(&asking(q, Some(&of_web())), 3, true, &reads(of))
+/// What alice, who approves the work of web, gets of web's questions.
+fn see(open: &[Asking<'_>], of: &[(&str, Reads)]) -> Shown {
+    let web = Audience::Factory(factory("web"));
+    see_as(open, &web, &[], of, true)
 }
 
-const KEPT: &str = "This question names a factory you may not read.";
+fn see_as(
+    open: &[Asking<'_>],
+    to: &Audience,
+    aside: &[u64],
+    of: &[(&str, Reads)],
+    approves: bool,
+) -> Shown {
+    let aside: HashSet<QuestionNo> = aside.iter().map(|n| number(*n)).collect();
+    let rights = Rights {
+        approves: [(factory("web"), approves)].into(),
+        industry: Some(approves),
+    };
+    let alice = Login::new("alice").unwrap();
+    shown(open, to, &aside, &reads(of), &alice, &rights)
+}
+
+/// The number of the question and the count.
+fn first(of: &Shown) -> (Option<u64>, usize) {
+    (of.question.as_ref().map(|q| q.no), of.waiting)
+}
 
 #[test]
 fn what_is_set_aside_does_not_wait() {
@@ -73,13 +93,10 @@ fn what_is_set_aside_does_not_wait() {
     open[4].ended = Some(At::new(9));
     // The one that was shown is set aside too, as any other.
     open[0].shown = Some(At::new(6));
+    let m = of_web();
+    let open: Vec<Asking<'_>> = open.iter().map(|q| asking(q, Some(&m))).collect();
     let of = |aside: &[u64], to: &Audience| {
-        let aside: HashSet<QuestionNo> = aside.iter().map(|n| number(*n)).collect();
-        let first = candidate(open.clone(), to, &aside);
-        let m = of_web();
-        let open: Vec<Asking<'_>> = open.iter().map(|q| asking(q, Some(&m))).collect();
-        let web = reads(&[("web", Reads::Yes)]);
-        (first.map(|q| q.no.get()), waiting(&open, to, &aside, &web))
+        first(&see_as(&open, to, aside, &[("web", Reads::Yes)], true))
     };
     assert_eq!(of(&[], &web), (Some(1), 3));
     assert_eq!(of(&[1], &web), (Some(2), 2));
@@ -293,7 +310,7 @@ fn a_thing_of_another_kind_is_not_taken() {
 
 /// `port` asks `web`, and the question stands on `web`'s list.
 #[test]
-fn a_request_from_an_unread_factory_is_kept_back() {
+fn a_request_of_another_factory_needs_both() {
     let mut q = question(1);
     q.about = About::Overdue(Id(1));
     let mut r = request();
@@ -304,12 +321,8 @@ fn a_request_from_an_unread_factory_is_kept_back() {
         matter: None,
         also: Some(Also::Request(&r)),
     };
-    let of = |of: &[(&str, Reads)]| shown(&asking, 1, true, &reads(of));
-    assert_eq!(of(&[("web", Reads::Yes)]), Err(Unread));
-    let got = of(&[("web", Reads::Yes), ("port", Reads::No)]).unwrap();
-    assert_eq!((got.question, got.kept_back), (None, Some(KEPT)));
-    let got = of(&[("web", Reads::Yes), ("port", Reads::Yes)]).unwrap();
-    assert!(got.question.is_some());
+    let of = |port| may_read(&asking, &reads(&[("web", Reads::Yes), ("port", port)]));
+    assert!(of(Reads::Yes) && !of(Reads::No) && !of(Reads::Unread));
 }
 
 /// A question that names no factory is one the caller read too little of.
@@ -322,14 +335,12 @@ fn a_question_of_no_known_factory_is_not_shown() {
     };
     let m = of_program(on);
     assert_eq!(factories(&asking(&q, Some(&m))), Err(Unread));
-    let got = shown(&asking(&q, Some(&m)), 1, true, &reads(&[]));
-    assert_eq!(got, Err(Unread));
+    assert!(!may_read(&asking(&q, Some(&m)), &reads(&[])));
 }
 
 /// The count tells no more than the questions would.
 #[test]
 fn only_what_may_be_read_is_counted() {
-    let web = Audience::Factory(factory("web"));
     let mut open: Vec<Question> = (1..=4).map(question).collect();
     open[1].blocks.insert(ticket("port", 1));
     open[2].blocks.insert(ticket("gone", 1));
@@ -341,8 +352,8 @@ fn only_what_may_be_read_is_counted() {
     let mut asked: Vec<Asking<'_>> = open.iter().map(|q| asking(q, Some(&m))).collect();
     asked[3].matter = None;
     let count = |asked: &[Asking<'_>], port| {
-        let reads = reads(&[("web", Reads::Yes), ("port", port), ("gone", Reads::Unread)]);
-        waiting(asked, &web, &HashSet::new(), &reads)
+        let of = [("web", Reads::Yes), ("port", port), ("gone", Reads::Unread)];
+        see(asked, &of).waiting
     };
     assert_eq!(count(&asked, Reads::No), 1);
     assert_eq!(count(&asked, Reads::Yes), 2);
@@ -356,15 +367,18 @@ fn only_what_may_be_read_is_counted() {
 #[test]
 fn a_page_gets_the_question_in_its_words() {
     let mut q = question(12);
+    let m = of_web();
     let key = TicketRef {
         factory: factory("api"),
         ticket: TicketKey::Key(KeyText::new("ABC-12").unwrap()),
     };
     q.blocks.extend([key, ticket("api", 100)]);
-    let got = show(&q, &[("web", Reads::Yes), ("api", Reads::Yes)]).unwrap();
-    assert_eq!(got.kept_back, None);
+    let got = see(
+        &[asking(&q, Some(&m))],
+        &[("web", Reads::Yes), ("api", Reads::Yes)],
+    );
     let got = toml::to_string(&got).unwrap();
-    let want = r##"waiting = 3
+    let want = r##"waiting = 1
 may_answer = true
 
 [question]
@@ -379,77 +393,98 @@ manager = "project:web"
     assert_eq!(got, want);
     // The industry asks this one, and no manager is named.
     q.from = None;
-    let got = show(&q, &[("web", Reads::Yes), ("api", Reads::Yes)]).unwrap();
+    let got = see(
+        &[asking(&q, Some(&m))],
+        &[("web", Reads::Yes), ("api", Reads::Yes)],
+    );
     assert_eq!(got.question.unwrap().manager, None);
 }
 
+/// Three questions that the person may not read, or of which that is not
+/// known, stand before the one that they may.
 #[test]
-fn a_question_on_an_unread_factory_is_kept_back() {
-    let mut q = question(1);
-    q.blocks.insert(ticket("port", 2));
-    let both = |web, port| show(&q, &[("web", web), ("port", port)]);
-    assert!(both(Reads::Yes, Reads::Yes).unwrap().question.is_some());
-    for (web, port) in [
-        (Reads::Yes, Reads::No),
-        (Reads::No, Reads::Yes),
-        (Reads::No, Reads::No),
-    ] {
-        let want = Shown {
-            waiting: 3,
-            // No choice is pressed on what is not shown.
-            may_answer: false,
-            question: None,
-            kept_back: Some(KEPT),
-        };
-        assert_eq!(both(web, port), Ok(want));
+fn a_question_that_may_not_be_read_is_passed_over() {
+    let mut open: Vec<Question> = (1..=5).map(question).collect();
+    // The first was shown to somebody else, and most tickets wait for the
+    // next two.
+    open[0].shown = Some(At::new(6));
+    open[0].blocks.insert(ticket("port", 1));
+    open[1]
+        .blocks
+        .extend([ticket("gone", 1), ticket("gone", 2)]);
+    open[2]
+        .blocks
+        .extend((1..=9).map(|n| ticket("web", 100 + n)));
+    let m = of_web();
+    let mut all: Vec<Asking<'_>> = open.iter().map(|q| asking(q, Some(&m))).collect();
+    // What the third is about is missing.
+    all[2].matter = None;
+    let of = [
+        ("web", Reads::Yes),
+        ("port", Reads::No),
+        ("gone", Reads::Unread),
+    ];
+    for approves in [true, false] {
+        let web = Audience::Factory(factory("web"));
+        let of = |open: &[Asking<'_>]| see_as(open, &web, &[], &of, approves);
+        let got = of(&all);
+        assert_eq!(first(&got), (Some(4), 2));
+        assert_eq!(got.may_answer, approves);
+        // Nothing tells that they are there: not the words, nor the count,
+        // nor a refusal.
+        assert_eq!(got, of(&all[3..]));
+        assert_eq!(of(&all[..3]), of(&[]));
+        assert_eq!(first(&of(&[])), (None, 0));
+        assert_eq!(of(&[]).may_answer, approves);
     }
+    // Who may read port too gets the one that was shown first.
+    let of = [("web", Reads::Yes), ("port", Reads::Yes)];
+    assert_eq!(first(&see(&all, &of)), (Some(1), 3));
 }
 
 #[test]
-fn an_unread_right_is_no_refusal() {
+fn a_question_is_read_by_who_may_read_all_it_names() {
     let mut q = question(1);
     q.blocks.insert(ticket("port", 2));
-    for of in [
-        &[("web", Reads::Yes), ("port", Reads::Unread)][..],
-        &[("web", Reads::No), ("port", Reads::Unread)],
-        // One that nobody asked.
-        &[("web", Reads::Yes)],
-        &[],
-    ] {
-        assert_eq!(show(&q, of), Err(Unread), "{of:?}");
+    let m = of_web();
+    let of = |of: &[(&str, Reads)]| may_read(&asking(&q, Some(&m)), &reads(of));
+    assert!(of(&[("web", Reads::Yes), ("port", Reads::Yes)]));
+    for no in [Reads::No, Reads::Unread] {
+        assert!(!of(&[("web", Reads::Yes), ("port", no)]));
+        assert!(!of(&[("web", no), ("port", Reads::Yes)]));
     }
+    // One that nobody asked.
+    assert!(!of(&[("web", Reads::Yes)]));
 }
 
 /// Its subject can name a factory that nothing else does.
 #[test]
-fn a_matters_question_is_not_shown_without_its_matter() {
+fn a_matters_question_is_not_read_without_its_matter() {
     let q = question(1);
     let of = reads(&[("web", Reads::Yes)]);
     let mut other = of_web();
     other.no = MatterNo::new(2).unwrap();
     for m in [None, Some(&other)] {
-        assert_eq!(shown(&asking(&q, m), 1, true, &of), Err(Unread));
+        assert!(!may_read(&asking(&q, m), &of));
     }
     let mut port = of_web();
     if let Subject::Ticket { ticket: t, .. } = &mut port.on {
         *t = ticket("port", 1);
     }
-    assert_eq!(shown(&asking(&q, Some(&port)), 1, true, &of), Err(Unread));
+    assert!(!may_read(&asking(&q, Some(&port)), &of));
+    assert!(may_read(&asking(&q, Some(&of_web())), &of));
 }
 
 /// Only who may press it, and saw it, fixes which question comes first.
 #[test]
 fn a_look_does_not_show_a_question() {
     let q = question(4);
-    let web = |right| reads(&[("web", right)]);
-    let of = |may, right| shown(&asking(&q, Some(&of_web())), 1, may, &web(right)).unwrap();
+    let m = of_web();
+    let web = Audience::Factory(factory("web"));
+    let of = |may, right| see_as(&[asking(&q, Some(&m))], &web, &[], &[("web", right)], may);
     assert_eq!(of(true, Reads::Yes).seen(), Some(number(4)));
     let look = of(false, Reads::Yes);
     assert_eq!((look.seen(), look.may_answer), (None, false));
     assert!(look.question.is_some());
     assert_eq!(of(true, Reads::No).seen(), None);
-    // When none waits.
-    let none = Shown::default();
-    assert_eq!((none.waiting, none.question.is_none()), (0, true));
-    assert_eq!(none.seen(), None);
 }

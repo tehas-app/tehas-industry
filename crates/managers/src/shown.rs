@@ -1,15 +1,18 @@
-//! What a page gets of the question that waits. The caller reads which
-//! repositories the person may read between [`candidate`] and [`shown`].
+//! What a page gets of the question that waits. The caller asks [`factories`]
+//! which ones each question names, and reads which of their repositories the
+//! person may read, before it asks [`shown`].
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use messages::{FactoryName, Request, TicketRef};
+use messages::{FactoryName, Login, Request, TicketRef};
 use serde::Serialize;
 use tehas_ports::TicketKey;
 
 use crate::caller::seat;
+use crate::question::has_right;
 use crate::{
-    About, Audience, By, Manager, Matter, Question, QuestionNo, Record, RecordNo, Subject, next,
+    About, Audience, By, Manager, Matter, Question, QuestionNo, Record, RecordNo, Rights, Subject,
+    may_answer, next,
 };
 
 /// Whether a person may read a factory's repository, as the caller read it.
@@ -52,8 +55,7 @@ pub enum Also<'a> {
     Named(&'a BTreeSet<FactoryName>),
 }
 
-/// A right was not read, so nothing can be said of the question. That is no
-/// refusal of the person.
+/// It is not known which factories the question names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unread;
 
@@ -63,12 +65,11 @@ pub struct Shown {
     /// The questions that wait and that the person may read, with the one
     /// that is shown.
     pub waiting: usize,
-    /// Whether the person may press a choice now.
+    /// Whether the person may answer: this question, or, when none is shown,
+    /// those of this audience.
     pub may_answer: bool,
-    /// None when none waits, or when it is kept back.
+    /// None when none waits that the person may read.
     pub question: Option<ShownQuestion>,
-    /// Why the question is kept back.
-    pub kept_back: Option<&'static str>,
 }
 
 /// A question in the words of a page.
@@ -86,33 +87,46 @@ pub struct ShownQuestion {
     pub manager: Option<String>,
 }
 
-/// The question that `to` is shown now, of those that wait. `aside` is the
-/// ones that the caller asks nobody here: a ticket on another list, or the
-/// question of a manager that is not set any more.
-pub fn candidate(
-    mut open: Vec<Question>,
-    to: &Audience,
-    aside: &HashSet<QuestionNo>,
-) -> Option<Question> {
-    open.retain(|q| waits(q, to, aside));
-    next(&open, to).cloned()
-}
-
-/// How many questions wait for `to` that the person may read, by the rule of
-/// [`shown`]. One that is kept back or not read is left out: the count would
-/// tell of it.
-pub fn waiting(
+/// What `who` gets of the questions of `open` that wait for `to`. `aside` is
+/// the ones that the caller asks nobody here: a ticket on another list, or
+/// the question of a manager that is not set any more. `reads` has every
+/// factory of [`factories`], for each question.
+///
+/// A question that the person may not read, or for which that is not known,
+/// is passed over. Nothing in the answer tells of it: it is the one that they
+/// would get if the question were not there. So the caller itself has to say
+/// when it could not read whether the person gets in to the page at all.
+pub fn shown(
     open: &[Asking<'_>],
     to: &Audience,
     aside: &HashSet<QuestionNo>,
     reads: &BTreeMap<FactoryName, Reads>,
-) -> usize {
-    let mine = open.iter().filter(|a| waits(a.question, to, aside));
-    mine.filter(|a| kept_back(a, reads) == Ok(None)).count()
+    who: &Login,
+    rights: &Rights,
+) -> Shown {
+    let waits = |q: &Question| q.to == *to && q.ended.is_none() && !aside.contains(&q.no);
+    let theirs = open
+        .iter()
+        .filter(|a| waits(a.question) && may_read(a, reads));
+    let theirs: Vec<&Question> = theirs.map(|a| a.question).collect();
+    let question = next(theirs.iter().copied(), to);
+    Shown {
+        waiting: theirs.len(),
+        may_answer: match question {
+            Some(q) => may_answer(q, who, rights),
+            None => has_right(who, rights, to),
+        },
+        question: question.map(in_words),
+    }
 }
 
-fn waits(q: &Question, to: &Audience, aside: &HashSet<QuestionNo>) -> bool {
-    q.to == *to && q.ended.is_none() && !aside.contains(&q.no)
+/// Whether one who `reads` the factories so may read the question. This is
+/// the one place that says who may see a question of more than one factory:
+/// only who may read them all. What is not known is no. A press on a question
+/// that the person may not read gets the answer of one that is not there.
+pub fn may_read(asking: &Asking<'_>, reads: &BTreeMap<FactoryName, Reads>) -> bool {
+    let yes = |f: &FactoryName| reads.get(f) == Some(&Reads::Yes);
+    factories(asking).is_ok_and(|all| all.iter().all(yes))
 }
 
 /// The factories that a question and what it is about name. The caller reads
@@ -213,42 +227,6 @@ fn of_subject(on: &Subject) -> Option<FactoryName> {
         Subject::About(About::Refused { by, .. }) => Some(by.factory.clone()),
         Subject::About(_) | Subject::Between { .. } => None,
     }
-}
-
-/// What a person gets of a question. `waiting` is the count of [`waiting`],
-/// and `may_answer` whether the person may answer the question at all.
-/// `reads` has every factory of [`factories`].
-pub fn shown(
-    asking: &Asking<'_>,
-    waiting: usize,
-    may_answer: bool,
-    reads: &BTreeMap<FactoryName, Reads>,
-) -> Result<Shown, Unread> {
-    let kept = kept_back(asking, reads)?;
-    Ok(Shown {
-        waiting,
-        may_answer: may_answer && kept.is_none(),
-        question: kept.is_none().then(|| in_words(asking.question)),
-        kept_back: kept,
-    })
-}
-
-/// Why a question is not shown to one who `reads` the factories so. This is
-/// the one place that says who may see a question of more than one factory:
-/// only who may read them all.
-fn kept_back(
-    asking: &Asking<'_>,
-    reads: &BTreeMap<FactoryName, Reads>,
-) -> Result<Option<&'static str>, Unread> {
-    let mut kept = None;
-    for factory in factories(asking)? {
-        match reads.get(&factory) {
-            Some(Reads::Yes) => {}
-            Some(Reads::No) => kept = Some("This question names a factory you may not read."),
-            Some(Reads::Unread) | None => return Err(Unread),
-        }
-    }
-    Ok(kept)
 }
 
 fn in_words(q: &Question) -> ShownQuestion {
