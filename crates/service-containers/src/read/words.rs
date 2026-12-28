@@ -76,6 +76,48 @@ pub(super) fn told(records: &Path, factory: &str, fault: &Fault) -> String {
     line(factory, &fault.to_string(), &next(records, factory, fault))
 }
 
+/// Whether `fault` may pass by itself, so that no person has to act on it yet: a
+/// factory that is silent or slow, another command at work, a container that is down.
+pub(super) fn may_pass(fault: &Fault) -> bool {
+    match fault {
+        Fault::Record(RecordError::Busy)
+        | Fault::Unasked(_)
+        | Fault::StrangePin {
+            place: factory_read::Place::Next,
+            ..
+        }
+        | Fault::PortShut(PortWord::Clock)
+        | Fault::Probe(
+            ProbeFault::Declined(_)
+            | ProbeFault::Busy
+            | ProbeFault::Slow
+            | ProbeFault::TooLarge
+            | ProbeFault::NotUnderstood,
+        )
+        | Fault::KeyFile(_, PlaceFault::Failed | PlaceFault::Slow)
+        | Fault::KeyNotRemoved(_)
+        | Fault::Contradicts
+        | Fault::Changed
+        | Fault::TooLong => true,
+        Fault::Record(_)
+        | Fault::NotHttps
+        | Fault::NotMcp
+        | Fault::ClocksApart(_)
+        | Fault::NoCertificate
+        | Fault::StrangePin { .. }
+        | Fault::OthersPin { .. }
+        | Fault::PortShut(_)
+        | Fault::Probe(_)
+        | Fault::CertNotTaken(_)
+        | Fault::KeyNotTaken(..)
+        | Fault::KeyGone(_)
+        | Fault::KeyUnknown(_)
+        | Fault::KeyEnd(_)
+        | Fault::StoreClosed(_)
+        | Fault::KeyFile(..) => false,
+    }
+}
+
 /// The step out of what is wrong with a record.
 fn of_record(records: &Path, factory: &str, fault: &RecordError) -> String {
     let own = |what: &str| format!("sudo industry read {what} {factory}");
@@ -231,6 +273,38 @@ mod tests {
         ];
         let at: Vec<_> = order.iter().map(|step| said.find(step).unwrap()).collect();
         assert!(at.is_sorted() && !said.contains("sudo industry"), "{said}");
+    }
+
+    /// What a person has to act on is never taken for one that passes.
+    #[test]
+    fn a_strange_pin_a_key_gone_a_closed_store_and_an_old_state_want_a_person() {
+        let pin = CertPin::new(&"0a".repeat(32)).unwrap();
+        let strange = |place| Fault::StrangePin {
+            pin: pin.clone(),
+            place,
+        };
+        for fault in [
+            strange(Place::Current),
+            Fault::KeyGone(Reader::Watch),
+            Fault::StoreClosed(ClosedWord::LogLost),
+            Fault::PortShut(PortWord::Old),
+            Fault::PortShut(PortWord::Missing),
+            Fault::Probe(ProbeFault::WrongPin { seen: None }),
+            Fault::Probe(ProbeFault::Ended),
+            Fault::Record(RecordError::Missing),
+        ] {
+            assert!(!may_pass(&fault), "{fault}");
+        }
+        for fault in [
+            Fault::Unasked(Unasked::NotRun),
+            Fault::Unasked(Unasked::Slow),
+            Fault::Probe(ProbeFault::Busy),
+            Fault::Record(RecordError::Busy),
+            Fault::TooLong,
+            strange(Place::Next),
+        ] {
+            assert!(may_pass(&fault), "{fault}");
+        }
     }
 
     /// Each fault has one line with one next step, and the step never sends a

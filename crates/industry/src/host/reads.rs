@@ -108,7 +108,9 @@ impl Reads {
         };
         let said = alone(|| async {
             match back {
-                true => moved_back(l, &on.machines(), &backend, name).await,
+                true => moved_back(l, &on.machines(), &backend, name)
+                    .await
+                    .map_err(|e| not_led(name, &e)),
                 false => reads_gone(l, &on.machines(), name).await.map_err(|e| {
                     format!(
                         "{name} is destroyed, but the host still has how it was read: {e}. Run \
@@ -120,6 +122,15 @@ impl Reads {
         said.iter().for_each(|line| say(line));
         Ok(())
     }
+}
+
+/// What a person is told where a factory's reads were not led back, as beside a pass
+/// that held its record for long.
+fn not_led(name: &str, why: &str) -> String {
+    format!(
+        "factory {name}: {why}. Its reads stand still until this is done. Next: the same command \
+         again"
+    )
 }
 
 fn before_a_create(l: &Layout, machines: &impl MachineState, name: &str) -> Result<(), String> {
@@ -220,6 +231,7 @@ pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
         let done = reads_pass(l, &on.machines(), &backend, &mark, s.factories.values());
         done.said
             .iter()
+            .chain(&done.waits)
             .chain(&done.wrong)
             .for_each(|line| say(line));
         say(&format!(
@@ -229,7 +241,7 @@ pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
         return match done.wrong.is_empty() {
             true => Ok(()),
             false => Err(Stop::Failed(
-                "a factory's reads are not as they should be".into(),
+                "a person has to act on a factory's reads".into(),
             )),
         };
     }
@@ -356,6 +368,13 @@ mod tests {
         };
         let held = Writing::take_now(&l.read_records(), NAME).unwrap();
         Record::https(NAME, road).write(&held, now).unwrap();
+    }
+
+    #[test]
+    fn reads_that_were_not_led_back_name_the_factory_and_the_step() {
+        let said = not_led(NAME, "its record is being changed by another command");
+        assert!(said.starts_with("factory acme-web: "), "{said}");
+        assert!(said.ends_with("Next: the same command again"), "{said}");
     }
 
     #[test]

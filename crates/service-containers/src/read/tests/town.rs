@@ -80,6 +80,8 @@ pub(super) struct Factory {
     pub(super) features: Option<&'static str>,
     /// What its command prints in place of an answer on its release.
     pub(super) api: Option<&'static str>,
+    /// Whether its release has the commands for keys.
+    pub(super) knows_keys: bool,
     pub(super) served: Option<Pair>,
     /// What its port shows, where that is another certificate.
     pub(super) shows: Option<Pair>,
@@ -249,6 +251,7 @@ fn command(f: &mut Factory, words: &[&str]) -> (i32, String) {
             }
             shown
         }
+        ["read-key", ..] if !f.knows_keys => return (64, String::new()),
         ["read-key", "list", ..] => {
             let rows = f.keys.iter().map(|(id, name)| {
                 json!({"state": "good", "id": id, "name": name, "made": day(-1), "ends": day(89)})
@@ -415,6 +418,7 @@ impl Town {
             let f = Factory {
                 features: Some("status,read-interface"),
                 api: None,
+                knows_keys: true,
                 served: None,
                 shows: None,
                 keys: Vec::new(),

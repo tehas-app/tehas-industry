@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use factory_api::factory::{ApiOutcome, Backend, Factory};
 use factory_read::{
-    Did, FEATURE, Fault, Host, Mark, PASS_TIME, PORT, Record, RecordError, Road, Writing,
+    Did, FEATURE, Fault, Host, Mark, PASS_TIME, PORT, Record, RecordError, Road, Writing, facts,
     remove_keys,
 };
 use provision::layout::Layout;
 use provision::{Machines, Target};
 use tokio::time::timeout;
 
-use super::words::{line, told};
+use super::words::{line, may_pass, told};
 use super::{But, ContainerKeys, files_out, moved_back, over_https, person, write_list};
 
 /// How many factories are visited at once. Each step in a machine is a process
@@ -41,16 +41,19 @@ const _: () = {
 pub struct Pass {
     /// What a person is to know, a line each.
     pub said: Vec<String>,
-    /// What is wrong, a line each with its next step.
+    /// What was not good and may pass by itself, a line each. The doctor has it from
+    /// the notes.
+    pub waits: Vec<String>,
+    /// What a person has to act on, a line each with its next step.
     pub wrong: Vec<String>,
     /// How many factories were compared and found good.
     pub good: usize,
 }
 
-/// One pass over `factories`, the settings' own, on the host with the mark
-/// `mark`. Of a factory whose record says MCP only keys that
-/// were left are removed. What each visit saw is
-/// in its notes too, which the doctor reads.
+/// One pass over `factories`, the settings' own, on the host with the mark `mark`. Of
+/// a factory whose record says MCP it takes away what a cut step left: its line in the
+/// list, its keys and their files. What each visit saw is in its notes too, which the
+/// doctor reads.
 pub fn pass<'s, M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
     machines: &M,
@@ -79,6 +82,7 @@ pub fn pass<'s, M: Machines + Sync, B: Backend + Sync>(
     for one in seen.into_inner().unwrap_or_else(PoisonError::into_inner) {
         let one: Pass = one.unwrap_or_default();
         pass.said.extend(one.said);
+        pass.waits.extend(one.waits);
         pass.wrong.extend(one.wrong);
         pass.good += one.good;
     }
@@ -142,11 +146,14 @@ async fn visit<M: Machines + Sync, B: Backend + Sync>(
     if matches!(api, Ok(ApiOutcome::Named(api)) if !api.has(FEATURE)) {
         match moved_back(l, machines, backend, name).await {
             Ok(said) => pass.said.extend(said),
-            Err(why) => pass.wrong.push(line(
-                name,
-                &format!("it has no read interface any more: {why}"),
-                "none now, the next hourly pass goes on",
-            )),
+            Err(why) => {
+                pass.waits.push(line(
+                    name,
+                    &format!("it has no read interface any more: {why}"),
+                    "none now, the next hourly pass goes on",
+                ));
+                return stopped_or_not(l, name, pass);
+            }
         }
         return pass;
     }
@@ -167,12 +174,12 @@ async fn visit<M: Machines + Sync, B: Backend + Sync>(
             return pass;
         }
         Err(why) => {
-            pass.wrong.push(line(
+            pass.waits.push(line(
                 name,
                 &format!("the host does not say the address of its machine: {why}"),
                 "none now, the next hourly pass asks again",
             ));
-            return pass;
+            return stopped_or_not(l, name, pass);
         }
     };
     let keys = ContainerKeys(machines);
@@ -181,18 +188,33 @@ async fn visit<M: Machines + Sync, B: Backend + Sync>(
     for did in passed.did.iter().filter(|did| **did != Did::Compared) {
         pass.said.push(format!("factory {name}: {did}"));
     }
-    let wrong = passed.faults.iter().map(|e| told(&records, name, e));
-    pass.wrong.extend(wrong);
-    if pass.wrong.is_empty() {
+    for fault in &passed.faults {
+        let to = match may_pass(fault) {
+            true => &mut pass.waits,
+            false => &mut pass.wrong,
+        };
+        to.push(told(&records, name, fault));
+    }
+    if passed.faults.is_empty() {
         pass.good = 1;
+    }
+    stopped_or_not(l, name, pass)
+}
+
+/// What may pass by itself wants a person all the same once the factory's readers
+/// have stopped: its record trusts no certificate, or agreed with it too long ago.
+fn stopped_or_not(l: &Layout, name: &str, mut pass: Pass) -> Pass {
+    let facts = facts(&l.read_records(), name);
+    let has_pin = matches!(&facts.road, Ok(Road::Https(road)) if road.pin.is_some());
+    if !has_pin || facts.is_compared != Some(true) {
+        pass.wrong.append(&mut pass.waits);
     }
     pass
 }
 
-/// The keys of a factory that is read by MCP are of a first step to HTTPS that was cut
-/// off, or of a way back that did not reach the container: they go at the factory, and
-/// then their files. A person's command that is at work has the record, and is left
-/// alone.
+/// The keys of a factory that is read by MCP are of a first step to HTTPS, or of a way
+/// back, that was cut off: they go at the factory, and then their files. A person's
+/// command that is at work has the record, and is left alone.
 async fn left_over<M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
     machines: &M,
@@ -213,16 +235,26 @@ async fn left_over<M: Machines + Sync, B: Backend + Sync>(
     ) {
         return Vec::new();
     }
-    // The files last: while one is there the next pass asks the factory too.
+    // The files go whatever the factory says: at a release without the interface it
+    // knows no such command, and a key that nobody has opens nothing.
     let asked = [name.to_owned()];
-    if let Some((_, why)) = remove_keys(backend, &asked, mark).await.first() {
-        return vec![told(&l.read_records(), name, why)];
-    }
+    let there = remove_keys(backend, &asked, mark).await;
+    let mut said: Vec<String> = there
+        .iter()
+        .map(|(_, why)| {
+            format!(
+                "factory {name}: its keys to the read port may be left there: {why}. Nobody has \
+                 them any more once their files are gone, and each ends by itself within 90 days"
+            )
+        })
+        .collect();
     let left = files_out(machines, &[(name.to_owned(), true)], Instant::now);
-    match left.is_empty() {
-        true => vec![format!(
-            "factory {name}: the keys that a cut-off step had left are removed"
-        )],
-        false => left,
+    if left.is_empty() {
+        said.push(format!(
+            "factory {name}: the files with keys that were left in the workshop's container are \
+             removed"
+        ));
     }
+    said.extend(left);
+    said
 }

@@ -18,7 +18,7 @@ fn passed(town: &Town) -> Pass {
         let run = || pass(&town.l, &town.machines, town, &mark(), all);
         threads.spawn(run).join().unwrap()
     });
-    for line in &done.wrong {
+    for line in done.wrong.iter().chain(&done.waits) {
         assert_eq!(line.matches(NEXT).count(), 1, "{line}");
     }
     done
@@ -79,14 +79,19 @@ async fn a_silent_factory_holds_no_other_up() {
     }
     town.of(ACME, |f| f.features = None);
     let done = passed(&town);
-    assert_eq!((done.good, done.wrong.len()), (1, 1), "{done:?}");
-    assert!(done.wrong[0].starts_with("factory acme-web: the factory's command could not"));
+    let counts = (done.good, done.waits.len(), done.wrong.len());
+    assert_eq!(counts, (1, 1, 0), "{done:?}");
+    assert!(done.waits[0].starts_with("factory acme-web: the factory's command could not"));
     assert!(now() - compared(&town, BETA) < TimeDelta::minutes(1));
     assert!(now() - compared(&town, ACME) > TimeDelta::hours(23));
     assert_eq!(list(&town.l), two);
     // The doctor has it from the notes, for that one alone.
     let (wrong, _) = told(&town);
-    assert_eq!(wrong, done.wrong);
+    assert_eq!(wrong, done.waits);
+    // Silent for so long that its readers have stopped, it wants a person.
+    age(&town, ACME, 4);
+    let old = passed(&town);
+    assert_eq!((old.waits.len(), old.wrong), (0, done.waits));
 }
 
 /// A backend whose answers wait: how many are asked at once.
@@ -143,10 +148,11 @@ fn eight_factories_are_visited_at_once() {
     let own: Mark = mark();
     let done = pass(&l, &m, &waits, &own, &all);
     assert_eq!(waits.now.lock().unwrap().1, 8);
-    assert_eq!((done.good, done.wrong.len()), (0, 12));
+    let counts = (done.good, done.waits.len(), done.wrong.len());
+    assert_eq!(counts, (0, 12, 0));
     // In the order of the settings, whoever was first.
     let first: Vec<_> = done
-        .wrong
+        .waits
         .iter()
         .map(|l| l.split(':').next().unwrap())
         .collect();
@@ -203,11 +209,39 @@ async fn keys_that_a_cut_step_left_are_removed_by_the_pass() {
         drop(held);
         let done = passed(&town);
         assert_eq!(done.wrong, Vec::<String>::new(), "cut at {at}");
+        assert_eq!(done.waits, Vec::<String>::new(), "cut at {at}");
         assert_eq!(town.files(), Vec::<String>::new(), "cut at {at}");
         assert_eq!(town.of(ACME, |f| f.keys.len()), 0, "cut at {at}");
         assert_eq!(told(&town).0, Vec::<String>::new(), "cut at {at}");
     }
     assert!(met > 5, "{met}");
+}
+
+/// A way back of a factory that was cut off just after its record said MCP: no factory
+/// is read over HTTPS any more, and its line and its files are there. The release that
+/// it runs knows no command for keys. The pass takes both away and is done with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_cut_move_back_left_is_cleaned_with_no_factory_over_https() {
+    let town = Town::new();
+    assert_eq!(town.turned_on(ACME).0, Ok(()));
+    let held = Writing::take_now(&town.l.read_records(), ACME).unwrap();
+    let without = factory_read::Features::Without;
+    assert_eq!(Record::back_to_mcp(&held, without, now()), Ok(()));
+    drop(held);
+    town.of(ACME, |f| {
+        f.stop();
+        (f.features, f.knows_keys) = (Some("status"), false);
+    });
+    assert!(list(&town.l).contains(ACME) && !town.files().is_empty());
+    let done = passed(&town);
+    assert_eq!((done.waits.len(), done.wrong.len()), (0, 0), "{done:?}");
+    assert!(
+        done.said.iter().any(|l| l.contains("may be left there")),
+        "{done:?}"
+    );
+    assert_eq!(list(&town.l), "");
+    assert_eq!(town.files(), Vec::<String>::new());
+    assert_eq!(passed(&town), Pass::default());
 }
 
 /// An upgrade to a release without the interface took the line away and has not moved
