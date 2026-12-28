@@ -110,8 +110,8 @@ pub use budget::{
 };
 pub use epic::{Read, titled, to_label};
 pub use fields::{
-    Changes, Fields, Link as FieldsLink, Options, Place, REFUSED_HOLD_SECS, Refused, fields,
-    retract, type_of,
+    Changes, FORBIDDEN_HOLD_SECS, Fields, Link as FieldsLink, Options, Part as FieldsPart, Place,
+    REFUSED_HOLD_SECS, Refused, fields, retract, type_of,
 };
 pub use graph::{Graph, would_cycle};
 pub use order::{Move, apply, describe, held_back, keep, put_back, reconcile, settle};

@@ -800,6 +800,22 @@ fn a_missing_park_marker_is_asked_about_once() {
     assert_eq!(decide(&i).script_question, None);
 }
 
+/// Where it is not known how often millwright started the issue, the question
+/// offers no reply that starts it.
+#[test]
+fn the_script_s_question_offers_no_start_where_the_starts_are_not_known() {
+    let mut i = parked();
+    i.comments.clear();
+    let mut f = decide(&i);
+    for (uncounted, options) in [
+        (false, facts::NO_PARK_OPTIONS),
+        (true, facts::NO_PARK_UNCOUNTED_OPTIONS),
+    ] {
+        f.uncounted = uncounted;
+        assert_eq!(check::script_ask(&f).unwrap().options, options);
+    }
+}
+
 // --- Check -------------------------------------------------------------------
 
 fn found(p: &Precedent) -> bool {

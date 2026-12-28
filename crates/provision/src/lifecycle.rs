@@ -8,10 +8,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bounded::{outside_quotes, quoted, replace_outside, word};
 use chrono::{DateTime, SubsecRound, Utc};
 
-use factory_api::factory::ReadFailure;
+use factory_api::factory::{ReadFailure, quote};
 use factory_api::{Limit, LimitState};
+use industry_loop::control::{ReadFrom, Stands};
 
 use crate::archive;
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
@@ -43,6 +45,10 @@ pub const DRAIN_FOR: Duration = Duration::from_secs(30 * 60);
 
 /// How often a drain says it still waits while the same cycles run.
 pub const STILL_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// How long a stop and a create wait for a poll of a drained factory to end:
+/// as long as tehas itself waits for one.
+pub const POLL_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// The reason `tehas drain` gives its limit.
 const DRAINING: &str = "draining";
@@ -327,6 +333,90 @@ fn idle<R: Runner>(runner: &R, name: &str, f: &ReadFailure) -> Result<Idle, Stri
     ))
 }
 
+/// A time as tehas writes and takes it.
+fn stamp(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// What a drain says before it replaces `limit`, as `tehas limit` showed it at
+/// `now`: which limit that is, where the loop would leave it alone, and what
+/// sets it again. None for a limit of the loop's own, an expired one or none.
+fn replaces(limit: &Limit, now: DateTime<Utc>) -> Option<String> {
+    match industry_loop::control::stands(limit, ReadFrom::Factory, now.timestamp())? {
+        Stands::Until(until) => Some(with_end(limit, until)),
+        Stands::Unreadable => Some(
+            "the factory cannot read its limit, so which one it is cannot be told; the drain replaces it".to_owned(),
+        ),
+        // Until cleared or in an unknown state: a drain is there already, or
+        // is refused.
+        Stands::Cleared | Stands::Unknown => None,
+    }
+}
+
+/// The most characters of a reason that `tehas limit` keeps
+/// (`vendor/tehas/host/docs/api.md`, "tehas limit").
+const LIMIT_REASON_MAX: usize = 200;
+
+/// [`replaces`] of a limit that ends at `until`. A person wrote its reason:
+/// one that hides something is shown in plain characters, and one longer than
+/// [`LIMIT_REASON_MAX`] is cut. Neither is in the line that sets the limit
+/// again, which would write it back changed.
+fn with_end(limit: &Limit, until: DateTime<Utc>) -> String {
+    let until = stamp(until);
+    let cycles = match limit.cycles {
+        Some(1) => "1 cycle".to_owned(),
+        Some(n) => format!("{n} cycles"),
+        None => "cycles not said".to_owned(),
+    };
+    let (reason, aside, option) = match limit.reason.as_deref().filter(|r| !r.is_empty()) {
+        None => ("no reason".to_owned(), "", String::new()),
+        Some(r) if wire::view_list::hides(r) || r.chars().count() > LIMIT_REASON_MAX => {
+            let kept: String = r.chars().take(LIMIT_REASON_MAX).collect();
+            let cut = match kept.len() < r.len() {
+                true => " (cut after 200 characters)",
+                false => "",
+            };
+            let shown = match wire::view_list::hides(&kept) {
+                true => crate::releases::plain(&kept),
+                false => kept,
+            };
+            (
+                format!("reason {}{cut}", quote(&shown)),
+                " (its reason stands above and is not in the line)",
+                String::new(),
+            )
+        }
+        Some(r) => (
+            format!("reason {}", quote(r)),
+            "",
+            format!(" --reason {}", quote(r)),
+        ),
+    };
+    let again = limit.cycles.map_or_else(String::new, |cycles| {
+        let plan = match limit.plan {
+            Some(true) => " --plan on",
+            Some(false) => " --plan off",
+            None => "",
+        };
+        format!(
+            ". To set it again after the undrain, run as the factory's user{aside}: tehas limit set --cycles {cycles}{plan} --until {until}{option}"
+        )
+    });
+    format!(
+        "it holds a limit industry did not set: {cycles} until {until}, {reason}; the drain replaces it, and an undrain does not put it back{again}"
+    )
+}
+
+/// What the undrain of an upgrade says at `now` of the limit its drain
+/// replaced and [`replaces`] named: None once that limit would have ended.
+fn not_put_back(limit: &Limit, now: DateTime<Utc>) -> Option<String> {
+    let until = limit.until.filter(|until| *until > now)?;
+    Some(format!(
+        "the limit until {} that the drain replaced is not put back, as said above",
+        stamp(until)
+    ))
+}
+
 /// The limit as a line says it: its state, and when it ends if it does.
 fn told(limit: &Limit) -> String {
     let state = match limit.state {
@@ -337,14 +427,15 @@ fn told(limit: &Limit) -> String {
         _ => "unknown",
     };
     match limit.until {
-        Some(until) => format!("{state} until {}", until.format("%Y-%m-%dT%H:%M:%SZ")),
+        Some(until) => format!("{state} until {}", stamp(until)),
         None => state.to_owned(),
     }
 }
 
 fn person(reason: &str) -> String {
     format!(
-        "it holds a limit a person set until cleared ({reason:?}); a drain would replace it, so clear it on the factory first"
+        "it holds a limit a person set until cleared ({}); a drain would replace it, so clear it on the factory first",
+        quoted(reason)
     )
 }
 
@@ -366,6 +457,7 @@ pub async fn drain<B: Backend>(
     };
     drain_then(backend, name, bound, say, idle, &mut || {}, &mut || {})
         .await
+        .map(|_| ())
         .map_err(|e| e.undrain_named(name))
 }
 
@@ -405,7 +497,9 @@ impl From<String> for DrainStopped {
 /// runs, and `placed` once the factory holds the drain, before any wait:
 /// a drain cut off while it waits is still in place. Between the two the
 /// drain may stand or not: a run that failed or did not answer may have
-/// written the limit all the same.
+/// written the limit all the same. A limit that the loop would leave alone is
+/// named before that ([`replaces`]); the answer is the one with an end time
+/// that the drain replaced, for the undrain to name.
 async fn drain_then<B: Backend>(
     backend: &B,
     name: &str,
@@ -414,12 +508,12 @@ async fn drain_then<B: Backend>(
     idle: impl Fn(&ReadFailure) -> Result<Idle, String>,
     placed: &mut impl FnMut(),
     asked: &mut impl FnMut(),
-) -> Result<(), DrainStopped> {
+) -> Result<Option<Limit>, DrainStopped> {
     // The limit read says both who holds the factory and whether the
     // factory ever came up: a machine whose create stopped before the
     // instance was pushed answers with its own words for it, and has no
     // cycle to drain. Any other answer that does not read keeps failing.
-    match Factory::new(backend, name).limit_read().await {
+    let replaced = match Factory::new(backend, name).limit_read().await {
         Err(f) if never_ran(&f) => {
             say(match idle(&f)? {
                 Idle::NoInstance => {
@@ -431,15 +525,18 @@ async fn drain_then<B: Backend>(
                      drain; create it again, or stop and destroy it"
                 }
             });
-            return Ok(());
+            return Ok(None);
         }
         Err(f) => return Err(f.to_string().into()),
         Ok(shown) => match held_by(&shown.limit) {
             Held::Person(reason) => return Err(person(&reason).into()),
             Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned().into()),
-            Held::No | Held::Drain => {}
+            Held::No | Held::Drain => replaces(&shown.limit, Utc::now()).and_then(|line| {
+                say(&line);
+                (shown.limit.state == LimitState::Ok).then_some(shown.limit)
+            }),
         },
-    }
+    };
     let began = tokio::time::Instant::now();
     let mut last: Option<Vec<u64>> = None;
     let mut said_at = began;
@@ -463,7 +560,7 @@ async fn drain_then<B: Backend>(
         }
         if d.drained {
             say("drained: no cycle runs, and none starts until undrain");
-            return Ok(());
+            return Ok(replaced);
         }
         let now = tokio::time::Instant::now();
         let waited = now - began;
@@ -495,13 +592,16 @@ async fn drain_then<B: Backend>(
 
 /// A person's drain: `drain`, and the factory keeps `note` from the moment
 /// it holds the drain, so the sweep shows it held on purpose. A note that
-/// cannot be kept is said; the drain stands either way.
+/// cannot be kept is said; the drain stands either way. `lock` is the
+/// factory's ([`drain_lock`]), let go once the drain and its note stand: the
+/// wait for the cycles keeps nobody out.
 pub async fn drain_held<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
     note: &Hold,
     bound: Duration,
+    mut lock: Option<settings::Held>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let mut kept = None;
@@ -513,10 +613,12 @@ pub async fn drain_held<R: Runner, B: Backend>(
         |f| idle(runner, name, f),
         &mut || {
             kept = Some(hold::write(runner, name, note));
+            drop(lock.take());
         },
         &mut || {},
     )
     .await
+    .map(|_| ())
     .map_err(|e| e.undrain_named(name));
     if let Some(Err(e)) = kept {
         say(&format!(
@@ -528,14 +630,17 @@ pub async fn drain_held<R: Runner, B: Backend>(
 
 /// A person's undrain: `undrain`, and the hold note goes as soon as the
 /// clear of the drain is confirmed, before the wait for a poll, so an
-/// undrain whose wait fails leaves no note of a drain that is gone.
+/// undrain whose wait fails leaves no note of a drain that is gone. `lock` is
+/// the factory's ([`drain_lock`]), let go with that note.
 pub async fn undrain_held<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
+    lock: Option<settings::Held>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    undrain_then(runner, backend, name, say, || {
+    undrain_then(runner, backend, name, say, move || {
+        let _until_the_note_is_gone = lock;
         match hold::read(runner, name) {
             Ok(None) => Ok(None),
             // A note that does not read is no use to anyone either.
@@ -555,11 +660,12 @@ pub async fn undrain_held<R: Runner, B: Backend>(
 /// again. A mark that cannot be read or cleared stops the undrain before
 /// anything else, and the drain is kept. The record of an install that did
 /// not end stays, and is said: a factory that runs is not one whose upgrade
-/// was finished.
+/// was finished. `lock` is the factory's, as [`undrain_held`] has it.
 pub async fn undrain_asked<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
+    lock: Option<settings::Held>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let marked = match upgrade_marked(runner, name) {
@@ -577,7 +683,7 @@ pub async fn undrain_asked<R: Runner, B: Backend>(
             ));
         }
     };
-    let undrained = undrain_held(runner, backend, name, say).await;
+    let undrained = undrain_held(runner, backend, name, lock, say).await;
     // An upgrade that was killed could not say it itself.
     let plugins_off =
         undrained.is_ok() && marked && runner.kit_words().contains(&factory_api::PLUGIN_FLEET);
@@ -667,7 +773,8 @@ fn holds(limit: &Limit) -> Option<String> {
         Held::No => Some("the factory cannot read its limit".to_owned()),
         Held::Drain => Some("a drain stands again".to_owned()),
         Held::Person(reason) => Some(format!(
-            "a limit a person set stands until cleared ({reason:?})"
+            "a limit a person set stands until cleared ({})",
+            quoted(&reason)
         )),
         Held::Unknown => Some("its limit is in a state industry does not know".to_owned()),
     }
@@ -806,7 +913,8 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
     match held_by(&before) {
         Held::No => Ok(Cleared::Nothing { before, at }),
         Held::Person(reason) => Err(format!(
-            "its limit lasts until cleared but is not a drain ({reason:?}); a person set it, so clear it on the factory"
+            "its limit lasts until cleared but is not a drain ({}); a person set it, so clear it on the factory",
+            quoted(&reason)
         )),
         Held::Unknown => Err(
             "its limit is in a state industry does not know, so it is not cleared; read `tehas limit` on the factory".to_owned(),
@@ -834,7 +942,8 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
                     "tehas limit clear ran, but the factory still holds its drain".to_owned(),
                 ),
                 Held::Person(reason) => Err(format!(
-                    "tehas limit clear ran, but the factory now holds a limit until cleared ({reason:?})"
+                    "tehas limit clear ran, but the factory now holds a limit until cleared ({})",
+                    quoted(&reason)
                 )),
                 Held::Unknown => Err(
                     "tehas limit clear ran, but the factory's limit is now in a state industry does not know, so the clear is not confirmed".to_owned(),
@@ -934,7 +1043,14 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
         .api_read()
         .await
         .map_err(|e| e.to_string())?;
-    Ok(api.tehas)
+    match api.tehas {
+        // Sentences name it as it is, so it is one word.
+        Some(tag) if word(&tag) != tag => Err(format!(
+            "tehas api: the release it names is no tag: {}",
+            quoted(&tag)
+        )),
+        tag => Ok(tag),
+    }
 }
 
 /// What `create_factory` acts on.
@@ -1412,7 +1528,7 @@ pub async fn create_factory<R: Runner, B: Backend>(
         crate::plugin_pins::refuse_own_cap(f, &f.tag).map_err(Stop::Settings)?;
         crate::plugin_pins::hold(runner, (settings, repo), f, &words, &[&f.tag], say)
             .map_err(Stop::Settings)?;
-        restart_takes_a_drain(runner, backend, settings, name)
+        restart_takes_a_drain(runner, backend, settings, name, say)
             .await
             .map_err(Stop::Failed)?;
     }
@@ -1591,6 +1707,7 @@ async fn restart_takes_a_drain<R: Runner, B: Backend>(
     backend: &B,
     settings: &settings::Settings,
     name: &str,
+    say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     if machine(runner, name)? != Machine::Running {
         return Ok(());
@@ -1598,8 +1715,9 @@ async fn restart_takes_a_drain<R: Runner, B: Backend>(
     let Some(unit) = create::restart_ahead(runner, settings, name)? else {
         return Ok(());
     };
-    match drained(backend, name).await {
+    match drained(runner, backend, name, say).await {
         Ok(Drained::Ran | Drained::Never(_)) => Ok(()),
+        Err(NotDrained::Poll(e)) => Err(format!("{name}: {e}")),
         Err(NotDrained::Held { why: e, .. }) => Err(format!(
             "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
              which ends every cycle it runs, and the factory is not drained: {e}; nothing was \
@@ -1968,6 +2086,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
     // nothing to read or fetch.
+    // The reads given to `reads` are asked again where their failure passes,
+    // as a create does, and share its waits, which are over before the bump
+    // and the drain. The plugins' tags above and the factory's own `tehas
+    // update --check` on a way back are asked once.
+    let mut reads = crate::releases::FirstReads::before_a_change(runner);
     let pre = if !target.no_drain
         && matches!(
             &settings.backend,
@@ -1978,8 +2101,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ) {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
         let to_now = tag.unwrap_or(&f.tag);
-        let apps = create::FactoryApp::of(runner, settings, f, to_now, &all)
-            .map_err(|e| Stop::Failed(e.into()))?;
+        let apps = reads
+            .ask(say, || {
+                create::FactoryApp::of(runner, settings, f, to_now, &all)
+            })
+            .map_err(Stop::Failed)?;
         // The three credential calls of the gateway road, with the other
         // pre-bump checks and before every write. A refusal at any of the
         // three stops the upgrade here, before the bump, the drain and
@@ -2040,8 +2166,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         let mut bot_login = None;
         if on_road {
-            let login =
-                crate::releases::road_gate(runner, &f.repo).map_err(|e| Stop::Failed(e.into()))?;
+            let login = reads
+                .ask(say, || crate::releases::road_gate(runner, &f.repo))
+                .map_err(Stop::Failed)?;
             // The login is the fifth line of a push to a release that reads
             // it, the one the machine runs or the one it will follow: one of
             // a shape the line refuses stops the upgrade here, not in the
@@ -2077,13 +2204,12 @@ pub async fn upgrade<R: Runner, B: Backend>(
             // The release is read as a stranger through the child host
             // the runner opens: no token travels, and the fetch reads, it
             // does not mint.
-            let mut once = crate::releases::FirstReads::once(runner);
             create::fetch_release(
                 runner,
                 release_repo,
                 tag.unwrap_or(&f.tag),
                 &made,
-                &mut once,
+                &mut reads,
                 say,
             )
             .map_err(Stop::Failed)?;
@@ -2106,7 +2232,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             // come this far: `tehas api` ends 78 on it too.
             let drained = held(backend, name).await.map_err(Stop::Failed)? == Held::Drain;
             let pushed = may_have_pushed(runner, name, drained);
-            let mut read = way_back_token(runner, f, (apps.app.id, &all), say);
+            let mut read = way_back_token(&mut reads, runner, f, (apps.app.id, &all), say);
             if pushed && drained {
                 say(&format!(
                     "{name} is drained, and an earlier upgrade may have left its settings on it: its own check of the releases is left out, so the update can still fail to read them; leave {name} drained then, and run the same command again"
@@ -2147,8 +2273,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let own = if pre.is_none() && !target.no_drain && f.app.is_some() {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
         Some(
-            create::FactoryApp::of(runner, settings, f, tag.unwrap_or(&f.tag), &all)
-                .map_err(|e| Stop::Failed(e.into()))?,
+            reads
+                .ask(say, || {
+                    create::FactoryApp::of(runner, settings, f, tag.unwrap_or(&f.tag), &all)
+                })
+                .map_err(Stop::Failed)?,
         )
     } else {
         None
@@ -2235,15 +2364,15 @@ pub async fn upgrade<R: Runner, B: Backend>(
             let e = if same_again.load(Ordering::Relaxed) && target.tag.is_none() {
                 let to = tag.unwrap_or(&now.tag);
                 let tagged = format!("run sudo industry factory upgrade {name} --tag {to}");
-                e.replace("run the same command again", &tagged)
-                    .replace("run the upgrade again", &tagged)
+                let e = replace_outside(&e, "run the same command again", &tagged);
+                replace_outside(&e, "run the upgrade again", &tagged)
             } else {
                 e
             };
             // No cycle is to begin beside a step or a setup at work.
-            Stop::Failed(if e.contains(create::WAIT_FIRST) {
-                e.replace(&or_undrain(name), "")
-                    .replace(&then_undrain(name), "")
+            Stop::Failed(if outside_quotes(&e).contains(create::WAIT_FIRST) {
+                let e = replace_outside(&e, &or_undrain(name), "");
+                replace_outside(&e, &then_undrain(name), "")
             } else {
                 e
             })
@@ -2408,6 +2537,7 @@ const UPDATE_CHECK_BOUND: Duration = Duration::from_secs(10 * 60);
 /// accounts, the plugin's package and the release's files. So a code host
 /// that stops answering after this still leaves the factory drained.
 fn way_back_token<R: Runner>(
+    reads: &mut crate::releases::FirstReads<'_, R>,
     runner: &R,
     f: &settings::Factory,
     (id, tokens): (u64, &str),
@@ -2418,11 +2548,14 @@ fn way_back_token<R: Runner>(
         Some(_) => settings::factory_app_key(tokens, &f.name)?,
         None => settings::app_key(tokens)?,
     };
-    crate::releases::key_gets_a_token(runner, f, id, &key)
+    reads.ask(say, || {
+        crate::releases::key_gets_a_token(runner, f, id, &key)
+    })
 }
 
 /// The second read ([`way_back_token`]): the list of the releases, by the
-/// factory's own `tehas update --check`, which changes nothing. It prints
+/// factory's own `tehas update --check`, which changes nothing and is asked
+/// once: its failure does not say whether it passes. It prints
 /// the notes of the releases too: a check that says more than
 /// [`create::ANSWER_MAX`] is ended, and the way back stops before the drain.
 fn way_back_list<R: Runner>(
@@ -2844,6 +2977,8 @@ async fn move_at<R: Runner, B: Backend>(
             from.as_deref().unwrap_or("an untagged checkout"),
         ));
     }
+    // The limit that this run's drain replaced, for its undrain to name.
+    let mut replaced = None;
     if !no_drain {
         // The mark goes on before the drain, so the loop never meets this
         // upgrade's drain unmarked: it sends no limit to a marked factory,
@@ -2877,7 +3012,7 @@ async fn move_at<R: Runner, B: Backend>(
                 Err(DrainStopped::Waiting(why))
             }
         };
-        if let Err(e) = drained {
+        if let Err(e) = drained.map(|limit| replaced = limit) {
             let e = if pushed_before && (asked || before == Held::Drain) {
                 format!(
                     "{}; leave the factory drained, and run the same command again once the cause is gone",
@@ -3293,6 +3428,11 @@ async fn move_at<R: Runner, B: Backend>(
             return Err(drained(e, &mut *say));
         }
     };
+    if matches!(cleared, Cleared::Drain { .. })
+        && let Some(line) = replaced.and_then(|limit| not_put_back(&limit, Utc::now()))
+    {
+        say(&line);
+    }
     // The undrain comes before the timers and paths start, so the first
     // poll after them finds no drain (tehas-app/tehas-industry#3197). Then
     // a poll is asked, and the factory is undrained once a status written
@@ -3378,6 +3518,17 @@ pub fn begin_again<R: Runner>(
 /// names none. None for a user who is not root, where root has made no place
 /// for it ([`lock_place`]).
 pub fn change_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, Locked> {
+    take_lock(l, project, None)
+}
+
+/// [`change_lock`], with `word` in the file in the place of the unit. A user
+/// who may only read the file takes the lock with a `word` all the same, and
+/// writes nothing.
+fn take_lock(
+    l: &Layout,
+    project: &str,
+    word: Option<&str>,
+) -> Result<Option<settings::Held>, Locked> {
     if as_root(l) {
         lock_place(l, project).map_err(Locked::Failed)?;
     }
@@ -3394,7 +3545,15 @@ pub fn change_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, 
             Ok(None)
         };
     }
-    let held = files::Lock::new().take(&at).map_err(|e| match e {
+    lock_file(&at, mine, word).map(Some)
+}
+
+fn lock_file(at: &Path, mine: &str, word: Option<&str>) -> Result<settings::Held, Locked> {
+    let lock = match word {
+        Some(_) => files::Lock::new().may_only_read(),
+        None => files::Lock::new(),
+    };
+    let held = lock.take(at).map_err(|e| match e {
         Locked::Held(at) => {
             let mut unit = std::fs::read_to_string(at).unwrap_or_default();
             // industry's user writes the file, and root shows it.
@@ -3406,8 +3565,41 @@ pub fn change_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, 
         }
         failed => failed,
     })?;
-    std::fs::write(&at, mine).map_err(|e| Locked::Failed(format!("{}: {e}", at.display())))?;
-    Ok(Some(held))
+    match std::fs::write(at, word.unwrap_or(mine)) {
+        Err(e) if word.is_some() && e.kind() == std::io::ErrorKind::PermissionDenied => {}
+        done => done.map_err(|e| Locked::Failed(format!("{}: {e}", at.display())))?,
+    }
+    Ok(held)
+}
+
+/// What the lock file says while a drain or an undrain has it, where a create
+/// or an upgrade names its unit.
+const A_DRAIN: &str = "drain";
+
+/// [`change_lock`] for a person's drain or undrain of `project`. A create or an
+/// upgrade sets and clears the factory's drain itself, so while one has the
+/// lock neither may change it. A user who may only read the lock's file, as
+/// one with settings of their own, takes it too.
+pub fn drain_lock(l: &Layout, project: &str) -> Result<Option<settings::Held>, Locked> {
+    take_lock(l, project, Some(A_DRAIN))
+}
+
+/// Whether the lock is held by a drain or an undrain, by what [`change_lock`]
+/// answered. It is free again in moments.
+pub fn by_a_drain(held: &str) -> bool {
+    held == A_DRAIN
+}
+
+/// What is at work on a factory whose lock is held, by what [`change_lock`]
+/// answered: as a line says it.
+pub fn at_work(held: &str) -> String {
+    match held {
+        A_DRAIN => "a drain or undrain of it has just begun".to_owned(),
+        "" => "a create or upgrade of it runs, its unit not known (systemctl list-units \
+               'industry-factory-*' shows them)"
+            .to_owned(),
+        unit => format!("a create or upgrade of it runs in {unit}"),
+    }
 }
 
 /// Take the staged checkout out of `home`, the factory user's in `name`'s
@@ -3450,6 +3642,9 @@ enum NotDrained {
     /// `drain` refuses it with, which the create follows with its own
     /// advice.
     Held { stop: String, why: String },
+    /// The factory is drained, and a poll of it that still runs may yet
+    /// start a cycle: the bound is over, or the command was interrupted.
+    Poll(String),
     /// No drain held, a cycle that still runs, or a read that failed.
     Not(String),
 }
@@ -3459,7 +3654,7 @@ impl NotDrained {
     fn line(self) -> String {
         match self {
             NotDrained::Held { stop, .. } => stop,
-            NotDrained::Not(e) => e,
+            NotDrained::Poll(e) | NotDrained::Not(e) => e,
         }
     }
 }
@@ -3470,8 +3665,15 @@ impl NotDrained {
 /// `tehas drain`, which places the drain it reports, so it is asked only of
 /// a factory that holds industry's own drain already ([`held_by`]): a
 /// person's lasting limit, cycles 0 or not, and one in a state industry
-/// does not know are refused, and never replaced.
-async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, NotDrained> {
+/// does not know are refused, and never replaced. While a poll of the factory
+/// runs, the cycles cannot be told: it is asked again, as the drain does, for
+/// at most [`POLL_FOR`]. A cycle that runs is not waited for.
+async fn drained<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<Drained, NotDrained> {
     match Factory::new(backend, name).status_read().await {
         Err(f) if never_ran(&f) => return Ok(Drained::Never(f)),
         Err(f) => return Err(NotDrained::Not(f.to_string())),
@@ -3490,7 +3692,8 @@ async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, NotDrai
         Held::Person(reason) => {
             return Err(NotDrained::Held {
                 stop: format!(
-                    "not drained: it holds a limit a person set until cleared ({reason:?}), not a drain; clear it on the factory, then run industry factory drain {name}"
+                    "not drained: it holds a limit a person set until cleared ({}), not a drain; clear it on the factory, then run industry factory drain {name}",
+                    quoted(&reason)
                 ),
                 why: person(&reason),
             });
@@ -3509,17 +3712,43 @@ async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, NotDrai
     }
     // With the drain held, tehas drain changes nothing and reads the
     // cycles now.
-    let d = match Factory::new(backend, name).drain_read().await {
-        Err(f) => return Err(NotDrained::Not(f.to_string())),
-        Ok(d) => d,
-    };
-    if !d.drained {
-        return Err(NotDrained::Not(format!(
-            "cycles still run: {}",
-            issues(&d.running)
+    let began = tokio::time::Instant::now();
+    let mut told = false;
+    loop {
+        let asked = tokio::time::Instant::now();
+        let d = Factory::new(backend, name)
+            .drain_wait_read(DRAIN_WAIT)
+            .await
+            .map_err(|f| NotDrained::Not(f.to_string()))?;
+        if d.drained {
+            return Ok(Drained::Ran);
+        }
+        if !d.running.is_empty() {
+            return Err(NotDrained::Not(format!(
+                "cycles still run: {}",
+                issues(&d.running)
+            )));
+        }
+        // Not drained and no cycle: a poll had its lock for the whole wait.
+        let waited = began.elapsed();
+        let why = if runner.interrupted() {
+            "interrupted while a poll of the factory runs".to_owned()
+        } else if waited >= POLL_FOR {
+            format!("a poll of the factory still runs after {}", minutes(waited))
+        } else {
+            if !told {
+                say("a poll of the factory runs; waiting for it to end");
+                told = true;
+            }
+            // tehas may answer at once, as where it cannot ask for the lock.
+            let next = asked + Duration::from_secs(DRAIN_WAIT.into());
+            tokio::time::sleep_until(next).await;
+            continue;
+        };
+        return Err(NotDrained::Poll(format!(
+            "{why}: nothing was changed, and the factory stays drained; run the same command again"
         )));
     }
-    Ok(Drained::Ran)
 }
 
 /// `act` on `name`'s machine, once [`machine`] has found it there.
@@ -3581,7 +3810,10 @@ pub async fn stop<R: Runner, B: Backend>(
             return Ok(());
         }
         Machine::Stopped => say("already stopped"),
-        Machine::Running => match drained(backend, name).await.map_err(NotDrained::line)? {
+        Machine::Running => match drained(runner, backend, name, say)
+            .await
+            .map_err(NotDrained::line)?
+        {
             Drained::Ran => {
                 change(runner, name, |m, t| m.stop(t))?;
                 say("stopped");
@@ -3722,5 +3954,33 @@ pub async fn destroy<R: Runner, B: Backend>(
             let did = delete(runner, &t, Force::No, say);
             deleted(did, name, &w, say)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A user who may only read a factory's lock file drains and undrains
+    /// while nothing has the lock, and is refused with what has it otherwise.
+    /// A create or an upgrade writes its unit there, or does not begin. (Root
+    /// may write any file.)
+    #[test]
+    fn a_drain_takes_a_lock_whose_file_may_only_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = testing::TestDir::new("lock-read-only");
+        let at = dir.join("a.lock");
+        std::fs::write(&at, "x.service").unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let drain = || lock_file(&at, "", Some(A_DRAIN));
+        let root = std::fs::OpenOptions::new().write(true).open(&at).is_ok();
+        assert_eq!(lock_file(&at, "x.service", None).is_ok(), root);
+        let upgrade = files::Lock::new().may_only_read().take(&at).unwrap();
+        assert!(matches!(drain(), Err(Locked::Held(unit)) if unit == "x.service"));
+        drop(upgrade);
+        let held = drain();
+        assert!(held.is_ok(), "{held:?}");
+        let second = files::Lock::new().may_only_read().take(&at);
+        assert!(matches!(second, Err(Locked::Held(_))), "{second:?}");
     }
 }

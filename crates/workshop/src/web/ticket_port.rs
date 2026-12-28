@@ -13,7 +13,7 @@ use std::sync::Arc;
 use port_site::{callers, pass};
 use tehas_ports::{
     Actor, Applied, BoardAsk, Caller, ChangeStates, CommentId, Depth, HappenedKind, Item, Outcome,
-    PersonKey, Posted, Scope, Sent, Site, Step, StepPart, Unread, Window, WorkItem,
+    PersonKey, Posted, Refusal, Scope, Sent, Site, Step, StepPart, Unread, Window, WorkItem,
 };
 
 use workshop_sync::ticket_chat;
@@ -229,6 +229,10 @@ fn says_as(adapter: &str, o: &Outcome) -> String {
             format!("{adapter} could not be reached just now. Look again in a minute.")
         }
         Outcome::Conflict(_) => "The ticket changed meanwhile. Look again.".to_owned(),
+        // The adapter answers these by itself, before anything is sent.
+        Outcome::Refused(Refusal::Unsupported | Refusal::ReadOnly) => format!(
+            "This cannot be done from here, and {adapter} was not asked. Do it on {adapter}."
+        ),
         Outcome::Refused(_) => format!("{adapter} refused it."),
         Outcome::Unread(_) => format!("{adapter}'s answer could not be read."),
     }
@@ -246,6 +250,19 @@ mod tests {
         let said = app_says(&Outcome::SignedOut);
         assert!(said.contains("the factory's own sign-in"), "{said}");
         assert!(!said.contains("Sign in"), "{said}");
+    }
+
+    /// What the adapter does not do is refused before anything is sent, so it is
+    /// not said to be refused by the code host.
+    #[test]
+    fn what_was_never_sent_is_not_said_to_be_refused() {
+        for why in [Refusal::Unsupported, Refusal::ReadOnly] {
+            let said = says_as("Forge", &Outcome::Refused(why));
+            assert_eq!(
+                said,
+                "This cannot be done from here, and Forge was not asked. Do it on Forge."
+            );
+        }
     }
 
     /// Every refusal names the adapter by the label given, and a ticket

@@ -69,6 +69,7 @@ impl Mill {
 fn with_users(f: Fake) -> Fake {
     MILLS.iter().for_each(|m| m.there(&f));
     let mut all = "root:x:0:0:root:/root:/bin/bash\n\
+                   millwright:x:990:990::/nonexistent:/bin/bash\n\
                    workshop-agent:x:991:991::/nonexistent:/usr/sbin/nologin\n"
         .to_owned();
     for m in &MILLS {
@@ -1298,7 +1299,8 @@ fn a_factory_that_comes_back_to_the_chat_with_its_key_is_named() {
     let secrets = std::fs::read_to_string(w.secrets.join("industry.env")).unwrap();
     let named = |f: &Fake| {
         let s = settings::load(&w.repo).unwrap();
-        let left = service_containers::chat_keys_left(f, &w.l, &s, Ok(&secrets));
+        let left =
+            service_containers::chat_keys_left(f, &w.l, &s, Ok((&secrets, &secrets)), &mut |_| {});
         let of = |l: &String| l.contains("sudo industry secrets renew acme-api");
         left.iter().any(of)
     };
@@ -1406,6 +1408,134 @@ fn listening(f: &Fake, mill: &Mill, exit: i32) {
         mill.id
     );
     f.answer(&[&ask], exit, "");
+}
+
+/// The container answers what it is asked of a copy of a key from its files, and
+/// each factory has the key that `secrets` has for it, from an install that ended.
+fn keys_answer(f: &Fake, secrets: &str) {
+    use provision::{Ended, Install, MachineName, Ran, install_write};
+    for mill in &MILLS {
+        let on = Target::Factory(MachineName::new(mill.factory).unwrap());
+        f.port().machine(&on, Presence::Running);
+        install_write(f, mill.factory, &Install::Done("v3.0.0".to_owned())).unwrap();
+    }
+    let secrets = secrets.to_owned();
+    f.port().guest(move |on, run, _, files| {
+        let args = run.cmd.args();
+        if !args.get(1)?.contains("printf 'mcp/%s'") {
+            return None;
+        }
+        let key = match on {
+            Target::Factory(name) => {
+                settings::envfile::value_of(&secrets, &settings::mcp_key_env(name.as_str()))
+            }
+            Target::Service(_) => {
+                let copy = files
+                    .iter()
+                    .find(|(at, _)| Some(at.as_str()) == args.last().map(|a| &**a));
+                copy.map(|(_, text)| String::from_utf8(text.clone()).unwrap())
+            }
+        };
+        let sum = |key: String| {
+            settings::view::annex::sha256sum_of(format!("mcp/{}", key.trim_end()).as_bytes())
+        };
+        Some(Ran {
+            ended: Ended::Exit(if key.is_some() { 0 } else { 3 }),
+            stdout: key
+                .map(|key| {
+                    format!(
+                        "{}  -
+",
+                        sum(key)
+                    )
+                })
+                .unwrap_or_default()
+                .into_bytes(),
+            said: String::new(),
+        })
+    });
+}
+
+/// After a whole run a copy of a key that is changed or gone, the workshop's or
+/// the sessions', is named by the doctor with the command that writes it: that
+/// run applies all again, and the doctor is silent after it. A run that finds
+/// each copy right writes and starts nothing, nor does one that a copy does not
+/// tell.
+#[test]
+fn a_copy_of_a_key_that_is_changed_or_gone_is_written_again() {
+    let mill = &MILLS[0];
+    let copies = [
+        format!("{}/{}", workshop::SECRETS, mill.key),
+        format!("{}/keys/{}", mill.folder(), mill.key),
+    ];
+    let w = rows_world();
+    let before = with_users(first(&w));
+    run(&before, &w).unwrap();
+    written_on_the_host(&before, &w);
+    let secrets = std::fs::read_to_string(w.secrets.join("industry.env")).unwrap();
+    let s = settings::load(&w.repo).unwrap();
+    let doctor = |f: &Fake| {
+        let mut said = Vec::new();
+        let mut say = |line: &str| said.push(line.to_owned());
+        let texts = Ok((&*secrets, &*secrets));
+        let left = service_containers::chat_keys_left(f, &w.l, &s, texts, &mut say);
+        assert_eq!(said, [""; 0]);
+        left
+    };
+    let line = "the chat of acme-web does not have its factory's MCP key: all is applied again";
+    for copy in &copies {
+        for gone in [false, true] {
+            let what = format!("{copy}, gone: {gone}");
+            let f = match gone {
+                true => super::rows::after_without(&before, &w, copy),
+                false => after(&before, &w),
+            };
+            let f = with_users(f);
+            if !gone {
+                f.seed(
+                    ON,
+                    copy,
+                    "another-0123456789abcdefghijklmnopqrs
+",
+                );
+            }
+            keys_answer(&f, &secrets);
+            let left = doctor(&f);
+            assert_eq!(left.len(), 1, "{what}: {left:#?}");
+            assert!(
+                left[0].ends_with(": sudo industry workshop create"),
+                "{left:#?}"
+            );
+            let said = run(&f, &w).unwrap();
+            assert!(said.iter().any(|l| l == line), "{what}: {said:#?}");
+            assert!(!said.iter().any(|l| l == APPLIED_LINE), "{what}: {said:#?}");
+            assert_eq!(doctor(&f), [""; 0], "{what}: after the command it names");
+        }
+    }
+
+    let f = with_users(after(&before, &w));
+    keys_answer(&f, &secrets);
+    let whole = |f: &Fake, what: &str| {
+        let had = steps_of(f);
+        let said = run(f, &w).unwrap();
+        assert!(said.iter().any(|l| l == APPLIED_LINE), "{what}: {said:#?}");
+        assert!(!said.iter().any(|l| l == line), "{what}: {said:#?}");
+        assert_eq!(steps_of(f), had, "{what}");
+    };
+    whole(&f, "each copy is right");
+    for (status, out) in [
+        (4, ""),
+        (124, ""),
+        (0, ""),
+        (
+            0, "no sum
+",
+        ),
+    ] {
+        let f = with_users(after(&before, &w));
+        f.answer(&["printf 'mcp/%s'"], status, out);
+        whole(&f, "a copy does not tell");
+    }
 }
 
 /// The steps of a run, but the question whether the program's user is apart.

@@ -1311,10 +1311,10 @@ fn unmoved_app_id(dir: &Path, shared: &str) -> Option<String> {
     }
 }
 
-/// The place of the lock of the create or upgrade `rest`, or the code it is
-/// refused with. None is made for a factory that is not in the settings.
+/// The place of the lock of the create, upgrade, drain or undrain `rest`, or
+/// the code it is refused with. None is made for a factory that is not in the settings.
 fn factory_place(l: &Layout, dir: &Path, rest: &[String]) -> Result<(), u8> {
-    let ["create" | "upgrade", project, ..] =
+    let ["create" | "upgrade" | "drain" | "undrain", project, ..] =
         rest.iter().map(String::as_str).collect::<Vec<_>>()[..]
     else {
         return Ok(());
@@ -1764,7 +1764,7 @@ mod tests {
                 assert!(work.is_ok(), "the work reads them");
             }
             assert_eq!(provision::layout::load_settings(&l, &repo).is_ok(), loads);
-            for op in ["create", "upgrade"] {
+            for op in ["create", "upgrade", "drain", "undrain"] {
                 for name in ["../x", "", "other", "Not_A_Name", "--tag", "acme-web"] {
                     SAID.with(|s| s.borrow_mut().clear());
                     let got = factory_place(&l, &repo, &args(&[op, name]));

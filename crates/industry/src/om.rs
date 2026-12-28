@@ -5,9 +5,10 @@
 //! Industry only reads the outbox. What it filed is kept in its own state:
 //! every change of that state, the record of a done file included, is saved
 //! before the pass goes on and a failed save is said, so a draft is filed
-//! once and a stop files no duplicate; a write begun on an earlier pass is
-//! looked for in GitHub by its fingerprint's text, and the look of a raise
-//! by the marker, before anything is tried again. Nothing it files carries
+//! once and a stop files no duplicate; a write begun and not seen to end is
+//! looked for in GitHub, an issue by its marker and its fingerprint's text
+//! and a raise by its comment, before anything is tried again, and one that
+//! is not there is tried again only once it can no longer land. Nothing it files carries
 //! a `tehas:`
 //! label: a field report waits for a person's approval as every ticket does.
 //!
@@ -24,7 +25,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use port_site::pass::{Marked, marked};
-use port_site::{callers, pass, sites::Sites};
+use port_site::{
+    callers, entry, pass,
+    sites::{PASS, Sites},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -260,6 +264,47 @@ pub fn step(entry_digest: &str, entry_name: &str, d: &Draft, s: &State) -> Step 
     }
 }
 
+/// Why a call to the tracker gave nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    why: String,
+    /// What the site answered; None when it was not asked.
+    outcome: Option<Outcome>,
+}
+
+impl Failed {
+    /// Whether the site answered that it did not take the write, so nothing
+    /// of it can land any more.
+    fn refused(&self) -> bool {
+        matches!(
+            self.outcome,
+            Some(
+                Outcome::Refused(_)
+                    | Outcome::Forbidden
+                    | Outcome::NotFound
+                    | Outcome::Conflict(_)
+                    | Outcome::SignedOut
+                    | Outcome::Spent { .. }
+            )
+        )
+    }
+
+    /// Whether the look did not see all there is: more than its bound, or a
+    /// text too large to read whole.
+    fn cut(&self) -> bool {
+        matches!(
+            self.outcome,
+            Some(Outcome::Unread(Unread::Cut | Unread::TooLarge))
+        )
+    }
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed { why, outcome: None }
+    }
+}
+
 /// The tracker the drafts are filed on: GitHub as the App in production
 /// ([`OnPorts`]), a record in tests.
 #[allow(async_fn_in_trait)]
@@ -273,7 +318,7 @@ pub trait Tracker {
     /// The issue labelled [`LABEL`] that holds `fingerprint`'s marker, if
     /// any, open or closed. `since` is when the write it settles began, in
     /// seconds, when the state says.
-    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, String>;
+    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, Failed>;
     /// Files an issue of `title` and `body`, `fingerprint`'s marker beside
     /// it, with `labels`.
     async fn open(
@@ -282,7 +327,18 @@ pub trait Tracker {
         body: &str,
         labels: &[String],
         fingerprint: &str,
-    ) -> Result<u64, String>;
+    ) -> Result<u64, Failed>;
+    /// Whether `issue` carries `labels` and a comment of ours made since the
+    /// write it settles began (`since`, as in `find`) that is `comment` with
+    /// `fingerprint`'s marker beside it: what [`Tracker::raise`] leaves.
+    async fn raised(
+        &self,
+        issue: u64,
+        comment: &str,
+        labels: &[String],
+        fingerprint: &str,
+        since: Option<i64>,
+    ) -> Result<bool, Failed>;
     /// Comments `comment` on `issue`, `fingerprint`'s marker beside it, and
     /// puts `labels` on it.
     async fn raise(
@@ -291,7 +347,7 @@ pub trait Tracker {
         comment: &str,
         labels: &[String],
         fingerprint: &str,
-    ) -> Result<(), String>;
+    ) -> Result<(), Failed>;
 }
 
 /// What one pass over a factory's outbox did.
@@ -323,8 +379,31 @@ async fn holds<T: Tracker>(
     Ok(None)
 }
 
+/// Why nothing is written again yet for a draft whose write began at
+/// `since` and was not found by a look that began at `asked`, or None when
+/// it can no longer land. "Not there" counts only once the settle time the
+/// adapter names has gone by since the end of the write's call, which is at
+/// most [`PASS`] after it began. Both in seconds since the epoch.
+fn may_still_land(since: Option<i64>, asked: i64) -> Option<String> {
+    let wait = PASS.as_secs() + entry::settle_seconds();
+    let until = since?.saturating_add(i64::try_from(wait).unwrap_or(i64::MAX));
+    (asked <= until).then(|| {
+        format!(
+            "a write begun earlier was not seen to end and may still land; waiting until {}, nothing filed again before that",
+            stamp(until)
+        )
+    })
+}
+
+/// `at`, in seconds since the epoch, as the state and the messages write it.
+fn stamp(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0).map_or_else(|| at.to_string(), |t| t.to_rfc3339())
+}
+
 /// One pass: every new draft in `entries` to `tracker`, `state` updated as
-/// each write ends. `now` stamps a pending write. A draft is asked about
+/// each write ends. `clock` gives the seconds since the epoch: it stamps a
+/// pending write as it begins, and says whether an earlier one may still
+/// land. A draft is asked about
 /// before anything of it is looked for or written, so one that is skipped
 /// for good costs GitHub nothing, on this pass or a later one. The project's
 /// page is asked for once, before the first draft's text is made. While it
@@ -335,7 +414,7 @@ pub async fn intake<T: Tracker>(
     repo: &str,
     state: &mut State,
     tracker: &T,
-    now: &str,
+    clock: &dyn Fn() -> i64,
     save_state: &mut dyn FnMut(&State) -> Result<(), String>,
 ) -> Report {
     let mut r = Report::default();
@@ -413,14 +492,21 @@ pub async fn intake<T: Tracker>(
                 continue;
             }
         };
-        // A write begun on an earlier pass may have reached GitHub.
+        // A write begun and not seen to end may have reached GitHub.
+        let begun = state
+            .pending
+            .get(&d.fingerprint)
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.timestamp());
+        let asked = clock();
+        // For a time ahead of the clock the wait begins now. One further
+        // ahead than the clocks may differ says nothing of when the write
+        // began, so the look has no start to narrow by.
+        let ahead = begun.is_some_and(|at| at > asked);
+        let since = begun.filter(|at| *at <= asked.saturating_add(SKEW));
+        let waits = may_still_land(begun.map(|at| at.min(asked)), asked);
         if state.pending.contains_key(&d.fingerprint) && !state.issues.contains_key(&d.fingerprint)
         {
-            let since = state
-                .pending
-                .get(&d.fingerprint)
-                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                .map(|at| at.timestamp());
             match tracker.find(&d.fingerprint, since).await {
                 Ok(Some(n)) => {
                     state.issues.insert(d.fingerprint.clone(), n);
@@ -433,10 +519,18 @@ pub async fn intake<T: Tracker>(
                         return r;
                     }
                 }
-                Ok(None) => {}
-                Err(why) => {
-                    r.problems.push(format!("{}: {why}", e.name));
-                    continue;
+                looked => {
+                    if ahead && looked.as_ref().err().is_none_or(Failed::cut) {
+                        state.pending.insert(d.fingerprint.clone(), stamp(asked));
+                        if let Err(why) = save_state(state) {
+                            r.problems.push(why);
+                            return r;
+                        }
+                    }
+                    if let Some(why) = looked.err().map(|f| f.why).or(waits.clone()) {
+                        r.problems.push(format!("{}: {why}", e.name));
+                        continue;
+                    }
                 }
             }
         }
@@ -445,7 +539,46 @@ pub async fn intake<T: Tracker>(
             continue;
         }
         let labels = vec![LABEL.to_owned(), queue::ticket::om(&d.priority)];
-        state.pending.insert(d.fingerprint.clone(), now.to_owned());
+        if let Step::Raise(n) = s
+            && state.pending.contains_key(&d.fingerprint)
+        {
+            match tracker
+                .raised(n, &body, &labels[1..], &d.fingerprint, since)
+                .await
+            {
+                Ok(true) => {
+                    state.files.insert(e.name.clone(), e.digest.clone());
+                    state.pending.remove(&d.fingerprint);
+                    if let Err(why) = save_state(state) {
+                        r.problems.push(why);
+                        return r;
+                    }
+                    continue;
+                }
+                looked => {
+                    let cut = looked.as_ref().is_err_and(Failed::cut);
+                    if ahead && (cut || looked.is_ok()) {
+                        state.pending.insert(d.fingerprint.clone(), stamp(asked));
+                        if let Err(why) = save_state(state) {
+                            r.problems.push(why);
+                            return r;
+                        }
+                    }
+                    if cut && waits.is_none() {
+                        // Newer comments never get fewer: one that is there
+                        // twice is better than one that never comes.
+                        r.problems.push(format!(
+                            "{}: the look for its comment could not see all comments of #{n}; it is sent again and may stand there twice",
+                            e.name
+                        ));
+                    } else if let Some(why) = looked.err().map(|f| f.why).or(waits) {
+                        r.problems.push(format!("{}: {why}", e.name));
+                        continue;
+                    }
+                }
+            }
+        }
+        state.pending.insert(d.fingerprint.clone(), stamp(clock()));
         if let Err(why) = save_state(state) {
             r.problems.push(why);
             return r;
@@ -471,8 +604,14 @@ pub async fn intake<T: Tracker>(
                 state.files.insert(e.name.clone(), e.digest.clone());
                 state.pending.remove(&d.fingerprint);
             }
-            // Pending stays: the next pass looks for the marker first.
-            Err(why) => r.problems.push(format!("{}: {why}", e.name)),
+            // Pending stays when the write may have landed: the next pass
+            // looks for it first.
+            Err(failed) => {
+                if failed.refused() {
+                    state.pending.remove(&d.fingerprint);
+                }
+                r.problems.push(format!("{}: {}", e.name, failed.why));
+            }
         }
         if let Err(why) = save_state(state) {
             r.problems.push(why);
@@ -494,13 +633,16 @@ const SEARCH_FIRST: NonZeroU32 = NonZeroU32::new(10).expect("ten is not zero");
 const SKEW: i64 = 3600;
 
 /// How many of the newest updated om issues the look past `find_marked`'s
-/// bound reads.
+/// bound reads, and of an issue's newest comments the look for a raise.
 const RECENT_FIRST: NonZeroU32 = NonZeroU32::new(100).expect("a hundred is not zero");
 
 /// A body read whole, with no comment: the text a search hit is held to.
 const WHOLE_TEXT: Depth = Depth::Last {
     notes: NonZeroU32::MIN,
 };
+
+/// A ticket's own fields, with no comment.
+const NO_NOTES: Depth = Depth::Cut { notes: 0 };
 
 /// Whether `bp`'s body is ours to trust, by the rule `find_marked` keeps
 /// (the lead's ruling on I4 slice 21): written by the factory's own account
@@ -555,7 +697,7 @@ fn made_since(
         let Some(no) = number_of(&d.key).and_then(BlueprintNo::new) else {
             continue;
         };
-        if keep(&b.blueprint(no, Depth::Cut { notes: 0 })?)? {
+        if keep(&b.blueprint(no, NO_NOTES)?)? {
             found.push(no.get());
         }
     }
@@ -600,6 +742,14 @@ fn number_of(key: &TicketKey) -> Option<u64> {
     }
 }
 
+/// `o` in om's words after `what`.
+fn said(what: &str, o: Outcome) -> Failed {
+    Failed {
+        why: format!("{what}: {}", o.line()),
+        outcome: Some(o),
+    }
+}
+
 /// GitHub as the industry's App, on one repository: the adapter's site of
 /// it, the App's agent acting (I4 slice 21).
 pub struct OnPorts {
@@ -617,15 +767,25 @@ impl OnPorts {
         })
     }
 
+    /// Reads the App's bot account and gives its id to the sites, since only
+    /// what it wrote is ours and the site tells it by that id.
+    async fn know_ours(&self, what: &'static str) -> Result<(), Failed> {
+        let (id, _) = pass::bot_id_as(&self.site, callers::OM, by())
+            .await
+            .map_err(|o| said(what, o))?;
+        self.sites.bot(id);
+        Ok(())
+    }
+
     /// One pass of the site as om, its outcome in om's words after `what`.
     async fn pass<T: Send + 'static>(
         &self,
         what: &'static str,
         run: impl FnOnce(&pass::Handles) -> Got<T> + Send + 'static,
-    ) -> Result<T, String> {
+    ) -> Result<T, Failed> {
         pass::blocking(&self.site, callers::OM, run)
             .await
-            .map_err(|o| format!("{what}: {}", o.line()))
+            .map_err(|o| said(what, o))
     }
 }
 
@@ -634,7 +794,8 @@ impl Tracker for OnPorts {
         self.pass("the address of the project's page", |h| {
             h.read_page(&SitePage::Project)
         })
-        .await?
+        .await
+        .map_err(|f| f.why)?
         .ok_or_else(|| "the site gives no address of the project's page".to_owned())
     }
 
@@ -649,9 +810,7 @@ impl Tracker for OnPorts {
     }
 
     /// The issue om filed for the fingerprint, open or closed. The App's
-    /// bot account is read first (`Identity::me`) and its id given to the
-    /// sites, since only what it wrote is ours and the site tells it by
-    /// that id. Then the issues carrying [`LABEL`] whose text or a comment
+    /// bot account is read first ([`OnPorts::know_ours`]). Then the issues carrying [`LABEL`] whose text or a comment
     /// of ours holds the fingerprint's marker (`find_marked`): written by
     /// the bot and unedited, or last edited by it or by an account of
     /// Triage standing or higher ([`vouched`] here). If that read
@@ -665,10 +824,12 @@ impl Tracker for OnPorts {
     /// marker, escaped by the neutral pass, as 1.0's bodies hold it). The
     /// lowest number is the one filed first. Any failure is an error, and
     /// nothing is filed.
-    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, String> {
+    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, Failed> {
         let om = mark_of(LABEL)?;
         let marker = marker(fingerprint)?;
-        let key = marker.key().ok_or("om's marker has no key")?;
+        let key = marker
+            .key()
+            .ok_or_else(|| "om's marker has no key".to_owned())?;
         let kind = marker.kind();
         let words = fingerprint.to_owned();
         let seen = format!(
@@ -677,10 +838,7 @@ impl Tracker for OnPorts {
             queue::ticket::OM_FINGERPRINT
         );
         let what = "the search for its marker";
-        let (id, _) = pass::bot_id_as(&self.site, callers::OM, by())
-            .await
-            .map_err(|o| format!("{what}: {}", o.line()))?;
-        self.sites.bot(id);
+        self.know_ours(what).await?;
         self.pass(what, move |h| {
             let mut who = h.identity(&by())?;
             let mut t = h.tickets(&by())?;
@@ -721,7 +879,7 @@ impl Tracker for OnPorts {
         body: &str,
         labels: &[String],
         fingerprint: &str,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, Failed> {
         let marks = labels
             .iter()
             .map(|l| mark_of(l))
@@ -745,7 +903,63 @@ impl Tracker for OnPorts {
                 w.file(&new)
             })
             .await?;
-        number_of(&posted.id).ok_or_else(|| "the adapter's answer has no issue number".to_owned())
+        number_of(&posted.id)
+            .ok_or_else(|| "the adapter's answer has no issue number".to_owned().into())
+    }
+
+    /// Read from the issue's newest comments. The labels are asked for too,
+    /// since a raise puts them on before it comments: a comment of the same
+    /// words on an issue without them is an earlier raise's. When every
+    /// comment read was made since and there are more, the one looked for
+    /// may be past them: `Unread(Cut)`.
+    async fn raised(
+        &self,
+        issue: u64,
+        comment: &str,
+        labels: &[String],
+        fingerprint: &str,
+        since: Option<i64>,
+    ) -> Result<bool, Failed> {
+        let key = key_of(issue)?;
+        let no = BlueprintNo::new(issue).ok_or_else(|| "issue 0 is no issue".to_owned())?;
+        let marks = labels
+            .iter()
+            .map(|l| mark_of(l))
+            .collect::<Result<Vec<_>, _>>()?;
+        let marker = marker(fingerprint)?;
+        // Two reads of one text may differ in line ends.
+        let plain = |s: &str| s.replace('\r', "");
+        let comment = plain(comment);
+        let from = since.map_or(i64::MIN, |at| at.saturating_sub(SKEW));
+        let what = "the look for its comment";
+        self.know_ours(what).await?;
+        self.pass(what, move |h| {
+            let on = h.tickets(&by())?.ticket(&key, NO_NOTES, None)?.digest.marks;
+            if !marks.iter().all(|m| on.contains(m)) {
+                return Ok(false);
+            }
+            let newest = Depth::Last {
+                notes: RECENT_FIRST,
+            };
+            let notes = h.blueprints(&by())?.blueprint(no, newest)?.comments;
+            let ours = |c: &tehas_ports::Comment| {
+                c.author
+                    .as_ref()
+                    .is_some_and(|a| a.kind == AccountKind::Ours)
+            };
+            let since = |c: &tehas_ports::Comment| c.created.secs() >= from;
+            let is_it = |c: &tehas_ports::Comment| {
+                since(c) && ours(c) && c.markers.contains(&marker) && plain(&c.body) == comment
+            };
+            if notes.items.iter().any(is_it) {
+                return Ok(true);
+            }
+            if notes.more && notes.items.iter().all(since) {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
+            Ok(false)
+        })
+        .await
     }
 
     /// Makes each label exist, puts the labels on, then comments on the
@@ -757,7 +971,7 @@ impl Tracker for OnPorts {
         comment: &str,
         labels: &[String],
         fingerprint: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), Failed> {
         let key = key_of(issue)?;
         let marks = labels
             .iter()
@@ -856,9 +1070,8 @@ pub async fn once(
                 continue;
             }
         };
-        let now = chrono::Utc::now().to_rfc3339();
         let mut save_state = |st: &State| save(&path, st);
-        let r = intake(&entries, &f.repo, &mut st, &gh, &now, &mut save_state).await;
+        let r = intake(&entries, &f.repo, &mut st, &gh, &net::now, &mut save_state).await;
         for (fp, n) in &r.opened {
             say(&format!("{}: filed {fp} as #{n}", f.name));
         }
@@ -916,7 +1129,7 @@ mod tests {
             &self,
             _fingerprint: &str,
             _since: Option<i64>,
-        ) -> Result<Option<u64>, String> {
+        ) -> Result<Option<u64>, Failed> {
             Ok(self.found)
         }
         async fn open(
@@ -925,9 +1138,9 @@ mod tests {
             body: &str,
             labels: &[String],
             _fingerprint: &str,
-        ) -> Result<u64, String> {
+        ) -> Result<u64, Failed> {
             if self.fail_open {
-                return Err("GitHub answered 502 to open the issue".into());
+                return Err("GitHub answered 502 to open the issue".to_owned().into());
             }
             *self.next.borrow_mut() += 1;
             self.opened
@@ -935,13 +1148,23 @@ mod tests {
                 .push((title.into(), body.into(), labels.to_vec()));
             Ok(100 + *self.next.borrow())
         }
+        async fn raised(
+            &self,
+            _issue: u64,
+            _c: &str,
+            _labels: &[String],
+            _fingerprint: &str,
+            _since: Option<i64>,
+        ) -> Result<bool, Failed> {
+            Ok(false)
+        }
         async fn raise(
             &self,
             issue: u64,
             _c: &str,
             labels: &[String],
             _fingerprint: &str,
-        ) -> Result<(), String> {
+        ) -> Result<(), Failed> {
             self.raised.borrow_mut().push((issue, labels.to_vec()));
             Ok(())
         }
@@ -949,8 +1172,11 @@ mod tests {
 
     fn pass(entries: &[Entry], state: &mut State, t: &Record) -> Report {
         let mut save = |_: &State| Ok(());
-        futures_util::FutureExt::now_or_never(intake(entries, "o/shop", state, t, "now", &mut save))
-            .expect("the record never waits")
+        let clock = || 1_000_000;
+        futures_util::FutureExt::now_or_never(intake(
+            entries, "o/shop", state, t, &clock, &mut save,
+        ))
+        .expect("the record never waits")
     }
 
     const FP: &str = "55e9e1dd33558317";

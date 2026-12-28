@@ -108,7 +108,7 @@ impl Cursor {
         if factory_api::cursor_shaped(text) {
             Ok(Cursor(text.to_owned()))
         } else {
-            Err(format!("{text} is not a cursor"))
+            Err(format!("{} is not a cursor", bounded::word(text)))
         }
     }
 
@@ -315,9 +315,11 @@ fn make_tmp<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<String, 
             "make a directory for the export: mktemp printed more than one name".to_owned(),
         );
     }
-    if !tmp.starts_with(TMP_PREFIX) || tmp[TEMP_PREFIX_FROM..].contains('/') {
+    // Lines name it as it is, so it is one word.
+    let name = bounded::word(tmp);
+    if !tmp.starts_with(TMP_PREFIX) || tmp[TEMP_PREFIX_FROM..].contains('/') || name != tmp {
         return Err(format!(
-            "make a directory for the export: mktemp printed {tmp}, not a name under {TMP_PREFIX}"
+            "make a directory for the export: mktemp printed {name}, not a name under {TMP_PREFIX}"
         ));
     }
     Ok(tmp.to_owned())

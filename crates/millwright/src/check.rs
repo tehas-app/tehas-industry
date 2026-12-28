@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::comment::{defuse, norm};
-use crate::facts::{Facts, NO_PARK_KEY, NO_PARK_OPTIONS};
+use crate::facts::{Facts, NO_PARK_KEY, NO_PARK_OPTIONS, NO_PARK_UNCOUNTED_OPTIONS};
 use crate::marker::Action;
 
 pub const WHY_MAX: usize = 1500;
@@ -137,13 +137,18 @@ fn to_person(mut d: Decision, why: String) -> Decision {
 /// The question the script asks itself, without the model.
 pub fn script_ask(f: &Facts) -> Option<Decision> {
     let q = f.script_question.clone()?;
+    let options = if f.uncounted {
+        &NO_PARK_UNCOUNTED_OPTIONS
+    } else {
+        &NO_PARK_OPTIONS
+    };
     Some(Decision {
         issue: f.number,
         action: Action::Ask,
         why: "The facts millwright reads are incomplete, so it asks rather than guess.".into(),
         note: None,
         question: q,
-        options: NO_PARK_OPTIONS.iter().map(|s| (*s).to_owned()).collect(),
+        options: options.iter().map(|s| (*s).to_owned()).collect(),
         precedent: Vec::new(),
         demoted: None,
         asked: Some(NO_PARK_KEY),

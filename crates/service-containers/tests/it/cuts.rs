@@ -1,7 +1,8 @@
 //! `workshop create` cut before each of its steps, in every way the people's
 //! address can go: somebody answers people and hears the annexes, or doctor
 //! says that nobody does, the annexes' port is root's as long as Caddy leads
-//! there, and the next run ends what the cut one began. The scripts of the
+//! there, doctor knows by the missing record that the run did not end, and the
+//! next run ends what the cut one began. The scripts of the
 //! switch run as they are, on real files; systemd is a model of what these
 //! units have it do.
 
@@ -14,7 +15,7 @@ use provision::{Fault, Op, Refusal, Times};
 use service_containers::names;
 use service_containers::workshop::{
     Alone, Mill, PROGRAM, PROGRAM_USER, SECRETS, ServedBy, Stop, alone, annexes_led_past,
-    annexes_unheard, nobody_answers, people_wait, program_units,
+    annexes_unheard, create_did_not_end, nobody_answers, people_wait, program_units,
 };
 use sha2::Digest as _;
 
@@ -33,6 +34,10 @@ const UNITS: &str = "/etc/systemd/system";
 const HANDS_OVER: &str = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
 const MILLS: &str = "/etc/systemd/system/industry-workshop.service.d/mills.conf";
 const WAITS_FILE: &str = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
+/// The record of a whole run.
+const APPLIED: &str = "/var/lib/industry-workshop.applied";
+/// The workshop's program, as the container has it.
+const SHOPS: &str = "/usr/local/bin/industry-workshop";
 const PEOPLE: &str = "industry-interface.socket";
 const SERVICE: &str = "industry-interface.service";
 const WORKSHOP: &str = "industry-workshop.service";
@@ -638,6 +643,12 @@ fn holds(state: &State, w: &World, by: ServedBy, what: &str) {
     }
     let shared = Arc::new(Mutex::new(state.clone()));
     let f = host(&shared, w, None);
+    // Only while no run has the container.
+    let cut = !state.has(APPLIED);
+    assert_eq!(create_did_not_end(&f, &w.l), cut, "{what}: the record");
+    let at_work = alone(&w.l, "workshop create").unwrap();
+    assert!(!create_did_not_end(&f, &w.l), "{what}: a run is at work");
+    drop(at_work);
     let waits = people_wait(&f);
     assert_eq!(waits, state.held && state.unit == Unit::Sleeps, "{what}");
     let said = waits || nobody_answers(&f, by, 8490).is_some();
@@ -666,6 +677,7 @@ fn holds(state: &State, w: &World, by: ServedBy, what: &str) {
 fn is_whole(state: &State, by: ServedBy, what: &str) {
     assert!(state.wrong.is_empty(), "{what}: {:?}", state.wrong);
     assert!(state.answers(), "{what}: nobody answers");
+    assert!(state.has(APPLIED), "{what}: no record of the run");
     let on = by == ServedBy::Program;
     let shop = if on { Shop::Handed } else { Shop::Alone };
     assert_eq!(state.shop, shop, "{what}");
@@ -751,6 +763,15 @@ fn cut_from(w: &World, start: State, what: &str, to: ServedBy, changed: bool) {
     done.unwrap_or_else(|e| panic!("{what}: {e}"));
     is_whole(&whole, to, what);
     assert!(cuts.len() > 30, "{what}: only {} cuts", cuts.len());
+    let same = |a: &State, b: &State, path: &str| {
+        let path = GuestPath::new(path).unwrap();
+        a.files.get(&path) == b.files.get(&path)
+    };
+    assert_eq!(
+        same(&whole, &start, SHOPS),
+        !changed && start.there,
+        "{what}"
+    );
     let other = match to {
         ServedBy::Program => ServedBy::Workshop,
         ServedBy::Workshop => ServedBy::Program,
@@ -763,6 +784,10 @@ fn cut_from(w: &World, start: State, what: &str, to: ServedBy, changed: bool) {
         // Some steps may fail and the run goes on: then it is whole.
         let (done, _) = runs(&mut at, w, to, Some(cut));
         holds(&at, w, to, &what);
+        assert!(
+            same(&at, &start, SHOPS) || !at.has(APPLIED) || !same(&at, &start, APPLIED),
+            "{what}: the record of the run before stands beside another program"
+        );
         if done.is_ok() {
             is_whole(&at, to, &what);
         }
@@ -1069,8 +1094,11 @@ fn a_run_that_cannot_ask_for_the_sockets_stops_before_caddy() {
                 let asks = asked.iter().enumerate();
                 let asks = asks.filter(|(_, line)| line.ends_with(&question));
                 let asks: Vec<usize> = asks.map(|(at, _)| at).collect();
-                assert!(asks.len() > 1, "{asked:#?}");
-                let nth = if last { asks.len() - 1 } else { 0 };
+                // Where Caddy leads to the annexes' port, the question before
+                // these is for what a person is told, and stops nothing.
+                let told = usize::from(before.ends_with(&[ON]));
+                assert!(asks.len() > told + 1, "{asked:#?}");
+                let nth = if last { asks.len() - 1 } else { told };
                 put_back(&w.l.root, &was);
 
                 let f = host_of(&state, &w);

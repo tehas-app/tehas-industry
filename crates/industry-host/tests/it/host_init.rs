@@ -465,12 +465,16 @@ fn settled() -> (testing::TestDir, Layout, Host) {
     (r, l, h)
 }
 
-/// The names in industry's folder that begin as the two marks do, in order.
+/// The names in industry's folder that begin as the three marks do, in order.
 fn marks(l: &Layout) -> Vec<String> {
     let names = std::fs::read_dir(l.gateway_stale().parent().unwrap()).unwrap();
     let mut names: Vec<String> = names
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| n.starts_with("gateway-stale") || n.starts_with("loop-stale"))
+        .filter(|n| {
+            ["gateway-stale", "loop-stale", "units-stale"]
+                .iter()
+                .any(|mark| n.starts_with(mark))
+        })
         .collect();
     names.sort();
     names
@@ -558,10 +562,348 @@ fn a_restart_that_fails_keeps_the_marks_for_the_next_init() {
     }
 }
 
+const RELOAD: &str = "systemctl daemon-reload";
+
+/// The loop's unit as another release wrote it.
+fn an_older_unit(l: &Layout) -> (PathBuf, String) {
+    let at = l.units().join("industry-loop.service");
+    let now = std::fs::read_to_string(&at).unwrap();
+    std::fs::write(&at, format!("{now}# of another release\n")).unwrap();
+    (at, now)
+}
+
+/// Wherever an init that changed a unit ends before its restarts, the next one
+/// has systemd read the units and starts the services again, and the one after
+/// it does neither.
+#[test]
+fn an_init_that_ends_early_leaves_the_restarts_for_its_units_to_the_next() {
+    type Set = fn(&Host, &Layout, bool);
+    let places: [(&str, Set); 6] = [
+        ("systemd does not read the units", |h, _, ends| {
+            h.answer(RELOAD, i32::from(ends), "");
+        }),
+        ("it waits for the deploy key", |h, l, ends| {
+            let there = format!("test -d {}/.git", l.settings().display());
+            h.answer(&there, i32::from(ends), "");
+            h.answer_containing("ls-remote", i32::from(ends), "");
+        }),
+        ("it waits for a secret", |h, _, ends| {
+            h.answer("systemd-creds decrypt", 0, if ends { "" } else { SECRETS });
+        }),
+        ("the names are not written", |h, l, ends| {
+            if ends {
+                std::fs::remove_file(l.caddy_started()).unwrap();
+            }
+            h.answer("systemctl restart caddy", i32::from(ends), "");
+        }),
+        ("a service does not start", |h, _, ends| {
+            h.answer(LOOP_RESTART, i32::from(ends), "");
+        }),
+        ("the settings do not load", |_, l, ends| {
+            let (at, away) = (
+                l.settings().join("industry.toml"),
+                l.settings().join("away"),
+            );
+            let (from, to) = if ends { (at, away) } else { (away, at) };
+            std::fs::rename(from, to).unwrap();
+        }),
+    ];
+    for (place, set) in places {
+        let (_r, l, h) = ready();
+        let mut a = answers();
+        a.names = Some("tehas".to_owned());
+        run(&h, &l, None, Some(a), &mut Never, &mut quiet()).unwrap();
+        assert_eq!(marks(&l), no_marks(), "{place}: before");
+        let (at, now) = an_older_unit(&l);
+        set(&h, &l, true);
+        restarts(&h);
+        let done = run(&h, &l, None, None, &mut Never, &mut quiet());
+        assert!(!matches!(done, Ok(Outcome::Done)), "{place}: {done:?}");
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), now, "{place}");
+        let left = marks(&l);
+        let of_units = left.iter().filter(|mark| mark.starts_with("units-stale"));
+        assert_eq!(of_units.count(), 1, "{place}: {left:?}");
+
+        set(&h, &l, false);
+        restarts(&h);
+        let done = run(&h, &l, None, None, &mut Never, &mut quiet());
+        assert_eq!(done.unwrap(), Outcome::Done, "{place}");
+        // A mark that an init took aside is of units that systemd has read.
+        let read = place == "a service does not start" || h.ran(RELOAD);
+        assert!(read, "{place}: systemd did not read the units again");
+        assert_eq!(restarts(&h), (1, 1), "{place}: the next init");
+        assert_eq!(marks(&l), no_marks(), "{place}");
+
+        run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert!(!h.ran(RELOAD), "{place}: once is enough");
+        assert_eq!(restarts(&h), (0, 0), "{place}: once is enough");
+    }
+}
+
+/// The mark is there before a unit is: where it cannot be made, an init
+/// changes no unit, and the next one finds the change still to do. `init
+/// --units-only`, which every upgrade runs, says so and goes on.
+#[test]
+fn an_init_changes_no_unit_without_its_mark() {
+    let (_r, l, h) = settled();
+    let (at, now) = an_older_unit(&l);
+    std::fs::create_dir(l.units_stale()).unwrap();
+    let why = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap_err();
+    let why = format!("{why:?}");
+    assert!(why.contains("units-stale: Is a directory"), "{why}");
+    assert_ne!(std::fs::read_to_string(&at).unwrap(), now);
+    let mut said = Vec::new();
+    units_only(&h, &l, None, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    let of_it = |x: &String| x.contains("units-stale: Is a directory");
+    assert!(said.iter().any(of_it), "{said:?}");
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), now);
+}
+
+/// The unit that lets the bridge through beside Docker has the mark too.
+#[test]
+fn an_init_that_ends_early_leaves_a_mark_for_the_unit_of_a_fix() {
+    let (_r, l, h) = settled();
+    h.answer("systemctl is-active --quiet docker", 0, "");
+    h.answer("systemctl is-enabled --quiet industry-forward", 1, "");
+    h.answer(RELOAD, 1, "");
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap_err();
+    assert!(l.units().join("industry-forward.service").exists());
+    assert_eq!(marks(&l), ["units-stale"]);
+}
+
+/// A pull that has only an adapter host to tell, while an init changes a unit
+/// and ends early: the init's mark is the init's, and the next one restarts.
+#[test]
+fn a_pull_leaves_the_mark_of_an_init_that_ends_beside_it() {
+    let (_r, l, h) = settled();
+    std::fs::write(industry_host::adapter::hosts_stale(&l), "").unwrap();
+    let mut met = false;
+    units_only(&h, &l, None, &mut |line: &str| {
+        if met || !line.contains("read the units") {
+            return;
+        }
+        met = true;
+        an_older_unit(&l);
+        h.answer("systemd-creds decrypt", 0, "");
+        let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
+        h.answer("systemd-creds decrypt", 0, SECRETS);
+    })
+    .unwrap();
+    assert!(met, "no init beside the pull");
+    assert!(marks(&l).contains(&"units-stale".to_owned()), "taken away");
+    restarts(&h);
+    let done = run(&h, &l, None, None, &mut Never, &mut quiet());
+    assert_eq!(done.unwrap(), Outcome::Done);
+    assert_eq!(restarts(&h), (1, 1));
+}
+
+/// A mark that stood as a pull began, and that an init restarted the services
+/// for meanwhile, does not come back with the end of the pull.
+#[test]
+fn a_pull_does_not_bring_back_a_mark_that_an_init_was_through_with() {
+    let (_r, l, h) = settled();
+    std::fs::write(l.units_stale(), "an init's\n").unwrap();
+    let mut met = false;
+    units_only(&h, &l, None, &mut |line: &str| {
+        if met || !line.contains("read the units") {
+            return;
+        }
+        met = true;
+        let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert_eq!(out, Outcome::Done);
+        assert_eq!(marks(&l), no_marks());
+    })
+    .unwrap();
+    assert!(met, "no init beside the pull");
+    assert_eq!(marks(&l), no_marks());
+}
+
+/// Upgrades to a release and back to one, on a host that init is done with
+/// and with a unit that changes. A whole one restarts the services itself and
+/// leaves nothing to the next init, also where its check fails, where the
+/// release knows no mark and where none can be made. One that is cut before
+/// its restarts leaves them to the next init.
+#[test]
+fn an_upgrade_leaves_its_restarts_to_the_next_init_only_where_it_is_cut() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        Whole,
+        NoMark,
+        FailedCheck,
+        Cut,
+    }
+    for (tag, knows, end) in [
+        ("v9.0.0", true, End::Cut),
+        ("v9.0.0", true, End::Whole),
+        ("v9.0.0", true, End::NoMark),
+        ("v9.0.0", true, End::FailedCheck),
+        ("v1.0.0", false, End::Whole),
+        ("v1.0.0", false, End::Cut),
+    ] {
+        let case = format!("{tag}, {end:?}");
+        let (_r, l, h) = settled();
+        crate::host_upgrade::work_of_roots(&l);
+        crate::host_upgrade::release_package_bytes(
+            &h,
+            tag,
+            &crate::host_upgrade::release_package(tag),
+        );
+        h.answer("uname -m", 0, "x86_64\n");
+        let (at, now) = an_older_unit(&l);
+        if end == End::NoMark {
+            std::fs::create_dir(l.units_stale()).unwrap();
+        }
+        if end == End::FailedCheck {
+            h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+        }
+        // The release's own program, on a host of the same folders.
+        let (_other, _, its) = ready();
+        let on = l.clone();
+        h.does("industry init --units-only", move || {
+            if knows {
+                units_only(&its, &on, None, &mut quiet()).unwrap();
+            } else {
+                std::fs::write(&at, now).unwrap();
+            }
+        });
+        let mut said = Vec::new();
+        let mut say = |line: &str| {
+            said.push(line.to_owned());
+            assert!(
+                end != End::Cut || !line.starts_with("restart industry-gateway"),
+                "killed"
+            );
+        };
+        let upgrade = std::panic::AssertUnwindSafe(|| {
+            let signed = crate::host_upgrade::signed;
+            industry_host::upgrade::run(&h, &l, "1.2.3", Some(tag), true, signed, &mut say)
+        });
+        let done = std::panic::catch_unwind(upgrade);
+        let whole = matches!(done, Ok(Ok(())));
+        assert_eq!(done.is_err(), end == End::Cut, "{case}");
+        assert_eq!(
+            whole,
+            matches!(end, End::Whole | End::NoMark),
+            "{case}: {said:#?}"
+        );
+        if end == End::NoMark {
+            let of_it = |x: &String| x.contains("units-stale: Is a directory");
+            assert!(said.iter().any(of_it), "{case}: {said:#?}");
+            continue;
+        }
+        let left = usize::from(end == End::Cut);
+        assert_eq!(marks(&l).len(), left, "{case}: {:?}", marks(&l));
+        h.answer("systemctl is-active --quiet industry-loop.service", 0, "");
+        restarts(&h);
+        run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert_eq!(restarts(&h), (left, left), "{case}: the next init");
+        assert_eq!(marks(&l), no_marks(), "{case}");
+    }
+}
+
+/// An init that changes a unit while an upgrade restarts its services, and
+/// ends early, leaves a mark that the upgrade does not take away: the next init
+/// restarts the services for it.
+#[test]
+fn an_upgrade_leaves_the_mark_of_an_init_that_ends_beside_its_restarts() {
+    let (_r, l, h) = settled();
+    let tag = "v9.0.0";
+    crate::host_upgrade::work_of_roots(&l);
+    let package = crate::host_upgrade::release_package(tag);
+    crate::host_upgrade::release_package_bytes(&h, tag, &package);
+    h.answer("uname -m", 0, "x86_64\n");
+    let mut inits = None;
+    let mut say = |line: &str| {
+        if inits.is_some() || !line.starts_with("restart industry-gateway") {
+            return;
+        }
+        an_older_unit(&l);
+        h.answer("systemd-creds decrypt", 0, "");
+        let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+        assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
+        h.answer("systemd-creds decrypt", 0, SECRETS);
+        inits = Some(std::fs::read_to_string(l.units_stale()).unwrap());
+    };
+    let signed = crate::host_upgrade::signed;
+    industry_host::upgrade::run(&h, &l, "1.2.3", Some(tag), true, signed, &mut say).unwrap();
+    assert!(inits.is_some(), "no init beside the restarts");
+    let stands = std::fs::read_to_string(l.units_stale()).ok();
+    assert_eq!(stands, inits, "the init's mark");
+    restarts(&h);
+    let done = run(&h, &l, None, None, &mut Never, &mut quiet());
+    assert_eq!(done.unwrap(), Outcome::Done);
+    assert_eq!(restarts(&h), (1, 1));
+    assert_eq!(marks(&l), no_marks());
+}
+
+/// `init --units-only`, which a pull and an upgrade run, restarts nothing and
+/// leaves no mark of its own. Where it ends before systemd has read the units
+/// the next one has them read, once, and the mark stays for the next init, as
+/// one of an init does.
+#[test]
+fn units_only_has_the_units_read_that_an_earlier_run_changed() {
+    let (_r, l, h) = settled();
+    an_older_unit(&l);
+    units_only(&h, &l, None, &mut quiet()).unwrap();
+    assert_eq!(h.count(RELOAD), 1);
+    assert_eq!(marks(&l), no_marks(), "its own");
+
+    an_older_unit(&l);
+    h.answer(RELOAD, 1, "");
+    units_only(&h, &l, None, &mut quiet()).unwrap_err();
+    h.answer(RELOAD, 0, "");
+    for reads in [1, 0] {
+        assert_eq!(restarts(&h), (0, 0));
+        units_only(&h, &l, None, &mut quiet()).unwrap();
+        assert_eq!(h.count(RELOAD), reads);
+        assert_eq!(marks(&l), ["units-stale"]);
+    }
+    // One that changes a unit beside it does not take it for its own.
+    an_older_unit(&l);
+    restarts(&h);
+    units_only(&h, &l, None, &mut quiet()).unwrap();
+    assert_eq!(h.count(RELOAD), 1);
+    assert_eq!(marks(&l), ["units-stale"]);
+    restarts(&h);
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(restarts(&h), (1, 1));
+    assert_eq!(marks(&l), no_marks());
+}
+
+/// A changed unit of an adapter host restarts it in the next run too, where the
+/// run that changed it did not come to that.
+#[test]
+fn an_adapter_host_is_restarted_for_a_unit_that_an_earlier_run_changed() {
+    let (_r, l, h) = new_host("v9.9.9");
+    run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let units = std::fs::read_dir(l.units()).unwrap();
+    let mut units = units.map(|e| e.unwrap().path());
+    let unit = units
+        .find(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap();
+            name.starts_with("industry-adapter@") && name.ends_with(".service")
+        })
+        .expect("a host's unit");
+    let now = std::fs::read_to_string(&unit).unwrap();
+    std::fs::write(&unit, format!("{now}# of another release\n")).unwrap();
+    h.answer(RELOAD, 1, "");
+    run(&h, &l, Some(OWN), None, &mut Never, &mut quiet()).unwrap_err();
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), now);
+    h.answer(RELOAD, 0, "");
+    let restart = "systemctl try-restart industry-adapter@";
+    for again in [true, false] {
+        h.calls.borrow_mut().clear();
+        run(&h, &l, Some(OWN), None, &mut Never, &mut quiet()).unwrap();
+        assert_eq!(h.count(restart) > 0, again);
+    }
+}
+
 #[test]
 fn a_mark_that_a_killed_init_took_restarts_the_units() {
     for (marked, again) in [
-        (Layout::gateway_stale as fn(&Layout) -> PathBuf, (1, 1)),
+        (Layout::units_stale as fn(&Layout) -> PathBuf, (1, 1)),
+        (Layout::gateway_stale, (1, 1)),
         (Layout::loop_stale, (0, 1)),
     ] {
         let (_r, l, h) = settled();
@@ -968,7 +1310,7 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
         factories: [("acme-web".to_owned(), decides)].into(),
     });
     let written: Vec<String> = factories.iter().map(|f| (*f).to_owned()).collect();
-    industry_host::write_units(l, &l.settings(), Some(&written)).unwrap();
+    industry_host::write_units(l, &l.settings(), Some(&written), &mut || Ok(())).unwrap();
     s
 }
 
@@ -2930,6 +3272,26 @@ fn units_only_lays_the_command_anew_where_the_check_refuses_it() {
     }
 }
 
+/// The doctor holds the command to the sum of this program's own pin, not only
+/// to its name.
+#[test]
+fn the_doctor_says_a_command_that_is_not_the_pinned_file() {
+    let (_r, l, h) = ready();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let tag = industry_host::pinned().unwrap().tag;
+    let front = provision::layout::tehas_front(&tag);
+    std::fs::create_dir_all(industry_host::dir(&l)).unwrap();
+    std::fs::write(industry_host::dir(&l).join(&front), "cut").unwrap();
+    let link = l.bin().join("tehas");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(Path::new("../lib/industry").join(&front), &link).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    let mut said = Vec::new();
+    let _ = doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    let says = format!("does not read as the front of tehas {tag} (");
+    assert!(said.iter().any(|x| x.contains(&says)), "{said:#?}");
+}
+
 /// The adapter hosts that run are told of files put in place under them,
 /// also when the run that put them there ended waiting and told nobody.
 #[test]
@@ -3633,6 +3995,13 @@ fn a_key_is_not_renewed_while_the_factory_changes() {
     assert_eq!(provision::install_read(&h, "acme-web").unwrap(), Some(done));
 
     drop(held);
+    let held = provision::lifecycle::drain_lock(&l, "acme-web").unwrap();
+    let e = creds::renew(&h, &l, &s, "acme-web", &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        "a drain or undrain of acme-web runs: this changed nothing"
+    );
+    drop(held);
     creds::renew(&h, &l, &s, "acme-web", &mut quiet()).unwrap();
     assert_eq!(wrote(), before + 1);
 }
@@ -3940,4 +4309,337 @@ fn with_workshop(l: &Layout, env: &str, public_text: bool) -> settings::Settings
         senders: Default::default(),
     });
     s
+}
+
+/// A host whose machines are asked over the real adapter, and none runs.
+struct NoneRuns<'a>(&'a Host, provision::NoneRuns);
+
+impl provision::create::Runner for NoneRuns<'_> {
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        self.0.machine_host()
+    }
+
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::IncusMachines::new(self.1)
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        self.0.ask(program, args)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        self.0.run(program, args)
+    }
+}
+
+impl industry_host::HostRunner for NoneRuns<'_> {
+    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
+        self.0.host()
+    }
+}
+
+/// A workshop's container that is stopped or not there answers nobody: the
+/// doctor says so with the command that brings it up, fails for nothing, and does
+/// not end as where all is well. `exit` is what Incus ends a command in it with.
+fn doctor_names_the_container_that_is_down(there: bool, exit: i32) {
+    let (_r, l, h) = ready();
+    let app = "INDUSTRY_ADAPTER_CLIENT_ID=d\nINDUSTRY_ADAPTER_CLIENT_SECRET=e\n";
+    h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    let s = with_workshop(&l, env, false);
+    let on = NoneRuns(
+        &h,
+        provision::NoneRuns {
+            there,
+            reads: true,
+            exit,
+        },
+    );
+    let mut said = Vec::new();
+    let done = doctor(&on, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    assert_eq!(done, Ok(()), "{said:#?}");
+    let line = said
+        .iter()
+        .find(|t| t.starts_with("nobody answers people: "));
+    let line = line.unwrap_or_else(|| panic!("nothing says it: {said:#?}"));
+    let command = "this starts it: sudo industry workshop create";
+    assert!(line.ends_with(command), "{line}");
+    assert_eq!(
+        said.last().unwrap(),
+        "the check passed, but for what it says of the workshop above"
+    );
+    let commands = said.iter().filter(|t| t.contains(CREATE)).count();
+    assert_eq!(commands, 1, "one line for one state: {said:#?}");
+}
+
+const CREATE: &str = "sudo industry workshop create";
+
+/// What a check says of a host without names whose settings have a workshop, in
+/// a container that is `presence` and has `files`, the lines that name
+/// [`CREATE`] and the last one. `amiss` has the host be otherwise.
+fn told_of_the_workshop(
+    presence: Presence,
+    files: &[(&str, &str)],
+    amiss: impl Fn(&Host),
+    of_doctor: bool,
+    at_work: bool,
+) -> (Vec<String>, String) {
+    let (_r, l, h) = ready();
+    let app = "INDUSTRY_ADAPTER_CLIENT_ID=d\nINDUSTRY_ADAPTER_CLIENT_SECRET=e\n";
+    h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    let s = with_workshop(&l, env, false);
+    let on = Target::Service(provision::Service::Workshop);
+    h.port().machine(&on, presence);
+    for (path, text) in files {
+        let path = provision::GuestPath::new(path).unwrap();
+        h.port().file(&on, &path, text.as_bytes());
+    }
+    amiss(&h);
+    let run = at_work.then(|| service_containers::workshop::alone(&l, "workshop create").unwrap());
+    let mut said = Vec::new();
+    let mut say = |x: &str| said.push(x.to_owned());
+    let done = match of_doctor {
+        true => doctor(&h, &l, &s, &mut say),
+        false => check_run(&h, &l, &s, &mut say),
+    };
+    drop(run);
+    assert_eq!(done, Ok(()), "{said:#?}");
+    let last = said.last().unwrap().clone();
+    said.retain(|t| t.contains(CREATE));
+    (said, last)
+}
+
+/// A `workshop create` that did not end, or was never made whole in the
+/// container that runs, is named by the doctor with the command that ends it,
+/// and fails nothing. One that is at work is not, nor where the container does
+/// not say. The check of `init` and an upgrade says nothing of it.
+#[test]
+fn the_doctor_names_a_workshop_create_that_did_not_end() {
+    const APPLIED: &str = "/var/lib/industry-workshop.applied";
+    const BEFORE: &str = "/var/lib/industry-workshop/applied";
+    const PASSED: &str = "the check passed";
+    const BUT: &str = "the check passed, but for what it says of the workshop above";
+    let well = |h: &Host| people_wait(h, 1);
+    let silent = |h: &Host| {
+        people_wait(h, 1);
+        h.port().fail(Op::Read, Times::Always, times_out(Op::Read));
+    };
+    let up = Presence::Running;
+    type Files<'a> = &'a [(&'a str, &'a str)];
+    type Case<'a> = (&'a str, Files<'a>, &'a dyn Fn(&Host), bool, bool, bool);
+    let cases: [Case; 7] = [
+        ("cut", &[], &well, true, false, true),
+        ("at work", &[], &well, true, true, false),
+        (
+            "whole",
+            &[(APPLIED, "ab\n"), (BEFORE, "moved\n")],
+            &well,
+            true,
+            false,
+            false,
+        ),
+        (
+            "unset",
+            &[(APPLIED, "unset\n"), (BEFORE, "moved\n")],
+            &well,
+            true,
+            false,
+            false,
+        ),
+        (
+            "an older release's",
+            &[(BEFORE, "ab\n")],
+            &well,
+            true,
+            false,
+            true,
+        ),
+        ("no answer", &[], &silent, true, false, false),
+        ("the check of init", &[], &well, false, false, false),
+    ];
+    for (case, files, amiss, of_doctor, at_work, named) in cases {
+        let (said, last) = told_of_the_workshop(up, files, amiss, of_doctor, at_work);
+        assert_eq!(last, if named { BUT } else { PASSED }, "{case}: {said:#?}");
+        assert_eq!(said.len(), usize::from(named), "{case}: {said:#?}");
+        for line in &said {
+            let starts = "there is no record of a whole run of industry workshop create, ";
+            assert!(line.starts_with(starts), "{case}: {line}");
+            assert!(
+                line.ends_with(&format!("If none runs now, this makes one: {CREATE}")),
+                "{line}"
+            );
+        }
+    }
+}
+
+/// While the two checkouts of the settings are at different commits a run leaves
+/// no record, so the doctor names the pull before it.
+#[test]
+fn the_doctor_names_the_settings_pull_where_the_checkouts_are_apart() {
+    for (theirs, apart) in [("abcd\n", true), ("0123\n", false)] {
+        let amiss = |h: &Host| {
+            people_wait(h, 1);
+            h.answer_containing("rev-parse HEAD", 0, "0123\n");
+            let theirs = theirs.to_owned();
+            h.port().guest(move |_, run, _, _| {
+                let head = run
+                    .cmd
+                    .args()
+                    .ends_with(&["rev-parse".into(), "HEAD".into()]);
+                head.then(|| provision::Ran {
+                    ended: provision::Ended::Exit(0),
+                    stdout: theirs.clone().into(),
+                    said: String::new(),
+                })
+            });
+        };
+        let (said, _) = told_of_the_workshop(Presence::Running, &[], amiss, true, false);
+        let [line] = said.as_slice() else {
+            panic!("{said:#?}");
+        };
+        let pull = format!("if none runs now: sudo systemctl start industry-pull && {CREATE}");
+        assert_eq!(line.ends_with(&pull), apart, "{line}");
+        assert_eq!(
+            line.contains("at another commit than the host's"),
+            apart,
+            "{line}"
+        );
+    }
+}
+
+/// Where another line names the command already, the missing record is not said
+/// as well.
+#[test]
+fn the_doctor_names_a_cut_create_once() {
+    let waits = |h: &Host| people_wait(h, 0);
+    let down = |h: &Host| {
+        people_wait(h, 1);
+        let ask = [
+            "systemctl",
+            "is-active",
+            "--quiet",
+            "industry-workshop.service",
+        ];
+        answers_with(h, &ask, 3);
+        answers_with(h, &["test", "-e", "/var/lib/industry-workshop.applied"], 1);
+    };
+    type Amiss<'a> = &'a dyn Fn(&Host);
+    let cases: [(Amiss, &str); 2] = [
+        (&waits, "people's requests wait: "),
+        (&down, "nobody answers people: "),
+    ];
+    for (amiss, starts) in cases {
+        let (said, _) = told_of_the_workshop(Presence::Running, &[], amiss, true, false);
+        let [line] = said.as_slice() else {
+            panic!("{starts}{said:#?}");
+        };
+        assert!(line.starts_with(starts), "{line}");
+    }
+}
+
+/// The container's answer whether people's requests wait: 1 where none do.
+fn people_wait(h: &Host, code: i32) {
+    let file = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
+    answers_with(h, &["test", "-e", file], code);
+}
+
+/// `cmd`, asked by root in the workshop's container, ends with `code`.
+fn answers_with(h: &Host, cmd: &[&str], code: i32) {
+    h.port().answer(
+        &Target::Service(provision::Service::Workshop),
+        &provision::Who::Root,
+        &provision::GuestCommand::new(cmd[0], &cmd[1..]).unwrap(),
+        &[provision::Ran {
+            ended: provision::Ended::Exit(code),
+            stdout: Vec::new(),
+            said: String::new(),
+        }],
+    );
+}
+
+#[test]
+fn the_doctor_names_a_stopped_workshop_where_incus_ends_with_1() {
+    doctor_names_the_container_that_is_down(true, 1);
+}
+
+#[test]
+fn the_doctor_names_a_stopped_workshop_where_incus_ends_with_255() {
+    doctor_names_the_container_that_is_down(true, 255);
+}
+
+#[test]
+fn the_doctor_names_a_missing_workshop_where_incus_ends_with_1() {
+    doctor_names_the_container_that_is_down(false, 1);
+}
+
+#[test]
+fn the_doctor_names_a_missing_workshop_where_incus_ends_with_255() {
+    doctor_names_the_container_that_is_down(false, 255);
+}
+
+/// An `init` ends well on a host whose settings have a workshop that was never
+/// made: what its check says of it fails nothing.
+#[test]
+fn an_init_before_the_first_workshop_create_ends_well() {
+    let (_r, l, h) = ready();
+    let toml = "[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+        model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+    add(&l, "industry.toml", toml);
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    std::fs::write(l.settings().join("factories/acme-web/millwright.env"), env).unwrap();
+    let app = "INDUSTRY_ADAPTER_CLIENT_ID=d\nINDUSTRY_ADAPTER_CLIENT_SECRET=e\n";
+    h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
+    let mut said = Vec::new();
+    let done = run(&h, &l, None, Some(answers()), &mut Never, &mut |x: &str| {
+        said.push(x.to_owned());
+    });
+    assert_eq!(done.unwrap(), Outcome::Done, "{said:#?}");
+    let ends = said.iter().any(|x| x.starts_with("the check passed"));
+    assert!(ends, "{said:#?}");
+}
+
+/// Where the container's state does not read, Incus's refusal of a command in it
+/// tells all the same: the check that `init` and an upgrade end with names the
+/// command and does not end as where all is well.
+fn the_check_goes_by_the_refusal(there: bool, exit: i32) {
+    let (_r, l, h) = ready();
+    let app = "INDUSTRY_ADAPTER_CLIENT_ID=d\nINDUSTRY_ADAPTER_CLIENT_SECRET=e\n";
+    h.answer("systemd-creds decrypt", 0, &(with_own_key() + app));
+    let env = "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n";
+    let s = with_workshop(&l, env, false);
+    let reads = false;
+    let on = NoneRuns(&h, provision::NoneRuns { there, reads, exit });
+    let mut said = Vec::new();
+    let done = check_run(&on, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    assert_eq!(done, Ok(()), "{said:#?}");
+    let line = said.iter().any(|t| {
+        t.starts_with("nobody answers people: ")
+            && t.ends_with("this starts it: sudo industry workshop create")
+    });
+    assert!(line, "nothing says it: {said:#?}");
+    assert_eq!(
+        said.last().unwrap(),
+        "the check passed, but for what it says of the workshop above"
+    );
+}
+
+#[test]
+fn the_check_names_a_stopped_workshop_whose_state_does_not_read_with_1() {
+    the_check_goes_by_the_refusal(true, 1);
+}
+
+#[test]
+fn the_check_names_a_stopped_workshop_whose_state_does_not_read_with_255() {
+    the_check_goes_by_the_refusal(true, 255);
+}
+
+#[test]
+fn the_check_names_a_missing_workshop_whose_state_does_not_read_with_1() {
+    the_check_goes_by_the_refusal(false, 1);
+}
+
+#[test]
+fn the_check_names_a_missing_workshop_whose_state_does_not_read_with_255() {
+    the_check_goes_by_the_refusal(false, 255);
 }

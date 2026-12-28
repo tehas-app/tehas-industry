@@ -45,8 +45,9 @@ const AGENT_DIR: &str = "agent";
 /// Where the passwd file stands, whose row names the agent's user.
 const PASSWD: &str = "/etc/passwd";
 
-/// The length of the pass a handle asked of a row's site directly gets.
-const PASS: Duration = Duration::from_secs(120);
+/// The length of the pass a handle asked of a row's site directly gets: no
+/// write through that handle goes out later.
+pub const PASS: Duration = Duration::from_secs(120);
 
 /// The prefix the credential opener puts on the refusals that mean the
 /// units never stood: no rows file to read, no state folder, no row

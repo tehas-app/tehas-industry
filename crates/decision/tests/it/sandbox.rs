@@ -3,7 +3,7 @@
 //! is placed only where that room is free, and the decision gives cycles
 //! only the room the sandboxes leave.
 
-use decision::{Factory, Place, Pool, Priority, Report, Seconds, State, decide, place};
+use decision::{DiskHold, Factory, Place, Pool, Priority, Report, Seconds, State, decide, place};
 
 const T0: Seconds = 1_760_000_000;
 
@@ -26,7 +26,7 @@ fn factory(name: &str, running: u32, sandboxes: u32, waiting: u32) -> Factory {
             ..Report::default()
         }),
         budget_spent: false,
-        disk_held: false,
+        disk_held: None,
         wip: None,
         waiting_review: None,
         sandboxes,
@@ -95,8 +95,11 @@ fn a_factory_the_pool_does_not_hold_has_no_place() {
 #[test]
 fn a_disk_hold_places_no_sandbox() {
     let mut a = factory("a", 0, 0, 0);
-    a.disk_held = true;
-    assert_eq!(place(&pool(4), &[a], "a"), Place::DiskHeld);
+    a.disk_held = Some(DiskHold::Silent);
+    assert_eq!(
+        place(&pool(4), &[a], "a"),
+        Place::DiskHeld(DiskHold::Silent)
+    );
 }
 
 #[test]

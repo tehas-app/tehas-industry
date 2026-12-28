@@ -27,7 +27,7 @@ struct Ground {
 impl Ground {
     fn new() -> Ground {
         let (root, l, h) = ready();
-        industry_host::write_units(&l, &l.settings(), None).unwrap();
+        industry_host::write_units(&l, &l.settings(), None, &mut || Ok(())).unwrap();
         Ground {
             root,
             l,

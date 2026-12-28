@@ -267,7 +267,7 @@ const KEPT: [(&str, &str); 42] = [
     ),
     (
         "release: copy the release to object storage, where it downloads with no credential",
-        "708116a84f638ec5f8351719572caa4ff7c2c2e0bafbb0a734499e4b9eaee6a0",
+        "e935950d51e16b2c8a78ff8657550c891a3dc9a072ee2dbb41ceea24d6869a33",
     ),
     (
         "release: publish the release",
@@ -1285,6 +1285,54 @@ case $url in
   *) asks; echo $all >>sent; echo '{"id": 7}' ;;
 esac"#;
 
+/// Before [`SENDS`]: the storage does not take the file that REFUSED names.
+const REFUSES: &str = r#"[[ -z $REFUSED || "$* " != *" -T $DIST/$REFUSED "* ]] || { cat >/dev/null; exit 22; }
+"#;
+
+/// Runs `script`, a step that sends, over a release of `files`: whether it ended well,
+/// what it said and what it sent. The storage takes all but `refused`, and `latest`
+/// names there what is given, if anything.
+fn sends(
+    script: &str,
+    files: &[&str],
+    refused: &str,
+    answers: &[&str],
+    latest: &str,
+) -> (bool, String, String) {
+    let at = Folder::new("workflows-sends");
+    at.stand_in("curl", &format!("{REFUSES}{SENDS}"));
+    if !latest.is_empty() {
+        std::fs::create_dir(at.0.join("storage")).unwrap();
+        std::fs::write(at.0.join("storage/latest"), format!("{latest}\n")).unwrap();
+    }
+    std::fs::create_dir(at.0.join("dist")).unwrap();
+    for file in files {
+        std::fs::write(at.0.join("dist").join(file), file).unwrap();
+    }
+    std::fs::write(at.0.join("answers"), answers.join("\n") + "\n").unwrap();
+    let folder = at.0.display().to_string();
+    let dist = format!("{folder}/dist");
+    let env = [
+        ("TAG", "v2.3.0"),
+        ("REPO", "o/r"),
+        ("GH_TOKEN", TOKEN),
+        ("GITHUB_SHA", ONE),
+        ("GITHUB_ENV", "/dev/null"),
+        ("RUNNER_TEMP", &folder),
+        ("DIST", &dist),
+        ("REFUSED", refused),
+        ("RELEASES_ROOT", "https://storage"),
+        ("RELEASES_REGION", "here"),
+        ("INDUSTRY_RELEASES_S3_ACCESS_KEY", "made-up"),
+        ("INDUSTRY_RELEASES_S3_SECRET_KEY", "made-up"),
+        ("PRERELEASE", "false"),
+        ("MAKE_LATEST", "true"),
+    ];
+    let (ended, said) = at.runs(script, &env);
+    let sent = std::fs::read_to_string(at.0.join("sent")).unwrap_or_default();
+    (ended, said, sent)
+}
+
 /// GitHub is asked for the tag's commit before the first file is copied, before
 /// `latest` names the tag and before the draft is published. Without an answer that is
 /// the run's commit nothing goes on, and the words say what is left.
@@ -1293,37 +1341,8 @@ fn a_release_goes_out_only_while_its_tag_names_the_commit_of_the_run() {
     let flow = read("release.yml");
     let release = &flow.jobs[3];
     let (copy, publish) = (release.script(COPY), release.script(PUBLISH));
-    let stands = |script: &str, answers: &[&str], latest: &str| {
-        let at = Folder::new("workflows-sends");
-        at.stand_in("curl", SENDS);
-        if !latest.is_empty() {
-            std::fs::create_dir(at.0.join("storage")).unwrap();
-            std::fs::write(at.0.join("storage/latest"), format!("{latest}\n")).unwrap();
-        }
-        std::fs::create_dir(at.0.join("dist")).unwrap();
-        std::fs::write(at.0.join("dist/one"), "one").unwrap();
-        std::fs::write(at.0.join("answers"), answers.join("\n") + "\n").unwrap();
-        let folder = at.0.display().to_string();
-        let dist = format!("{folder}/dist");
-        let env = [
-            ("TAG", "v2.3.0"),
-            ("REPO", "o/r"),
-            ("GH_TOKEN", TOKEN),
-            ("GITHUB_SHA", ONE),
-            ("GITHUB_ENV", "/dev/null"),
-            ("RUNNER_TEMP", &folder),
-            ("DIST", &dist),
-            ("RELEASES_ROOT", "https://storage"),
-            ("RELEASES_REGION", "here"),
-            ("INDUSTRY_RELEASES_S3_ACCESS_KEY", "made-up"),
-            ("INDUSTRY_RELEASES_S3_SECRET_KEY", "made-up"),
-            ("PRERELEASE", "false"),
-            ("MAKE_LATEST", "true"),
-        ];
-        let (ended, said) = at.runs(script, &env);
-        let sent = std::fs::read_to_string(at.0.join("sent")).unwrap_or_default();
-        (ended, said, sent)
-    };
+    let stands =
+        |script: &str, answers: &[&str], latest: &str| sends(script, &["one"], "", answers, latest);
     // As the step before left it: `latest` names this tag once the files are copied.
     let run = |script: &str, answers: &[&str]| {
         let latest = if script == publish { "v2.3.0" } else { "" };
@@ -1393,6 +1412,65 @@ fn a_release_goes_out_only_while_its_tag_names_the_commit_of_the_run() {
             "{said}"
         );
         assert!(said.contains(&words), "{said}");
+    }
+}
+
+/// Every other file is in the storage before the installer and its signature, whatever
+/// it is called: who can download the installer can download what it asks for.
+#[test]
+fn the_installer_is_copied_after_every_other_file() {
+    let copy = read("release.yml").jobs[3].script(COPY);
+    let files = [
+        "Industry",
+        "0",
+        "industry-1",
+        "instal",
+        "instant",
+        "install",
+        "install.minisig",
+        "tehas-industry-1",
+        "zz",
+    ];
+    let (ended, said, sent) = sends(&copy, &files, "", &[ONE, ONE], "");
+    assert!(ended, "{said}");
+    let sent: Vec<&str> = sent.lines().collect();
+    assert_eq!(sent.len(), files.len() + 1, "{sent:?}");
+    let end = [
+        "put v2.3.0/install",
+        "put v2.3.0/install.minisig",
+        "put latest",
+    ];
+    assert_eq!(
+        sent[files.len() - 2..],
+        end,
+        "the installer is not last: {sent:?}"
+    );
+}
+
+/// A file that the storage does not take ends the step there: no later file goes up,
+/// so no installer without its packages, and `latest` stays.
+#[test]
+fn a_file_that_is_not_copied_ends_the_copying() {
+    let copy = read("release.yml").jobs[3].script(COPY);
+    let files = [
+        "industry-1.tar.gz",
+        "industry-1.tar.gz.minisig",
+        "industry-1.tar.gz.sha256",
+        "tehas-industry-1.tar.gz",
+        "tehas-industry-1.tar.gz.minisig",
+        "tehas-industry-1.tar.gz.sha256",
+        "tehas-industry-2.tar.gz",
+        "install",
+        "install.minisig",
+    ];
+    for (at, refused) in files.iter().enumerate() {
+        let (ended, said, sent) = sends(&copy, &files, refused, &[ONE, ONE], "");
+        let before: String = files[..at]
+            .iter()
+            .map(|f| format!("put v2.3.0/{f}\n"))
+            .collect();
+        assert_eq!(sent, before, "{refused} was not taken: {said}");
+        assert!(!ended, "{refused} was not taken, and the step ended well");
     }
 }
 

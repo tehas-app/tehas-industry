@@ -236,7 +236,7 @@ fn the_copy_of_the_cycles_fails_as_at_a5044f55() {
     for (r, e) in [
         (
             machine().with(&pull, 1, "", BOOM),
-            format!("copy the cycles to {to}: exit 1: {BOOM}"),
+            format!("copy the cycles to {to}: exit 1: it said \"{BOOM}\""),
         ),
         (
             machine().with(&pull, 124, "", ""),
@@ -283,7 +283,7 @@ fn the_copy_of_the_analytics_fails_as_at_a5044f55() {
         let failure = if stderr.is_empty() {
             format!("exit {status}")
         } else {
-            format!("exit {status}: {stderr}")
+            format!("exit {status}: it said \"{stderr}\"")
         };
         assert_eq!(
             done.unwrap_err(),
@@ -305,7 +305,7 @@ fn the_copy_of_the_analytics_fails_as_at_a5044f55() {
     let (done, _) = run(&failed, d.path());
     assert_eq!(
         done.unwrap_err(),
-        format!("copy the analytics: exit 2: {BOOM}")
+        format!("copy the analytics: exit 2: the machine said \"{BOOM}\"")
     );
     let d = fresh();
     let broken = machine().failing(&copy(), io::ErrorKind::BrokenPipe, "incus: broken");
@@ -351,11 +351,11 @@ fn the_questions_fail_as_at_a5044f55() {
     for (r, e) in [
         (
             machine().with(&mktemp(), 1, "", BOOM),
-            format!("make a directory for the export: exit 1: {BOOM}"),
+            format!("make a directory for the export: exit 1: the machine said \"{BOOM}\""),
         ),
         (
             machine().with(&export(), 1, "", "Error: Instance not found"),
-            "export the cycles: exit 1: Error: Instance not found".to_owned(),
+            "export the cycles: exit 1: it said \"Error: Instance not found\"".to_owned(),
         ),
         (
             machine().failing(&export(), io::ErrorKind::BrokenPipe, "incus: broken"),
@@ -363,7 +363,7 @@ fn the_questions_fail_as_at_a5044f55() {
         ),
         (
             machine().with(&api(), 1, "", BOOM),
-            format!("ask what the factory speaks: exit 1: {BOOM}"),
+            format!("ask what the factory speaks: exit 1: the machine said \"{BOOM}\""),
         ),
     ] {
         let d = TestDir::new("parity-archive-ask");
@@ -376,7 +376,9 @@ fn the_questions_fail_as_at_a5044f55() {
     let (done, said) = run(&gone, d.path());
     done.unwrap();
     assert!(
-        said.contains(&format!("remove the export's directory: exit 1: {BOOM}")),
+        said.contains(&format!(
+            "remove the export's directory: exit 1: the machine said \"{BOOM}\""
+        )),
         "{said:?}"
     );
 }
@@ -528,13 +530,13 @@ fn an_adopt_fails_as_at_a5044f55() {
     let failed = source().with(&pipe(), 1, "", "unpack: refused");
     assert_eq!(
         adopt_saying(&failed).0.unwrap_err(),
-        "move the state of tehas@old: exit 1: unpack: refused"
+        "move the state of tehas@old: exit 1: it said \"unpack: refused\""
     );
     let probe = probe();
     for (r, e) in [
         (
             source().with(&probe, 1, "", BOOM),
-            format!("tehas api: exit 1: {BOOM}"),
+            format!("tehas api: exit 1: the machine said \"{BOOM}\""),
         ),
         (
             source().failing(&probe, io::ErrorKind::BrokenPipe, "incus: broken"),
@@ -543,7 +545,7 @@ fn an_adopt_fails_as_at_a5044f55() {
         (
             source().with(ID_U, 1, "", "Error: Instance not found"),
             "no running machine (run industry factory create first): \
-             id -u tehas: exit 1: Error: Instance not found"
+             id -u tehas: exit 1: it said \"Error: Instance not found\""
                 .to_owned(),
         ),
     ] {

@@ -263,6 +263,12 @@ fn bad(why: &'static str) -> Refused {
     }
 }
 
+/// Whether the request, as a class at a host with a path and a query, is a
+/// label row of the entry's reach on the factory's own repository: the one
+/// request whose path may hold an escaped slash. The listener answers it
+/// from the reach it holds ([`super::label_row`]).
+pub(crate) type LabelRow<'a> = &'a dyn Fn(Class, &str, &str, Option<&str>) -> bool;
+
 /// Gate one request at `now`. `raw_hash`: the request line as the client
 /// sent it held a `#`, which the parsed `uri` no longer shows; the request
 /// is refused, and its record keeps the route read up to the `#`.
@@ -272,6 +278,7 @@ pub(crate) fn gate(
     raw_hash: bool,
     headers: &HeaderMap,
     now: DateTime<Utc>,
+    label_row: LabelRow<'_>,
 ) -> Result<Passed, Refused> {
     let id = request_id(headers);
     let read_id = id.as_ref().ok().cloned();
@@ -287,7 +294,7 @@ pub(crate) fn gate(
     if uri.scheme().is_some() || uri.authority().is_some() {
         return Err(keep(bad("a full target URL is not taken"), None));
     }
-    let route = route(uri);
+    let route = route(uri, label_row);
     if raw_hash {
         return Err(keep(
             bad("the path breaks the path rules"),
@@ -660,7 +667,7 @@ fn headers_allowed(
 /// The route of the target: `/v1/` or `/v2/`, then a class with a host and
 /// a path, or a core-only route. The core routes each exist in one version
 /// alone, save `signin/exchange`, and `open` is a class of version 2 only.
-fn route(uri: &Uri) -> Result<Route, Refused> {
+fn route(uri: &Uri, label_row: LabelRow<'_>) -> Result<Route, Refused> {
     let raw = uri.path();
     let (version, rest) = if let Some(rest) = raw.strip_prefix("/v1/") {
         (Version::One, rest)
@@ -715,8 +722,20 @@ fn route(uri: &Uri) -> Result<Route, Refused> {
     if !is_host(host) {
         return Err(bad("not a host name"));
     }
-    path_allowed(path)?;
     let query = uri.query().map(str::to_owned);
+    // The slash of a label's name stands escaped in its one segment: in
+    // version 2, as the factory or a person, on a label row of the reach.
+    // The path rules then read it as the slash it stands for, so a dot
+    // part or an empty part of the name is refused here too.
+    let named = version == Version::Two
+        && matches!(class, Class::Adapter | Class::Person)
+        && path.contains("%2F")
+        && label_row(class, host, path, query.as_deref());
+    if named {
+        path_allowed(&path.replace("%2F", "/"))?;
+    } else {
+        path_allowed(path)?;
+    }
     built_again(host, path, query.as_deref())?;
     Ok(Route::Origin {
         version,
@@ -750,7 +769,8 @@ pub(crate) fn is_host(host: &str) -> bool {
 /// 10.3's path rules: `^/[!-~]*$`, and no `?`, `#`, `\`, `%2F`, `%5C` (in
 /// either case), `//` or dot segment, in the raw or the percent-decoded
 /// form. An escape that does not decode is refused too, and so is a
-/// decoded form that holds a NUL, a CR or an LF or is not UTF 8.
+/// decoded form that holds a NUL, a CR or an LF or is not UTF 8. The
+/// escaped slash of a label's name is the route's to take ([`route`]).
 pub(crate) fn path_allowed(path: &str) -> Result<(), Refused> {
     let refused = || bad("the path breaks the path rules");
     if !path.starts_with('/') || !path.bytes().all(|b| (b'!'..=b'~').contains(&b)) {
@@ -888,7 +908,7 @@ mod tests {
 
     fn run(method: Method, target: &str, h: &HeaderMap) -> Result<Passed, Refused> {
         let uri: Uri = target.parse().unwrap();
-        gate(&method, &uri, false, h, now())
+        gate(&method, &uri, false, h, now(), &|_, _, _, _| false)
     }
 
     #[track_caller]
@@ -1517,6 +1537,60 @@ mod tests {
         assert!(path_allowed("a").is_err());
     }
 
+    /// An escaped slash passes where the reach names the request a label
+    /// row, in version 2 and the classes `adapter` and `person`, and the
+    /// rest of the path keeps the path rules there.
+    #[test]
+    fn an_escaped_slash_passes_on_a_label_row_alone() {
+        let ask = |target: &str, h: &HeaderMap, row: bool| {
+            let uri: Uri = target.parse().unwrap();
+            gate(&Method::DELETE, &uri, false, h, now(), &|_, _, _, _| row)
+        };
+        let person = || {
+            let mut h = good_v2("person");
+            h.insert(AUTHORIZATION, HeaderValue::from_static("Bearer t"));
+            h
+        };
+        let at = "api.example.com/items/7/labels";
+        for (class, h) in [("adapter", good_v2("adapter")), ("person", person())] {
+            let target = format!("/v2/{class}/{at}/kind%2Fbug");
+            let passed = ask(&target, &h, true).expect("a label row passes");
+            let Route::Origin { path, .. } = passed.route else {
+                panic!("an origin route");
+            };
+            assert_eq!(path, "/items/7/labels/kind%2Fbug", "the path as it came");
+            assert!(ask(&target, &h, false).is_err(), "{class}: no label row");
+            for name in [
+                "kind%2fbug",
+                "a%252Fb",
+                "a%2F..",
+                "..%2Fa",
+                "a%2F.%2Fb",
+                "a%2F%2E%2E%2Fb",
+                "a%2F%2Fb",
+                "%2Fa",
+                "a%2%2FFb",
+                "a%2Fb%5C",
+                "a%2Fb/..",
+                "a%2Fb%00",
+            ] {
+                let target = format!("/v2/{class}/{at}/{name}");
+                let refused = ask(&target, &h, true).expect_err(name);
+                assert_eq!(refused.why, "the path breaks the path rules", "{name}");
+            }
+        }
+        for (class, h) in [
+            ("v2/none", good_v2("none")),
+            ("v2/open", good_v2("open")),
+            ("v1/none", good("none")),
+            ("v1/adapter", good("adapter")),
+            ("v1/person", good("person")),
+        ] {
+            let refused = ask(&format!("/{class}/{at}/kind%2Fbug"), &h, true).unwrap_err();
+            assert_eq!(refused.why, "the path breaks the path rules", "{class}");
+        }
+    }
+
     #[test]
     fn a_decoded_path_holds_no_control_byte_and_is_utf_8() {
         for path in [
@@ -2085,7 +2159,15 @@ mod tests {
         // A raw `#` the parsed target no longer shows, and the URL built
         // again, each a refusal of the same kind.
         let uri: Uri = origin.parse().unwrap();
-        let r = gate(&Method::GET, &uri, true, &good("none"), now()).unwrap_err();
+        let r = gate(
+            &Method::GET,
+            &uri,
+            true,
+            &good("none"),
+            now(),
+            &|_, _, _, _| false,
+        )
+        .unwrap_err();
         assert_eq!(
             (r.status, r.upstream_error),
             (StatusCode::BAD_REQUEST, Some("protocol"))

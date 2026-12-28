@@ -487,7 +487,7 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
         now(Factory::new(&a, "acme-web").limit_read())
             .unwrap_err()
             .to_string(),
-        "tehas limit: exit 1: store busy"
+        "tehas limit: exit 1: it said \"store busy\""
     );
     let a = answers(0, "{}");
     assert!(matches!(
@@ -508,14 +508,17 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
     let both = format!("{} / {}", "w".repeat(200), "r".repeat(200));
     let two: &str = Box::leak(both.clone().into_boxed_str());
     let said = now(Factory::new(&Says(two), "acme-web").limit_read()).unwrap_err();
-    assert_eq!(said.to_string(), format!("tehas limit: exit 1: {both}"));
+    assert_eq!(
+        said.to_string(),
+        format!("tehas limit: exit 1: it said \"{both}\"")
+    );
     let endless: &str = Box::leak("x".repeat(9000).into_boxed_str());
     let said = now(Factory::new(&Says(endless), "acme-web").limit_read()).unwrap_err();
     assert_eq!(
         said.to_string(),
         format!(
-            "tehas limit: exit 1: {}",
-            "x".repeat(500 - "exit 1: ".len())
+            "tehas limit: exit 1: it said \"{}...\"",
+            "x".repeat(500 - "exit 1: it said \"...\"".len())
         )
     );
     let escapes = Says("no\u{1b}[2Jlimit\rhere");
@@ -523,7 +526,7 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
         now(Factory::new(&escapes, "acme-web").limit_read())
             .unwrap_err()
             .to_string(),
-        "tehas limit: exit 1: no [2Jlimit here"
+        "tehas limit: exit 1: it said \"no\\u{1b}[2Jlimit\\rhere\""
     );
 
     // The drain: an exit 3 answers too, the drain placed and cycles running.
@@ -539,7 +542,7 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
         now(Factory::new(&a, "acme-web").drain_read())
             .unwrap_err()
             .to_string(),
-        "tehas drain: exit 1: store busy"
+        "tehas drain: exit 1: it said \"store busy\""
     );
     assert_eq!(*a.1.lock().unwrap(), [drain_args()]);
 
@@ -560,7 +563,7 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
         now(Factory::new(&a, "acme-web").api_read())
             .unwrap_err()
             .to_string(),
-        "tehas api: exit 78: store busy"
+        "tehas api: exit 78: it said \"store busy\""
     );
 
     // The status: an exit 3 that prints the object is the factory's
@@ -600,7 +603,7 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
         now(Factory::new(&a, "acme-web").limit_clear_ok())
             .unwrap_err()
             .to_string(),
-        "tehas limit clear: exit 1: store busy"
+        "tehas limit clear: exit 1: it said \"store busy\""
     );
 
     // The wake asks for a poll, and only its exit says it was asked.
@@ -612,7 +615,7 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
         now(Factory::new(&a, "acme-web").wake())
             .unwrap_err()
             .to_string(),
-        "tehas wake: exit 1: store busy"
+        "tehas wake: exit 1: it said \"store busy\""
     );
 }
 
@@ -632,7 +635,7 @@ fn the_api_answer_speaks_for_the_feature_reader() {
     ));
     let a = answers(1, "tehas: no such command");
     match now(Factory::new(&a, "acme-web").api_outcome()) {
-        ApiOutcome::Silent(why) => assert_eq!(why, "tehas api: tehas: no such command"),
+        ApiOutcome::Silent(why) => assert_eq!(why, "tehas api: it said \"tehas: no such command\""),
         other => panic!("{other:?}"),
     }
     let a = Answers(
@@ -890,7 +893,7 @@ fn an_api_answer_is_ok_only_when_the_factory_can_be_managed() {
     // The ways it did not answer, each named.
     assert_eq!(
         api_read_ok(Ok(out(Some(78), ""))).unwrap_err().to_string(),
-        "tehas api: exit 78: store busy"
+        "tehas api: exit 78: it said \"store busy\""
     );
     assert!(matches!(
         api_read_ok(Ok(out(Some(0), "{}"))),
@@ -921,7 +924,7 @@ fn a_host_message_list_reads_or_names_its_command() {
         now(Factory::new(&a, "acme-web").host_message_list_read())
             .unwrap_err()
             .to_string(),
-        "tehas host-message list: exit 1: store busy"
+        "tehas host-message list: exit 1: it said \"store busy\""
     );
     let a = answers(0, "{}");
     assert!(matches!(
@@ -951,7 +954,7 @@ fn an_answer_ask_and_a_question_ask_read_their_answers() {
     let a = answers(9, "");
     assert_eq!(
         now(Factory::new(&a, "acme-web").answer(&ask).run_answer(&ask)).unwrap_err(),
-        "tehas answer: exit 9: store busy"
+        "tehas answer: exit 9: it said \"store busy\""
     );
     assert_eq!(
         now(Factory::new(&Broken, "acme-web")

@@ -73,6 +73,9 @@ pub struct State {
     pub holding: AtomicBool,
     /// How many press applies have arrived at `holding`.
     pub arrived: AtomicUsize,
+    /// While it names a login, that one's presses wait at the site, the others'
+    /// go on.
+    pub slow: Mutex<Option<String>>,
     /// Each session key the rig signed a person in under, with their login:
     /// the key is a random word, so the login is known only here.
     pub people: Mutex<HashMap<String, String>>,
@@ -115,6 +118,7 @@ impl Shaped {
             unread: AtomicBool::new(false),
             holding: AtomicBool::new(false),
             arrived: AtomicUsize::new(0),
+            slow: Mutex::default(),
             people: Mutex::default(),
         });
         let mut hooks = crate::ports_forward::Hooks::default();
@@ -378,6 +382,9 @@ impl TicketWrites for ShapedWrites {
     ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
         self.state.arrived.fetch_add(1, Ordering::SeqCst);
         while self.state.holding.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        while self.who.is_some() && *self.state.slow.lock().unwrap() == self.who {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let loss = self.state.lose.lock().unwrap().take();

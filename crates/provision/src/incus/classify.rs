@@ -213,13 +213,21 @@ pub(crate) fn already(out: &Output) -> bool {
 /// exits 1 and prints an `Error:` line of its own: exit 1 and one of Incus's
 /// own lines as the first line the runner keeps of standard error,
 /// matched whole. A guest's `Error: ... permission denied` is the guest's
-/// answer.
+/// answer. Incus 7.8 exits 255 for a machine that is not running or not
+/// there, as a guest's `ssh` does too: there its line has to be all that
+/// was said, and the bytes counted beside it tell. A run that keeps its last
+/// line counts none, so there 255 is the guest's.
 pub(crate) fn exec_refused(out: &Output, what: Option<&str>) -> Option<Fault> {
-    if out.status != Some(1) {
-        return None;
-    }
     let e = super::factory::first_said(&out.stderr);
-    let incus = instance_not_found(e) || e == "Error: Instance is not running" || daemon_down(e);
+    let no_machine = instance_not_found(e) || e == "Error: Instance is not running";
+    let incus = match out.status {
+        Some(1) => no_machine || daemon_down(e),
+        Some(255) => {
+            let line = e.len()..=e.len() + "\r\n".len();
+            no_machine && e == out.stderr && line.contains(&out.stderr_bytes)
+        }
+        _ => false,
+    };
     incus.then(|| {
         let own = Output {
             status: out.status,
@@ -388,7 +396,10 @@ mod tests {
     fn a_refusal_reads_by_its_words() {
         let f = failed(&out(1, "Error: Instance not found"), None);
         assert!(matches!(f, Fault::NotFound(_)));
-        assert_eq!(f.to_string(), "exit 1: Error: Instance not found");
+        assert_eq!(
+            f.to_string(),
+            "exit 1: it said \"Error: Instance not found\""
+        );
         assert!(matches!(
             failed(&out(1, "Error: Failed to connect to local daemon"), None),
             Fault::Unreachable(_)
@@ -405,7 +416,10 @@ mod tests {
             Fault::Refused(Refusal::Invalid, _)
         ));
         let f = failed(&out(1, "Error: boom"), Some("incus start"));
-        assert_eq!(f.to_string(), "incus start: exit 1: Error: boom");
+        assert_eq!(
+            f.to_string(),
+            "incus start: exit 1: it said \"Error: boom\""
+        );
     }
 
     /// The runner keeps a second line of a factory's `tehas` behind the
@@ -521,6 +535,116 @@ mod tests {
         assert!(!refused(1, "cat: /x: No such file or directory"));
     }
 
+    /// An exec that ended with `status` after it wrote `e` alone, a line.
+    fn refused_with(status: i32, e: &str) -> Option<Fault> {
+        let kept = Output {
+            stderr_bytes: e.len() + 1,
+            ..out(status, e)
+        };
+        exec_refused(&kept, None)
+    }
+
+    const NOT_RUNNING: &str = "Error: Instance is not running";
+    const NOT_FOUND: &str = "Error: Instance not found";
+    const NOT_FOUND_NAMED: &str =
+        "Error: Failed to fetch instance \"a\" in project \"default\": Instance not found";
+
+    /// Incus says the same whole lines with exit 1 or, from 7.8 on, 255.
+    #[test]
+    fn a_machine_not_running_reads_so_with_exit_1_and_255() {
+        for status in [1, 255] {
+            let f = refused_with(status, NOT_RUNNING);
+            assert!(matches!(f, Some(Fault::NotRunning(_))), "{status}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn a_machine_not_there_reads_so_with_exit_1_and_255() {
+        for status in [1, 255] {
+            let f = refused_with(status, NOT_FOUND);
+            assert!(matches!(f, Some(Fault::NotFound(_))), "{status}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn a_machine_not_there_by_its_name_reads_so_with_exit_1_and_255() {
+        for status in [1, 255] {
+            let f = refused_with(status, NOT_FOUND_NAMED);
+            assert!(matches!(f, Some(Fault::NotFound(_))), "{status}: {f:?}");
+        }
+    }
+
+    /// A command in the machine may end with 255 itself, as `ssh` does. What
+    /// it says stays its own, also where Incus's words are among it.
+    #[test]
+    fn a_guest_that_ends_with_255_is_the_guest_s() {
+        for line in [NOT_RUNNING, NOT_FOUND] {
+            for own in [
+                String::new(),
+                "ssh: connect to host a.invalid port 22: Connection refused".to_owned(),
+                format!("{line}, said the guest"),
+                format!("ssh: {line}"),
+                "Error: Project not found".to_owned(),
+            ] {
+                let f = refused_with(255, &own);
+                assert!(f.is_none(), "{own:?}: {f:?}");
+            }
+        }
+    }
+
+    /// Of a factory's `tehas` the runner keeps two lines, which tell by
+    /// themselves, whatever was counted.
+    #[test]
+    fn a_guest_that_ends_with_255_after_two_kept_lines_is_the_guest_s() {
+        let kept = Output {
+            stderr_bytes: NOT_FOUND.len() + 1,
+            ..out(255, &format!("{NOT_FOUND} / more"))
+        };
+        let f = exec_refused(&kept, None);
+        assert!(f.is_none(), "{f:?}");
+    }
+
+    /// Of any other command it keeps the first line and counts all of them.
+    #[test]
+    fn a_guest_that_ends_with_255_after_more_than_is_kept_is_the_guest_s() {
+        let kept = Output {
+            stderr_bytes: NOT_FOUND.len() + "\nmore\n".len(),
+            ..out(255, NOT_FOUND)
+        };
+        let f = exec_refused(&kept, None);
+        assert!(f.is_none(), "{f:?}");
+    }
+
+    /// A run that keeps its last line alone does not know what came before it.
+    #[test]
+    fn a_guest_whose_last_line_is_incus_s_is_the_guest_s_with_255() {
+        let ran = |exit| {
+            let mut sh = std::process::Command::new("sh");
+            let said =
+                format!("echo 'the guest says more' >&2; echo '{NOT_FOUND}' >&2; exit {exit}");
+            sh.args(["-c", &said]);
+            crate::create::last_error("sh", sh, Duration::from_secs(20), &|| None).unwrap()
+        };
+        let out = ran(255);
+        assert_eq!((out.status, &*out.stderr), (Some(255), NOT_FOUND));
+        let f = exec_refused(&out, None);
+        assert!(f.is_none(), "{f:?}");
+        assert!(matches!(
+            exec_refused(&ran(1), None),
+            Some(Fault::NotFound(_))
+        ));
+    }
+
+    /// The line of a daemon that does not answer is known by its start alone,
+    /// so with 255 it is not told from a guest's.
+    #[test]
+    fn a_daemon_s_line_with_255_is_the_guest_s() {
+        let line = "Error: Failed to connect to local daemon";
+        assert!(matches!(refused_with(1, line), Some(Fault::Unreachable(_))));
+        let f = refused_with(255, line);
+        assert!(f.is_none(), "{f:?}");
+    }
+
     #[test]
     fn only_cat_says_a_file_is_missing() {
         assert!(missing_file(&out(1, "cat: /a: No such file or directory")));
@@ -554,22 +678,18 @@ mod tests {
         assert_eq!(version("7\n"), None);
     }
 
-    /// The marked row of a `project list` table: its name, and nothing else.
+    /// Today no project reads from what Incus 7.8 prints: it says `(current)`
+    /// after the name and has other borders than are looked for. So the
+    /// preflight's warning of the client's project stays silent on such a host,
+    /// until every command goes by one project.
     #[test]
-    fn the_selected_project_reads_from_the_marked_row() {
-        let table = "+------------+-------------+---------+\n\
-             |    NAME    | DESCRIPTION | USED BY |\n\
-             +------------+-------------+---------+\n\
-             |* default   |             |    10   |\n\
-             |  lab       | a tenant    |     2   |\n\
-             +------------+-------------+---------+\n";
-        assert_eq!(current_project(table), Some("default".to_owned()));
-        let two = table
-            .replace("|* default", "|  default")
-            .replace("|  lab", "|* lab");
-        assert_eq!(current_project(&two), Some("lab".to_owned()));
-        // No mark, no answer: the preflight says nothing rather than guess.
-        assert_eq!(current_project(&two.replace('*', " ")), None);
+    fn no_project_reads_from_the_table_of_incus_7_8() {
+        let floor = include_str!("../../tests/samples/incus/floor.json");
+        let samples = crate::Replay::parse(floor).unwrap();
+        let list = ["incus", "project", "list"];
+        let table = samples.iter().find(|s| s.argv == list).unwrap();
+        assert!(table.stdout.contains(" default (current) "));
+        assert_eq!(current_project(&table.stdout), None);
         assert_eq!(current_project(""), None);
         assert_eq!(current_project("|  |\n"), None);
     }

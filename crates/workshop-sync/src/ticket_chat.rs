@@ -251,7 +251,7 @@ impl Cut {
         }
     }
 
-    /// Whether the cut's note is on `item`: by its id when GitHub gave one,
+    /// The cut's note where it is on `item`: by its id when GitHub gave one,
     /// or a comment posted since the press began (give or take
     /// [`CLOCKS_APART`]) with the same text and markers: all a note whose
     /// answer was lost leaves. Either way it is `who`'s, by the numbers
@@ -259,11 +259,11 @@ impl Cut {
     // The sign-in's number and those of `board.work_item`'s comments are of
     // one form; those of `tickets.notes` are not until
     // tehas-app/tehas-plugin-github#401 is done.
-    pub fn noted(&self, item: &WorkItem, who: Whose<'_>) -> bool {
+    pub fn note_on<'a>(&self, item: &'a WorkItem, who: Whose<'_>) -> Option<&'a Comment> {
         let theirs = |by: Option<&Account>, kept: bool| {
             by_number(by, who).unwrap_or_else(|| kept || by_login(by, who))
         };
-        item.ticket_comments().items.iter().any(|c| {
+        item.ticket_comments().items.iter().find(|c| {
             let kept = self.posted.as_deref() == Some(c.id.as_str());
             theirs(c.author.as_ref(), kept)
                 && (kept
@@ -272,6 +272,11 @@ impl Cut {
                         && (c.markers == self.markers
                             || c.markers == ticket::uncounted(&self.markers)))
         })
+    }
+
+    /// Whether the cut's note is on `item` ([`Cut::note_on`]).
+    pub fn noted(&self, item: &WorkItem, who: Whose<'_>) -> bool {
+        self.note_on(item, who).is_some()
     }
 
     /// The step that finishes the press, its note found: the parts left.
@@ -285,6 +290,11 @@ impl Cut {
         step.note.clone_from(&self.note);
         step.markers.clone_from(&self.markers);
         step
+    }
+
+    /// Whether the ticket was closed and only its marks are left to take off.
+    pub fn closed_with_marks_left(&self) -> bool {
+        matches!(self.action, Action::Close { .. }) && self.undone.close.is_none()
     }
 
     /// Whether the cut is too old to finish: past [`PENDING_STALE`], the
@@ -346,6 +356,11 @@ pub fn needs_allowed(a: &Action) -> bool {
             | Action::Answer { .. }
             | Action::Reply { .. }
     )
+}
+
+/// Whether a press leaves the ticket's own state as it is.
+pub fn leaves_state(a: &Action) -> bool {
+    matches!(a, Action::Log { .. } | Action::Top)
 }
 
 /// What a press did, in plain words, as every chat about the ticket shows

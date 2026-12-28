@@ -8,7 +8,8 @@
 
 use service_containers::workshop::{
     NobodyAnswers, PastProxy, SERVED_BY, ServedBy, annexes_led_past, annexes_unheard,
-    came_past_the_proxy, nobody_answers, sockets_not_open,
+    came_past_the_proxy, create_did_not_end, has_container, nobody_answers, sockets_not_open,
+    what_leaves_the_record,
 };
 use settings::bridge::ANNEXES_PORT;
 use std::collections::BTreeSet;
@@ -418,13 +419,17 @@ fn developers(s: &Settings, text: Option<String>, named: bool, say: &mut impl Fn
 /// container has its pin there, and a factory of the 2.2 line on the gateway
 /// holds no App key on its machine. Off the gateway a create and an upgrade
 /// give it that key themselves, so nothing is said of it: a failed check
-/// rolls `industry upgrade` back. The credential host is gone and is knocked
-/// no more, nor said.
+/// rolls `industry upgrade` back. For the same reason `init` and `upgrade`
+/// fail on [`create::app_key_on_machine`] alone, and say each other name of the
+/// key, a link in its place, the keys among the kept files and a folder that
+/// cannot be listed: those fail `doctor`. The credential
+/// host is gone and is knocked no more, nor said.
 /// No rows file says nothing: `init` has not stood the hosts up yet.
 fn adapter_hosts<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
+    last: LastRun,
     failed: &mut Vec<String>,
     say: &mut impl FnMut(&str),
 ) {
@@ -454,7 +459,7 @@ fn adapter_hosts<R: HostRunner>(
         knock(&row.id, &row.repository);
     }
     workshop_pins(r, l, s, &rows, say);
-    let settings::Backend::Incus { user, .. } = &s.backend;
+    let settings::Backend::Incus { user, image, .. } = &s.backend;
     for (name, f) in &s.factories {
         // The question a create and an upgrade ask before they give the key.
         let pair = create::upstream_push(s, f, &r.kit_words(), &f.tag);
@@ -475,13 +480,27 @@ fn adapter_hosts<R: HostRunner>(
                 continue;
             }
         }
-        let path = create::app_key_on_machine(user);
-        match keeps_key(r, name, user, &path) {
-            Ok(true) => failed.push(format!(
-                "{name}: its machine still holds the key of the adapter's app at {path}, which it no longer uses: it reaches the code host through the gateway (drain it, then sudo industry factory create {name}, which takes the key away, then undrain it)"
-            )),
-            Ok(false) => {}
-            Err(e) => failed.push(format!("{name}: the key of the adapter's app on its machine cannot be read: {e}")),
+        let m = create::Machine {
+            name,
+            user,
+            image,
+            cpus: f.limits.cpus,
+            memory_gib: f.limits.memory_gib,
+        };
+        let lines = keys_kept(r, &m).unwrap_or_else(|e| {
+            vec![(
+                format!(
+                    "{name}: whether its machine still holds the key of the adapter's app cannot be read: {e}"
+                ),
+                false,
+            )]
+        });
+        for (line, fails) in lines {
+            if fails || last == LastRun::Fails {
+                failed.push(line);
+            } else {
+                say(&line);
+            }
         }
     }
 }
@@ -608,14 +627,25 @@ fn workshop_fence<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Vec<String>
     out
 }
 
-/// The factories of the chat whose MCP key is still to be renewed
-/// ([`service_containers::chat_keys_left`]).
-fn chat_keys<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Vec<String> {
+/// The factories of the chat whose MCP key is still to be renewed or given to
+/// the chat ([`service_containers::chat_keys_left`]).
+fn chat_keys<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    say: &mut impl FnMut(&str),
+) -> Vec<String> {
     let layers = creds::layers(s);
     let read = layers.iter().map(|layer| creds::read(r, l, layer));
-    let secrets = read.collect::<Result<Vec<_>, _>>().map(|t| t.join("\n"));
-    let secrets = secrets.as_ref().map(String::as_str).map_err(String::as_str);
-    service_containers::chat_keys_left(r, l, s, secrets)
+    let secrets = read.collect::<Result<Vec<_>, _>>().map(|texts| {
+        let of = layers.iter().zip(&texts);
+        let given = of.filter(|(layer, _)| creds::workshop_reads(layer));
+        let given: String = given.map(|(_, text)| format!("{text}\n")).collect();
+        (texts.join("\n"), given)
+    });
+    let secrets = secrets.as_ref().map(|(all, given)| (&**all, &**given));
+    let secrets = secrets.map_err(String::as_str);
+    service_containers::chat_keys_left(r, l, s, secrets, say)
 }
 
 /// Whether the workshop and Obeya go by the key that industry's secrets have:
@@ -641,18 +671,58 @@ fn settings_repo(l: &Layout) -> String {
         .unwrap_or_default()
 }
 
-/// Whether factory `name`'s machine runs on the gateway and holds the App's
-/// key at `path` all the same. Settings that name a pair only ask for the
-/// gateway, and no upgrade moves a running factory there: the machine is on
-/// it once an install has put the client certificate in root's folder.
-fn keeps_key<R: Runner>(r: &R, name: &str, user: &str, path: &str) -> Result<bool, String> {
-    let machine = Target::Factory(MachineName::new(name).map_err(|e| e.to_string())?);
-    let holds = |path: &str| {
-        let guest = GuestPath::new(path).map_err(|e| e.to_string())?;
-        let read = r.machines().read(&machine, &guest);
-        read.map(|b| b.is_some()).map_err(|e| e.to_string())
-    };
-    Ok(holds(&create::client_cert_on_machine(user))? && holds(path)?)
+/// What a person reads of the App's keys that machine `m` holds though it runs
+/// on the gateway, and whether a line fails the check that `init` and `upgrade`
+/// end with. Settings that name a pair only ask for the gateway, and no upgrade
+/// moves a running factory there: the machine is on it once an install has put
+/// the client certificate in root's folder.
+fn keys_kept<R: Runner>(r: &R, m: &create::Machine<'_>) -> Result<Vec<(String, bool)>, String> {
+    let machine = Target::Factory(MachineName::new(m.name).map_err(|e| e.to_string())?);
+    let cert =
+        GuestPath::new(&create::client_cert_on_machine(m.user)).map_err(|e| e.to_string())?;
+    let cert = r.machines().read(&machine, &cert);
+    if cert.map_err(|e| e.to_string())?.is_none() {
+        return Ok(Vec::new());
+    }
+    let keys = create::app_keys_there(r, m, create::ids(r, m)?)?;
+    let name = m.name;
+    let kept = create::kept_on_machine(m.user);
+    let place = kept.trim_end_matches("/industry-kept");
+    let mut lines = Vec::new();
+    // First, since a create stops at the folder.
+    if !keys.kept.is_empty() {
+        let next = if keys.half_back {
+            format!(
+                "The previous files are not all in that folder and in place, as after a putting back that was cut, so it may hold the only copy of the factory's key: do not remove it as it is. Put what is in it back in {place} first, then remove the empty folder"
+            )
+        } else {
+            format!(
+                "Look first: where that run said to put the files back, put them back in {place}; where it said nothing, compare them with the files in place. Only then remove the folder"
+            )
+        };
+        lines.push((
+            format!(
+                "{name}: {kept} on its machine holds the key of the adapter's app, at {}, with the previous files that a create or an upgrade kept and did not take away. The next create stops at that folder, and none takes this key away. {next}",
+                keys.kept.join(" and ")
+            ),
+            false,
+        ));
+    }
+    if !keys.there.is_empty() {
+        let first = if keys.kept.is_empty() {
+            String::new()
+        } else {
+            format!("see to {kept} first, then ")
+        };
+        lines.push((
+            format!(
+                "{name}: its machine still holds the key of the adapter's app at {}, which it no longer uses: it reaches the code host through the gateway ({first}drain it, then sudo industry factory create {name}, which takes the key away, then undrain it)",
+                keys.there.join(" and ")
+            ),
+            keys.given,
+        ));
+    }
+    Ok(lines)
 }
 
 /// Each factory machine whose limits or tehas.slice differ from its size,
@@ -751,7 +821,21 @@ pub fn run<R: HostRunner>(
     s: &Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
-    check(r, l, s, (SERVED_BY, LastRun::Said), say)
+    check(r, l, s, (SERVED_BY, LastRun::Said, true, false), say)
+}
+
+/// [`run`] in an upgrade. Where the release in place is not this program's
+/// `own`, the `tehas` command there is of that release's pin, so it is not held
+/// to this one's. Where the upgrade has `stopped` the workshop, which it starts
+/// itself at its end, nothing is said of who answers people.
+pub(crate) fn run_in_upgrade<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    (own, stopped): (bool, bool),
+    say: &mut impl FnMut(&str),
+) -> Result<(), Vec<String>> {
+    check(r, l, s, (SERVED_BY, LastRun::Said, own, stopped), say)
 }
 
 /// The check `doctor` runs: as `run`, and millwright's last run, a secret not
@@ -782,7 +866,7 @@ pub fn doctor_served_by<R: HostRunner>(
     unnamed_pairs(l, s, say);
     let shared = service_containers::public_text_notes(r, s);
     shared.iter().for_each(|n| say(n));
-    check(r, l, s, (by, LastRun::Fails), say)
+    check(r, l, s, (by, LastRun::Fails, true, false), say)
 }
 
 /// Says each line of the host's secrets that may be a value with no name, by
@@ -848,6 +932,35 @@ fn in_words<R: Runner>(r: &R, why: NobodyAnswers) -> String {
     )
 }
 
+/// What is said where the workshop's container is not in the Incus project that
+/// the run names. `industry workshop create` names none, so the same is asked
+/// once more with none named: where the container is there, or that is not
+/// known, nobody can tell by this run whether the workshop answers. None where
+/// the run names no project, and where the container is in neither.
+fn not_looked_at<R: HostRunner>(r: &R) -> Option<String> {
+    let asked = r.project()?;
+    if !matches!(has_container(r), Ok(false)) {
+        return None;
+    }
+    let but = match has_container(&r.on_clients_project()) {
+        Ok(false) => return None,
+        Ok(true) => {
+            let name = r.host().project().ok().flatten();
+            let name = name.filter(|name| name != asked);
+            let name = name.map_or(String::new(), |name| format!(", {name:?}"));
+            format!("but in the one that the incus client has selected{name}")
+        }
+        Err(e) => format!(
+            "and whether it is in the one that the incus client has selected is not known: {e}"
+        ),
+    };
+    Some(format!(
+        "whether the workshop answers people, annexes and senders is not known, and nothing in \
+         its container was looked at: the container is not in the Incus project {asked:?}, where \
+         it was looked for, {but}"
+    ))
+}
+
 /// What `doctor` says where the bridge, whose address the host has as `have`,
 /// is not where the settings `want` it. The people's proxy calls from the
 /// bridge's address, and the Interface's program believes it from the settings'
@@ -908,7 +1021,7 @@ fn check<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
-    (by, last): (ServedBy, LastRun),
+    (by, last, own_front, stopped): (ServedBy, LastRun, bool, bool),
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
@@ -950,13 +1063,19 @@ fn check<R: HostRunner>(
     }
     match front::pinned() {
         Ok(pin) => {
-            if let Some(m) = front::refused(l, &pin, std::env::consts::ARCH) {
+            let amiss = if own_front {
+                front::refused(l, &pin, std::env::consts::ARCH)
+            } else {
+                front::not_ours(l)
+            };
+            if let Some(m) = amiss {
                 say(&m);
             }
         }
         Err(e) => say(&e),
     }
     developers(s, shared, names.is_some(), say);
+    let mut not_known = Vec::new();
     // Not in the check an upgrade ends with: the workshop is brought up to
     // date, its fence with it, only after that.
     if matches!(last, LastRun::Fails) {
@@ -967,9 +1086,11 @@ fn check<R: HostRunner>(
             r,
             &chats.collect::<Vec<_>>(),
         ));
-        failed.extend(chat_keys(r, l, s));
+        failed.extend(chat_keys(r, l, s, &mut |line| {
+            not_known.push(line.to_owned())
+        }));
     }
-    adapter_hosts(r, l, s, &mut failed, say);
+    adapter_hosts(r, l, s, last, &mut failed, say);
     let proxy = s.workshop.iter().flat_map(|_| -> Vec<String> {
         let have = r.host().bridge().map_err(|f| f.to_string());
         let want = settings::bridge::bridge(s).map(|(at, _)| at);
@@ -983,13 +1104,16 @@ fn check<R: HostRunner>(
         }
         proxy
     });
-    let mut proxy: Vec<String> = proxy.collect();
+    let mut proxy: Vec<String> = proxy.chain(not_known).collect();
     if s.workshop.is_none() && matches!(last, LastRun::Fails) {
         proxy.extend(service_containers::names::word_off(r, l, s));
     }
     proxy.iter().for_each(|line| say(line));
-    let amiss = s.workshop.as_ref().and_then(|chat| {
-        if service_containers::workshop::people_wait(r) {
+    let chat = s.workshop.as_ref().filter(|_| !stopped);
+    let amiss = chat.and_then(|chat| {
+        if let Some(line) = not_looked_at(r) {
+            Some(line)
+        } else if service_containers::workshop::people_wait(r) {
             Some(
                 "people's requests wait: an industry workshop create has not started the \
                  workshop at their address yet. If none runs now, run it again: sudo industry \
@@ -1019,8 +1143,23 @@ fn check<R: HostRunner>(
         }
     });
     amiss.iter().for_each(|line| say(line));
+    // Last, and only where no line has named the command, for whatever reason:
+    // a person is told of it once.
+    let named = |line: &String| line.contains("sudo industry workshop create");
+    let cut = matches!(last, LastRun::Fails)
+        && s.workshop.is_some()
+        && !failed.iter().chain(&proxy).chain(&amiss).any(named)
+        && create_did_not_end(r, l);
+    if cut {
+        say(&format!(
+            "there is no record of a whole run of industry workshop create, as after one that was \
+             cut off. So people may be answered by the programs of before while newer files wait \
+             for the workshop's next start. {}",
+            what_leaves_the_record(r, l)
+        ));
+    }
     if failed.is_empty() {
-        say(if amiss.is_none() && proxy.is_empty() {
+        say(if amiss.is_none() && proxy.is_empty() && !cut {
             "the check passed"
         } else {
             "the check passed, but for what it says of the workshop above"

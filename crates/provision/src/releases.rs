@@ -149,7 +149,7 @@ pub fn shown_within(
     repos.iter().map(answer).collect()
 }
 
-/// The waits before the second, third and fourth try of a create's first
+/// The waits before the second, third and fourth try of a command's first
 /// reads: three minutes in all.
 const FIRST_READ_WAITS: [Duration; 3] = [
     Duration::from_secs(30),
@@ -167,8 +167,8 @@ pub struct FirstReads<'r, R: ?Sized> {
 }
 
 impl<'r, R: Runner + ?Sized> FirstReads<'r, R> {
-    /// Those of a create.
-    pub fn of_a_create(runner: &'r R) -> Self {
+    /// Those of a create, and of an upgrade before its bump and its drain.
+    pub fn before_a_change(runner: &'r R) -> Self {
         FirstReads {
             runner,
             waits: &FIRST_READ_WAITS,
@@ -317,12 +317,17 @@ fn passes_on_road(o: &Outcome, cause: Option<&str>) -> Option<String> {
 }
 
 /// The failure `o` of the call `what` over a factory's row: [`road_words`]
-/// and whether it passes.
+/// and whether it passes. A gateway that is busy has answered: neither it nor
+/// the site is down.
 fn road_failed(what: String, o: &Outcome, cause: Option<&str>) -> Unanswered {
-    Unanswered {
+    let mut failed = Unanswered {
         said: road_words(&what, o),
-        passing: passes_on_road(o, cause).map(|cause| (what, cause)),
+        passing: passes_on_road(o, cause).map(|cause| (what.clone(), cause)),
+    };
+    if failed.is_busy() {
+        failed.said = format!("{what}: the gateway is busy; nothing was touched");
     }
+    failed
 }
 
 /// The failure `o` of the read `what` as `by`: [`read_words`] and whether
@@ -444,7 +449,7 @@ pub(crate) fn key_gets_a_token<R: Runner + ?Sized>(
     f: &settings::Factory,
     id: u64,
     key: &str,
-) -> Result<(), String> {
+) -> Result<(), Unanswered> {
     let proof = Proof::default();
     proof.sign(id, key)?;
     r.app_port(&Layout::system(), &f.repo, &proof)?
@@ -452,7 +457,10 @@ pub(crate) fn key_gets_a_token<R: Runner + ?Sized>(
         .map(drop)
         .map_err(|o| {
             let what = format!("a token of the adapter's app for {}", f.repo);
-            road_words(&what, &o)
+            Unanswered {
+                said: road_words(&what, &o),
+                passing: passes(&o).map(|cause| (what, cause)),
+            }
         })
 }
 
@@ -3426,7 +3434,7 @@ mod tests {
             .ask(&mut say, asked)
             .unwrap_err();
         assert_eq!(once, asked().unwrap_err().to_string());
-        super::FirstReads::of_a_create(&r)
+        super::FirstReads::before_a_change(&r)
             .ask(&mut say, asked)
             .unwrap_err();
         assert_eq!(
@@ -3455,7 +3463,7 @@ mod tests {
             std::thread::sleep(short);
             stop.set(Instant::now()).unwrap();
         });
-        let e = super::FirstReads::of_a_create(&r)
+        let e = super::FirstReads::before_a_change(&r)
             .ask(&mut |_: &str| {}, || -> Result<(), _> {
                 tries += 1;
                 Err(super::Unanswered::busy())

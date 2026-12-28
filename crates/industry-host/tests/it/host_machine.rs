@@ -103,12 +103,12 @@ fn no_network_in_the_machine_phase() {
 fn write_units_twice_changes_nothing() {
     let r = root();
     let l = Layout::under(&r);
-    assert!(write_units(&l, &l.settings(), None).unwrap());
-    assert!(!write_units(&l, &l.settings(), None).unwrap());
+    assert!(write_units(&l, &l.settings(), None, &mut || Ok(())).unwrap());
+    assert!(!write_units(&l, &l.settings(), None, &mut || Ok(())).unwrap());
     let text = std::fs::read_to_string(l.units().join("industry-loop.service")).unwrap();
     assert!(text.contains(&l.bin().display().to_string()));
     assert!(
-        write_units(&l, &l.settings(), Some(&[])).unwrap(),
+        write_units(&l, &l.settings(), Some(&[]), &mut || Ok(())).unwrap(),
         "millwright's units are new"
     );
 }
@@ -120,7 +120,7 @@ fn millwright_unit_names_each_factory_layer_for_this_release() {
     let r = root();
     let l = Layout::under(&r);
     let one = ["acme-web".to_owned()];
-    assert!(write_units(&l, &l.settings(), Some(&one)).unwrap());
+    assert!(write_units(&l, &l.settings(), Some(&one), &mut || Ok(())).unwrap());
     let text = std::fs::read_to_string(l.units().join("industry-millwright.service")).unwrap();
     assert!(
         text.contains(
@@ -131,7 +131,7 @@ fn millwright_unit_names_each_factory_layer_for_this_release() {
     assert!(!text.contains("@LAYERS@"), "{text}");
     let other = ["acme-api".to_owned()];
     assert!(
-        write_units(&l, &l.settings(), Some(&other)).unwrap(),
+        write_units(&l, &l.settings(), Some(&other), &mut || Ok(())).unwrap(),
         "another factory set changes the unit"
     );
 }
@@ -143,8 +143,8 @@ fn fix_files_never_touch_daemon_json() {
     std::fs::create_dir_all(r.join("etc/docker")).unwrap();
     let mine = "{\"log-driver\":\"journald\"}";
     std::fs::write(r.join("etc/docker/daemon.json"), mine).unwrap();
-    assert!(write_fix_files(&l, &[Fix::DockerForward]).unwrap());
-    assert!(!write_fix_files(&l, &[Fix::DockerForward]).unwrap());
+    assert!(write_fix_files(&l, &[Fix::DockerForward], &mut || Ok(())).unwrap());
+    assert!(!write_fix_files(&l, &[Fix::DockerForward], &mut || Ok(())).unwrap());
     assert_eq!(
         std::fs::read_to_string(r.join("etc/docker/daemon.json")).unwrap(),
         mine,
@@ -152,7 +152,7 @@ fn fix_files_never_touch_daemon_json() {
     );
     assert!(l.units().join("industry-forward.service").exists());
     assert!(
-        !write_fix_files(&l, &[Fix::Ufw]).unwrap(),
+        !write_fix_files(&l, &[Fix::Ufw], &mut || Ok(())).unwrap(),
         "ufw needs no file"
     );
 }

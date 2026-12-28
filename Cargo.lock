@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "nix",
  "testing",
+ "unicode-general-category",
 ]
 
 [[package]]
@@ -464,6 +465,7 @@ dependencies = [
 name = "factory-api"
 version = "2.3.0-rc.2"
 dependencies = [
+ "bounded",
  "chrono",
  "serde",
  "serde_json",
@@ -947,6 +949,7 @@ name = "industry-loop"
 version = "0.1.0"
 dependencies = [
  "argv-owners",
+ "bounded",
  "chrono",
  "decision",
  "factory-api",
