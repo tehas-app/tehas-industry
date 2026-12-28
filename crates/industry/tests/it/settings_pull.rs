@@ -742,3 +742,42 @@ fn a_plugin_nobody_answers_for_names_the_commit_to_check() {
     );
     assert!(said.contains(&hint), "{said}");
 }
+
+/// The check sees every file of the merged commit, as the checkout will
+/// hold it.
+#[test]
+fn every_file_of_the_commit_is_checked() {
+    let h = Host::new();
+    h.arrives();
+    let good = h.head();
+    write(
+        &h.upstream(),
+        ".gitattributes",
+        &format!(
+            "{SETTINGS}/factories/acme-web export-ignore\n{SETTINGS}/factories/acme-web/** export-ignore\n{SETTINGS}/industry.toml export-subst\n"
+        ),
+    );
+    let factory = h
+        .upstream()
+        .join(SETTINGS)
+        .join("factories/acme-web/factory.toml");
+    let text = std::fs::read_to_string(&factory).unwrap();
+    std::fs::write(&factory, format!("nor_this = 2\n{text}")).unwrap();
+    h.merge("attributes, and a key the settings do not know");
+    let said = h.stops();
+    assert_eq!(h.head(), good);
+    let refusal = h.refusal().expect(&said);
+    assert!(
+        refusal.problems.iter().any(|p| p.contains("nor_this")),
+        "{refusal:?}"
+    );
+
+    // Text that is no TOML as it is committed.
+    std::fs::write(&factory, text).unwrap();
+    h.add_to_industry_toml("$Format:#$nor_that = 1");
+    h.merge("the key is gone, and a line that is no TOML");
+    let said = h.stops();
+    assert_eq!(h.head(), good);
+    assert!(h.refusal().is_some(), "{said}");
+    assert!(said.contains("industry.toml"), "{said}");
+}

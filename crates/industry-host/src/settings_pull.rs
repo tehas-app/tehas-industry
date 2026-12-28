@@ -17,7 +17,7 @@
 //! The pull itself is here too (tehas-app/tehas-industry#3458): [`fetch`]
 //! brings the merged commit into the upstream branch's ref and leaves the
 //! checkout alone, [`export`] writes that commit's files into a folder of
-//! their own for the settings check, and only a commit the check passed is
+//! their own for the settings check, through an index of their own, and only a commit the check passed is
 //! brought live, by [`bring`]. The refusal of one that did not pass is kept
 //! in the pull's state folder ([`refuse`]), where the loop reads it
 //! ([`refused`]).
@@ -164,34 +164,22 @@ pub fn fetch<R: Runner>(r: &R, top: &Path) -> Result<Comes, String> {
 }
 
 /// Write the files of `commit` into `into`, which must not hold any yet,
-/// through `git archive` and `tar`. The checkout's HEAD, index and files
-/// are not touched, and no hook runs. The archive is kept beside `into`
-/// while it is unpacked.
+/// through an index of their own: `git read-tree` into a file beside
+/// `into`, then `git checkout-index` of every entry. The files are written
+/// as a checkout writes them, so `into` holds every file of the commit as
+/// the live checkout will hold it. The checkout's HEAD, index and files
+/// are not touched, and no hook runs.
 pub fn export<R: Runner>(r: &R, top: &Path, commit: &str, into: &Path) -> Result<(), String> {
     fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
-    let mut tar = into.as_os_str().to_owned();
-    tar.push(".tar");
-    let tar = Path::new(&tar).display().to_string();
-    let done = own(
-        r,
-        top,
-        &[
-            "archive",
-            "--format=tar",
-            &format!("--output={tar}"),
-            commit,
-        ],
-    )
-    .and_then(|_| {
-        let into = into.display().to_string();
-        let args = ["-x", "-f", tar.as_str(), "-C", into.as_str()].map(str::to_owned);
-        match r.ask("tar", &args) {
-            Ok(out) if out.ok() => Ok(()),
-            Ok(out) => Err(format!("tar: {}", out.failure())),
-            Err(e) => Err(format!("tar: {e}")),
-        }
-    });
-    let _ = fs::remove_file(&tar);
+    let mut index = into.as_os_str().to_owned();
+    index.push(".index");
+    let index = Path::new(&index).display().to_string();
+    let env = [("GIT_INDEX_FILE".to_owned(), index.clone())];
+    let prefix = format!("--prefix={}/", into.display());
+    let done = own_env(r, top, &["read-tree", commit], &env)
+        .and_then(|_| own_env(r, top, &["checkout-index", "--all", &prefix], &env))
+        .map(|_| ());
+    let _ = fs::remove_file(&index);
     done
 }
 
@@ -443,6 +431,16 @@ fn in_folder<R: Runner>(r: &R, top: &Path, path: &str) -> Result<Held, String> {
 /// A question or a write of this module's own, which runs no hook: a plain
 /// pull asks none of these, so no hook may see them.
 fn own<R: Runner>(r: &R, top: &Path, words: &[&str]) -> Result<String, String> {
+    own_env(r, top, words, &[])
+}
+
+/// [`own`], with `env` set for git.
+fn own_env<R: Runner>(
+    r: &R,
+    top: &Path,
+    words: &[&str],
+    env: &[(String, String)],
+) -> Result<String, String> {
     let quiet = [
         "-c",
         "core.hooksPath=/dev/null",
@@ -452,7 +450,7 @@ fn own<R: Runner>(r: &R, top: &Path, words: &[&str]) -> Result<String, String> {
     let line = line(top, &quiet, words);
     let what = format!("git {}", words[0]);
     let out = r
-        .ask(&line[0], &line[1..])
+        .ask_env(&line[0], &line[1..], env)
         .map_err(|e| format!("{what}: {e}"))?;
     if !out.ok() {
         return Err(format!("{what}: {}", out.failure()));
