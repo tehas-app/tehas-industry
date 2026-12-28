@@ -1033,51 +1033,51 @@ async fn a_changed_list_counts_from_the_next_connection() {
 fn a_damaged_line_shuts_its_own_factory_alone() {
     let dir = TestDir::new("read-forward-list");
     let setup = Setup {
-        listen: "10.88.0.1:8483".parse().unwrap(),
-        workshop: "10.88.0.9".parse().unwrap(),
+        listen: "192.0.2.1:8483".parse().unwrap(),
+        workshop: "192.0.2.9".parse().unwrap(),
         factories: dir.path().join("factories"),
     };
     let find = |list: &[u8], name: &str| {
         std::fs::write(&setup.factories, list).unwrap();
         list::find(&setup, name)
     };
-    let good = "acme-api.incus 10.88.0.12:8083\n";
-    let api = Ok("10.88.0.12:8083".parse().unwrap());
-    let web = "acme-web.incus 10.88.0.11:8083\n";
+    let good = "acme-api.incus 192.0.2.12:8083\n";
+    let api = Ok("192.0.2.12:8083".parse().unwrap());
+    let web = "acme-web.incus 192.0.2.11:8083\n";
     let both = web.to_owned() + good;
-    let first = Ok("10.88.0.11:8083".parse().unwrap());
+    let first = Ok("192.0.2.11:8083".parse().unwrap());
     assert_eq!(find(both.as_bytes(), WEB_NAME), first);
     for damaged in [
         &b"acme-web.incus\n"[..],
         b"acme-web.incus \n",
-        b"acme-web.incus  10.88.0.11:8083\n",
-        b"acme-web.incus\t10.88.0.11:8083\n",
-        b" acme-web.incus 10.88.0.11:8083\n",
-        b"acme-web.incus 10.88.0.11:8083 \n",
-        b"acme-web.incus 10.88.0.11:8083\r\n",
-        b"acme-web.incus 10.88.0.11:8083 more\n",
-        b"acme-web.incus 10.88.0.11\n",
-        b"acme-web.incus 10.88.0.11:0\n",
-        b"acme-web.incus 10.88.0.11:80830\n",
-        b"acme-web.incus 10.88.0.11:80\xff83\n",
+        b"acme-web.incus  192.0.2.11:8083\n",
+        b"acme-web.incus\t192.0.2.11:8083\n",
+        b" acme-web.incus 192.0.2.11:8083\n",
+        b"acme-web.incus 192.0.2.11:8083 \n",
+        b"acme-web.incus 192.0.2.11:8083\r\n",
+        b"acme-web.incus 192.0.2.11:8083 more\n",
+        b"acme-web.incus 192.0.2.11\n",
+        b"acme-web.incus 192.0.2.11:0\n",
+        b"acme-web.incus 192.0.2.11:80830\n",
+        b"acme-web.incus 192.0.2.11:80\xff83\n",
         b"acme-web.incus other.example:8083\n",
         b"acme-web.incus [::1]:8083\n",
         // The host's own, the workshop's, the bridge's two ends, elsewhere.
-        b"acme-web.incus 10.88.0.1:8083\n",
-        b"acme-web.incus 10.88.0.9:8083\n",
-        b"acme-web.incus 10.88.0.0:8083\n",
-        b"acme-web.incus 10.88.0.255:8083\n",
-        b"acme-web.incus 10.88.1.11:8083\n",
+        b"acme-web.incus 192.0.2.1:8083\n",
+        b"acme-web.incus 192.0.2.9:8083\n",
+        b"acme-web.incus 192.0.2.0:8083\n",
+        b"acme-web.incus 192.0.2.255:8083\n",
+        b"acme-web.incus 192.0.0.11:8083\n",
         b"acme-web.incus 127.0.0.1:8083\n",
-        b"acme-web.incus 169.254.169.254:80\n",
-        b"ACME-web.incus 10.88.0.11:8083\n",
+        b"acme-web.incus 198.51.100.254:80\n",
+        b"ACME-web.incus 192.0.2.11:8083\n",
     ] {
         let shown = String::from_utf8_lossy(damaged);
         let list = [damaged, good.as_bytes()].concat();
         assert_eq!(find(&list, WEB_NAME), Err(Refused::Damaged(1)), "{shown:?}");
         assert_eq!(find(&list, API_NAME), api, "{shown:?}");
     }
-    let twice = both.clone() + "acme-web.incus 10.88.0.13:8083\n";
+    let twice = both.clone() + "acme-web.incus 192.0.2.13:8083\n";
     assert_eq!(find(twice.as_bytes(), WEB_NAME), Err(Refused::Damaged(3)));
     assert_eq!(find(twice.as_bytes(), API_NAME), api);
     // Cut in its last line: `:808` is a port too.
@@ -1223,17 +1223,17 @@ async fn every_socket_of_a_connection_has_its_bound_in_the_kernel() {
 #[test]
 fn the_words_of_the_start_name_a_bridge_a_workshop_on_it_and_a_list() {
     let of = |words: &str| Setup::of(words.split(' ').map(str::to_owned));
-    let good = "--listen 10.88.0.1:8483 --workshop 10.88.0.9 --factories /x";
+    let good = "--listen 192.0.2.1:8483 --workshop 192.0.2.9 --factories /x";
     let setup = of(good).unwrap();
-    assert_eq!(setup.listen, "10.88.0.1:8483".parse().unwrap());
-    assert_eq!(setup.workshop, "10.88.0.9".parse::<Ipv4Addr>().unwrap());
+    assert_eq!(setup.listen, "192.0.2.1:8483".parse().unwrap());
+    assert_eq!(setup.workshop, "192.0.2.9".parse::<Ipv4Addr>().unwrap());
     assert_eq!(setup.factories, Path::new("/x"));
     for (from, to, why) in [
-        ("10.88.0.9", "10.88.1.9", "--workshop"),
-        ("10.88.0.9", "10.88.0.1", "--workshop"),
-        ("10.88.0.9", "workshop.incus", "--workshop"),
-        ("10.88.0.1:8483", "[::1]:8483", "--listen"),
-        ("10.88.0.1:8483", "10.88.0.1", "--listen"),
+        ("192.0.2.9", "192.0.0.9", "--workshop"),
+        ("192.0.2.9", "192.0.2.1", "--workshop"),
+        ("192.0.2.9", "workshop.incus", "--workshop"),
+        ("192.0.2.1:8483", "[::1]:8483", "--listen"),
+        ("192.0.2.1:8483", "192.0.2.1", "--listen"),
         (" --factories /x", "", "--factories"),
         (" /x", "", "no value"),
         ("--factories", "--factory", "not known"),

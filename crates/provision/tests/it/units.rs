@@ -251,7 +251,7 @@ fn the_adapter_hosts_memory_holds_sixteen_connections() {
 /// alone and listens at one port: a line that goes or comes is meant.
 const READ_FORWARD_SERVICE: [&str; 41] = [
     "DynamicUser=yes",
-    "ExecStart=/tmp/x/usr/local/bin/industry-gateway read-forward --listen 10.88.0.1:8483 --workshop 10.88.0.9 --factories /tmp/x/var/lib/industry-read/factories",
+    "ExecStart=/tmp/x/usr/local/bin/industry-gateway read-forward --listen 192.0.2.1:8483 --workshop 192.0.2.9 --factories /tmp/x/var/lib/industry-read/factories",
     "Restart=always",
     "RestartSec=10",
     "RestartPreventExitStatus=64",
@@ -288,7 +288,7 @@ const READ_FORWARD_SERVICE: [&str; 41] = [
     "SystemCallErrorNumber=EPERM",
     "RestrictAddressFamilies=AF_INET",
     "IPAddressDeny=any",
-    "IPAddressAllow=10.88.0.1/24",
+    "IPAddressAllow=192.0.2.1/24",
     "SocketBindDeny=any",
     "SocketBindAllow=ipv4:tcp:8483",
 ];
@@ -297,7 +297,7 @@ const READ_FORWARD_SERVICE: [&str; 41] = [
 fn the_way_to_the_read_interface_has_no_rights_and_the_bridge_alone() {
     let l = Layout::under(Path::new("/tmp/x"));
     let at = |text: &str| text.parse().unwrap();
-    let unit = read_forward_unit(&l, at("10.88.0.1"), at("10.88.0.9"));
+    let unit = read_forward_unit(&l, at("192.0.2.1"), at("192.0.2.9"));
     let (_, service) = unit.split_once("[Service]\n").unwrap();
     let (service, _) = service.split_once("[Install]\n").unwrap();
     let lines = service.lines();

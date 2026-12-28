@@ -1,6 +1,6 @@
 //! The host's list of the factories whose read interface the workshop
 //! reaches: a line for each, with the server name, one space, and the address
-//! and port on the bridge, such as `acme-web.incus 10.88.0.21:8083`. The host
+//! and port on the bridge, such as `acme-web.incus 192.0.2.21:8083`. The host
 //! writes it and puts it in place whole. It is read for each connection, so a
 //! change needs no restart.
 //!
