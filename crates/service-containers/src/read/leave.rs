@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
+use std::net::IpAddr;
 
 use chrono::Utc;
 use factory_api::factory::{ApiOutcome, Backend, Factory};
@@ -11,7 +12,6 @@ use factory_read::{FEATURE, Features, Mark, Record, RecordError, Writing, remove
 use provision::Machines;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, READ_FORWARD, READ_FORWARD_PORT, READ_PASS};
-use settings::Settings;
 
 use super::{But, ContainerKeys, at, is_https, no_keys, recorded, step, write_list};
 use crate::fence;
@@ -83,11 +83,13 @@ pub fn is_here(l: &Layout) -> bool {
 /// A factory that does not answer holds nothing up: its keys were in the
 /// container alone, and they are gone from there. A record that is damaged is
 /// left as it is; its factory's reads stand still with this release, and the
-/// other one does not look at it.
+/// other one does not look at it. `workshop` is the bridge's address where there
+/// is a workshop, whose fence has the port.
 pub async fn leave<R: Runner, B: Backend>(
     r: &R,
+    machines: &(impl Machines + Sync),
     l: &Layout,
-    s: &Settings,
+    workshop: Option<IpAddr>,
     backend: &B,
     mark: Option<&Mark>,
     say: &mut impl FnMut(&str),
@@ -115,8 +117,7 @@ pub async fn leave<R: Runner, B: Backend>(
             Err(e) => say(&format!("factory {name}: {e}. It is left as it is")),
         }
     }
-    let machines = r.machines();
-    let keys = ContainerKeys(&machines);
+    let keys = ContainerKeys(machines);
     for name in &names {
         // The files last: while one is there the next run asks the factory too.
         if let Some(mark) = mark
@@ -131,9 +132,8 @@ pub async fn leave<R: Runner, B: Backend>(
         no_keys(&keys, name).await.iter().for_each(|line| say(line));
     }
     unit_away(r, l, READ_FORWARD, say)?;
-    let (bridge, _) = settings::bridge::bridge(s)?;
-    if s.workshop.is_some() {
-        fence::shut(r, READ_FORWARD_PORT, bridge.into(), say)?;
+    if let Some(bridge) = workshop {
+        fence::shut(r, READ_FORWARD_PORT, bridge, say)?;
     }
     let list = l.read_factories();
     match fs::remove_file(&list) {

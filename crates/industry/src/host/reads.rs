@@ -159,11 +159,15 @@ pub fn leave(l: &Layout) -> Result<(), String> {
         project: project.clone(),
     };
     let mark = factory_read::Mark::of_this_host();
+    let workshop = match &s.workshop {
+        Some(_) => Some(settings::bridge::bridge(s)?.0.into()),
+        None => None,
+    };
     alone(|| async {
         let on = OnProject::new(project);
-        read::leave(&on, l, s, &backend, mark.as_ref(), &mut |line: &str| {
-            say(line)
-        })
-        .await
+        let machines = on.machines();
+        let mut say = |line: &str| say(line);
+        let mark = mark.as_ref();
+        read::leave(&on, &machines, l, workshop, &backend, mark, &mut say).await
     })
 }
