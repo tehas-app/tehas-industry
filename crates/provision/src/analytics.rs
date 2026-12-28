@@ -184,6 +184,27 @@ pub fn keep_waiting(
     Ok(moved)
 }
 
+/// Says once, with the folder, how many copies wait in 2.3's
+/// `analytics/pending/` for a project that no factory of the settings is
+/// (`ours` takes those that are). No run moves them, so a person has to know.
+pub(crate) fn say_left_waiting(
+    dir: &Path,
+    ours: impl Fn(&str) -> bool,
+    say: &mut impl FnMut(&str),
+) {
+    let from = analytics_dir(dir).join(WAITED);
+    // A folder that cannot be read is said by the move ([`keep_waiting`]).
+    let names = names_in(&from).unwrap_or_default();
+    let left = |name: &&String| copy_of(name).is_some_and(|(project, _)| !ours(project));
+    let left = names.iter().filter(left).count();
+    if left > 0 {
+        say(&format!(
+            "analytics: copies of projects that are no longer in the settings stay in {}: {left}",
+            from.display()
+        ));
+    }
+}
+
 /// The names among `names` that are past the bound at `now`: a copy older than
 /// [`KEEP_ALL`] that is not the last one of its month (UTC). So the newest copy
 /// of each project is kept whatever its age, since it is the last of its month.

@@ -1000,6 +1000,7 @@ pub fn archive<R: Runner>(
             "analytics: the earlier copies stay where they are: {e}"
         )),
     }
+    analytics::say_left_waiting(dir, |of| of == project || job.factories.contains(of), say);
     copies_here(runner)?;
     // The machine's ids first: with none of them no step below would run,
     // and a factory whose machine is not up is said before its archive is

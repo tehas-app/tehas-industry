@@ -5333,7 +5333,7 @@ A public place, for a program on the host that reads the numbers:
   `analytics/pending/` here. None is dropped or written over. A run that moved
   copies deletes none; the rule above begins with the factory's next run. The
   copies of a project that is no longer in the settings stay in
-  `analytics/pending/`.
+  `analytics/pending/`, and each run names that folder with their number.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |

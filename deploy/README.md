@@ -1052,7 +1052,7 @@ waiting for this factory in `<dir>/analytics/pending/` to
 `<dir>/analytics/copies/`. It writes over none. The move is a rename and takes no
 more room. Where `copies` is on another file system it does not go: the run says
 so, the copies stay in `pending/`, and a person moves them. So do those of a
-project that is no longer in the settings.
+project that is no longer in the settings; each run names the folder for them.
 
 Industry sends the copies nowhere. After a good fetch the job deletes each copy
 of the factory that is older than 14 days and not the last one of its month, in

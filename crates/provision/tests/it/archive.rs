@@ -2302,6 +2302,31 @@ fn the_run_that_moves_the_waiting_copies_deletes_none() {
     assert_eq!(times(), [second, NOW, NOW + DAY], "the bound holds");
 }
 
+/// The copies that waited for a project which is no longer in the settings stay
+/// where they are, and each run names their folder, once. Those of a factory of
+/// the settings wait for its own run and are not named.
+#[test]
+fn a_run_names_the_folder_of_the_copies_that_no_factory_moves() {
+    let d = dir();
+    let left = [
+        left_by_2_3(d.path(), "acme-gone", NOW - 53 * DAY),
+        left_by_2_3(d.path(), "acme-gone", NOW - 52 * DAY),
+        left_by_2_3(d.path(), "acme-old", NOW - DAY),
+    ];
+    left_by_2_3(d.path(), "acme-site", NOW - DAY);
+    let from = d.path().join("analytics/pending");
+    let line = format!("no longer in the settings stay in {}: 3", from.display());
+    for now in [NOW, NOW + DAY] {
+        let f = Fake::new();
+        analytics_steps(&f, "/var/tmp/industry-archive.exp");
+        run_archive_at(&f, d.path(), now).unwrap();
+        let said = f.said();
+        let named = said.iter().filter(|l| l.ends_with(&line)).count();
+        assert_eq!(named, 1, "{said:#?}");
+        assert!(left.iter().all(|file| file.exists()));
+    }
+}
+
 /// A factory that is refused for its own files is still one of the settings, so
 /// no other factory's run holds its copies to the bound.
 #[test]
