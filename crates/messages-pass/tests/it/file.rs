@@ -130,7 +130,7 @@ fn no_policy_files_past_the_rules() {
         ),
     ];
     let own = Put {
-        to: messages::Receiver::Factory(FactoryName::new("web")),
+        to: messages::Receiver::Factory(FactoryName::new("web").unwrap()),
         ..request(1)
     };
     let refused = |why| Placed::Refused { why, tell: true };
@@ -197,13 +197,13 @@ fn a_request_that_comes_back_is_not_filed_alone() {
         // port's cycle on that issue asks web.
         let back = Put {
             by: Sender::Cycle(issue.clone()),
-            to: messages::Receiver::Factory(FactoryName::new("web")),
+            to: messages::Receiver::Factory(FactoryName::new("web").unwrap()),
             about: Some(issue),
             ..request(1)
         };
         let id = all.put(&back);
         all.web_takes = Some(messages::Inbox {
-            from: vec![FactoryName::new("port")],
+            from: vec![FactoryName::new("port").unwrap()],
             kinds: vec![messages::Kind::Request],
             express: false,
         });
@@ -310,7 +310,7 @@ fn a_person_that_was_not_read_is_asked_again() {
     let put = Put {
         by: Sender::Person {
             login: messages::Login::new(PERSON).unwrap(),
-            at: FactoryName::new("web"),
+            at: FactoryName::new("web").unwrap(),
         },
         ..request(1)
     };

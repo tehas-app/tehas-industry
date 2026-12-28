@@ -227,7 +227,7 @@ impl Industry {
             waits: Waits::default(),
             policy: LOOSEST,
             inbox: Some(Inbox {
-                from: vec![FactoryName::new("web")],
+                from: vec![FactoryName::new("web").unwrap()],
                 kinds: vec![Kind::Note, Kind::Request],
                 express: false,
             }),
@@ -248,7 +248,7 @@ impl Industry {
 
     pub fn world(&self) -> World {
         let factory = |name: &str, side: &Side, inbox| Factory {
-            name: FactoryName::new(name),
+            name: FactoryName::new(name).unwrap(),
             project: side.world.project(),
             host: "code.example".into(),
             path: side.world.project().as_str().into(),
@@ -457,7 +457,7 @@ impl Industry {
 
 pub fn ticket(factory: &str, key: TicketKey) -> TicketRef {
     TicketRef {
-        factory: FactoryName::new(factory),
+        factory: FactoryName::new(factory).unwrap(),
         ticket: key,
     }
 }
@@ -466,8 +466,8 @@ pub fn ticket(factory: &str, key: TicketKey) -> TicketRef {
 pub fn request(n: u64) -> Put {
     let key = TicketKey::Number(n.try_into().unwrap());
     Put {
-        by: Sender::Millwright(FactoryName::new("web")),
-        to: Receiver::Factory(FactoryName::new("port")),
+        by: Sender::Millwright(FactoryName::new("web").unwrap()),
+        to: Receiver::Factory(FactoryName::new("port").unwrap()),
         about: Some(ticket("web", key)),
         key: None,
         body: Body::Request {

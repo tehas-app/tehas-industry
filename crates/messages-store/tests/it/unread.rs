@@ -176,3 +176,27 @@ fn a_press_or_a_notice_that_does_not_read_is_not_taken_as_none() {
     let notices = s.notices().unwrap();
     assert_eq!((notices.read, notices.unread), (vec![], vec![1]));
 }
+
+/// Only another program can have put it there.
+#[test]
+fn a_row_with_a_name_that_is_none_does_not_read() {
+    for (column, value) in [
+        ("sender", r#"{"millwright":"We b"}"#),
+        ("receiver", r#"{"factory":"We b"}"#),
+        ("through", r#"["web","We b"]"#),
+    ] {
+        let file = File::new();
+        let mut s = file.open();
+        let id = placed(&mut s, &request(1), 1);
+        let db = Connection::open(file.path()).unwrap();
+        db.execute_batch("DROP TRIGGER message_puts_stay").unwrap();
+        let line = |value: &str| {
+            let line = format!("UPDATE message_puts SET {column} = ?1 WHERE id = 1");
+            db.execute(&line, [value]).unwrap();
+        };
+        line(&value.replace("We b", "kit"));
+        assert!(s.message(id).unwrap().is_some(), "{column}");
+        line(value);
+        unread(s.message(id));
+    }
+}

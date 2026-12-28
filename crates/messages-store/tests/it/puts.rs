@@ -19,7 +19,7 @@ fn a_request_is_to_be_filed_from_the_moment_it_is_put() {
     assert_eq!((w.write, w.account), (messages::Write::NEW, None));
     let m = s.message(id).unwrap().unwrap();
     assert_eq!((m.put, m.at, m.fate), (request(1), 10, Fate::Open));
-    assert_eq!(m.through, [FactoryName::new("web")]);
+    assert_eq!(m.through, [FactoryName::new("web").unwrap()]);
     // A note is no write to the code host.
     placed(&mut s, &note("the disk is at 99%"), 11);
     assert_eq!(s.writes().unwrap().read.len(), 1);
@@ -55,7 +55,7 @@ fn the_same_message_is_kept_once() {
     let got = try_put(&mut s, &request(1), &sides(), 2).unwrap();
     assert_eq!(got, refused(Refusal::StillOpen(id)));
     // Another sender's key is another key.
-    let by = Sender::ProjectManager(FactoryName::new("web"));
+    let by = Sender::ProjectManager(FactoryName::new("web").unwrap());
     placed(&mut s, &Put { by, ..other }, 3);
     assert_eq!(s.undecided().unwrap().read.len(), 2);
 }
@@ -86,15 +86,18 @@ fn a_request_goes_through_the_factories_of_the_one_it_was_filed_for() {
     let file = File::new();
     let mut s = file.open();
     let first = filed(&mut s, 1, 5);
-    assert_eq!(first.through, [FactoryName::new("web")]);
+    assert_eq!(first.through, [FactoryName::new("web").unwrap()]);
     // port's ticket 5 is that issue, and it asks kit.
     let mut on = request(1);
-    on.by = Sender::Millwright(FactoryName::new("port"));
+    on.by = Sender::Millwright(FactoryName::new("port").unwrap());
     on.about = Some(ticket("port", 5));
     on.to = to("kit");
     let id = placed(&mut s, &on, 20);
     let through = s.message(id).unwrap().unwrap().through;
-    assert_eq!(through, ["web", "port"].map(FactoryName::new));
+    assert_eq!(
+        through,
+        ["web", "port"].map(|name| FactoryName::new(name).unwrap())
+    );
 }
 
 #[test]
@@ -133,7 +136,7 @@ fn a_note_waits_until_it_is_delivered_and_a_request_until_it_is_over() {
     let mut last = None;
     for n in 0..50_i64 {
         // From other senders, so that only the receiver's number counts.
-        let by = Sender::Millwright(FactoryName::new(format!("web-{n}")));
+        let by = Sender::Millwright(FactoryName::new(&format!("web-{n}")).unwrap());
         last = Some(placed(&mut s, &Put { by, ..note("x") }, 89_000 + n));
     }
     let full = try_put(&mut s, &note("x"), &between(&note("x")), 90_000).unwrap();

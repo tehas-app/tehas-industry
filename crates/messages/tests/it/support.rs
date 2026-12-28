@@ -9,7 +9,7 @@ use messages::{
 use tehas_ports::{ProjectName, TicketKey};
 
 pub fn factory(name: &str) -> FactoryName {
-    FactoryName::new(name)
+    FactoryName::new(name).unwrap()
 }
 
 pub fn number(n: u64) -> TicketKey {
@@ -73,7 +73,7 @@ pub fn answer(by: Sender, asking: &TicketRef) -> Put {
             request: Id(1),
             text: "it is in the next release".into(),
         },
-        ..note(by, "", "")
+        ..note(by, "web", "")
     }
 }
 

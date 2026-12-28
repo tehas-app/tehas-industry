@@ -402,6 +402,7 @@ pub use edit::{
 };
 pub use files::write_atomic;
 pub use files::{Held, Locked, clear_left, hold_folder, lock_as};
+pub use queue::login::is_name;
 use rewrite::is_unused_secret;
 pub use rewrite::{Change, Rewrite, copy, files_now, is_instance, rewrite, unused_secrets};
 use secrets::is_industry_env;
@@ -2994,17 +2995,6 @@ pub(crate) fn is_ssh_key(s: &str) -> bool {
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
-}
-
-/// A name that can be a DNS label: the project's name is its dashboard's
-/// (`<project>.<domain>`).
-pub fn is_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 63
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !s.starts_with('-')
-        && !s.ends_with('-')
 }
 
 /// A plain account name, as tehas's bootstrap.sh takes one. It goes into a

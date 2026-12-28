@@ -27,24 +27,24 @@ pub fn number(n: u64) -> TicketKey {
 
 pub fn ticket(factory: &str, n: u64) -> TicketRef {
     TicketRef {
-        factory: FactoryName::new(factory),
+        factory: FactoryName::new(factory).unwrap(),
         ticket: number(n),
     }
 }
 
 pub fn web() -> Sender {
-    Sender::Millwright(FactoryName::new("web"))
+    Sender::Millwright(FactoryName::new("web").unwrap())
 }
 
 pub fn person() -> Sender {
     Sender::Person {
         login: Login::new("some-one").unwrap(),
-        at: FactoryName::new("web"),
+        at: FactoryName::new("web").unwrap(),
     }
 }
 
 pub fn to(factory: &str) -> Receiver {
-    Receiver::Factory(FactoryName::new(factory))
+    Receiver::Factory(FactoryName::new(factory).unwrap())
 }
 
 /// web asks port for a change, for its ticket `n`.

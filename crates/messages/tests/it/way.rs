@@ -3,7 +3,7 @@
 use messages::{
     Agents, Body, DoneWhen, FactoryName, Id, Inbox, Item, Kind, Login, OnDone, Policy, Press,
     PrivateLine, Put, Receiver, Refusal, Request, RequestLimits, Rights, Sender, Sending, Side,
-    Sides, TextSum, Verdict, Visibility, Why, may_cross, may_put, way,
+    Sides, TextSum, Verdict, Visibility, Why, may_cross, may_put, reaches, way,
 };
 
 use std::sync::LazyLock;
@@ -396,6 +396,42 @@ fn a_persons_message_needs_their_own_press() {
     assert_eq!(other.way(&LOOSEST), Verdict::Refuse(Refusal::NotTaken));
     other.press = None;
     assert_eq!(other.way(&LOOSEST), Verdict::Refuse(Refusal::NotTaken));
+}
+
+/// `some-one[bot]` is an app, and `some-one` a person.
+#[test]
+fn an_app_has_nothing_of_the_person_of_its_name() {
+    let app = || Login::new("some-one[bot]").unwrap();
+    let no = Verdict::Refuse(Refusal::NotTaken);
+    let by_app = Sender::Person {
+        login: app(),
+        at: factory("web"),
+    };
+    for put in [
+        asks(person()).put,
+        note(person(), "port", "x"),
+        answer(person(), &ticket("web", 1)),
+    ] {
+        // It presses for what the person put, or puts it itself.
+        let mut pressed = case(put.clone());
+        assert_eq!(pressed.way(&LOOSEST), Verdict::Take, "{put:?}");
+        pressed.press.as_mut().unwrap().by = app();
+        assert_eq!(pressed.way(&LOOSEST), no, "{put:?}");
+        let mut own = case(Put {
+            by: by_app.clone(),
+            ..put
+        });
+        assert_eq!(reaches(&own.sending()).said(), &Err(Refusal::NotTaken));
+        assert_eq!(own.way(&LOOSEST), no);
+        own.press.as_mut().unwrap().by = app();
+        assert_eq!(own.way(&LOOSEST), no);
+    }
+    // Nor does its press let an agent's request go.
+    let mut agents = case(asks(Sender::Millwright(factory("web"))).put);
+    assert_eq!(agents.way(&STRICTEST), Verdict::Take);
+    agents.press.as_mut().unwrap().by = app();
+    let ask = Verdict::AskPerson(Why::AgentsAsk);
+    assert_eq!(agents.way(&STRICTEST), ask);
 }
 
 #[test]

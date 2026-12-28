@@ -86,7 +86,7 @@ macro_rules! simple {
 }
 
 simple!(
-    factory: FactoryName as String, |f: &FactoryName| f.as_str().to_owned(), |t: String| Some(FactoryName::new(t));
+    factory: FactoryName as String, |f: &FactoryName| f.as_str().to_owned(), |t: String| FactoryName::new(&t);
     login: Login as String, |l: &Login| l.as_str().to_owned(), |t: String| Login::new(&t);
     message: Id as u64, |i: &Id| i.0, |n| Some(Id(n));
     write: WriteNo as i64, |n: &WriteNo| n.0, |n| Some(WriteNo(n));
@@ -124,6 +124,7 @@ or_none!(
 
 mod factories {
     use super::*;
+    use serde::de::Error as _;
     use serde::{Deserializer, Serializer};
 
     /// The names, in their order.
@@ -136,7 +137,9 @@ mod factories {
 
         pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<FactoryName>, D::Error> {
             let names = Vec::<String>::deserialize(d)?;
-            Ok(names.into_iter().map(FactoryName::new).collect())
+            let names = names.iter().map(|name| FactoryName::new(name));
+            let names: Option<Vec<FactoryName>> = names.collect();
+            names.ok_or_else(|| D::Error::custom("no factory"))
         }
     }
 }

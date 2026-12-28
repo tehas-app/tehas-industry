@@ -251,6 +251,9 @@ fn taken(a: &Sending, rights: bool) -> Result<(), Refusal> {
         a.inbox
             .is_some_and(|i| i.from.contains(from) && i.kinds.contains(&kind))
     };
+    if matches!(&a.put.by, Sender::Person { login, .. } if login.is_app()) {
+        return Err(Refusal::NotTaken);
+    }
     let allowed = match (&a.put.body, &a.put.to) {
         (Body::Note { .. }, Receiver::Factory(to)) => match &a.put.by {
             Sender::Operator | Sender::Industry | Sender::ProgramManager => true,
@@ -415,9 +418,9 @@ fn covers(press: &Press, a: &Sending) -> bool {
 }
 
 /// Whether the person who pressed may let this message go. For a person's own
-/// message it is that person.
+/// message it is that person. An app's press is none.
 fn has_rights(a: &Sending) -> bool {
-    let Some(press) = a.press else {
+    let Some(press) = a.press.filter(|p| !p.by.is_app()) else {
         return false;
     };
     let person = match &a.put.by {

@@ -27,7 +27,7 @@ fn seen(from: Option<Visibility>, to: Option<Visibility>) -> Sides {
 
 /// Whatever is true of port, by its settings and by its repository.
 fn receivers() -> Vec<(Option<Inbox>, Option<Visibility>, bool)> {
-    let web = vec![FactoryName::new("web")];
+    let web = vec![FactoryName::new("web").unwrap()];
     let takes = |from: &[FactoryName], kinds: &[Kind]| {
         Some(Inbox {
             from: from.to_vec(),
@@ -62,7 +62,7 @@ fn pasts() -> Vec<(File, Store)> {
     };
     let (empty, mut full, mut asked, mut said_no) = (new(), new(), new(), new());
     for n in 0..50_i64 {
-        let by = Sender::Millwright(FactoryName::new(format!("web-{n}")));
+        let by = Sender::Millwright(FactoryName::new(&format!("web-{n}")).unwrap());
         placed(&mut full.1, &Put { by, ..note("x") }, n);
     }
     for n in 0..10 {
@@ -119,7 +119,8 @@ fn a_factory_that_may_not_be_reached_says_one_thing() {
                         sum: &sum,
                     });
                     let lists = inbox.as_ref().is_some_and(|i| {
-                        i.from == [FactoryName::new("web")] && i.kinds.contains(&put.kind())
+                        i.from == [FactoryName::new("web").unwrap()]
+                            && i.kinds.contains(&put.kind())
                     });
                     // Only a request can go where the one side was not read:
                     // a person looks at it first.
@@ -147,7 +148,7 @@ fn a_factory_that_may_not_be_reached_says_one_thing() {
 #[test]
 fn a_factory_that_is_not_there_says_the_same() {
     let nobody = Put {
-        to: Receiver::Factory(FactoryName::new("nobody")),
+        to: Receiver::Factory(FactoryName::new("nobody").unwrap()),
         about: Some(ticket("web", 1)),
         by: web(),
         ..request(1)
@@ -185,14 +186,17 @@ fn what_was_said_counts_for_its_own_message() {
     other_repository.from.project = None;
     for (put, between) in [
         (
-            sender(Sender::ProjectManager(FactoryName::new("web"))),
+            sender(Sender::ProjectManager(FactoryName::new("web").unwrap())),
             sides(),
         ),
-        (sender(Sender::Millwright(FactoryName::new("kit"))), sides()),
+        (
+            sender(Sender::Millwright(FactoryName::new("kit").unwrap())),
+            sides(),
+        ),
         (sender(crate::support::person()), sides()),
         (
             Put {
-                to: Receiver::Factory(FactoryName::new("kit")),
+                to: Receiver::Factory(FactoryName::new("kit").unwrap()),
                 ..asked.clone()
             },
             sides(),
