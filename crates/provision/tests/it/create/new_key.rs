@@ -613,7 +613,7 @@ fn a_kill_between_any_two_steps_leaves_a_whole_key_and_the_next_run_stops_at_the
     let calls = whole.port.calls();
     let of = |op: MachineOp, upto: usize| calls[..upto].iter().filter(|c| c.op() == op).count();
     let (mut stopped, mut mixed) = (0, 0);
-    for at in 0..calls.len() {
+    for (at, call) in calls.iter().enumerate() {
         let (fake, s) = holding(&d, "v2.2.0", &KEYS);
         for op in [MachineOp::Exec, MachineOp::Put, MachineOp::Push] {
             fake.port
@@ -623,7 +623,7 @@ fn a_kill_between_any_two_steps_leaves_a_whole_key_and_the_next_run_stops_at_the
         // Nothing is begun once the time after an interrupt is over.
         fake.gone.set(provision::AFTER_INTERRUPT);
         let (done, _) = replace_cut(&fake, &d, &s, at);
-        let context = format!("killed before {}: {done:?}", told(&calls[at]));
+        let context = format!("killed before {}: {done:?}", told(call));
         let held = keys_held(&fake);
         let mut now: Vec<&str> = Vec::new();
         for (n, key) in &held {
