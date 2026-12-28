@@ -10,7 +10,9 @@ use std::sync::Arc;
 use factory_api::{History, Status};
 use millwright::Said;
 use millwright::facts::{APPROVE, NEEDS_PERSON};
-use millwright::{Chain, Listed, Park, ParkReads, ReadFound, Sites, SweepReads, part_line};
+use millwright::{
+    Chain, Listed, NotRead, Park, ParkReads, ReadFound, Sites, SweepReads, part_line,
+};
 use tehas_ports::fake::{BoardOp, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     AccountKind, Act, Actor, At, BlockerState, BoardAsk, ChangeState, Depth, Happened, Item,
@@ -186,6 +188,8 @@ struct Reads {
     rt: tokio::runtime::Runtime,
     history: String,
     asked: std::cell::RefCell<Vec<&'static str>>,
+    /// The host's section that breaks off after its lines.
+    cut: &'static str,
 }
 
 impl Reads {
@@ -195,11 +199,20 @@ impl Reads {
             rt: millwright::site_runtime().unwrap(),
             history: serde_json::json!({"api": 1, "runs": history}).to_string(),
             asked: std::cell::RefCell::new(Vec::new()),
+            cut: "",
         }
     }
 
     fn ask(&self, what: &'static str) {
         self.asked.borrow_mut().push(what);
+    }
+
+    /// How the host's section `what` ends: `code`, or broken off.
+    fn end(&self, what: &str, code: u8) -> Result<u8, NotRead> {
+        if self.cut == what {
+            return Err(NotRead::NoAnswer("stopped".into()));
+        }
+        Ok(code)
     }
 
     /// The sweep's exit code, and its lines as given out joined by `|`,
@@ -222,7 +235,7 @@ impl Reads {
 }
 
 impl SweepReads for Reads {
-    fn status(&self) -> Result<Status, String> {
+    fn status(&self) -> Result<Status, NotRead> {
         self.ask("status");
         let mut status: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../vendor/tehas/api/status.quiet.json"
@@ -233,7 +246,7 @@ impl SweepReads for Reads {
         for (k, v) in changed.as_object().unwrap() {
             status[k] = v.clone();
         }
-        Status::parse(&status.to_string()).map_err(|e| e.to_string())
+        Status::parse(&status.to_string()).map_err(|e| NotRead::Malformed(e.to_string()))
     }
 
     fn dispatch_log(&self) -> String {
@@ -241,21 +254,23 @@ impl SweepReads for Reads {
         "2026-01-01T10:00:00Z skip #4: a planning session is open on it\n".into()
     }
 
-    fn queued(&self, held: &[String]) -> Result<usize, String> {
+    fn queued(&self, held: &[String]) -> Result<usize, NotRead> {
         self.ask("queued");
         self.rt
             .block_on(millwright::queued(&self.site, &Said::default(), held))
+            .map_err(NotRead::NoAnswer)
     }
 
-    fn stopped(&self) -> Result<Vec<String>, String> {
+    fn stopped(&self) -> Result<Vec<String>, NotRead> {
         self.ask("stopped");
         self.rt
             .block_on(millwright::stops(&self.site, &Said::default()))
+            .map_err(NotRead::NoAnswer)
     }
 
-    fn history(&self) -> Result<History, String> {
+    fn history(&self) -> Result<History, NotRead> {
         self.ask("history");
-        History::parse(&self.history).map_err(|e| e.to_string())
+        History::parse(&self.history).map_err(|e| NotRead::Malformed(e.to_string()))
     }
 
     fn disk(&self) -> String {
@@ -435,37 +450,38 @@ impl ParkReads for Reads {
         "fs /home/tehas 1024 9216 /\n".into()
     }
 
-    fn runs(&self, n: u64) -> Result<History, String> {
+    fn runs(&self, n: u64) -> Result<History, NotRead> {
         assert_eq!(n, 12);
         self.ask("runs");
-        History::parse(&self.history).map_err(|e| e.to_string())
+        History::parse(&self.history).map_err(|e| NotRead::Malformed(e.to_string()))
     }
 
-    fn park(&self, n: u64, end: Option<At>) -> Result<Park, String> {
+    fn park(&self, n: u64, end: Option<At>) -> Result<Park, NotRead> {
         self.ask("park");
         self.rt
             .block_on(millwright::park(&self.site, &Said::default(), n, end))
+            .map_err(NotRead::NoAnswer)
     }
 
-    fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8 {
+    fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> Result<u8, NotRead> {
         self.ask("failing");
         out(&format!("run /home/tehas/tehas/logs/work-{n}-2.jsonl"));
         out("      2 FAILED: test/a_test.sh: one");
-        0
+        self.end("failing", 0)
     }
 
-    fn branch(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8 {
+    fn branch(&self, n: u64, out: &mut dyn FnMut(&str)) -> Result<u8, NotRead> {
         self.ask("branch");
         out(&format!("feature/issue-{n}-fix"));
         // The branch's exit is not the verb's.
-        1
+        self.end("branch", 1)
     }
 
-    fn uncommitted(&self, _: u64, out: &mut dyn FnMut(&str)) -> u8 {
+    fn uncommitted(&self, _: u64, out: &mut dyn FnMut(&str)) -> Result<u8, NotRead> {
         self.ask("uncommitted");
         out("none");
         // A code no other section gives: the verb's exit is this one's.
-        3
+        self.end("uncommitted", 3)
     }
 }
 
@@ -547,6 +563,28 @@ fn park_evidence_with_the_park_not_read_prints_the_host_and_exits_2() {
         *reads.asked.borrow(),
         ["disk", "runs", "park", "failing", "branch", "uncommitted"]
     );
+}
+
+/// A section of the host that broke off says so after the lines it gave, in
+/// its own place, and the verb exits 2: it is never taken for a section with
+/// nothing to show. The sections after it are read all the same.
+#[test]
+fn park_evidence_says_which_section_of_the_host_broke_off() {
+    let w = parked();
+    for (cut, line, next) in [
+        ("failing", "      2 FAILED: test/a_test.sh: one", "branch"),
+        ("branch", "feature/issue-12-fix", "uncommitted"),
+        ("uncommitted", "none", ""),
+    ] {
+        let mut reads = Reads::new(site(&w), parked_runs());
+        reads.cut = cut;
+        let (code, said) = reads.park_evidence();
+        let broke = format!("{cut}>{line}|{cut}>NOT READ TO THE END: stopped");
+        assert!(said.contains(&broke), "{said}");
+        assert_eq!(said.matches("NOT READ").count(), 1, "{said}");
+        assert!(said.contains(&format!("{next}>")), "{said}");
+        assert_eq!(code, 2, "{cut}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

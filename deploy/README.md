@@ -274,8 +274,7 @@ came which it did not know as the proxy's. The line gives the program's words,
 and a few of the names that were asked for. Such a request came without Caddy, or
 while Caddy and the program did not have one word, as during `workshop create`:
 the program cannot tell the two apart. `doctor` says so when it could not read
-the program's log. Until the program has the people's address nothing writes
-this down, and `doctor` does not say it.
+the program's log.
 
 ### Obeya and the annexes at Caddy's door
 
@@ -2731,26 +2730,26 @@ sudo incus exec workshop -- sh -c 'set -eu; cd -- "$1"; any=; for f in industry-
 ### Where the Interface's program answers people
 
 The Interface's program answers people at `[workshop] listen`, in the workshop's
-container. The first `workshop create` of this release hands it that address, or
-the next one when that was cut before the workshop had its sockets. Until then
-`industry init` and `annex apply` write Caddy's names of before, also where a
-run that was cut had changed them. Caddy may start twice in that run: early,
-with the names it has and the word it shares with the workshop, and right before
-the workshop stops, with the names that go with the program. From this last
-start until the workshop has stopped, everyone shares the sign-ins of one
-address, and where the answer `names` and `[workshop] url` have different
-suffixes the pages under `names` read 404. The annexes and the senders get no
-answer from that start until the workshop runs again. A run that ends in between
-leaves it so, and `sudo industry doctor` says it. The next run gives Caddy the
-names of before first, so that they are heard again where the workshop still
-runs, until it comes to the same place.
+container. systemd holds that address and hands the workshop its sockets.
+`industry workshop create` writes the units for it. A workshop that is not
+handed its sockets answers nobody: it ends with 78, systemd starts it again
+every 30 seconds, and its log says `systemd handed no socket: this workshop
+answers nobody. On industry's host run: sudo industry workshop create`. That
+command puts it right, and `sudo industry doctor` names it too. Chats, the queue
+and the store are not touched meanwhile.
+
+A `workshop create` that finds a workshop without its sockets, one of an older
+release or one that a run left on the way, stops it before anything else and says
+that nobody is answered until the command has gone through. When it ends before
+that, run it again.
 
 On the way back to an older release, `industry upgrade` also takes the program
 out of the container and lets go of the people's address, as an older release
 does not know how to take over an address that is held ("The workshop on the way
-back to 2.2" says how long people are refused). A `workshop create` that gives
-the address back to the workshop lets people's requests wait while it runs, and
-those that still wait at its end are refused: load the page again.
+back to 2.2" says how long people are refused). From then on nobody is answered
+until the older release's `workshop create` has put that release's workshop in
+place, and a boot does not change that: when that run ends early, run `sudo
+industry workshop create`.
 
 ### Skills from other repositories
 

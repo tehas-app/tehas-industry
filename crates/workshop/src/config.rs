@@ -3,7 +3,6 @@
 //! missing or malformed is refused here (AGENTS rule 2).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 
 use settings::env_value;
@@ -96,19 +95,6 @@ pub fn factory_config(
         backlog: set("MW_BACKLOG"),
         components: set("MW_COMPONENTS"),
     })
-}
-
-/// Where a command on this machine reaches a server listening on `listen`.
-pub fn loopback(listen: SocketAddr) -> SocketAddr {
-    match listen.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => {
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), listen.port())
-        }
-        IpAddr::V6(ip) if ip.is_unspecified() => {
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), listen.port())
-        }
-        _ => listen,
-    }
 }
 
 /// A secret from its file: readable by its owner only, and not empty.

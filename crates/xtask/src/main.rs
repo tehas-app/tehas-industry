@@ -10,6 +10,14 @@
 //! `check --branch --again` for a commit pull on a pull request into
 //! industry's v22_riphub, refuses one anywhere else, and runs the plain
 //! check for a tag.
+//! `cargo xtask tehas trial main` takes them, unsigned, from the head of
+//! tehas's main, its PIN naming the newest release tag that head reaches,
+//! and `cargo xtask tehas trial prerelease` from tehas's newest
+//! prerelease tag ahead of the pin, if there is one, signed and checked as
+//! a pull is, with the adapter and front pins of that tag. Both are for the
+//! scheduled job `factory-ahead`, which runs industry's tests against the
+//! factory ahead of the pin and never commits the folder: a trial of main
+//! names a branch every check refuses (tehas-app/tehas-industry#3459).
 //! `cargo xtask tehas kit <checkout> [<commit>]` takes the front-end kit
 //! from the committed files of a local tehas checkout, at its HEAD or at
 //! the commit named, until a tag ships it; the check fails while it does.
@@ -109,6 +117,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas check
        cargo xtask tehas check --branch [--again]
        cargo xtask tehas check --base <branch the pull request goes into>
+       cargo xtask tehas trial main|prerelease
        cargo xtask tehas kit <tehas checkout> [<commit>]
        cargo xtask tehas front <tag>
        cargo xtask tehas adapter <tag>
@@ -137,6 +146,8 @@ fn main() -> ExitCode {
         ["tehas", "check", "--branch"] => check_branch(false),
         ["tehas", "check", "--branch", "--again"] => check_branch(true),
         ["tehas", "check", "--base", base] => check_for(base),
+        ["tehas", "trial", "main"] => trial_main(),
+        ["tehas", "trial", "prerelease"] => trial_prerelease(),
         ["tehas", "front", tag] => front_to_vendor(tag),
         ["tehas", "adapter", tag] => adapter_to_pin(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
@@ -247,6 +258,35 @@ fn commit_to_vendor(commit: &str, key: Option<&str>) -> Result<(), String> {
         xtask::TEHAS_BRANCH
     );
     Ok(())
+}
+
+fn trial_main() -> Result<(), String> {
+    let trial = xtask::pull_trial_head(&trusted_key(None)?)?;
+    xtask::write_trial(&root(), &trial)?;
+    println!(
+        "{VENDOR}: {} files from tehas's {} at {}, past {}, unsigned, A TRIAL: never commit it",
+        trial.files.len(),
+        xtask::TRIAL_BRANCH,
+        trial.manifest.commit,
+        trial.reached
+    );
+    Ok(())
+}
+
+/// A trial of the newest prerelease ahead of the pin moves what a pin to it
+/// moves: the folder, then the adapter pin and the front pin, each from
+/// that signed release. With none ahead, it says so and moves nothing.
+fn trial_prerelease() -> Result<(), String> {
+    let at = root().join(VENDOR).join(xtask::PIN);
+    let pinned = std::fs::read_to_string(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+    let pinned = pinned.trim();
+    let Some(tag) = xtask::tehas_newest_prerelease(pinned)? else {
+        println!("{VENDOR}: no prerelease ahead of {pinned}");
+        return Ok(());
+    };
+    pull_to_vendor(&tag, None)?;
+    adapter_to_pin(&tag)?;
+    front_to_vendor(&tag)
 }
 
 fn front_to_vendor(tag: &str) -> Result<(), String> {

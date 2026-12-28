@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use crate::file_issue::{NoSite, Places};
 use port_site::callers::{FILE_ISSUE, MILLWRIGHT};
 use port_site::pass::{Handles, blocking};
 use port_site::sites::Sites;
@@ -80,9 +81,9 @@ impl Operator {
     }
 }
 
-impl crate::file_issue::Places for Operator {
-    fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
-        Operator::site(self, repo)
+impl Places for Operator {
+    fn site(&self, repo: &str) -> Result<Arc<dyn Site>, NoSite> {
+        Operator::site(self, repo).map_err(NoSite)
     }
 
     fn caller(&self) -> Caller {

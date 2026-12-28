@@ -475,8 +475,7 @@ async fn status_of(r: &Rig, host: Option<&str>, path: &str, with: &[(&str, &str)
 
 /// A person has of a public repository what nobody signed in has, whatever the
 /// code host says of them, at the first try as at each after it. Its chat, a
-/// ticket's data and their streams ask for the person's own right. The chat's
-/// queue is not among the pages here: this host's own millwright reads it.
+/// ticket's data and their streams ask for the person's own right.
 #[tokio::test]
 async fn a_public_repository_is_shown_to_a_person_as_to_nobody() {
     let away = Outcome::Unavailable {
@@ -526,6 +525,7 @@ async fn a_public_repository_is_shown_to_a_person_as_to_nobody() {
                             (CHAT, "/api/acme-web/lines", 401, page),
                             (CHAT, "/api/acme-web/events?viewer=w1", 401, page),
                             (CHAT, "/api/acme-web/waits", 401, page),
+                            (CHAT, "/api/acme-web/queue", 401, page),
                         ] {
                             let got = [
                                 status_of(&r, Some(host), path, &[]).await,

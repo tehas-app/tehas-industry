@@ -12,8 +12,9 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use gateway::records::{Gap, Health, Key, Record, Span, Tokens, Total, span_at};
-use serde::{Deserialize, Serialize};
+use gateway::live::{self, LiveFile};
+use gateway::records::{Gap, Key, Record, Span, Tokens, Total, span_at};
+use serde::Serialize;
 pub use wire::{
     Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON, SecondsRow,
     UsageSeconds as Seconds,
@@ -655,20 +656,6 @@ pub struct Live {
 /// seconds, so this is several missed writes, not a slow one.
 const LIVE_MAX_AGE_SECONDS: i64 = 30;
 
-#[derive(Deserialize)]
-struct LiveFile {
-    at: DateTime<Utc>,
-    in_flight: Vec<LiveRow>,
-    /// Default: the file an older gateway left, until the new one writes
-    /// after an upgrade, has none.
-    #[serde(default)]
-    seconds: Option<FileSeconds>,
-    /// How the gateway's records writer is doing, in the gateway's own
-    /// type. Default, as `seconds`.
-    #[serde(default)]
-    records: Option<Health>,
-}
-
 /// Whether `gap` reaches into the period from `start`. One whose end does
 /// not read is doubt, and reaches it.
 fn overlaps(gap: &Gap, start: DateTime<Utc>) -> bool {
@@ -719,9 +706,7 @@ pub fn records_trusted(
     let missing = gaps.is_none();
     let gaps = gaps.unwrap_or_default();
     let parsed = text
-        .map(|text| {
-            serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))
-        })
+        .map(|text| live::read(text).map_err(|e| format!("{}: {e}", path.display())))
         .transpose();
     let file = parsed.as_ref().ok().and_then(Option::as_ref);
     if let Some(file) = file {
@@ -916,35 +901,18 @@ fn utc_of(stamp: &str) -> Option<DateTime<Utc>> {
         .map(|t| t.with_timezone(&Utc))
 }
 
-#[derive(Deserialize)]
-struct FileSeconds {
-    end: DateTime<Utc>,
-    rows: Vec<FileSecondsRow>,
-}
-
-#[derive(Deserialize)]
-struct FileSecondsRow {
-    caller: String,
-    #[serde(default)]
-    project: Option<String>,
-    pool: String,
-    #[serde(default)]
-    model: Option<String>,
-    tokens: Vec<u64>,
-}
-
 /// The line of `live --json` for `text`, what `live.json` holds, at `now`.
 /// A row of the wrong length is a gateway that does not agree, so the whole
 /// is not known rather than drawn wrong.
 pub fn live_line(text: Option<&str>, now: DateTime<Utc>) -> LiveLine {
-    let file = text.and_then(|t| serde_json::from_str::<LiveFile>(t).ok());
+    let file = text.and_then(|t| live::read(t).ok());
     let live_at = file.as_ref().map(|f| stamp(f.at));
     let seconds = file
         .filter(|f| (now - f.at).abs() <= TimeDelta::seconds(LIVE_MAX_AGE_SECONDS))
         .and_then(|f| f.seconds)
         .filter(|s| s.rows.iter().all(|r| r.tokens.len() == LIVE_SECONDS))
         .map(|s| Seconds {
-            end: stamp(s.end),
+            end: s.end,
             rows: s
                 .rows
                 .into_iter()
@@ -954,7 +922,7 @@ pub fn live_line(text: Option<&str>, now: DateTime<Utc>) -> LiveLine {
                         factory,
                         person,
                         pool: r.pool,
-                        model: model_name(r.model.as_deref()),
+                        model: model_name(Some(&r.model)),
                         tokens: r.tokens,
                     }
                 })
@@ -968,17 +936,6 @@ pub fn live_line(text: Option<&str>, now: DateTime<Utc>) -> LiveLine {
     }
 }
 
-#[derive(Deserialize)]
-struct LiveRow {
-    caller: String,
-    #[serde(default)]
-    project: Option<String>,
-    pool: String,
-    #[serde(default)]
-    model: Option<String>,
-    requests: u64,
-}
-
 /// What `live.json` says at `now`, of every caller it names. The gate decides
 /// here whether it is too old to show, in its own frame, so the page cannot
 /// flicker with its poll. The age is measured both ways: a stamp far ahead of
@@ -989,7 +946,7 @@ struct LiveRow {
 /// gate scopes to the factory the request named is the *totals* it answers
 /// with, which is the setting the request is about (`usage_db::answer_at`).
 pub fn read_live(text: Option<&str>, now: DateTime<Utc>) -> Live {
-    let Some(file) = text.and_then(|t| serde_json::from_str::<LiveFile>(t).ok()) else {
+    let Some(file) = text.and_then(|t| live::read(t).ok()) else {
         return Live {
             at: None,
             in_flight: None,
@@ -1007,7 +964,7 @@ pub fn read_live(text: Option<&str>, now: DateTime<Utc>) -> Live {
                         factory,
                         person,
                         pool: r.pool,
-                        model: model_name(r.model.as_deref()),
+                        model: model_name(Some(&r.model)),
                         requests: r.requests,
                     }
                 })

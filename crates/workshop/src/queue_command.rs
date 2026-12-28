@@ -1,15 +1,11 @@
 //! `industry-workshop queue`: how millwright reads and moves a factory's
 //! queue. It asks the workshop on this machine, by the socket for that
-//! factory's sessions where there is one ([`workshop::mill_path`]).
-//!
-//! Where there is none it asks the people's address, as before the socket.
-//! Only a socket that is not there leads there: one that refuses, or does
-//! not answer, is an error that is said. Where the Interface's program has the
-//! people's address the socket is there, so this second way is not taken.
+//! factory's sessions ([`workshop::mill_path`]), and has no other way: one that
+//! is not there, refuses, or does not answer is an error that is said. At the
+//! people's address another program could have the free port.
 
 use std::fmt;
 use std::io;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -19,10 +15,8 @@ use hyper::header::{CONTENT_TYPE, HOST};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::UnixStream;
 
-/// Where the people's address is said, which serve puts in pi's environment.
-pub const LISTEN_ENV: &str = "INDUSTRY_WORKSHOP_LISTEN";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const ANSWER_MAX: usize = 4 << 20;
 
@@ -32,16 +26,7 @@ type Failed = (u8, String);
 /// Asks, prints the answer or says why there is none, and gives back the exit
 /// code.
 pub async fn command(factory: &str, m: Option<queue::Move>) -> u8 {
-    let listen = std::env::var(LISTEN_ENV).ok();
-    match ask(
-        &workshop::mill_path(factory),
-        listen.as_deref(),
-        factory,
-        m,
-        TIMEOUT,
-    )
-    .await
-    {
+    match ask(&workshop::mill_path(factory), factory, m, TIMEOUT).await {
         Ok(answer) => {
             println!("{answer}");
             0
@@ -54,11 +39,9 @@ pub async fn command(factory: &str, m: Option<queue::Move>) -> u8 {
 }
 
 /// The queue of `factory`, after the move `m` when there is one: asked on
-/// the socket `mill`, or at `listen` where there is no such socket, and
-/// answered whole `within` that time.
+/// the socket `mill`, and answered whole `within` that time.
 async fn ask(
     mill: &Path,
-    listen: Option<&str>,
     factory: &str,
     m: Option<queue::Move>,
     within: Duration,
@@ -93,24 +76,11 @@ async fn ask(
                 })?
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let Some(addr) = listen.and_then(|a| a.parse::<SocketAddr>().ok()) else {
-                let why = format!("{at} is not there, and {LISTEN_ENV} is not an address and port");
-                return Err((78, why));
-            };
-            // The chat site answers to this name of the machine itself too.
-            let req = request("chat.localhost", &format!("/api/{factory}/queue"), body)?;
-            let at = addr.to_string();
-            let stream = tokio::time::timeout_at(limit, TcpStream::connect(addr))
-                .await
-                .map_err(late(&at))?
-                .map_err(|e| {
-                    let why = format!("industry-workshop at {at} could not be reached: {e}");
-                    (1, why)
-                })?;
-            tokio::time::timeout_at(limit, exchange(stream, req))
-                .await
-                .map_err(late(&at))?
-                .map_err(|e| (1, format!("industry-workshop at {at} {e}")))?
+            let why = format!(
+                "{at} is not there, so there is nobody to ask. On industry's host run: sudo \
+                 industry workshop create"
+            );
+            return Err((78, why));
         }
         Err(e) => {
             let user = workshop::mill_socket(factory);
@@ -207,7 +177,6 @@ mod tests {
 
     use testing::TestDir;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::net::TcpListener;
     use workshop::MillSocket;
     use workshop::web::App;
 
@@ -217,9 +186,8 @@ mod tests {
         nix::unistd::getuid().as_raw()
     }
 
-    /// A workshop at the people's address, whose queue has #9 and #10, with a
-    /// socket for the uid `agent` where there is one.
-    async fn workshop(dir: &TestDir, agent: Option<u32>) -> (Arc<App>, String) {
+    /// A workshop whose queue has #9 and #10, with a socket for the uid `agent`.
+    async fn workshop(dir: &TestDir, agent: u32) -> Arc<App> {
         let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
         let (notify, _) = tokio::sync::broadcast::channel(8);
         let tabs = vec![(FACTORY.to_owned(), Arc::new(Quiet) as _)];
@@ -234,20 +202,13 @@ mod tests {
             view.loose.insert(issue, item);
         }
         app.synced(FACTORY, view, vec![9]).await.unwrap();
-        if let Some(uid) = agent {
-            let listener = UnixListener::bind(dir.path().join("mill.sock")).unwrap();
-            let name = workshop::mill_socket(FACTORY);
-            let socket = MillSocket {
-                name,
-                listener,
-                uid,
-            };
-            tokio::spawn(workshop::serve_mill(Arc::clone(&app), socket));
-        }
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let listen = listener.local_addr().unwrap().to_string();
-        tokio::spawn(Arc::clone(&app).serve(listener));
-        (app, listen)
+        let socket = MillSocket {
+            name: workshop::mill_socket(FACTORY),
+            listener: UnixListener::bind(dir.path().join("mill.sock")).unwrap(),
+            uid: agent,
+        };
+        tokio::spawn(workshop::serve_mill(Arc::clone(&app), socket));
+        app
     }
 
     struct Quiet;
@@ -256,13 +217,8 @@ mod tests {
     }
 
     /// [`super::ask`] with the command's own limit.
-    async fn ask(
-        mill: &Path,
-        listen: Option<&str>,
-        factory: &str,
-        m: Option<queue::Move>,
-    ) -> Result<String, Failed> {
-        super::ask(mill, listen, factory, m, TIMEOUT).await
+    async fn ask(mill: &Path, factory: &str, m: Option<queue::Move>) -> Result<String, Failed> {
+        super::ask(mill, factory, m, TIMEOUT).await
     }
 
     /// Each factory's queue is asked for on that factory's own socket.
@@ -300,62 +256,45 @@ mod tests {
         Some(serde_json::from_str(&text).unwrap())
     }
 
-    /// The socket when it is there, with no people's address to fall back
-    /// on, and the people's address when it is not: each a read, a move and
-    /// a refused move.
+    /// A read, a move and a refused move on the socket.
     #[tokio::test]
-    async fn it_asks_on_the_socket_or_where_there_is_none_at_the_people_s_address() {
-        for agent in [Some(own_uid()), None] {
-            let dir = TestDir::new("queue-command");
-            let (_app, listen) = workshop(&dir, agent).await;
-            let mill = dir.path().join("mill.sock");
-            let listen = agent.is_none().then_some(listen.as_str());
-            let read = ask(&mill, listen, FACTORY, None).await.unwrap();
-            let read: serde_json::Value = serde_json::from_str(&read).unwrap();
-            assert_eq!(read["next"], serde_json::json!([9]));
-            let moved = ask(&mill, listen, FACTORY, pin(10)).await.unwrap();
-            let moved: serde_json::Value = serde_json::from_str(&moved).unwrap();
-            assert_eq!(
-                moved["order"]["priority"],
-                serde_json::json!([{"issue": 10}])
-            );
-            let (code, why) = ask(&mill, listen, FACTORY, pin(77)).await.unwrap_err();
-            assert_eq!(code, 1);
-            assert!(why.contains("77"), "{why}");
-            let (code, why) = ask(&mill, listen, "other", None).await.unwrap_err();
-            assert_eq!(
-                (code, why.as_str()),
-                (1, "There is nothing here by that name.")
-            );
-        }
+    async fn it_reads_and_moves_the_queue_on_the_socket() {
+        let dir = TestDir::new("queue-command");
+        let _app = workshop(&dir, own_uid()).await;
+        let mill = dir.path().join("mill.sock");
+        let read = ask(&mill, FACTORY, None).await.unwrap();
+        let read: serde_json::Value = serde_json::from_str(&read).unwrap();
+        assert_eq!(read["next"], serde_json::json!([9]));
+        let moved = ask(&mill, FACTORY, pin(10)).await.unwrap();
+        let moved: serde_json::Value = serde_json::from_str(&moved).unwrap();
+        assert_eq!(
+            moved["order"]["priority"],
+            serde_json::json!([{"issue": 10}])
+        );
+        let (code, why) = ask(&mill, FACTORY, pin(77)).await.unwrap_err();
+        assert_eq!(code, 1);
+        assert!(why.contains("77"), "{why}");
+        let (code, why) = ask(&mill, "other", None).await.unwrap_err();
+        assert_eq!(
+            (code, why.as_str()),
+            (1, "There is nothing here by that name.")
+        );
     }
 
-    /// A socket that is there and refuses, or that nobody listens on, is said
-    /// and ends it: the people's address is not asked, though it is given and
-    /// here would answer.
+    /// A socket that is there and refuses, or that nobody listens on, is said.
     #[tokio::test]
-    async fn a_socket_that_does_not_answer_is_not_gone_round() {
-        // It answers as before the socket, so asking it would succeed.
-        let open = TestDir::new("queue-open");
-        let (_open, listen) = workshop(&open, None).await;
-        assert!(
-            ask(&open.path().join("mill.sock"), Some(&listen), FACTORY, None)
-                .await
-                .is_ok()
-        );
-
+    async fn a_socket_that_does_not_answer_is_an_error() {
         let dir = TestDir::new("queue-refused");
-        let agent = Some(own_uid() + 1);
-        let (_app, _) = workshop(&dir, agent).await;
+        let _app = workshop(&dir, own_uid() + 1).await;
         let mill = dir.path().join("mill.sock");
-        let (code, why) = ask(&mill, Some(&listen), FACTORY, None).await.unwrap_err();
+        let (code, why) = ask(&mill, FACTORY, None).await.unwrap_err();
         assert_eq!(code, 1);
         assert!(why.contains("with no answer"), "{why}");
         assert!(why.contains(&workshop::mill_socket(FACTORY)), "{why}");
 
         let left = dir.path().join("left.sock");
         drop(UnixListener::bind(&left).unwrap());
-        let (code, why) = ask(&left, Some(&listen), FACTORY, None).await.unwrap_err();
+        let (code, why) = ask(&left, FACTORY, None).await.unwrap_err();
         assert_eq!(code, 1);
         assert!(why.contains("could not be reached"), "{why}");
     }
@@ -369,12 +308,11 @@ mod tests {
             return;
         }
         let dir = TestDir::new("queue-closed");
-        let (_app, listen) = workshop(&dir, None).await;
+        let _app = workshop(&dir, own_uid()).await;
         let mill = dir.path().join("mill.sock");
-        assert!(ask(&mill, Some(&listen), FACTORY, None).await.is_ok());
-        let _listener = UnixListener::bind(&mill).unwrap();
+        assert!(ask(&mill, FACTORY, None).await.is_ok());
         std::fs::set_permissions(&mill, std::fs::Permissions::from_mode(0o0)).unwrap();
-        let (code, why) = ask(&mill, Some(&listen), FACTORY, None).await.unwrap_err();
+        let (code, why) = ask(&mill, FACTORY, None).await.unwrap_err();
         assert_eq!(code, 1);
         assert!(why.contains("could not be reached"), "{why}");
         assert!(why.contains("ermission denied"), "{why}");
@@ -384,8 +322,6 @@ mod tests {
     /// one whose answer begins and never ends.
     #[tokio::test]
     async fn a_socket_that_never_answers_is_an_error_in_time() {
-        let dir = TestDir::new("queue-open");
-        let (_app, listen) = workshop(&dir, None).await;
         let silent = TestDir::new("queue-silent");
         let nobody = silent.path().join("mill.sock");
         let _listener = UnixListener::bind(&nobody).unwrap();
@@ -393,7 +329,7 @@ mod tests {
         let begun = b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{".to_vec();
         for mill in [nobody, answers(&slow, begun, true)] {
             let within = Duration::from_millis(300);
-            let asked = super::ask(&mill, Some(&listen), FACTORY, None, within);
+            let asked = super::ask(&mill, FACTORY, None, within);
             let asked = tokio::time::timeout(Duration::from_secs(10), asked).await;
             let (code, why) = asked.expect("the limit holds").unwrap_err();
             assert_eq!(code, 1);
@@ -419,23 +355,25 @@ mod tests {
         ] {
             let dir = TestDir::new("queue-broken");
             let mill = answers(&dir, answer.into_bytes(), false);
-            let (code, why) = ask(&mill, None, FACTORY, None).await.unwrap_err();
+            let (code, why) = ask(&mill, FACTORY, None).await.unwrap_err();
             assert_eq!(code, 1);
             assert!(why.contains(says), "{why}");
             assert_eq!(why.contains(&workshop::mill_socket(FACTORY)), hint, "{why}");
         }
     }
 
+    /// Where no such socket is, the command is told what makes it.
     #[tokio::test]
-    async fn with_neither_it_names_both() {
+    async fn without_its_socket_it_names_it_and_ends_with_78() {
         let none = Path::new("/no-such-folder/mill.sock");
-        for listen in [None, Some("not an address")] {
-            let (code, why) = ask(none, listen, FACTORY, None).await.unwrap_err();
+        for m in [None, pin(9)] {
+            let (code, why) = ask(none, FACTORY, m).await.unwrap_err();
             assert_eq!(code, 78);
             assert!(
-                why.contains("mill.sock") && why.contains(LISTEN_ENV),
+                why.contains("/no-such-folder/mill.sock is not there"),
                 "{why}"
             );
+            assert!(why.contains("sudo industry workshop create"), "{why}");
         }
     }
 }
