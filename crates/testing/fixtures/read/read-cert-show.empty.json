@@ -1,0 +1,13 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "There may be no certificate yet. The schema: new, nothing was written yet and there is no key and no certificate.",
+  "answer": {
+    "api": 1,
+    "now": "2026-12-27T22:31:00Z",
+    "state": {
+      "word": "new"
+    }
+  }
+}

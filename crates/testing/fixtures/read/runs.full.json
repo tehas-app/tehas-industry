@@ -1,0 +1,83 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "The list is `runs`, not `sessions`. Everything inside a run keeps its name.",
+  "answer": {
+    "api": 1,
+    "days": 36500,
+    "leftOut": 1,
+    "next": "plan-3-1792485847",
+    "stale": true,
+    "runs": [
+      {
+        "attempt": 1,
+        "ended": "2026-10-20T08:47:07Z",
+        "how": "approved",
+        "id": "work-1-1792485967",
+        "issue": 1,
+        "issueUrl": "https://fake.test/a/b/b/1",
+        "kind": "work",
+        "outcome": "merged",
+        "prUrl": "https://fake.test/a/b/c/8",
+        "rukasVersion": "v0.14.0",
+        "seconds": 60,
+        "started": "2026-10-20T08:46:07Z",
+        "tehasVersion": "v0.7.31"
+      },
+      {
+        "attempt": 1,
+        "ended": "2026-10-20T08:45:07Z",
+        "how": "refine",
+        "id": "plan-3-1792485847",
+        "issue": 3,
+        "issueUrl": "https://fake.test/a/b/b/3",
+        "kind": "plan",
+        "outcome": "merged",
+        "rukasVersion": "v0.14.0",
+        "seconds": 60,
+        "started": "2026-10-20T08:44:07Z",
+        "tehasVersion": "v0.7.31"
+      }
+    ]
+  },
+  "mcp": {
+    "api": 1,
+    "days": 36500,
+    "leftOut": 1,
+    "next": "plan-3-1792485847",
+    "sessions": [
+      {
+        "attempt": 1,
+        "ended": "2026-10-20T08:47:07Z",
+        "how": "approved",
+        "id": "work-1-1792485967",
+        "issue": 1,
+        "issueUrl": "https://fake.test/a/b/b/1",
+        "kind": "work",
+        "outcome": "merged",
+        "prUrl": "https://fake.test/a/b/c/8",
+        "rukasVersion": "v0.14.0",
+        "seconds": 60,
+        "started": "2026-10-20T08:46:07Z",
+        "tehasVersion": "v0.7.31"
+      },
+      {
+        "attempt": 1,
+        "ended": "2026-10-20T08:45:07Z",
+        "how": "refine",
+        "id": "plan-3-1792485847",
+        "issue": 3,
+        "issueUrl": "https://fake.test/a/b/b/3",
+        "kind": "plan",
+        "outcome": "merged",
+        "rukasVersion": "v0.14.0",
+        "seconds": 60,
+        "started": "2026-10-20T08:44:07Z",
+        "tehasVersion": "v0.7.31"
+      }
+    ],
+    "stale": true
+  },
+  "mcpFrom": "console/mcp/tests/fixtures/golden/sessions-list.json of the same commit"
+}

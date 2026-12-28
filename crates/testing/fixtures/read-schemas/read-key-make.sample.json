@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "0a1b2c3d",
+  "name": "industry-1",
+  "rights": [
+    "status",
+    "events"
+  ],
+  "made": "2026-12-27T22:30:00Z",
+  "ends": "2027-03-27T22:30:00Z",
+  "key": "tehasr_0a1b2c3d_SAMPLE-NOT-A-KEY-SAMPLE-NOT-A-KEY-SAMPLE-NO",
+  "sameName": 0
+}

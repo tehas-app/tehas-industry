@@ -1,0 +1,17 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "The schema: cycles are left out when the factory could not read which run, and the queue counts when there is no snapshot. It never means none or zero.",
+  "answer": {
+    "api": 1,
+    "status": "warn",
+    "output": "The queue is not known.",
+    "time": "2026-12-27T22:30:00Z",
+    "stale": true,
+    "paused": false,
+    "limit": {
+      "state": "none"
+    }
+  }
+}

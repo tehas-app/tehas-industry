@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "removed": [
+    {
+      "id": "4e4e4e4e",
+      "name": "dashboard"
+    },
+    {
+      "id": "5f5f5f5f",
+      "name": "industry-1"
+    }
+  ],
+  "unreadable": true
+}

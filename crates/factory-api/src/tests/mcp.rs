@@ -18,6 +18,28 @@ fn count_reads_a_number_or_a_list_and_refuses_the_rest() {
     }
 }
 
+/// The error of a damaged count is printed, so it holds none of the value.
+#[test]
+fn a_damaged_counts_error_names_the_kind_and_quotes_nothing() {
+    let raw = format!("RAW\u{9b}31m\u{202e}\u{7f}{}", "x".repeat(100_000));
+    for (bad, says) in [
+        (json!(raw), "is a text, not a number or a list"),
+        (
+            json!({ raw.as_str(): raw }),
+            "is an object, not a number or a list",
+        ),
+        (json!(true), "is true or false, not a number or a list"),
+        (json!(-7.5), "is not a whole number"),
+    ] {
+        for field in ["queue.inLine", "queue.building", "demand.waiting"] {
+            let (of, count) = field.split_once('.').unwrap();
+            let answer = json!({"status": "pass", of: {count: bad}});
+            let read = Status::read(&answer).unwrap_err();
+            assert_eq!(read, format!("factory_status: {field} {says}"));
+        }
+    }
+}
+
 #[test]
 fn a_status_reads_its_fields() {
     let s = Status::read(&json!({
