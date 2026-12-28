@@ -229,7 +229,7 @@ fn run_once(state: &mut State, w: &World, ends: &Ends, installs_caddy: bool) -> 
         };
         let renew: &Renew<'_> = &renew;
         let went = catch_unwind(AssertUnwindSafe(|| {
-            run_renewing(ON, f, w, Some(renew), &mut |line| {
+            run_renewing(f, w, Some(renew), &mut |line| {
                 said.push(line.to_owned());
                 if matches!(ends, Ends::Killed(n) if said.len() == *n + 1) {
                     panic!("killed");
@@ -326,7 +326,7 @@ fn earlier(w: &World, names_of_now: bool) -> State {
 fn earlier_with(w: &World, out: OfNow) -> State {
     let mut state = match out {
         OfNow::Nothing => with_a_logged_word(w),
-        OfNow::TheWord | OfNow::All => after(w, &[ON]),
+        OfNow::TheWord | OfNow::All => after(w, Whole),
     };
     if out == OfNow::TheWord {
         let at = w.l.root.join("etc/caddy/Caddyfile");
@@ -346,7 +346,7 @@ fn earlier_with(w: &World, out: OfNow) -> State {
 /// Both sides go by the key that the secrets have, which is a new one, and
 /// nothing is left to do.
 fn is_done(state: &State, w: &World, what: &str) {
-    is_whole(state, ON, what);
+    is_whole(state, what);
     let key = key_now(w);
     assert_ne!(key, OLD, "{what}: the key of before");
     let shop = state.shop_key.as_deref();
@@ -784,7 +784,7 @@ fn a_run_that_cannot_write_its_secrets_says_who_can() {
     let mut state = earlier(&w, true);
     let mut said = Vec::new();
     let (done, _) = acts(&mut state, &w, None, |f| {
-        run_renewing(ON, f, &w, None, &mut |l| said.push(l.to_owned()))
+        run_renewing(f, &w, None, &mut |l| said.push(l.to_owned()))
     });
     done.unwrap();
     assert!(!has_mark(&w));

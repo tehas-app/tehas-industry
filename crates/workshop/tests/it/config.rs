@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 
-use workshop::{factory_config, loopback, reserved, secret, sender_keys};
+use workshop::{factory_config, reserved, secret, sender_keys};
 
 const INSTANCE: &str = "TEHAS_REPO=acme/acme-web
 TEHAS_ALLOWED_LABELERS=\"alice bob\"
@@ -81,22 +81,6 @@ fn factory_config_fails_closed() {
     assert!(all.contains("MW_RESERVED"), "{all}");
     assert!(all.contains("MCP"), "{all}");
     assert!(all.contains("concurrency"), "{all}");
-}
-
-#[test]
-fn loopback_for_an_unspecified_listen() {
-    assert_eq!(
-        loopback("0.0.0.0:8490".parse().unwrap()),
-        "127.0.0.1:8490".parse().unwrap()
-    );
-    assert_eq!(
-        loopback("[::]:8490".parse().unwrap()),
-        "[::1]:8490".parse().unwrap()
-    );
-    assert_eq!(
-        loopback("192.0.2.4:8490".parse().unwrap()),
-        "192.0.2.4:8490".parse().unwrap()
-    );
 }
 
 #[test]

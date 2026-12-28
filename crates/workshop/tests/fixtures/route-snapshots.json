@@ -328,7 +328,7 @@
  },
  {
   "name": "chat move queue",
-  "status": 400,
+  "status": 403,
   "headers": [
    [
     "content-type",
@@ -343,7 +343,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a queue move\",\"status\":400}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403}"
  },
  {
   "name": "chat control",
@@ -384,8 +384,8 @@
   "body": "Not found.\n"
  },
  {
-  "name": "chat queue millwright",
-  "status": 400,
+  "name": "chat queue nobody",
+  "status": 401,
   "headers": [
    [
     "content-type",
@@ -400,7 +400,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a queue move\",\"status\":400}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401}"
  },
  {
   "name": "chat post messages too big",

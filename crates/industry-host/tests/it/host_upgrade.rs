@@ -6001,36 +6001,7 @@ fn passes_bare(said: &[String]) -> bool {
     }
 }
 
-/// The host's check, `industry doctor`'s too, says that people's requests wait
-/// for nobody, which a `workshop create` that was cut off leaves.
-#[test]
-fn the_check_says_that_people_wait_for_nobody() {
-    for (code, waits) in [(0, true), (1, false)] {
-        let (_r, l, h) = host();
-        with_workshop_settings(&l);
-        containers(&h, &["workshop"]);
-        let file = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
-        h.port().answer(
-            &workshop(),
-            &provision::Who::Root,
-            &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
-            &[provision::Ran {
-                ended: provision::Ended::Exit(code),
-                stdout: Vec::new(),
-                said: String::new(),
-            }],
-        );
-        let (done, said) = said_by(&h, &l, "v9.0.0");
-        done.unwrap();
-        let says = said
-            .iter()
-            .any(|l| l.contains("requests wait: ") && l.contains("sudo industry workshop create"));
-        assert_eq!(says, waits, "{said:#?}");
-        assert_eq!(passes_bare(&said), !waits, "{said:#?}");
-    }
-}
-
-/// The same check says that Caddy sends the annexes to a port that the workshop
+/// The host's check, `industry doctor`'s too, says that Caddy sends the annexes to a port that the workshop
 /// was not handed yet, and only then.
 #[test]
 fn the_check_says_that_nobody_hears_the_annexes() {
@@ -6052,27 +6023,17 @@ fn the_check_says_that_nobody_hears_the_annexes() {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, names).unwrap();
         }
-        for (file, there) in [
-            (
-                "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf",
-                false,
-            ),
-            (
-                "/etc/systemd/system/industry-workshop.service.d/interface.conf",
-                handed,
-            ),
-        ] {
-            h.port().answer(
-                &workshop(),
-                &provision::Who::Root,
-                &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
-                &[provision::Ran {
-                    ended: provision::Ended::Exit(i32::from(!there)),
-                    stdout: Vec::new(),
-                    said: String::new(),
-                }],
-            );
-        }
+        let file = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
+        h.port().answer(
+            &workshop(),
+            &provision::Who::Root,
+            &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(i32::from(!handed)),
+                stdout: Vec::new(),
+                said: String::new(),
+            }],
+        );
         let (done, said) = said_by(&h, &l, "v9.0.0");
         done.unwrap();
         let says = said.iter().any(|l| {
@@ -6104,27 +6065,17 @@ fn the_check_says_that_the_names_lead_past_the_sockets() {
         let at = l.root.join("etc/caddy/Caddyfile");
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, to(port)).unwrap();
-        for (file, there) in [
-            (
-                "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf",
-                false,
-            ),
-            (
-                "/etc/systemd/system/industry-workshop.service.d/interface.conf",
-                handed,
-            ),
-        ] {
-            h.port().answer(
-                &workshop(),
-                &provision::Who::Root,
-                &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
-                &[provision::Ran {
-                    ended: provision::Ended::Exit(i32::from(!there)),
-                    stdout: Vec::new(),
-                    said: String::new(),
-                }],
-            );
-        }
+        let file = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
+        h.port().answer(
+            &workshop(),
+            &provision::Who::Root,
+            &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(i32::from(!handed)),
+                stdout: Vec::new(),
+                said: String::new(),
+            }],
+        );
         let (done, said) = said_by(&h, &l, "v9.0.0");
         done.unwrap();
         let says = said.iter().any(|l| {
@@ -6157,8 +6108,6 @@ fn the_check_names_a_program_that_does_not_answer() {
                 }],
             );
         };
-        let waits = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
-        answer("test", &["-e", waits], 1, "");
         let port = provision::layout::load_settings(&l, &l.settings())
             .unwrap()
             .settings
@@ -6183,15 +6132,9 @@ fn the_check_names_a_program_that_does_not_answer() {
 /// starts it, also where nothing of the program is there.
 #[test]
 fn the_check_says_that_the_workshop_does_not_run() {
-    use service_containers::workshop::{SERVED_BY, ServedBy};
     let create = "this starts it: sudo industry workshop create";
-    // Where the program has the people's address, `create` alone starts all.
-    let applied = match SERVED_BY {
-        ServedBy::Workshop => "exec workshop -- systemctl start industry-workshop.service",
-        ServedBy::Program => create,
-    };
     for (runs, marked, command) in [
-        (3, true, Some(applied)),
+        (3, true, Some(create)),
         (3, false, Some(create)),
         (0, true, None),
     ] {
@@ -6203,22 +6146,9 @@ fn the_check_says_that_the_workshop_does_not_run() {
                 "test",
                 &[
                     "-e",
-                    "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf",
+                    "/etc/systemd/system/industry-workshop.service.d/interface.conf",
                 ][..],
                 1,
-            ),
-            (
-                "test",
-                &[
-                    "-e",
-                    "/etc/systemd/system/industry-workshop.service.d/interface.conf",
-                ],
-                1,
-            ),
-            (
-                "test",
-                &["-e", "/var/lib/industry-workshop.applied"],
-                i32::from(!marked),
             ),
             (
                 "systemctl",
