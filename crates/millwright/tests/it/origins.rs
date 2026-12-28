@@ -382,6 +382,29 @@ async fn a_failed_write_moves_no_cursor() {
     assert_eq!(numbers(&i), [1, 2]);
 }
 
+/// An index below the version is emptied, its origins too: a table of an
+/// older shape would else stay, and old rows with it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_index_below_the_version_loses_its_origins() {
+    let w = world();
+    filed(&w, 1);
+    let s = site(&w);
+    let file = File::new("below");
+    file.sql(
+        "CREATE TABLE origins (project TEXT NOT NULL, number INTEGER NOT NULL);
+         INSERT INTO origins VALUES ('acme-web', 9);
+         PRAGMA user_version = 1;",
+    );
+    let mut i = file.keeping(T0 + 50);
+    all(&s, &mut i);
+    assert_eq!(numbers(&i), [1]);
+    let db = rusqlite::Connection::open(file.path()).unwrap();
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM origins", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "the old row is gone");
+}
+
 /// A site keeps the time of filing when it moves an issue.
 #[test]
 fn issues_filed_in_the_same_second_are_found_in_other_projects() {

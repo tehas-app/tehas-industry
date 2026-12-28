@@ -389,7 +389,7 @@ impl Index {
             .map_err(sqlerr)?;
         if version < VERSION {
             let tx = db.transaction().map_err(sqlerr)?;
-            for table in ["tickets", "comments", "cursors", "search"] {
+            for table in ["tickets", "comments", "cursors", "search", "origins"] {
                 tx.execute(&format!("DROP TABLE IF EXISTS {table}"), [])
                     .map_err(sqlerr)?;
             }
