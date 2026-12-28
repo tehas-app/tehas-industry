@@ -345,13 +345,13 @@ fn two_factories_have_no_pin_and_no_key_in_common() {
     ] {
         demo.write(&hold(&dir, "demo"), now()).unwrap();
         let mixed = Record::https("demo", road(pins, ids));
-        let e = Err(shared(what, "demo", "acme"));
-        assert_eq!(mixed.write(&hold(&dir, "demo"), now()), e);
+        let e = shared(what, "demo", "acme");
+        assert_eq!(mixed.write(&hold(&dir, "demo"), now()), Err(e.clone()));
         // Written where no other stands, and moved here.
         let apart = TestDir::new("factory-read-record");
         mixed.write(&hold(&apart, "demo"), now()).unwrap();
         std::fs::copy(apart.join("demo.json"), dir.join("demo.json")).unwrap();
-        assert_eq!(read(&dir, "demo"), e);
+        assert_eq!(read(&dir, "demo"), Err(e));
         assert_eq!(read(&dir, "acme"), Err(shared(what, "acme", "demo")));
         // Neither the clock of the host nor the dates of the other hide it.
         let past = now() - TimeDelta::days(300);

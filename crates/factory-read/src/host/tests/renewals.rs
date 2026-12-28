@@ -219,8 +219,10 @@ async fn a_pass_with_steps_that_never_end_is_bounded() {
         let other = host.pass(&two).await;
         (other, start.elapsed())
     });
-    assert_eq!(slow.faults, vec![Fault::Unasked(Unasked::Slow); 4]);
-    assert!(start.elapsed() < Duration::from_secs(5 * 60));
+    // One for each key. The certificate's says the same and is told once.
+    assert_eq!(slow.faults, vec![Fault::Unasked(Unasked::Slow); 3]);
+    let minutes = start.elapsed().as_secs() / 60;
+    assert_eq!(minutes, 4, "each of four commands has a minute");
     assert_eq!(other, only(&[Did::Compared], &[]));
     assert!(took < Duration::from_secs(30), "{took:?}");
 

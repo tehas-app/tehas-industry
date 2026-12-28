@@ -232,13 +232,20 @@ async fn dates_that_do_not_fit_take_nothing_for_long() {
 
         let bench = Bench::new().await;
         let (own, end) = (trusted(&bench, NAME), bench.pins()[0].ends());
+        let served = own.clone();
         let turns = Turns::new(&bench, move |_, line| {
             (line == "read-cert show --json").then(|| show(real_now(), (&own, dates), None))
         });
         turns.host().pass(&bench.asked()).await;
-        assert!(bench.pins()[0].ends() <= end, "{dates:?}");
+        // It may have been renewed: the pin itself lasts no longer.
+        for pin in bench.pins().iter().filter(|p| *p.pin() == served) {
+            assert!(pin.ends() <= end, "{dates:?}");
+        }
     }
 }
+
+/// How a factory of the tests is made to fail.
+type Set = Box<dyn Fn(&Bench)>;
 
 /// Twenty passes against each kind of failure leave what one leaves, and none
 /// runs more commands than a bound.
@@ -246,7 +253,7 @@ async fn dates_that_do_not_fit_take_nothing_for_long() {
 async fn passes_that_fail_pile_nothing_up() {
     let lies = |command, lie| move |b: &Bench| b.world().state().lies = vec![(command, lie)];
     let prints = |text: &str| Lie::Prints(text.to_owned());
-    let kinds: [(&str, Box<dyn Fn(&Bench)>); 9] = [
+    let kinds: [(&str, Set); 9] = [
         (
             "the old one is shown",
             Box::new(|b: &Bench| b.world().state().shows = Some(0)),
@@ -304,7 +311,7 @@ async fn passes_that_fail_pile_nothing_up() {
 }
 
 /// `set`, whatever the lie in it can be done with once.
-fn again(set: impl FnOnce(&Bench) + Clone + 'static) -> Box<dyn Fn(&Bench)> {
+fn again(set: impl FnOnce(&Bench) + Clone + 'static) -> Set {
     Box::new(move |bench| set.clone()(bench))
 }
 
