@@ -297,8 +297,6 @@ fn what_a_machine_says_is_in_no_line_of_industrys() {
     });
     let acme = Target::of("acme").unwrap();
     let why = provision::hold_address(&host, &acme, BRIDGE, "anew").unwrap_err();
-    assert!(
-        why.contains("ended with 1") && !why.contains("beta"),
-        "{why}"
-    );
+    assert!(why.contains("exit 1"), "{why}");
+    assert!(!bounded::outside_quotes(&why).contains("beta"), "{why}");
 }

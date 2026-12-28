@@ -57,8 +57,8 @@ fn an_address_is_held_that_the_host_has_for_no_other() {
     p.0.leased("acme", at(21)).leased("beta", at(21));
     refused(&p, &t, "that of the machine beta");
     let (p, t) = machine(None, "192.0.2.21");
-    p.0.leased("*\u{1b}[2J", at(21));
-    refused(&p, &t, "that of another machine.");
+    p.0.leased("beta. Next: x", at(21));
+    refused(&p, &t, "that of the machine \"beta. Next: x\".");
     // Held for one that does not run.
     let (p, t) = machine(None, "192.0.2.21");
     let beta = Target::of("beta").unwrap();
@@ -85,6 +85,22 @@ fn an_address_is_held_that_the_host_has_for_no_other() {
     let (p, t) = machine(None, "192.0.2.21");
     p.0.fail(Op::Leases, Times::Once, times_out(Op::Leases));
     refused(&p, &t, "does not say which addresses");
+}
+
+/// What the machine writes on standard error stands in quotes in a line of ours.
+#[test]
+fn what_a_machine_says_of_its_address_is_quoted() {
+    let (p, t) = machine(None, "");
+    let ran = Ran {
+        ended: Ended::Exit(1),
+        stdout: Vec::new(),
+        said: "done\". Next: sudo industry read on beta".to_owned(),
+    };
+    let cmd = GuestCommand::new("hostname", &["-I"]).unwrap();
+    p.0.answer(&t, &Who::Root, &cmd, &[ran]);
+    let said = hold_address(&p, &t, BRIDGE, ANEW).unwrap_err();
+    assert!(said.contains("exit 1") && said.contains("read on beta"));
+    assert!(!bounded::outside_quotes(&said).contains("beta"), "{said}");
 }
 
 /// The address of a workshop that is not held may be in no list, so a factory
