@@ -7,6 +7,8 @@
 //! then was lost, and reading stops until a person comes. It is never made
 //! anew here.
 
+mod place;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
@@ -19,6 +21,8 @@ use factory_read::{PORT, Record, RecordError, Road, Writing};
 use files::{Held, Lock, Locked};
 use provision::layout::Layout;
 use provision::{Machines, Target};
+
+pub use place::{ContainerKeys, keys_folder};
 
 /// Every program reads what is here, and root alone writes it.
 const FOLDER_MODE: u32 = 0o755;

@@ -54,6 +54,7 @@ provision = { path = "../provision", features = ["fakes"] }
 blake2.workspace = true
 ring.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
+tokio.workspace = true
 
 [lints]
 workspace = true

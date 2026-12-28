@@ -65,6 +65,11 @@ impl Mill {
         format!("{}/keys", self.folder())
     }
 
+    /// The folder of its key to the factory's read interface, its user's own.
+    pub fn read_keys(&self) -> String {
+        format!("{}/read-keys", self.folder())
+    }
+
     /// Where the unit shows the factory's settings from the clone, read only:
     /// the clone itself is the workshop's and hidden.
     pub fn settings(&self) -> String {
