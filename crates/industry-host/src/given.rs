@@ -27,15 +27,9 @@ fn services(l: &Layout, s: &Settings) -> Vec<String> {
     let factories: Option<Vec<String>> = millwright.map(|m| m.factories.keys().cloned().collect());
     let mut out = Vec::new();
     for (name, text) in units(l, Path::new(""), factories.as_deref()) {
-        if !name.ends_with(".service") || credentials(&text).is_empty() {
-            continue;
-        }
-        match name.split_once('@') {
-            None => out.push(name),
-            Some((of, kind)) if s.archive.is_some() => {
-                out.extend(s.factories.keys().map(|f| format!("{of}@{f}{kind}")));
-            }
-            Some(_) => {}
+        // The archive's, one unit file for all factories, names none.
+        if name.ends_with(".service") && !credentials(&text).is_empty() {
+            out.push(name);
         }
     }
     out

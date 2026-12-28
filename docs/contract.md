@@ -5286,11 +5286,13 @@ Four public names stay valid until 3.0 and do nothing: `section industry.toml
 INDUSTRY_WAREHOUSE_ARCHIVE_KEY` and `sends POST [warehouse] url
 /v1/analytics/<project>`.
 
-- A `[warehouse]` in `industry.toml` loads with any value, with `[archive]` or
-  without, and nothing reads it. Its note: `industry.toml: [warehouse] is
-  ignored, since 2.4 posts no analytics copy: the copies stay in the archive, in
-  analytics/copies, for the program that reads them there; take it out of the
-  settings repository once no host that shares it runs industry 2.3.x`.
+- A `[warehouse]` in `industry.toml` is ignored whatever it holds, with
+  `[archive]` or without, but a value that looks like a secret is still refused,
+  such as a URL with a password. `industry settings check` names it once:
+  `industry.toml: [warehouse] is ignored, since 2.4 posts no analytics copy: the
+  copies stay in the archive, in analytics/copies, for the program that reads
+  them there; take it out of the settings repository once no host that shares it
+  runs industry 2.3.x`.
 - `industry doctor` does not ask for the key, and one that is set is no fault.
 - `industry factory archive` still takes `--secrets` and reads nothing there.
 - The way back to 2.3 reads `[warehouse]` and the key again, by 2.3's rules. It

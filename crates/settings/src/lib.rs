@@ -2380,7 +2380,7 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
 }
 
 /// `IndustryFile`'s ignored keys.
-const INDUSTRY_FILE_GONE: [Ignored; 7] = [
+const INDUSTRY_FILE_GONE: [Ignored; 8] = [
     ("[concierge]", "2.0 has no concierge", IGNORED_TAIL),
     (
         "[mcp]",

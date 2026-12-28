@@ -144,8 +144,8 @@ fn a_drop_in_that_empties_the_other_name_alone_is_named() {
     assert_eq!(said, NONE);
 }
 
-/// A service that a timer starts is not to be restarted by hand. The archive's
-/// unit file is one for all factories.
+/// A service that a timer starts is not to be restarted by hand. The archive's,
+/// which reads no secret, is not asked about.
 #[test]
 fn a_service_with_a_timer_has_its_secrets_at_its_next_run() {
     let mut g = Ground::new();
@@ -157,14 +157,16 @@ fn a_service_with_a_timer_has_its_secrets_at_its_next_run() {
     )
     .unwrap();
     let by = g.drop_in("override.conf", EMPTIES);
+    let timed = "industry-om.service";
+    g.has(GATEWAY, GATEWAY, &[], "no");
+    g.not_installed(&[LOOP]);
+    g.has(timed, timed, &[&by], "no");
     let archive = "industry-archive@acme-web.service";
-    g.gateway(&[]);
     g.has(archive, "industry-archive@.service", &[&by], "no");
     let (failed, _) = g.doctor();
-    let of: Vec<&String> = failed.iter().filter(|f| f.starts_with(archive)).collect();
-    let [line] = of.as_slice() else {
-        panic!("{failed:#?}");
-    };
+    let of = |unit: &str| failed.iter().filter(|f| f.starts_with(unit)).count();
+    assert_eq!((of(timed), of(archive)), (1, 0), "{failed:#?}");
+    let line = failed.iter().find(|f| f.starts_with(timed)).unwrap();
     assert!(
         line.ends_with("then sudo systemctl daemon-reload, and its next run has them"),
         "{line}"

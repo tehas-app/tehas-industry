@@ -6764,6 +6764,20 @@ fn a_2_3_warehouse_loads_ignored_with_a_note_whatever_it_holds() {
     }
 }
 
+/// What is ignored is still looked at for a secret, which has no place in a
+/// repository.
+#[test]
+fn a_2_3_warehouse_that_holds_a_secret_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let held = "[warehouse]\nurl = \"https://bot:ghp_x@numbers.example.org\"\n";
+    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}\n{held}"));
+    refused(
+        &repo,
+        "industry.toml: warehouse.url holds what looks like a secret (UrlPassword)",
+    );
+}
+
 #[test]
 fn archive_is_on_while_the_archive_field_is_some() {
     let repo = Repo::new();
