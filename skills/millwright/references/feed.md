@@ -90,8 +90,8 @@ Do not flood the queue. A long queue of doubtful issues only produces stops.
 A start rests on a person's approval. The millwright's own approval
 starts nothing, save where the adapter says the factory takes it. So
 whatever starts work (a new or reshaped issue's first approval, a retry
-with guidance or a changed body, a planning session, a refine again after
-one that failed) is prepared by the millwright, then asked of the person
+with guidance or a changed body, a planning session) is prepared by the
+millwright, then asked of the person
 in the chat with the issue's link. A first approval is asked in the pass's
 approval digest, never on its own. How the factory takes a start, and
 who retries a stopped run, is the adapter's README ("Who starts a cycle"

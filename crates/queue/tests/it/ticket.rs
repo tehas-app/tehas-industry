@@ -64,7 +64,7 @@ fn a_ticket_held_on_an_unnamed_blocker_is_blocked() {
     }
     // What can be named comes first.
     assert_eq!(read(&[READY], &[7], true, None), Ticket::Waits(vec![7]));
-    for a in [Action::Start, Action::Retry, Action::Plan, Action::Refine] {
+    for a in [Action::Start, Action::Retry, Action::Plan] {
         assert_eq!(
             act(&Ticket::Blocked, &a, "jules").unwrap_err(),
             queue::ticket::BLOCKED_WHY
@@ -112,7 +112,6 @@ fn a_locked_ticket_takes_no_action() {
         Action::Top,
         Action::Retry,
         Action::Plan,
-        Action::Refine,
         Action::Answer { choice: "a".into() },
         Action::Log {
             text: "a note".into(),
@@ -193,7 +192,7 @@ fn a_reply_to_the_planner_is_the_persons_words_while_its_question_waits() {
 #[test]
 fn nothing_starts_a_ticket_that_waits() {
     let now = Ticket::Waits(vec![423, 424]);
-    for a in [Action::Start, Action::Retry, Action::Plan, Action::Refine] {
+    for a in [Action::Start, Action::Retry, Action::Plan] {
         let why = act(&now, &a, "jules").unwrap_err();
         assert_eq!(
             why,
@@ -497,7 +496,7 @@ fn a_hold_that_does_not_read_is_ordered_by_its_time() {
 // --- other actions ----------------------------------------------------------
 
 #[test]
-fn start_retry_plan_and_refine_write_their_one_label() {
+fn start_retry_and_plan_write_their_one_label() {
     assert_eq!(
         act(&Ticket::NotReady, &Action::Start, "jules").unwrap().add,
         vec!["tehas:ready"]
@@ -511,10 +510,6 @@ fn start_retry_plan_and_refine_write_their_one_label() {
     assert_eq!(
         act(&Ticket::NotReady, &Action::Plan, "jules").unwrap().add,
         vec!["tehas:plan"]
-    );
-    assert_eq!(
-        act(&Ticket::Queued, &Action::Refine, "jules").unwrap().add,
-        vec!["tehas:refine"]
     );
     assert!(act(&Ticket::Queued, &Action::Start, "jules").is_err());
     assert!(act(&Ticket::Queued, &Action::Retry, "jules").is_err());
@@ -530,8 +525,7 @@ fn next(a: &Action) -> Option<Action> {
         Action::Release => Action::Top,
         Action::Top => Action::Retry,
         Action::Retry => Action::Plan,
-        Action::Plan => Action::Refine,
-        Action::Refine => Action::Hold { reason: text() },
+        Action::Plan => Action::Hold { reason: text() },
         Action::Hold { .. } => Action::Reply { text: text() },
         Action::Reply { .. } => Action::Log { text: text() },
         Action::Log { .. } => Action::Answer { choice: text() },
@@ -580,9 +574,37 @@ fn what_a_press_writes_is_known_for_a_press() {
     assert!(known >= 7, "{known}");
 }
 
+/// No press puts `tehas:refine` on a ticket, whatever its state.
+#[test]
+fn no_press_writes_a_refine() {
+    let states = [
+        Ticket::NotReady,
+        Ticket::Queued,
+        Ticket::NeedsPerson,
+        Ticket::Question,
+        Ticket::Held(hold(&[])),
+        Ticket::Held(hold(&[7])),
+        Ticket::Waits(vec![7]),
+        Ticket::Blocked,
+        Ticket::InReview,
+        Ticket::Done,
+    ];
+    for a in std::iter::successors(Some(Action::Start), next) {
+        for s in &states {
+            if let Ok(step) = act(s, &a, "jules") {
+                assert!(!step.add.contains(&"tehas:refine"), "{s:?} {a:?}");
+            }
+        }
+    }
+    let asked = serde_json::json!({"kind": "refine"});
+    assert!(serde_json::from_value::<Action>(asked).is_err());
+}
+
 #[test]
 fn a_press_is_the_whole_sentence_with_the_authors_own_login() {
     assert!(is_press("jules", " Jules released the hold.\n"));
+    // A press that is no more left its sentence on tickets.
+    assert!(is_press("jules", "jules asked to refine this."));
     for words in [
         "alice released the hold.",
         "jules released the hold",
@@ -1086,7 +1108,6 @@ fn a_ticket_in_a_plugins_phase_is_not_started_held_or_planned() {
     for a in [
         Action::Start,
         Action::Plan,
-        Action::Refine,
         Action::Hold {
             reason: "wait".into(),
         },

@@ -130,8 +130,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
   approvals  with the output of `industry-workshop queue <factory>` on
            standard input, the digest of the issues that wait for the
            owner's approval: the first 5 in the order the queue would start
-           them, leaving out one closed or already labelled {label::READY} or
-           {label::REFINE}, one a line, then the count:
+           them, leaving out one closed or already labelled {label::READY},
+           one a line, then the count:
              approve #<n> <url> <title>
              changed #<n> <url> <title>
              waiting <n> shown <k>

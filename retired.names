@@ -2067,3 +2067,9 @@ Goes::Laptop	2.4
 \bAnalyticsRefusal\b	#3474
 \bANALYTICS_REASON_MAX\b	#3474
 \bWarehouseFile\b	#3474
+
+# Refine: its press, and the millwright's question about one that failed. The
+# label stays, so that an old ticket's history reads.
+Action::Refine	#3472
+\bASK_REFINE\b	#3472
+NO_PARK_REFINE	#3472

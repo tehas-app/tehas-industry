@@ -90,6 +90,49 @@ fn put_cut(db: &Connection, login: &str, cut: &Cut) {
     .unwrap();
 }
 
+/// A store an earlier industry left with a refine that waits and one GitHub
+/// took part of opens, and neither is there any more. Every other press that
+/// waits or was cut short stays, and so does a row that does not read.
+#[test]
+fn a_refine_left_waiting_is_gone_once_the_store_opens() {
+    let k = kept();
+    let cut = serde_json::to_value(cut_of("one", T)).unwrap();
+    let mut refine = cut.clone();
+    refine["action"] = serde_json::json!({"kind": "refine"});
+    for (issue, kind) in [(7, "refine"), (8, "plan")] {
+        k.raw
+            .execute(
+                "INSERT INTO pending (factory, issue, kind, choice, by, at)
+                 VALUES ('alpha', ?1, ?2, NULL, 'ann', ?3)",
+                params![issue, kind, T],
+            )
+            .unwrap();
+    }
+    for (login, text) in [
+        ("ann", refine.to_string()),
+        ("bob", cut.to_string()),
+        ("eve", "no json".to_owned()),
+    ] {
+        k.raw
+            .execute(
+                "INSERT INTO cut_presses (factory, issue, login, cut) VALUES ('alpha', 7, ?1, ?2)",
+                [login, &text],
+            )
+            .unwrap();
+    }
+    let store = Store::open(&k.path).unwrap();
+    assert_eq!(store.pending(F, 7).unwrap(), None);
+    let kinds = k.rows("SELECT issue || ' ' || kind FROM pending");
+    assert_eq!(kinds, ["8 plan"]);
+    let left = k.rows("SELECT login FROM cut_presses ORDER BY 1");
+    assert_eq!(left, ["bob", "eve"]);
+    // The next press waits as any does.
+    let plan = queue::ticket::Action::Plan;
+    let next = workshop_sync::ticket_chat::pending_of(&plan, "ann", T).unwrap();
+    store.set_pending(F, 7, &next).unwrap();
+    assert_eq!(store.pending(F, 7).unwrap(), Some(next));
+}
+
 fn put_key(db: &Connection, login: &str, url: Option<&str>, at: i64) {
     db.execute(
         "INSERT INTO comment_keys (factory, issue, login, key, url, at)
