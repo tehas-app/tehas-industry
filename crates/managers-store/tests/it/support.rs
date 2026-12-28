@@ -19,12 +19,12 @@ pub fn at(secs: i64) -> At {
 }
 
 pub fn web() -> Manager {
-    Manager::Project(FactoryName::new("web"))
+    Manager::Project(FactoryName::new("web").unwrap())
 }
 
 pub fn ticket(factory: &str, n: u64) -> TicketRef {
     TicketRef {
-        factory: FactoryName::new(factory),
+        factory: FactoryName::new(factory).unwrap(),
         ticket: TicketKey::Number(NonZeroU64::new(n).unwrap()),
     }
 }
@@ -51,7 +51,7 @@ pub fn order(loose: &[u64]) -> Order {
 /// The move of ticket 3 to the top of 1, 2 and 3.
 pub fn on_order() -> Subject {
     Subject::Order {
-        factory: FactoryName::new("web"),
+        factory: FactoryName::new("web").unwrap(),
         before: order(&[1, 2, 3]),
         moved: Move::Loose { issue: 3, at: 0 },
         after: order(&[3, 1, 2]),
@@ -77,7 +77,7 @@ pub fn lets_both(program: &[(&str, &str)], lines: &[(&str, &str)]) -> Charter {
     let raw = RawManagers {
         people: vec!["alice".into()],
         program: Some(seat(program)),
-        projects: [(FactoryName::new("web"), seat(lines))].into(),
+        projects: [(FactoryName::new("web").unwrap(), seat(lines))].into(),
     };
     charter(&raw).unwrap()
 }
@@ -110,7 +110,7 @@ pub fn proposal() -> Proposal {
 pub fn overdue(message: u64) -> NewQuestion {
     NewQuestion {
         about: About::Overdue(Id(message)),
-        to: Audience::Factory(FactoryName::new("web")),
+        to: Audience::Factory(FactoryName::new("web").unwrap()),
         from: None,
         ask: "Nobody answered the request. Accept it?".into(),
         choices: ["Yes", "No"].map(String::from).into(),
@@ -127,7 +127,7 @@ pub fn login(text: &str) -> Login {
 /// The rights of one who may approve in the factory `web`.
 pub fn rights() -> Rights {
     Rights {
-        approves: [(FactoryName::new("web"), true)].into(),
+        approves: [(FactoryName::new("web").unwrap(), true)].into(),
         industry: None,
     }
 }
@@ -190,7 +190,7 @@ pub fn decided(m: Opened) -> RecordNo {
 /// A page reads the request of an overdue one. Here a name stands for it.
 pub fn read(s: &Store, q: QuestionNo, who: &str) -> Option<Readable> {
     let mut question: Question = s.question(q).unwrap()?;
-    let web = [FactoryName::new("web")].into();
+    let web = [FactoryName::new("web").unwrap()].into();
     let (mut matter, mut also) = (None, None);
     match question.about {
         About::Matter(no) => matter = s.matter(no).unwrap(),

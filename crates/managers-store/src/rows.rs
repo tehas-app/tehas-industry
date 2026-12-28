@@ -79,7 +79,7 @@ macro_rules! simple {
 }
 
 simple!(
-    factory: FactoryName as String, |f: &FactoryName| f.as_str().to_owned(), |t: String| Some(FactoryName::new(t));
+    factory: FactoryName as String, |f: &FactoryName| f.as_str().to_owned(), |t: String| FactoryName::new(&t);
     login: Login as String, |l: &Login| l.as_str().to_owned(), |t: String| Login::new(&t);
     message: Id as u64, |i: &Id| i.0, |n| Some(Id(n));
     record: RecordNo as u64, |n: &RecordNo| n.get(), RecordNo::new;

@@ -12,7 +12,7 @@ use queue::{Epic, Item, Move, Order, Pin, State, View};
 use tehas_ports::{At, ChangeNo, CommitId, Sha256, TicketKey};
 
 pub fn factory(name: &str) -> FactoryName {
-    FactoryName::new(name)
+    FactoryName::new(name).unwrap()
 }
 
 pub fn project(name: &str) -> Manager {

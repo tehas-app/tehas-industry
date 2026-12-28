@@ -6,10 +6,9 @@ use messages::{FactoryName, Id, Login, TicketRef};
 use queue::login::is_login;
 
 /// Whether `login` is a person's. This is the one place that says who counts
-/// as a person: an app does not. Two logins compare equal when one is a
-/// person's and the other an app's of the same name, so equality alone never
-/// says that a person acted. The caller gives an app its whole login, with
-/// the `[bot]` that some answers of the code host leave out.
+/// as a person: an app does not. Two apps' logins can be equal too, so
+/// equality alone never says that a person acted. The caller gives an app its
+/// whole login, with the `[bot]` that some answers of the code host leave out.
 pub fn is_person(login: &Login) -> bool {
     is_login(login.as_str())
 }

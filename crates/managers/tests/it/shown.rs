@@ -7,8 +7,8 @@ use managers::{
     QuestionNo, Reads, Record, RecordNo, Rights, Shown, Subject, Unread, factories, may_read,
     readable, readable_record, shown,
 };
-use messages::{DoneWhen, FactoryName, Id, Login, Request, TicketRef};
-use tehas_ports::{At, KeyText, TicketKey};
+use messages::{Asker, DoneWhen, FactoryName, Id, Item, Login, Request, TicketRef};
+use tehas_ports::{At, KeyText, ProjectName, TicketKey};
 
 use crate::support::{
     factory, matter, on_change, on_order, on_plan, on_ticket, person, project, record, ticket,
@@ -180,8 +180,13 @@ fn request() -> Request {
     Request {
         id: Id(1),
         asking: ticket("api", 3),
+        asker: Asker {
+            item: item("acme/api"),
+            seen: 0,
+        },
         to: factory("port"),
         issue: ticket("port", 9).ticket,
+        item: item("acme/port"),
         done: DoneWhen::Merged,
         through: ["app", "api"].map(factory).into(),
         state: messages::State::Sent,
@@ -189,6 +194,16 @@ fn request() -> Request {
         opened: 0,
         followed: false,
         told: false,
+        unclear: 0,
+    }
+}
+
+/// The site's item for `project`, with no lasting id read.
+fn item(project: &str) -> Item {
+    Item {
+        project: ProjectName::new(project),
+        project_id: None,
+        id: None,
     }
 }
 

@@ -20,9 +20,7 @@ pub fn caller(who: &Manager) -> String {
 pub fn of_caller(name: &str) -> Option<Manager> {
     match name.strip_prefix(MANAGER)?.split_once(':') {
         None if name == caller(&Manager::Program) => Some(Manager::Program),
-        Some(("project", factory)) if !factory.is_empty() && !factory.contains(':') => {
-            Some(Manager::Project(FactoryName::new(factory)))
-        }
+        Some(("project", factory)) => FactoryName::new(factory).map(Manager::Project),
         _ => None,
     }
 }

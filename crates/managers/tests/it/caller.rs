@@ -36,6 +36,8 @@ fn another_text_is_no_seat() {
         "manager:project",
         "manager:project:",
         "manager:project:acme:web",
+        "manager:project:Acme",
+        "manager:project:acme/web",
         "Manager:program",
         " manager:program",
         "manager:program\n",
