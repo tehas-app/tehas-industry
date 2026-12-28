@@ -715,11 +715,18 @@ fn callbacks(url: &str) -> Vec<String> {
 /// Why the wizard stops where the app's key is stored and no `[adapter]`
 /// names it: an earlier run's app waits for the pull request it printed.
 pub fn waiting_for_app_id(factory: Option<&str>) -> String {
+    let then = factory.map_or_else(
+        || {
+            "sudo industry init, which restarts the gateway and the loop with the app's key"
+                .to_owned()
+        },
+        |f| format!("sudo industry factory create {f}, which gives its machine the app's key"),
+    );
     format!(
         "the app's key is in {} and its settings have no [adapter] app_id: a new app would \
          replace that key. The app it belongs to waits for the pull request that adds [adapter] app_id, \
          which industry github setup printed: merge it, and once it has reached this host run \
-         sudo industry github check. Or take the app again: {}",
+         {then}. Or take the app again: {}",
         creds::layer(factory),
         take_it(factory)
     )

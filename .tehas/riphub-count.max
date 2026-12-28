@@ -1,19 +1,19 @@
 {
  "packages": {
-  "(root files)": 243,
+  "(root files)": 244,
   ".tehas": 119,
   "api": 74,
   "crates/decision": 2,
   "crates/factory-api": 28,
   "crates/files": 2,
-  "crates/gateway": 742,
+  "crates/gateway": 755,
   "crates/industry": 80,
-  "crates/industry-host": 384,
+  "crates/industry-host": 400,
   "crates/industry-loop": 31,
   "crates/mcp": 1,
-  "crates/millwright": 442,
+  "crates/millwright": 444,
   "crates/port-site": 10,
-  "crates/provision": 268,
+  "crates/provision": 262,
   "crates/queue": 86,
   "crates/redact": 35,
   "crates/sandbox": 42,
@@ -24,9 +24,9 @@
   "crates/workshop": 756,
   "crates/workshop-auth": 53,
   "crates/workshop-sessions": 131,
-  "crates/workshop-sync": 442,
+  "crates/workshop-sync": 444,
   "crates/xtask": 175,
-  "deploy": 87,
+  "deploy": 88,
   "docs": 428,
   "docs/gateway-check": 1,
   "prototype": 45,
@@ -36,14 +36,14 @@
   "skills/millwright-brainstorm": 1
  },
  "total": {
-  "api_path": 129,
+  "api_path": 138,
   "gh_call": 389,
-  "gh_ident": 308,
-  "graphql": 608,
-  "host": 818,
-  "name": 3888,
+  "gh_ident": 309,
+  "graphql": 610,
+  "host": 828,
+  "name": 3913,
   "path": 3,
-  "token": 332,
-  "total": 5296
+  "token": 333,
+  "total": 5325
  }
 }

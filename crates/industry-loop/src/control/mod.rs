@@ -62,7 +62,7 @@ pub fn observe(
             running: known_running,
             report: None,
             budget_spent,
-            disk_held: false,
+            disk_held: None,
             wip: None,
             waiting_review: None,
             // The loop sets the last count known: as for the cycles, a
@@ -97,7 +97,7 @@ pub fn observe(
         running,
         report,
         budget_spent,
-        disk_held: false,
+        disk_held: None,
         wip: None,
         waiting_review: None,
         // Unread, the loop sets the last count known, as for a silent

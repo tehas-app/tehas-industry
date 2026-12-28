@@ -117,20 +117,21 @@ fn a_run_without_a_project_asks_the_lines_of_today() {
 /// project's machines: they ask no project even when the run names one.
 #[test]
 fn the_host_questions_ask_no_project() {
+    let table = super::samples("floor.json");
+    let table = table
+        .iter()
+        .find(|s| s.argv == ["incus", "project", "list"]);
     let m = IncusMachines::new(Replay::new(&[
         said(
             &["incus", "--version"],
             "Client version: 7.2\nServer version: 7.2\n",
         ),
-        said(
-            &["incus", "project", "list"],
-            "+------------+---------+\n|    NAME    | USED BY |\n+------------+---------+\n\
-             |* tehas-lab |    10   |\n+------------+---------+\n",
-        ),
+        table.expect("the floor has the table").clone(),
     ]))
     .with_project(Some("tehas-lab".to_owned()));
     assert!(m.version().unwrap().is_some());
-    assert_eq!(m.project(), Ok(Some("tehas-lab".to_owned())));
+    // Today none reads from the table that Incus 7.8 prints.
+    assert_eq!(m.project(), Ok(None));
     let asked = asked(&m);
     assert_eq!(asked[0], ["incus", "--version"]);
     assert_eq!(asked[1], ["incus", "project", "list"]);

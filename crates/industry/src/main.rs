@@ -131,7 +131,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   The factory keeps a hold note from the moment it holds the
                   drain: since when, who asked, and --reason, at most 200
                   characters on one line. industry status and the
-                  millwright's sweep show it as held
+                  millwright's sweep show it as held. While a create or an
+                  upgrade of the same factory runs, it changes nothing and
+                  exits 75
   factory grow    every factory whose size is larger than its running
                   machine: give the machine the new CPUs and memory while it
                   runs, reload systemd so tehas.slice takes 75% of it, and
@@ -140,7 +142,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   at the next factory create, which is said too. The
                   settings pull runs it after every pull
   factory undrain clear the drain and its hold note; the loop sets the
-                  factory's limits again
+                  factory's limits again. While a create or an upgrade of
+                  the same factory runs, it changes nothing and exits 75
   factory start   start the factory's machine; a drain and its note still
                   hold, no longer marked stopped
   factory stop    stop the machine of a drained factory with no cycle
@@ -1248,6 +1251,30 @@ struct Flags<'a> {
     project: Option<&'a str>,
 }
 
+/// Why a command did not get the lock of its factory, and its exit. `drains`
+/// for a drain or an undrain.
+fn locked_out(e: settings::Locked, drains: bool) -> (String, u8) {
+    let held = match e {
+        settings::Locked::Failed(e) => return (e, EX_FAILED),
+        settings::Locked::Held(held) => held,
+    };
+    let at_work = lifecycle::at_work(&held);
+    let why = if lifecycle::by_a_drain(&held) {
+        format!("{at_work}: this one changed nothing. Run it again")
+    } else if drains {
+        format!(
+            "{at_work}, and nothing else changes the factory's drain beside it: this one changed \
+             nothing. Run it again once that has ended"
+        )
+    } else {
+        format!(
+            "another {}: this one changed nothing",
+            at_work.trim_start_matches("a ")
+        )
+    };
+    (why, EX_BUSY)
+}
+
 async fn factory(
     op: Op,
     name: &str,
@@ -1282,9 +1309,8 @@ async fn factory(
         provision::create::clear_scratch(&mut |line| log(&format!("{name}: {line}")));
     }
     // Asked before the lock, so that nothing refused here makes its file.
-    if matches!(op, Op::Create | Op::Upgrade)
-        && let Err(code) = settings_with(repo, name)
-    {
+    let locks = matches!(op, Op::Create | Op::Upgrade | Op::Drain | Op::Undrain);
+    if locks && let Err(code) = settings_with(repo, name) {
         return code;
     }
     // A tokens line the grammar does not take, or a token industry refuses,
@@ -1300,24 +1326,17 @@ async fn factory(
     }
     let lock = match op {
         Op::Create | Op::Upgrade => lifecycle::change_lock(&host(), name),
+        Op::Drain | Op::Undrain => lifecycle::drain_lock(&host(), name),
         _ => Ok(None),
     };
-    // Held to the end of the work.
-    let _lock = match lock {
+    // A create and an upgrade hold it to the end of the work, a drain and an
+    // undrain until the drain stands or is gone.
+    let mut lock = match lock {
         Ok(lock) => lock,
-        Err(settings::Locked::Held(unit)) => {
-            let at = match unit.as_str() {
-                "" => ", its unit not known (systemctl list-units 'industry-factory-*' shows them)",
-                unit => &format!(" in {unit}"),
-            };
-            log(&format!(
-                "{name}: another create or upgrade of it runs{at}: this one changed nothing"
-            ));
-            return ExitCode::from(EX_BUSY);
-        }
-        Err(settings::Locked::Failed(e)) => {
-            log(&format!("{name}: {e}"));
-            return ExitCode::from(EX_FAILED);
+        Err(e) => {
+            let (why, code) = locked_out(e, matches!(op, Op::Drain | Op::Undrain));
+            log(&format!("{name}: {why}"));
+            return ExitCode::from(code);
         }
     };
     // The settings that count: another create or upgrade changes them no more.
@@ -1483,12 +1502,13 @@ async fn factory(
                 name,
                 &hold,
                 lifecycle::DRAIN_FOR,
+                lock.take(),
                 &mut say,
             )
             .await
             .map_err(lifecycle::Stop::Failed)
         }
-        Op::Undrain => lifecycle::undrain_asked(&runner, &backend, name, &mut say)
+        Op::Undrain => lifecycle::undrain_asked(&runner, &backend, name, lock.take(), &mut say)
             .await
             .map_err(lifecycle::Stop::Failed),
         Op::Start => lifecycle::start(&runner, name, &mut say).map_err(lifecycle::Stop::Failed),
@@ -2078,6 +2098,17 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         provision::tell(std::io::stdout(), &text);
         said = line.to_owned();
     };
+    let lock = match &request {
+        Gated::Drain(name) | Gated::Undrain(name) => match lifecycle::drain_lock(&host(), name) {
+            Ok(lock) => lock,
+            Err(e) => {
+                let (why, code) = locked_out(e, true);
+                record(&format!("{asked}: stopped: {why}"));
+                return ExitCode::from(code);
+            }
+        },
+        _ => None,
+    };
     let done = match &request {
         Gated::Status => {
             let Some(state) = state else {
@@ -2143,13 +2174,14 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 name,
                 &note,
                 lifecycle::DRAIN_FOR,
+                lock,
                 &mut say,
             )
             .await
         }
         Gated::Undrain(name) => {
             record(&format!("{asked}: started"));
-            lifecycle::undrain_asked(&runner, &backend, name, &mut say).await
+            lifecycle::undrain_asked(&runner, &backend, name, lock, &mut say).await
         }
         Gated::Hold(name) => {
             return match provision::hold_read(&runner, name) {
@@ -3960,6 +3992,118 @@ mod tests {
                     .any(|l| l.contains(&at) && l.contains("changed nothing")),
                 "{said:#?}"
             );
+        }
+    }
+
+    /// A person's drain and undrain, on the host and from the chat, change
+    /// nothing while a create or an upgrade has the factory: they say what
+    /// runs and exit 75. This test runs itself as each command, with none of
+    /// the host's programs to be found.
+    #[test]
+    fn a_drain_or_undrain_beside_an_upgrade_changes_nothing_and_says_so() {
+        const AT: &str = "DRAIN_AT";
+        if let Some(at) = std::env::var_os(AT) {
+            let l = provision::layout::Layout::under(Path::new(&at));
+            HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+            let repo = l.settings();
+            let asked = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+            let code = match asked.as_str() {
+                "" => match std::env::var("DRAIN_OP").as_deref() {
+                    Ok("drain") => block_on(factory(
+                        Op::Drain,
+                        "acme-web",
+                        &repo,
+                        None,
+                        None,
+                        no_flags(),
+                    )),
+                    _ => block_on(factory(
+                        Op::Undrain,
+                        "acme-web",
+                        &repo,
+                        None,
+                        None,
+                        no_flags(),
+                    )),
+                },
+                _ => block_on(gate(&repo, None)),
+            };
+            SAID.with(|s| s.borrow().iter().for_each(|l| eprintln!("said {l}")));
+            eprintln!("code {code:?}");
+            return;
+        }
+        let root = testing::TestDir::new("industry-drain-lock");
+        let l = provision::layout::Layout::under(&root);
+        annex_settings(l.settings(), &[]);
+        // What each says once it has asked the machine, which nothing answers.
+        let asked = |said: &str| {
+            [
+                "tehas limit: ",
+                "the upgrade's mark on acme-web did not read",
+            ]
+            .iter()
+            .any(|first| said.contains(first))
+        };
+        let me = std::env::current_exe().unwrap();
+        let this = "tests::a_drain_or_undrain_beside_an_upgrade_changes_nothing_and_says_so";
+        let run = |gate: bool, op: &str| {
+            let mut cmd = std::process::Command::new(&me);
+            cmd.args(["--exact", this, "--nocapture", "--test-threads=1"])
+                .env(AT, root.path())
+                .env("PATH", root.join("no-programs"))
+                .env("DRAIN_OP", op)
+                .env_remove("SSH_ORIGINAL_COMMAND");
+            if gate {
+                cmd.env("SSH_ORIGINAL_COMMAND", format!("factory {op} acme-web"));
+            }
+            let out = cmd.output().unwrap();
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let unit = "industry-factory-upgrade-acme-web-7.service";
+        let code = |code: u8| format!("code {:?}", ExitCode::from(code));
+        for gate in [false, true] {
+            for op in ["drain", "undrain"] {
+                let at = format!("{op}, gate {gate}");
+                let held = lifecycle::change_lock(&l, "acme-web").unwrap();
+                std::fs::write(l.factory_lock("acme-web"), unit).unwrap();
+                let said = run(gate, op);
+                assert!(said.contains(&code(EX_BUSY)), "{at}: {said}");
+                let why = format!(
+                    "a create or upgrade of it runs in {unit}, and nothing else changes the \
+                     factory's drain beside it: this one changed nothing. Run it again once that \
+                     has ended"
+                );
+                assert!(said.contains(&why), "{at}: {said}");
+                assert!(!asked(&said), "{at}: the machine was asked: {said}");
+                // Once that process is gone the way is open.
+                drop(held);
+                let said = run(gate, op);
+                assert!(said.contains(&code(EX_FAILED)), "{at}: {said}");
+                assert!(!said.contains(unit), "{at}: {said}");
+                assert!(asked(&said), "{at}: {said}");
+            }
+        }
+    }
+
+    /// A create or an upgrade that meets a drain in its first moments says so.
+    #[test]
+    fn an_upgrade_beside_a_drain_that_begins_is_told_of_the_drain() {
+        let root = testing::TestDir::new("industry-drain-first");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &[]);
+        let _held = lifecycle::drain_lock(&l, "acme-web").unwrap();
+        for op in [Op::Create, Op::Upgrade, Op::Drain, Op::Undrain] {
+            HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+            SAID.with(|s| s.borrow_mut().clear());
+            let code = block_on(factory(op, "acme-web", &repo, None, None, no_flags()));
+            HOST.with(|h| *h.borrow_mut() = None);
+            let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+            let busy = ExitCode::from(EX_BUSY);
+            assert_eq!(format!("{code:?}"), format!("{busy:?}"), "{said:#?}");
+            let why = "acme-web: a drain or undrain of it has just begun: this one changed \
+                       nothing. Run it again";
+            assert!(said.iter().any(|l| l == why), "{said:#?}");
         }
     }
 

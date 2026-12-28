@@ -486,7 +486,12 @@ async fn a_path_is_the_methods_own_to_the_last_segment() {
             "/issues/7/labels",
             "/issues/7/labels/",
             "/issues/7/labels/a/b",
-            "/issues/7/labels/a%2Fb",
+            "/issues/7/labels/a%2fb",
+            "/issues/7/labels/a%2F..%2Fb",
+            "/issues/7/labels/a%2F%2Fb",
+            "/issues/7/labels/%61%2Fb",
+            "/issues/7/labels/a%2Fb?x=1",
+            "/issues/7%2F8/labels/a",
             "/issues/7/labels/a%252Fb",
             "/issues/7/labels/a%5Cb",
             "/issues/7/labels/a%3Bb",
@@ -522,18 +527,94 @@ async fn a_path_is_the_methods_own_to_the_last_segment() {
     refused((&sup, &run), "a", BROKEN, &named(&broken)).await;
 }
 
+/// A label whose name holds a slash is taken off by the method that does so,
+/// its path byte for byte with the person's credential, and the record names it
+/// so; no other verb, method or project takes the name.
+#[tokio::test]
+async fn a_session_takes_off_a_label_whose_name_holds_a_slash() {
+    let (sup, run) = start_persons().await;
+    let own = own_project();
+    let mut sent = Vec::new();
+    for name in ["kind%2Fbug", "my%20kind%2Fv2.2"] {
+        let off = ask(
+            "ticket-writes.unmark",
+            "DELETE",
+            format!("{own}/issues/7/labels/{name}"),
+        );
+        let got = send_as(&run, "a", &whole(&off)).await;
+        assert_eq!(status_of(&got), 200, "{off:?}: {got}");
+        assert!(mints(&sup).is_empty(), "{off:?}: a mint for a person");
+        let out = forwarded(&sup);
+        sup.got.lock().unwrap().clear();
+        assert_eq!(out.len(), 1, "{off:?}");
+        assert_eq!((out[0].method.as_str(), &out[0].target), (off.1, &off.2));
+        assert_eq!(
+            out[0].header("authorization"),
+            Some(PERSON_TOKEN.as_bytes())
+        );
+        sent.push(off.2);
+        lines(&run.records, sent.len()).await;
+    }
+    let kept: Vec<_> = lines(&run.records, sent.len())
+        .await
+        .into_iter()
+        .map(|(seen, _)| seen.path.unwrap())
+        .collect();
+    assert_eq!(kept, sent, "the record names each path as it was sent");
+    let on = |root: &str| format!("{root}/issues/7/labels/kind%2Fbug");
+    let asks = [
+        ask("ticket-writes.unmark", "GET", on(&own)),
+        ask("ticket-writes.mark", "DELETE", on(&own)),
+        ask("ticket-writes.ensure-mark", "DELETE", on(&own)),
+    ];
+    refused((&sup, &run), "a", NO_CALL, &named(&asks)).await;
+    let asks = [
+        ask("ticket-writes.unmark", "HEAD", on(&own)),
+        ask("ticket-writes.unmark", "DELETE", on(&another())),
+    ];
+    refused((&sup, &run), "a", BROKEN, &named(&asks)).await;
+}
+
 /// A label's name is held by itself, whatever the reach before it refuses:
 /// decoded once, it is one segment with no mark that a second reading would
-/// open.
+/// open, and a slash in it stands escaped in one spelling.
 #[test]
 fn a_labels_name_is_one_segment_decoded_once() {
     let label = |given: &str| session::fits_part(&session::Part::Label, given);
-    for good in ["bug", "phase%3Abuild", "phase:build%20it", "v2.3", "%C3%A4"] {
+    for good in [
+        "bug",
+        "phase%3Abuild",
+        "phase:build%20it",
+        "v2.3",
+        "%C3%A4",
+        "a%2Fb",
+        "a%20b%2Fc%2Fd",
+    ] {
         assert!(label(good), "{good}");
     }
     for bad in [
-        "", ".", "..", "%2e", "%2E%2e", "a/b", "a%2Fb", "a%252Fb", "a%5Cb", "a%3Bb", "a;b",
-        "a%0Ab", "a%ffb", "a%2", "a%zz",
+        "",
+        ".",
+        "..",
+        "%2e",
+        "%2E%2e",
+        "a/b",
+        "a%2fb",
+        "%61%2Fb",
+        "%2Fa",
+        "a%2F",
+        "a%2F%2Fb",
+        "a%2F..%2Fb",
+        "a%2Fb%3Bc",
+        "a%2Fb%5Cc",
+        "a%252Fb",
+        "a%5Cb",
+        "a%3Bb",
+        "a;b",
+        "a%0Ab",
+        "a%ffb",
+        "a%2",
+        "a%zz",
     ] {
         assert!(!label(bad), "{bad}");
     }

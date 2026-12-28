@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Gives a real name (a product, an organisation, a host) a stable pseudonym
 # for public tickets: an adjective and an animal, as Ubuntu's petname makes
-# them ("honky-donky" style). The same name always gets the same pseudonym,
+# them ("jolly-otter" style). The same name always gets the same pseudonym,
 # so tickets about one project stay linkable without naming it.
 #
 # The pick is a hash of the name keyed with a salt that never leaves this

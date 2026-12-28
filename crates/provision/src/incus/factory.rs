@@ -214,8 +214,10 @@ fn script_of(home: &str, tree: &str, args: &str) -> String {
 /// is there, and exits 1. Any other exit or words, a program that is there
 /// and fails among them, is not this shape.
 pub(crate) fn no_program(reason: &str) -> Option<&str> {
+    // Without the end of the quote where [`first_said`] took one of two lines.
+    let reason = reason.strip_suffix('"').unwrap_or(reason);
     reason
-        .strip_prefix("exit 1: runuser: failed to execute /home/")
+        .strip_prefix("exit 1: it said \"runuser: failed to execute /home/")
         .and_then(|rest| rest.strip_suffix("/tehas/bin/tehas: No such file or directory"))
         .filter(|user| !user.is_empty() && !user.contains(['/', ' ']))
 }
@@ -672,8 +674,8 @@ mod tests {
     #[tokio::test]
     async fn the_reason_a_tehas_command_ends_for_is_shown_behind_its_notices() {
         let unknown = "tehas: TEHAS_ENERGY is no longer read: it left core";
-        let both = format!("exit 78: {unknown} / {REASON}");
-        let alone = format!("exit 78: {REASON}");
+        let both = format!("exit 78: it said \"{unknown} / {REASON}\"");
+        let alone = format!("exit 78: it said \"{REASON}\"");
         for (what, said, want) in [
             ("no notice", format!("{REASON}\n"), &alone),
             ("one notice", format!("{PEM}\n{REASON}\n"), &alone),
@@ -691,7 +693,7 @@ mod tests {
             (
                 "a usage behind it",
                 format!("{PEM}\n{REASON}\nusage: tehas api\n       [--json]\n"),
-                &format!("{alone} / [--json]"),
+                &format!("exit 78: it said \"{REASON} / [--json]\""),
             ),
         ] {
             for out in kept(TEHAS, &said).await {
@@ -705,7 +707,7 @@ mod tests {
     #[tokio::test]
     async fn notices_alone_are_not_kept_back() {
         for out in kept(TEHAS, &format!("{PEM}\n{SH}\n")).await {
-            assert_eq!(out.failure(), format!("exit 78: {SH}"));
+            assert_eq!(out.failure(), format!("exit 78: it said \"{SH}\""));
         }
         for out in kept(TEHAS, "\n \n").await {
             assert_eq!(out.failure(), "exit 78");

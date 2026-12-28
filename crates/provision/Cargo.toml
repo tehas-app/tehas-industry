@@ -37,8 +37,8 @@ flate2 = { workspace = true, features = ["zlib-rs"] }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-# `limit_known` alone, the loop's reading of a limit, which the lifecycle
-# asks before a drain (plan, I7, D3).
+# `limit_known` and `stands` alone, the loop's reading of a limit, which the
+# lifecycle asks before a drain (plan, I7, D3).
 industry-loop = { path = "../industry-loop" }
 # The open of a copy's lock with no link followed and no wait on a pipe
 # (#2357).

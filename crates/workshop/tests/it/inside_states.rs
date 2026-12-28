@@ -21,8 +21,8 @@ use workshop_sync::{ChatKind, Floor, GatePlace, Whose};
 use crate::annex_door::settings_with;
 use crate::inside::{ACCOUNT, PERSON, Workshop};
 use crate::inside_routes::{
-    Both, FAILED_SIGN_IN, Got, Known, Met, PRESS_AWAITED, VIEW_NOT_THEIRS, VIEW_OF_NOTHING_THEIRS,
-    Who, request_of,
+    Both, FAILED_SIGN_IN, Got, Known, Met, PRESS_AWAITED, VIEW_KEEPS_ITS_QUERY, VIEW_NOT_THEIRS,
+    VIEW_OF_NOTHING_THEIRS, Who, request_of,
 };
 use crate::inside_state_boards::{NOBODYS, know_nobodys};
 use crate::pages_frozen::{BAD, ODD};
@@ -766,7 +766,11 @@ async fn a_framed_view_is_the_same_from_both() {
     for who in EVERYBODY {
         let dir = TestDir::new("inside-states-views");
         let mut both = with_views(who, &dir).await;
-        both.aside = &[&VIEW_NOT_THEIRS, &VIEW_OF_NOTHING_THEIRS];
+        both.aside = &[
+            &VIEW_KEEPS_ITS_QUERY,
+            &VIEW_NOT_THEIRS,
+            &VIEW_OF_NOTHING_THEIRS,
+        ];
         let cookies = both.cookies(Site::Landing).await;
         let at = |f: &str| (Site::Landing, f.to_owned());
         for path in [

@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use decision::{Place, Priority, Seconds};
+use decision::{DiskHold, Place, Priority, Seconds};
 use factory_api::Status;
 use factory_api::factory::{Backend, Factory};
 use factory_api::session::{SESSIONS, SessionFailure, SessionWait};
@@ -37,7 +37,7 @@ pub struct Person<'a> {
 pub struct Room<'a> {
     pub pool: decision::Pool,
     pub members: &'a [String],
-    pub disk_held: bool,
+    pub disk_held: Option<DiskHold>,
 }
 
 /// A sandbox that runs for the person.
@@ -124,10 +124,20 @@ pub async fn place<B: Backend + Sync>(
                     counted(sandboxes, "sandbox"),
                 ));
             }
-            Place::DiskHeld => {
+            Place::DiskHeld(hold) => {
                 return Placement::Wait(
-                    "The host's disk is over its hold line: nothing new starts until it is freed."
-                        .to_owned(),
+                    match hold {
+                        DiskHold::Full => {
+                            "The host's disk is over its hold line: nothing new starts until it is freed."
+                        }
+                        DiskHold::Silent => {
+                            "The host's disk guard has stopped reporting: nothing new starts until it reports again."
+                        }
+                        DiskHold::Unread => {
+                            "How full the host's disk is could not be read: nothing new starts until it is."
+                        }
+                    }
+                    .to_owned(),
                 );
             }
             Place::NotInPool => {
@@ -166,7 +176,7 @@ pub async fn place<B: Backend + Sync>(
 
 /// A factory of the pool as the decision counts it: its cycles and its
 /// sandboxes, read as the loop reads them.
-fn observed(name: &str, s: &Status, disk_held: bool) -> decision::Factory {
+fn observed(name: &str, s: &Status, disk_held: Option<DiskHold>) -> decision::Factory {
     let mut f = control::observe(name, Priority::Normal, Answer::Status(s), 0, false);
     f.disk_held = disk_held;
     f

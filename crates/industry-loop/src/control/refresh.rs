@@ -266,7 +266,12 @@ impl Held {
             } => format!(
                 "refresh of #{} held: it changes {} too, and #{issue}: {}",
                 self.pr,
-                shared.join(", "),
+                // Whoever opens a pull request names its files.
+                shared
+                    .iter()
+                    .map(|path| bounded::word(path))
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 what(*ordered)
             ),
             By::Unread { issue, ordered } => format!(

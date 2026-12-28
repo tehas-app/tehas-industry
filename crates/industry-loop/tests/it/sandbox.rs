@@ -7,7 +7,7 @@ use std::io;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
-use decision::Seconds;
+use decision::{DiskHold, Seconds};
 use factory_api::factory::{Backend, Output};
 use factory_api::fake::{FakeFactory, Work};
 use industry_loop::control::{Life, Rescue, Rescues, Use, life};
@@ -104,7 +104,7 @@ async fn place_on(
     let r = Room {
         pool: p,
         members: &members,
-        disk_held: false,
+        disk_held: None,
     };
     place(line, &r, factory, person, rescues).await
 }
@@ -228,7 +228,7 @@ async fn a_pool_that_cannot_be_read_places_nothing() {
     let r = Room {
         pool: pool(4),
         members: &members,
-        disk_held: false,
+        disk_held: None,
     };
     let said = wait_line(place(&line, &r, "acme", &alice(), &mut Rescues::default()).await);
     assert_eq!(
@@ -242,16 +242,28 @@ async fn a_pool_that_cannot_be_read_places_nothing() {
 async fn a_disk_hold_places_nothing() {
     let line = Line::of(&["acme"], 2);
     let members = line.members();
-    let r = Room {
-        pool: pool(4),
-        members: &members,
-        disk_held: true,
-    };
-    let said = wait_line(place(&line, &r, "acme", &alice(), &mut Rescues::default()).await);
-    assert_eq!(
-        said,
-        "The host's disk is over its hold line: nothing new starts until it is freed."
-    );
+    for (hold, want) in [
+        (
+            DiskHold::Full,
+            "The host's disk is over its hold line: nothing new starts until it is freed.",
+        ),
+        (
+            DiskHold::Silent,
+            "The host's disk guard has stopped reporting: nothing new starts until it reports again.",
+        ),
+        (
+            DiskHold::Unread,
+            "How full the host's disk is could not be read: nothing new starts until it is.",
+        ),
+    ] {
+        let r = Room {
+            pool: pool(4),
+            members: &members,
+            disk_held: Some(hold),
+        };
+        let said = wait_line(place(&line, &r, "acme", &alice(), &mut Rescues::default()).await);
+        assert_eq!(said, want);
+    }
 }
 
 #[tokio::test]

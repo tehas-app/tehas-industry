@@ -66,6 +66,14 @@ fn last_line(stdout: &[u8]) -> (&[u8], String) {
     (before, String::from_utf8_lossy(line).into_owned())
 }
 
+/// The last line of an export that was ended, as its own words: the factory's
+/// program can end with the codes of the watch too.
+fn said(stdout: &[u8]) -> String {
+    bounded::quoted(&crate::incus::factory::first_line(
+        last_line(stdout).1.as_bytes(),
+    ))
+}
+
 /// The answer of a watched export, or why there is none. What the watch could
 /// not see is said, and is no failure.
 pub(super) fn answer(ran: Ran, say: &mut impl FnMut(&str)) -> Result<Vec<u8>, String> {
@@ -78,15 +86,15 @@ pub(super) fn answer(ran: Ran, say: &mut impl FnMut(&str)) -> Result<Vec<u8>, St
             _ => Ok(ran.stdout),
         },
         Ended::Exit(ROOM_GONE) => Err(format!(
-            "ended before it filled the machine's disk: {}. {}. Make room on that disk or give it \
+            "ended before it filled the machine's disk: it said {}. {}. Make room on that disk or give it \
              a larger one, then run this again",
-            last_line(&ran.stdout).1,
+            said(&ran.stdout),
             rule()
         )),
         Ended::Exit(ROOM_UNREAD) => Err(format!(
-            "ended, since nothing would have kept it from filling the machine's disk: {}. See \
+            "ended, since nothing would have kept it from filling the machine's disk: it said {}. See \
              what df -Pk /var/tmp says on the machine, then run this again",
-            last_line(&ran.stdout).1
+            said(&ran.stdout)
         )),
         // timeout's own code when it had to kill and that of a shell that was
         // killed are one: the export is gone in both.
@@ -183,21 +191,46 @@ mod tests {
     }
 
     /// An export that ends by itself keeps its code, its answer and its words,
-    /// and is not waited for longer, however little was free at the start.
+    /// however little was free at the start, and once it has ended there is no
+    /// further look and no further pause. The first pause lasts here until the
+    /// export has ended, and one export in two ends only once that pause has
+    /// begun: what the watch did is compared, not how long it took.
     #[test]
     fn an_export_that_ends_by_itself_is_left_as_it_is() {
         for free in ["0", "1", "4096", "99999999999"] {
             for code in [0, 1, 9, 64, 78, 143] {
-                let d = machine(free);
-                let from = Instant::now();
-                let line = format!("echo answer; echo why >&2; exit {code}");
-                let o = watch(d.path(), &line).output().unwrap();
-                let want = (Some(code), "answer\n".to_owned(), "why\n".to_owned());
-                assert_eq!(told(&o), want, "{free}");
-                assert!(
-                    from.elapsed() < Duration::from_millis(1900),
-                    "{free} {code}"
-                );
+                for in_the_pause in [false, true] {
+                    let d = machine(free);
+                    let look = format!(
+                        "echo look >> $D/did; echo 'F B U A C M'; echo '/dev/x 9 1 {free} 1% /'"
+                    );
+                    stub(d.path(), "df", &look);
+                    // The watch has taken the export's end in once its id is gone.
+                    stub(
+                        d.path(),
+                        "sleep",
+                        "echo \"pause $*\" >> $D/did; PATH=${PATH#*:}\n\
+                         for _ in {1..900}; do\n\
+                         [ -e $D/export ] && [ ! -e \"/proc/$(<$D/export)\" ] && exit; sleep 0.02\n\
+                         done; echo 'the export runs on' >> $D/did",
+                    );
+                    let until = match in_the_pause {
+                        true => "until grep -qs pause $D/did; do PATH=${PATH#*:} sleep 0.02; done;",
+                        false => "",
+                    };
+                    let line = format!(
+                        "echo $$ > $D/export; {until} echo answer; echo why >&2; exit {code}"
+                    );
+                    let o = watch(d.path(), &line).output().unwrap();
+                    let want = (Some(code), "answer\n".to_owned(), "why\n".to_owned());
+                    assert_eq!(told(&o), want, "{free}");
+                    let did = std::fs::read_to_string(d.path().join("did")).unwrap_or_default();
+                    let ended_first = !in_the_pause && did.is_empty();
+                    assert!(
+                        ended_first || did == "look\npause 1\n",
+                        "{free} {code}: the watch did not stop with the export: {did:?}"
+                    );
+                }
             }
         }
     }
@@ -394,7 +427,7 @@ mod tests {
         for (code, word) in [(ROOM_GONE, "it held 7 MiB"), (ROOM_UNREAD, "not measured")] {
             for before in ["", "\n", "{\"half\":\n", "{\"api\":1}\n\n"] {
                 let e = of(code, &format!("{before}{word}\n")).0.unwrap_err();
-                assert!(e.contains(&format!(": {word}. ")), "{e}");
+                assert!(e.contains(&format!(": it said \"{word}\". ")), "{e}");
                 assert!(!e.contains("site") && !e.contains("half\""), "{e}");
             }
         }

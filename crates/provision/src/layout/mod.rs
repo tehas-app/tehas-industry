@@ -217,6 +217,14 @@ impl Layout {
         self.at("etc/industry/loop-stale")
     }
 
+    /// There from before a systemd unit of industry's is changed until the
+    /// services that run are started again for it, and throughout an upgrade's
+    /// own restarts. An init that restarts them calls it as it does
+    /// [`Layout::gateway_stale`].
+    pub fn units_stale(&self) -> PathBuf {
+        self.at("etc/industry/units-stale")
+    }
+
     /// The lock of the run that writes the proxy's names. The file stays;
     /// only the lock on it counts.
     pub fn names_lock(&self) -> PathBuf {

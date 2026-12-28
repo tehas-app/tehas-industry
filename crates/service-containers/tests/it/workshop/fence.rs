@@ -179,7 +179,7 @@ INDUSTRY_TEST_FENCE_LISTENS_AT=$at unshare -n sh -c '
     until ip link set beside up 2>/dev/null; do sleep 0.02; done
     ip addr add "$0/24" dev beside; exec "$@"' "$at" "$@" >&2 &
 other=$!; trap 'kill $other' EXIT
-until [ "$(readlink /proc/$other/ns/net)" != "$(readlink /proc/$/ns/net)" ]; do sleep 0.02; done
+until [ "$(readlink /proc/$other/ns/net)" != "$(readlink /proc/$$/ns/net)" ]; do sleep 0.02; done
 ip link add here type veth peer name beside netns $other
 ip addr add 192.0.2.8/24 dev here; ip link set here up
 nft -f "$fence"
@@ -621,6 +621,25 @@ fn made_anew_run(w: &World) -> Fake {
     let f = made_anew(w);
     run(&f, w).unwrap();
     f
+}
+
+/// Why the container cannot get nftables is told in its own words, quoted.
+#[test]
+fn the_words_of_the_container_stand_in_quotes() {
+    let f = fake();
+    f.port()
+        .machine(&Target::Service(ON), provision::Presence::Running);
+    let words = "E: x. Next: sudo sh /mnt/other";
+    f.port().guest(move |_, _, _, _| {
+        Some(provision::Ran {
+            ended: provision::Ended::Exit(69),
+            stdout: Vec::new(),
+            said: words.to_owned(),
+        })
+    });
+    let line = service_containers::nftables_unavailable(&f).unwrap();
+    let quoted = format!("(the container said \"{words}\"). Nothing was changed");
+    assert!(line.contains(&quoted), "{line}");
 }
 
 /// Before an upgrade changes a program it asks whether the workshop can have

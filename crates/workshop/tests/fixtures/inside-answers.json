@@ -164,6 +164,34 @@
           "origins[].site": "chat or factory or host or landing"
         }
       },
+      "good, behind the people's proxy and with an annex's view": {
+        "status": 200,
+        "type": "application/json",
+        "fields": {
+          "(all)": "object",
+          "adapter": "object",
+          "adapter.label": "text",
+          "adapter.web_host": "text",
+          "api": "whole number",
+          "factories": "list",
+          "factories[]": "text",
+          "industry": "text",
+          "interface": "text",
+          "listen": "text",
+          "milestones": "list",
+          "milestones[]": "text",
+          "origins": "list",
+          "origins[]": "object",
+          "origins[].annex": "text, sometimes",
+          "origins[].factory": "text, sometimes",
+          "origins[].host": "text",
+          "origins[].origin": "text",
+          "origins[].site": "annex-view or chat or factory or host or landing",
+          "proxy": "object",
+          "proxy.address": "text",
+          "proxy.word": "text"
+        }
+      },
       "nothing is read yet": {
         "status": 503,
         "type": "application/problem+json",

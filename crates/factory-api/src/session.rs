@@ -247,7 +247,8 @@ pub fn session_end_args(name: &str, discard: bool) -> Option<Vec<String>> {
 pub(crate) fn answer<T: serde::de::DeserializeOwned>(out: &Output) -> Result<T, SessionFailure> {
     let text = std::str::from_utf8(&out.stdout)
         .map_err(|_| SessionFailure::Failed("its answer is not UTF-8".to_owned()))?;
-    serde_json::from_str(text.trim()).map_err(|e| SessionFailure::Failed(e.to_string()))
+    serde_json::from_str(text.trim())
+        .map_err(|e| SessionFailure::Failed(crate::Error::from(e).to_string()))
 }
 
 /// What an exit other than 0 and 3 says, the same for every session

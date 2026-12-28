@@ -782,7 +782,23 @@ fn is_version(s: &str) -> bool {
     if s.is_empty() || s.len() > VERSION_MAX {
         return false;
     }
-    let core = s.split(['+', '-']).next().unwrap_or(s);
+    let (rest, build) = match s.split_once('+') {
+        Some((rest, build)) => (rest, Some(build)),
+        None => (s, None),
+    };
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    // What stands after the numbers goes into an address as it is.
+    let tail = |t: &str| {
+        !t.is_empty()
+            && t.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+    };
+    if ![pre, build].into_iter().flatten().all(tail) {
+        return false;
+    }
     let numbers: Vec<&str> = core.split('.').collect();
     numbers.len() == 3
         && numbers
@@ -817,13 +833,20 @@ pub enum Upstream {
 pub fn upstream(s: &str) -> Option<Upstream> {
     if let Some(rest) = s.strip_prefix("npm:") {
         let (name, version) = rest.rsplit_once('@')?;
-        let bare = name.strip_prefix('@').unwrap_or(name);
-        if bare.is_empty()
-            || !bare
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
-            || !is_version(version)
-        {
+        // `<name>`, or `@<scope>/<name>`, and no part a lone dot or a double
+        // dot: the registry would read the address as another package's.
+        let part = |p: &str| {
+            !matches!(p, "" | "." | "..")
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
+        let named = match name.strip_prefix('@') {
+            Some(scoped) => scoped
+                .split_once('/')
+                .is_some_and(|(scope, name)| part(scope) && part(name)),
+            None => part(name),
+        };
+        if !named || !is_version(version) {
             return None;
         }
         return Some(Upstream::Npm {
@@ -2579,6 +2602,62 @@ mod tests {
             .unwrap_err(),
             "no address to build for the host github.com"
         );
+    }
+
+    /// The npm form as the schema's pattern has it, and no part a dot or a
+    /// double dot: the address stays the one of the package that is named.
+    #[test]
+    fn an_npm_upstream_names_one_package_and_one_version() {
+        for good in [
+            "npm:pad@1.0.0",
+            "npm:left.pad_2-x@1.0.0",
+            "npm:@scope/pad@1.0.0",
+            "npm:pad@1.0.0-rc.1",
+            "npm:pad@1.0.0-rc-1.x",
+            "npm:pad@1.0.0+build.5",
+            "npm:pad@1.0.0-rc.1+build-5",
+        ] {
+            assert!(super::upstream(good).is_some(), "{good}");
+        }
+        for bad in [
+            // A name with a part that walks, or with too many parts.
+            "npm:..@1.0.0",
+            "npm:.@1.0.0",
+            "npm:../other@1.0.0",
+            "npm:pad/../other@1.0.0",
+            "npm:pad/..@1.0.0",
+            "npm:@../pad@1.0.0",
+            "npm:@./pad@1.0.0",
+            "npm:@scope/..@1.0.0",
+            "npm:@scope/.@1.0.0",
+            "npm:@scope/../other@1.0.0",
+            "npm:@scope/pad/other@1.0.0",
+            "npm:scope/pad@1.0.0",
+            // A part that is not there.
+            "npm:@pad@1.0.0",
+            "npm:@/pad@1.0.0",
+            "npm:@scope/@1.0.0",
+            "npm:/pad@1.0.0",
+            "npm:pad/@1.0.0",
+            "npm:pad//other@1.0.0",
+            // A version that leaves its place in the address.
+            "npm:pad@1.0.0-/../../o/-/o-2.0.0",
+            "npm:pad@1.0.0+/../../o/-/o-2.0.0",
+            "npm:pad@1.0.0-rc/x",
+            "npm:pad@1.0.0-rc\\x",
+            "npm:pad@1.0.0-%2e%2e%2fother",
+            "npm:pad@1.0.0-rc?x",
+            "npm:pad@1.0.0-rc#x",
+            "npm:pad@1.0.0-rc x",
+            "npm:pad@1.0.0-rc\nx",
+            "npm:pad@1.0.0-r\u{e9}",
+            "npm:pad@1.0.0-",
+            "npm:pad@1.0.0+",
+            "npm:pad@1.0.0-+x",
+            "npm:pad@1.0.0+a+b",
+        ] {
+            assert_eq!(super::upstream(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

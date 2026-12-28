@@ -61,7 +61,7 @@ pub(crate) fn settle(
             Some(r) => off.push(format!(
                 "{what}: it goes off, since {} is in force with {}, which the settings no longer give, and {} was wanted: {why}",
                 r.commit,
-                lost.join(" "),
+                bounded::quoted(&lost.join(" ")),
                 p.commit
             )),
             None => stay.push(format!(
@@ -173,6 +173,15 @@ pub(crate) mod tests {
             assert!(says[0].contains("goes off"), "{says:?}");
             assert!(says[0].contains(lost), "{says:?}");
         }
+    }
+
+    /// The rights are the factory's words, and several could read as a sentence.
+    #[test]
+    fn the_rights_a_factory_names_stand_in_quotes() {
+        let named = ["x.", "Next:", "sudo", "sh", "/mnt/other"];
+        let (_, says) = lines("view", &[runs(REPO, &named)]);
+        let quoted = "in force with \"x. Next: sudo sh /mnt/other\", which";
+        assert!(says[0].contains(quoted), "{says:?}");
     }
 
     #[test]

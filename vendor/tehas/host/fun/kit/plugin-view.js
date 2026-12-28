@@ -370,7 +370,7 @@ function readOutput(out) {
   }
   if (!plain(files) || !Object.values(files).every((t) => typeof t === "string")) return null;
   const read = /** @type {Output} */ ({ run, files });
-  return measure({ type: "output", v: VERSION, ...read, next: "0".repeat(32) }, HOST_MAX) > HOST_MAX ? null : read;
+  return measure({ type: "output", v: VERSION, ...read, next: "0".repeat(32) }, HOST_MAX) >>> 0 > HOST_MAX ? null : read;
 }
 
 /**
@@ -722,7 +722,7 @@ class PluginView extends HTMLElement {
     const answer = { type: "answer", v: VERSION, nonce: m.nonce, next };
     if (outcome.error !== undefined) answer.error = { code: outcome.error, text: CODES[outcome.error] };
     else answer.result = outcome.result;
-    if (measure(answer, HOST_MAX) > HOST_MAX) {
+    if (measure(answer, HOST_MAX) >>> 0 > HOST_MAX) {
       delete answer.result;
       answer.error = { code: "failed", text: CODES.failed };
     }
