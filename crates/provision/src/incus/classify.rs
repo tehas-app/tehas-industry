@@ -425,7 +425,10 @@ mod tests {
     fn a_refusal_reads_by_its_words() {
         let f = failed(&out(1, "Error: Instance not found"), None);
         assert!(matches!(f, Fault::NotFound(_)));
-        assert_eq!(f.to_string(), "exit 1: Error: Instance not found");
+        assert_eq!(
+            f.to_string(),
+            "exit 1: it said \"Error: Instance not found\""
+        );
         assert!(matches!(
             failed(&out(1, "Error: Failed to connect to local daemon"), None),
             Fault::Unreachable(_)
@@ -442,7 +445,10 @@ mod tests {
             Fault::Refused(Refusal::Invalid, _)
         ));
         let f = failed(&out(1, "Error: boom"), Some("incus start"));
-        assert_eq!(f.to_string(), "incus start: exit 1: Error: boom");
+        assert_eq!(
+            f.to_string(),
+            "incus start: exit 1: it said \"Error: boom\""
+        );
     }
 
     /// The runner keeps a second line of a factory's `tehas` behind the

@@ -158,19 +158,21 @@ fn take_away_left_out<R: Runner>(
     }
 }
 
-/// The programs of a release a host does not run: the laptop's, and the
+/// The laptop's program of the releases before 2.4, which carry it: a way
+/// back to one of them does not put it on the host, and one a person put
+/// there is left as it is.
+const LAPTOPS: &str = "industry-fleet";
+
+/// The programs of a release a host does not run: [`LAPTOPS`], and the
 /// stubs of those that are gone. On the way `back` such a name is put in
 /// place: in 2.0 it is the program itself, and where it is a stub the
 /// release's own `init --units-only` takes it away.
 fn not_a_hosts(back: bool) -> Result<Vec<&'static str>, String> {
     Ok(release::programs()?
         .into_iter()
-        .filter(|(_, g)| match g {
-            release::Goes::Host => false,
-            release::Goes::Laptop => true,
-            release::Goes::Gone => !back,
-        })
+        .filter(|(_, g)| *g == release::Goes::Gone && !back)
         .map(|(p, _)| p)
+        .chain([LAPTOPS])
         .collect())
 }
 

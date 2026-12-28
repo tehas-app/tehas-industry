@@ -1728,7 +1728,10 @@ fn refresh_line(a: &RefreshAnswer) -> String {
     let pr = a.ask.pr;
     match &a.result {
         RefreshAsk::Written => format!("asked for the refresh of #{pr} at {at}"),
-        RefreshAsk::Declined(why) => format!("refresh of #{pr} at {at} declined: {why}"),
+        RefreshAsk::Declined(why) => {
+            let why = bounded::quoted(why);
+            format!("refresh of #{pr} at {at} declined: {why}")
+        }
         RefreshAsk::Retry => format!("refresh ask of #{pr} at {at} failed: {}", a.said),
         RefreshAsk::Broken(_) => format!("refresh ask of #{pr} at {at} broken: {}", a.said),
         _ => format!(
@@ -1784,12 +1787,11 @@ fn usable_versions(v: &factory_api::Versions) -> factory_api::Versions {
     v
 }
 
-/// Whether `tag` is fit to keep: one line, no longer than `REPORTED_MAX`
-/// characters, and with no character `wire::view_list::hides` refuses (a
-/// control or format character, a line or paragraph separator). Holding
-/// none is what makes it one line that shows what it holds.
+/// Whether `tag` is fit to keep: one word ([`bounded::word`]), no longer than
+/// `REPORTED_MAX` characters. Lines and pages name it as it is, so it can hold
+/// no sentence and no character that hides.
 fn usable_tag(tag: &str) -> bool {
-    tag.chars().count() <= REPORTED_MAX && !wire::view_list::hides(tag)
+    tag.chars().count() <= REPORTED_MAX && bounded::word(tag) == tag
 }
 
 /// Run `tehas api --json` and say what the factory reports it runs.

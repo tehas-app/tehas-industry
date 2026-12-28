@@ -98,9 +98,14 @@ fn all_files_of_a_factory_go_in_one_step() {
         names
     };
     assert_eq!(left(&dir), [other, "acme-web.txt"]);
-    // One that cannot go is told, and the others go.
-    fs::create_dir(dir.join(FILE)).unwrap();
-    fs::write(dir.join("acme-web.watch.0a1b2c3f"), "").unwrap();
+    // One that cannot go is told, and the others go, in whatever order the
+    // folder names them.
+    for n in 0..50 {
+        if n == 25 {
+            fs::create_dir(dir.join(FILE)).unwrap();
+        }
+        fs::write(dir.join(format!("acme-web.watch.{n:08x}")), "").unwrap();
+    }
     assert_eq!(run(&dir, "clear", "acme-web", ""), Err(PlaceFault::Failed));
     assert_eq!(left(&dir), [other, "acme-web.txt", FILE]);
     let gone = dir.join("gone");

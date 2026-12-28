@@ -83,6 +83,12 @@ fn many(n: u32, slow: u64) -> Acme {
 async fn a_slow_factory_with_many_keys_holds_the_way_back_for_minutes_alone() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
+    // As many as have a turn at once, before beta has one.
+    for n in 0..7u8 {
+        let name = format!("acme-{n}");
+        first(&l, &[&name]);
+        to_https(&l, &name, 10 + n);
+    }
     let acme = many(MANY, 19);
     let from = tokio::time::Instant::now();
     let (done, said) = left(&host, &l, &acme).await;
@@ -96,7 +102,7 @@ async fn a_slow_factory_with_many_keys_holds_the_way_back_for_minutes_alone() {
         .filter(|line| line.contains("may be left"))
         .collect();
     assert!(
-        told.len() == 1 && told[0].starts_with("factory acme: "),
+        told.len() == 8 && told[0].starts_with("factory acme: "),
         "{said:#?}"
     );
     for part in ["took too long", "tehas read-key remove"] {
@@ -160,7 +166,7 @@ fn slow_steps_in_the_container_end_in_time() {
         last.contains("acme-59") && !last.contains("acme-0,"),
         "{last}"
     );
-    assert!(said[0].contains("sudo incus exec workshop"));
+    assert!(said[0].contains("with -delete after"));
 }
 
 /// acme's session user writes names into its own folder.
@@ -182,6 +188,7 @@ async fn a_full_folder_costs_no_step_more() {
 #[tokio::test]
 async fn a_session_ends_no_step_of_the_way_back() {
     let (_dir, l) = self::host();
+    first(&l, &["epsilon"]);
     let host = Host::new(&l);
     host.machines.guest(|_, run, _, _| {
         matches!(&run.who, provision::Who::User { name, .. } if name.as_str().starts_with("mill-"))
@@ -191,7 +198,8 @@ async fn a_session_ends_no_step_of_the_way_back() {
     assert_eq!(done, Ok(()));
     assert!(!host.fence().1.contains("8483"));
     let told = |line: &&String| line.contains("may be left") && line.contains("-delete");
-    assert_eq!(said.iter().filter(told).count(), 3, "{said:#?}");
+    assert_eq!(said.iter().filter(told).count(), 4, "{said:#?}");
+    assert!(!said.iter().any(|line| line.contains("may be open")));
 }
 
 /// Whatever acme says, beta's record, line, name and key stay, and none of its

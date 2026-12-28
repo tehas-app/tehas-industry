@@ -16,9 +16,6 @@ factory-api = { path = "../factory-api" }
 # The gate's own words its clients share: the reason of a start order.
 gate-client = { path = "../gate-client" }
 net = { path = "../net" }
-# `industry fleet`: the host side of industry-fleet's unlock and status.
-# fleet does not depend back on this crate.
-fleet = { path = "../fleet" }
 # A factory's machine: create, adopt, the lifecycle, the disk guard, the
 # archive, and the host's layout.
 provision = { path = "../provision" }

@@ -2531,6 +2531,13 @@ fn create_all<R: Runner>(
         bridge: bridge.into(),
     };
 
+    // A run before this one may have ended between Caddy and the workshop. A
+    // person reads it before the container starts, which may take long, and before
+    // a workshop without its sockets stops: it answers nobody from there on.
+    let was_down = on && program::annexes_unheard(r, l);
+    if was_down {
+        say(program::TURNS);
+    }
     if on {
         program::stop_unhandled(r, &mut cleared.stopped, say)?;
     }
@@ -2549,16 +2556,6 @@ fn create_all<R: Runner>(
     }
     // A container that this run makes has nothing of the program.
     let may_have_it = !on && program::is_there(r)?;
-    // A run before this one may have ended between Caddy and the workshop.
-    let turned = on && program::annexes_unheard(r, l);
-    let was_down = turned && (workshop_is_down(r) || container_is_down(r));
-    if turned {
-        say(if was_down {
-            program::TURNS
-        } else {
-            program::TURNED
-        });
-    }
     let [made, packages, rest] = container_steps(&c).map_err(Stop::Failed)?;
     run_steps(r, &made, say).map_err(Stop::Failed)?;
     run_steps(r, &packages, say).map_err(|e| {

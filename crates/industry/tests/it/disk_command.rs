@@ -130,7 +130,7 @@ fn a_machine_not_made_yet_is_said_and_exits_0() {
 
     let (code, said, _) = h.guard("Error: Project not found");
     assert_eq!(code, Some(1), "{said}");
-    let line = "could not read: acme-api: its machine's state: exit 1: Error: Project not found";
+    let line = "could not read: acme-api: its machine's state: exit 1: it said \"Error: Project not found\"";
     assert!(said.contains(line), "{said}");
 }
 

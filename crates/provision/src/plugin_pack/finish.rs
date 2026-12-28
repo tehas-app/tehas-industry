@@ -158,7 +158,9 @@ pub(crate) fn finish(
         Ok(stands) => wrong.extend(on.iter().filter_map(|p| {
             let why = match stands.iter().find(|s| s.name == p.name) {
                 Some(PluginStand { why: None, .. }) => return None,
-                Some(PluginStand { why: Some(why), .. }) => &super::heard(why),
+                Some(PluginStand { why: Some(why), .. }) => {
+                    &format!("the factory said {}", bounded::quoted(&super::heard(why)))
+                }
                 None => "it does not list it",
             };
             Some(format!(

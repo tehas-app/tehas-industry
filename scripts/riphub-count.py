@@ -55,6 +55,8 @@ Exit: 0 printed or held, 1 a count rose or the gate refused, 2 git or the
 commit cannot be read, 64 bad usage.
 """
 import argparse, bisect, fnmatch, json, os, random, re, subprocess, sys
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from typing import NoReturn, TypedDict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CATS = ("name", "host", "api_path", "token", "gh_call", "gh_ident", "graphql", "path")
@@ -68,6 +70,41 @@ EXCEPTIONS_HEADER = "package\tcount\tticket\twhy"
 TICKET = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*")
 # How many differences a refusal names before it counts them.
 NAMED_MAX = 5
+
+# A path and its bytes, None where it is no plain file.
+Entry = tuple[str, bytes | None]
+# The counted and the maybe words.
+Fields = tuple[list[str], list[str]]
+# A count for each category, maybe and total.
+Row = dict[str, int]
+# A path, a line's number, its categories and the line.
+Hit = tuple[str, int, list[str], str]
+# A name, what the ceiling says and what was measured.
+Rise = tuple[str, int, int]
+
+
+class Result(TypedDict):
+    """What count() gives."""
+    packages: dict[str, Row]
+    files: dict[str, Row]
+    hits: list[Hit]
+    unused: list[str]
+
+
+class Report(TypedDict):
+    """What report() gives, and --json prints."""
+    categories: list[str]
+    packages: dict[str, Row]
+    total: Row
+    deleted: list[str]
+    total_without_deleted: Row
+    unused_globs: list[str]
+
+
+class Ceiling(TypedDict, total=False):
+    """What the ceiling's file holds."""
+    packages: dict[str, int]
+    total: dict[str, int]
 
 ESC = re.compile(r"\\[ntr]")
 NAME = re.compile(r"github", re.I)
@@ -90,7 +127,7 @@ WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 B64 = re.compile(r"[A-Za-z0-9+/=]{40,}")
 
 
-def gh_ident(token):
+def gh_ident(token: str) -> bool:
     """True when the identifier has gh as a word of its own."""
     if token in ("gh",) or "github" in token.lower():
         return False
@@ -107,14 +144,15 @@ def gh_ident(token):
     return False
 
 
-def lines(text):
+def lines(text: str) -> list[str]:
     """The lines of a text as a file opened as text reads them."""
     return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
-def parse_fields(text):
+def parse_fields(text: str) -> Fields:
     """(counted, maybe) word lists from the text of a field list."""
-    sure, maybe = [], []
+    sure: list[str] = []
+    maybe: list[str] = []
     for raw in lines(text):
         s = raw.strip()
         if not s or s.startswith("#"):
@@ -123,15 +161,15 @@ def parse_fields(text):
     return sure, maybe
 
 
-def load_fields(path=None):
+def load_fields(path: str | None = None) -> Fields:
     """(counted, maybe) word lists from a file, by default the tree's field list."""
     with open(path or os.path.join(os.path.dirname(HERE), FIELDS), encoding="utf-8") as h:
         return parse_fields(h.read())
 
 
-def find_words(text, words):
+def find_words(text: str, words: Iterable[str]) -> Iterator[int]:
     """Offsets where one of the words stands whole in text."""
-    wordy = lambda c: c.isalnum() or c == "_"
+    wordy: Callable[[str], bool] = lambda c: c.isalnum() or c == "_"
     for w in words:
         head, tail = wordy(w[0]), wordy(w[-1])
         at = text.find(w)
@@ -142,14 +180,14 @@ def find_words(text, words):
             at = text.find(w, at + 1)
 
 
-_FIELDS = None
+_FIELDS: Fields | None = None
 
 
-def _blank(m):
+def _blank(m: re.Match[str]) -> str:
     return " " * (m.end() - m.start())
 
 
-def classify_text(text, fields=None):
+def classify_text(text: str, fields: Fields | None = None) -> dict[int, set[str]]:
     """{line number: set of categories} for the lines of text that count."""
     global _FIELDS
     if fields is None:
@@ -158,9 +196,9 @@ def classify_text(text, fields=None):
         fields = _FIELDS
     s = ESC.sub("  ", text)
     starts = [0] + [m.end() for m in re.finditer(r"\n", s)]
-    out = {}
+    out: dict[int, set[str]] = {}
 
-    def mark(rx, cat, src, ok=None):
+    def mark(rx: re.Pattern[str], cat: str, src: str, ok: Callable[[str], bool] | None = None) -> None:
         for m in rx.finditer(src):
             if ok is None or ok(m.group(0)):
                 out.setdefault(bisect.bisect_right(starts, m.start()), set()).add(cat)
@@ -182,12 +220,12 @@ def classify_text(text, fields=None):
     return out
 
 
-def classify(line, fields=None):
+def classify(line: str, fields: Fields | None = None) -> set[str]:
     """The set of categories one line counts in ("maybe" included)."""
     return classify_text(line.replace("\n", " "), fields).get(1, set())
 
 
-def package(path):
+def package(path: str) -> str:
     parts = path.split("/")
     if len(parts) == 1:
         return "(root files)"
@@ -196,7 +234,7 @@ def package(path):
     return parts[0]
 
 
-def parse_allow(text):
+def parse_allow(text: str) -> list[str]:
     globs = []
     for raw in lines(text):
         s = raw.split(" #")[0].strip()
@@ -205,12 +243,12 @@ def parse_allow(text):
     return globs
 
 
-def read_allow(path):
+def read_allow(path: str) -> list[str]:
     with open(path, encoding="utf-8") as h:
         return parse_allow(h.read())
 
 
-def allowed(path, globs):
+def allowed(path: str, globs: Iterable[str]) -> str | None:
     for g in globs:
         if g.endswith("/"):
             if path.startswith(g):
@@ -224,7 +262,7 @@ class Unreadable(Exception):
     """git, the commit or a file the count needs cannot be read."""
 
 
-def git(repo, *args, data=None):
+def git(repo: str, *args: str, data: bytes | None = None) -> bytes:
     try:
         r = subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True)
     except OSError as e:
@@ -235,10 +273,10 @@ def git(repo, *args, data=None):
     return r.stdout
 
 
-def tracked(repo):
+def tracked(repo: str) -> list[Entry]:
     """(path, bytes or None) of every tracked file of the working tree."""
     names = git(repo, "ls-files", "-z").decode("utf-8", "replace").split("\0")
-    out = []
+    out: list[Entry] = []
     for f in filter(None, names):
         full = os.path.join(repo, f)
         try:
@@ -252,7 +290,7 @@ def tracked(repo):
     return out
 
 
-def committed(repo, rev):
+def committed(repo: str, rev: str) -> list[Entry]:
     """(path, bytes or None) of every file of a commit, read from git alone.
 
     A symlink or a submodule reads as None, as the working tree reads them.
@@ -261,7 +299,8 @@ def committed(repo, rev):
         commit = git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}").decode().strip()
     except Unreadable:
         raise Unreadable(f"no commit {rev} in {repo}")
-    listing, blobs = [], []
+    listing: list[tuple[str, str | None]] = []
+    blobs: list[str] = []
     for entry in filter(None, git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0")):
         meta, path = entry.split(b"\t", 1)
         mode, kind, sha = meta.decode().split(" ")
@@ -270,7 +309,8 @@ def committed(repo, rev):
         if is_blob:
             blobs.append(sha)
     raw = git(repo, "cat-file", "--batch", data="".join(s + "\n" for s in blobs).encode()) if blobs else b""
-    content, at = {}, 0
+    content: dict[str, bytes] = {}
+    at = 0
     for sha in blobs:
         nl = raw.index(b"\n", at)
         head = raw[at:nl].split(b" ")
@@ -282,15 +322,19 @@ def committed(repo, rev):
     return [(path, content[sha] if sha else None) for path, sha in listing]
 
 
-def count(entries, globs=(), fields=None, keep_hits=False):
+def count(entries: Iterable[Entry], globs: Sequence[str] = (), fields: Fields | None = None,
+          keep_hits: bool = False) -> Result:
     """Counts over (path, bytes) pairs.
 
     Returns {"packages": {pkg: row}, "files": {path: row}, "hits": [...],
     "unused": [globs that matched nothing]}; a row has every category, maybe,
     total (distinct lines plus the path hit) and, for packages, files.
     """
-    zero = lambda: dict({c: 0 for c in CATS}, maybe=0, total=0)
-    pkgs, files, hits, used = {}, {}, [], set()
+    zero: Callable[[], Row] = lambda: dict({c: 0 for c in CATS}, maybe=0, total=0)
+    pkgs: dict[str, Row] = {}
+    files: dict[str, Row] = {}
+    hits: list[Hit] = []
+    used: set[str] = set()
     for path, data in entries:
         g = allowed(path, globs)
         if g is not None:
@@ -322,22 +366,22 @@ def count(entries, globs=(), fields=None, keep_hits=False):
     return {"packages": pkgs, "files": files, "hits": hits, "unused": [g for g in globs if g not in used]}
 
 
-def totals(pkgs, skip=()):
+def totals(pkgs: dict[str, Row], skip: Collection[str] = ()) -> Row:
     keys = CATS + ("maybe", "total", "files")
     return {k: sum(r[k] for p, r in pkgs.items() if p not in skip) for k in keys}
 
 
-def report(result, deleted=DELETED):
+def report(result: Result, deleted: Sequence[str] = DELETED) -> Report:
     pkgs = {k: v for k, v in result["packages"].items() if v["total"]}
     return {"categories": list(CATS), "packages": pkgs, "total": totals(pkgs),
             "deleted": [d for d in deleted if d in pkgs],
             "total_without_deleted": totals(pkgs, deleted), "unused_globs": result["unused"]}
 
 
-def table(rep):
+def table(rep: Report) -> str:
     head = ["Package"] + list(CATS) + ["total", "files", "maybe"]
     out = ["| " + " | ".join(head) + " |", "|---" * len(head) + "|"]
-    line = lambda name, r: "| " + " | ".join([name] + [str(r[c]) for c in head[1:]]) + " |"
+    line: Callable[[str, Row], str] = lambda name, r: "| " + " | ".join([name] + [str(r[c]) for c in head[1:]]) + " |"
     for k, r in sorted(rep["packages"].items(), key=lambda kv: (-kv[1]["total"], kv[0])):
         out.append(line(k, r))
     out.append(line(f"**total, {len(rep['packages'])} packages**", rep["total"]))
@@ -346,9 +390,10 @@ def table(rep):
     return "\n".join(out)
 
 
-def check(rep, was):
+def check(rep: Report, was: Ceiling) -> tuple[list[Rise], list[Rise]]:
     """(rises that fail, moves that pass) against a recorded ratchet."""
-    fail, note = [], []
+    fail: list[Rise] = []
+    note: list[Rise] = []
     if rep["total"]["total"] > was.get("total", {}).get("total", 0):
         fail.append(("total", was.get("total", {}).get("total", 0), rep["total"]["total"]))
     for c in CATS:
@@ -362,7 +407,7 @@ def check(rep, was):
     return fail, note
 
 
-def ceiling_refusals(rep, text, present, where):
+def ceiling_refusals(rep: Report, text: str | None, present: set[str], where: str) -> list[str]:
     """Why the ceiling's text is not the measurement, one line each."""
     if text is None:
         return [f"{CEILING} is absent {where}"]
@@ -374,7 +419,8 @@ def ceiling_refusals(rep, text, present, where):
               and all(type(v) is int for v in list(was["packages"].values()) + list(was["total"].values())))
     if not shaped:
         return [f"{CEILING} {where} does not parse: it is not {{\"packages\": {{package: count}}, \"total\": {{category: count}}}}"]
-    out, diffs = [], []
+    out: list[str] = []
+    diffs: list[str] = []
     measured = {k: r["total"] for k, r in rep["packages"].items()}
     for k in sorted(set(was["packages"]) | set(measured)):
         w, m = was["packages"].get(k, 0), measured.get(k, 0)
@@ -398,11 +444,12 @@ def ceiling_refusals(rep, text, present, where):
     return out
 
 
-def exception_refusals(rep, text, present, where):
+def exception_refusals(rep: Report, text: str | None, present: set[str], where: str) -> list[str]:
     """Why the exceptions file does not hold the measurement, one line each."""
     measured = {k: r["total"] for k, r in rep["packages"].items()}
     got = (text or "").split("\n")
-    out, rows = [], {}
+    out: list[str] = []
+    rows: dict[str, int] = {}
     start = 0
     if text is not None:
         if got[0] == EXCEPTIONS_HEADER:
@@ -437,19 +484,19 @@ def exception_refusals(rep, text, present, where):
     return out
 
 
-def gate(rep, entries, ceiling, exceptions, where):
+def gate(rep: Report, entries: Iterable[Entry], ceiling: str | None, exceptions: str | None, where: str) -> list[str]:
     """The refusals of --gate: the ceiling first, then the exceptions."""
     present = {package(path) for path, _ in entries}
     return ceiling_refusals(rep, ceiling, present, where) + exception_refusals(rep, exceptions, present, where)
 
 
 class Parser(argparse.ArgumentParser):
-    def error(self, message):
+    def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
         self.exit(64, f"{self.prog}: {message}\n")
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     p = Parser(prog="riphub-count", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--repo", default=".")
     p.add_argument("--commit")
@@ -473,7 +520,7 @@ def main(argv=None):
         return 2
     held = dict(entries)
 
-    def text(path):
+    def text(path: str) -> str | None:
         """A file of the commit, or of the working tree; None when absent."""
         if a.commit:
             data = held.get(path)
@@ -485,23 +532,23 @@ def main(argv=None):
                 data = None
         return None if data is None else data.decode("utf-8", "replace")
 
-    globs = []
+    globs: list[str] = []
     if a.allow == "none":
         pass
     elif a.allow:
         if not os.path.exists(a.allow):
             p.error(f"no allowlist at {a.allow}")
         globs = read_allow(a.allow)
-    elif text(ALLOW) is not None:
-        globs = parse_allow(text(ALLOW))
+    elif (listed := text(ALLOW)) is not None:
+        globs = parse_allow(listed)
     else:
         print(f"riphub-count: no allowlist at {ALLOW}, counting everything", file=sys.stderr)
     if a.fields:
         if not os.path.exists(a.fields):
             p.error(f"no field list at {a.fields}")
         fields = load_fields(a.fields)
-    elif text(FIELDS) is not None:
-        fields = parse_fields(text(FIELDS))
+    elif (named := text(FIELDS)) is not None:
+        fields = parse_fields(named)
     else:
         print(f"riphub-count: no field list at {FIELDS}", file=sys.stderr)
         return 2

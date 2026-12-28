@@ -259,7 +259,11 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Json(e) => write!(f, "unreadable factory answer: {e}"),
+            // The words name what the answer holds.
+            Error::Json(e) => {
+                let e = bounded::quoted(&e.to_string());
+                write!(f, "unreadable factory answer: {e}")
+            }
             Error::Missing(feature) => write!(f, "the factory lacks {feature:?}"),
         }
     }
@@ -1333,8 +1337,8 @@ impl PluginSkills {
     pub fn from_exit(code: i32, stdout: &str, chat: ChatHost) -> Result<PluginSkills, String> {
         match code {
             0 => {
-                let s: PluginSkills = serde_json::from_str(stdout)
-                    .map_err(|e| format!("unreadable factory answer: {e}"))?;
+                let s: PluginSkills =
+                    serde_json::from_str(stdout).map_err(|e| Error::from(e).to_string())?;
                 if s.chat != chat.word() {
                     return Err(format!(
                         "the factory answered for {:?}, not {:?}",
@@ -1791,7 +1795,8 @@ impl StartAsk {
         match StartAsk::from_exit(code, &out.stderr) {
             StartAsk::Approved => {}
             StartAsk::Refused(why) => {
-                return Err(format!("tehas start {issue}: refused: {why}"));
+                let why = bounded::quoted(&why);
+                return Err(format!("tehas start {issue}: refused: it said {why}"));
             }
             // Broken, or an answer industry does not know: nothing it can
             // count on was recorded.

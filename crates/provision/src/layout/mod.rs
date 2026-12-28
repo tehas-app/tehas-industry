@@ -4,8 +4,7 @@
 //! the system units, and the names of a release's files. The units inside
 //! the containers are each container's, so this names no container. One module, which the
 //! provision crate took whole (docs/plans/2026-11-21-coding-standard-v2.md,
-//! I7). industry-fleet asks it too, for the fleet's directory and the
-//! release names, and keeps no copy. The services' addresses on the bridge
+//! I7). The services' addresses on the bridge
 //! are `settings::bridge`'s, since the workshop reads them too.
 
 mod answers;
@@ -56,9 +55,6 @@ pub const SHELL: &str = "/usr/sbin/nologin";
 /// whose forced command is the gate, which sudo lets it run as `USER`.
 pub const GATE_USER: &str = "industry-gate";
 pub const GATE_SHELL: &str = "/bin/sh";
-/// The file under the fleet state directory that holds the plan a person
-/// is asked about.
-pub const PLAN_FILE: &str = "plan.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -182,16 +178,6 @@ impl Layout {
     /// The state of one part: `loop`, `millwright` or `gateway`.
     pub fn state(&self, part: &str) -> PathBuf {
         self.at("var/lib/industry/state").join(part)
-    }
-
-    /// industry-fleet's state directory on the host.
-    pub fn fleet(&self) -> PathBuf {
-        self.state("fleet")
-    }
-
-    /// industry-fleet's plan file, written before the ask.
-    pub fn plan_file(&self) -> PathBuf {
-        self.fleet().join(PLAN_FILE)
     }
 
     /// The encrypted credentials, where systemd looks for them by name.

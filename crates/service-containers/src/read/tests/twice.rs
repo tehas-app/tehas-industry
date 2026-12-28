@@ -1,12 +1,9 @@
 //! Each way back and a destroy, cut off anywhere, and the run after it too.
 
-use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-use factory_api::factory::{Backend, Output};
-use provision::create::Runner;
 use provision::layout::READ_FORWARD;
 
 use super::leaving::*;
@@ -41,43 +38,24 @@ impl Steps {
     }
 }
 
-struct Cut<'a, T>(&'a T, Steps);
-
-impl Runner for Cut<'_, Host> {
-    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.1.step();
-        self.0.ask(program, args)
-    }
-
-    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        self.1.step();
-        self.0.run(program, args)
-    }
-
-    fn machines(&self) -> impl Machines + '_ {
-        &self.0.machines
-    }
-
-    fn machine_host(&self) -> impl provision::MachineHost + '_ {
-        &self.0.machines
-    }
-}
-
-impl Backend for Cut<'_, Factories> {
-    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
-        self.1.step();
-        self.0.run(factory, args).await
-    }
-}
-
 fn set(l: &Layout, steps: &Steps) -> Host {
-    let host = Host::new(l);
+    let mut host = Host::new(l);
     let own = steps.clone();
     host.machines.guest(move |_, _, _, _| {
         own.step();
         None
     });
+    let own = steps.clone();
+    host.before = Box::new(move || own.step());
     host
+}
+
+/// The factories, whose commands are steps too.
+fn answering(features: &'static str, steps: &Steps) -> Factories {
+    let mut factories = Factories::with(Some(features));
+    let own = steps.clone();
+    factories.before = Box::new(move || own.step());
+    factories
 }
 
 /// A record is sound at every cut, and where it says HTTPS the way there is
@@ -100,11 +78,10 @@ fn each_reader_has_its_way(host: &Host, l: &Layout, when: &str) {
 #[test]
 fn a_way_back_of_industry_that_is_cut_twice_is_ended_by_the_next() {
     let run = |host: &Host, l: &Layout, steps: &Steps, cut| {
-        let factories = Factories::with(Some(r#","read-interface""#));
-        let (r, f) = (Cut(host, steps.clone()), Cut(&factories, steps.clone()));
+        let f = answering(r#","read-interface""#, steps);
         let own = mark();
         let (m, mut say) = (&host.machines, |_: &str| ());
-        steps.run(cut, leave(&r, m, l, true, &f, Some(&own), &mut say))
+        steps.run(cut, leave(host, m, l, true, &f, Some(&own), &mut say))
     };
     let mut pairs = 0;
     for one in 1.. {
@@ -139,8 +116,7 @@ fn a_way_back_of_a_factory_and_a_destroy_that_are_cut_are_ended_by_the_next() {
             let (_dir, l) = self::host();
             let steps = Steps::new();
             let host = set(&l, &steps);
-            let factories = Factories::with(Some(""));
-            let f = Cut(&factories, steps.clone());
+            let f = answering("", &steps);
             let run = |cut| {
                 steps.run(cut, async {
                     match destroy {

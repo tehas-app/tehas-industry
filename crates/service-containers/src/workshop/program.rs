@@ -346,14 +346,6 @@ pub(super) const TURNS: &str = "Caddy changes before the workshop does: until th
     and where the answer names and [workshop] url have different suffixes the pages under names \
     read 404";
 
-/// The same where a run before this one ended past Caddy's change and the
-/// workshop runs on: with the names of now they have their answers again, until
-/// this run says [`TURNS`].
-pub(super) const TURNED: &str = "a run before this one ended between Caddy and the workshop: \
-    until Caddy has started again, annexes and senders get no answer, everyone shares the \
-    sign-ins of one address, and where the answer names and [workshop] url have different \
-    suffixes the pages under names read 404";
-
 /// A socket does not start while the service it is for runs, so the workshop
 /// stops, and the program with it, before the restart that hands each its own.
 /// Then the people's address is held at `listen`, by the unit of `last` that

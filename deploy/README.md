@@ -440,8 +440,8 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
-| `/var/lib/industry/state/fleet` | `industry-fleet`'s rollout lock, `fleet.lock`, held by the one rollout unit running, the plan file a person is asked about, and `plan.void`, the plan an unlock voided. `industry fleet unlock|status` reads and writes here, as industry, and nowhere else |
-| The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor`, `history/<project>/store` and `history/<project>/archive.lock` beside it, and an earlier store's in `history/<project>.until-<cursor>`. Nothing prunes it: it grows with the factories |
+| `/var/lib/industry/state/fleet` | Only on a host that ran 2.3 or before: the folder of `industry-fleet`, which 2.4 does not have. Nothing reads it and no upgrade changes it. Delete it by hand once the host does not go back to 2.3 |
+| The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor`, `history/<project>/store` and `history/<project>/archive.lock` beside it, and an earlier store's in `history/<project>.until-<cursor>`; and each factory's analytics copies, `analytics/copies/<project>-<time>.db`. Nothing prunes the history: it grows with the factories. The analytics copies have a bound, see "Archiving a factory's history" |
 | `/etc/credstore.encrypted/` | The secrets, encrypted with `systemd-creds` |
 | `/etc/industry/init.toml` | The answers `init` was given; no secret is in it |
 
@@ -539,7 +539,6 @@ command that sets it and never a value, and exits 1:
 - with `[adapter]`, the key of industry's App, and with `[workshop]` too the
   ID and the secret of its sign-in client;
 - the token of each model server that has a `token_env`;
-- with `[warehouse]`, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`;
 - for a factory with an App of its own, `INDUSTRY_FACTORY_APP_KEY` in that
   factory's layer.
 
@@ -797,8 +796,8 @@ a public domain are not local.
 
 `industry settings check` holds each URL a key goes to to this rule, and a
 settings change that breaks it is refused with 78 and a line that names the
-fix: `[gateway] url`, each model server that has a `token_env`, `[warehouse]
-url`, and the MCP URL of each factory the workshop reads
+fix: `[gateway] url`, each model server that has a `token_env`, and the MCP
+URL of each factory the workshop reads
 (`MW_MCP_URL`, or `http://<TEHAS_DOMAIN>/mcp`). A factory
 whose `TEHAS_DOMAIN` is a public name sets `MW_MCP_URL` to its local name.
 Every program that holds a key checks again where it connects: plain http
@@ -884,11 +883,10 @@ With `[archive]` in `industry.toml`, the upgrade runs the archive job (see
 also with `--no-drain`. A run that fails, at the export, the copy or the
 fetch of the analytics, stops the upgrade there: the factory stays drained
 and is not moved, so a release that starts an empty analytics file cannot
-lose what was not copied. A warehouse that does not take the copy does not
-stop it: the copy waits in the archive. The upgrade holds the project's
+lose what was not copied. The upgrade holds the project's
 `archive.lock` from before the drain to its end, and an archive that holds it
-already stops the upgrade before the drain. A missing archive directory, or
-`[warehouse]` with no key, stops it before anything is written. Without
+already stops the upgrade before the drain. A missing archive directory
+stops it before anything is written. Without
 `[archive]` the upgrade says that nothing is archived and goes on.
 
 Without `--tag`, an upgrade from a release first asks the code host for the newest
@@ -1076,25 +1074,36 @@ What it does, in order:
    in a factory's first run, which brings all it has;
 6. when the factory's `tehas api --json` names `analytics`, runs `tehas
    analytics copy --to <tmp>/analytics.db --json` before `<tmp>` is removed and
-   pulls the file to `<dir>/analytics/pending/<project>-<time>.db`, `<time>`
+   pulls the file to `<dir>/analytics/copies/<project>-<time>.db`, `<time>`
    being ten digits of Unix seconds. Exit 78 from tehas with "analytics is
    off" on standard error (`TEHAS_ANALYTICS=off`) is said, not a failure.
    Any other 78 (settings missing or malformed) and any other failure of
-   the fetch fails the run, after the cursor has moved;
-7. posts every waiting copy of the project, oldest first, to `[warehouse]
-   url`'s `/v1/analytics/<project>` with `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`
-   from the secrets' `industry.env`, and deletes each one the warehouse
-   answers 200. A warehouse that does not answer or answers 5xx leaves the
-   rest waiting for the next run; a 4xx (422: an unknown schema version)
-   leaves that copy and keeps the reason for `industry status`. Neither fails
-   the run. Without `[warehouse]` the copies wait and the run says so.
+   the fetch fails the run, after the cursor has moved.
+
+Before any of this it moves the copies that an industry before 2.4 left
+waiting for this factory in `<dir>/analytics/pending/` to
+`<dir>/analytics/copies/`. It writes over none. The move is a rename and takes no
+more room. Where `copies` is on another file system it does not go: the run says
+so, the copies stay in `pending/`, and a person moves them. So do those of a
+project that is no longer in the settings; each run names the folder for them.
+
+Industry sends the copies nowhere. After a good fetch the job deletes each copy
+of the factory that is older than 14 days and not the last one of its month, in
+UTC. So it keeps every copy of the last 14 days, the last one of each month, and
+always the newest. The copies of a project that is no longer in the settings are
+held to the same rule by the run of any factory. A run that has just moved copies
+from `pending/` deletes none, so that their reader finds each of them. Only a
+plain file with a copy's exact name in that folder is deleted, and the
+journal names each one. One that cannot be deleted is said and does not fail the
+run. A copy that would leave the archive's disk under 10 GiB free, or under half
+of the free room where that is less than 20 GiB, is not begun: it fails the run,
+and stops an upgrade. A program that wants the numbers reads the files
+there (`docs/contract.md`, "The analytics copies stay in the archive"). Give it
+that folder alone, read only: the folder's group is that of `[archive] dir`, and
+may read it.
 
 The loop shows under a factory on `industry status` a last copy older than
-seven days, copies that waited longer than seven days, copies no
-`[warehouse]` takes, and the warehouse's last refusal while its copy waits.
-With `[warehouse]`, the run reads the key from `industry.env` in `--secrets
-DIR` or in the unit's credentials (`CREDENTIALS_DIRECTORY`), and exits 78
-before it touches the machine when there is none.
+seven days. The run needs no secret, and `--secrets` does nothing for it.
 
 So a run that fails at the export or the copy leaves the cursor where it was
 and those cycles are copied again next time; it never skips a cycle. What a
@@ -1130,9 +1139,8 @@ runs, and wait or stop for it. The run then fails with exit 1, says how much was
 written and how much was free, removes the export and leaves the cursor and the
 copies as they were: make room on that disk, or give the machine a larger one.
 An upgrade stops there too, says that the factory stays drained, and what to
-do; to upgrade without an archive, take `[archive]` out of `industry.toml`, and
-`[warehouse]` with it where it is there, since the settings do not load with
-`[warehouse]` alone; put both back after the upgrade. `industry.toml` is the
+do; to upgrade without an archive, take `[archive]` out of `industry.toml`,
+and put it back after the upgrade. `industry.toml` is the
 whole host's: while `[archive]` is out, no factory of the host is archived, and
 each run of a timer that is on fails with 78. The factory keeps the lines of
 its history and a later archive copies them, but tehas removes the logs of its
@@ -1176,9 +1184,9 @@ run with 2.3, whose factory was made again since, where the new store is longer
 than the old one and has cleaned away every place that the archive holds. The
 archive then goes on as one history and holds cycles of both. Where you know
 that a factory was made again, move `cycles` and `cursor` out of
-`history/<project>` to a place of your own before that first run. The warehouse
-tells no stores apart at all: the analytics of the old and of the new factory
-go there under the one project name.
+`history/<project>` to a place of your own before that first run. The analytics
+copies tell no stores apart at all: those of the old and of the new factory
+are there under the one project name.
 
 Where the history cannot be read, two ids that are known are enough: the run goes
 on, or moves the old history aside. With no id on record yet, or none from tehas,
@@ -1208,7 +1216,7 @@ drains and names the lock, and is run again later.
 
 One run of a factory is one export of everything the cursor has not seen, so
 the first run of a factory with a long history is the whole history: one
-export, one pull, and that is what the archive then holds. The archive has no
+export, one pull, and that is what the archive then holds. The history has no
 retention of its own: nothing prunes or compresses what has accumulated, so
 `<dir>` grows with the factories and is worth watching, since the same
 filesystem holds the gateway's `usage.db` and the loop's snapshot. An export
@@ -1233,9 +1241,8 @@ sudo systemctl enable --now industry-archive@acme-web.timer
 ```
 
 The service runs as `industry` with the `incus-admin` group, with the same
-settings path as the other units and the secrets of `industry.env` as its
-credentials, for `[warehouse]`'s key. Type the project's name as it is: the
-unit passes the instance name (`%i`) to the command as written.
+settings path as the other units. It reads no secret. Type the project's name
+as it is: the unit passes the instance name (`%i`) to the command as written.
 
 Read its last run and when the next one is due:
 
@@ -1246,7 +1253,7 @@ journalctl -u industry-archive@acme-web.service -n 50
 ```
 
 The journal holds the job's lines: how many cycles the export wrote, the
-cursor it moved to, and each analytics copy posted or left waiting. A run
+cursor it moved to, and each analytics copy that it fetched or deleted. A run
 that found `archive.lock` held (a run by hand or an upgrade of that factory)
 exits 75 and counts as a success: the other run does the same work. A
 missing `[archive]` (78), an Incus older than 7.7 or a failed export or copy
@@ -2257,8 +2264,8 @@ current settings, keeps the programs and the workshop's skills as `.prev`, puts
 the release's in place, writes the units, restarts them and
 checks them, and puts `.prev` back when the check fails. The release's
 programs are the ones this program knows and every other `industry-*` program
-the release carries (not `industry-fleet`, the laptop's, nor the stub
-`industry-wizard`), so a program a release adds is put in place by the first upgrade to it. A program or the
+the release carries (not `industry-fleet`, a laptop's program that releases
+before 2.4 carry, nor the stub `industry-wizard`), so a program a release adds is put in place by the first upgrade to it. A program or the
 skills the host did not have before are taken away again. On the way back to an
 older release, a program that release does not have is left out, and taken off
 the host once the check has passed, or, where the upgrade stopped the workshop

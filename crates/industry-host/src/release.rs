@@ -36,8 +36,6 @@ pub(crate) fn sum_holds(dir: &Path, tag: &str, arch: &str) -> Result<(), String>
 pub enum Goes {
     /// On a host: installed, and put in place by an upgrade.
     Host,
-    /// On the laptop, never a host.
-    Laptop,
     /// Nowhere: a stub of a program that is gone, packed because an older
     /// industry's upgrade installs it by name (#2868).
     Gone,
@@ -55,10 +53,9 @@ pub fn programs() -> Result<Vec<(&'static str, Goes)>, String> {
         .map(
             |l| match l.split_whitespace().collect::<Vec<_>>().as_slice() {
                 [name, "host"] => Ok((*name, Goes::Host)),
-                [name, "laptop"] => Ok((*name, Goes::Laptop)),
                 [name, "gone"] => Ok((*name, Goes::Gone)),
                 _ => Err(format!(
-                    "release-programs: {l:?} is not a program and host, laptop or gone"
+                    "release-programs: {l:?} is not a program and host or gone"
                 )),
             },
         )

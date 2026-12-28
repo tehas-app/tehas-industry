@@ -118,7 +118,7 @@ fn the_pool_s_source_fails_as_at_a5044f55() {
     for (r, said) in [
         (
             host(50).with(SOURCE, 1, "", BOOM),
-            format!("pool default: incus storage get default source: exit 1: {BOOM}"),
+            format!("pool default: incus storage get default source: exit 1: it said \"{BOOM}\""),
         ),
         (
             host(50).failing(SOURCE, io::ErrorKind::BrokenPipe, "incus: broken"),
@@ -173,7 +173,7 @@ fn the_root_disk_reads_and_fails_as_at_a5044f55() {
         ),
         (
             host(50).with(STATE, 1, "", "Error: not found"),
-            "a: its machine's state: exit 1: Error: not found".to_owned(),
+            "a: its machine's state: exit 1: it said \"Error: not found\"".to_owned(),
         ),
         (
             host(50).failing(STATE, io::ErrorKind::BrokenPipe, "incus: broken"),
@@ -283,7 +283,7 @@ fn the_state_is_asked_in_the_project_of_the_settings() {
     assert!(f.unread.is_empty(), "{:?}", f.unread);
     assert!(f.lines.iter().any(|l| l.contains("Incus project lab, or")));
     let f = state(1, "", "Error: Project not found");
-    let said = "a: its machine's state: exit 1: Error: Project not found";
+    let said = "a: its machine's state: exit 1: it said \"Error: Project not found\"";
     assert_eq!(f.unread[0], said, "{:?}", f.unread);
     assert!(f.absent.is_empty());
 }
@@ -314,7 +314,9 @@ fn the_factory_s_commands_fail_in_their_words() {
     let f = read(&r);
     assert_eq!(
         f.unread,
-        [format!("a: tehas history --json: exit 1: {BOOM}")]
+        [format!(
+            "a: tehas history --json: exit 1: the machine said \"{BOOM}\""
+        )]
     );
 }
 
@@ -368,7 +370,7 @@ fn the_cleaner_runs_as_at_a5044f55() {
     assert_eq!(r.take(), by(&[("ask_within 1800s", CLEAN)]));
     assert_eq!(
         f.actions[0].outcome,
-        Outcome::Done("clean: freed 6 bytes".to_owned())
+        Outcome::Done("the cleaner said \"clean: freed 6 bytes\"".to_owned())
     );
 }
 
@@ -409,19 +411,23 @@ fn the_cleaner_ends_as_at_a5044f55() {
             2,
             "",
             BOOM,
-            failed(&format!("tehasbot clean: exit 2: {BOOM}")),
+            failed(&format!(
+                "tehasbot clean: exit 2: the machine said \"{BOOM}\""
+            )),
         ),
         (
             2,
             "clean: busy\n",
             BOOM,
-            failed(&format!("tehasbot clean: exit 2: {BOOM}: clean: busy")),
+            failed(&format!(
+                "tehasbot clean: exit 2: the machine said \"{BOOM}\"; its last line: \"clean: busy\""
+            )),
         ),
         (
             1,
             "",
             "Error: Instance not found",
-            failed("tehasbot clean: exit 1: Error: Instance not found"),
+            failed("tehasbot clean: exit 1: it said \"Error: Instance not found\""),
         ),
     ] {
         let r = host(80).with(CLEAN, status, stdout, stderr);

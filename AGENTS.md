@@ -229,6 +229,11 @@ pull request.
 clippy with every warning an error, and every test. Only the owner changes
 the gate. A change that needs it changed says so and leaves it to them.
 
+Two more jobs check every pull request, and `scripts/verify.sh` does not run
+them. Before you open one, run `tehas-jig check`, and the last two steps of the
+workflow `types.yml`, one command each (mypy and shellcheck), all three from the
+root and with the programs at the versions that `jigs.yml` and `types.yml` pin.
+
 While a change is being made, check it with `cargo xtask quick`: the format,
 clippy, the gate's build of every test, and a run of only the tests of the
 crates changed since the branch left origin/main (every test when a change

@@ -23,6 +23,8 @@ pub(super) struct Host {
     /// Those of `ran` that went through.
     pub(super) done: RefCell<Vec<String>>,
     pub(super) ends: Cell<usize>,
+    /// Called before each step.
+    pub(super) before: Box<dyn Fn()>,
 }
 
 pub(super) const BRIDGE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
@@ -67,7 +69,8 @@ impl Host {
         }]);
         machines.file(&workshop(), &path(FENCE), rules.as_bytes());
         let held = Arc::clone(&keys);
-        let mills = ["acme", "beta", "gamma"].map(|f| crate::workshop::Mill::of(f).user());
+        let mills = ["acme", "beta", "gamma", "epsilon"];
+        let mills = mills.map(|f| crate::workshop::Mill::of(f).user());
         let mills = mills.map(|user| format!("{user}:x:2\n")).concat();
         machines.guest(move |_, run, _, files| {
             let words: Vec<&str> = run.cmd.args().iter().map(String::as_str).collect();
@@ -112,12 +115,14 @@ impl Host {
             ran: RefCell::default(),
             done: RefCell::default(),
             ends: Cell::new(usize::MAX),
+            before: Box::new(|| ()),
         };
         write_list(l, &host.machines, But::None, now()).unwrap();
         host
     }
 
     fn step(&self, line: String) -> io::Result<Output> {
+        (self.before)();
         self.ran.borrow_mut().push(line.clone());
         let status = match self.ran.borrow().len() >= self.ends.get() {
             true => 1,
@@ -167,6 +172,8 @@ impl Runner for Host {
 pub(super) struct Factories {
     features: Option<&'static str>,
     pub(super) ran: Mutex<Vec<String>>,
+    /// Called before each command.
+    pub(super) before: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Factories {
@@ -174,12 +181,14 @@ impl Factories {
         Factories {
             features,
             ran: Mutex::default(),
+            before: Box::new(|| ()),
         }
     }
 }
 
 impl Backend for Factories {
     async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        (self.before)();
         let line = args.join(" ");
         self.ran.lock().unwrap().push(format!("{factory}: {line}"));
         let Some(features) = self.features else {
@@ -552,18 +561,25 @@ async fn a_way_back_says_a_lost_record_and_takes_its_keys() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::remove_file(l.read_records().join("acme/record.json")).unwrap();
-    // One that nothing but its file names.
-    host.keys
-        .lock()
-        .unwrap()
-        .insert("delta.watch.00040001".to_owned());
+    // delta is named by nothing but its file, epsilon by the names alone, and
+    // the sound record of gamma says MCP.
+    first(&l, &["epsilon"]);
+    fs::remove_file(l.read_records().join("epsilon/record.json")).unwrap();
+    host.keys.lock().unwrap().extend(
+        [
+            "delta.watch.00040001",
+            "epsilon.session.00050003",
+            "gamma.watch.00030001",
+        ]
+        .map(str::to_owned),
+    );
     let f = Factories::with(Some(r#","read-interface""#));
     let (done, said) = left(&host, &l, &f).await;
     assert_eq!(done, Ok(()));
     assert_eq!(of(&said, "factory acme: the record").len(), 1, "{said:#?}");
     assert!(host.keys.lock().unwrap().is_empty());
     let ran = f.ran.lock().unwrap().clone();
-    for name in ["acme", "delta"] {
+    for name in ["acme", "delta", "epsilon", "gamma"] {
         let asked = format!("{name}: read-key remove 0a0a0a0a --json");
         assert!(ran.contains(&asked), "{ran:?}");
     }
@@ -613,6 +629,7 @@ async fn a_way_back_where_nothing_went_over_https_raises_no_alarm() {
             ran: RefCell::default(),
             done: RefCell::default(),
             ends: Cell::new(usize::MAX),
+            before: Box::new(|| ()),
         };
         host.machines.machine(&workshop(), presence);
         let (done, said) = left(&host, &l, &factories).await;

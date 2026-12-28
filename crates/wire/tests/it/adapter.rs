@@ -193,3 +193,15 @@ fn an_unreadable_reason_is_never_cut_inside_an_escape() {
     let escaped = AdapterRow::unreadable("\u{1b}".repeat(1000)).why.unwrap();
     assert_eq!(escaped, format!("{}\u{2026}", "\\u{1b}".repeat(33)));
 }
+
+/// A quote that the cut leaves open is closed behind the ellipsis, within the
+/// cap, and one that is closed stays so.
+#[test]
+fn an_unreadable_reason_closes_the_quote_it_is_cut_in() {
+    let of = |why: String| AdapterRow::unreadable(why).why.unwrap();
+    let why = of(format!("it said \"a\\\"{}\"", "g".repeat(300)));
+    assert_eq!(why.chars().count(), 200);
+    assert!(why.ends_with("g\u{2026}\""), "{why}");
+    let why = of(format!("it said \"a\" {}", "g".repeat(300)));
+    assert!(why.ends_with("g\u{2026}"), "{why}");
+}

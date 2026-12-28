@@ -66,6 +66,14 @@ fn last_line(stdout: &[u8]) -> (&[u8], String) {
     (before, String::from_utf8_lossy(line).into_owned())
 }
 
+/// The last line of an export that was ended, as its own words: the factory's
+/// program can end with the codes of the watch too.
+fn said(stdout: &[u8]) -> String {
+    bounded::quoted(&crate::incus::factory::first_line(
+        last_line(stdout).1.as_bytes(),
+    ))
+}
+
 /// The answer of a watched export, or why there is none. What the watch could
 /// not see is said, and is no failure.
 pub(super) fn answer(ran: Ran, say: &mut impl FnMut(&str)) -> Result<Vec<u8>, String> {
@@ -78,15 +86,15 @@ pub(super) fn answer(ran: Ran, say: &mut impl FnMut(&str)) -> Result<Vec<u8>, St
             _ => Ok(ran.stdout),
         },
         Ended::Exit(ROOM_GONE) => Err(format!(
-            "ended before it filled the machine's disk: {}. {}. Make room on that disk or give it \
+            "ended before it filled the machine's disk: it said {}. {}. Make room on that disk or give it \
              a larger one, then run this again",
-            last_line(&ran.stdout).1,
+            said(&ran.stdout),
             rule()
         )),
         Ended::Exit(ROOM_UNREAD) => Err(format!(
-            "ended, since nothing would have kept it from filling the machine's disk: {}. See \
+            "ended, since nothing would have kept it from filling the machine's disk: it said {}. See \
              what df -Pk /var/tmp says on the machine, then run this again",
-            last_line(&ran.stdout).1
+            said(&ran.stdout)
         )),
         // timeout's own code when it had to kill and that of a shell that was
         // killed are one: the export is gone in both.
@@ -419,7 +427,7 @@ mod tests {
         for (code, word) in [(ROOM_GONE, "it held 7 MiB"), (ROOM_UNREAD, "not measured")] {
             for before in ["", "\n", "{\"half\":\n", "{\"api\":1}\n\n"] {
                 let e = of(code, &format!("{before}{word}\n")).0.unwrap_err();
-                assert!(e.contains(&format!(": {word}. ")), "{e}");
+                assert!(e.contains(&format!(": it said \"{word}\". ")), "{e}");
                 assert!(!e.contains("site") && !e.contains("half\""), "{e}");
             }
         }

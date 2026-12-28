@@ -1650,6 +1650,9 @@ impl App {
                 "A comment is posted with its own press.",
             );
         }
+        if asked["kind"] == "refine" {
+            return error(StatusCode::BAD_REQUEST, ticket_chat::REFINE_REMOVED);
+        }
         if asked.get("by").is_some() {
             return match serde_json::from_value::<ticket_chat::AnswerBody>(asked) {
                 Ok(body) => self.obeya_answer(f, n, person, &body).await,
@@ -2021,7 +2024,7 @@ impl App {
 
     /// `POST .../ticket/<n>/text {"append"}`: "Add to the ticket", a point
     /// agreed in the person's chat added to the ticket's text under its
-    /// heading, as the person, so a later Refine reads it. Refused while
+    /// heading, as the person, so a later blueprint reads it. Refused while
     /// the ticket or its epic is being planned or built, since its text is
     /// kept (A13), and before the first sync, since that cannot be told.
     /// A point that holds what looks like a secret is refused (422), as a

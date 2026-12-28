@@ -136,10 +136,10 @@ pub fn nftables_unavailable<R: Runner>(r: &R, within: Duration) -> Option<String
     (ran.ended == Ended::Exit(NONE_TO_HAVE)).then(|| {
         format!(
             "the workshop's container cannot get the package nftables, which its network fence \
-             needs ({}). Nothing was changed. Run the same command again later; where it stops \
+             needs (the container said {}). Nothing was changed. Run the same command again later; where it stops \
              here again, put the container's package sources right or install the package there \
              first",
-            ran.said.trim()
+            bounded::quoted(ran.said.trim())
         )
     })
 }

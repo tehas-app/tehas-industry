@@ -2405,31 +2405,28 @@ fn add(l: &Layout, file: &str, text: &str) {
     std::fs::write(&at, format!("{had}\n{text}")).unwrap();
 }
 
-const WAREHOUSE: &str = "[archive]\ndir = \"/var/lib/industry/archive\"\n\n\
-    [warehouse]\nurl = \"http://192.0.2.1:7480\"\n";
-const ARCHIVE_KEY_NOT_SET: &str = "INDUSTRY_WAREHOUSE_ARCHIVE_KEY is not set: \
-    printf '%s' \"$VALUE\" | sudo industry secrets set INDUSTRY_WAREHOUSE_ARCHIVE_KEY";
-const OWN_APP: &str = "[adapter]\napp_id = 77\nslug = \"acme-web-app\"\n";
-
-/// The archive job reads the key and stops without it; the gateway does not
-/// read it, so its own list does not ask for it (#3112).
+/// 2.3's settings and its key load and do nothing, so the doctor asks for no
+/// such key and finds no fault with one that is set.
 #[test]
-fn the_doctor_names_the_warehouses_key_when_it_is_not_set() {
+fn the_doctor_passes_with_2_3s_warehouse_and_its_key_or_without() {
     let (_r, l, h) = ready();
-    add(&l, "industry.toml", WAREHOUSE);
+    let held = "[archive]\ndir = \"/var/lib/industry/archive\"\n\n\
+        [warehouse]\nurl = \"http://192.0.2.1:7480\"\n";
+    add(&l, "industry.toml", held);
     h.answer(ARCHIVE_UNITS, 0, &[TIMER_ON, RAN_WELL].join("\n"));
     let s = settings::load(&l.settings()).unwrap();
-    assert!(settings::secrets::unset(&s, |n| SECRETS.contains(n)).is_empty());
-    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
-    assert_eq!(e, [ARCHIVE_KEY_NOT_SET]);
-    let mut said = Vec::new();
-    check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
-    assert!(said.iter().any(|x| x == ARCHIVE_KEY_NOT_SET), "{said:#?}");
-
-    let held = format!("{SECRETS}INDUSTRY_WAREHOUSE_ARCHIVE_KEY=d\n");
-    h.answer("systemd-creds decrypt", 0, &held);
-    doctor(&h, &l, &s, &mut quiet()).unwrap();
+    for key in ["", "INDUSTRY_WAREHOUSE_ARCHIVE_KEY=d\n"] {
+        h.answer("systemd-creds decrypt", 0, &format!("{SECRETS}{key}"));
+        let mut said = Vec::new();
+        doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+        assert!(
+            !said.iter().any(|x| x.contains("_ARCHIVE_KEY")),
+            "{said:#?}"
+        );
+    }
 }
+
+const OWN_APP: &str = "[adapter]\napp_id = 77\nslug = \"acme-web-app\"\n";
 
 /// The key of a factory's own App is in the factory's layer, and the shared
 /// one does not stand in for it (#3112).

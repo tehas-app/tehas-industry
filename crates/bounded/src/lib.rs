@@ -23,11 +23,12 @@
 
 use std::cell::Cell;
 use std::ffi::OsStr;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -54,12 +55,11 @@ pub enum Out {
     /// is [`too_long`]. A new read cannot leave the number out.
     Capture(usize),
     /// Keep nothing: the program's output goes on to our own stdout and
-    /// stderr line by line as it comes, as [`plain`] text.
+    /// stderr as it comes, as [`plain`] text, with [`SHOWN`] before each line.
     Stream,
-    /// Write its standard error line by line on ours as it comes, as
-    /// [`plain`] text, and keep the last non-empty line for the failure: what
-    /// it said last is the likeliest reason it did not finish. Its standard output goes on to
-    /// ours, as [`Out::Stream`] does it.
+    /// Show both as [`Out::Stream`] does, and keep the last non-empty line of
+    /// its standard error for the failure: what it said last is the likeliest
+    /// reason it did not finish.
     LastLine,
 }
 
@@ -148,6 +148,170 @@ pub fn plain(text: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+/// `words`, which another program or a machine wrote, in quotes that they
+/// cannot close: a person sees which words are not ours, and a search in
+/// [`outside_quotes`] never meets them. What looks like a double quote is a
+/// single one in them, and a backslash is doubled. What a terminal acts on,
+/// turns around or hides is written as its escape, and so is a mark with no
+/// letter or digit to stand on; letters, digits and signs of any script stay.
+pub fn quoted(words: &str) -> String {
+    let mut out = String::with_capacity(words.len() + 2);
+    out.push('"');
+    // Whether a mark can stand on what is written last: on our quote or on a
+    // blank it could draw a quote of its own.
+    let mut carries = false;
+    for c in words.chars() {
+        let mark = is_mark(c);
+        let mut stands = false;
+        if like_a_quote(c) {
+            out.push('\'');
+        } else if c == '\\' {
+            out.push_str("\\\\");
+        } else if hides(c) || mark && !carries {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+            stands = true;
+        }
+        carries = stands && (mark || c.is_alphanumeric());
+    }
+    out.push('"');
+    out
+}
+
+/// A double quote, and the characters that a terminal shows like one.
+fn like_a_quote(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\u{2ba}'
+            | '\u{2dd}'
+            | '\u{2ee}'
+            | '\u{2f5}'
+            | '\u{2f6}'
+            | '\u{5f4}'
+            | '\u{1cd3}'
+            | '\u{2018}'..='\u{201f}'
+            | '\u{2032}'
+            | '\u{2033}'
+            | '\u{2034}'
+            | '\u{2036}'
+            | '\u{2037}'
+            | '\u{2057}'
+            | '\u{275d}'
+            | '\u{275e}'
+            | '\u{2760}'
+            | '\u{2e42}'
+            | '\u{3003}'
+            | '\u{301d}'..='\u{301f}'
+            | '\u{ff02}'
+            | '\u{1f676}'..='\u{1f678}'
+    )
+}
+
+/// Whether a terminal acts on `c`, turns the line around for it, or shows
+/// nothing or nothing certain: a control or format character, the end of a line
+/// or a paragraph, one of no meaning, and the letters and marks that are blank.
+fn hides(c: char) -> bool {
+    use unicode_general_category::GeneralCategory as Of;
+    matches!(
+        unicode_general_category::get_general_category(c),
+        Of::Control
+            | Of::Format
+            | Of::LineSeparator
+            | Of::ParagraphSeparator
+            | Of::PrivateUse
+            | Of::Surrogate
+            | Of::Unassigned
+    ) || matches!(
+        c,
+        '\u{34f}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{ffa0}'
+            | '\u{e0100}'..='\u{e01ef}'
+    )
+}
+
+fn is_mark(c: char) -> bool {
+    use unicode_general_category::GeneralCategory as Of;
+    matches!(
+        unicode_general_category::get_general_category(c),
+        Of::NonspacingMark | Of::SpacingMark | Of::EnclosingMark
+    )
+}
+
+/// `words` as they are where they are one word, as a tag or a state is, and
+/// [`quoted`] where they could read as a sentence of ours.
+pub fn word(words: &str) -> String {
+    let one = |b: u8| b.is_ascii_graphic() && b != b'"';
+    if !words.is_empty() && words.bytes().all(one) {
+        words.to_owned()
+    } else {
+        quoted(words)
+    }
+}
+
+/// `text` cut to `most` characters. A quote that the cut leaves open is closed
+/// within them, so what stands behind it later is outside.
+pub fn cut(text: &str, most: usize) -> String {
+    const CLOSED: &str = "...\"";
+    let to = |n: usize| text.chars().take(n).collect::<String>();
+    let all = to(most);
+    if all.len() == text.len() || !ends_in_quotes(&all) {
+        return all;
+    }
+    // The cut that leaves room for the end can stand before the quote.
+    let short = to(most.saturating_sub(CLOSED.len()));
+    if ends_in_quotes(&short) {
+        short + CLOSED
+    } else {
+        short
+    }
+}
+
+/// `text` with a NUL for each byte that stands in double quotes, the quotes
+/// too: a place found in it is the same place in `text`. A quote behind a
+/// backslash closes nothing, as in [`quoted`] and in `{:?}`. One that is never
+/// closed reaches to the end.
+pub fn outside_quotes(text: &str) -> String {
+    masked(text).0
+}
+
+/// `text` with `to` for each `from` that stands outside its quotes.
+pub fn replace_outside(text: &str, from: &str, to: &str) -> String {
+    let mut out = text.to_owned();
+    for (at, _) in outside_quotes(text).rmatch_indices(from) {
+        out.replace_range(at..at + from.len(), to);
+    }
+    out
+}
+
+fn ends_in_quotes(text: &str) -> bool {
+    masked(text).1
+}
+
+fn masked(text: &str) -> (String, bool) {
+    let mut out = String::with_capacity(text.len());
+    let (mut inside, mut escaped) = (false, false);
+    for c in text.chars() {
+        let quote = c == '"' && !escaped;
+        if inside || quote {
+            out.extend(std::iter::repeat_n('\0', c.len_utf8()));
+        } else {
+            out.push(c);
+        }
+        escaped = inside && c == '\\' && !escaped;
+        inside ^= quote;
+    }
+    (out, inside)
 }
 
 /// Writes `text` on `terminal` at once. A terminal that is gone takes nothing
@@ -318,16 +482,18 @@ fn run_grouped(
         }),
         _ => None,
     };
+    // Dropped on every way out: what is said next starts a line of its own.
+    let screen = OnScreen::default();
     let mut last_line = match out {
-        Out::LastLine => Some(show(child.stderr.take(), io::stderr())),
+        Out::LastLine => Some(show(child.stderr.take(), Side::Err, &screen)),
         Out::Capture(_) | Out::Stream => None,
     };
     let mut shown = match out {
         Out::Stream => vec![
-            Some(show(child.stdout.take(), io::stdout())),
-            Some(show(child.stderr.take(), io::stderr())),
+            Some(show(child.stdout.take(), Side::Out, &screen)),
+            Some(show(child.stderr.take(), Side::Err, &screen)),
         ],
-        Out::LastLine => vec![Some(show(child.stdout.take(), io::stdout()))],
+        Out::LastLine => vec![Some(show(child.stdout.take(), Side::Out, &screen))],
         Out::Capture(_) => Vec::new(),
     };
     let left = || until().saturating_duration_since(Instant::now());
@@ -640,46 +806,304 @@ fn take_error(error: &Arc<Mutex<Option<io::Error>>>) -> Option<io::Error> {
     error.lock().ok().and_then(|mut e| e.take())
 }
 
-/// The most of one line that is held here before it is shown.
-const LINE_MAX: u64 = 8 * 1024;
+/// What stands before each line that a program shows as it runs, so that no
+/// line of it reads as one of ours.
+const SHOWN: &str = "  | ";
 
-/// Shows what comes on `pipe` line by line on `terminal`, as [`plain`] text,
-/// and keeps the last non-empty line, as a run that keeps its last line has
-/// it: None when it said nothing worth saying, since an empty line is not a
-/// line the run would report. A line longer than [`LINE_MAX`] is shown in
-/// pieces. A terminal that is gone ends nothing: the pipe is read to its end.
-fn show<R: Read + Send + 'static>(
+/// The most of one line that is held here; a longer one is shown as several.
+const LINE_MAX: usize = 1024 * 1024;
+
+/// How long the start of a line waits for the rest before a terminal shows
+/// it: a question has no end of its line.
+const UNENDED: Duration = Duration::from_millis(100);
+
+/// The most characters of an unended line that are written again when more of
+/// it comes; behind a longer one it goes on in a new line.
+const AGAIN: usize = 72;
+
+/// Our own end that a program's output is shown on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Out,
+    Err,
+}
+
+impl Side {
+    fn is_terminal(self) -> bool {
+        match self {
+            Side::Out => io::stdout().is_terminal(),
+            Side::Err => io::stderr().is_terminal(),
+        }
+    }
+
+    fn tell(self, text: &str) {
+        match self {
+            Side::Out => tell(io::stdout(), text),
+            Side::Err => tell(io::stderr(), text),
+        }
+    }
+}
+
+/// What the two ends of one run have on the terminal.
+#[derive(Default)]
+struct Screen {
+    /// The end whose line stands there with no end yet.
+    unended: Mutex<Option<Side>>,
+    /// The run is over: only whole lines are shown from now on, of a program
+    /// it left behind.
+    over: AtomicBool,
+}
+
+/// The [`Screen`] of a run; the run is over when this is dropped.
+#[derive(Default)]
+struct OnScreen(Arc<Screen>);
+
+impl Drop for OnScreen {
+    fn drop(&mut self) {
+        self.0.over.store(true, Ordering::SeqCst);
+        // A terminal that takes nothing holds a reader, not the run.
+        let until = Instant::now() + READER_GRACE;
+        while Instant::now() < until {
+            let mut unended = match self.0.unended.try_lock() {
+                Ok(it) => it,
+                Err(TryLockError::Poisoned(it)) => it.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    thread::sleep(POLL);
+                    continue;
+                }
+            };
+            if let Some(side) = unended.take() {
+                side.tell("\n");
+            }
+            return;
+        }
+    }
+}
+
+/// Why what is held of a line is written now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Now {
+    /// Nothing more came for a while.
+    Pause,
+    /// A carriage return: what follows is drawn over it.
+    Return,
+    /// The end of the line, or of the output.
+    End,
+}
+
+/// The line of a program that is being shown.
+struct Line {
+    side: Side,
+    screen: Arc<Screen>,
+    terminal: bool,
+    /// What came of it and is not written yet, and since when.
+    held: Vec<u8>,
+    since: Option<Instant>,
+    /// What stands on the terminal of it, with no end.
+    stands: Option<String>,
+    /// Whether what follows is drawn over what stands.
+    back: bool,
+}
+
+impl Line {
+    fn hold(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            self.held.extend_from_slice(bytes);
+            self.since.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// Writes what is held, each time from [`SHOWN`] on: where the terminal
+    /// stands is not known, since a person's key or another program can have
+    /// ended the line meanwhile. False when it stays held, as an unended line
+    /// does where it is no terminal or the run is over.
+    fn write(&mut self, now: Now) -> bool {
+        self.since = None;
+        // Held while it is written, so that the two ends take turns.
+        let mut unended = self
+            .screen
+            .unended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if now != Now::End && (!self.terminal || self.screen.over.load(Ordering::SeqCst)) {
+            return false;
+        }
+        let rest = match now {
+            Now::Pause => begun_letter(&self.held),
+            Now::Return | Now::End => 0,
+        };
+        let rest = self.held.split_off(self.held.len() - rest);
+        let held = std::mem::replace(&mut self.held, rest);
+        let text = one_line(&String::from_utf8_lossy(&held));
+        let on = if self.terminal { *unended } else { None };
+        let mut out = String::new();
+        if !text.is_empty() || now == Now::End && self.stands.is_none() {
+            let stood = if self.back {
+                None
+            } else {
+                self.stands.as_deref()
+            };
+            let stood = stood.unwrap_or_default();
+            let again = stood.chars().count() + text.chars().count() <= AGAIN;
+            let line = if again {
+                format!("{stood}{text}")
+            } else {
+                text
+            };
+            if on.is_some_and(|side| side != self.side) || on.is_some() && !again && !self.back {
+                out.push('\n');
+            } else if self.stands.is_some() {
+                out.push('\r');
+            }
+            out.push_str(SHOWN);
+            out.push_str(&line);
+            self.stands = Some(line);
+            self.back = false;
+            if self.terminal {
+                *unended = Some(self.side);
+            }
+        }
+        if now == Now::End {
+            // Another line can have ended it already.
+            if !self.terminal || *unended == Some(self.side) {
+                out.push('\n');
+            }
+            if *unended == Some(self.side) {
+                *unended = None;
+            }
+            self.stands = None;
+            self.back = false;
+        }
+        if !out.is_empty() {
+            self.side.tell(&out);
+        }
+        true
+    }
+}
+
+/// How many bytes at the end of `bytes` are the start of a letter.
+fn begun_letter(bytes: &[u8]) -> usize {
+    let last = bytes.utf8_chunks().last();
+    last.map_or(0, |c| c.invalid().len())
+}
+
+/// `text` as [`plain`] has it, on one line that no terminal breaks or turns
+/// around.
+fn one_line(text: &str) -> String {
+    plain(text)
+        .chars()
+        .map(|c| match c {
+            '\n'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// Whether `pipe` has something to read, or its end, before `until`.
+fn comes(pipe: &impl AsFd, until: Instant) -> bool {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let left = PollTimeout::try_from(left).unwrap_or(PollTimeout::MAX);
+        match poll(&mut [PollFd::new(pipe.as_fd(), PollFlags::POLLIN)], left) {
+            Ok(0) => return false,
+            Err(nix::errno::Errno::EINTR) => {}
+            // The read says what is wrong.
+            Ok(_) | Err(_) => return true,
+        }
+    }
+}
+
+/// Shows what comes on `pipe` on our own `side`, as [`plain`] text with
+/// [`SHOWN`] before each line, and keeps the last non-empty line, as a run that
+/// keeps its last line has it: None when it said nothing worth saying, since an
+/// empty line is not a line the run would report. A terminal shows an unended
+/// line after [`UNENDED`], and a carriage return draws over the line; anything
+/// else is given whole lines, a carriage return a space in them. A terminal
+/// that is gone ends nothing: the pipe is read to its end.
+fn show<R: Read + AsFd + Send + 'static>(
     pipe: Option<R>,
-    mut terminal: impl Write + Send + 'static,
+    side: Side,
+    screen: &OnScreen,
 ) -> thread::JoinHandle<io::Result<Option<String>>> {
+    let mut line = Line {
+        side,
+        screen: Arc::clone(&screen.0),
+        terminal: side.is_terminal(),
+        held: Vec::new(),
+        since: None,
+        stands: None,
+        back: false,
+    };
     thread::spawn(move || {
         let mut last: Option<String> = None;
-        let Some(pipe) = pipe else { return Ok(last) };
-        let mut pipe = io::BufReader::new(pipe);
-        let mut line = Vec::new();
-        loop {
-            let read = (&mut pipe).take(LINE_MAX).read_until(b'\n', &mut line)?;
-            if line.is_empty() {
-                break;
-            }
-            // A piece of a longer line ends at the edge of a letter: the
-            // start of the next one goes with the next piece.
-            let mut rest = Vec::new();
-            if read as u64 == LINE_MAX && !line.ends_with(b"\n") {
-                let begun = line.utf8_chunks().last().map_or(0, |c| c.invalid().len());
-                rest = line.split_off(line.len() - begun);
-            } else if !line.ends_with(b"\n") {
-                line.push(b'\n');
-            }
-            let text = plain(&String::from_utf8_lossy(&line));
-            tell(&mut terminal, &text);
-            let text = first_line(&line);
+        let Some(mut pipe) = pipe else {
+            return Ok(last);
+        };
+        // The whole line as it came, for the last one.
+        let mut said = Vec::new();
+        let mut keep = |said: &mut Vec<u8>| {
+            let text = first_line(said);
             if !text.is_empty() {
                 last = Some(text);
             }
-            line = rest;
+            said.clear();
+        };
+        let mut chunk = [0u8; 8192];
+        let ended = loop {
+            if let Some(since) = line.since
+                && !comes(&pipe, since + UNENDED)
+            {
+                line.write(Now::Pause);
+                continue;
+            }
+            let read = match pipe.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(n) => &chunk[..n],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => break Err(e),
+            };
+            for piece in read.split_inclusive(|b| matches!(b, b'\n' | b'\r')) {
+                said.extend_from_slice(piece);
+                match piece.split_last() {
+                    Some((b'\n', text)) => {
+                        line.hold(text);
+                        line.write(Now::End);
+                        keep(&mut said);
+                    }
+                    Some((b'\r', text)) => {
+                        line.hold(text);
+                        if line.write(Now::Return) {
+                            line.back = true;
+                        } else {
+                            line.hold(b"\r");
+                        }
+                    }
+                    _ => line.hold(piece),
+                }
+                if said.len() >= LINE_MAX {
+                    // The start of a letter goes with the next piece.
+                    let rest = line
+                        .held
+                        .split_off(line.held.len() - begun_letter(&line.held));
+                    line.write(Now::End);
+                    line.hold(&rest);
+                    said.truncate(said.len() - rest.len());
+                    keep(&mut said);
+                    said.extend_from_slice(&rest);
+                }
+            }
+        };
+        if !said.is_empty() {
+            line.write(Now::End);
+            keep(&mut said);
         }
-        Ok(last)
+        ended.map(|()| last)
     })
 }
 
