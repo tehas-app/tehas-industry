@@ -246,42 +246,63 @@ fn the_adapter_hosts_memory_holds_sixteen_connections() {
     assert_eq!(max, ["2G"], "{ADAPTER_TEMPLATE}");
 }
 
-/// The way to the factories' read interface is told its addresses, runs as a
-/// user of its own with no right and no secret, and reaches the bridge alone.
+/// Every line of the service that is the way to the factories' read interface.
+/// It has a user of its own with no right and no secret, reaches the bridge
+/// alone and listens at one port: a line that goes or comes is meant.
+const READ_FORWARD_SERVICE: [&str; 41] = [
+    "DynamicUser=yes",
+    "ExecStart=/tmp/x/usr/local/bin/industry-gateway read-forward --listen 10.88.0.1:8483 --workshop 10.88.0.9 --factories /tmp/x/var/lib/industry-read/factories",
+    "Restart=always",
+    "RestartSec=10",
+    "RestartPreventExitStatus=64",
+    "UMask=0077",
+    "LimitNOFILE=1024",
+    "Environment=TOKIO_WORKER_THREADS=2",
+    "TasksMax=16",
+    "MemoryMax=384M",
+    "MemorySwapMax=0",
+    "CPUQuota=100%",
+    "LimitCORE=0",
+    "ProtectHome=yes",
+    "ProtectSystem=strict",
+    "InaccessiblePaths=-/etc/industry -/etc/credstore -/etc/credstore.encrypted -/var/lib/industry -/var/lib/industry-workshop -/var/lib/tehas -/var/lib/incus -/run/dbus",
+    "PrivateTmp=yes",
+    "PrivateDevices=yes",
+    "NoNewPrivileges=yes",
+    "CapabilityBoundingSet=",
+    "AmbientCapabilities=",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectControlGroups=yes",
+    "ProtectClock=yes",
+    "ProtectHostname=yes",
+    "ProtectProc=invisible",
+    "RestrictNamespaces=yes",
+    "RestrictRealtime=yes",
+    "RestrictSUIDSGID=yes",
+    "LockPersonality=yes",
+    "MemoryDenyWriteExecute=yes",
+    "SystemCallArchitectures=native",
+    "SystemCallFilter=@system-service",
+    "SystemCallErrorNumber=EPERM",
+    "RestrictAddressFamilies=AF_INET",
+    "IPAddressDeny=any",
+    "IPAddressAllow=10.88.0.1/24",
+    "SocketBindDeny=any",
+    "SocketBindAllow=ipv4:tcp:8483",
+];
+
 #[test]
 fn the_way_to_the_read_interface_has_no_rights_and_the_bridge_alone() {
     let l = Layout::under(Path::new("/tmp/x"));
     let at = |text: &str| text.parse().unwrap();
     let unit = read_forward_unit(&l, at("10.88.0.1"), at("10.88.0.9"));
-    let lines: Vec<&str> = unit.lines().filter(|line| !line.starts_with('#')).collect();
-    for want in [
-        "ExecStart=/tmp/x/usr/local/bin/industry-gateway read-forward --listen 10.88.0.1:8483 --workshop 10.88.0.9 --factories /tmp/x/var/lib/industry-read/factories",
-        "DynamicUser=yes",
-        "CapabilityBoundingSet=",
-        "AmbientCapabilities=",
-        "NoNewPrivileges=yes",
-        "ProtectSystem=strict",
-        "RestrictAddressFamilies=AF_INET",
-        "IPAddressDeny=any",
-        "IPAddressAllow=10.88.0.1/24",
-        "Restart=always",
-    ] {
-        let key = want.split_inclusive('=').next().unwrap();
-        let has: Vec<_> = lines.iter().filter(|line| line.starts_with(key)).collect();
-        assert_eq!(has, [&want], "{unit}");
-    }
-    for never in [
-        "User=",
-        "Group=",
-        "SupplementaryGroups=",
-        "LoadCredential",
-        "EnvironmentFile",
-    ] {
-        assert!(
-            !lines.iter().any(|line| line.starts_with(never)),
-            "{never}: {unit}"
-        );
-    }
+    let (_, service) = unit.split_once("[Service]\n").unwrap();
+    let (service, _) = service.split_once("[Install]\n").unwrap();
+    let lines = service.lines();
+    let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+    assert_eq!(lines.collect::<Vec<_>>(), READ_FORWARD_SERVICE);
     let marks = unit.replace("@system-service", "");
     assert!(!marks.contains('@'), "a placeholder is left: {unit}");
 }

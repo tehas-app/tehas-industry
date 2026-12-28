@@ -9,6 +9,7 @@ mod limits;
 mod live;
 mod proxy;
 mod read_forward;
+mod read_forward_memory;
 mod routes;
 mod samples;
 mod usage;

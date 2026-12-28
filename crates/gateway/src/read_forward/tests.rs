@@ -3,6 +3,8 @@
 //! is a TLS server with a certificate of its own.
 
 use std::io::ErrorKind;
+use std::net::SocketAddr;
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::Command;
 
@@ -10,12 +12,13 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig};
 use testing::TestDir;
-use tokio::io::AsyncRead;
-use tokio::net::TcpSocket;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector, client::TlsStream};
 
 use super::*;
+
+mod attacks;
 
 const BRIDGE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
 const WORKSHOP: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
@@ -58,7 +61,7 @@ impl Run {
         let dir = TestDir::new("read-forward");
         let factories = dir.path().join("factories");
         std::fs::write(&factories, list).unwrap();
-        let listener = TcpListener::bind((BRIDGE, 0)).await.unwrap();
+        let listener = listen(SocketAddrV4::new(BRIDGE, 0)).unwrap();
         let at = listener.local_addr().unwrap();
         let setup = Setup {
             listen: SocketAddrV4::new(BRIDGE, at.port()),
@@ -490,6 +493,11 @@ async fn a_hello_without_one_known_name_is_refused_and_its_name_not_said() {
     for (what, bytes, why) in [
         ("no name", hello_with(&[]), Refused::NoName),
         (
+            "a dot at its end",
+            hello_with(&[names(&[b"acme-web.incus."])]),
+            Refused::Unknown,
+        ),
+        (
             "an unknown name",
             rustls_hello("other.incus"),
             Refused::Unknown,
@@ -878,6 +886,93 @@ async fn a_reset_after_an_answer(late_words: usize) {
     assert!(soon("the copy", carried).await.unwrap().is_ok());
 }
 
+/// A copy with `limits` to a factory that says `answer`, ends its side and
+/// waits. The caller has ended its own, and its kernel takes little.
+async fn answered(answer: &[u8], limits: Limits) -> (JoinHandle<bool>, TcpStream, TcpStream) {
+    let (here, mut caller) = narrow().await;
+    let listener = TcpListener::bind((WEB, 0)).await.unwrap();
+    let there = TcpStream::connect(listener.local_addr().unwrap());
+    let there = there.await.unwrap();
+    let (mut factory, _) = listener.accept().await.unwrap();
+    // Room for all of the answer in our kernel.
+    let room = here.as_fd().try_clone_to_owned().unwrap();
+    let room = TcpSocket::from_std_stream(room.into());
+    room.set_send_buffer_size(KERNEL_BUFFER).unwrap();
+    caller.shutdown().await.unwrap();
+    factory.write_all(answer).await.unwrap();
+    factory.shutdown().await.unwrap();
+    let carried = tokio::spawn(async move { carry(here, there, b"hello", &limits).await.is_ok() });
+    (carried, caller, factory)
+}
+
+#[tokio::test]
+async fn a_place_is_held_until_the_caller_has_the_last_byte() {
+    let answer = pattern(40 << 10);
+    let (carried, mut caller, factory) = answered(&answer, unhurried()).await;
+    // The factory is done, and the rest waits in the kernel.
+    drop(factory);
+    sleep(Duration::from_millis(300)).await;
+    assert!(
+        !carried.is_finished(),
+        "not counted while bytes still leave"
+    );
+    let mut got = Vec::new();
+    let end = soon("the answer", caller.read_to_end(&mut got)).await;
+    assert!(end.is_ok() && got == answer, "{end:?}");
+    assert!(soon("the copy", carried).await.unwrap());
+}
+
+#[tokio::test]
+async fn nothing_waits_in_the_kernel_for_a_caller_that_takes_nothing() {
+    let limits = Limits {
+        last: Duration::from_millis(300),
+        ..unhurried()
+    };
+    let answer = pattern(40 << 10);
+    let (carried, mut caller, _factory) = answered(&answer, limits).await;
+    assert!(soon("the copy", carried).await.unwrap());
+    let mut got = Vec::new();
+    let end = soon("the reset", caller.read_to_end(&mut got)).await;
+    assert_eq!(end.unwrap_err().kind(), ErrorKind::ConnectionReset);
+    assert!(got.len() < answer.len(), "all of it was kept");
+}
+
+#[tokio::test]
+async fn a_caller_that_went_gives_its_place_back_at_once() {
+    let silent = Factory::silent(WEB).await;
+    // After its own end, when nobody reads it any more.
+    let (run, mut caller) = begun(unhurried(), &silent).await;
+    caller.shutdown().await.unwrap();
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(run.forwarder.places.open(), 1, "it may still read");
+    caller.set_zero_linger().unwrap();
+    drop(caller);
+    run.taken(0).await;
+    // While the factory takes nothing of what it sent.
+    let (run, mut caller) = begun(unhurried(), &silent).await;
+    let flood = async { while caller.write_all(&[7; 4096]).await.is_ok() {} };
+    let _ = timeout(Duration::from_millis(500), flood).await;
+    caller.set_zero_linger().unwrap();
+    drop(caller);
+    run.taken(0).await;
+    // With a plain close, the first word for it tells.
+    let (say, said) = tokio::sync::watch::channel(false);
+    let later = Factory::start(WEB, move |mut stream| {
+        let mut said = said.clone();
+        async move {
+            said.wait_for(|said| *said).await.unwrap();
+            stream.write_all(b"answer").await.unwrap();
+            std::future::pending::<()>().await;
+        }
+    })
+    .await;
+    let (run, caller) = begun(unhurried(), &later).await;
+    drop(caller);
+    sleep(Duration::from_millis(100)).await;
+    say.send(true).unwrap();
+    run.taken(0).await;
+}
+
 #[tokio::test]
 async fn a_slow_reader_is_not_a_quiet_one() {
     let (here, mut caller) = narrow().await;
@@ -1021,6 +1116,31 @@ async fn each_kind_of_refusal_has_one_line_in_its_time() {
     assert_eq!(run.said().len(), 2, "{:?}", run.said());
 }
 
+#[tokio::test]
+async fn the_log_tells_factories_apart_and_keeps_no_more_than_so_many() {
+    let run = Run::start(unhurried(), "").await;
+    let at = |n: u32| SocketAddrV4::new(Ipv4Addr::from(0x0a58_0000 + n), 8083);
+    for _ in 0..3 {
+        run.forwarder.refused(Refused::Full(at(1)));
+        run.forwarder.refused(Refused::Full(at(2)));
+        run.forwarder.refused(Refused::NotReached(at(2)));
+    }
+    let line = |why| format!("{NAME}: {why} (1 since the last line of this)");
+    assert_eq!(
+        run.said(),
+        [
+            line(Refused::Full(at(1))),
+            line(Refused::Full(at(2))),
+            line(Refused::NotReached(at(2)))
+        ]
+    );
+    for n in 0..2000 {
+        run.forwarder.refused(Refused::Late(at(n)));
+    }
+    assert!(run.said().len() <= SAID_APART + 1, "{}", run.said().len());
+    assert!(run.forwarder.said.lock().unwrap().len() <= SAID_APART + 1);
+}
+
 /// The numbers of the factory's read server for the one address that all of
 /// this comes from: its places for an address with a good key, and those for
 /// connections with one.
@@ -1039,12 +1159,54 @@ fn the_places_for_a_factory_stay_under_its_own() {
     };
     let descriptors: usize = has("LimitNOFILE=").parse().unwrap();
     assert!(descriptors >= 2 * LIMITS.all + 2 * LIMITS.unnamed + 64);
-    let memory: usize = has("MemoryMax=")
-        .strip_suffix('M')
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!((memory << 20) >= 8 * LIMITS.all * 2 * BUFFER);
+    // What the kernel may hold for one socket: twice what is asked for each
+    // direction, and past that the one part it was filling, 64 KiB sent and,
+    // with its bookkeeping, 128 KiB received.
+    let asked = 2 * KERNEL_BUFFER as usize;
+    let socket = (asked + (64 << 10)) + (asked + (128 << 10));
+    let copies = 2 * BUFFER;
+    let unnamed = LIMITS.unnamed * (socket + hello::MOST);
+    let worst = LIMITS.all * (2 * socket + copies) + unnamed;
+    let memory = has("MemoryMax=").strip_suffix('M').unwrap();
+    let memory = memory.parse::<usize>().unwrap() << 20;
+    // The program's own, and what the kernel keeps in hand for each processor.
+    assert!(memory >= worst + (64 << 20), "{worst} of {memory}");
+}
+
+/// The client's times for an ordinary answer and for a part of a log, with
+/// its wait for the end, and the factory's for the largest part: 5 s for the
+/// key, 3 for its place and 58 to send it.
+#[test]
+fn no_time_here_cuts_what_the_client_and_the_factory_allow() {
+    const { assert!(QUIET.as_secs() > 20 && QUIET.as_secs() < LIMITS.total.as_secs()) };
+    const { assert!(LIMITS.total.as_secs() > 70 + 1) };
+    const { assert!(LIMITS.total.as_secs() > 5 + 3 + 58 + LIMITS.last.as_secs()) };
+    // The last of an answer, at the least that the factory lets a reader take.
+    let slowest = 128 * 1024 / 11;
+    assert!(LIMITS.last.as_secs() * slowest >= u64::from(2 * KERNEL_BUFFER));
+}
+
+/// What the kernel may hold for `stream`, sent and received.
+fn kernel_buffers(stream: &impl AsFd) -> [u32; 2] {
+    let same = stream.as_fd().try_clone_to_owned().unwrap();
+    let socket = TcpSocket::from_std_stream(same.into());
+    [
+        socket.send_buffer_size().unwrap(),
+        socket.recv_buffer_size().unwrap(),
+    ]
+}
+
+#[tokio::test]
+async fn every_socket_of_a_connection_has_its_bound_in_the_kernel() {
+    let listener = listen(SocketAddrV4::new(BRIDGE, 0)).unwrap();
+    let SocketAddr::V4(at) = listener.local_addr().unwrap() else {
+        panic!("an address of the loopback");
+    };
+    let ours = connect(at).await.unwrap();
+    let (taken, _) = listener.accept().await.unwrap();
+    for stream in [&ours, &taken] {
+        assert_eq!(kernel_buffers(stream), [2 * KERNEL_BUFFER; 2]);
+    }
 }
 
 #[test]

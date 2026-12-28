@@ -18,17 +18,18 @@ mod tests;
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::io;
 use std::mem::{Discriminant, discriminant};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use net::{Places, Seen};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncWriteExt, Interest};
 use tokio::net::tcp::{ReadHalf, WriteHalf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
@@ -36,6 +37,15 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 const NAME: &str = "read-forward";
 /// What is read of a connection, and held of it, at a time and each way.
 const BUFFER: usize = 16 * 1024;
+/// What the kernel is asked to hold for one socket, sent and received each.
+/// Left to itself it holds megabytes for a side that does not read, and the
+/// unit pays for them. It takes twice what is asked, its bookkeeping in it.
+const KERNEL_BUFFER: u32 = 64 * 1024;
+/// The connections that wait to be taken.
+const BACKLOG: u32 = 1024;
+/// The refusals that the log tells apart by factory. Those of further
+/// factories share the line of their kind.
+const SAID_APART: usize = 256;
 
 /// What one run is held to.
 #[derive(Clone, Copy, Debug)]
@@ -53,26 +63,36 @@ struct Limits {
     connect: Duration,
     /// How long no byte may move, in either direction.
     quiet: Duration,
-    /// How long the caller has to end its side once the factory ended its own.
+    /// How long both sides have, once the factory ended its own, to take what
+    /// is on its way and to close.
     last: Duration,
     /// How long a connection may last in all.
     total: Duration,
 }
+
+/// How long no byte may move. The longest honest silence is the factory's
+/// before the first byte of a log: 5 s for the key, 3 for its place, and then
+/// the masking, whose time is not known yet. If that is over 22 s, this is the
+/// one number to raise.
+const QUIET: Duration = Duration::from_secs(30);
 
 /// The numbers beside those of the factory's read server, which sees every
 /// connection of this at the host's one address. It keeps 16 places for an
 /// address that has shown a good key, and makes room there by closing the
 /// oldest: with 12 for one factory a flood here never fills them, and 4 are
 /// left for the host's own reads. A reader gives up a log after 70 s and any
-/// other answer after 20 s, so neither time here cuts one short.
+/// other answer after 20 s, and the factory has 58 s to send the largest part
+/// of a log, so no time here cuts one short. What is still in the kernel when
+/// the factory ended is 128 KiB at most, and the slowest reader that the
+/// factory bears takes that in 11 s.
 const LIMITS: Limits = Limits {
     unnamed: 32,
     all: 240,
     each: 12,
     hello: Duration::from_secs(3),
     connect: Duration::from_secs(3),
-    quiet: Duration::from_secs(30),
-    last: Duration::from_secs(5),
+    quiet: QUIET,
+    last: Duration::from_secs(12),
     total: Duration::from_secs(90),
 };
 
@@ -146,6 +166,19 @@ enum Refused {
     Late(SocketAddrV4),
 }
 
+impl Refused {
+    /// What the log tells it apart by: its kind, and the factory where the
+    /// host's list gave one.
+    fn said_by(self) -> (Discriminant<Refused>, u32) {
+        let of = match self {
+            Refused::Damaged(line) => u32::try_from(line).unwrap_or(u32::MAX),
+            Refused::Full(to) | Refused::NotReached(to) | Refused::Late(to) => (*to.ip()).into(),
+            _ => 0,
+        };
+        (discriminant(&self), of)
+    }
+}
+
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -184,7 +217,7 @@ pub async fn run(words: impl Iterator<Item = String>) -> Stopped {
         Ok(setup) => setup,
         Err(why) => return Stopped::Words(format!("{NAME}: {why}")),
     };
-    let bound = TcpListener::bind(setup.listen).await;
+    let bound = listen(setup.listen);
     match bound.and_then(|l| l.local_addr().map(|at| (l, at))) {
         Ok((listener, at)) => {
             eprintln!("{NAME}: for {} on {at}", setup.workshop);
@@ -196,12 +229,35 @@ pub async fn run(words: impl Iterator<Item = String>) -> Stopped {
     }
 }
 
+/// Listens at `at`. The connections have the listener's [`KERNEL_BUFFER`]s from
+/// their first packet on.
+fn listen(at: SocketAddrV4) -> io::Result<TcpListener> {
+    let socket = small_socket()?;
+    // As every listener has it: a start behind another does not wait for the
+    // old connections.
+    socket.set_reuseaddr(true)?;
+    socket.bind(at.into())?;
+    socket.listen(BACKLOG)
+}
+
+/// Connects to the factory at `to`.
+async fn connect(to: SocketAddrV4) -> io::Result<TcpStream> {
+    small_socket()?.connect(to.into()).await
+}
+
+fn small_socket() -> io::Result<TcpSocket> {
+    let socket = TcpSocket::new_v4()?;
+    socket.set_send_buffer_size(KERNEL_BUFFER)?;
+    socket.set_recv_buffer_size(KERNEL_BUFFER)?;
+    Ok(socket)
+}
+
 struct Forwarder {
     setup: Setup,
     limits: Limits,
     places: Arc<Places>,
     unnamed: Mutex<Unnamed>,
-    said: Mutex<HashMap<Discriminant<Refused>, Seen>>,
+    said: Mutex<HashMap<(Discriminant<Refused>, u32), Seen>>,
     say: Box<dyn Fn(String) + Send + Sync>,
 }
 
@@ -289,10 +345,7 @@ impl Forwarder {
             .places
             .take(IpAddr::V4(*to.ip()))
             .ok_or(Refused::Full(to))?;
-        let factory = timeout(
-            self.limits.connect,
-            TcpStream::connect(SocketAddr::from(to)),
-        );
+        let factory = timeout(self.limits.connect, connect(to));
         let factory = factory.await.ok().and_then(Result::ok);
         let factory = factory.ok_or(Refused::NotReached(to))?;
         // Without it a small answer comes a little later, and whole.
@@ -304,7 +357,11 @@ impl Forwarder {
 
     fn refused(&self, why: Refused) {
         let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = said.entry(discriminant(&why)).or_default().one_more();
+        let mut by = why.said_by();
+        if said.len() >= SAID_APART && !said.contains_key(&by) {
+            by.1 = 0;
+        }
+        let count = said.entry(by).or_default().one_more();
         drop(said);
         if let Some(n) = count {
             (self.say)(format!("{NAME}: {why} ({n} since the last line of this)"));
@@ -325,68 +382,117 @@ enum Broke {
 /// `caller`. The end of one direction is passed on when all before it is, and
 /// the other direction goes on: a caller may end its side after its question
 /// and still gets the answer.
+///
+/// It lasts until both sides have all that was said and closed, so what the
+/// kernel still holds is counted by the connection's place. What is there at
+/// any other end is dropped with a reset, and does not wait in the kernel for
+/// a side that takes nothing.
 async fn carry(
     mut caller: TcpStream,
     mut factory: TcpStream,
     hello: &[u8],
     limits: &Limits,
 ) -> Result<(), Late> {
+    // Said before anything is sent, for every way this can end.
+    if caller.set_zero_linger().is_err() || factory.set_zero_linger().is_err() {
+        return Ok(());
+    }
     let moved = Mutex::new(Instant::now());
-    let (mut from_caller, mut to_caller) = caller.split();
-    let (mut from_factory, mut to_factory) = factory.split();
+    let (from_caller, mut to_caller) = caller.split();
+    let (from_factory, mut to_factory) = factory.split();
+    // Each ends with an error where the caller is no more.
     let up = async {
         let ended = match to_factory.write_all(hello).await {
-            Ok(()) => pass(&mut from_caller, &mut to_factory, &moved).await,
+            Ok(()) => pass(&from_caller, &mut to_factory, &moved).await,
             Err(_) => Err(Broke::To),
         };
-        if !matches!(ended, Err(Broke::To)) {
-            return ended;
+        if matches!(ended, Err(Broke::To)) {
+            // The factory takes no more. What the caller still sends is read
+            // and dropped: a close with bytes unread takes back what the
+            // factory said before.
+            let mut dropped = vec![0; BUFFER];
+            while read(&from_caller, &mut dropped).await? > 0 {}
         }
-        // The factory takes no more. What the caller still sends is read and
-        // dropped: a close with bytes unread takes back what the factory said
-        // before.
-        let mut dropped = vec![0; BUFFER];
-        while !matches!(from_caller.read(&mut dropped).await, Ok(0) | Err(_)) {}
-        Ok(())
+        if matches!(ended, Err(Broke::From)) {
+            return Err(io::ErrorKind::ConnectionReset.into());
+        }
+        io::Result::Ok(())
     };
     let down = async {
-        let ended = pass(&mut from_factory, &mut to_caller, &moved).await;
+        let ended = pass(&from_factory, &mut to_caller, &moved).await;
         if matches!(ended, Err(Broke::From)) {
             // A reset, as from a factory that closed with bytes unread: what
             // it said before is with the caller, and its end is passed on.
-            let _ = to_caller.shutdown().await;
-            return Ok(());
+            return to_caller.shutdown().await;
         }
-        ended
+        ended.map_err(|_| io::ErrorKind::BrokenPipe.into())
     };
     let both = async {
         let (mut up, mut down) = (pin!(up), pin!(down));
-        tokio::select! {
-            ended = &mut down => if ended.is_ok() {
-                let _ = timeout(limits.last, up).await;
-            },
-            ended = &mut up => if ended.is_ok() {
-                let _ = down.await;
-            },
-        }
+        let speaks = tokio::select! {
+            ended = &mut down => ended.map(|()| true)?,
+            ended = &mut up => {
+                ended?;
+                down.await?;
+                false
+            }
+        };
+        let end = async {
+            if speaks {
+                up.await?;
+            }
+            closed(from_caller.as_ref()).await;
+            closed(from_factory.as_ref()).await;
+            io::Result::Ok(())
+        };
+        timeout(limits.last, end).await.unwrap_or(Ok(()))
     };
     tokio::select! {
-        () = both => Ok(()),
+        // A side that went is no refusal: there is nobody to tell.
+        _ = both => Ok(()),
+        () = gone(from_caller.as_ref()) => Ok(()),
         () = quiet(&moved, limits.quiet) => Err(Late),
         () = sleep(limits.total) => Err(Late),
     }
 }
 
+/// Ends once `stream` was reset, also while nobody reads it or its other side
+/// ended before. A side that closed without a reset cannot be told from one
+/// that only ended its own direction, until it is sent a byte.
+async fn gone(stream: &TcpStream) {
+    let error = || stream.ready(Interest::ERROR);
+    while error().await.is_ok_and(|ready| !ready.is_error()) {}
+}
+
+/// Ends once both directions of `stream` ended and its other side has every
+/// byte: only then the kernel has no peer for it any more. It says so to who
+/// asks and to nobody else.
+async fn closed(stream: &TcpStream) {
+    while stream.peer_addr().is_ok() {
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn read(from: &ReadHalf<'_>, buffer: &mut [u8]) -> io::Result<usize> {
+    loop {
+        from.readable().await?;
+        match from.try_read(buffer) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            read => return read,
+        }
+    }
+}
+
 /// Copies one direction to its end, and then ends it on the other side.
 async fn pass(
-    from: &mut ReadHalf<'_>,
+    from: &ReadHalf<'_>,
     to: &mut WriteHalf<'_>,
     moved: &Mutex<Instant>,
 ) -> Result<(), Broke> {
     let now = || *moved.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
     let mut buffer = vec![0; BUFFER];
     loop {
-        let n = from.read(&mut buffer).await.map_err(|_| Broke::From)?;
+        let n = read(from, &mut buffer).await.map_err(|_| Broke::From)?;
         if n == 0 {
             return to.shutdown().await.map_err(|_| Broke::To);
         }

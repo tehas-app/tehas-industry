@@ -21,13 +21,15 @@ LimitNOFILE=1024
 # The threads do not follow the host's processors.
 Environment=TOKIO_WORKER_THREADS=2
 TasksMax=16
-MemoryMax=256M
+# What the kernel holds for 240 connections whose sides all send and take
+# nothing is counted here: 210 MiB at the worst.
+MemoryMax=384M
 MemorySwapMax=0
 CPUQuota=100%
 LimitCORE=0
 ProtectHome=yes
 ProtectSystem=strict
-InaccessiblePaths=-/etc/industry -/etc/credstore.encrypted -/var/lib/industry -/var/lib/incus -/run/dbus
+InaccessiblePaths=-/etc/industry -/etc/credstore -/etc/credstore.encrypted -/var/lib/industry -/var/lib/industry-workshop -/var/lib/tehas -/var/lib/incus -/run/dbus
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
@@ -52,6 +54,9 @@ RestrictAddressFamilies=AF_INET
 # The bridge's machines and nobody else, whatever the program does.
 IPAddressDeny=any
 IPAddressAllow=@NETWORK@
+# It listens nowhere else.
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:@PORT@
 
 [Install]
 WantedBy=multi-user.target
