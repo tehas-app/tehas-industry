@@ -1,18 +1,19 @@
 # The public names that stand without effect: one line of a released list
 # (api/surface-2.3.txt) per name, then a tab, and what it did, since when it
-# does nothing and when it goes. A public name is not removed within 2.x: when
-# the code that made it goes, its line comes here and stays until 3.0 takes the
-# name out. `cargo xtask surface` adds these names to the list it writes, and
+# does nothing and when it goes. A public name whose code goes in 2.x may stay
+# valid without effect: its line comes here and stays until 3.0 takes the name
+# out. The names that 2.1 and 2.3 removed are in the departures files instead.
+# `cargo xtask surface` adds these names to the list it writes, and
 # crates/xtask/tests/it/surface.rs holds each line to a released list.
 # A line here is not reworded within 2.x.
-command industry fleet	it was the host's side of industry-fleet; from 2.4 its known forms do nothing, say so in one line and end with 0: industry upgrade moves the host and industry factory upgrade a factory; the name goes in 3.0
-command industry fleet status	it said what held an industry's rollout; from 2.4 it does nothing, says so and ends with 0; the name goes in 3.0
-command industry fleet unlock	it voided a rollout's ticket; from 2.4 it does nothing, says so and ends with 0; the name goes in 3.0
-flag industry fleet unlock --force	it also cleared the lock a run had left; from 2.4 it is read with the command and does nothing; the name goes in 3.0
+command industry fleet	it was the host's side of industry-fleet, a program on an operator's laptop; from 2.4 its known forms do nothing, say so in one line and end with 0: industry upgrade moves the host and industry factory upgrade a factory; the name goes in 3.0
+command industry fleet status	it said whether an approval (a ticket) for a rollout by industry-fleet stood on the host, and what held the rollout lock; from 2.4 it does nothing, says so and ends with 0; the name goes in 3.0
+command industry fleet unlock	it voided the approval (the ticket) of a rollout by industry-fleet; from 2.4 it does nothing, says so and ends with 0; the name goes in 3.0
+flag industry fleet unlock --force	it also cleared the record that an ended run had left in the lock file; from 2.4 it is read with the command and does nothing; the name goes in 3.0
 secret INDUSTRY_WAREHOUSE_ARCHIVE_KEY	it was the key that went with each copy of a factory's analytics database to the service of [warehouse] url; in 2.3, where [warehouse] was set and the key was not, industry factory archive and industry factory upgrade stopped before they touched a machine, and industry doctor failed and asked for the key; from 2.4 nothing uses or asks for it; the name goes in 3.0
-section industry.toml [fleet.<industry>]	it named an industry with its factories and a tag, and in 2.3 the check of the settings alone read it; from 2.4 it loads with any value, a load names [fleet] once, and nothing reads it; the name goes in 3.0
+section industry.toml [fleet.<industry>]	it named an industry with its factories and a tag; in 2.3 each load of the settings checked it and nothing used it; from 2.4 it is ignored whatever it holds, but a value that looks like a secret is still refused, and industry settings check names [fleet] once; the name goes in 3.0
 section industry.toml [warehouse]	it named a service that took copies of the factories' analytics databases from industry; in 2.3 each load of the settings checked it and refused it without [archive]; from 2.4 it is ignored whatever it holds, but a value that looks like a secret is still refused, and industry settings check names it once; the copies stay in the archive, in analytics/copies; the name goes in 3.0
 sends POST [warehouse] url /v1/analytics/<project>	with it industry factory archive, and industry factory upgrade before it moved a factory, sent that service the copies of the factory's analytics database that waited in the archive, the oldest first, and deleted each one once the answer was 200; from 2.4 it is not sent and the copies stay in the archive, in analytics/copies; the name goes in 3.0
-setting industry.toml [fleet.<industry>] factories	it named the factories of that industry, for the check of the settings alone; from 2.4 it is ignored with its table; the name goes in 3.0
-setting industry.toml [fleet.<industry>] tag	it named a release for that industry, for the check of the settings alone; from 2.4 it is ignored with its table; the name goes in 3.0
+setting industry.toml [fleet.<industry>] factories	it named the factories of that industry; in 2.3 each load of the settings checked it and nothing used it; from 2.4 it is ignored with its table; the name goes in 3.0
+setting industry.toml [fleet.<industry>] tag	it named a release for that industry; in 2.3 each load of the settings checked it and nothing used it; from 2.4 it is ignored with its table; the name goes in 3.0
 setting industry.toml [warehouse] url	it was the base URL of that service, http or https, before the path /v1/analytics/<project>; in 2.3 each load of the settings checked it; from 2.4 it is ignored with its table; the name goes in 3.0
