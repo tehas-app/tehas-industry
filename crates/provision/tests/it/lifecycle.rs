@@ -5266,6 +5266,38 @@ async fn upgrade_with_a_tag_bumps_factory_toml_after_reading_the_running_release
 
 /// The tag was merged before the run: nothing is written, so nothing is
 /// said to be left to commit (tehas-app/tehas-industry#3273).
+/// A release without the read interface does not know its unit, which goes off
+/// before the move. No other move stops it.
+#[tokio::test]
+async fn the_read_server_is_off_before_a_move_to_a_release_without_it() {
+    const OFF: &str = "systemctl --user disable --now tehas-read.service";
+    let d = Dirs::release("v2.4.0");
+    let f = upgradable("v2.4.0", "v2.3.1");
+    run_tag(&f, &d, "v2.3.1").await.0.unwrap();
+    in_order(&f.calls(), &[OFF, &update_cmd("v2.3.1")]);
+    // One that does not go off is said and stops nothing.
+    let d = Dirs::release("v2.4.0");
+    let f = upgradable("v2.4.0", "v2.3.1");
+    user_exits(&f, &["systemctl", "--user", "disable"], &[1]);
+    let (r, said) = run_tag(&f, &d, "v2.3.1").await;
+    r.unwrap();
+    assert!(
+        said.iter()
+            .any(|line| line.contains("does not know that unit")),
+        "{said:#?}"
+    );
+    for (from, to) in [
+        ("v2.3.1", "v2.4.0"),
+        ("v2.4.0", "v2.4.1"),
+        ("v2.3.0", "v2.3.1"),
+    ] {
+        let d = Dirs::release(from);
+        let f = upgradable(from, to);
+        run_tag(&f, &d, to).await.0.unwrap();
+        assert!(!f.calls().iter().any(|c| c.contains(OFF)), "{from} to {to}");
+    }
+}
+
 #[tokio::test]
 async fn upgrade_to_the_tag_the_file_names_already_leaves_nothing_to_commit() {
     let d = Dirs::release("v2.31.0");

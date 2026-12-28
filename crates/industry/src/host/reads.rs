@@ -171,3 +171,132 @@ pub fn leave(l: &Layout) -> Result<(), String> {
         read::leave(&on, &machines, l, workshop, &backend, mark, &mut say).await
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeDelta, Utc};
+    use factory_read::{
+        Cert, CertPin, HttpsRoad, KeyId, Keys, Pinned, Record, RecordError, Road, Writing,
+    };
+
+    use super::*;
+
+    const NAME: &str = "acme-web";
+
+    /// A host with the example's settings, whose factory runs a release without
+    /// the read interface.
+    fn host() -> (testing::TestDir, Layout) {
+        let dir = testing::TestDir::new("industry-reads");
+        std::fs::create_dir_all(dir.join("var/lib")).unwrap();
+        let l = Layout::under(&dir);
+        (dir, l)
+    }
+
+    fn settings() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
+    }
+
+    fn before(l: &Layout, line: &str) -> Reads {
+        let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        Reads::before(l, &settings(), &words).unwrap()
+    }
+
+    fn road(l: &Layout) -> Result<Road, RecordError> {
+        Record::read(&l.read_records(), NAME, Utc::now()).map(|r| r.road().clone())
+    }
+
+    fn to_https(l: &Layout) {
+        let id = |n: u8| KeyId::new(&format!("0000000{n}")).unwrap();
+        let now = chrono::DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+        let cert = Cert {
+            pin: CertPin::new(&"0a".repeat(32)).unwrap(),
+            made: now,
+            ends: now + TimeDelta::days(90),
+            certificate: "made up".to_owned(),
+        };
+        let road = HttpsRoad {
+            at: "192.0.2.1:8483".parse().unwrap(),
+            pin: Pinned::take(&cert, now).ok(),
+            waiting: None,
+            keys: Keys {
+                watch: id(1),
+                console: id(2),
+                session: id(3),
+            },
+            compared: now,
+        };
+        let held = Writing::take_now(&l.read_records(), NAME).unwrap();
+        Record::https(NAME, road).write(&held, now).unwrap();
+    }
+
+    /// The first record is there before the work begins, and a second create
+    /// writes none.
+    #[test]
+    fn a_create_gives_a_factory_its_first_record() {
+        let (_dir, l) = host();
+        assert!(matches!(before(&l, "create acme-web"), Reads::Nothing));
+        assert_eq!(road(&l), Ok(Road::Mcp));
+        std::fs::remove_file(l.read_records().join("acme-web.json")).unwrap();
+        assert!(matches!(before(&l, "create acme-web"), Reads::Nothing));
+        assert_eq!(road(&l), Err(RecordError::Missing));
+        // Another word, and a factory of no settings, get none.
+        let (_dir, l) = host();
+        for line in [
+            "drain acme-web",
+            "create no-such",
+            "status",
+            "upgrade no-such",
+        ] {
+            assert!(matches!(before(&l, line), Reads::Nothing), "{line}");
+        }
+        assert!(!l.read_records().exists());
+    }
+
+    /// Only a move of a factory over HTTPS to a release without it takes its line
+    /// away, and nothing has led its reads to MCP then.
+    #[test]
+    fn a_move_to_a_release_without_the_interface_takes_the_line_away_first() {
+        let (_dir, l) = host();
+        before(&l, "create acme-web");
+        let back = "upgrade acme-web --tag v2.3.1";
+        assert!(matches!(before(&l, back), Reads::Nothing));
+        to_https(&l);
+        let line = "acme-web.incus 192.0.2.21:8083\n";
+        std::fs::write(l.read_factories(), line).unwrap();
+        for stays in [
+            "upgrade acme-web --tag v2.4.1",
+            "upgrade acme-web --tag main",
+        ] {
+            assert!(matches!(before(&l, stays), Reads::Nothing), "{stays}");
+            assert_eq!(std::fs::read_to_string(l.read_factories()).unwrap(), line);
+        }
+        // The tag of the file counts where none is given.
+        for goes in [back, "upgrade acme-web"] {
+            std::fs::write(l.read_factories(), line).unwrap();
+            assert!(matches!(before(&l, goes), Reads::Back(_)), "{goes}");
+            assert_eq!(std::fs::read_to_string(l.read_factories()).unwrap(), "");
+            assert!(matches!(road(&l), Ok(Road::Https(_))), "{goes}");
+        }
+        assert!(matches!(
+            before(&l, "destroy acme-web --delete-disk"),
+            Reads::Destroy(_)
+        ));
+    }
+
+    /// A destroy that did not go through forgets nothing.
+    #[test]
+    fn a_failed_destroy_leaves_the_record() {
+        let (_dir, l) = host();
+        before(&l, "create acme-web");
+        let reads = before(&l, "destroy acme-web --delete-disk");
+        reads.after(&l, false).unwrap();
+        assert_eq!(road(&l), Ok(Road::Mcp));
+        // One over MCP has nothing in the container and no line.
+        before(&l, "destroy acme-web --delete-disk")
+            .after(&l, true)
+            .unwrap();
+        assert_eq!(road(&l), Err(RecordError::Missing));
+        before(&l, "create acme-web");
+        assert_eq!(road(&l), Ok(Road::Mcp));
+    }
+}

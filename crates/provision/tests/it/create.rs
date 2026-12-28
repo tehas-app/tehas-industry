@@ -9476,6 +9476,49 @@ fn stopped_factory(d: &Dirs, limit: Ran) -> (Fake, settings::Settings) {
     (fake, s)
 }
 
+/// The machine is held to its address only where nobody works on it: under
+/// industry's drain with no cycle at work. Else its network is not touched and a
+/// person is told, and the create goes on in each case.
+#[tokio::test]
+async fn a_create_touches_the_network_of_no_factory_that_works() {
+    const CYCLES: &str = "tehas-cycle@*.service";
+    let cycle = b"tehas-cycle@12.service loaded active running a cycle\n";
+    let open = br#"{"api":1,"state":"none"}"#;
+    for (case, limit, cycles, held) in [
+        ("at rest", DRAINED, &b""[..], true),
+        ("not drained", &open[..], b"", false),
+        ("a cycle ends still", DRAINED, cycle, false),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = stopped_factory(&d, ran(0, limit, ""));
+        // Its manager is not started again, so the create asks for no drain.
+        manager_at(&fake, "1001 2002");
+        fake.answers_with(CYCLES, ran(0, cycles, ""));
+        fake.answers_with("hostname -I", ran(0, b"192.0.2.21 198.51.100.1\n", ""));
+        let target = provision::lifecycle::Create {
+            repo: &d.repo,
+            secrets: &d.secrets,
+            name: "acme-web",
+            industry_version: INDUSTRY_VERSION,
+        };
+        let (mut said, answers) = (Vec::new(), Answers::default());
+        let mut say = |line: &str| said.push(line.to_owned());
+        provision::lifecycle::create_factory(&fake, &answers, &s, target, &mut say)
+            .await
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        let on = provision::address::held(&&fake.port, &self::target()).unwrap();
+        assert_eq!(
+            on,
+            held.then(|| [192, 0, 2, 21].into()),
+            "{case}: {said:#?}"
+        );
+        let told = said.iter().any(|line| {
+            line.contains("it is not drained") && line.contains("factory drain acme-web")
+        });
+        assert_eq!(told, !held, "{case}: {said:#?}");
+    }
+}
+
 /// The limit of a factory that `sudo industry factory drain` drained.
 const DRAINED: &[u8] = br#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#;
 
