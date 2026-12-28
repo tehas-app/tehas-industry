@@ -825,3 +825,24 @@ fn the_work_outlives_the_terminal_it_is_shown_on() {
         }
     }
 }
+
+/// `--replace-app-key` reaches a create, which refuses it for a factory behind
+/// the gateway before it asks any machine. An upgrade takes no such flag.
+#[test]
+fn a_create_takes_the_flag_that_replaces_the_app_key_and_an_upgrade_does_not() {
+    let d = Checkout::release("v2.2.0");
+    let machines = "echo 'Error: not allowed in this test' >&2\nexit 1\n";
+    let run = |words: &[&str]| typed(&d, words, &[], machines, my_uid());
+    let words = "holds no key of the adapter's app, so --replace-app-key has nothing to replace";
+    let (code, err) = run(&["create", "a", "--replace-app-key"]);
+    assert_eq!(code, 64, "{err}");
+    assert!(err.contains(words), "{err}");
+    let (_, err) = run(&["create", "a"]);
+    assert!(!err.contains(words), "{err}");
+    let (code, err) = run(&["upgrade", "a", "--replace-app-key"]);
+    assert_eq!(code, 64, "{err}");
+    assert!(
+        err.contains("usage: industry") && !err.contains(words),
+        "{err}"
+    );
+}

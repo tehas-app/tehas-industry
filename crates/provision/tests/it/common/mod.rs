@@ -1022,8 +1022,8 @@ impl OwnApp {
     }
 }
 
-/// The ID of industry's app in the settings of these laws.
-const INDUSTRYS_APP: &str = "1";
+/// The IDs of industry's app in the settings of these laws.
+const INDUSTRYS_APP: [&str; 2] = ["1", "5452597"];
 
 /// The ID `proof` is signed for, its signature held to the key of that app in
 /// these laws: industry's for [`INDUSTRYS_APP`], the factory's own for any other.
@@ -1042,7 +1042,7 @@ fn signer(proof: &provision::releases::Proof) -> String {
         .unwrap();
     let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
     let id: String = claims["iss"].as_str().unwrap().to_owned();
-    let key = if id == INDUSTRYS_APP {
+    let key = if INDUSTRYS_APP.contains(&id.as_str()) {
         let pem = include_str!("../../../fixtures/test-app-key.pem");
         ring::signature::RsaKeyPair::from_der(&der(pem))
     } else {

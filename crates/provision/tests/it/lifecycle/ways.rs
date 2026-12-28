@@ -255,6 +255,7 @@ pub(super) async fn run(f: &Fake, d: &mut Dirs, does: &Does) -> (u8, String) {
                 secrets: &d.secrets,
                 name: "a",
                 industry_version: INDUSTRY_VERSION,
+                replace_app_key: false,
             };
             provision::lifecycle::create_factory(f, f, &d.settings, target, &mut say).await
         }

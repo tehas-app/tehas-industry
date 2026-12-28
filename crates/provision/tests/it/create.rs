@@ -2,6 +2,7 @@
 //! fake: what it runs and pushes, what it skips on a second run and where it
 //! stops.
 
+mod new_key;
 mod put_back;
 
 use std::cell::RefCell;
@@ -165,6 +166,9 @@ struct Guest {
     /// How long each command on the machine takes: the machine ends one whose
     /// limit there is less.
     pace: Duration,
+    /// Puts something that is no plain file into the machine's folder before a
+    /// script of the App key runs there.
+    odd: Option<fn(&Path)>,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site, public as the release
@@ -299,6 +303,10 @@ impl Default for Fake {
                 _ => did,
             };
             match run.who {
+                Who::User { .. } if new_key::is_script(run) => {
+                    let did = new_key::really(g.odd, files, run, stdin);
+                    heard(Some(did), &g)
+                }
                 Who::User { .. } => {
                     let did = file_command(&mut g.dirs, files, run);
                     heard(did, &g)
@@ -8901,6 +8909,7 @@ async fn command_create(
         secrets: &d.secrets,
         name: "acme-web",
         industry_version: INDUSTRY_VERSION,
+        replace_app_key: false,
     };
     provision::lifecycle::create_factory(fake, factory, s, target, &mut |_: &str| {}).await
 }
@@ -9282,6 +9291,7 @@ async fn a_create_waits_for_a_poll_of_a_drained_factory() {
             secrets: &d.secrets,
             name: "acme-web",
             industry_version: INDUSTRY_VERSION,
+            replace_app_key: false,
         };
         let mut said = Vec::new();
         let mut say = |l: &str| said.push(l.to_owned());

@@ -14,6 +14,7 @@ use factory_api::factory::{ReadFailure, quote};
 use factory_api::{Limit, LimitState};
 use industry_loop::control::{ReadFrom, Stands};
 
+use crate::app_key;
 use crate::archive;
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
@@ -1063,6 +1064,9 @@ pub struct Create<'a> {
     /// The release industry runs, which the factory's env is given, as
     /// [`create::create`] takes it.
     pub industry_version: &'a str,
+    /// Put the host's key of the adapter's app in the place of the factory's
+    /// ([`new_key`]).
+    pub replace_app_key: bool,
 }
 
 /// What `upgrade` acts on.
@@ -1516,6 +1520,7 @@ pub async fn create_factory<R: Runner, B: Backend>(
         secrets,
         name,
         industry_version,
+        replace_app_key,
     } = target;
     if let Some(f) = settings.factories.get(name) {
         let words = runner.kit_words();
@@ -1524,21 +1529,151 @@ pub async fn create_factory<R: Runner, B: Backend>(
             .await
             .map_err(Stop::Settings)?;
         create::refuse_pair(f, &words, &f.tag).map_err(Stop::Settings)?;
-        create::upstream_push(settings, f, &words, &f.tag).map_err(Stop::Settings)?;
+        let gateway = create::upstream_push(settings, f, &words, &f.tag);
+        let gateway = gateway.map_err(Stop::Settings)?.is_some();
+        if replace_app_key {
+            holds_our_key(settings, f, gateway)?;
+        }
         refuse_going_back(runner, backend, settings, f).await?;
         crate::plugin_pins::refuse_own_cap(f, &f.tag).map_err(Stop::Settings)?;
         crate::plugin_pins::hold(runner, (settings, repo), f, &words, &[&f.tag], say)
             .map_err(Stop::Settings)?;
+        if replace_app_key {
+            new_key(runner, backend, settings, f, say).await?;
+        }
         restart_takes_a_drain(runner, backend, settings, name, say)
             .await
             .map_err(Stop::Failed)?;
     }
-    create::create(runner, settings, repo, secrets, name, industry_version, say)
-        .map_err(Stop::Failed)?;
+    let host = (repo, secrets, industry_version);
+    create::create_as(runner, settings, host, name, replace_app_key, say).map_err(Stop::Failed)?;
     if let Some(f) = settings.factories.get(name) {
         installed::done(runner, name, &f.tag, say);
     }
     Ok(())
+}
+
+/// The last line of a create that ended well. With a new App key the MCP key of
+/// the secrets went in too, and what reads with it is to be given it.
+pub fn created(settings: &settings::Settings, name: &str, replace_app_key: bool) -> String {
+    let done = "installed; install.sh --check passed";
+    if replace_app_key && settings::view::mcp_readers(settings, name) {
+        return format!(
+            "{done}. Its MCP key is the one of the host's secrets too: where that is new, sudo \
+             industry workshop create gives it to the chat"
+        );
+    }
+    done.to_owned()
+}
+
+/// Refuses a create that is to give factory `f` a new key where its settings
+/// leave industry none to replace: it is behind the `gateway`, installed from a
+/// checkout, or names a key file of its own. Nothing is asked for it.
+fn holds_our_key(
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    gateway: bool,
+) -> Result<(), Stop> {
+    let (name, flag) = (&f.name, create::REPLACE_KEY);
+    let settings::Backend::Incus { user, source, .. } = &settings.backend;
+    if let settings::Source::Checkout { .. } = source {
+        return Err(Stop::Usage(format!(
+            "{name}: {flag} is for a factory installed from a release, and [backend] platform names \
+             a checkout: {UNCHANGED}"
+        )));
+    }
+    if gateway {
+        return Err(Stop::Usage(format!(
+            "{name}: it reaches the code host through the gateway and holds no key of the adapter's \
+             app, so {flag} has nothing to replace: {UNCHANGED}"
+        )));
+    }
+    let file = f.dir.join("instance.env");
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+    if let Some(setting) = app_key::named_elsewhere(&text, user) {
+        return Err(Stop::Settings(format!(
+            "{}: {setting} names a key file of the factory's own, which industry does not write: \
+             replace that file yourself, or take the line out: {UNCHANGED}",
+            file.display()
+        )));
+    }
+    Ok(())
+}
+
+/// What each refusal of a new key ends with.
+const UNCHANGED: &str = "nothing was changed";
+
+/// Refuses a create that is to give factory `f` a new key where the factory is
+/// not at rest: a running one at its tag, drained, that reads its key where
+/// industry writes it, with nothing of an earlier run left. Everything here
+/// only asks.
+async fn new_key<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let (name, flag) = (&f.name, create::REPLACE_KEY);
+    let settings::Backend::Incus { user, image, .. } = &settings.backend;
+    let failed = |why: String| Stop::Failed(format!("{name}: {why}: {UNCHANGED}"));
+    match machine(runner, name).map_err(Stop::Failed)? {
+        Machine::Running => {}
+        Machine::Missing => {
+            return Err(failed(format!(
+                "it has no machine, so {flag} has nothing to replace; without it a create gives it \
+                 the key"
+            )));
+        }
+        Machine::Stopped => {
+            return Err(failed(format!(
+                "its machine is stopped (sudo industry factory start {name} starts it)"
+            )));
+        }
+    }
+    let runs = installed_tag(backend, name).await.map_err(failed)?;
+    if runs.as_ref() != Some(&f.tag) {
+        let runs = runs.unwrap_or_else(|| "no release it names".to_owned());
+        return Err(failed(format!(
+            "it runs {}, and its factory.toml names {}: sudo industry factory upgrade {name} comes \
+             first",
+            bounded::plain(&runs),
+            f.tag
+        )));
+    }
+    match drained(runner, backend, name, say).await {
+        Ok(Drained::Ran) => {}
+        Ok(Drained::Never(_)) => {
+            return Err(failed(format!(
+                "it never came up; sudo industry factory create {name} finishes it"
+            )));
+        }
+        Err(NotDrained::Poll(e)) => return Err(Stop::Failed(format!("{name}: {e}"))),
+        Err(NotDrained::Held { why, .. }) => return Err(failed(why)),
+        Err(NotDrained::Not(why)) => {
+            return Err(failed(format!(
+                "a new key goes only into a drained factory, and this one is not: {why}. Next: \
+                 sudo industry factory drain {name}, then the same command again, and sudo \
+                 industry factory undrain {name}"
+            )));
+        }
+    }
+    let m = create::Machine {
+        name,
+        user,
+        image,
+        cpus: f.limits.cpus,
+        memory_gib: f.limits.memory_gib,
+    };
+    let ids = ids(runner, &m).map_err(failed)?;
+    if app_key::names_its_own(runner, &m, ids).map_err(failed)? {
+        return Err(Stop::Settings(format!(
+            "{name}: the instance.env on its machine names a key file of the factory's own, which \
+             industry does not write: replace that file yourself, or take the line out: {UNCHANGED}"
+        )));
+    }
+    create::takes_a_new_key(runner, &m, ids).map_err(failed)
 }
 
 /// The question [`restart_takes_a_drain`] could not ask of a machine that

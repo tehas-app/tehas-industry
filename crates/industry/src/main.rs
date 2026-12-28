@@ -24,6 +24,7 @@ use tokio::signal::unix::{SignalKind, signal};
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR] [--once]
        industry status --state DIR [--records FILE] [--repo DIR] [--json | --line]
        industry factory create <project> --repo DIR --secrets DIR [--project NAME]
+                [--replace-app-key]
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
        industry factory drain|stop <project> --repo DIR [--reason TEXT]
@@ -82,7 +83,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   install.sh --check does not pass, the release's
                   bootstrap.sh user runs before it is checked again. The
                   follow-ups the install recorded run before that last
-                  check (tehas update --pending). Safe to run again. While
+                  check (tehas update --pending). Safe to run again.
+                  --replace-app-key, for a drained factory at its tag that
+                  holds a key of the adapter's app, puts the key of the
+                  host's secrets in its place: the key is proven at the code
+                  host first, a failure up to the end of tehas setup puts the
+                  one before back, and the tokens made with that are dropped.
+                  Behind the gateway, and from a checkout, it exits 64. While
                   a create or an upgrade of the same factory runs, a second
                   one of either changes nothing and exits 75
   factory upgrade move the factory to the newest release it names when it
@@ -465,6 +472,7 @@ enum Args {
         from: Option<String>,
         rehearse: bool,
         no_drain: bool,
+        replace_app_key: bool,
         tag: Option<String>,
         reason: Option<String>,
         project: Option<String>,
@@ -646,6 +654,7 @@ fn args() -> Option<Args> {
     let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
         (None, None, None, false, false);
     let (mut from, mut rehearse, mut no_drain, mut tag) = (None, false, false, None);
+    let mut replace_app_key = false;
     let mut project = None;
     let mut reason = None;
     while let Some(a) = it.next() {
@@ -661,6 +670,7 @@ fn args() -> Option<Args> {
             "--no-drain" if op == Some(Op::Upgrade) => no_drain = true,
             "--tag" if op == Some(Op::Upgrade) => tag = Some(it.next()?),
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
+            "--replace-app-key" if op == Some(Op::Create) => replace_app_key = true,
             "--project" if op == Some(Op::Create) => project = Some(it.next()?),
             "--reason" if matches!(op, Some(Op::Drain | Op::Stop)) => reason = Some(it.next()?),
             _ => return None,
@@ -690,6 +700,7 @@ fn args() -> Option<Args> {
                 from,
                 rehearse,
                 no_drain,
+                replace_app_key,
                 tag,
                 reason,
                 project,
@@ -1004,6 +1015,7 @@ async fn main() -> ExitCode {
             from,
             rehearse,
             no_drain,
+            replace_app_key,
             tag,
             reason,
             project,
@@ -1018,6 +1030,7 @@ async fn main() -> ExitCode {
                 Flags {
                     delete_disk,
                     no_drain,
+                    replace_app_key,
                     tag: tag.as_deref(),
                     reason: reason.as_deref(),
                     project: project.as_deref(),
@@ -1242,6 +1255,7 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
 struct Flags<'a> {
     delete_disk: bool,
     no_drain: bool,
+    replace_app_key: bool,
     tag: Option<&'a str>,
     reason: Option<&'a str>,
     /// `--project <name>` on `factory create`: the Incus project of the
@@ -1286,6 +1300,7 @@ async fn factory(
     let Flags {
         delete_disk,
         no_drain,
+        replace_app_key,
         tag,
         reason,
         project: want,
@@ -1462,13 +1477,12 @@ async fn factory(
                     secrets,
                     name,
                     industry_version: industry::version(),
+                    replace_app_key,
                 },
                 &mut say,
             )
             .await
-            .map(|()| {
-                say("installed; install.sh --check passed");
-            })
+            .map(|()| say(&lifecycle::created(s, name, replace_app_key)))
         }
         Op::Upgrade => {
             let secrets = secrets.unwrap_or(Path::new(""));
@@ -3341,6 +3355,7 @@ mod tests {
         Flags {
             delete_disk: false,
             no_drain: false,
+            replace_app_key: false,
             tag: None,
             reason: None,
             project: None,

@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::app_key;
 use crate::bounds::guest_limit;
 use crate::bounds::{
     AFTER_INTERRUPT, APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, PUT_BACK_BOUND, SETUP_BOUND,
@@ -268,7 +269,7 @@ impl Step {
 
     /// A run on the machine that changes a factory's files or its client's:
     /// one at a time ([`Run::alone`]).
-    fn alone(mut self) -> Step {
+    pub(crate) fn alone(mut self) -> Step {
         if let Act::Machine {
             act: MachineAct::Exec(run),
             ..
@@ -2180,6 +2181,12 @@ pub(crate) fn pem_of_base64(b64: &str) -> Result<String, String> {
     Ok(pem)
 }
 
+/// `pem` as the tokens hold it, for a reader that takes it so.
+fn pem_to_base64(pem: &str) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(pem)
+}
+
 /// The RSA key of a PEM file, as GitHub hands it out (`BEGIN RSA PRIVATE
 /// KEY`, PKCS#1) or converted to PKCS#8 (`BEGIN PRIVATE KEY`).
 pub(crate) fn key_pair(pem: &str) -> Result<ring::signature::RsaKeyPair, String> {
@@ -2477,7 +2484,7 @@ fn aside_failed(m: &Machine<'_>, e: String) -> String {
 /// The names a factory's app key has in `~/.config/tehas`: the one of 2.1,
 /// which every release reads and industry writes, and the one of 2.2, which
 /// that line and later read first.
-const APP_KEYS: [&str; 2] = ["github-app.pem", "adapter-app.pem"];
+pub(crate) const APP_KEYS: [&str; 2] = ["github-app.pem", "adapter-app.pem"];
 
 /// How the name of a copy of the key begins that `tehas setup` makes beside
 /// it from 2.3 on, while it puts the key in place.
@@ -3476,6 +3483,25 @@ fn still_kept(m: &Machine<'_>, kept: &str, place: &str) -> String {
     )
 }
 
+/// Err where the factory on `m` cannot be given a new key now, asked before
+/// anything is changed: a run before left its files, or what is there is no
+/// plain key file or token folder.
+pub(crate) fn takes_a_new_key<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+) -> Result<(), String> {
+    previous(runner, m, ids)?;
+    let own = kept_on_machine(m.user);
+    let left = ["-c", LEFT_SH, "left", &own, CLIENT_KEPT];
+    match m.ask_root(runner, "sh", &left)?.ended {
+        Ended::Exit(0) => {}
+        Ended::Exit(12) => return Err(still_kept(m, CLIENT_KEPT, CLIENT_DIRS)),
+        _ => return Err("whether an earlier run left previous files is not known".to_owned()),
+    }
+    app_key::look(runner, m, ids)
+}
+
 /// Which of [`REPLACED`] the machine has now, listed as the factory's user
 /// once `~/.config/tehas` is there. An instance directory counts only with a
 /// file in it: an empty one is the one this run made. A copy left by a create
@@ -4087,15 +4113,14 @@ fn apply<R: Runner>(
     ids: Ids,
     src: &Sources<'_>,
     plugins: Option<PluginsRun<'_>>,
-    // Whether the finish starts the timers and paths: an upgrade's does
-    // not, as it starts them once its drain is cleared ([`start_timers`]).
-    units: bool,
+    how: How<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    let units = how.units;
     // The client's files went on first ([`client_first`]): a failure
     // before the rest is kept puts them back.
     let first = client_first(src);
-    let plan = match plan_apply(runner, m, ids, src, say) {
+    let plan = match plan_apply(runner, m, ids, src, how, say) {
         Ok(plan) => plan,
         Err(e) if first => {
             return Err(client_put_back(runner, m, src.upstream, !units, e, say));
@@ -4175,7 +4200,15 @@ fn apply<R: Runner>(
         say(line);
     };
     if let Err(e) = run_steps(runner, &parts.setup, told) {
-        return Err(put_back(e, say));
+        let e = put_back(e, say);
+        let asks = units && how.replaces.is_none() && !runner.interrupted() && !e.contains(STILL);
+        return Err(match src.app_key.filter(|_| asks) {
+            Some(pem) => other_key(runner, m, ids, how.release, pem, e),
+            None => e,
+        });
+    }
+    if let Some(took) = how.replaces {
+        took.set(true);
     }
     finish_steps(runner, &forget, say).map_err(|f| {
         let places = restore.places();
@@ -4216,7 +4249,51 @@ struct Restore {
     made: Option<Ids>,
     /// The adapter upstream's client files, as root.
     client: Vec<Step>,
+    /// What drops the tokens made with a new key, once the one before is back.
+    tokens: Vec<Step>,
 }
+
+/// How a run of [`apply`] goes about it.
+#[derive(Clone, Copy)]
+struct How<'a> {
+    /// Whether the finish starts the timers and paths: an upgrade's does
+    /// not, as it starts them once its drain is cleared ([`start_timers`]).
+    units: bool,
+    /// The release that reads the files.
+    release: &'a str,
+    /// Some where a person asked for the host's key in its place: set once
+    /// `tehas setup` has taken it, and from then on it stays.
+    replaces: Option<&'a std::cell::Cell<bool>>,
+}
+
+/// `e`, the end of a create whose setup failed with the previous files back,
+/// with the way out where the factory's key is not `pem`, the host's: setup
+/// replaces none, and the same create would end the same way.
+fn other_key<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    release: &str,
+    pem: &Secret,
+    e: String,
+) -> String {
+    let again = create_again(runner, m.name);
+    let Some(said) = e.strip_suffix(&format!("{NEXT}{again}")) else {
+        return e;
+    };
+    if app_key::beside(runner, m, ids, release, pem) != app_key::Beside::Other {
+        return e;
+    }
+    format!(
+        "{said}; its key of the adapter's app is not the one this host holds, and a create \
+         replaces it only when told to{NEXT}{again} {REPLACE_KEY}, with the factory drained (sudo \
+         industry factory drain {})",
+        m.name
+    )
+}
+
+/// The flag of a create that puts the host's key in the place of the factory's.
+pub const REPLACE_KEY: &str = "--replace-app-key";
 
 impl Restore {
     /// The places on the machine that hold copies of the previous files.
@@ -4252,12 +4329,17 @@ fn put_back<R: Runner>(
         }),
         _ => finish_steps(runner, &restore.client, say),
     };
+    // Only once the key before is in place: a mint after it reads that one.
+    let tokens = own
+        .is_ok()
+        .then(|| finish_steps(runner, &restore.tokens, say));
     let own = own.and_then(|()| match made {
         Some(ids) => once_more(runner, || Ok(home_gone(runner, m, *ids)?)),
         None => Ok(()),
     });
-    let still = [&own, &client]
-        .iter()
+    let still = [Some(&own), Some(&client), tokens.as_ref()]
+        .into_iter()
+        .flatten()
         .any(|r| r.as_ref().is_err_and(Failed::may_go_on));
     let mut left = Vec::new();
     if own.is_err() && !kept.is_empty() {
@@ -4285,6 +4367,18 @@ fn put_back<R: Runner>(
         ),
         (Err(r), true) => format!("{e}; removing the files pushed failed too ({r})"),
     };
+    let said = match tokens {
+        _ if restore.tokens.is_empty() => said,
+        Some(Ok(())) => format!("{said}; the tokens made since are dropped"),
+        Some(Err(r)) => format!(
+            "{said}; dropping the tokens made since failed ({r}): the factory may use one of them \
+             until it ends, within the hour"
+        ),
+        None => format!(
+            "{said}; the tokens made since were not dropped: the factory may use one of them until \
+             it ends, within the hour"
+        ),
+    };
     let client = if restore.client.is_empty() {
         String::new()
     } else {
@@ -4299,6 +4393,30 @@ fn put_back<R: Runner>(
     };
     let next = what_next(runner, m, upgrade, left);
     format!("{said}{client}{next}")
+}
+
+/// The steps that put `pem` in the place of each key file among `kept`, the
+/// previous files, and then drop every token made with the key before: `tehas
+/// setup` finds its key in place and replaces nothing. The file that is read
+/// first is written last, each renamed into place whole, so at any moment the
+/// factory reads one whole key. With no key file there setup installs it.
+fn key_steps(
+    m: &Machine<'_>,
+    ids: Ids,
+    kept: &[String],
+    pem: &Secret,
+) -> Result<Vec<Step>, String> {
+    let config = format!("{}/.config/tehas", m.home());
+    let there = APP_KEYS.iter().filter(|n| kept.iter().any(|k| k == *n));
+    let mut steps = there
+        .map(|n| {
+            let what = format!("put the new key of the adapter's app in {n}");
+            put_private(m, &what, pem, &format!("{config}/{n}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let what = "drop the tokens made with the key before";
+    steps.push(app_key::drop_tokens(m, ids, what)?);
+    Ok(steps)
 }
 
 /// The steps of [`apply`], made and its prepare steps run before any file
@@ -4321,13 +4439,20 @@ fn plan_apply<R: Runner>(
     m: &Machine<'_>,
     ids: Ids,
     src: &Sources<'_>,
+    how: How<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<ApplyPlan, String> {
-    let parts = install_parts(m, ids, src)?;
+    let mut parts = install_parts(m, ids, src)?;
     // Asked before the prepare steps make it (tehas-app/tehas-industry#2797).
     let made = !home_there(runner, m)?;
     run_steps(runner, &parts.prepare, say).map_err(|e| aside_failed(m, e))?;
     let kept = previous(runner, m, ids)?;
+    let mut tokens = Vec::new();
+    if let (Some(_), Some(pem)) = (how.replaces, src.app_key) {
+        parts.apply.extend(key_steps(m, ids, &kept, pem)?);
+        let what = "drop the tokens made since";
+        tokens.push(putting_back(app_key::drop_tokens(m, ids, what)?)?);
+    }
     let first = client_first(src);
     let own = [
         restore_steps(m, ids, &kept)?,
@@ -4358,6 +4483,7 @@ fn plan_apply<R: Runner>(
             kept_in: kept_on_machine(m.user),
             made: made.then_some(ids),
             client,
+            tokens,
         },
         forget,
     })
@@ -5183,31 +5309,67 @@ pub fn create<R: Runner>(
     industry_version: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    let host = (repo, secrets, industry_version);
+    create_as(runner, settings, host, name, false, say)
+}
+
+/// [`create`], and with `new_key` the host's key of the adapter's app put in the
+/// place of the factory's own, once [`takes_a_new_key`] has let it. It says
+/// what holds: up to the end of `tehas setup` a failure puts the key before
+/// back, and from there on the new one stays.
+pub(crate) fn create_as<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    (repo, secrets, industry_version): (&Path, &Path, &str),
+    name: &str,
+    new_key: bool,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
     if let Some(f) = settings.factories.get(name) {
         crate::lifecycle::check_supported(&f.tag).map_err(|e| format!("{name}: {e}"))?;
     }
-    let missed = install(
-        runner,
-        settings,
+    let took = std::cell::Cell::new(false);
+    let ended = |e: String| {
+        let again = create_again(runner, name);
+        if !new_key {
+            return told_end(runner, name, e, &again);
+        }
+        if took.get() {
+            let stays = format!(
+                "; the new key of the adapter's app is in place on {name} and stays, and the \
+                 tokens made with the one before are dropped"
+            );
+            return told_end(runner, name, before_next(&e, &stays), &again);
+        }
+        let flagged = format!("{again} {REPLACE_KEY}");
+        told_end(runner, name, e.replace(&again, &flagged), &flagged)
+    };
+    let ask = Installs {
         repo,
         secrets,
         name,
-        false,
+        upgrade: false,
         // The create installs the release itself: its own installer, not an
         // update, brings the machine to the tag.
-        false,
+        updated: false,
         industry_version,
         // The create asks the road's three calls itself, below.
-        None,
+        bot_login: None,
         // The create fetches and checks the release itself, below, before
         // anything of the machine is touched.
-        None,
+        checked: None,
         // The create reads its Apps itself, below, before anything is
         // touched.
-        None,
-        say,
-    )
-    .map_err(|e| told_end(runner, name, e, &create_again(runner, name)))?;
+        apps: None,
+        replaces: new_key.then_some(&took),
+    };
+    let missed = install_as(runner, settings, ask, say).map_err(ended)?;
+    if new_key {
+        say(&format!(
+            "{name} has this host's key of the adapter's app now, and the tokens made with the one \
+             before are dropped"
+        ));
+    }
     // Last, once the factory stands: what a person can still turn on there.
     let on = settings.plugin_state(name).on;
     let listed = settings.plugins.iter().map(|p| p.name.as_str());
@@ -6709,6 +6871,56 @@ pub fn install<R: Runner>(
     apps: Option<&FactoryApp>,
     say: &mut impl FnMut(&str),
 ) -> Result<Option<String>, String> {
+    let ask = Installs {
+        repo,
+        secrets,
+        name,
+        upgrade,
+        updated,
+        industry_version,
+        bot_login,
+        checked,
+        apps,
+        replaces: None,
+    };
+    install_as(runner, settings, ask, say)
+}
+
+/// What [`install`] is asked, by its names there, and whether the factory's key
+/// is replaced ([`How::replaces`]).
+#[derive(Clone, Copy)]
+struct Installs<'a> {
+    repo: &'a Path,
+    secrets: &'a Path,
+    name: &'a str,
+    upgrade: bool,
+    updated: bool,
+    industry_version: &'a str,
+    bot_login: Option<Option<&'a str>>,
+    checked: Option<&'a Path>,
+    apps: Option<&'a FactoryApp>,
+    replaces: Option<&'a std::cell::Cell<bool>>,
+}
+
+/// [`install`], as `ask` says.
+fn install_as<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    ask: Installs<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<Option<String>, String> {
+    let Installs {
+        repo,
+        secrets,
+        name,
+        upgrade,
+        updated,
+        industry_version,
+        bot_login,
+        checked,
+        apps,
+        replaces,
+    } = ask;
     let f = settings
         .factories
         .get(name)
@@ -6783,6 +6995,20 @@ pub fn install<R: Runner>(
         }
     };
     let app = apps.app.clone();
+    let how = How {
+        units: !upgrade,
+        release: &f.tag,
+        replaces,
+    };
+    if replaces.is_some() {
+        // The bytes that are pushed below, and no second read of the secrets:
+        // what is set there from now on is of the next run.
+        say("ask the code host for a token with the new key, before anything is changed");
+        let pushed = pem_to_base64(&app.pem);
+        reads.ask(say, || {
+            crate::releases::key_gets_a_token(runner, f, app.id, &pushed)
+        })?;
+    }
     // The road's two calls, before the first write anywhere: the App's
     // facts, then one token as the proof. The create asks them here, as
     // every other read of the create is; the upgrade asked them before
@@ -6897,6 +7123,28 @@ pub fn install<R: Runner>(
         ));
     }
     let app_key = gives_key.then(|| Secret::new(app.pem.clone()));
+    if replaces.is_some() {
+        let Some(pem) = &app_key else {
+            return Err(format!(
+                "{name}: it is behind the gateway and holds no key of the adapter's app, so there \
+                 is none to replace: nothing was changed"
+            ));
+        };
+        // Said, and no more: the key goes in whatever the machine answers.
+        let ids = ids(runner, &m)?;
+        say(&match app_key::beside(runner, &m, ids, &f.tag, pem) {
+            app_key::Beside::Same => {
+                "the factory says it holds this key already: it is put in place again".to_owned()
+            }
+            app_key::Beside::Other => "the factory holds another key: it is replaced".to_owned(),
+            app_key::Beside::Missing => {
+                "the factory holds no key: tehas setup installs this one".to_owned()
+            }
+            app_key::Beside::NotKnown(why) => format!(
+                "whether the factory holds this key already is not known ({why}): it is put in place"
+            ),
+        });
+    }
     // The client's certificate as read and checked, staged before the machine
     // is touched, and its key from memory: the bytes the machine is given are
     // the bytes the settings checked against the pins.
@@ -6981,7 +7229,7 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, None, !upgrade, say)?;
+            apply(runner, &m, ids, &src, None, how, say)?;
             if !upgrade && client.on() {
                 // After the install, which set the instance up: the labels
                 // made above are pinned only by the factory's own command.
@@ -7294,7 +7542,7 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, plugins_run, !upgrade, say).map_err(after_root)?;
+            apply(runner, &m, ids, &src, plugins_run, how, say).map_err(after_root)?;
             if !upgrade && client.on() {
                 // After `tehas setup`, which set the instance up: the
                 // labels made above are pinned only by the factory's own
