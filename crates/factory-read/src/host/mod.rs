@@ -22,6 +22,7 @@
 //! was left.
 
 mod channel;
+mod first;
 mod mark;
 mod notes;
 mod pass;
@@ -41,13 +42,14 @@ use factory_api::factory::Backend;
 use redact::Secret;
 use serde::{Deserialize, Serialize};
 
-use crate::commands::{CertPin, CertShow, KeyId, Place, PortWord};
+use crate::commands::{CertPin, CertShow, ClosedWord, KeyId, Place, PortWord};
 use crate::pin::{NotTaken, Pinned};
 use crate::record::{Reader, Record, RecordError};
 use crate::writing::{Writing, own_user};
 use channel::Channel;
 
 pub use channel::Unasked;
+pub use first::First;
 pub use mark::Mark;
 pub use notes::{Facts, KeyFacts, LastPass};
 pub use person::{Answer, Offer, Port, Stood};
@@ -81,6 +83,9 @@ pub enum Fault {
     /// The record says MCP, and this was asked of one over HTTPS.
     #[serde(skip)]
     NotHttps,
+    /// The record says HTTPS already, and this is the first step to it.
+    #[serde(skip)]
+    NotMcp,
     /// Its command gave no answer. Nothing was changed.
     Unasked(Unasked),
     /// Its clock and the host's are more than five minutes apart, by this many
@@ -117,6 +122,9 @@ pub enum Fault {
     /// It was to remove a key of the reader's that it had listed, and says that
     /// it removed none.
     KeyNotRemoved(Reader),
+    /// It closed its store of keys. None was made or removed, and no
+    /// certificate either.
+    StoreClosed(ClosedWord),
     /// The file with the reader's key cannot be used.
     KeyFile(Reader, PlaceFault),
     /// One of its answers does not fit the others.
@@ -133,6 +141,7 @@ impl fmt::Display for Fault {
         match self {
             Fault::Record(e) => write!(f, "{e}"),
             Fault::NotHttps => f.write_str("the factory is not read over HTTPS"),
+            Fault::NotMcp => f.write_str("the factory is read over HTTPS already"),
             Fault::Unasked(why) => write!(f, "the factory's command {why}"),
             Fault::ClocksApart(seconds) => write!(
                 f,
@@ -198,6 +207,14 @@ impl fmt::Display for Fault {
                 f,
                 "the factory did not remove a key {} that it has",
                 reader.word()
+            ),
+            Fault::StoreClosed(word) => write!(
+                f,
+                "the factory's store of the readers' keys is closed, {}: no key was made or removed",
+                match word {
+                    ClosedWord::LogLost => "because its log of who read what is lost",
+                    ClosedWord::Unknown => "for a reason that is not known here",
+                }
             ),
             Fault::KeyFile(reader, why) => {
                 write!(f, "the file with the key {} {why}", reader.word())

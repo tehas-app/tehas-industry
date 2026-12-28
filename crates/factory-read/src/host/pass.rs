@@ -125,12 +125,23 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         if held.factory() != asked.name || held.folder() != self.records {
             return Err(Fault::Contradicts);
         }
+        self.open_store(asked.name).await?;
         Ok(self.key_made(asked, reader, at, served, &[]).await?.0)
+    }
+
+    /// The keys of `factory`, whose store of them is open. It is asked before
+    /// any key is made or removed.
+    pub(super) async fn open_store(&self, factory: &str) -> Result<KeyList, Fault> {
+        let list = self.channel(factory).keys().await?;
+        match list.closed {
+            Some(closed) => Err(Fault::StoreClosed(closed.word)),
+            None => Ok(list),
+        }
     }
 
     /// [`Host::new_key`], with the end of the key. One with an id of `known` is
     /// none that the factory made just now, and is left alone.
-    async fn key_made(
+    pub(super) async fn key_made(
         &self,
         asked: &Asked<'_>,
         reader: Reader,
@@ -161,7 +172,7 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
     }
 
     /// One step at the place of the keys, bounded in time.
-    async fn placed<T>(
+    pub(super) async fn placed<T>(
         &self,
         reader: Reader,
         step: impl Future<Output = Result<T, PlaceFault>>,
@@ -204,9 +215,15 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
 
     async fn whole(&mut self, renew: Renew) -> Result<(), Fault> {
         let (current, next) = self.compared_words().await?;
+        let list = self.host.open_store(self.asked.name).await;
+        let closed = match &list {
+            Err(fault @ Fault::StoreClosed(_)) => Some(fault.clone()),
+            _ => None,
+        };
         // A person's word gives new keys whatever became of the old ones, so
         // nothing is read with an old one then.
         let (mut good, mut refused) = (false, None);
+        // A closed store stops no comparison: nothing is changed by one.
         if renew == Renew::Due {
             match self.probe(&current).await {
                 Ok(()) => {
@@ -218,18 +235,26 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
                 Err(fault @ Fault::Probe(ProbeFault::KeyRefused(_))) => refused = Some(fault),
                 // The renewal was begun while it was good, and the record trusts
                 // the certificate that it waits to switch to.
-                Err(Fault::Probe(ProbeFault::Ended)) if self.waits(next.as_ref()).is_some() => {
+                Err(Fault::Probe(ProbeFault::Ended))
+                    if closed.is_none() && self.waits(next.as_ref()).is_some() =>
+                {
                     return self.cert(&current, next.as_ref()).await;
                 }
-                Err(fault) => return Err(fault),
+                Err(fault) => {
+                    self.passed.faults.extend(closed);
+                    return Err(fault);
+                }
             }
+        }
+        if let Some(closed) = closed {
+            return Err(closed);
         }
         let Some(served) = self.pinned(&current.pin) else {
             return Err(Fault::Contradicts);
         };
-        let list = match self.host.channel(self.asked.name).keys().await {
+        let list = match list {
             Ok(list) => list,
-            Err(e) => return Err(refused.unwrap_or(e.into())),
+            Err(fault) => return Err(refused.unwrap_or(fault)),
         };
         for reader in Reader::ALL {
             match self.key(reader, &list, renew, &served).await {

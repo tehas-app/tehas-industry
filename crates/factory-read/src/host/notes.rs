@@ -132,7 +132,7 @@ pub(super) fn write(
             ends,
         })
     });
-    let kept = |f: &&Fault| !matches!(f, Fault::Record(_) | Fault::NotHttps);
+    let kept = |f: &&Fault| !matches!(f, Fault::Record(_) | Fault::NotHttps | Fault::NotMcp);
     let form = Form {
         notes: VERSION,
         at,

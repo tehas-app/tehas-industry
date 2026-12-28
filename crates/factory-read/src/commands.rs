@@ -167,6 +167,28 @@ pub struct KeyList {
     /// In the order they were made, ended ones among them.
     #[serde(deserialize_with = "shape::objects")]
     pub keys: Vec<KeyRow>,
+    /// There only when the store of the keys is closed: then no key is made
+    /// or removed, whatever the list says.
+    #[serde(default, deserialize_with = "shape::given_object")]
+    pub closed: Option<Closed>,
+}
+
+/// Why a factory closed its store of keys. It says a step for a person too,
+/// which is not read: no text of a factory's is printed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct Closed {
+    #[serde(deserialize_with = "shape::word")]
+    pub word: ClosedWord,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClosedWord {
+    /// The log of who read what is lost.
+    LogLost,
+    /// A word of a later release. The store is closed under it too.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One key of the list. What the factory cannot read of a key it does not
