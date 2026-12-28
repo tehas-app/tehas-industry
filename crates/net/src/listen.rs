@@ -177,8 +177,9 @@ fn soft_limit(text: &str) -> Option<usize> {
     }
 }
 
-/// The places of one listener.
-struct Places {
+/// The places of one listener, in all and for each address: the callers', or
+/// those of what the connections go on to.
+pub struct Places {
     all: usize,
     each: Option<usize>,
     open: Mutex<Open>,
@@ -194,15 +195,24 @@ struct Open {
 
 /// One connection's place, given back when it is dropped, however the
 /// connection ends.
-struct Place {
+pub struct Place {
     places: Arc<Places>,
     at: IpAddr,
 }
 
 impl Places {
-    /// A place for a caller at `at`, or None when the listener's or the
+    /// `all` places, and at most `each` of them for one address.
+    pub fn new(all: usize, each: Option<usize>) -> Arc<Places> {
+        Arc::new(Places {
+            all,
+            each,
+            open: Mutex::default(),
+        })
+    }
+
+    /// A place for the address `at`, or None when the listener's or the
     /// address's are taken.
-    fn take(self: &Arc<Self>, at: IpAddr) -> Option<Place> {
+    pub fn take(self: &Arc<Self>, at: IpAddr) -> Option<Place> {
         let at = at.to_canonical();
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let of = open.of.get(&at).copied().unwrap_or(0);
@@ -217,7 +227,8 @@ impl Places {
         })
     }
 
-    fn open(&self) -> usize {
+    /// How many are taken now.
+    pub fn open(&self) -> usize {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         open.all
     }
@@ -242,14 +253,14 @@ impl Drop for Place {
 
 /// How often one thing happened since the log last said it.
 #[derive(Default)]
-struct Seen {
+pub struct Seen {
     said: Option<Instant>,
     since: usize,
 }
 
 impl Seen {
     /// Count one more, and give the count when it is time to say it.
-    fn one_more(&mut self) -> Option<usize> {
+    pub fn one_more(&mut self) -> Option<usize> {
         self.since += 1;
         let now = Instant::now();
         if self.said.is_some_and(|at| now - at < SAID_EVERY) {
@@ -308,28 +319,11 @@ async fn serve_from<S, B>(
         idle,
         refusal,
     } = limits;
-    let places = Arc::new(Places {
-        all,
-        each,
-        open: Mutex::default(),
-    });
+    let places = Places::new(all, each);
     let away = Arc::new(Semaphore::new(REFUSALS_MOST));
     let (mut refused, mut failed) = (Seen::default(), Seen::default());
     loop {
-        let (stream, peer) = match listener.next().await {
-            Ok(c) => c,
-            // The caller was gone before the accept: nothing to wait for.
-            Err(e) if caller_gone(e.kind()) => continue,
-            Err(e) => {
-                if let Some(n) = failed.one_more() {
-                    say(format!(
-                        "{name}: accept: {e} ({n} since the last line of this)"
-                    ));
-                }
-                tokio::time::sleep(PAUSE).await;
-                continue;
-            }
-        };
+        let (stream, peer) = next_of(&mut listener, name, &mut failed, &say).await;
         let Some(place) = places.take(peer.ip()) else {
             if let Some(n) = refused.one_more() {
                 say(format!(
@@ -369,6 +363,41 @@ async fn serve_from<S, B>(
                 let _ = connection.await;
             }
         });
+    }
+}
+
+/// The next connection on `listener`. An accept that failed is said to `say`,
+/// as often as `failed` lets it, and has its pause ([`PAUSE`]).
+pub async fn accepted(
+    listener: &mut TcpListener,
+    name: &str,
+    failed: &mut Seen,
+    say: impl Fn(String),
+) -> (TcpStream, SocketAddr) {
+    next_of(listener, name, failed, &say).await
+}
+
+/// [`accepted`], over any source of connections.
+async fn next_of(
+    listener: &mut impl Accept,
+    name: &str,
+    failed: &mut Seen,
+    say: &impl Fn(String),
+) -> (TcpStream, SocketAddr) {
+    loop {
+        match listener.next().await {
+            Ok(c) => return c,
+            // The caller was gone before the accept: nothing to wait for.
+            Err(e) if caller_gone(e.kind()) => {}
+            Err(e) => {
+                if let Some(n) = failed.one_more() {
+                    say(format!(
+                        "{name}: accept: {e} ({n} since the last line of this)"
+                    ));
+                }
+                tokio::time::sleep(PAUSE).await;
+            }
+        }
     }
 }
 
@@ -555,11 +584,7 @@ mod tests {
 
     #[test]
     fn an_address_with_nothing_open_is_not_kept() {
-        let places = Arc::new(Places {
-            all: 3,
-            each: Some(2),
-            open: Mutex::default(),
-        });
+        let places = Places::new(3, Some(2));
         let (a, b) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap());
         let first = places.take(a).unwrap();
         // The same address, as a socket for both families writes it.
