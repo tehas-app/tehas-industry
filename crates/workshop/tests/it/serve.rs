@@ -992,9 +992,14 @@ async fn a_start_without_the_program_s_socket_is_78_and_touches_nothing() {
         let closed = said.matches("closed the descriptor \"other\"").count();
         assert_eq!(closed, if stays == mill { 2 } else { 3 }, "{said}");
 
+        // With the sign-in in root's folder alone, serve would read it there next.
+        for name in ["INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_GITHUB_CLIENT_ID"] {
+            std::fs::remove_file(secrets.join(name)).unwrap();
+        }
         let mut c = s.handed_by(&secrets, &AS_ROOT, &by).await;
         c.arg("--keys").arg(&keys).args(["--user", OWN_USER]);
         ends_unhanded(&s, c, &format!("{what}, with --keys")).await;
+        s.secrets();
     }
 }
 
