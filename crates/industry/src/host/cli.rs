@@ -1223,7 +1223,7 @@ fn host_secrets_refused(
         && let Ok(exe) = std::env::current_exe()
     {
         let r = OnProject::new(want_project(None, Some(s)));
-        refused.extend(upgrade::fence_refused(&r, &l, s, &exe));
+        refused.extend(industry_host::workshop_refused(&System, &r, &l, s, &exe));
     }
     refused
 }

@@ -2292,13 +2292,19 @@ pub fn fence_refused<R: Runner>(
     s: &settings::Settings,
     exe: &Path,
 ) -> Option<String> {
+    if s.workshop.is_none() || !is_unpacked(l, exe) {
+        return None;
+    }
+    service_containers::nftables_unavailable(r)
+}
+
+/// Whether `exe`, the program running, is one that an upgrade unpacked, of this
+/// release or an earlier one.
+pub(crate) fn is_unpacked(l: &Layout, exe: &Path) -> bool {
     let unpacked = [work_folder(l), l.home().join("upgrade")];
     let within = |dir: &std::path::PathBuf| {
         let real = (std::fs::canonicalize(exe), std::fs::canonicalize(dir));
         matches!(real, (Ok(exe), Ok(dir)) if exe.starts_with(&dir))
     };
-    if s.workshop.is_none() || !unpacked.iter().any(within) {
-        return None;
-    }
-    service_containers::nftables_unavailable(r)
+    unpacked.iter().any(within)
 }
