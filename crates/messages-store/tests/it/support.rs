@@ -148,7 +148,7 @@ pub fn reach(put: &Put, sides: &Sides) -> Reach {
 
 /// Puts it where its receiver takes all of the sender.
 pub fn try_put(s: &mut Store, put: &Put, sides: &Sides, at: i64) -> Result<Placed, Error> {
-    s.put(put, sides, &reach(put, sides), &LIMITS, at)
+    s.put(put, sides, reach(put, sides), &LIMITS, at)
 }
 
 /// The ticket that asks, as it was read.

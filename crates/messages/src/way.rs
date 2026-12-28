@@ -135,7 +135,20 @@ pub struct Sending<'a> {
 
 /// What [`reaches`] said of one message, sent between two sides. Only
 /// [`reaches`] makes one, so a message cannot be kept without the question.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// It counts for one put, right after it was asked. It says nothing of later:
+/// the delivery asks [`way`] again with fresh reads.
+///
+/// ```
+/// fn copied<T: Clone>() {}
+/// copied::<messages::Put>();
+/// ```
+///
+/// ```compile_fail
+/// fn copied<T: Clone>() {}
+/// copied::<messages::Reach>();
+/// ```
+#[derive(Debug, PartialEq, Eq)]
 pub struct Reach {
     put: Put,
     sides: Sides,

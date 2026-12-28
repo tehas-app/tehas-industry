@@ -344,7 +344,7 @@ impl Industry {
             press: None,
             sum: &TextSum::of("", ""),
         });
-        store.put(put, &sides, &reach, limits, now).unwrap()
+        store.put(put, &sides, reach, limits, now).unwrap()
     }
 
     pub fn put(&self, put: &Put) -> Id {

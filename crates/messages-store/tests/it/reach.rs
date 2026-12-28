@@ -131,7 +131,7 @@ fn a_factory_that_may_not_be_reached_says_one_thing() {
                         continue;
                     }
                     hidden += 1;
-                    let got = store.put(put, &now, &reach, &LIMITS, 90_000).unwrap();
+                    let got = store.put(put, &now, reach, &LIMITS, 90_000).unwrap();
                     let Placed::Refused { why, tell: true } = got else {
                         panic!("{put:?} {inbox:?} {from:?} {to:?}: {got:?}");
                     };
@@ -174,8 +174,7 @@ fn a_factory_that_is_not_there_says_the_same() {
 #[test]
 fn what_was_said_counts_for_its_own_message() {
     let asked = keyed(request(1), "k");
-    let said = reach(&asked, &sides());
-    assert_eq!(*said.said(), Ok(()));
+    assert_eq!(*reach(&asked, &sides()).said(), Ok(()));
     let sender = |by| Put {
         by,
         ..asked.clone()
@@ -209,15 +208,16 @@ fn what_was_said_counts_for_its_own_message() {
     ] {
         let file = File::new();
         let mut store = file.open();
-        let got = store.put(&put, &between, &said, &LIMITS, 1);
+        let said = reach(&asked, &sides());
+        let got = store.put(&put, &between, said, &LIMITS, 1);
         assert!(matches!(got, Err(Error::NotAsked)), "{put:?}: {got:?}");
         assert_eq!(store.undecided().unwrap().read, []);
         // Nor does what was said of it stand for this one.
         let said = reach(&put, &between);
-        let got = store.put(&asked, &sides(), &said, &LIMITS, 1);
+        let got = store.put(&asked, &sides(), said, &LIMITS, 1);
         assert!(matches!(got, Err(Error::NotAsked)), "{put:?}: {got:?}");
         assert!(matches!(
-            store.put(&asked, &sides(), &reach(&asked, &sides()), &LIMITS, 1),
+            store.put(&asked, &sides(), reach(&asked, &sides()), &LIMITS, 1),
             Ok(Placed::New(_))
         ));
     }

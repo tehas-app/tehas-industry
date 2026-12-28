@@ -356,12 +356,28 @@ impl Store {
     ///
     /// `reach` is what [`messages::reaches`] said of this message between
     /// these sides. It is asked before all else: a limit, or what was sent
-    /// before, would tell of a factory that the sender may not reach.
+    /// before, would tell of a factory that the sender may not reach. It
+    /// counts for one put:
+    ///
+    /// ```
+    /// use messages::{Put, Reach, RequestLimits, Sides};
+    /// fn once(s: &mut messages_store::Store, put: &Put, of: &Sides, reach: Reach, l: &RequestLimits) {
+    ///     let _ = s.put(put, of, reach, l, 1);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use messages::{Put, Reach, RequestLimits, Sides};
+    /// fn twice(s: &mut messages_store::Store, put: &Put, of: &Sides, reach: Reach, l: &RequestLimits) {
+    ///     let _ = s.put(put, of, reach, l, 1);
+    ///     let _ = s.put(put, of, reach, l, 2);
+    /// }
+    /// ```
     pub fn put(
         &mut self,
         put: &Put,
         sides: &Sides,
-        reach: &Reach,
+        reach: Reach,
         limits: &RequestLimits,
         at: Seconds,
     ) -> Result<Placed, Error> {
