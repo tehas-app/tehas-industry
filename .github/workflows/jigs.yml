@@ -9,8 +9,9 @@
 # .tehas/tehas.toml follows the line std5: git fetches the tag std5 of
 # github.com/tehas-app/tehas-standard, one commit deep and with no token, into
 # ~/.cache/tehas-standard. So a new stamp of the standard can turn this job red
-# with no change here: `tehas-jig apply` is the cure. Without the network it
-# takes the kept copy and says so, and with none kept it fails.
+# with no change here: `tehas-jig apply` is the cure, and a red that comes from
+# a new stamp alone holds up no tag. Without the network it takes the kept copy
+# and says so, and with none kept it fails.
 name: jigs
 on:
   pull_request:
