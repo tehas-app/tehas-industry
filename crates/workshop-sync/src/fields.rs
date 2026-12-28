@@ -25,7 +25,9 @@ use std::num::NonZeroU64;
 use port_site::{callers::WORKSHOP_SYNC, pass::blocking};
 use queue::{Changes, Fields, FieldsLink, FieldsPart as Part, Options, Place, Refused};
 use queue::{State, View};
-use tehas_ports::{Account, AccountKind, Happened, Item, Kind, OpenWork, Outcome, Ref, TicketKey, WorkItem};
+use tehas_ports::{
+    Account, AccountKind, Happened, Item, Kind, OpenWork, Outcome, Ref, TicketKey, WorkItem,
+};
 
 use crate::open_work::{self, QUEUE_ACTOR, QueueSite};
 
