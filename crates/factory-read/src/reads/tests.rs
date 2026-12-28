@@ -360,6 +360,7 @@ async fn an_old_comparison_stops_the_reads_before_the_first_byte() {
     }
 }
 
+/// Another pin that waits in the record does not help, though the port shows it.
 #[tokio::test]
 async fn a_record_whose_pin_was_disowned_stops_the_reads_at_once() {
     let bench = Bench::new();
@@ -368,10 +369,20 @@ async fn a_record_whose_pin_was_disowned_stops_the_reads_at_once() {
     bench.record(server.at, vec![pinned(&pair, 30)], now());
     let factory = bench.factory();
     factory.reads().unwrap().status().await.unwrap();
-    bench.record(server.at, vec![], now());
-    let e = factory.reads().unwrap_err();
-    assert_eq!(e, ReadError::NoPin);
-    plain_line(&e);
+    for waiting in [None, Some(pinned(&pair, 30))] {
+        let road = HttpsRoad {
+            at: server.at,
+            pin: None,
+            waiting,
+            keys: keys(0x0a1b_2c30),
+            compared: now(),
+        };
+        let record = Record::https(NAME, road);
+        record.write(&bench.hold(), now()).unwrap();
+        let e = factory.reads().unwrap_err();
+        assert_eq!(e, ReadError::NoPin);
+        plain_line(&e);
+    }
     assert_eq!(server.seen.connections(), 1);
     bench.asked_nothing("a record without a pin");
 }

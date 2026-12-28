@@ -371,12 +371,12 @@ async fn one_factory_touches_no_other() {
     let offer = bench.host().offer(NAME).await.unwrap();
     assert_eq!(*offer.pin(), pin);
     let learned = bench.host().learn(&bench.asked(), &offer).await;
-    let shared = Fault::Record(RecordError::Shared {
-        what: "a pin",
+    let others = Fault::OthersPin {
+        pin,
         factory: NAME.to_owned(),
         other: "beta".to_owned(),
-    });
-    assert_eq!(learned, only(&[], &[shared]));
+    };
+    assert_eq!(learned, only(&[], &[others]));
     assert_eq!(
         (bench.written(NAME), bench.written("beta")),
         (before, other)

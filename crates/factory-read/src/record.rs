@@ -120,14 +120,14 @@ pub struct HttpsRoad {
     /// Where to connect. It can be the same for several factories, when one
     /// forwarder stands before them.
     pub at: SocketAddr,
-    /// The certificate that is trusted: a read at the factory's port showed
-    /// it with its private key, or a person said yes to it. None when the
-    /// factory disowned the one there was: then nothing is read until a person
-    /// says yes to another.
+    /// The certificate that is trusted: a good read at the factory's port showed
+    /// it with its private key. None when the factory disowned the one there
+    /// was. Then nothing is read, whatever waits, until a person said yes to
+    /// another and the host has read with it.
     pub pin: Option<Pinned>,
-    /// The one that a renewal of the factory's made and that was not shown yet.
-    /// It is trusted beside the other, so that no read fails when the factory
-    /// switches to it. It is the factory's word alone: it holds the pin for
+    /// The one that was not shown yet: a renewal of the factory's made it, or a
+    /// person said yes to it. A reader takes it beside the trusted one, so that
+    /// no read fails when the factory switches to it, and never alone. It is the factory's word alone: it holds the pin for
     /// nobody, and any other factory can be given the same one.
     pub waiting: Option<Pinned>,
     pub keys: Keys,
@@ -198,7 +198,8 @@ impl Keys {
 }
 
 impl HttpsRoad {
-    /// The certificates that a reader takes: none, one, or two during a change.
+    /// The certificates of the record: none, one, or two during a change. With
+    /// no trusted one among them a reader takes none.
     pub fn pins(&self) -> impl Iterator<Item = &Pinned> {
         self.pin.iter().chain(&self.waiting)
     }

@@ -443,6 +443,7 @@ impl KeyPlace for Bench {
     }
 
     async fn watch_key(&self, file: &str) -> Result<Secret, PlaceFault> {
+        self.cut.step().await;
         self.taken.lock().unwrap().push(file.to_owned());
         self.key_in(file).map(Secret::new)
     }

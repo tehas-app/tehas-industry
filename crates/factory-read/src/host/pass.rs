@@ -171,6 +171,18 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
             .map_err(|e| Fault::KeyFile(reader, e))
     }
 
+    /// A pin that another factory's record trusts is not `factory`'s.
+    pub(super) fn is_nobodys(&self, factory: &str, pin: &CertPin) -> Result<(), Fault> {
+        match trusted_elsewhere(&self.records, factory, pin)? {
+            Some(other) => Err(Fault::OthersPin {
+                pin: pin.clone(),
+                factory: factory.to_owned(),
+                other,
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// The watch's key with the id `id`, from its file.
     pub(super) async fn watch_key(&self, factory: &str, id: &KeyId) -> Result<Secret, Fault> {
         let file = Reader::Watch.key_file(factory, id);
@@ -257,6 +269,10 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
     /// private key. So does a waiting one that another factory's record trusts.
     /// An end is never put off. Gives the certificate that is served and the
     /// one that waits.
+    ///
+    /// After a renewal that was cut off behind the switch, the pin that goes is
+    /// the trusted one. The one that waited is read first then, so that one
+    /// write puts it in that place and no reader is stopped in between.
     async fn compared_words(&mut self) -> Result<(Cert, Option<Cert>), Fault> {
         let (show, clocks) = self.host.show(self.asked.name).await?;
         let mut road = self.road.clone();
@@ -270,10 +286,19 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
             }
         }
         if let Some(waiting) = &road.waiting
-            && let Err(fault) = self.is_nobodys(waiting.pin())
+            && let Err(fault) = self.host.is_nobodys(self.asked.name, waiting.pin())
         {
             self.passed.faults.push(fault);
             road.waiting = None;
+        }
+        let is_served = |pin: &Pinned| show.current.as_ref().is_some_and(|c| c.pin == *pin.pin());
+        let is_open = clocks.is_ok() && !show.state.word.is_shut();
+        if let (Some(_), None, Some(waiting)) = (&self.road.pin, &road.pin, &road.waiting)
+            && is_open
+            && is_served(waiting)
+            && self.read(std::slice::from_ref(waiting)).await.is_ok()
+        {
+            road.pin = road.waiting.take();
         }
         if road != self.road {
             let gone = self.road.pins().filter(|p| {
@@ -301,19 +326,6 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         // A factory that names one certificate twice has none that waits.
         let next = show.next.filter(|next| next.pin != current.pin);
         Ok((current, next))
-    }
-
-    /// A pin that another factory's record trusts is not this one's.
-    fn is_nobodys(&self, pin: &CertPin) -> Result<(), Fault> {
-        let factory = self.asked.name;
-        match trusted_elsewhere(self.held.folder(), factory, pin)? {
-            Some(other) => Err(Fault::OthersPin {
-                pin: pin.clone(),
-                factory: factory.to_owned(),
-                other,
-            }),
-            None => Ok(()),
-        }
     }
 
     /// The certificate that a renewal made and that is good to switch to.
@@ -485,7 +497,7 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
                     cert.ends = cert.ends.min(known.ends());
                 }
                 let new = Pinned::take(&cert, now).map_err(Fault::CertNotTaken)?;
-                self.is_nobodys(new.pin())?;
+                self.host.is_nobodys(self.asked.name, new.pin())?;
                 self.write(HttpsRoad {
                     waiting: Some(new.clone()),
                     ..self.road.clone()

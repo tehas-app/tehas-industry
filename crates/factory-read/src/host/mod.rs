@@ -8,9 +8,11 @@
 //! that the record does not know is taken in two ways alone: a renewal that
 //! was due made it, or a person said yes to it by its pin.
 //!
-//! What a factory says holds for itself alone. The pin of a renewal waits in
-//! its record until its port has shown the certificate with its private key,
-//! and until then it keeps nobody else from having that pin. A certificate that
+//! What a factory says holds for itself alone. A new pin, of a renewal or by a
+//! person's yes, waits in its record until its port has shown the certificate
+//! with its private key, and until then it keeps nobody else from having that
+//! pin. Beside a trusted pin the readers take the one of a renewal too, and with
+//! no trusted one they stop. A certificate that
 //! the factory has no more leaves the record at once, and when none is left the
 //! readers stop. No list is kept of those that left: a factory under somebody's
 //! control can bring an old one back by a renewal, as it could give away the
@@ -19,7 +21,8 @@
 //! Each change of a record is made under the one lock of that factory
 //! ([`Writing`]) and in an order that can be cut off anywhere: at each point
 //! the readers have a pin and a key that work, and the next pass clears what
-//! was left.
+//! was left. After a person's yes they have none until the first good read,
+//! which the next pass makes when the command was cut off.
 
 mod channel;
 mod mark;
@@ -92,7 +95,7 @@ pub enum Fault {
     /// is served or as the one that waits. It was not taken.
     StrangePin { pin: CertPin, place: Place },
     /// `factory` gave the pin for its own that the record of `other` trusts. It
-    /// was not taken, or left the record of `factory`.
+    /// was not taken, by a person's yes either, or left the record of `factory`.
     OthersPin {
         pin: CertPin,
         factory: String,
@@ -239,7 +242,9 @@ pub enum Did {
     PinDropped(CertPin),
     /// The factory's certificate was renewed, and this is its pin.
     CertRenewed(CertPin),
-    /// A person's yes put this pin in the record, in the place of all others.
+    /// A person's yes put this pin in the record, in the place of all others. It
+    /// is the trusted one once [`Did::Compared`] follows, here or in a later
+    /// pass.
     PinLearned(CertPin),
     /// The reader has a new key with this id, and the old one is removed.
     KeyRenewed(Reader, KeyId),
@@ -309,7 +314,9 @@ impl<'a, B: Backend + Sync, P: KeyPlace + Sync> Host<'a, B, P> {
     }
 
     /// The factory's word on its certificates, and whether its clock agrees
-    /// with the host's. Where it does not, no part of the word is trusted.
+    /// with the host's. Where it does not, nothing that the word says is taken:
+    /// no new pin, no end and no comparison. What it does not name counts all
+    /// the same: such a pin leaves the record.
     async fn show(&self, factory: &str) -> Result<(CertShow, Result<(), Fault>), Unasked> {
         let before = self.now();
         let show = self.channel(factory).show().await?;
