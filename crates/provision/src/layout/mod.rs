@@ -138,6 +138,25 @@ impl Layout {
         self.at("var/lib/industry-read/factories")
     }
 
+    /// The records of how each factory is read, which the workshop's container
+    /// is shown. They hold no secret.
+    pub fn read_records(&self) -> PathBuf {
+        self.at("var/lib/industry-read/records")
+    }
+
+    /// The names of the factories that ever had a record in
+    /// [`Layout::read_records`]. It stands in another folder than those, so that
+    /// a factory whose record was lost is told from one that never had any.
+    pub fn read_known(&self) -> PathBuf {
+        self.at("etc/industry/read-known")
+    }
+
+    /// The lock under which [`Layout::read_factories`] and
+    /// [`Layout::read_known`] are written.
+    pub fn read_lock(&self) -> PathBuf {
+        self.at("run/industry-read.lock")
+    }
+
     /// The lock of `project`'s creates and upgrades. Its folder is root's
     /// alone, and gone at a reboot, as the work is.
     pub fn factory_lock(&self, project: &str) -> PathBuf {

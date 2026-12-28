@@ -15,6 +15,7 @@ mod machine;
 pub mod names;
 pub mod obeya;
 mod public_text;
+pub mod read;
 mod service;
 pub mod toolchain;
 mod whose;
