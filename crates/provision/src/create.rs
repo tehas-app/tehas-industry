@@ -1460,7 +1460,8 @@ pub fn slice_check(memory_max: &str, memory_gib: u32) -> Result<(), String> {
     let have = memory_max.trim();
     let Ok(bytes) = have.parse::<u64>() else {
         return Err(format!(
-            "tehas.slice's MemoryMax is {have:?}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({})",
+            "tehas.slice's MemoryMax is {}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({})",
+            quoted(have),
             gib(want)
         ));
     };
@@ -2544,10 +2545,8 @@ pub fn app_keys_there<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Resul
             .filter(|n| !n.contains('/'))
             .partition(|n| n.starts_with(KEY_COPY));
         let shown = named.iter().chain(copies.iter().take(COPIES_NAMED));
-        let clean = |n: &str| n.replace(|c: char| c.is_control(), " ");
-        let mut keys: Vec<String> = shown
-            .map(|n| format!("{config}{dir}{}", clean(n)))
-            .collect();
+        // A person is shown it, and the factory's user names the files.
+        let mut keys: Vec<String> = shown.map(|n| word(&format!("{config}{dir}{n}"))).collect();
         if let more @ 1.. = copies.len().saturating_sub(COPIES_NAMED) {
             keys.push(format!("{more} more at {config}{dir}{KEY_COPY}*"));
         }
@@ -6056,7 +6055,7 @@ fn manager_pid<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<Man
     let pid = std::str::from_utf8(pid)
         .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
     if !pid.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("{asked}: {unit} answered {pid:?}"));
+        return Err(format!("{asked}: {unit} answered {}", quoted(pid)));
     }
     Ok(ManagerPid::Runs(pid.to_owned()))
 }
@@ -6354,8 +6353,8 @@ fn instance_ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, S
             match (id, std::str::from_utf8(name)) {
                 (true, Ok(name)) => Ok(name.to_owned()),
                 _ => Err(format!(
-                    "{asked}: {INSTANCE_RECORDS} holds {:?}",
-                    String::from_utf8_lossy(name)
+                    "{asked}: {INSTANCE_RECORDS} holds {}",
+                    quoted(&String::from_utf8_lossy(name))
                 )),
             }
         })
@@ -6390,7 +6389,7 @@ fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<u32,
         .map_err(|e| format!("{asked}: the line is no words: {e}"))?;
     match line.split(':').nth(2).map(str::parse::<u32>) {
         Some(Ok(gid)) => Ok(gid),
-        _ => Err(format!("{asked}: the line holds no gid: {line:?}")),
+        _ => Err(format!("{asked}: the line holds no gid: {}", quoted(line))),
     }
 }
 

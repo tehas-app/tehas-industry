@@ -2,7 +2,7 @@
 //! never takes the place of the step that comes next.
 
 use super::*;
-use crate::common::{NAMED_BY_A_MACHINE as NAMED, ours};
+use crate::common::{NAMED_BY_A_MACHINE as NAMED, each_answer, ours};
 
 /// The last follow-up of a create fails with `words`, on a machine with a
 /// checkout and on one with a release.
@@ -96,9 +96,9 @@ fn a_create_keeps_its_own_next_step_behind_the_machine_s_words() {
 /// Every command on the machine in turn, and every one from it on, fails with
 /// such words, and each answers with them. Outside the quotes `run` ends as it
 /// does on a machine that wrote one harmless word.
-fn told_the_same(machine: fn() -> Fake, run: impl Fn(&Fake) -> Result<(), String>) {
+fn told_the_same(machine: fn() -> Fake, run: impl Fn(&Fake, &Dirs) -> Result<(), String> + Sync) {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let ends = |at: usize, on: bool, code: i32, words: &'static str| {
+    let ends = |d: &Dirs, at: usize, on: bool, code: i32, words: &'static str| {
         let fake = machine();
         let turn = AtomicUsize::new(0);
         let met = Arc::new(AtomicBool::new(false));
@@ -110,49 +110,53 @@ fn told_the_same(machine: fn() -> Fake, run: impl Fn(&Fake) -> Result<(), String
                 ran(code, words.as_bytes(), words)
             })
         });
-        let done = run(&fake);
+        let done = run(&fake, d);
         (met.load(Ordering::Relaxed), done)
     };
-    let mut told = 0;
-    for (on, code) in [(false, 1), (true, 1), (false, 0)] {
+    let told = AtomicUsize::new(0);
+    each_answer(|on, code| {
+        let d = Dirs::new();
         for at in 0.. {
-            let (met, bare) = ends(at, on, code, "x");
+            let (met, bare) = ends(&d, at, on, code, "x");
             if !met {
                 break;
             }
-            let (_, done) = ends(at, on, code, NAMED[1]);
+            let (_, done) = ends(&d, at, on, code, NAMED[1]);
             let context = format!("command {at}, on {on}, exit {code}");
+            // A run in a folder of its own names it by a number.
+            let same = |e: &str| {
+                ours(e)
+                    .replace("\"\"", "x")
+                    .replace(|c: char| c.is_ascii_digit(), "")
+            };
             match (&bare, done) {
                 (Err(bare), Err(e)) => {
-                    let same = |e: &str| ours(e).replace("\"\"", "x");
                     assert_eq!(same(&e), same(bare), "{context}: {e}");
-                    told += 1;
+                    told.fetch_add(1, Ordering::Relaxed);
                 }
                 (bare, done) => assert_eq!(bare.is_ok(), done.is_ok(), "{context}"),
             }
         }
-    }
-    assert!(told > 20, "{told}");
+    });
+    let told = told.into_inner();
+    assert!(told > 100, "{told}");
 }
 
 #[test]
 fn no_command_of_a_first_create_takes_a_step_from_the_machine() {
-    let d = Dirs::new();
-    told_the_same(fresh_machine, |fake| {
-        run_create(fake, &d, &d.settings()).map(drop)
+    told_the_same(fresh_machine, |fake, d| {
+        run_create(fake, d, &d.settings()).map(drop)
     });
 }
 
 #[test]
 fn no_command_of_a_create_over_a_factory_takes_a_step_from_the_machine() {
-    let d = Dirs::new();
-    told_the_same(running_factory, |fake| push_again(fake, &d, false));
+    told_the_same(running_factory, |fake, d| push_again(fake, d, false));
 }
 
 #[test]
 fn no_command_of_an_install_of_an_upgrade_takes_a_step_from_the_machine() {
-    let d = Dirs::new();
-    told_the_same(running_factory, |fake| push_again(fake, &d, true));
+    told_the_same(running_factory, |fake, d| push_again(fake, d, true));
 }
 
 /// The answers of the console that a create asks for its settings: a setting

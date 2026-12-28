@@ -51,7 +51,8 @@ impl Status {
     /// A `factory_status` answer. An error names the field that did not
     /// read.
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_status: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_status: {}", bounded::quoted(&e.to_string())))
     }
 
     /// The health, or an error for an answer that has none: such an answer
@@ -190,7 +191,8 @@ impl Decisions {
     /// A `factory_decisions` answer. One without a list of decisions does
     /// not read.
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_decisions: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_decisions: {}", bounded::quoted(&e.to_string())))
     }
 
     /// The newest decision of each issue: the last one in the list that
@@ -295,7 +297,10 @@ pub(crate) fn count(v: &Value, field: &str) -> Result<Option<u64>, String> {
             .map(Some)
             .ok_or_else(|| format!("{field} is {n}, not a whole number")),
         Value::Array(a) => Ok(Some(a.len() as u64)),
-        other => Err(format!("{field} is {other}, not a number or a list")),
+        other => Err(format!(
+            "{field} is {}, not a number or a list",
+            bounded::word(&other.to_string())
+        )),
     }
 }
 
@@ -333,7 +338,8 @@ pub struct Sessions {
 
 impl Sessions {
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_sessions: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_sessions: {}", bounded::quoted(&e.to_string())))
     }
 }
 
@@ -441,7 +447,8 @@ pub struct SessionLines {
 
 impl SessionLines {
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_sessions: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_sessions: {}", bounded::quoted(&e.to_string())))
     }
 }
 
@@ -452,7 +459,7 @@ impl SessionLines {
 pub fn session_ended(run: &Value) -> Result<bool, String> {
     serde_json::from_value::<Session>(run.clone())
         .map(|s| s.has_ended())
-        .map_err(|e| format!("factory_sessions: {e}"))
+        .map_err(|e| format!("factory_sessions: {}", bounded::quoted(&e.to_string())))
 }
 
 /// One run of `factory_sessions`, kept as the server gave it, with the keys
@@ -519,7 +526,8 @@ pub struct StatusLines {
 
 impl StatusLines {
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_status: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_status: {}", bounded::quoted(&e.to_string())))
     }
 
     /// The health, or an error for an answer that has none, as
@@ -630,7 +638,8 @@ fn events_as_given<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Err
 
 impl Events {
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_events: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_events: {}", bounded::quoted(&e.to_string())))
     }
 
     /// Where the next read starts: `next`, or else the last event's cursor.

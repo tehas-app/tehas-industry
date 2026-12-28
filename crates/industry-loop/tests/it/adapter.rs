@@ -270,7 +270,7 @@ async fn a_reason_of_a_megabyte_is_cut() {
     one_clean_line(&why);
     assert!(why.starts_with("tehas plugin: "), "{why}");
     assert!(
-        why.ends_with('\u{2026}'),
+        why.ends_with("\u{2026}\""),
         "a cut reason says it was cut: {why}"
     );
     let longest = text.lines().map(str::len).max().unwrap_or(0);
@@ -449,7 +449,7 @@ async fn a_cut_reason_ends_on_a_whole_escape() {
     let state = format!("{}{}", "g".repeat(100), "\u{1b}".repeat(50));
     let (why, _) = kept_reason(changed_row(|r| r["state"] = state.into())).await;
     one_clean_line(&why);
-    let kept = why.strip_suffix('\u{2026}').expect("the reason is cut");
+    let kept = why.strip_suffix("\u{2026}\"").expect("the reason is cut");
     assert!(kept.ends_with("\\u{1b}"), "{why}");
 }
 

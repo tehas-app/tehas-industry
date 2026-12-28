@@ -115,7 +115,7 @@ fn a_start_is_recorded_only_by_an_answer_that_records_it() {
     );
     assert_eq!(
         StartAsk::recorded(7, Ok(out(Some(1), b"", "#7 is closed"))).unwrap_err(),
-        "tehas start 7: refused: #7 is closed"
+        "tehas start 7: refused: it said \"#7 is closed\""
     );
     assert_eq!(
         StartAsk::recorded(7, Ok(out(Some(78), b"", "TEHAS_REPO unset"))).unwrap_err(),

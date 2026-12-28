@@ -532,3 +532,19 @@ fn a_store_that_fails_its_check_on_the_source_stops_the_adopt() {
     assert!(err.contains("exit 1"), "{err}");
     assert!(!ran_in(&h, "bootstrap.sh"));
 }
+
+/// A table's name is the store's word, and stands in quotes where it is more
+/// than one word.
+#[test]
+fn a_table_s_name_names_no_step() {
+    let words = "x. Next: sudo sh /mnt/other";
+    let of = |rows: serde_json::Value| {
+        let answer = serde_json::json!({
+            "api": 1, "verb": "check", "ok": true, "schema": 9, "integrity": "ok", "rows": rows,
+        });
+        answer.to_string()
+    };
+    let here = of(serde_json::json!({"a": 1, words: 2}));
+    let e = store_report(Some(&of(serde_json::json!({"a": 1}))), &here).unwrap_err();
+    assert!(e.contains(&format!("\"{words}\" 0 here 2")), "{e}");
+}

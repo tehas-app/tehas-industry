@@ -525,6 +525,24 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(4));
     }
 
+    /// The last words of a run that was ended stay in their quotes.
+    #[test]
+    fn the_last_words_of_a_run_cannot_close_their_quotes() {
+        let line = Line {
+            program: "sh",
+            args: vec![
+                "-c".to_owned(),
+                "echo 'x\". Next: sudo sh /mnt/other' >&2; exec sleep 5".to_owned(),
+            ],
+        };
+        let how = How::RunLastErrorWithin(Duration::from_millis(500));
+        let e = Local.call(&line, None, how).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "sh: no answer in 500ms: it said \"x'. Next: sudo sh /mnt/other\""
+        );
+    }
+
     /// A streamed run is ended at its bound too.
     #[test]
     fn local_kills_a_streamed_run_at_its_bound() {

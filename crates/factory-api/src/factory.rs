@@ -354,7 +354,10 @@ impl<'a, B: Backend> Factory<'a, B> {
                 Err(_) => ApiOutcome::Broken("tehas api: its answer is not UTF-8".to_owned()),
                 Ok(text) => match Api::parse(text.trim()) {
                     Ok(api) => ApiOutcome::Named(api),
-                    Err(_) => ApiOutcome::Silent(format!("tehas api: {}", first_line(&out.stdout))),
+                    Err(_) => {
+                        let said = bounded::quoted(&first_line(&out.stdout));
+                        ApiOutcome::Silent(format!("tehas api: it said {said}"))
+                    }
                 },
             },
         }
@@ -1575,8 +1578,8 @@ impl QuestionOutcome {
         }
         let text = std::str::from_utf8(&out.stdout)
             .map_err(|_| "tehas question: its answer is not UTF-8".to_owned())?;
-        let printed: Printed =
-            serde_json::from_str(text.trim()).map_err(|e| format!("tehas question: {e}"))?;
+        let printed: Printed = serde_json::from_str(text.trim())
+            .map_err(|e| format!("tehas question: {}", crate::Error::from(e)))?;
         if printed.issue != issue {
             return Err("tehas question: it names another issue".to_owned());
         }

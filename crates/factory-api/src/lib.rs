@@ -1337,8 +1337,8 @@ impl PluginSkills {
     pub fn from_exit(code: i32, stdout: &str, chat: ChatHost) -> Result<PluginSkills, String> {
         match code {
             0 => {
-                let s: PluginSkills = serde_json::from_str(stdout)
-                    .map_err(|e| format!("unreadable factory answer: {e}"))?;
+                let s: PluginSkills =
+                    serde_json::from_str(stdout).map_err(|e| Error::from(e).to_string())?;
                 if s.chat != chat.word() {
                     return Err(format!(
                         "the factory answered for {:?}, not {:?}",
@@ -1795,7 +1795,8 @@ impl StartAsk {
         match StartAsk::from_exit(code, &out.stderr) {
             StartAsk::Approved => {}
             StartAsk::Refused(why) => {
-                return Err(format!("tehas start {issue}: refused: {why}"));
+                let why = bounded::quoted(&why);
+                return Err(format!("tehas start {issue}: refused: it said {why}"));
             }
             // Broken, or an answer industry does not know: nothing it can
             // count on was recorded.

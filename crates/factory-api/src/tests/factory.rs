@@ -635,7 +635,7 @@ fn the_api_answer_speaks_for_the_feature_reader() {
     ));
     let a = answers(1, "tehas: no such command");
     match now(Factory::new(&a, "acme-web").api_outcome()) {
-        ApiOutcome::Silent(why) => assert_eq!(why, "tehas api: tehas: no such command"),
+        ApiOutcome::Silent(why) => assert_eq!(why, "tehas api: it said \"tehas: no such command\""),
         other => panic!("{other:?}"),
     }
     let a = Answers(

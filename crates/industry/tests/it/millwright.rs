@@ -252,7 +252,7 @@ fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
     let e = started(answered(0, ok, ""), 8).unwrap_err();
     assert!(e.contains("no host approval of #8"), "{e}");
     let e = started(answered(1, "", "#7 is closed"), 7).unwrap_err();
-    assert_eq!(e, "tehas start 7: refused: #7 is closed");
+    assert_eq!(e, "tehas start 7: refused: it said \"#7 is closed\"");
     let e = started(answered(78, "", "TEHAS_REPO unset"), 7).unwrap_err();
     assert_eq!(e, "tehas start 7: exit 78: it said \"TEHAS_REPO unset\"");
     let e = started(answered(0, "approved #7", ""), 7).unwrap_err();

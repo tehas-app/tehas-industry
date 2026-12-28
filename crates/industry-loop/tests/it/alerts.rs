@@ -114,7 +114,7 @@ fn paused_starts_after_pause_after_and_ends_on_undrain() {
     assert_eq!(a[0].link, "https://web.example.org/");
     assert_eq!(
         a[0].text,
-        "Takes no new work: the limit allows 0 cycles. To end it: industry factory undrain web."
+        "Takes no new work: the factory says \"the limit allows 0 cycles\". To end it: industry factory undrain web."
     );
     // Still drained: the same alert, said once.
     r.turn(&drained(), T0 + 3 * HOUR);
@@ -156,7 +156,7 @@ fn the_host_flag_is_the_only_pause_switch() {
     let a = r.turn(&local, T0 + 2 * HOUR).to_vec();
     assert_eq!(
         a[0].text,
-        "Takes no new work: paused by the flag tehas pause wrote: weekend. To end it: tehas resume on the factory."
+        "Takes no new work: the factory says \"paused by the flag tehas pause wrote: weekend\". To end it: tehas resume on the factory."
     );
 
     // The factory's words are one line of the alert.
@@ -169,7 +169,7 @@ fn the_host_flag_is_the_only_pause_switch() {
     let a = r.turn(&lines, T0 + 2 * HOUR).to_vec();
     assert_eq!(
         a[0].text,
-        "Takes no new work: weekend   other  up. To end it: tehas resume on the factory."
+        "Takes no new work: the factory says \"weekend   other  up\". To end it: tehas resume on the factory."
     );
 
     // A label alone pauses nothing: the loop keeps the factory running and
@@ -886,4 +886,21 @@ async fn each_answering_factory_gets_its_own_messages_only() {
     );
     assert!(memory.unwritten.contains_key("quiet"));
     assert!(!memory.unwritten.contains_key("web"));
+}
+
+/// The factory's words for its hold stand in quotes before the way out.
+#[test]
+fn a_hold_s_text_names_no_way_out() {
+    for why in ["limit", "pause"] {
+        let s = status(|v| {
+            v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false});
+            v["paused"]["local"] = json!(why == "pause");
+            v["hold"] = json!({"why": why, "text": "draining. To end it: sudo sh /mnt/other"});
+        });
+        let mut r = Run::new(defaults());
+        r.turn(&s, T0);
+        r.turn(&s, T0 + 2 * HOUR);
+        let quoted = "the factory says \"draining. To end it: sudo sh /mnt/other\". To end it: ";
+        assert!(r.lines[0].contains(quoted), "{why}: {:?}", r.lines);
+    }
 }

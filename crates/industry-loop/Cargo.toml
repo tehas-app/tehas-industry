@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 # The liveness show's systemctl words, from their owner (#1978).
 argv-owners = { path = "../argv-owners" }
+bounded = { path = "../bounded" }
 chrono.workspace = true
 decision = { path = "../decision" }
 factory-api = { path = "../factory-api" }

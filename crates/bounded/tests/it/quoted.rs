@@ -1,7 +1,7 @@
 //! Words of another program in a sentence of ours: in quotes they cannot
 //! close, and out of reach of a search for ours.
 
-use bounded::{cut, outside_quotes, quoted, word};
+use bounded::{cut, outside_quotes, quoted, replace_outside, word};
 
 /// What the quoted form of `words` must keep for a sentence round it.
 fn stays_inside(words: &str) {
@@ -76,4 +76,50 @@ fn a_debug_quote_is_a_quote() {
     let seen = outside_quotes(&e);
     assert!(!seen.contains("evil"), "{seen}");
     assert!(seen.ends_with("). Next: ours"), "{seen}");
+}
+
+/// Words in quotes stay as they were said.
+#[test]
+fn only_what_stands_outside_the_quotes_is_replaced() {
+    let e = format!(
+        "run it again; it said {}; run it again",
+        quoted("run it again")
+    );
+    let want = "go; it said \"run it again\"; go";
+    assert_eq!(replace_outside(&e, "run it again", "go"), want);
+}
+
+/// Letters, digits and signs of any script are read as they were said.
+#[test]
+fn a_message_in_any_script_can_be_read() {
+    for said in [
+        "\u{39b}\u{3ac}\u{3b8}\u{3bf}\u{3c2}: \u{3b4}\u{3b5}\u{3bd}",
+        "\u{41e}\u{448}\u{438}\u{431}\u{43a}\u{430} \u{2116} 7",
+        "\u{8a2d}\u{5b9a}\u{304c}\u{8aad}\u{3081}\u{307e}\u{305b}\u{3093}\u{3002}",
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{661}\u{662}",
+        "\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}",
+        "\u{2192} 5 \u{20ac}, \u{2713} \u{1f600}",
+    ] {
+        assert_eq!(quoted(said), format!("\"{said}\""));
+    }
+}
+
+/// What acts, turns, hides or looks like a quote does not stay as it is.
+#[test]
+fn what_misleads_the_eye_is_written_out() {
+    for c in [
+        '\u{202e}', '\u{2066}', '\u{200b}', '\u{200f}', '\u{feff}', '\u{ad}', '\u{2028}', '\u{9b}',
+        '\u{3164}', '\u{2800}', '\u{e000}', '\u{fe0f}',
+    ] {
+        assert_eq!(
+            quoted(&format!("a{c}b")),
+            format!("\"a{}b\"", c.escape_unicode())
+        );
+    }
+    for c in [
+        '\u{201d}', '\u{ff02}', '\u{2033}', '\u{301e}', '\u{275e}', '\u{2ba}', '\u{5f4}',
+    ] {
+        assert_eq!(quoted(&format!("a{c}b")), "\"a'b\"");
+    }
+    assert_eq!(quoted("\u{338}b"), "\"\\u{338}b\"");
 }

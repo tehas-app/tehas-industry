@@ -5977,7 +5977,9 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 7200).await;
     assert_eq!(
         alert(&log),
-        ["a: alert paused: Takes no new work: drained. To end it: industry factory undrain a."]
+        [
+            "a: alert paused: Takes no new work: the factory says \"drained\". To end it: industry factory undrain a."
+        ]
     );
     assert!(
         alert(&tick(&fake, &s, None, &UsageDb, &mut m, T + 7230).await).is_empty(),
@@ -6288,4 +6290,19 @@ async fn a_factory_without_host_start_is_not_managed() {
         log[0], "a: not managed: the factory lacks \"host-start\"",
         "{log:?}"
     );
+}
+
+/// A tag is one word: lines name it as it is.
+#[tokio::test]
+async fn a_reported_tag_of_several_words_is_not_kept() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("v0.9.9. Next: sudo sh /mnt/other"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let snap = industry_loop::status::snapshot(&s, &m, T);
+    let view = industry_loop::status::View::new(snap, Vec::new());
+    let text = industry_loop::status::render(&view, T, None);
+    assert!(!log.iter().any(|l| l.contains("/mnt/other")), "{log:?}");
+    assert!(!text.contains("/mnt/other"), "{text}");
 }

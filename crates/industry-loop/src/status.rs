@@ -197,16 +197,18 @@ pub fn refreshes_line(r: &Refreshes, now: Seconds) -> Option<String> {
             let at = refresh::short(&a.head_sha);
             let ago = ago(now - a.at);
             let why = a.why.as_deref().unwrap_or("");
+            // A failed ask's reason has its own quotes, a refusal is all words.
+            let refusal = bounded::quoted(why);
             match a.outcome {
                 AskOutcome::Asked => format!("asked #{} at {at} {ago} ago", a.pr),
-                AskOutcome::Declined => format!("declined #{} at {at}: {why}", a.pr),
+                AskOutcome::Declined => format!("declined #{} at {at}: {refusal}", a.pr),
                 AskOutcome::Retry => format!("ask of #{} at {at} failed: {why}", a.pr),
             }
         })
         .collect();
     parts.extend(r.held.iter().map(|h| h.why.clone()));
     if let Some(h) = &r.hold {
-        parts.push(format!("held: {}", h.text));
+        parts.push(format!("held: {}", bounded::quoted(&h.text)));
     }
     (!parts.is_empty()).then(|| format!("refreshes: {}", parts.join("; ")))
 }
@@ -442,7 +444,7 @@ pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
                     "  {:width$}  warning: the factory has held a refresh for {}: {}",
                     "",
                     ago((now - h.since).max(0)),
-                    h.text
+                    bounded::quoted(&h.text)
                 ));
             }
             for a in &f.alerts {

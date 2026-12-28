@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "nix",
  "testing",
+ "unicode-general-category",
 ]
 
 [[package]]
@@ -937,6 +938,7 @@ name = "industry-loop"
 version = "0.1.0"
 dependencies = [
  "argv-owners",
+ "bounded",
  "chrono",
  "decision",
  "factory-api",

@@ -1162,3 +1162,20 @@ pub fn ours(e: &str) -> String {
     assert!(!inside, "a quote stays open: {e}");
     out
 }
+
+/// The exit codes that industry reads apart from the rest, 1 aside: of a
+/// question, of tehas, of the watch over an export, of `timeout` and of Incus.
+pub const EXITS_READ: [i32; 14] = [0, 2, 3, 4, 64, 69, 75, 77, 78, 108, 109, 113, 124, 137];
+
+/// `sweep` for each way a machine may answer: from the command in turn on or
+/// for it alone, and the code it ends with. A few at once.
+pub fn each_answer(sweep: impl Fn(bool, i32) + Sync) {
+    let once = EXITS_READ.map(|code| (false, code));
+    let all: Vec<(bool, i32)> = [(false, 1), (true, 1)].into_iter().chain(once).collect();
+    std::thread::scope(|s| {
+        for part in all.chunks(all.len().div_ceil(4)) {
+            let sweep = &sweep;
+            s.spawn(move || part.iter().for_each(|(on, code)| sweep(*on, *code)));
+        }
+    });
+}

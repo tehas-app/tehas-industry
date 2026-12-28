@@ -370,7 +370,7 @@ fn the_cleaner_runs_as_at_a5044f55() {
     assert_eq!(r.take(), by(&[("ask_within 1800s", CLEAN)]));
     assert_eq!(
         f.actions[0].outcome,
-        Outcome::Done("clean: freed 6 bytes".to_owned())
+        Outcome::Done("the cleaner said \"clean: freed 6 bytes\"".to_owned())
     );
 }
 
@@ -420,7 +420,7 @@ fn the_cleaner_ends_as_at_a5044f55() {
             "clean: busy\n",
             BOOM,
             failed(&format!(
-                "tehasbot clean: exit 2: the machine said \"{BOOM}\": clean: busy"
+                "tehasbot clean: exit 2: the machine said \"{BOOM}\"; its last line: \"clean: busy\""
             )),
         ),
         (
