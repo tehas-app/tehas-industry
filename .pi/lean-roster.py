@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable, Sequence
 from xml.sax.saxutils import quoteattr
 
 RUNNING = re.compile(r"^\s+Running .*\((.+)\)$")
@@ -29,12 +30,15 @@ RUNNING = re.compile(r"^\s+Running .*\((.+)\)$")
 CASE = re.compile(r"^.*?test (\S+)(?: - should panic(?: with .*)?)? \.\.\. (ok|FAILED|ignored)\b")
 RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed;")
 
+# Whether each test, by its program and its name, passed.
+Verdicts = dict[tuple[str, str], bool]
+
 
 class Unread(Exception):
     """The run's output does not add up."""
 
 
-def artifact(line):
+def artifact(line: str) -> tuple[str, str] | None:
     """The program and its name, when cargo says on `line` that it built a test."""
     try:
         said = json.loads(line)
@@ -49,11 +53,14 @@ def artifact(line):
     return said["executable"], f"{package}::{target['kind'][0]}::{target['name']}"
 
 
-def read(lines, root):
+def read(lines: Iterable[str], root: str) -> Verdicts:
     """The verdicts of a run, {(program, test): passed}, from cargo's output."""
-    names, out, seen = {}, {}, set()
+    names: dict[str, str] = {}
+    out: Verdicts = {}
+    seen: set[str] = set()
     built = False
-    program, results, counts = None, False, [0, 0]
+    program: str | None = None
+    results, counts = False, [0, 0]
     for line in lines:
         line = line.rstrip("\n")
         if line.startswith("{"):
@@ -88,7 +95,7 @@ def read(lines, root):
     return out
 
 
-def report(verdicts):
+def report(verdicts: Verdicts) -> str:
     red = sum(not passed for passed in verdicts.values())
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -100,7 +107,7 @@ def report(verdicts):
     return "\n".join([*lines, "</testsuite></testsuites>", ""])
 
 
-def environment(root):
+def environment(root: str) -> dict[str, str]:
     """Lean's base run is in a fresh worktree: it builds on the build of the
     checkout it shares its git directory with."""
     env = dict(os.environ, CARGO_TERM_COLOR="never")
@@ -112,7 +119,7 @@ def environment(root):
     return env
 
 
-def main(args):
+def main(args: Sequence[str]) -> int:
     if len(args) != 2:
         print("usage: python3 -I .pi/lean-roster.py <checkout> <report>", file=sys.stderr)
         return 64
