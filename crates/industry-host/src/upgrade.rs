@@ -742,7 +742,7 @@ pub fn run<R: HostRunner>(
             )),
         }
     }
-    let runs = loaded.as_ref().map(|s| check::running(&s.settings));
+    let runs = loaded.as_ref().map(|s| check::running(l, &s.settings));
     timers_run(r, &runs.unwrap_or_else(|_| ENABLE.to_vec()))?;
     let arch = provision::layout::arch(&output(
         r,
@@ -1330,7 +1330,7 @@ pub fn carry_on<R: HostRunner>(
         return Err(refused.join("\n"));
     }
     a_key_is_read(&tokens)?;
-    timers_run(r, &check::running(s))?;
+    timers_run(r, &check::running(l, s))?;
     finish(
         r,
         l,
@@ -2537,7 +2537,7 @@ fn settle<R: HostRunner>(
     if !out.ok() {
         return Err(format!("the units: {}", out.failure()));
     }
-    for u in check::running(s) {
+    for u in check::running(l, s) {
         let probe = argv_owners::systemd_argv("is-enabled", &["--quiet"], u);
         let on = enabled.is_some() && !r.ask(probe[0], &strs(&probe[1..])).is_ok_and(|o| o.ok());
         let step = if on {

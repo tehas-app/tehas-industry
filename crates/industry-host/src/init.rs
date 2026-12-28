@@ -437,7 +437,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     // The units that read the shared layer, the loop among them.
     let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
-    for u in check::running(s) {
+    for u in check::started(l, s) {
         let on = argv_owners::systemd_argv("enable", &["--now"], u);
         start.push(
             Step::new(&format!("start {u}"), on[0], strs(&on[1..]))

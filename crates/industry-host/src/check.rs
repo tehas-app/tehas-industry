@@ -20,7 +20,7 @@ use settings::Settings;
 
 use provision::create::{self, Runner};
 use provision::layout::Layout;
-use provision::layout::{ENABLE, units};
+use provision::layout::{ENABLE, READ_FORWARD, READ_PASS, units};
 use provision::releases::EntryHost;
 use provision::{
     BRIDGE, Bridge, BridgeProbe, GuestPath, HostName, MachineHost, MachineName, MachineState,
@@ -137,11 +137,27 @@ pub fn found<R: Runner>(r: &R, name: &str) -> Result<Found, String> {
     }
 }
 
-/// The units a host with these settings runs.
-pub fn running(s: &Settings) -> Vec<&'static str> {
+/// The units a host with these settings runs. The timer of the pass over the
+/// factories' reads is one of them while a factory is read over HTTPS, which a
+/// person said yes to: a record that says so is what tells.
+pub fn running(l: &Layout, s: &Settings) -> Vec<&'static str> {
     let mut u = ENABLE.to_vec();
     if s.millwright.is_some() {
         u.push("industry-millwright.timer");
+    }
+    if !service_containers::over_https(l).is_empty() {
+        u.push(READ_PASS[0]);
+    }
+    u
+}
+
+/// Those that `init` starts: with the pass goes the workshop's way to the read
+/// ports. The check that an upgrade ends with does not ask for that one, as the
+/// workshop's own `create` brings it up to date after it.
+pub(crate) fn started(l: &Layout, s: &Settings) -> Vec<&'static str> {
+    let mut u = running(l, s);
+    if u.contains(&READ_PASS[0]) && l.units().join(READ_FORWARD).exists() {
+        u.push(READ_FORWARD);
     }
     u
 }
@@ -844,7 +860,8 @@ pub(crate) fn run_in_upgrade<R: HostRunner>(
 }
 
 /// The check `doctor` runs: as `run`, and millwright's last run, a secret not
-/// set and a factory's archive that failed fail it.
+/// set, a factory's archive that failed and a factory's read over HTTPS that
+/// has something wrong fail it.
 /// It also names each extra milestone ([`extra_milestones`]) and each line
 /// of the secrets that may be a value with no name ([`creds::doubts`]), and
 /// what the chat does not do where public and private share the workshop.
@@ -1039,7 +1056,7 @@ fn check<R: HostRunner>(
         LastRun::Fails => failed.push(line),
         LastRun::Said => say(&line),
     });
-    for u in running(s) {
+    for u in running(l, s) {
         let active = argv_owners::systemd_argv("is-active", &["--quiet"], u);
         if !ok(r, active[0], &v(&active[1..])) {
             failed.push(format!("{u} is not running (journalctl -u {u})"));
@@ -1094,6 +1111,9 @@ fn check<R: HostRunner>(
         failed.extend(chat_keys(r, l, s, &mut |line| {
             not_known.push(line.to_owned())
         }));
+        let (wrong, notes) = service_containers::reads_doctor(r, &r.machines(), l, s);
+        failed.extend(wrong);
+        notes.iter().for_each(|line| say(line));
     }
     adapter_hosts(r, l, s, last, &mut failed, say);
     let proxy = s.workshop.iter().flat_map(|_| -> Vec<String> {
