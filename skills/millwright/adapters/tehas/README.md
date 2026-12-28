@@ -281,8 +281,8 @@ approval by `tehas start` that is `tehas start <n> --clear`.
 
 One case differs. Where the factory ends an old session of refine after the
 update, `tehas:ready`, `tehas:blocked`, the approval of `tehas start` and what
-an outage left waiting come off, and its comment names them. A waiting refresh
-and the automatic finish are dropped there too.
+an outage left waiting come off, and its comment names them. What else waited
+there to start by itself is dropped too, and the comment names each.
 
 For you alone, an approval from before the `tehas:refine` no longer counts:
 `industry-millwright` passes the issue over as `not-approved` until the owner
