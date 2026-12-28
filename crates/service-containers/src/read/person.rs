@@ -275,10 +275,11 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                     &format!("sudo industry factory upgrade {name}, to a release that has it"),
                 ));
             }
+            // The factory's words in it stand in quotes already.
             ApiOutcome::Silent(why) | ApiOutcome::Broken(why) => {
                 let wrong = format!(
-                    "it does not say which release it runs; its words: {}",
-                    quoted(&why)
+                    "it does not say which release it runs: {}",
+                    redact::mask(&why)
                 );
                 let next =
                     format!("sudo industry factory start {name}, where its machine does not run");

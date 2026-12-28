@@ -116,7 +116,7 @@ async fn what_is_not_there_stops_it_before_it_begins() {
         (
             "a word that is none",
             |t| t.of(ACME, |f| f.api = Some("broken. Next: \u{1b}[2Jsudo \"sh\"")),
-            "its words: \"tehas api: broken. Next: \\u{1b}[2Jsudo 'sh'\"",
+            "which release it runs: tehas api: it said \"broken. Next: \\u{1b}[2Jsudo 'sh'\"",
             "sudo industry factory start acme-web, where",
         ),
         (
