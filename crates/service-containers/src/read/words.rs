@@ -13,27 +13,15 @@ const MOST: usize = 300;
 /// Before the one next step of a line.
 pub(super) const NEXT: &str = "Next: ";
 
-/// `words`, which a factory wrote, in quotes that they cannot close, on one line
-/// and with no secret's shape in them.
-///
-/// Until this line is joined with 2.3.1, whose `bounded::quoted` does this: it
-/// takes the place of this function then, and the mask and the bound stay.
+/// `words`, which a factory wrote, as [`bounded::quoted`] shows them: no more than
+/// [`MOST`] of them, and with no secret's shape in them.
 pub(super) fn quoted(words: &str) -> String {
     let masked = redact::mask(words.trim());
-    let mut out = String::from("\"");
-    for c in masked.chars().take(MOST) {
-        match c {
-            '"' | '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' | '\u{ff02}' => out.push('\''),
-            '\\' => out.push_str("\\\\"),
-            c if wire::view_list::hides_char(c) => out.extend(c.escape_default()),
-            c => out.push(c),
-        }
-    }
+    let mut shown: String = masked.chars().take(MOST).collect();
     if masked.chars().nth(MOST).is_some() {
-        out.push_str("...");
+        shown.push_str("...");
     }
-    out.push('"');
-    out
+    bounded::quoted(&shown)
 }
 
 /// `at` as a person reads it, in UTC.
