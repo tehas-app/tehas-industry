@@ -1411,6 +1411,7 @@ dependencies = [
  "chrono",
  "decision",
  "factory-api",
+ "factory-read",
  "files",
  "flate2",
  "http-body-util",

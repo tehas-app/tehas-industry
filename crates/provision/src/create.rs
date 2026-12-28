@@ -5020,7 +5020,7 @@ const READS_SINCE: &str = "v2.4.0-alpha.1";
 /// the interface is being built a release refuses the setting with every
 /// command, so the vendored kit must have the word too.
 pub fn takes_reads(release: &str, words: &[&str]) -> bool {
-    words.contains(&settings::READ_WORD) && at_or_past(release, READS_SINCE)
+    words.contains(&factory_read::FEATURE) && at_or_past(release, READS_SINCE)
 }
 
 /// Whether a factory at `release` has the unit of the read interface.
@@ -5040,11 +5040,11 @@ pub fn before_the_reads(release: &str) -> bool {
 pub fn with_read_server(tokens: &str, on: bool) -> String {
     let own = tokens
         .lines()
-        .filter(|l| sets(l).is_none_or(|n| n != settings::READ_SERVER));
+        .filter(|l| sets(l).is_none_or(|n| n != factory_read::SETTING));
     let mut out: String = own.map(|l| format!("{l}\n")).collect();
     if on {
         out.push_str("# Set by industry: the read interface, for the workshop.\n");
-        out.push_str(&format!("{}=on\n", settings::READ_SERVER));
+        out.push_str(&format!("{}=on\n", factory_read::SETTING));
     }
     out
 }

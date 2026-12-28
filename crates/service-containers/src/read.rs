@@ -262,7 +262,7 @@ pub(crate) fn way_in<'a, R: Runner>(
     }
     let on = Target::Service(Service::Workshop);
     let anew = "stop its container and start it again, then sudo industry workshop create";
-    match provision::address::hold(r, &on, bridge, anew) {
+    match provision::hold_address(r, &on, bridge, anew) {
         Ok(workshop) => forwarder(r, l, bridge, workshop, say)?,
         Err(why) => say(&format!(
             "{why}. The workshop works on; it does not read a factory over HTTPS until that is done"
@@ -359,7 +359,7 @@ pub fn write_list(
     for name in &names {
         let on = Target::of(name).map_err(|e| e.to_string())?;
         let host = format!("{name}.incus ");
-        match provision::address::held(machines, &on) {
+        match provision::address_held(machines, &on) {
             Ok(Some(address)) => text.push_str(&format!("{host}{address}:{PORT}\n")),
             Ok(None) => said.push(format!(
                 "factory {name}: its machine is not held to one address, so the workshop does not \

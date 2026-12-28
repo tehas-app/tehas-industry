@@ -7706,7 +7706,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
 #[test]
 fn the_read_server_is_industrys_to_switch_on() {
     use provision::create::{takes_reads, with_read_server};
-    let kit = [settings::READ_WORD];
+    let kit = [factory_read::FEATURE];
     for (tag, words, takes) in [
         ("v2.4.0", &kit[..], true),
         ("v2.4.0-alpha.1", &kit, true),
@@ -7720,7 +7720,7 @@ fn the_read_server_is_industrys_to_switch_on() {
     let own = "A=1\nTEHAS_READ_SERVER=off\nexport TEHAS_READ_SERVER=on\nB=2\n";
     assert_eq!(with_read_server(own, false), "A=1\nB=2\n");
     let on = with_read_server(own, true);
-    assert_eq!(on.matches(settings::READ_SERVER).count(), 1, "{on}");
+    assert_eq!(on.matches(factory_read::SETTING).count(), 1, "{on}");
     assert!(on.ends_with("\nTEHAS_READ_SERVER=on\n"), "{on}");
 }
 
@@ -9505,7 +9505,7 @@ async fn a_create_touches_the_network_of_no_factory_that_works() {
         provision::lifecycle::create_factory(&fake, &answers, &s, target, &mut say)
             .await
             .unwrap_or_else(|e| panic!("{case}: {e:?}"));
-        let on = provision::address::held(&&fake.port, &self::target()).unwrap();
+        let on = provision::address_held(&&fake.port, &self::target()).unwrap();
         assert_eq!(
             on,
             held.then(|| [192, 0, 2, 21].into()),

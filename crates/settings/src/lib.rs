@@ -1928,12 +1928,8 @@ pub fn gateway_key_fault(key: &str) -> Option<String> {
 pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
 
 /// The setting of a factory that switches its read interface on, which industry
-/// sets as it sets [`MCP_SETTINGS`], and the feature word of a release that has
-/// the interface.
-pub const READ_SERVER: &str = "TEHAS_READ_SERVER";
-pub const READ_WORD: &str = "read-interface";
-/// The unit of the factory's user that runs it.
-pub const READ_UNIT: &str = "tehas-read.service";
+/// sets as it sets [`MCP_SETTINGS`].
+const READ_SERVER: &str = "TEHAS_READ_SERVER";
 
 /// Whether `key` is one tehas takes in `TEHAS_MCP_KEYS`: at least 32
 /// characters of `A-Za-z0-9_-`. tehas stops the server on any other.

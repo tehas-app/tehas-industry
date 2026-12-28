@@ -15,7 +15,7 @@ mod machine;
 pub mod names;
 pub mod obeya;
 mod public_text;
-pub mod read;
+mod read;
 mod service;
 pub mod toolchain;
 mod whose;
@@ -45,4 +45,10 @@ pub use gone::apply as annex_gone;
 // them (#3224).
 pub use gone::launched as annex_launched;
 pub use public_text::notes as public_text_notes;
+/// How the host keeps the factories' reads, and the workshop's part in them.
+pub use read::{
+    But as ReadListBut, ContainerKeys, SHOWN as READ_SHOWN, first_records, gone as reads_gone,
+    is_here as reads_are_here, is_https, keys_folder as read_keys_folder, leave as leave_reads,
+    moved_back, over_https, write_list as write_read_list,
+};
 pub use whose::{held as annex_address_held, not_its_own as annex_machine_refused};

@@ -149,8 +149,16 @@ async fn what_the_first_step_refuses_makes_nothing() {
     let yes = offered(&bench).await;
     let made = || bench.world().count("read-key make");
 
-    // Another factory's yes, and one to a certificate that is gone.
+    // Another factory's yes, also where it names this one's certificate for its
+    // own, and one to a certificate that is gone.
     let at = bench.worlds[1].at;
+    let show = ["read-cert", "show", "--json"].map(str::to_owned);
+    let show = factory_api::factory::Backend::run(&bench, NAME, &show).await;
+    let show = String::from_utf8(show.unwrap().stdout).unwrap();
+    bench.worlds[1].state().lies = vec![("read-cert show", Lie::Prints(show))];
+    let passed = bench.host().begin_https(&bench.asked_of(1), &yes, at).await;
+    assert_eq!(passed, only(&[], &[Fault::Changed]));
+    bench.worlds[1].state().lies.clear();
     let passed = bench.host().begin_https(&bench.asked_of(1), &yes, at).await;
     assert_eq!(passed, only(&[], &[Fault::Changed]));
     let ends = bench.world().state().certs[0].ends;

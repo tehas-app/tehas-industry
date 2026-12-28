@@ -3249,14 +3249,14 @@ async fn move_at<R: Runner, B: Backend>(
         // to stop it.
         if from.as_deref().is_some_and(create::has_reads) && create::before_the_reads(to) {
             let words =
-                argv_owners::systemd_user_argv("disable", &["--now"], &[settings::READ_UNIT]);
+                argv_owners::systemd_user_argv("disable", &["--now"], &[factory_read::UNIT]);
             let off = as_user(&m, ids, &m.home(), "stop the factory's read server", &words)
                 .and_then(|step| run_steps(runner, &[step], say));
             if let Err(e) = off {
                 say(&format!(
                     "{e}; {to} does not know that unit, so its health may warn of it until, as \
                      the factory's user, systemctl --user disable --now {}",
-                    settings::READ_UNIT
+                    factory_read::UNIT
                 ));
             }
         }

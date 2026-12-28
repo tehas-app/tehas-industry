@@ -91,15 +91,6 @@ fn a_factory_gets_its_first_record_once() {
     assert_eq!(road(&l, "gamma"), Ok(Road::Mcp));
 }
 
-/// The settings and the reader of the interface are crates that do not know each
-/// other, and each names it.
-#[test]
-fn the_interface_has_one_name() {
-    assert_eq!(factory_read::FEATURE, settings::READ_WORD);
-    assert_eq!(factory_read::SETTING, settings::READ_SERVER);
-    assert_eq!(factory_read::UNIT, settings::READ_UNIT);
-}
-
 /// A lost record, a lost folder and lost names are each a stop, never a new
 /// record of MCP.
 #[test]

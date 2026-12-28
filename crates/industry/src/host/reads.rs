@@ -7,7 +7,10 @@ use std::path::Path;
 use provision::create::{OnProject, Runner};
 use provision::layout::Layout;
 use provision::{Incus, MachineState, Target};
-use service_containers::read::{self, But};
+use service_containers::{
+    ReadListBut as But, first_records, is_https, leave_reads, moved_back, reads_gone,
+    write_read_list,
+};
 
 use super::cli::{say, want_project};
 
@@ -69,13 +72,13 @@ impl Reads {
             ("upgrade", Some(f)) => {
                 let to = flag(rest, "--tag").unwrap_or(&f.tag);
                 let leaves = provision::create::before_the_reads(to);
-                if !leaves || !read::is_https(l, name) {
+                if !leaves || !is_https(l, name) {
                     return Ok(Reads::Nothing);
                 }
                 // Its line goes first. The reads stop here, and are led to MCP
                 // only once the factory itself says that it has moved.
                 let but = But::Without(name);
-                read::write_list(l, &machine.on().machines(), but, chrono::Utc::now())?
+                write_read_list(l, &machine.on().machines(), but, chrono::Utc::now())?
                     .iter()
                     .for_each(|line| say(line));
                 Ok(Reads::Back(machine))
@@ -98,8 +101,8 @@ impl Reads {
         };
         let said = alone(|| async {
             match back {
-                true => read::moved_back(l, &on.machines(), &backend, name).await,
-                false => read::gone(l, &on.machines(), name).await.map_err(|e| {
+                true => moved_back(l, &on.machines(), &backend, name).await,
+                false => reads_gone(l, &on.machines(), name).await.map_err(|e| {
                     format!(
                         "{name} is destroyed, but the host still has how it was read: {e}. Run \
                          the same command again"
@@ -116,7 +119,7 @@ fn before_a_create(l: &Layout, machine: &Machine) -> Result<(), String> {
     let name = machine.name.as_str();
     let on = Target::of(name).map_err(|e| e.to_string())?;
     // Asked only where the answer counts.
-    if read::is_https(l, name) && machine.on().machines().exists(&on) == Ok(false) {
+    if is_https(l, name) && machine.on().machines().exists(&on) == Ok(false) {
         return Err(format!(
             "there is no machine of {name}, and the host has a record of how one was read over \
              HTTPS. Clear what is left of it first: sudo industry factory destroy {name} \
@@ -126,9 +129,7 @@ fn before_a_create(l: &Layout, machine: &Machine) -> Result<(), String> {
     // Before there is a machine to read. It is nothing for a factory that ever
     // had a record, and what stops it stops no create: its reads stop, and the
     // doctor says so.
-    read::first_records(l, [name])
-        .iter()
-        .for_each(|line| say(line));
+    first_records(l, [name]).iter().for_each(|line| say(line));
     Ok(())
 }
 
@@ -168,7 +169,7 @@ pub fn leave(l: &Layout) -> Result<(), String> {
         let machines = on.machines();
         let mut say = |line: &str| say(line);
         let mark = mark.as_ref();
-        read::leave(&on, &machines, l, workshop, &backend, mark, &mut say).await
+        leave_reads(&on, &machines, l, workshop, &backend, mark, &mut say).await
     })
 }
 

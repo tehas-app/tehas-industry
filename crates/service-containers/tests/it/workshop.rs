@@ -139,7 +139,7 @@ pub(crate) fn as_it_was_left(f: &Fake, w: &World) {
     let on = Target::Service(ON);
     if f.port().presence(&on) == Presence::Running {
         let from = provision::HostPath::new(&w.l.read_records()).unwrap();
-        let at = provision::GuestPath::new(service_containers::read::SHOWN).unwrap();
+        let at = provision::GuestPath::new(service_containers::READ_SHOWN).unwrap();
         f.port().with_shown(&on, from, at);
     }
 }

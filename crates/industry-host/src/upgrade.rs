@@ -1499,9 +1499,9 @@ fn finish<R: HostRunner>(
                  nothing on the host"
             )
         })?;
-    let reads = older && leaves_the_reads(current, tag)? && service_containers::read::is_here(l);
+    let reads = older && leaves_the_reads(current, tag)? && service_containers::reads_are_here(l);
     let over_https = match reads {
-        true => service_containers::read::over_https(l),
+        true => service_containers::over_https(l),
         false => Vec::new(),
     };
     // Every gate that refuses has passed: only now are the settings and the

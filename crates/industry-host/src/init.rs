@@ -240,7 +240,7 @@ pub fn units_only<R: HostRunner>(
     // as before. This is what an upgrade runs of this release first. What goes
     // wrong stops the reads of that factory, and not its units.
     let names = loaded.settings.factories.keys().map(String::as_str);
-    for why in service_containers::read::first_records(l, names) {
+    for why in service_containers::first_records(l, names) {
         say(&why);
     }
     // The mark of a run that ended early: systemd may not have read its units.

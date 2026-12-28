@@ -68,20 +68,27 @@ pub fn hold<R: Runner>(
     Ok(at)
 }
 
+/// The one address on the bridge that the machine `on` says it has.
 fn asked(machines: &impl Machines, on: &Target, bridge: Ipv4Addr) -> Result<Ipv4Addr, String> {
-    let cmd = GuestCommand::new("hostname", &["-I"]).map_err(|e| e.to_string())?;
-    let ran = machines.exec(on, &Run::new(Who::Root, cmd, ASK_BOUND));
-    let ran = ran.map_err(|e| e.to_string())?;
-    if !ran.ended.ok() {
-        return Err(ran.failure());
-    }
+    let said = addresses(machines, on)?;
+    let said = String::from_utf8(said).map_err(|_| "its answer is no text")?;
     let network = |at: Ipv4Addr| u32::from(at) >> (32 - settings::bridge::PREFIX);
-    let said = String::from_utf8_lossy(&ran.stdout);
     let all = said.split_whitespace().filter_map(|at| at.parse().ok());
     let mut ours = all.filter(|at| network(*at) == network(bridge));
     match (ours.next(), ours.next()) {
         (Some(at), None) => Ok(at),
         (None, _) => Err("it has none on the bridge".to_owned()),
         (Some(_), Some(_)) => Err("it has several on the bridge".to_owned()),
+    }
+}
+
+/// What the machine answers of all its addresses, with spaces between them.
+fn addresses(machines: &impl Machines, on: &Target) -> Result<Vec<u8>, String> {
+    let cmd = GuestCommand::new("hostname", &["-I"]).map_err(|e| e.to_string())?;
+    let ran = machines.exec(on, &Run::new(Who::Root, cmd, ASK_BOUND));
+    let ran = ran.map_err(|e| e.to_string())?;
+    match ran.ended.ok() {
+        true => Ok(ran.stdout),
+        false => Err(ran.failure()),
     }
 }

@@ -43,7 +43,7 @@ fn machine(nic: Option<Nic>, says: &str) -> (Port, Target) {
 fn a_machine_is_held_to_the_address_it_has() {
     for nic in [None, Some(ISOLATED)] {
         let (p, t) = machine(nic, "192.0.2.21 198.51.100.1 2001:db8::1 \n");
-        assert_eq!(address::hold(&p, &t, BRIDGE, ANEW), Ok(at(21)));
+        assert_eq!(hold_address(&p, &t, BRIDGE, ANEW), Ok(at(21)));
         assert_eq!(p.0.nic(&t), Ok(Some(held(21))));
     }
     // Named and not filtered, as a person may have left it.
@@ -52,11 +52,11 @@ fn a_machine_is_held_to_the_address_it_has() {
         ..held(22)
     };
     let (p, t) = machine(Some(open), "192.0.2.99");
-    assert_eq!(address::hold(&p, &t, BRIDGE, ANEW), Ok(at(22)));
+    assert_eq!(hold_address(&p, &t, BRIDGE, ANEW), Ok(at(22)));
     assert_eq!(p.0.nic(&t), Ok(Some(held(22))));
     // Held already: nothing is asked of it and nothing changed.
     let from = p.0.calls().len();
-    assert_eq!(address::hold(&p, &t, BRIDGE, ANEW), Ok(at(22)));
+    assert_eq!(hold_address(&p, &t, BRIDGE, ANEW), Ok(at(22)));
     assert_eq!(p.0.calls()[from..], [Call::Nic(t)]);
 }
 
@@ -74,13 +74,13 @@ fn an_address_that_is_not_clear_or_is_anothers_is_refused() {
         "192.0.2.236",
     ] {
         let (p, t) = machine(None, says);
-        let said = address::hold(&p, &t, BRIDGE, ANEW).unwrap_err();
+        let said = hold_address(&p, &t, BRIDGE, ANEW).unwrap_err();
         assert!(said.contains("acme is not held"), "{said}");
         assert_eq!(p.0.nic(&t), Ok(None), "{says:?}");
     }
     let (p, t) = machine(None, "192.0.2.21");
     p.0.fail(Op::Nic, Times::Once, times_out(Op::Nic));
-    address::hold(&p, &t, BRIDGE, ANEW).unwrap_err();
+    hold_address(&p, &t, BRIDGE, ANEW).unwrap_err();
     assert!(p.0.never(|c| matches!(c, Call::SetNic(..))));
 }
 
@@ -91,14 +91,14 @@ fn what_the_host_refuses_leaves_the_machine_as_it_was() {
     let (p, t) = machine(Some(ISOLATED), "192.0.2.21");
     let no = Fault::Refused(Refusal::Invalid, Said::new("in use by another"));
     p.0.fail(Op::SetNic, Times::Once, no);
-    let said = address::hold(&p, &t, BRIDGE, ANEW).unwrap_err();
+    let said = hold_address(&p, &t, BRIDGE, ANEW).unwrap_err();
     for part in ["192.0.2.21", "stays as it was", "in use by another", ANEW] {
         assert!(said.contains(part), "{part}: {said}");
     }
     assert_eq!(p.0.nic(&t), Ok(Some(ISOLATED)));
-    assert_eq!(address::held(&&p.0, &t), Ok(None));
+    assert_eq!(address_held(&&p.0, &t), Ok(None));
     p.0.fail(Op::SetNic, Times::Once, times_out(Op::SetNic));
-    let said = address::hold(&p, &t, BRIDGE, ANEW).unwrap_err();
+    let said = hold_address(&p, &t, BRIDGE, ANEW).unwrap_err();
     assert!(
         said.contains("may be by now") && !said.contains(ANEW),
         "{said}"

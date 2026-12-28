@@ -34,7 +34,6 @@
 //! name in its
 //! own module.
 
-pub mod address;
 pub mod create;
 pub mod disk;
 pub mod layout;
@@ -42,6 +41,7 @@ pub mod lifecycle;
 pub mod releases;
 
 mod adapter;
+mod address;
 mod adopt;
 mod analytics;
 mod archive;
@@ -65,6 +65,7 @@ pub use adapter::{
     parse_pin, parse_rows, pin_of, read_rows, render_rows, rows_file, shift_pins, spki,
     stand_rows_folder, workshop_rows,
 };
+pub use address::{held as address_held, hold as hold_address};
 pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
 };

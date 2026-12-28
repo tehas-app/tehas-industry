@@ -47,7 +47,7 @@ pub async fn moved_back<B: Backend>(
             "{factory} has not moved, and is read over HTTPS as before once its read server runs. \
              It may be switched off: run the upgrade again, or, as the factory's user, systemctl \
              --user enable --now {}",
-            settings::READ_UNIT
+            factory_read::UNIT
         )),
         Features::Unread => said.push(format!(
             "{factory} does not say which release it runs, so its reads stay stopped. The next \
