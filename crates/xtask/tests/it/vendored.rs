@@ -1357,12 +1357,19 @@ fn a_trial_of_main_is_refused_as_a_pin() {
     assert!(Manifest::parse(&text).is_err());
 }
 
+/// Tags as `git ls-remote --tags` lists them.
+fn listed(tags: &[&str]) -> String {
+    let sha = "d".repeat(40);
+    tags.iter()
+        .map(|t| format!("{sha}\trefs/tags/{t}\n"))
+        .collect()
+}
+
 /// The newest prerelease is by tehas's tag order, not by the listing's,
 /// and a final or a tag of another shape is never one.
 #[test]
 fn the_newest_prerelease_is_by_tag_order() {
-    let sha = "d".repeat(40);
-    let listed: String = [
+    let tags = listed(&[
         "v2.2.3",
         "v2.3.0-alpha.9",
         "v2.3.0-beta.10",
@@ -1371,17 +1378,32 @@ fn the_newest_prerelease_is_by_tag_order() {
         "v2.2.3-rc.1",
         "v9.0.0-preview.1",
         "v3.0.0",
-    ]
-    .iter()
-    .map(|t| format!("{sha}\trefs/tags/{t}\n"))
-    .collect();
-    assert_eq!(
-        newest_prerelease(&listed).as_deref(),
-        Some("v2.3.0-beta.10")
-    );
-    assert_eq!(
-        newest_prerelease(&format!("{sha}\trefs/tags/v2.2.3\n")),
-        None
-    );
-    assert_eq!(newest_prerelease(""), None);
+    ]);
+    let newest = newest_prerelease(&tags, "v2.2.3").unwrap();
+    assert_eq!(newest.as_deref(), Some("v2.3.0-beta.10"));
+    assert_eq!(newest_prerelease(&listed(&["v2.2.3"]), "v2.2.3"), Ok(None));
+    assert_eq!(newest_prerelease("", "v2.2.3"), Ok(None));
+    assert!(newest_prerelease(&tags, "main").is_err());
+}
+
+/// Once the final of a minor is out, its candidates are behind a pin of
+/// it: no prerelease is ahead, and the trial has nothing to take.
+#[test]
+fn no_prerelease_is_ahead_of_a_pinned_final() {
+    let tags = listed(&["v2.3.0-rc.2", "v2.3.0-rc.3", "v2.3.0", "v2.2.4"]);
+    assert_eq!(newest_prerelease(&tags, "v2.3.0"), Ok(None));
+    assert_eq!(newest_prerelease(&tags, "v2.3.0-rc.3"), Ok(None));
+}
+
+/// A prerelease ahead of the pin is taken, the newest of them, and one
+/// behind it never is.
+#[test]
+fn the_newest_prerelease_ahead_of_the_pin_is_taken() {
+    let tags = listed(&["v2.3.0-rc.3", "v2.3.0", "v2.4.0-alpha.1", "v2.4.0-beta.1"]);
+    let newest = newest_prerelease(&tags, "v2.3.0").unwrap();
+    assert_eq!(newest.as_deref(), Some("v2.4.0-beta.1"));
+    let newest = newest_prerelease(&tags, "v2.3.0-rc.2").unwrap();
+    assert_eq!(newest.as_deref(), Some("v2.4.0-beta.1"));
+    let newest = newest_prerelease(&listed(&["v2.3.0-rc.2", "v2.3.0-rc.3"]), "v2.3.0-rc.2");
+    assert_eq!(newest.unwrap().as_deref(), Some("v2.3.0-rc.3"));
 }

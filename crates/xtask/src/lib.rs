@@ -1458,28 +1458,32 @@ pub fn branch_head(ls_remote: &str, branch: &str) -> Result<Commit, String> {
 }
 
 /// The newest prerelease tag in `ls_remote`, the output of `git ls-remote
-/// --tags`, by tehas's tag order ([`queue::milestone::release_tag`]). A
-/// final release, or a tag of any other shape, is not one.
-pub fn newest_prerelease(ls_remote: &str) -> Option<String> {
-    ls_remote
+/// --tags`, that is ahead of the `pinned` tag, by tehas's tag order
+/// ([`queue::milestone::release_tag`]), where a final comes after each of
+/// its prereleases. A final release, or a tag of any other shape, is not
+/// one. None when no prerelease is ahead of the pin; a pin that is no
+/// release tag is refused.
+pub fn newest_prerelease(ls_remote: &str, pinned: &str) -> Result<Option<String>, String> {
+    let pin = queue::milestone::release_tag(pinned).ok_or_else(|| not_a_release_tag(pinned))?;
+    Ok(ls_remote
         .lines()
         .filter_map(|l| l.split_once('\t'))
         .filter_map(|(_, name)| name.strip_prefix("refs/tags/"))
         .filter(|t| !t.ends_with("^{}"))
         .filter_map(|t| {
             queue::milestone::release_tag(t)
-                .filter(|g| g.pre.is_some())
+                .filter(|g| g.pre.is_some() && *g > pin)
                 .map(|g| (g, t))
         })
         .max()
-        .map(|(_, t)| t.to_owned())
+        .map(|(_, t)| t.to_owned()))
 }
 
-/// The newest prerelease tag of tehas, as its repository lists it now.
-pub fn tehas_newest_prerelease() -> Result<String, String> {
+/// The newest prerelease tag of tehas ahead of the `pinned` tag, as its
+/// repository lists them now ([`newest_prerelease`]).
+pub fn tehas_newest_prerelease(pinned: &str) -> Result<Option<String>, String> {
     let listed = git(&["ls-remote", "--tags", &repo_url(REPO)])?;
-    newest_prerelease(&String::from_utf8_lossy(&listed))
-        .ok_or_else(|| format!("{REPO} has no prerelease tag"))
+    newest_prerelease(&String::from_utf8_lossy(&listed), pinned)
 }
 
 /// A trial of tehas's [`TRIAL_BRANCH`]: the files at its head, unsigned,

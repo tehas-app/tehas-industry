@@ -1,23 +1,24 @@
 # Industry's tests against the factory ahead of the pin: once a day, the
 # workspace's tests run with vendor/tehas taken from tehas-factory's main
-# and, apart, from its newest prerelease tag, so a change there that breaks
+# and, apart, from its newest prerelease tag ahead of the pin, so a change
+# there that breaks
 # what industry calls is seen before the pin moves
 # (tehas-app/tehas-industry#3459). The factory guards its own side with an
 # add-only test of its surface; this is the consumer's half.
 #
-# It only reports. No pull request and no push starts it, it gates nothing,
-# and it never commits or pushes the folder it takes: `cargo xtask tehas
-# trial` writes it in the job's checkout alone, and a trial of main names a
-# branch that every check refuses. When a leg fails, the job report opens
-# one issue, or comments on it and reopens it, always under the same title;
-# when both legs pass again, it comments on that issue and closes it. It is
-# the one workflow a schedule starts, and report the one job besides the
-# release's with a right to write (crates/testing/tests/it/workflows.rs).
+# It only reports, in the job's summary. No pull request and no push starts
+# it, it gates nothing, it opens no issue, and it never commits or pushes
+# the folder it takes: `cargo xtask tehas trial` writes it in the job's
+# checkout alone, and a trial of main names a branch that every check
+# refuses. It is the one workflow a schedule starts
+# (crates/testing/tests/it/workflows.rs). While a run of the release
+# workflow is under way, it tries nothing and says so.
 #
 # The tests are the workspace's, under the pinned cargo nextest as
 # scripts/verify.sh runs them, each tried up to three times, but for
 # xtask's vendored:: tests, which hold the folder to a signed pin and so
-# always fail on a trial. CI is unset for them, so the test that runs a
+# always fail on a trial, and on the prerelease leg the two that name the
+# pinned tag. CI is unset for them, so the test that runs a
 # script in Node skips as it does on a laptop: verify.yml covers it.
 # Cargo.lock may move with the vendored crates, so the build is not
 # --locked; the summary says when it moved.
@@ -37,8 +38,6 @@ jobs:
     # The org's own runner: rustup, cargo, curl and git on its PATH.
     runs-on: [self-hosted, tehas]
     timeout-minutes: 120
-    outputs:
-      failed: ${{ steps.legs.outputs.failed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -70,12 +69,22 @@ jobs:
           "$dir/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
           echo "$dir" >> "$GITHUB_PATH"
       - name: the tests against the factory's main and its newest prerelease
-        id: legs
         env:
           CI: ""
+          RUNS: https://api.github.com/repos/${{ github.repository }}/actions/workflows/release.yml/runs?per_page=20
         run: |
+          # Not while a release runs its gate on these machines: a run of
+          # release.yml that has not ended. When GitHub does not answer, the
+          # step fails.
+          runs=$(curl -q -fsS --proto '=https' --max-time 60 "$RUNS")
+          busy=$(echo "$runs" | grep -cE '"status": *"(queued|in_progress|waiting|pending|requested)"' || true)
+          if [ "$busy" != 0 ]; then
+            echo "A release run is under way, so nothing was tried today." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # main: the head of tehas-factory's main, unsigned. prerelease: its
-          # newest prerelease tag, signed and checked as a pull is. Each leg
+          # newest prerelease tag ahead of the pin, signed and checked as a
+          # pull is; with none ahead, the leg says so and passes. Each leg
           # starts from the checkout as committed.
           git checkout -q -- . && git clean -fdq -- vendor crates
           pinned=$(cat vendor/tehas/PIN)
@@ -83,24 +92,34 @@ jobs:
           # PI_RUKAS_FOLLOW in host/versions.env to a commit, so these two
           # laws of a packed release's bytes fail on any source.
           source_not_release='test(=workshop::the_release_pins_pi_rukas_by_commit) | test(=create::the_vendored_bootstrap_root_part_run_again_at_its_tag_converges)'
+          # These two name the pinned tag on purpose, so a moved pin fails them.
+          names_the_pin='test(=host_front::a_fresh_host_install_takes_the_version_the_pin_names) | test(=adapter::the_adapter_pin_reads_and_names_every_member)'
           failed=
           for leg in main prerelease; do
             git checkout -q -- . && git clean -fdq -- vendor crates
             log=$RUNNER_TEMP/$leg.log
             rc=0
             tried=
-            if cargo xtask tehas trial "$leg" > "$log" 2>&1; then
+            none=
+            if ! cargo xtask tehas trial "$leg" > "$log" 2>&1; then
+              rc=1
+            elif grep -q '^vendor/tehas: no prerelease ahead of ' "$log"; then
+              tried=nothing
+              none=1
+            else
               tried="\`$(cat vendor/tehas/PIN)\`, commit \`$(sed -n 's/^commit //p' vendor/tehas/MANIFEST)\`"
               filter='not (package(xtask) & test(/^vendored::/))'
-              [ "$leg" != main ] || filter="$filter & not ($source_not_release)"
+              if [ "$leg" = main ]; then
+                filter="$filter & not ($source_not_release)"
+              else
+                filter="$filter & not ($names_the_pin)"
+              fi
               # A test of time that fails once under the load of the whole
               # run is tried again, so a slow moment is not a break.
               # The tests' own lines on what they skipped stay in the log.
               GITHUB_STEP_SUMMARY='' cargo nextest run --workspace --all-targets --no-fail-fast --retries 2 \
                 --cargo-quiet --show-progress none --status-level fail \
                 --final-status-level flaky --failure-output final -E "$filter" >> "$log" 2>&1 || rc=$?
-            else
-              rc=$?
             fi
             {
               echo "### $leg"
@@ -109,7 +128,9 @@ jobs:
               echo
               git diff --quiet -- Cargo.lock || echo "Cargo.lock moved with the vendored crates."
               echo
-              if [ "$rc" = 0 ]; then
+              if [ -n "$none" ]; then
+                echo "No prerelease ahead of \`$pinned\`, so nothing was tested."
+              elif [ "$rc" = 0 ]; then
                 echo "Every test passed."
               else
                 echo "It failed. The first failures:"
@@ -131,42 +152,4 @@ jobs:
             fi
           done
           git checkout -q -- . && git clean -fdq -- vendor crates
-          echo "failed=${failed# }" >> "$GITHUB_OUTPUT"
           [ -z "$failed" ]
-
-  report:
-    needs: trial
-    # After the trial, whatever it ended in, but not when the run was
-    # cancelled or the trial was skipped.
-    if: always() && github.repository == 'tehas-app/tehas-industry' && (needs.trial.result == 'success' || needs.trial.result == 'failure')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      issues: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      RESULT: ${{ needs.trial.result }}
-      FAILED: ${{ needs.trial.outputs.failed }}
-      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      TITLE: "The factory ahead of the pin breaks industry's tests"
-    steps:
-      - name: open, update or close the one issue
-        run: |
-          # The newest issue with exactly this title, open or closed.
-          number=$(gh issue list --state all --search "\"$TITLE\" in:title" \
-            --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
-          state=
-          [ -z "$number" ] || state=$(gh issue view "$number" --json state --jq .state)
-          if [ "$RESULT" = failure ]; then
-            body="Industry's tests fail against tehas-factory ahead of the pin (\`vendor/tehas/PIN\`), on: ${FAILED:-the trial itself}. The run: $RUN. Its summary names, for each leg (main, and the newest prerelease tag), what was tried and the first failures. This job only reports: the pin is left alone."
-            if [ -z "$number" ]; then
-              gh issue create --title "$TITLE" --body "$body"
-            else
-              [ "$state" = OPEN ] || gh issue reopen "$number"
-              gh issue comment "$number" --body "$body"
-            fi
-          elif [ "$state" = OPEN ]; then
-            gh issue comment "$number" --body "Both legs pass again: $RUN."
-            gh issue close "$number"
-          fi

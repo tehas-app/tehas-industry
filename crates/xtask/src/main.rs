@@ -12,9 +12,9 @@
 //! check for a tag.
 //! `cargo xtask tehas trial main` takes them, unsigned, from the head of
 //! tehas's main, its PIN naming the newest release tag that head reaches,
-//! and `cargo xtask tehas trial prerelease` from tehas's
-//! newest prerelease tag, signed and checked as a pull is, with the
-//! adapter and front pins of that tag. Both are for the
+//! and `cargo xtask tehas trial prerelease` from tehas's newest
+//! prerelease tag ahead of the pin, if there is one, signed and checked as
+//! a pull is, with the adapter and front pins of that tag. Both are for the
 //! scheduled job `factory-ahead`, which runs industry's tests against the
 //! factory ahead of the pin and never commits the folder: a trial of main
 //! names a branch every check refuses (tehas-app/tehas-industry#3459).
@@ -264,11 +264,17 @@ fn trial_main() -> Result<(), String> {
     Ok(())
 }
 
-/// A trial of the newest prerelease moves what a pin to it moves: the
-/// folder, then the adapter pin and the front pin, each from that signed
-/// release.
+/// A trial of the newest prerelease ahead of the pin moves what a pin to it
+/// moves: the folder, then the adapter pin and the front pin, each from
+/// that signed release. With none ahead, it says so and moves nothing.
 fn trial_prerelease() -> Result<(), String> {
-    let tag = xtask::tehas_newest_prerelease()?;
+    let at = root().join(VENDOR).join(xtask::PIN);
+    let pinned = std::fs::read_to_string(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+    let pinned = pinned.trim();
+    let Some(tag) = xtask::tehas_newest_prerelease(pinned)? else {
+        println!("{VENDOR}: no prerelease ahead of {pinned}");
+        return Ok(());
+    };
     pull_to_vendor(&tag, None)?;
     adapter_to_pin(&tag)?;
     front_to_vendor(&tag)
