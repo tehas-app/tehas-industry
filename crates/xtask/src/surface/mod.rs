@@ -55,6 +55,45 @@ pub const FILE_2_2: &str = "api/surface-2.2.txt";
 /// The surface list of the 2.3 line.
 pub const FILE_2_3: &str = "api/surface-2.3.txt";
 
+/// The names that stand without effect until 3.0, from the repository's
+/// root: one name a line, a tab, then what it did, since when it does
+/// nothing and when it goes. Written by hand.
+pub const FROZEN_2_X: &str = "api/frozen-2.x.txt";
+
+/// The names of the text of [`FROZEN_2_X`], each with its words. A line with
+/// no words, and a name written twice, are refused.
+pub fn frozen(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = format!("{FROZEN_2_X}:{}", n + 1);
+        match line.split_once('\t') {
+            Some((name, why)) if !name.trim().is_empty() && !why.trim().is_empty() => {
+                if out.insert(name.to_owned(), why.to_owned()).is_some() {
+                    return Err(format!("{at}: {name} twice"));
+                }
+            }
+            _ => return Err(format!("{at}: not a name, a tab and its words: {line:?}")),
+        }
+    }
+    Ok(out)
+}
+
+/// Adds the names of [`FROZEN_2_X`]'s text to those the code has. A name the
+/// code still has works, so it is no name without effect: it is refused.
+pub fn with_frozen(names: &mut BTreeSet<String>, text: &str) -> Result<(), String> {
+    for name in frozen(text)?.into_keys() {
+        if !names.insert(name.clone()) {
+            return Err(format!(
+                "{FROZEN_2_X}: the code still has {name}: take its line out"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The manifest whose version names the line this tree releases: the
 /// version industry's releases carry.
 const INDUSTRY_MANIFEST: &str = "crates/industry/Cargo.toml";
@@ -205,7 +244,7 @@ pub const NOT_PUBLIC: [(&str, Why); 82] = [
     // IND-G9 PR C: factory-api's argument builders, the shell quoter and
     // the three free mcp readers, which only industry's own crates use.
     // Their callers are host steps that run through `Runner`, beside or
-    // before a `Backend` (provision, fleet, millwright, gate-client), and
+    // before a `Backend` (provision, millwright, gate-client), and
     // the mcp binary. They stay `pub` in the code, so no retired.names
     // lines; 2.x drops them once the ports land. `refresh_pr_args` stays
     // on the surface: the end-to-end repository's refresh seam runs its words against a real
@@ -334,7 +373,6 @@ pub const ROUTES: [RouteSource; 3] = [
 const MAIN: &str = "crates/industry/src/main.rs";
 const HOST_CLI: &str = "crates/industry/src/host/cli.rs";
 const CREDS: &str = "crates/industry-host/src/creds.rs";
-const ANALYTICS: &str = "crates/provision/src/analytics.rs";
 const WORKSHOP_RS: &str = "crates/service-containers/src/workshop.rs";
 const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
 /// The gateway's proxy, read for its routes, headers, statuses and
@@ -366,7 +404,6 @@ const MARKER: &str = "crates/millwright/src/marker.rs";
 /// row, which the adapter writes (I4 slice 14).
 const MARKERS_TSV: &str = "vendor/tehas/host/markers.tsv";
 const RELEASE: &str = "crates/millwright/src/release.rs";
-const FLEET_UNLOCK: &str = "crates/fleet/src/unlock.rs";
 
 /// What the generator found, and the entries of [`NOT_PUBLIC`] that
 /// matched nothing.
@@ -441,8 +478,8 @@ fn files_with(root: &Path, dir: &str, needle: &str) -> Result<Vec<String>, Strin
     Ok(out)
 }
 
-/// Every public name, from the code under `root` and the list of the Interface
-/// it is built with.
+/// Every public name, from the code under `root`, the list of the Interface it
+/// is built with, and those of [`FROZEN_2_X`].
 pub fn generate(root: &Path) -> Result<Surface, String> {
     generate_with(root, &interface::checkout(root)?)
 }
@@ -454,7 +491,6 @@ fn generate_with(root: &Path, interface: &Path) -> Result<Surface, String> {
         MAIN,
         HOST_CLI,
         CREDS,
-        ANALYTICS,
         WORKSHOP_RS,
         GATEWAY_CONFIG,
         PROXY,
@@ -470,10 +506,8 @@ fn generate_with(root: &Path, interface: &Path) -> Result<Surface, String> {
         MILESTONE,
         MARKER,
         RELEASE,
-        FLEET_UNLOCK,
         settings::SOURCE,
         settings::OBEYA_VIEW,
-        settings::ARCHIVE_VIEW,
         settings::ANNEX,
     ];
     files.extend(ROUTES.iter().map(|r| r.file));
@@ -515,7 +549,7 @@ fn generate_with(root: &Path, interface: &Path) -> Result<Surface, String> {
     all.extend(factory_api::lines(&code)?);
 
     let mut used = vec![false; NOT_PUBLIC.len()];
-    let names = all
+    let mut names: BTreeSet<String> = all
         .into_iter()
         .filter(|n| {
             let mut keep = true;
@@ -528,6 +562,9 @@ fn generate_with(root: &Path, interface: &Path) -> Result<Surface, String> {
             keep
         })
         .collect();
+    let without_effect =
+        std::fs::read_to_string(root.join(FROZEN_2_X)).map_err(|e| format!("{FROZEN_2_X}: {e}"))?;
+    with_frozen(&mut names, &without_effect)?;
     let unused = NOT_PUBLIC
         .iter()
         .zip(used)
@@ -580,7 +617,7 @@ fn commands(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
 /// passed through from another program is not a literal, and not listed.
 fn exit_statuses(code: &Code, files: &[String], all: &mut BTreeSet<String>) -> Result<(), String> {
     let mut consts: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
-    for rel in files.iter().map(String::as_str).chain([FLEET_UNLOCK]) {
+    for rel in files {
         for item in code.items(rel)? {
             if let syn::Item::Const(c) = item
                 && let Ok(n) = code.int_const(rel, &c.ident.to_string())
@@ -1000,14 +1037,7 @@ mod tests {
 /// of the parts that are callers by a fixed name.
 fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     let src = settings::SOURCE;
-    for rel in [
-        src,
-        settings::ARCHIVE_VIEW,
-        settings::ANNEX,
-        ANALYTICS,
-        WORKSHOP_RS,
-        CREDS,
-    ] {
+    for rel in [src, settings::ANNEX, WORKSHOP_RS, CREDS] {
         for (_, v) in code.str_consts(rel)? {
             let name = v.starts_with("INDUSTRY_")
                 && !v.ends_with('_')
@@ -1881,9 +1911,8 @@ fn tehas_table(root: &Path, rel: &str) -> Result<String, String> {
     std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))
 }
 
-/// What industry writes on the code host and posts elsewhere: its label,
-/// its markers, how it knows a release's tracking issue, and the analytics
-/// copy. tehas's marker words stand in its vendored table, read as the
+/// What industry writes on the code host: its label, its markers and how it
+/// knows a release's tracking issue. tehas's marker words stand in its vendored table, read as the
 /// adapter's words reader reads them; no word is parsed from an adapter's
 /// crate. Its label is the queue's own word, as tehas's labels' table has
 /// one reader by rule, the adapter's words table.
@@ -1956,15 +1985,6 @@ fn site_words(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<()
     }
     all.insert(format!("release-tracker section {parts}"));
     all.insert("release-tracker title vX.Y.Z".to_owned());
-    for f in code.formats(ANALYTICS, "post_one")? {
-        if f.contains("/v1/") {
-            let path = f.trim_start_matches("{}");
-            all.insert(format!(
-                "sends POST [warehouse] url {}",
-                fill(path, &BTreeMap::new(), &[("", "<project>")])?
-            ));
-        }
-    }
     Ok(())
 }
 

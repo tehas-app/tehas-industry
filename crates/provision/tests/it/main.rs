@@ -8,6 +8,7 @@ mod adapter_cert;
 mod adopt;
 mod archive;
 mod backend;
+mod copies;
 mod create;
 mod disk;
 mod downloads;

@@ -507,6 +507,14 @@ impl Store {
             db.execute_batch("ALTER TABLE comment_keys ADD COLUMN at INTEGER NOT NULL DEFAULT 0")
                 .map_err(sqlerr)?;
         }
+        // A press of an earlier industry that is no press now waits for
+        // nothing, and no later press finishes it.
+        db.execute_batch(
+            "DELETE FROM pending WHERE kind = 'refine';
+             DELETE FROM cut_presses WHERE CASE WHEN json_valid(cut)
+                 THEN json_extract(cut, '$.action.kind') END = 'refine';",
+        )
+        .map_err(sqlerr)?;
         // The read connection opens only after the schema and the column
         // upgrades ran on the write connection, so it finds a built file.
         let rd = Connection::open_with_flags(

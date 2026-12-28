@@ -194,9 +194,14 @@ const PAGES: [(&str, &str); 4] = [
 ];
 
 /// What this tree's `settings check` says of 2.1's settings and 2.1 did not,
-/// each line whole: two keys that 2.3 left, and the app's table under its
-/// old name in the two files that hold it. No other line is known.
-const NEW_LINES: [&str; 4] = [
+/// each line whole: two keys that 2.3 left, two that 2.4 left, and the app's
+/// table under its old name in the two files that hold it. No other line is known.
+const NEW_LINES: [&str; 6] = [
+    "industry: industry.toml: [fleet] is ignored, since 2.4 has no industry-fleet; take it out of \
+     the settings repository once no host that shares it runs industry 2.3.x",
+    "industry: industry.toml: [warehouse] is ignored, since 2.4 posts no analytics copy: the \
+     copies stay in the archive, in analytics/copies, for the program that reads them there; take \
+     it out of the settings repository once no host that shares it runs industry 2.3.x",
     "industry: industry.toml: [workshop] vision_model is ignored, since 2.3 has no chat about a \
      ticket; take it out of the settings repository once no host that shares it runs industry \
      2.2.x",
@@ -716,6 +721,18 @@ fn lacking(now: &[(String, Answer)]) -> Result<Vec<String>, String> {
 mod tests {
     use super::super::browser::{answer, said_in};
     use super::*;
+
+    /// What the load of the hop's settings notes is known, `[warehouse]` among
+    /// it, read here with no release and no network.
+    #[test]
+    fn the_notes_of_the_settings_are_known_lines() {
+        let notes = settings::load(&xtask::root().join(FIXTURE)).unwrap().notes;
+        let said: Vec<String> = notes.iter().map(|n| format!("industry: {n}")).collect();
+        let of = |lines: &[&str]| lines.iter().any(|l| l.contains("[warehouse]"));
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        assert!(of(&said) && of(&NEW_LINES), "{said:#?}");
+        assert!(said.iter().all(|l| NEW_LINES.contains(l)), "{said:#?}");
+    }
 
     /// A page is there when it holds what stands at its address, and a page
     /// that tells nothing when it asks for a sign-in: no empty one, and none

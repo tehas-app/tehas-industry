@@ -55,23 +55,10 @@ const DRAINING: &str = "draining";
 /// a factory file (AGENTS.md rule 1).
 const BY_UPGRADE: &str = "upgrade";
 
-/// The way out of an upgrade whose archive fails. Settings with [warehouse]
-/// and no [archive] do not load, so the two go together where both are.
-fn without_archive(settings: &settings::Settings) -> &'static str {
-    match settings.warehouse {
-        Some(_) => {
-            "To upgrade the factory without an archive, take [archive] and [warehouse] out of \
-             industry.toml, both, since [warehouse] alone does not load, and put both back after \
-             the upgrade: while they are out, no factory of this host is archived. The factory keeps the lines of its history, but tehas removes the logs \
-             of its cycles after seven days: archive again before that"
-        }
-        None => {
-            "To upgrade the factory without an archive, take [archive] out of industry.toml, and \
-             put it back after the upgrade: while it is out, no factory of this host is archived. The factory keeps the lines of its history, but tehas \
-             removes the logs of its cycles after seven days: archive again before that"
-        }
-    }
-}
+/// The way out of an upgrade whose archive fails.
+const WITHOUT_ARCHIVE: &str = "To upgrade the factory without an archive, take [archive] out of industry.toml, and \
+     put it back after the upgrade: while it is out, no factory of this host is archived. The factory keeps the lines of its history, but tehas \
+     removes the logs of its cycles after seven days: archive again before that";
 
 /// Whether `name`'s machine carries an upgrade's mark: `Ok(false)` when it
 /// carries none, and the failure when the mark does not read, kept apart
@@ -1822,13 +1809,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
     } else {
         runner.kit_words()
     };
-    // The archive job's settings before anything is written or asked: a
-    // warehouse with no key, or an archive directory that is not there,
-    // would stop the upgrade later, after the drain (AGENTS.md rule 2).
-    let job = archive::Job::new(settings, Some(target.secrets)).map_err(|e| match e {
-        archive::Unready::Settings(e) => Stop::Settings(e),
-        archive::Unready::Failed(e) => Stop::Failed(e),
-    })?;
+    // The archive job's directory before anything is written or asked: one
+    // that is not there would stop the upgrade later, after the drain
+    // (AGENTS.md rule 2).
+    let job = archive::Job::new(settings).map_err(Stop::Failed)?;
     let newest;
     let tag = match (tag, &settings.backend) {
         (
@@ -2630,8 +2614,7 @@ fn plugins_left_off<R: Runner>(runner: &R, settings: &settings::Settings, name: 
 /// before the move, and a run that fails stops the upgrade there: a release
 /// that raises the analytics' schema starts an empty file, and a move that
 /// lost the history cannot be undone (spec, "The analytics copy",
-/// "Upgrades"). A warehouse that only did not take the copy is no failure:
-/// the copy waits in the archive. The caller's clock comes with the job and
+/// "Upgrades"). The caller's clock comes with the job and
 /// is read after the drain, just before the archive: its seconds name the
 /// analytics copy, and a drain can wait up to [`DRAIN_FOR`], so a time read
 /// before it would be too early.
@@ -2934,9 +2917,8 @@ async fn move_at<R: Runner, B: Backend>(
         Some((job, clock)) => {
             say("archive before the upgrade");
             let now = u64::try_from(clock()).unwrap_or(0);
-            archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say).map_err(|e| {
-                let without = without_archive(settings);
-                format!("the archive before the upgrade: {e}. {without}{stays}")
+            archive::archive(runner, &m, job, now, say).map_err(|e| {
+                format!("the archive before the upgrade: {e}. {WITHOUT_ARCHIVE}{stays}")
             })?;
         }
         None => say("no [archive] in industry.toml: nothing is archived before the upgrade"),

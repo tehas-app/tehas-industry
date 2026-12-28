@@ -12,15 +12,9 @@ use super::code::{Code, serde_flag, serde_value};
 pub const SOURCE: &str = "crates/settings/src/lib.rs";
 /// Obeya's view of the settings, where `[annex.obeya.plant] memory`'s values are.
 pub const OBEYA_VIEW: &str = "crates/settings/src/view/obeya.rs";
-/// The archive's view of the settings, where the warehouse's key is named.
-pub const ARCHIVE_VIEW: &str = "crates/settings/src/view/archive.rs";
 /// The annex module, the one owner of the annex names (#2259): a const of
 /// another crate that reads its name from there lands here for the read.
 pub const ANNEX: &str = "crates/settings/src/view/annex.rs";
-
-/// The name a map's key stands for in a section's header, by the section it
-/// is under; `<name>` when it is not here.
-const PLACEHOLDERS: [(&str, &str); 1] = [("fleet", "<industry>")];
 
 /// A map of plain values whose keys the settings crate lists in consts:
 /// `[models]` takes a model per role.
@@ -82,11 +76,7 @@ fn walk(
                 let joined = sub.join(".");
                 match *inner {
                     Shape::Table(t) | Shape::Tables(t) => {
-                        let ph = PLACEHOLDERS
-                            .iter()
-                            .find(|(p, _)| *p == joined)
-                            .map_or("<name>", |(_, ph)| ph);
-                        sub.push(ph.to_owned());
+                        sub.push("<name>".to_owned());
                         section(code, file, &sub, false, t, out)?;
                     }
                     _ => {

@@ -43,8 +43,8 @@ fn the_input_reaches_the_child() {
     assert!(ran.status.success(), "{ran:?}");
 }
 
-/// The rule of the post to the warehouse: a child that ends before taking
-/// any of a large input breaks the pipe, and its own exit is the answer.
+/// The rule of a large input: a child that ends before taking any of it
+/// breaks the pipe, and its own exit is the answer.
 #[test]
 fn a_child_that_ends_without_taking_its_input_still_gives_its_status() {
     let d = support::dir("unwiped");

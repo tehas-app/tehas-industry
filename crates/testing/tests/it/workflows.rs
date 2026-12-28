@@ -107,7 +107,7 @@ const SIGN: &str = "sign, and check each signature with the key in the tree";
 const KEPT: [(&str, &str); 42] = [
     (
         "before the jobs",
-        "68efb000f29756f4a932fa62e3435d9e4639d819c27d7eb0746c85ec5c8a8db1",
+        "9a31b29b297b9ac33393b3bbc9c4843ce64635403f0bb2b18224ea310c43ec40",
     ),
     (
         "proofs: before its steps",
@@ -211,7 +211,7 @@ const KEPT: [(&str, &str); 42] = [
     ),
     (
         "build: build both architectures, static",
-        "2feb2a8a2850f52d23f6d22dc0a1c74e82f81ebe5531019d0a2cc5d80e0004db",
+        "68c9d5945ccb7b8606623167b2a48f56f38d67cf4d31be81a455d6b4c2d6cde8",
     ),
     (
         "build: the packs go to the job that signs them",

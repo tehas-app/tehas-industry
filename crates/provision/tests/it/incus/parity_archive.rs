@@ -113,11 +113,11 @@ fn pull_cycles(d: &Path) -> String {
 }
 
 fn part(d: &Path) -> std::path::PathBuf {
-    provision::pending_dir(d).join(format!("{}.part", provision::pending_name("a", NOW)))
+    provision::copies_dir(d).join(format!("{}.part", provision::copy_name("a", NOW)))
 }
 
 fn whole(d: &Path) -> std::path::PathBuf {
-    provision::pending_dir(d).join(provision::pending_name("a", NOW))
+    provision::copies_dir(d).join(provision::copy_name("a", NOW))
 }
 
 fn pull_analytics(d: &Path) -> String {
@@ -167,15 +167,17 @@ fn machine() -> Rec {
 
 fn run(r: &Rec, d: &Path) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
-    let done = provision::archive(r, &m(), d, NOW, None, &mut |l: &str| {
-        said.push(l.to_owned())
-    });
+    let job = provision::Job {
+        dir: d.to_owned(),
+        factories: ["a".to_owned()].into(),
+    };
+    let done = provision::archive(r, &m(), &job, NOW, &mut |l: &str| said.push(l.to_owned()));
     (done, said)
 }
 
 /// The pull of one file the fake runs no `incus` for: what it would make.
 fn pulled(d: &Path) {
-    std::fs::create_dir_all(provision::pending_dir(d)).unwrap();
+    std::fs::create_dir_all(provision::copies_dir(d)).unwrap();
     std::fs::write(part(d), b"SQLite format 3\0").unwrap();
 }
 
@@ -194,7 +196,7 @@ fn the_run(d: &Path) -> Vec<Asked> {
         (PULL, &pull_cycles(d)),
         ("ask", &copy()),
         ("ask_within 1800s", &size("analytics.db")),
-        ("ask", &free(&provision::pending_dir(d))),
+        ("ask", &free(&provision::copies_dir(d))),
         (PULL, &pull_analytics(d)),
         ("run_env_within 1800s", &remove()),
     ])
@@ -219,10 +221,6 @@ fn an_archive_asks_and_says_as_at_a5044f55() {
             format!("copy the analytics to {}", whole(d.path()).display()),
             format!("analytics: copied to {}", whole(d.path()).display()),
             "cursor 1-2-3".to_owned(),
-            format!(
-                "analytics: 1 copy waits in {}; no [warehouse] takes them",
-                provision::pending_dir(d.path()).display()
-            ),
         ]
     );
 }

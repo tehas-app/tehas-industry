@@ -29,7 +29,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry factory drain|stop <project> --repo DIR [--reason TEXT]
        industry factory undrain|start <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
-       industry factory archive <project> --repo DIR [--secrets DIR]
+       industry factory archive <project> --repo DIR
        industry factory grow --repo DIR
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
                 --pool NAME --size NAME [--priority high|normal|low]
@@ -165,15 +165,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   machine. Then, when the factory's tehas api names
                   analytics, tehas analytics copy into the same
                   directory, copied to
-                  <dir>/analytics/pending/<project>-<time>.db (exit
+                  <dir>/analytics/copies/<project>-<time>.db (exit
                   78 from tehas that says analytics is off is not a
-                  failure; any other 78 is), and every
-                  waiting copy posted oldest first to [warehouse] url's
-                  /v1/analytics/<project>, each deleted once the warehouse
-                  answers 200. A warehouse that is down or refuses a copy
-                  leaves it waiting and does not fail the run. With
-                  [warehouse], INDUSTRY_WAREHOUSE_ARCHIVE_KEY in the secrets'
-                  industry.env is needed, or it exits 78
+                  failure; any other 78 is). Industry sends the copies
+                  nowhere: a program that wants the numbers reads them
+                  there. After a good fetch the run deletes each copy that
+                  is older than 14 days and not the last of its month, but
+                  none in a run that moved copies of 2.3 there. The newest
+                  of each project stays. The run needs no secret
   factory add     make factories/<project>/ from a tehas instance directory
   factory set     change a factory's factory.toml. --app-id N --app-slug S,
                   with add or set, gives it an adapter's app of its own
@@ -1501,7 +1500,7 @@ async fn factory(
         Op::Archive => {
             // Fail closed: the archive is the whole point of the command, so
             // without it nothing runs on the machine (AGENTS.md rule 2).
-            let job = match provision::Job::new(s, secrets) {
+            let job = match provision::Job::new(s) {
                 Ok(Some(job)) => job,
                 Ok(None) => {
                     log(&format!(
@@ -1509,11 +1508,7 @@ async fn factory(
                     ));
                     return ExitCode::from(EX_CONFIG);
                 }
-                Err(provision::Unready::Settings(e)) => {
-                    log(&format!("{name}: stopped: {e}"));
-                    return ExitCode::from(EX_CONFIG);
-                }
-                Err(provision::Unready::Failed(e)) => {
+                Err(e) => {
                     log(&format!("{name}: stopped: {e}"));
                     return ExitCode::from(EX_FAILED);
                 }
@@ -1554,8 +1549,7 @@ async fn factory(
             // The export of a factory's history takes longer than a command:
             // the archive gives it, and the copy down, bounds of their own.
             let now = u64::try_from(now()).unwrap_or(0);
-            provision::archive(&runner, &m, dir, now, job.post().as_ref(), &mut say)
-                .map_err(lifecycle::Stop::Failed)
+            provision::archive(&runner, &m, &job, now, &mut say).map_err(lifecycle::Stop::Failed)
         }
     };
     note(&match &done {
@@ -3099,9 +3093,8 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             })
         });
         if let Some(archive) = &current.archive {
-            let warehouse = current.warehouse.is_some();
             snapshot.set_analytics(|name| {
-                provision::read_note(&archive.dir, name, warehouse, u64::try_from(t).unwrap_or(0))
+                provision::read_note(&archive.dir, name, u64::try_from(t).unwrap_or(0))
             });
         }
         snapshot.events = recent.envelopes();

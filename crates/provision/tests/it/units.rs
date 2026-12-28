@@ -156,7 +156,7 @@ fn the_archive_job_is_a_template_per_project_on_a_daily_timer() {
     assert!(service.contains("\nType=oneshot\n"), "{service}");
     assert!(
         service.contains(
-            "\nExecStart=/tmp/x/usr/local/bin/industry factory archive %i --repo /tmp/x/var/lib/industry/settings --secrets ${CREDENTIALS_DIRECTORY}\n"
+            "\nExecStart=/tmp/x/usr/local/bin/industry factory archive %i --repo /tmp/x/var/lib/industry/settings\n"
         ),
         "{service}"
     );
@@ -167,10 +167,7 @@ fn the_archive_job_is_a_template_per_project_on_a_daily_timer() {
             .any(|l| !l.starts_with('#') && l.contains("%I")),
         "{service}"
     );
-    assert!(
-        service.contains("\nLoadCredentialEncrypted=industry.env\n"),
-        "{service}"
-    );
+    assert!(!service.contains("LoadCredential"), "{service}");
     assert!(service.contains("\nSuccessExitStatus=75\n"), "{service}");
     // 78 is a missing [archive]: that stays a failed run.
     assert!(

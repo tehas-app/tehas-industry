@@ -9,7 +9,6 @@ members = [
     "crates/factory-api",
     "crates/factory-read",
     "crates/files",
-    "crates/fleet",
     "crates/gate-client",
     "crates/gateway",
     "crates/industry",

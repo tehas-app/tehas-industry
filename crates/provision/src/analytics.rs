@@ -1,29 +1,26 @@
-//! The analytics copy (spec `2026-10-17-industry.md`, "The analytics copy",
+//! The analytics copies (spec `2026-10-17-industry.md`, "The analytics copy",
 //! and #58): the archive job fetches each factory's `state/analytics.db`
-//! into `<archive>/analytics/pending/`, then posts the waiting files, oldest
-//! first, to the warehouse's `POST /v1/analytics/<project>` and deletes each
-//! one the warehouse answers 200 for.
+//! into `<archive>/analytics/copies/`. Industry sends them nowhere. A program
+//! that wants the numbers reads the files there, by the layout
+//! `docs/contract.md` gives, "The analytics copies": a name says the project
+//! and the time, a file has its name only once it is whole, and none is
+//! changed after.
 //!
 //! The fetch from the factory is in [`crate::archive`], beside the export it
-//! follows. This module owns the layout under `analytics/`, the post, and
-//! what `industry status` says of it. A warehouse that is down makes the copy
-//! late and never fails the job: the files wait for the next run.
-//!
-//! The key is `INDUSTRY_WAREHOUSE_ARCHIVE_KEY` from industry's secrets. It
-//! reaches `curl` on its standard input as a header, never on a command line
-//! or in a line this says (AGENTS.md rule 5).
+//! follows. This module owns the layout under `analytics/`, how long a copy is
+//! kept ([`past_bound`]), and what `industry status` says of them.
 
+use std::collections::BTreeMap;
 use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
+use chrono::{DateTime, Datelike};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::archive;
-use crate::create::Runner;
 
 /// The feature a factory's `tehas api --json` names when it has the command.
 pub use factory_api::ANALYTICS as FEATURE;
@@ -37,31 +34,26 @@ pub const SAYS_OFF: &str = "analytics is off";
 /// The exit tehas 1.x gives for missing or malformed settings, and for a
 /// feature switched off.
 pub const SETTINGS: i32 = 78;
-/// The secret the post sends, in industry's secrets' `industry.env`.
-pub const KEY_ENV: &str = settings::view::WAREHOUSE_ARCHIVE_KEY;
-/// A copy or a wait older than this is shown on `industry status`: the
-/// factory keeps ten days, so seven leaves time to act.
+/// A last copy older than this is shown on `industry status`.
 pub const STALE_AFTER: u64 = 7 * 24 * 60 * 60;
-/// The most of a warehouse's reason kept, the same bound
-/// [`crate::incus::factory::first_line`] keeps of a command's answer.
-pub const REASON_MAX: usize = 200;
-/// How long one post may take: a copy is at most 256 MB. It is curl's
-/// `--max-time`, and the runner waits [`POST_SLACK`] more, so curl ends the
-/// post and says why before the runner has to kill it.
-pub const POST_MAX_TIME: Duration = Duration::from_secs(600);
-/// What the runner waits past [`POST_MAX_TIME`].
-const POST_SLACK: Duration = Duration::from_secs(30);
+/// Every copy this young is kept. Of the older ones the last of each month is.
+pub const KEEP_ALL: u64 = 14 * 24 * 60 * 60;
 /// The mode of the analytics directories, as the history's.
 const DIR_MODE: u32 = 0o750;
+/// The mode of a copy: its folder's group reads it, and only industry writes.
+pub(crate) const COPY_MODE: u32 = 0o640;
+/// Where a copy waited for its post up to 2.3.
+const WAITED: &str = "pending";
 
 /// `<archive>/analytics`, where the state files are.
 pub fn analytics_dir(dir: &Path) -> PathBuf {
     dir.join("analytics")
 }
 
-/// `<archive>/analytics/pending`, where fetched copies wait for the warehouse.
-pub fn pending_dir(dir: &Path) -> PathBuf {
-    analytics_dir(dir).join("pending")
+/// `<archive>/analytics/copies`, where the copies are kept. Its path and the
+/// names in it are public: `docs/contract.md`, "The analytics copies".
+pub fn copies_dir(dir: &Path) -> PathBuf {
+    analytics_dir(dir).join("copies")
 }
 
 /// A name that is not a factory's keeps the project out of the path, as
@@ -83,31 +75,34 @@ fn state_name(project: &str) -> String {
     format!("{}.json", safe(project))
 }
 
-/// The name a copy fetched at `at` waits under: the time is ten digits, so
+/// The name of a copy fetched at `at`: the time is ten digits, so
 /// the names sort as the times do.
-pub fn pending_name(project: &str, at: u64) -> String {
+pub fn copy_name(project: &str, at: u64) -> String {
     format!("{}-{at:010}.db", safe(project))
 }
 
-/// The time of a waiting copy of `project` named `name`, or None for a file
-/// that is not one: another factory's, a partial copy, or a name a person
-/// left. Those are never posted and never deleted.
-pub fn pending_at(project: &str, name: &str) -> Option<u64> {
-    let digits = name
-        .strip_prefix(safe(project))?
-        .strip_prefix('-')?
-        .strip_suffix(".db")?;
-    if digits.len() != 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
+/// The project and the time in the name of a copy, or None for a name that
+/// [`copy_name`] does not make: a partial copy, or one a person left. The time
+/// is read from the end, since a project's name may hold dashes and digits.
+fn copy_of(name: &str) -> Option<(&str, u64)> {
+    let (project, digits) = name.strip_suffix(".db")?.rsplit_once('-')?;
+    let ten = digits.len() == 10 && digits.bytes().all(|b| b.is_ascii_digit());
+    (ten && settings::is_name(project)).then_some(())?;
+    Some((project, digits.parse().ok()?))
 }
 
-/// The waiting copies of `project`, oldest first, each a plain file. A
-/// directory not there yet holds none.
-pub fn pending(dir: &Path, project: &str) -> Result<Vec<(u64, PathBuf)>, String> {
-    let at = pending_dir(dir);
-    let entries = match std::fs::read_dir(&at) {
+/// The time of a copy of `project` named `name`, or None for a file that is
+/// not one, another factory's among them.
+pub fn copy_at(project: &str, name: &str) -> Option<u64> {
+    copy_of(name)
+        .filter(|(of, _)| *of == project)
+        .map(|(_, at)| at)
+}
+
+/// The names in the folder `at` that a copy has, each a plain file, sorted. A
+/// folder not there yet holds none.
+fn names_in(at: &Path) -> Result<Vec<String>, String> {
+    let entries = match std::fs::read_dir(at) {
         Ok(e) => e,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {e}", at.display())),
@@ -115,26 +110,155 @@ pub fn pending(dir: &Path, project: &str) -> Result<Vec<(u64, PathBuf)>, String>
     let mut out = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", at.display()))?;
-        let name = entry.file_name();
         let plain = entry
             .file_type()
             .map_err(|e| format!("{}: {e}", at.display()))?
             .is_file();
-        if plain && let Some(t) = name.to_str().and_then(|n| pending_at(project, n)) {
-            out.push((t, entry.path()));
+        if plain
+            && let Ok(name) = entry.file_name().into_string()
+            && copy_of(&name).is_some()
+        {
+            out.push(name);
         }
     }
     out.sort();
     Ok(out)
 }
 
-/// What the warehouse last refused of a factory's copies, and why.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Refusal {
-    /// The waiting file's name, under `pending/`.
-    pub file: String,
-    /// The warehouse's answer: its status and the first line of its reason.
-    pub reason: String,
+/// The copies of `project` in the folder `at`, oldest first.
+fn copies_in(at: &Path, project: &str) -> Result<Vec<(u64, PathBuf)>, String> {
+    let names = names_in(at)?;
+    let of = |n: &String| copy_at(project, n).map(|t| (t, at.join(n)));
+    Ok(names.iter().filter_map(of).collect())
+}
+
+/// The kept copies of `project`, oldest first.
+pub fn copies(dir: &Path, project: &str) -> Result<Vec<(u64, PathBuf)>, String> {
+    copies_in(&copies_dir(dir), project)
+}
+
+/// Where a copy of `project` fetched at `at` goes in the folder `kept`: the
+/// name of its time, or where that one is taken the name of the next second
+/// that is free, since no copy is written over.
+pub(crate) fn free_place(kept: &Path, project: &str, mut at: u64) -> PathBuf {
+    loop {
+        let to = kept.join(copy_name(project, at));
+        if std::fs::symlink_metadata(&to).is_err() {
+            return to;
+        }
+        at += 1;
+    }
+}
+
+/// Move what waited for a post in 2.3's `analytics/pending/` to the kept
+/// copies, and answer how many moved. None is dropped or written over
+/// ([`free_place`]); one that does not move is said, waits for the next run and
+/// holds up no other. What is no copy of `project` stays. The caller holds the
+/// project's archive lock.
+pub fn keep_waiting(
+    dir: &Path,
+    project: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<usize, String> {
+    let from = analytics_dir(dir).join(WAITED);
+    let waiting = copies_in(&from, project)?;
+    if waiting.is_empty() {
+        return Ok(0);
+    }
+    let kept = copies_dir(dir);
+    make_dir(&kept)?;
+    let mut moved = 0;
+    for (at, file) in waiting {
+        // A filesystem that takes no mode still keeps the copy.
+        let _ = archive::set_mode(&file, COPY_MODE);
+        match std::fs::rename(&file, free_place(&kept, project, at)) {
+            Ok(()) => moved += 1,
+            Err(e) => say(&format!(
+                "analytics: an earlier copy stays where it is: {}: {e}",
+                file.display()
+            )),
+        }
+    }
+    // Only an empty folder goes: another factory's copies may still wait.
+    let _ = std::fs::remove_dir(&from);
+    Ok(moved)
+}
+
+/// Says once, with the folder, how many copies wait in 2.3's
+/// `analytics/pending/` for a project that no factory of the settings is
+/// (`ours` takes those that are). No run moves them, so a person has to know.
+pub(crate) fn say_left_waiting(
+    dir: &Path,
+    ours: impl Fn(&str) -> bool,
+    say: &mut impl FnMut(&str),
+) {
+    let from = analytics_dir(dir).join(WAITED);
+    // A folder that cannot be read is said by the move ([`keep_waiting`]).
+    let names = names_in(&from).unwrap_or_default();
+    let left = |name: &&String| copy_of(name).is_some_and(|(project, _)| !ours(project));
+    let left = names.iter().filter(left).count();
+    if left > 0 {
+        say(&format!(
+            "analytics: copies of projects that are no longer in the settings stay in {}: {left}",
+            from.display()
+        ));
+    }
+}
+
+/// The names among `names` that are past the bound at `now`: a copy older than
+/// [`KEEP_ALL`] that is not the last one of its month (UTC). So the newest copy
+/// of each project is kept whatever its age, since it is the last of its month.
+/// A time still to come, after a clock that went back, is no age. A name that no
+/// copy has is never answered.
+pub fn past_bound<'a>(names: &[&'a str], now: u64) -> Vec<&'a str> {
+    let month = |at: u64| {
+        let day = DateTime::from_timestamp(i64::try_from(at).ok()?, 0)?;
+        Some((day.year(), day.month()))
+    };
+    let copies: Vec<(&str, &str, u64)> = names
+        .iter()
+        .filter_map(|name| copy_of(name).map(|(project, at)| (*name, project, at)))
+        .collect();
+    let mut last = BTreeMap::new();
+    for (_, project, at) in &copies {
+        let of = last.entry((*project, month(*at))).or_insert(*at);
+        *of = (*of).max(*at);
+    }
+    copies
+        .into_iter()
+        .filter(|(_, project, at)| {
+            now.saturating_sub(*at) > KEEP_ALL && last[&(*project, month(*at))] != *at
+        })
+        .map(|(name, ..)| name)
+        .collect()
+}
+
+/// Delete the kept copies that are past the bound ([`past_bound`]), of each
+/// project that `whose` takes. Never fails: what is not deleted is said, and the
+/// next run tries again.
+pub(crate) fn delete_past_bound(
+    dir: &Path,
+    now: u64,
+    whose: impl Fn(&str) -> bool,
+    say: &mut impl FnMut(&str),
+) {
+    let kept = copies_dir(dir);
+    let names = match names_in(&kept) {
+        Ok(names) => names,
+        Err(e) => return say(&format!("analytics: no old copy is deleted: {e}")),
+    };
+    let ours = |name: &&str| copy_of(name).is_some_and(|(project, _)| whose(project));
+    let names: Vec<&str> = names.iter().map(String::as_str).filter(ours).collect();
+    for name in past_bound(&names, now) {
+        match std::fs::remove_file(kept.join(name)) {
+            Ok(()) => say(&format!(
+                "analytics: deleted {name}: older than 14 days and not the last of its month"
+            )),
+            // Another factory's run deleted it: a project that is gone has none.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => say(&format!("analytics: {name} is not deleted: {e}")),
+        }
+    }
 }
 
 /// What the job keeps of one factory's copies and of its last good run.
@@ -143,9 +267,6 @@ pub struct State {
     /// When a copy last came off the factory.
     #[serde(default)]
     pub fetched: Option<u64>,
-    /// The last copy the warehouse refused. Shown only while that file waits.
-    #[serde(default)]
-    pub refused: Option<Refusal>,
     /// When the last run of the archive that did not fail began, None when an
     /// earlier release's was the last. `industry doctor` says it.
     #[serde(default)]
@@ -207,286 +328,65 @@ pub fn make_dir(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Where the copies go and the key they go with. Built only from
-/// `[warehouse]` and the secret, so a post never happens without both.
-pub struct Post<'a> {
-    /// `[warehouse] url`, with no trailing slash.
-    pub url: &'a str,
-    /// The archive key, never printed.
-    pub key: &'a str,
-}
-
-/// What the warehouse made of one post.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Answer {
-    /// 200: the copy is the warehouse's now.
-    Taken,
-    /// An answer that says the copy is wrong (422) or the request is (any
-    /// other 4xx): the file stays and the reason is kept.
-    Refused(String),
-    /// No answer, or one that says try later (5xx): the file waits.
-    Down(String),
-}
-
-/// The first line of a warehouse's reason, bounded, with no key in it: the
-/// warehouse never echoes one, and this does not trust that it never will.
-fn reason_of(body: &[u8], key: &str) -> String {
-    let line = crate::incus::factory::first_line(body);
-    let mut line: String = line.chars().take(REASON_MAX).collect();
-    if !key.is_empty() && line.contains(key) {
-        line = line.replace(key, "<key>");
-    }
-    line
-}
-
-/// What curl's output says: the body, then the status `-w` added on a line
-/// of its own.
-pub fn answer_of(stdout: &[u8], key: &str) -> Answer {
-    let text = stdout;
-    let split = text.iter().rposition(|&b| b == b'\n');
-    let (body, code) = match split {
-        Some(i) => (&text[..i], &text[i + 1..]),
-        None => (&text[..0], text),
-    };
-    let code = std::str::from_utf8(code)
-        .ok()
-        .and_then(|c| c.trim().parse::<u16>().ok());
-    let reason = reason_of(body, key);
-    let said = |code: u16| {
-        if reason.is_empty() {
-            format!("{code}")
-        } else {
-            format!("{code}: {reason}")
-        }
-    };
-    match code {
-        Some(200) => Answer::Taken,
-        Some(c @ 400..=499) => Answer::Refused(said(c)),
-        Some(c) => Answer::Down(said(c)),
-        None => Answer::Down("no status in curl's answer".to_owned()),
-    }
-}
-
-/// Post one file. The key is the header curl reads from its standard input
-/// (`-H @-`); the file is read by curl itself.
-fn post_one<R: Runner>(runner: &R, post: &Post<'_>, project: &str, file: &Path) -> Answer {
-    let url = format!("{}/v1/analytics/{}", post.url, safe(project));
-    let max_time = POST_MAX_TIME.as_secs().to_string();
-    let args: Vec<String> = [
-        "-sS",
-        "--max-time",
-        &max_time,
-        "-X",
-        "POST",
-        "-H",
-        "@-",
-        "-H",
-        "Content-Type: application/octet-stream",
-        "--data-binary",
-        &format!("@{}", file.display()),
-        "-w",
-        "\n%{http_code}",
-        &url,
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    let header = format!("Authorization: Bearer {}\n", post.key);
-    // Not `input`: a question is bounded to seconds, and a large copy over a
-    // slow link takes minutes.
-    match runner.input_within("curl", &args, header.as_bytes(), POST_MAX_TIME + POST_SLACK) {
-        Ok(out) if out.ok() => answer_of(&out.stdout, post.key),
-        Ok(out) => Answer::Down(format!(
-            "curl: {}",
-            out.failure().replace(post.key, "<key>")
-        )),
-        Err(e) => Answer::Down(format!("curl: {e}")),
-    }
-}
-
-/// Send `project`'s waiting copies to the warehouse, oldest first. Never
-/// fails: a copy the warehouse did not take waits for the next run, and what
-/// happened is said. Without a warehouse, the files wait and that is said.
-pub fn send<R: Runner>(
-    runner: &R,
-    dir: &Path,
-    project: &str,
-    post: Option<&Post<'_>>,
-    say: &mut impl FnMut(&str),
-) {
-    let waiting = match pending(dir, project) {
-        Ok(w) => w,
-        Err(e) => return say(&format!("analytics: {e}")),
-    };
-    if waiting.is_empty() {
-        return;
-    }
-    let Some(post) = post else {
-        return say(&format!(
-            "analytics: {} in {}; no [warehouse] takes them",
-            wait(waiting.len()),
-            pending_dir(dir).display()
-        ));
-    };
-    let mut refused = None;
-    let mut left = waiting.len();
-    for (_, file) in &waiting {
-        if runner.interrupted() {
-            say(&format!(
-                "analytics: interrupted; {} for the next run",
-                wait(left)
-            ));
-            break;
-        }
-        let name = file
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        match post_one(runner, post, project, file) {
-            Answer::Taken => {
-                if let Err(e) = std::fs::remove_file(file) {
-                    say(&format!(
-                        "analytics: the warehouse took {name}, and it stays: {}: {e}",
-                        file.display()
-                    ));
-                } else {
-                    left -= 1;
-                    say(&format!("analytics: the warehouse took {name}"));
-                }
-            }
-            Answer::Refused(reason) => {
-                say(&format!(
-                    "analytics: the warehouse refused {name}: {reason}"
-                ));
-                refused = Some(Refusal { file: name, reason });
-            }
-            Answer::Down(why) => {
-                say(&format!(
-                    "analytics: the warehouse did not take {name} ({why}); {} for the next run",
-                    wait(left)
-                ));
-                break;
-            }
-        }
-    }
-    if let Some(r) = refused {
-        let kept = read_state(dir, project).map(|mut s| {
-            s.refused = Some(r);
-            s
-        });
-        if let Err(e) = kept.and_then(|s| write_state(dir, project, &s)) {
-            say(&format!("analytics: {e}"));
-        }
-    }
-}
-
-/// "1 copy waits", "2 copies wait".
-fn wait(n: usize) -> String {
-    if n == 1 {
-        "1 copy waits".to_owned()
-    } else {
-        format!("{n} copies wait")
-    }
-}
-
 /// What `industry status` says of a factory's copies, or None when there is
-/// nothing to say. Pure: `fetched` and `refused` are the job's state,
-/// `waiting` the times of the files that wait, oldest first, and `warehouse`
-/// whether `[warehouse]` is set. A factory never copied says nothing: the job
-/// has not been run for it, or its tehas has no analytics.
-pub fn note(
-    fetched: Option<u64>,
-    refused: Option<&Refusal>,
-    waiting: &[(u64, String)],
-    warehouse: bool,
-    now: u64,
-) -> Option<String> {
-    let mut parts = Vec::new();
-    let days = |t: u64| now.saturating_sub(t) / (24 * 60 * 60);
-    if let Some(t) = fetched
-        && now.saturating_sub(t) > STALE_AFTER
-    {
-        parts.push(format!("last copied {} days ago", days(t)));
-    }
-    if !warehouse && !waiting.is_empty() {
-        parts.push(format!(
-            "{} in the archive; no [warehouse] takes them",
-            wait(waiting.len())
-        ));
-    } else if let Some((t, _)) = waiting.first()
-        && now.saturating_sub(*t) > STALE_AFTER
-    {
-        parts.push(format!(
-            "{} waited {} days for the warehouse",
-            if waiting.len() == 1 {
-                "a copy has".to_owned()
-            } else {
-                format!("{} copies have", waiting.len())
-            },
-            days(*t)
-        ));
-    }
-    if let Some(r) = refused
-        && waiting.iter().any(|(_, n)| *n == r.file)
-    {
-        parts.push(format!("the warehouse refused {}: {}", r.file, r.reason));
-    }
-    (!parts.is_empty()).then(|| format!("analytics: {}", parts.join("; ")))
+/// nothing to say. A factory never copied says nothing: the job has not been
+/// run for it, or its tehas has no analytics.
+pub fn note(fetched: Option<u64>, now: u64) -> Option<String> {
+    let age = now.saturating_sub(fetched?);
+    (age > STALE_AFTER).then(|| format!("analytics: last copied {} days ago", age / (24 * 60 * 60)))
 }
 
-/// [`note`] for `project`, read from the archive `dir`. A state or a
-/// directory that cannot be read is said, not hidden.
-pub fn read_note(dir: &Path, project: &str, warehouse: bool, now: u64) -> Option<String> {
-    let state = match read_state(dir, project) {
-        Ok(s) => s,
-        Err(e) => return Some(format!("analytics: {e}")),
-    };
-    let waiting = match pending(dir, project) {
-        Ok(w) => w,
-        Err(e) => return Some(format!("analytics: {e}")),
-    };
-    let waiting: Vec<(u64, String)> = waiting
-        .into_iter()
-        .map(|(t, p)| {
-            let name = p
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            (t, name)
-        })
-        .collect();
-    note(
-        state.fetched,
-        state.refused.as_ref(),
-        &waiting,
-        warehouse,
-        now,
-    )
+/// [`note`] for `project`, read from the archive `dir`. A state that cannot
+/// be read is said, not hidden.
+pub fn read_note(dir: &Path, project: &str, now: u64) -> Option<String> {
+    match read_state(dir, project) {
+        Ok(state) => note(state.fetched, now),
+        Err(e) => Some(format!("analytics: {e}")),
+    }
 }
 
-/// The archive key from `<secrets>/industry.env`, read only when
-/// `[warehouse]` is set. A file anyone else can read, or no key in it, stops
-/// the job before it touches a machine (AGENTS.md rule 2). The error names
-/// the variable, never its value.
-pub fn key(secrets: Option<&Path>) -> Result<String, String> {
-    use std::os::unix::fs::MetadataExt;
-    let secrets =
-        secrets.ok_or_else(|| format!("[warehouse] is set: {KEY_ENV} needs --secrets"))?;
-    let path = secrets.join(crate::create::SHARED);
-    let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if crate::create::readable_by_others(meta.permissions().mode(), meta.gid()) {
-        return Err(format!(
-            "{}: readable by others; chmod 600 it",
-            path.display()
-        ));
-    }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    settings::envfile::checked(&path.display().to_string(), &text)?;
-    match settings::envfile::parse(&text).remove(KEY_ENV) {
-        Some(k) if !k.is_empty() && k.bytes().all(|b| b.is_ascii_graphic()) => Ok(k),
-        Some(_) => Err(format!("{}: {KEY_ENV} is not a key", path.display())),
-        None => Err(format!(
-            "[warehouse] is set and {} has no {KEY_ENV}",
-            path.display()
-        )),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A copy that cannot be deleted is said and stays, and a folder that cannot
+    /// be read loses none. Root may do both, so there is nothing to show as root.
+    #[test]
+    fn a_deletion_that_fails_is_said() {
+        let d = testing::TestDir::new("industry-copies");
+        let kept = copies_dir(d.path());
+        make_dir(&kept).unwrap();
+        let old = [1_788_220_800, 1_788_220_801].map(|at| copy_name("acme", at));
+        for name in &old {
+            std::fs::write(kept.join(name), "x").unwrap();
+        }
+        let run = |mode| {
+            std::fs::set_permissions(&kept, Permissions::from_mode(mode)).unwrap();
+            let root = std::fs::write(kept.join("probe"), "x").is_ok() && mode == 0o500;
+            let mut said = Vec::new();
+            if !root {
+                delete_past_bound(d.path(), 1_792_800_000, |_| true, &mut |l: &str| {
+                    said.push(l.to_owned());
+                });
+            }
+            std::fs::set_permissions(&kept, Permissions::from_mode(DIR_MODE)).unwrap();
+            (!root).then_some(said)
+        };
+        let Some(closed) = run(0o500) else {
+            return eprintln!("run as root: nothing to show");
+        };
+        let blind = run(0o300).unwrap();
+        let first = format!("analytics: {} is not deleted: ", old[0]);
+        assert!(
+            closed.len() == 1 && closed[0].starts_with(&first),
+            "{closed:?}"
+        );
+        assert!(
+            blind.len() == 1 && blind[0].starts_with("analytics: no old copy is deleted: "),
+            "{blind:?}"
+        );
+        assert!(old.iter().all(|name| kept.join(name).exists()));
+        assert_eq!(run(DIR_MODE).unwrap().len(), 1);
+        assert!(!kept.join(&old[0]).exists() && kept.join(&old[1]).exists());
     }
 }

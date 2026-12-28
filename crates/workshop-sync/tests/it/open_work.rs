@@ -2282,7 +2282,6 @@ fn every_label_a_press_writes_is_a_mark() {
         Action::Top,
         Action::Retry,
         Action::Plan,
-        Action::Refine,
         Action::Reply {
             text: "words".into(),
         },

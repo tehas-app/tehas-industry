@@ -1273,7 +1273,7 @@ async fn a_waiting_part_cannot_be_started() {
     }
     assert_eq!(action(&v, "hold")["enabled"], true);
     assert_eq!(action(&v, "top")["enabled"], true);
-    for kind in ["start", "plan", "refine", "retry"] {
+    for kind in ["start", "plan", "retry"] {
         let (status, why) = s.act(&s.jules, MANAGED, 425, json!({"kind": kind})).await;
         assert_eq!(status, 409, "{kind}");
         assert!(why["title"].as_str().unwrap().contains("#423"), "{why}");
@@ -1289,6 +1289,31 @@ async fn a_waiting_part_cannot_be_started() {
     assert!(first["waits"].is_null());
     let second = s.view(&s.jules, MANAGED, 424).await;
     assert!(second["waits"].is_null(), "{second}");
+}
+
+/// Refine was removed: the press is told so and what to ask for instead, in
+/// any state of the ticket, and nothing is written.
+#[tokio::test]
+async fn a_refine_press_is_refused_with_what_to_ask_instead() {
+    let s = server().await;
+    let bodies = [
+        json!({"kind": "refine"}),
+        json!({"kind": "refine", "question": 7}),
+        json!({"kind": "refine", "by": "jules"}),
+    ];
+    for labels in [&[][..], &["tehas:ready"], &["needs-human-attention"]] {
+        s.fake.set_labels(398, labels);
+        for body in &bodies {
+            let (status, why) = s.act(&s.jules, MANAGED, 398, body.clone()).await;
+            assert_eq!(status, 400, "{labels:?} {body}: {why}");
+            assert_eq!(why["title"], ticket_chat::REFINE_REMOVED, "{body}");
+        }
+    }
+    let says = ticket_chat::REFINE_REMOVED;
+    assert!(says.contains("removed") && says.contains("blueprint"));
+    assert!(s.fake.writes().is_empty());
+    assert_eq!(s.store.pending(MANAGED, 398).unwrap(), None);
+    assert_eq!(s.store.cut(MANAGED, 398, who("jules")).unwrap(), None);
 }
 
 #[tokio::test]

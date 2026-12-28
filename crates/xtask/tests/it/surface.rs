@@ -4,7 +4,8 @@
 //! which names, by hand, each 2.0 name 2.1 removes and the issue that
 //! removes it, or in `api/surface-2.3-departures.txt`, which names each
 //! name of 2.2's list 2.3 removes (#3127), and every name of that list is
-//! in the code or there; no departure is in the code; and the list of the line this
+//! in the code or there; a name that stands without effect until 3.0 has
+//! its line in `api/frozen-2.x.txt` and stays on the list; no departure is in the code; and the list of the line this
 //! tree is on, `api/surface-2.3.txt` here, is what `cargo xtask surface`
 //! writes. The test also fails when a name on
 //! the surface is also in `retired.names`, and when an entry of the
@@ -14,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use xtask::surface::{
-    FILE_2_1, FILE_2_2, FILE_2_3, NOT_PUBLIC, Surface, Why, file, generate, glob, names,
-    released_minor, text, usage_commands,
+    FILE_2_1, FILE_2_2, FILE_2_3, FROZEN_2_X, NOT_PUBLIC, Surface, Why, file, frozen, generate,
+    glob, names, released_minor, text, usage_commands, with_frozen,
 };
 use xtask::{root, sha256_hex};
 
@@ -128,7 +129,8 @@ fn no_public_name_is_gone() {
     assert!(
         gone.is_empty(),
         "public names of 2.0 gone from the code, a breaking change:\n{}\n\
-         A released name leaves only in the next major release, or by its \
+         A name whose code goes stands without effect until 3.0, by its line in \
+         {FROZEN_2_X}. It leaves only in the next major release, or by its \
          line in {DEPARTURES_2_3} with the issue that removes it, as \
          docs/contract.md says; such a removal runs cargo xtask surface and \
          adds the name to retired.names",
@@ -179,6 +181,44 @@ fn each_departure_is_a_released_name() {
             stray.is_empty(),
             "names in {file} that {list} does not hold: {stray:?}"
         );
+    }
+}
+
+/// The names 2.4 leaves without effect, each on 2.3's list and each with
+/// words that say so. A line taken out makes the name one that is gone.
+#[test]
+fn each_name_without_effect_is_a_released_name_with_its_words() {
+    let held = names(&read(FILE_2_3));
+    let without = frozen(&read(FROZEN_2_X)).unwrap();
+    for (name, words) in &without {
+        assert!(held.contains(name), "{FROZEN_2_X}: {name} was never public");
+        assert!(
+            words.contains("from 2.") && words.ends_with("the name goes in 3.0"),
+            "{FROZEN_2_X}: {name} says not since when and until when: {words:?}"
+        );
+    }
+    let gone: Vec<&String> = held.difference(&found().names).collect();
+    assert!(
+        gone.is_empty(),
+        "names of {FILE_2_3} that neither the code nor {FROZEN_2_X} has: {gone:?}"
+    );
+}
+
+/// The form of the file of names without effect: no words, a name twice and
+/// a name the code still has are refused.
+#[test]
+fn a_name_without_effect_needs_its_words_and_leaves_the_code() {
+    let mut all: BTreeSet<String> = ["command industry x".to_owned()].into();
+    with_frozen(&mut all, "# words\n\nflag industry x --y\tdoes nothing\n").unwrap();
+    assert!(all.contains("flag industry x --y"));
+    for bad in [
+        "flag industry x --z\n",
+        "flag industry x --z\t\n",
+        "\tdoes nothing\n",
+        "flag industry x --z\ta\nflag industry x --z\tb\n",
+        "command industry x\tdoes nothing\n",
+    ] {
+        assert!(with_frozen(&mut all, bad).is_err(), "{bad:?} taken");
     }
 }
 

@@ -552,18 +552,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fleet"
-version = "0.1.0"
-dependencies = [
- "argv-owners",
- "provision",
- "ring",
- "serde_json",
- "settings",
- "testing",
-]
-
-[[package]]
 name = "fluent-uri"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -901,7 +889,6 @@ dependencies = [
  "base64",
  "chrono",
  "factory-api",
- "fleet",
  "futures-util",
  "gate-client",
  "gateway",

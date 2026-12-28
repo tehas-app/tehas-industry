@@ -457,8 +457,8 @@ pub trait Runner {
         ))
     }
     /// `input`, waiting up to `bound` rather than the bound on a question:
-    /// for a command that carries a large file, such as a post to the
-    /// warehouse. A fake that has no clock keeps `input`.
+    /// for a command that carries a large file. A fake that has no clock keeps
+    /// `input`.
     fn input_within(
         &self,
         program: &str,
