@@ -519,12 +519,6 @@ fn put_aside(user: &str, folder: &str) -> String {
 const WHICH_START: &str = "on the first run no chat starts until a run goes through; on a later \
      one the chats that could start still do";
 
-/// `why` the run stopped after the factories' sockets and before the workshop's
-/// stop, with what it means for the chats.
-pub(super) fn before_the_stop(why: &str) -> String {
-    format!("{why}; {WHICH_START}")
-}
-
 /// `why` the run stopped, with what it means and what to do where a factory
 /// did not get its part. The file is a person's to put
 /// aside, since its holds go with it.

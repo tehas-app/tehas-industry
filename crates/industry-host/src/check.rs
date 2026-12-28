@@ -7,8 +7,8 @@
 //! `doctor` asks whether systemd gives each service its secrets.
 
 use service_containers::workshop::{
-    NobodyAnswers, PastProxy, SERVED_BY, ServedBy, annexes_led_past, annexes_unheard,
-    came_past_the_proxy, nobody_answers, sockets_not_open,
+    NobodyAnswers, PastProxy, annexes_led_past, annexes_unheard, came_past_the_proxy,
+    nobody_answers, sockets_not_open,
 };
 use settings::bridge::ANNEXES_PORT;
 use std::collections::BTreeSet;
@@ -756,7 +756,7 @@ pub fn run<R: HostRunner>(
     s: &Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
-    check(r, l, s, (SERVED_BY, LastRun::Said), say)
+    check(r, l, s, LastRun::Said, say)
 }
 
 /// The check `doctor` runs: as `run`, and millwright's last run, a secret not
@@ -770,24 +770,12 @@ pub fn doctor<R: HostRunner>(
     s: &Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
-    doctor_served_by(SERVED_BY, r, l, s, say)
-}
-
-/// [`doctor`], where `by` has the people's address: a test asks for both.
-#[doc(hidden)]
-pub fn doctor_served_by<R: HostRunner>(
-    by: ServedBy,
-    r: &R,
-    l: &Layout,
-    s: &Settings,
-    say: &mut impl FnMut(&str),
-) -> Result<(), Vec<String>> {
     extra_milestones(r, s, say);
     doubts(r, l, s, say);
     unnamed_pairs(l, s, say);
     let shared = service_containers::public_text_notes(r, s);
     shared.iter().for_each(|n| say(n));
-    check(r, l, s, (by, LastRun::Fails), say)
+    check(r, l, s, LastRun::Fails, say)
 }
 
 /// Says each line of the host's secrets that may be a value with no name, by
@@ -840,10 +828,7 @@ pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&st
 fn in_words<R: Runner>(r: &R, why: NobodyAnswers) -> String {
     let to_start = match why {
         NobodyAnswers::Program(words) => return words,
-        NobodyAnswers::CreateStarts => "sudo industry workshop create".to_owned(),
-        NobodyAnswers::SystemdStarts => {
-            super::upgrade::in_container_as(r, "systemctl start industry-workshop.service")
-        }
+        NobodyAnswers::CreateStarts => "sudo industry workshop create",
     };
     format!(
         "nobody answers people: the workshop does not run (its log: journalctl -u \
@@ -858,13 +843,9 @@ fn in_words<R: Runner>(r: &R, why: NobodyAnswers) -> String {
 /// bridge's address, and the Interface's program believes it from the settings'
 /// one alone.
 fn proxy_elsewhere(
-    by: ServedBy,
     have: Result<Option<Bridge>, String>,
     want: Result<Ipv4Addr, String>,
 ) -> Option<String> {
-    if by == ServedBy::Workshop {
-        return None;
-    }
     let at = match (have, want) {
         (Ok(Some(Bridge::At(have, _))), Ok(want)) if have == want => return None,
         (Ok(Some(have)), Ok(want)) => format!("{BRIDGE} is at {have}, the settings want {want}"),
@@ -913,7 +894,7 @@ fn check<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
-    (by, last): (ServedBy, LastRun),
+    last: LastRun,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
@@ -980,11 +961,11 @@ fn check<R: HostRunner>(
         let want = settings::bridge::bridge(s).map(|(at, _)| at);
         // An upgrade makes the word right after its check, by itself.
         let asks = matches!(last, LastRun::Fails);
-        let mut proxy: Vec<String> = proxy_elsewhere(by, have, want).into_iter().collect();
+        let mut proxy: Vec<String> = proxy_elsewhere(have, want).into_iter().collect();
         if asks {
             proxy.extend(service_containers::names::word_off(r, l, s));
             proxy.extend(annex_key(r, l, s));
-            proxy.extend(past_the_proxy(&came_past_the_proxy(r, by), names.is_some()));
+            proxy.extend(past_the_proxy(&came_past_the_proxy(r), names.is_some()));
         }
         proxy
     });
@@ -994,14 +975,7 @@ fn check<R: HostRunner>(
     }
     proxy.iter().for_each(|line| say(line));
     let amiss = s.workshop.as_ref().and_then(|chat| {
-        if service_containers::workshop::people_wait(r) {
-            Some(
-                "people's requests wait: an industry workshop create has not started the \
-                 workshop at their address yet. If none runs now, run it again: sudo industry \
-                 workshop create"
-                    .to_owned(),
-            )
-        } else if let Some(why) = nobody_answers(r, by, chat.listen.port()) {
+        if let Some(why) = nobody_answers(r, chat.listen.port()) {
             Some(in_words(r, why))
         } else if annexes_led_past(r, l) {
             Some(format!(
@@ -1042,12 +1016,11 @@ mod tests {
 
     use super::*;
 
-    /// A bridge that is not where the settings want it is said where the
-    /// program has the people's address, and only there.
+    /// A bridge that is not where the settings want it is said.
     #[test]
     fn a_proxy_at_another_address_is_said() {
         let want = Ipv4Addr::new(192, 0, 2, 1);
-        let said = |have| proxy_elsewhere(ServedBy::Program, have, Ok(want));
+        let said = |have| proxy_elsewhere(have, Ok(want));
         assert_eq!(said(Ok(Some(Bridge::At(want, 24)))), None);
         let moved = || Ok(Some(Bridge::At(Ipv4Addr::new(192, 0, 2, 9), 24)));
         for (have, words) in [
@@ -1060,9 +1033,8 @@ mod tests {
             assert!(line.contains(words), "{line}");
             assert!(line.contains("count as one"), "{line}");
         }
-        let unset = proxy_elsewhere(ServedBy::Program, moved(), Err("no [gateway]".to_owned()));
+        let unset = proxy_elsewhere(moved(), Err("no [gateway]".to_owned()));
         assert!(unset.unwrap().starts_with("no [gateway]. "));
-        assert_eq!(proxy_elsewhere(ServedBy::Workshop, moved(), Ok(want)), None);
     }
 
     /// It blames no proxy of the operator's own, which it cannot know, and on a

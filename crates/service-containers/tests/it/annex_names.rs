@@ -9,7 +9,7 @@ use crate::workshop::{KEPT, has_all_of_now, line_of};
 use provision::layout::{Layout, Loaded};
 use provision::{Nic, Presence, Service, Target};
 use service_containers::names::{Annex, Split, caddyfile_of, caddyfile_split, caddyfile_with};
-use service_containers::workshop::{SERVED_BY, ServedBy, Stop};
+use service_containers::workshop::Stop;
 use settings::Settings;
 use settings::bridge::{CALLER_HEADER, CALLER_WORD, PREFIX, bridge, obeya_address};
 use settings::view::{ObeyaNames, Sites};
@@ -689,8 +689,7 @@ fn the_names_go_by_who_has_the_address_in_this_release() {
     let hands_over = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
     f.seed(Service::Workshop, hands_over, "[Service]\n");
     let (site, _) = written(&f, &l, &d);
-    let own_port = site.contains("port 811\n");
-    assert_eq!(own_port, SERVED_BY == ServedBy::Program, "{site}");
+    assert!(site.contains("port 811\n"), "{site}");
 }
 
 /// The first annex the settings register, and the last one they take out:

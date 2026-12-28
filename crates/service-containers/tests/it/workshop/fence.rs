@@ -203,8 +203,7 @@ fn the_annexes_port_is_open_to_all_but_the_fenced() {
     }
     let w = full_world();
     let f = made_anew(&w);
-    let on = service_containers::workshop::ServedBy::Program;
-    crate::program::run_served_by(on, &f, &w).unwrap();
+    crate::program::run_on(&f, &w).unwrap();
     let text = f.input_of(FENCE).unwrap();
     assert!(!text.contains("811"), "the fence names the port: {text}");
     // The kernel's `reject` is a module, as above.

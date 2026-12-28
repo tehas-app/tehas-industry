@@ -4,9 +4,9 @@
 //! factories' sessions for the queue, and the port of the annexes and the
 //! senders (tehas-app/tehas-interface#116).
 //!
-//! The queue's sockets are always made. The rest is made only where
-//! [`SERVED_BY`] says [`ServedBy::Program`]: else `workshop create` makes none
-//! of it and takes away what it finds.
+//! `workshop create` makes all of it, in every container. The program takes the
+//! address from [`PEOPLE_UNIT`] from v2.3.0-alpha.10 of tehas-app/tehas-interface
+//! on, so `Cargo.toml` pins none before it.
 
 use std::net::SocketAddr;
 
@@ -22,20 +22,6 @@ use provision::create::{Runner, Step, run_steps};
 use provision::{Ended, MachineState as _, Machines, Presence, STEP_BOUND, Target};
 use settings::bridge::ANNEXES_PORT;
 
-/// Who answers people at `[workshop] listen`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ServedBy {
-    Workshop,
-    /// The Interface's program, handed what it needs by [`program_units`].
-    Program,
-}
-
-/// Who does in this release. No setting and no flag says it otherwise. The
-/// program takes the address from [`PEOPLE_UNIT`] from v2.3.0-alpha.10 of
-/// tehas-app/tehas-interface on, so this and the tag that `Cargo.toml` pins
-/// change together.
-pub const SERVED_BY: ServedBy = ServedBy::Program;
-
 /// The program, and the user it runs as and the workshop answers.
 pub const PROGRAM: &str = "industry-interface";
 pub const PROGRAM_USER: &str = "interface";
@@ -48,7 +34,7 @@ const WORKSHOP_UNIT: &str = "industry-workshop.service";
 /// The drop-in that hands the workshop the program's socket and the annexes'
 /// port. It is written last and goes first: wherever a run is cut off, a
 /// workshop that starts has all it names, and the queue's sockets of
-/// [`MILLS_HAND_OVER`], or answers people itself.
+/// [`MILLS_HAND_OVER`], or ends with 78 and answers nobody.
 const HANDS_OVER: &str = "industry-workshop.service.d/interface.conf";
 
 /// The drop-in that hands the workshop the queue's sockets.
@@ -56,8 +42,7 @@ const MILLS_HAND_OVER: &str = "industry-workshop.service.d/mills.conf";
 
 /// The files, under [`UNITS`], by which the program has the people's address, in
 /// the order in which they are taken away: none names one that went before it.
-/// They are written in the other order, after those of [`MILLS`]. A `create` that
-/// leaves the address with the workshop takes these away, and no other.
+/// They are written in the other order, after those of [`MILLS`].
 const SWITCH: [(&str, &str); 6] = [
     (
         HANDS_OVER,
@@ -164,9 +149,9 @@ fn all_files() -> Vec<&'static str> {
 }
 
 /// The files as they are written: those of the queue's sockets, and of the
-/// program where people are answered `at` an address by it.
-pub(super) fn puts(at: Option<SocketAddr>, mills: &[Mill]) -> impl Iterator<Item = Put> {
-    let files = at.map_or_else(|| mill_units(mills), |listen| program_units(listen, mills));
+/// program, which answers people at `listen`.
+pub(super) fn puts(listen: SocketAddr, mills: &[Mill]) -> impl Iterator<Item = Put> {
+    let files = program_units(listen, mills);
     files.into_iter().rev().map(|(name, text)| Put {
         path: format!("{UNITS}/{name}"),
         owner: "root".to_owned(),
@@ -175,16 +160,16 @@ pub(super) fn puts(at: Option<SocketAddr>, mills: &[Mill]) -> impl Iterator<Item
     })
 }
 
-/// The folder of the workshop's drop-ins, whoever has the people's address.
+/// The folder of the workshop's drop-ins.
 pub(super) fn dropins() -> Built<Step> {
     super::dir_of("root", &format!("{UNITS}/{WORKSHOP_UNIT}.d"), "0755")
 }
 
 /// The workshop is handed its sockets by a start: systemd opens none for a
 /// service that runs.
-pub(super) fn stop_to_hand_over() -> Built<Step> {
+fn stop_to_hand_over() -> Built<Step> {
     exec(
-        STOP_TO_HAND_OVER,
+        "stop the workshop to hand it its sockets",
         &argv_owners::systemd_argv("stop", &[], WORKSHOP_UNIT),
     )
 }
@@ -328,27 +313,14 @@ pub const LET_GO_SH: &str = "set -eu; cd -- \"$1\"; s=industry-interface.socket;
      if [ ! -e \"$s\" ] || grep -qxF -- \"ListenStream=$2\" \"$s\"; then exit 0; fi; \
      systemctl stop \"$s\"; systemctl stop industry-interface.service";
 
-/// The first step of a run at which nobody answers people for a while.
-const STOP_TO_HAND_OVER: &str = "stop the workshop to hand it its sockets";
-
-/// `steps` in two: those with the workshop as it was, and those from
-/// [`STOP_TO_HAND_OVER`] on.
-pub(super) fn at_the_stop(mut steps: Vec<Step>) -> (Vec<Step>, Vec<Step>) {
-    let at = steps.iter().position(|step| step.what == STOP_TO_HAND_OVER);
-    let after = steps.split_off(at.unwrap_or(steps.len()));
-    (steps, after)
-}
-
-/// What a run says before it writes the names by which the program gets the
-/// address of a workshop that still answers people.
+/// What a run says that finds Caddy with the names by which the program has the
+/// address, and the workshop without its sockets, and down.
 pub(super) const TURNS: &str = "Caddy changes before the workshop does: until the workshop has \
     started again, annexes and senders get no answer, everyone shares the sign-ins of one address, \
     and where the answer names and [workshop] url have different suffixes the pages under names \
     read 404";
 
-/// The same where a run before this one ended past Caddy's change and the
-/// workshop runs on: with the names of now they have their answers again, until
-/// this run says [`TURNS`].
+/// The same where the workshop runs on, one of a release before this.
 pub(super) const TURNED: &str = "a run before this one ended between Caddy and the workshop: \
     until Caddy has started again, annexes and senders get no answer, everyone shares the \
     sign-ins of one address, and where the answer names and [workshop] url have different \
@@ -367,10 +339,6 @@ pub(super) fn before_the_restart(listen: SocketAddr, last: &[&Put]) -> Built<Vec
         super::put(found.ok_or_else(|| format!("no text for {name}"))?)
     };
     Ok(vec![
-        exec(
-            "have the program's unit run the program",
-            &["rm", "-f", "--", &format!("{RUN_UNITS}/{WAITS_FILE}")],
-        )?,
         stop_to_hand_over()?,
         exec(
             "let go of an address people are no longer answered at",
@@ -386,8 +354,7 @@ pub(super) fn before_the_restart(listen: SocketAddr, last: &[&Put]) -> Built<Vec
             "hold the people's address",
             &argv_owners::systemd_argv("start", &[], PEOPLE_UNIT),
         )?,
-        // One that runs was started by a request that waits, or sleeps since
-        // a way back that ended early. Never a stop: a request that waits
+        // One that runs was started by a request that waits. Never a stop: a request that waits
         // would start it again, in the middle.
         exec(
             "have a unit that runs already run this release's program",
@@ -520,10 +487,10 @@ pub struct PastProxy {
     pub unread: bool,
 }
 
-/// Those lines, where `by` has the people's address. Nothing where the
-/// container does not run, which is another line's to say.
-pub fn came_past_the_proxy<R: Runner>(r: &R, by: ServedBy) -> PastProxy {
-    if by == ServedBy::Workshop || !crate::workshop_runs(r) {
+/// Those lines. Nothing where the container does not run, which is another
+/// line's to say.
+pub fn came_past_the_proxy<R: Runner>(r: &R) -> PastProxy {
+    if !crate::workshop_runs(r) {
         return PastProxy::default();
     }
     let said = root(&["sh", "-c", PAST_PROXY_SH, "past-proxy"])
@@ -597,31 +564,24 @@ pub(super) fn answers(port: u16) -> Built<Step> {
 /// Why nobody answers people.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NobodyAnswers {
-    /// The workshop does not run, and `workshop create` starts it: a run ended
-    /// on the way, or the workshop is handed its sockets.
+    /// The workshop does not run, and `workshop create` starts it. One that is
+    /// not handed its sockets ends with 78 each time systemd starts it.
     CreateStarts,
-    /// The workshop does not run, and all is applied, so `create` leaves it as
-    /// it is: systemd starts it.
-    SystemdStarts,
     /// The program does not answer, in words for a person: it may end over and
     /// over and be started again each time, and its unit never counts as failed.
     Program(String),
 }
 
-/// Why nobody answers people now, where `by` has their address, on `port`. None
+/// Why nobody answers people now, on `port`. None
 /// where somebody does, where there is no container that runs, or where nobody
 /// can tell. The program is asked only where the workshop is handed its sockets.
-pub fn nobody_answers<R: Runner>(r: &R, by: ServedBy, port: u16) -> Option<NobodyAnswers> {
+pub fn nobody_answers<R: Runner>(r: &R, port: u16) -> Option<NobodyAnswers> {
     let ask = |args: &[&str]| {
         let ask = root(args).ok()?;
         r.machines().exec(&Target::Service(ON), &ask).ok()
     };
     if workshop_is_down(r) {
-        let applied = ask(&["test", "-e", APPLIED])?.ended.ok();
-        return Some(match by {
-            ServedBy::Workshop if applied => NobodyAnswers::SystemdStarts,
-            _ => NobodyAnswers::CreateStarts,
-        });
+        return Some(NobodyAnswers::CreateStarts);
     }
     let handed = ask(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")])?;
     if !handed.ended.ok() {
@@ -638,16 +598,10 @@ pub fn nobody_answers<R: Runner>(r: &R, by: ServedBy, port: u16) -> Option<Nobod
     })
 }
 
-/// The drop-in that has the program's unit run [`WAITS`] and not the program,
-/// under `/run`, so that no boot keeps it.
+/// A drop-in under `/run` that had the program's unit sleep in the program's place.
+/// Nothing writes it. The way back takes it away where it is left.
 const WAITS_FILE: &str = "industry-interface.service.d/zzzz-waits.conf";
 const RUN_UNITS: &str = "/run/systemd/system";
-const WAITS: &str = "[Service]\\nExecStart=\\nExecStart=/usr/bin/sleep infinity\\n";
-
-/// The files that hold the people's address while [`program_waits_sh`] stands.
-fn holds_the_address(name: &str) -> bool {
-    name == PEOPLE_UNIT || name == PROGRAM_UNIT || name.starts_with("industry-interface.service.d/")
-}
 
 /// In systemd's folder `$1`, with the program at `$2`, the applied mark at `$3`
 /// systemd's folder under /run `$4` and the adapter hosts' folder `$5`: forgets
@@ -681,52 +635,16 @@ pub fn program_down_sh() -> String {
     take_away_sh(&files, "", &units, &files, &also)
 }
 
-/// [`program_down_sh`] for a `create` of this release that leaves the address
-/// with the workshop: the files of [`SWITCH`] alone, so the queue's sockets stay
-/// and are no reason to do anything.
-pub fn switch_down_sh() -> String {
-    let files = switch_files();
-    let units = [
-        PEOPLE_UNIT,
-        PROGRAM_UNIT,
-        WORKSHOP_UNIT,
-        HANDED[0],
-        HANDED[2],
-    ];
-    take_away_sh(&files, "", &units, &files, &takes_the_waits())
-}
-
 fn switch_files() -> Vec<&'static str> {
     SWITCH.iter().map(|(name, _)| *name).collect()
 }
 
-/// The part of both scripts that takes [`WAITS_FILE`] away.
+/// The part of the way back that takes [`WAITS_FILE`] away.
 fn takes_the_waits() -> String {
     format!(
         "rm -f -- \"$4/{WAITS_FILE}\"; d=$(dirname -- \"$4/{WAITS_FILE}\"); \
          if [ -d \"$d\" ]; then rmdir --ignore-fail-on-non-empty -- \"$d\"; fi; "
     )
-}
-
-/// [`switch_down_sh`] on the way to a workshop that answers people itself,
-/// while the people's address stays held until right before it starts: the
-/// program's unit runs `sleep` in the program's place. That holds the socket
-/// and takes no request, so requests wait, and systemd, which starts a unit
-/// for a request only while it does not run, starts nothing for them.
-pub fn program_waits_sh() -> String {
-    let units = [WORKSHOP_UNIT, HANDED[0], HANDED[2]];
-    let all = switch_files();
-    let files: Vec<&str> = all
-        .iter()
-        .copied()
-        .filter(|name| !holds_the_address(name))
-        .collect();
-    let before = format!(
-        "d=$(dirname -- \"$4/{WAITS_FILE}\"); mkdir -p -- \"$d\"; \
-         printf '{WAITS}' >\"$4/{WAITS_FILE}\"; systemctl --quiet daemon-reload; \
-         systemctl restart {PROGRAM_UNIT}; "
-    );
-    take_away_sh(&all, &before, &units, &files, "")
 }
 
 /// The script that stops `units` and takes `files` and the program away, where
@@ -763,34 +681,26 @@ pub fn program_down_command() -> String {
     )
 }
 
-/// What a `create` that leaves the people's address with the workshop finds of
-/// the program in the container, taken away ([`switch_down_sh`]). The user stays:
-/// it has no shell and owns nothing. So does [`LIMIT_FILE`], which says what the
-/// kernel does by itself. The workshop is left stopped when anything was
-/// there, so its start has to follow.
-pub(super) fn switch_down() -> Built<Step> {
-    taken_away(TAKES_IT_AWAY, &switch_down_sh(), "take-down")
-}
-
-/// What the steps that take the program away say.
-const TAKES_IT_AWAY: &str = "take away what hands the people's address to the Interface's program";
-
-fn taken_away(what: &str, script: &str, name: &str) -> Built<Step> {
-    let program = format!("/usr/local/bin/{PROGRAM}");
-    machine::in_root(
-        what,
-        ON,
-        &[
-            "sh", "-c", script, name, UNITS, &program, APPLIED, RUN_UNITS, TEHAS_HOME,
-        ],
-    )
-}
-
 /// The way back ([`program_down_sh`]) on a container that is there and may be
 /// stopped: it starts first, since it would come up with the program in it later.
 pub fn program_out() -> Built<Vec<Step>> {
     let mut steps = machine::started_steps(ON, "start the workshop's container")?;
-    steps.push(taken_away(TAKES_IT_AWAY, &program_down_sh(), "take-down")?);
+    let program = format!("/usr/local/bin/{PROGRAM}");
+    steps.push(machine::in_root(
+        "take away what hands the people's address to the Interface's program",
+        ON,
+        &[
+            "sh",
+            "-c",
+            &program_down_sh(),
+            "take-down",
+            UNITS,
+            &program,
+            APPLIED,
+            RUN_UNITS,
+            TEHAS_HOME,
+        ],
+    )?);
     Ok(steps)
 }
 
@@ -828,80 +738,6 @@ pub fn say_holds<R: Runner>(
     Ok(())
 }
 
-/// In systemd's folder `$1`, with the program at `$2`: whether nothing is there
-/// that [`switch_down_sh`] takes away.
-pub fn program_is_out_sh() -> String {
-    format!(
-        "cd -- \"$1\" || exit 1; for f in {} \"$2\"; do \
-         if [ -e \"$f\" ] || [ -L \"$f\" ]; then exit 1; fi; done",
-        switch_files().join(" ")
-    )
-}
-
-/// What [`clear`] found and did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Cleared {
-    /// The run stopped the workshop, or was about to: something of the program
-    /// was there, or the run writes what the workshop starts with.
-    pub stopped: bool,
-    /// The people's address is still held, for [`switch_down`] to let go of
-    /// right before the workshop starts.
-    pub held: bool,
-}
-
-/// Whether there is a container that may hold the program.
-pub(super) fn is_there<R: Runner>(r: &R) -> Result<bool, Stop> {
-    super::has_container(r).map_err(|e| {
-        Stop::Failed(format!(
-            "cannot tell whether the workshop's container is there: {e}"
-        ))
-    })
-}
-
-/// The program taken out of the container that [`is_there`], before `workshop
-/// create` writes the proxy's names. A run that ends after
-/// this is put right by the next: the applied mark is gone, so that one starts
-/// the workshop.
-/// Where systemd holds the people's address, it goes on holding it
-/// ([`program_waits_sh`]).
-pub(super) fn clear<R: Runner>(
-    r: &R,
-    cleared: &mut Cleared,
-    say: &mut impl FnMut(&str),
-) -> Result<(), Stop> {
-    machine::started_steps(ON, "start it")
-        .and_then(|steps| run_steps(r, &steps, say))
-        .map_err(Stop::Failed)?;
-    let program = format!("/usr/local/bin/{PROGRAM}");
-    let ask = root(&["sh", "-c", &program_is_out_sh(), "is-out", UNITS, &program])
-        .map_err(Stop::Failed)?;
-    let out = r.machines().exec(&Target::Service(ON), &ask);
-    if out.is_ok_and(|out| out.ended.ok()) {
-        return Ok(());
-    }
-    cleared.stopped = true;
-    cleared.held = root(&argv_owners::systemd_argv(
-        "is-active",
-        &["--quiet"],
-        PEOPLE_UNIT,
-    ))
-    .is_ok_and(|ask| {
-        r.machines()
-            .exec(&Target::Service(ON), &ask)
-            .is_ok_and(|out| out.ended.ok())
-    });
-    let out = match cleared.held {
-        false => switch_down(),
-        true => taken_away(
-            "stop the Interface's program, and let people's requests wait for the workshop",
-            &program_waits_sh(),
-            "wait",
-        ),
-    };
-    out.and_then(|step| run_steps(r, &[step], say))
-        .map_err(Stop::Failed)
-}
-
 /// Whether the workshop is handed its sockets, so that the program has the
 /// people's address. An error where its container does not say so.
 pub(super) fn is_handed<R: Runner>(r: &R) -> Built<bool> {
@@ -922,28 +758,17 @@ fn has_unit<R: Runner>(r: &R, name: &str) -> Built<bool> {
     }
 }
 
-/// Who has the people's address on this host now, where `by` has it once
-/// `workshop create` went through: the names are written for that one. Where
-/// the container cannot say it, Caddy's file does.
-pub(crate) fn served_now<R: Runner>(
-    by: ServedBy,
-    r: &R,
-    l: &provision::layout::Layout,
-) -> ServedBy {
-    if by == ServedBy::Workshop {
-        return by;
-    }
+/// Whether the workshop on this host has its sockets now, by which `init` and an
+/// annex's apply write the names: until `workshop create` hands them over nobody
+/// hears the annexes' port. Where the container cannot say it, Caddy's file does.
+pub(crate) fn handed_now<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool {
     let at = format!("{UNITS}/{HANDS_OVER}");
     let gone = super::has_container(r).is_ok_and(|there| !there);
-    let handed = !gone
+    !gone
         && match machine::read(r, ON, &at) {
             Ok(file) => file.is_some(),
             Err(_) => leads_to_the_port(l),
-        };
-    match handed {
-        true => ServedBy::Program,
-        false => ServedBy::Workshop,
-    }
+        }
 }
 
 /// Whether Caddy's file sends the annexes and the senders to [`ANNEXES_PORT`].
@@ -1008,8 +833,8 @@ fn annexes_and_senders(s: &settings::Settings) -> Vec<String> {
         .collect()
 }
 
-/// What a host without names of industry's is told where the program has the
-/// people's address: its own proxy has to know the annexes' port.
+/// What a host without names of industry's is told: its own proxy has to know the
+/// annexes' port.
 pub(super) fn own_proxy(s: &settings::Settings, names: bool) -> Option<String> {
     let who = annexes_and_senders(s);
     (!names && !who.is_empty()).then(|| {
@@ -1023,15 +848,12 @@ pub(super) fn own_proxy(s: &settings::Settings, names: bool) -> Option<String> {
     })
 }
 
-/// Why nobody would reach the annexes and the senders of `s`, where the
-/// Interface's program has the people's address, as `by` says. They have a
-/// port of their own then, where the workshop answers Caddy, whose calls come
+/// Why nobody would reach the annexes and the senders of `s`. They have a
+/// port of their own, where the workshop answers Caddy, whose calls come
 /// from the bridge's address, and nobody else. None where there is a bridge or
-/// nobody to come, and where the workshop has the people's address, which
-/// answers them too.
-pub fn annexes_unreached(by: ServedBy, s: &settings::Settings) -> Option<String> {
+/// nobody to come.
+pub fn annexes_unreached(s: &settings::Settings) -> Option<String> {
     let why = match settings::bridge::bridge(s) {
-        _ if by == ServedBy::Workshop => return None,
         Ok((at, _)) if at.is_loopback() || at.is_unspecified() => {
             format!("[gateway] listen {at} is no address of a bridge")
         }
@@ -1044,18 +866,6 @@ pub fn annexes_unreached(by: ServedBy, s: &settings::Settings) -> Option<String>
             "industry.toml: nobody would reach {}: the workshop answers them from the bridge's address alone: {why}",
             who.join(", ")
         )
-    })
-}
-
-/// Whether people's requests wait in the workshop's container for nobody: a
-/// `workshop create` that brought the workshop back to their address ended on
-/// the way ([`program_waits_sh`]). A boot forgets it, and starts the workshop
-/// at their address, since nothing asks for the people's socket any more.
-pub fn people_wait<R: Runner>(r: &R) -> bool {
-    root(&["test", "-e", &format!("{RUN_UNITS}/{WAITS_FILE}")]).is_ok_and(|ask| {
-        r.machines()
-            .exec(&Target::Service(ON), &ask)
-            .is_ok_and(|out| out.ended.ok())
     })
 }
 

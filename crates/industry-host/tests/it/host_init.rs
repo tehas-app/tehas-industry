@@ -3114,14 +3114,13 @@ fn the_doctor_does_not_say_the_proxys_word() {
     assert!(!h.calls.borrow().iter().any(|c| c.contains(&word)));
 }
 
-/// The doctor says where Caddy and the workshop have two words, with the
-/// workshop or the program at the people's address, and what the program had of
-/// requests past the proxy where that has it. It fails for none of these. A
+/// The doctor says where Caddy and the workshop have two words, and what the
+/// program had of requests past the proxy. It fails for none of these. A
 /// container that does not run is asked neither, and the check that `init` and
 /// an upgrade end with says neither: the upgrade makes the word after it.
 #[test]
 fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
-    use service_containers::workshop::{PAST_PROXY_SH, ServedBy};
+    use service_containers::workshop::PAST_PROXY_SH;
 
     let (_r, l, h) = ready();
     let mut a = answers();
@@ -3165,9 +3164,9 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
         ]
         .map(|words| said.iter().any(|x| x.contains(words)))
     };
-    let asked = |by| {
+    let asked = || {
         let mut said = Vec::new();
-        let done = industry_host::doctor_served_by(by, &h, &l, &s, &mut |x: &str| {
+        let done = doctor(&h, &l, &s, &mut |x: &str| {
             said.push(x.to_owned());
         });
         let failed = done.err().unwrap_or_default();
@@ -3176,10 +3175,9 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
     };
     let one = "a request came past industry's proxy, from another address";
     log(0, one);
-    assert_eq!(asked(ServedBy::Program), [true, true, false]);
+    assert_eq!(asked(), [true, true, false]);
     log(1, one);
-    assert_eq!(asked(ServedBy::Program), [true, true, true]);
-    assert_eq!(asked(ServedBy::Workshop), [true, false, false]);
+    assert_eq!(asked(), [true, true, true]);
     let mut said = Vec::new();
     let _ = doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
     assert!(kinds(&said)[0], "{said:#?}");
@@ -3187,7 +3185,7 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
     let _ = check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
     assert_eq!(kinds(&said), [false; 3], "{said:#?}");
     h.port().machine(&workshop, Presence::Stopped);
-    assert_eq!(asked(ServedBy::Program), [false; 3], "it does not run");
+    assert_eq!(asked(), [false; 3], "it does not run");
 }
 
 /// On a host with names and no [workshop] what an upgrade runs writes Caddy's

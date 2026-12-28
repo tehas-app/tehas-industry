@@ -50,7 +50,6 @@ pub use bootstrap::{
     programs_of as bootstrap_programs, remote_preseed,
 };
 #[doc(hidden)]
-pub use check::doctor_served_by;
 pub use check::{doctor, extra_milestones, fits, run as check_run, sizes, workshop_held};
 pub use front::{Pin, dir, install, install_from, parse, pinned, refused};
 pub use handed::Before as KeysBefore;
