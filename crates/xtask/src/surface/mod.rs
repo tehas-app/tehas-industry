@@ -39,6 +39,7 @@ mod usage;
 // `commands`, the step that reads the usage texts.
 pub use code::{Code, Function, fill};
 pub use factory_api::{MODULES, lines};
+pub use interface::checkout;
 pub use routes::routes;
 pub use usage::commands as usage_commands;
 
