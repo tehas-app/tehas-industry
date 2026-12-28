@@ -3938,6 +3938,111 @@ async fn a_close_cut_after_its_note_is_finished_by_the_next_close() {
     assert!(!ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
 }
 
+/// A close is its note, the close, and then each label it takes off. Ended after
+/// any of these writes it leaves no open ticket without its labels, says what was
+/// done, and the next close finishes it with no second note. So does one whose
+/// answer was lost, though the write was made.
+#[tokio::test]
+async fn a_close_that_ends_after_any_write_is_told_and_finished() {
+    let labels = queue::ticket::CLOSE_REMOVES;
+    let marks: Vec<_> = labels.iter().map(|l| queue::ticket::mark_of(l)).collect();
+    let close = json!({"kind": "close", "reason": "not_planned", "note": "Not this year."});
+    for (writes, lands) in (0..6).flat_map(|n| [(n, false), (n, true)]) {
+        let at = format!("after {writes}, lands {lands}");
+        let s = server().await;
+        s.fake.put(issue(398, &labels, Vec::new()));
+        let why = match lands {
+            true => tehas_ports::Outcome::Unread(tehas_ports::Unread::Malformed),
+            false => tehas_ports::Outcome::Unavailable {
+                why: tehas_ports::Passing::Unreachable,
+                sent: tehas_ports::Sent::No,
+            },
+        };
+        s.fake
+            .site
+            .stop(crate::ports_forward::Stop { writes, why, lands });
+        let (status, body) = s.act(&s.jules, MANAGED, 398, close.clone()).await;
+        assert_eq!(status, 502, "{at}: {body}");
+        let said = body["title"].as_str().unwrap();
+        let open = ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398));
+        let on = marks_of(&s, 398);
+        let made = writes + usize::from(lands);
+        assert_eq!(open, made < 2, "{at}");
+        if made <= 2 {
+            assert!(marks.iter().all(|m| on.contains(m)), "{at}: {on:?}");
+        }
+        if writes >= 2 {
+            assert!(said.starts_with("#398 is closed, but"), "{at}: {said}");
+            for (i, label) in labels.iter().enumerate() {
+                assert_eq!(
+                    said.contains(label),
+                    i + 2 >= writes,
+                    "{at}: {label}: {said}"
+                );
+            }
+        } else {
+            assert!(!said.contains("is closed"), "{at}: {said}");
+        }
+
+        let (status, body) = s.act(&s.jules, MANAGED, 398, close.clone()).await;
+        assert_eq!(status, 200, "{at}: {body}");
+        assert!(
+            !ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)),
+            "{at}"
+        );
+        let on = marks_of(&s, 398);
+        assert!(!marks.iter().any(|m| on.contains(m)), "{at}: {on:?}");
+        assert_eq!(s.fake.writes().len(), 1, "{at}: one note");
+        assert_eq!(
+            s.store.cut(MANAGED, 398, who("jules")).unwrap(),
+            None,
+            "{at}"
+        );
+    }
+}
+
+/// A ticket that was closed with labels left on it, and that somebody opened again,
+/// is closed anew by the next close: the labels alone would leave it open.
+#[tokio::test]
+async fn a_ticket_opened_again_with_labels_left_is_closed_anew() {
+    let s = server().await;
+    let labels = queue::ticket::CLOSE_REMOVES;
+    s.fake.put(issue(398, &labels, Vec::new()));
+    let why = tehas_ports::Outcome::Unread(tehas_ports::Unread::Malformed);
+    let lands = false;
+    s.fake.site.stop(crate::ports_forward::Stop {
+        writes: 3,
+        why,
+        lands,
+    });
+    let close = json!({"kind": "close", "reason": "completed"});
+    let (status, body) = s.act(&s.jules, MANAGED, 398, close.clone()).await;
+    assert_eq!(status, 502, "{body}");
+    assert!(
+        body["title"]
+            .as_str()
+            .unwrap()
+            .contains("within 30 minutes"),
+        "{body}"
+    );
+    assert!(s.store.cut(MANAGED, 398, who("jules")).unwrap().is_some());
+    assert!(!ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
+    ports_fake::open_again(s.fake.world(), &issue(398, &labels, Vec::new()), 9398);
+    assert!(ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
+    let notes = s.fake.writes().len();
+    let (status, body) = s.act(&s.jules, MANAGED, 398, close).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
+    assert_eq!(s.fake.writes().len(), notes + 1, "a note of its own");
+    let on = marks_of(&s, 398);
+    assert!(
+        !labels
+            .iter()
+            .any(|l| on.contains(&queue::ticket::mark_of(l))),
+        "{on:?}"
+    );
+}
+
 /// A press GitHub did not say had posted its note is settled by a read: a
 /// note of the person's with the same text and markers since the press is
 /// the press's, and is not posted again; none found, the press is posted

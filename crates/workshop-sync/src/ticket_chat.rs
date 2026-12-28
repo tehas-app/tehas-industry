@@ -290,6 +290,11 @@ impl Cut {
         step
     }
 
+    /// Whether the ticket was closed and only its marks are left to take off.
+    pub fn closed_with_marks_left(&self) -> bool {
+        matches!(self.action, Action::Close { .. }) && self.undone.close.is_none()
+    }
+
     /// Whether the cut is too old to finish: past [`PENDING_STALE`], the
     /// ticket may have moved on, and a press is decided afresh.
     pub fn stale(&self, now: i64) -> bool {

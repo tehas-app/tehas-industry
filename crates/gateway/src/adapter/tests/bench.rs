@@ -630,6 +630,140 @@ async fn a_persons_press_is_written_as_them() {
     );
 }
 
+/// A step as the ports take it, by the words `queue` decided it in.
+fn port_step(step: &queue::ticket::Step) -> tehas_ports::Step {
+    let marks = |labels: &[&str]| labels.iter().map(|l| queue::ticket::mark_of(l)).collect();
+    tehas_ports::Step {
+        note: Some(step.comment.clone()).filter(|c| !c.is_empty()),
+        markers: step.markers.clone(),
+        unmark: marks(&step.remove),
+        mark: marks(&step.add),
+        close: step.close.map(|_| tehas_ports::CloseReason::NotPlanned),
+    }
+}
+
+/// A person's close, in the two steps the ticket page sends: the pinned program
+/// makes each write of both, the close before any label goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_close_is_made_whole() {
+    use queue::ticket::{Action, Reason, Ticket, act};
+    let close = Action::Close {
+        reason: Reason::NotPlanned,
+        of: None,
+        note: Some("Not this year.".to_owned()),
+    };
+    let step = act(&Ticket::Queued, &close, "acme-dev").unwrap();
+    let (first, after) = step.close_first();
+    let bench = Bench::of(Place::Workshop, FACTORY).await;
+    for (what, step) in [
+        ("the close", port_step(&first)),
+        ("its labels", port_step(&after)),
+    ] {
+        let asked = step.clone();
+        let (applied, _) = bench
+            .pass(what, move |h| {
+                Ok(h.ticket_writes(&person())?.apply(&ticket(7), &asked))
+            })
+            .await;
+        assert_eq!(applied.stopped, None, "{what}: {:?}", applied.done);
+        assert!(!applied.done.is_empty(), "{what}");
+    }
+    let got = bench.provider.got.lock().unwrap();
+    let sent: Vec<String> = got
+        .iter()
+        .filter(|g| !as_app(g) && g.method != "GET")
+        .map(|g| {
+            let (_, below) = g.target.split_once("/issues/7").expect("the ticket's own");
+            format!("{} {below}", g.method)
+        })
+        .collect();
+    let mut want = vec!["POST /comments".to_owned(), "PATCH ".to_owned()];
+    let labels = queue::ticket::CLOSE_REMOVES.iter();
+    want.extend(labels.map(|l| format!("DELETE /labels/{}", l.replace(':', "%3A"))));
+    assert_eq!(sent, want);
+}
+
+/// The pinned program refuses a step of more writes than its own table names, and
+/// sends nothing of it. So no press on a ticket is one, whatever the ticket's state.
+#[test]
+fn no_press_asks_more_writes_than_one_step_takes() {
+    use queue::ticket::{Action, Hold, Reason, Ticket, act};
+    let table = program::program().with_file_name("adapter/dist/routes.json");
+    let table = std::fs::read_to_string(table).expect("the program's table");
+    let table: serde_json::Value = serde_json::from_str(&table).expect("the table reads");
+    let most = table["methods"]["ticket-writes.apply"]["writes"].as_u64();
+    let most = usize::try_from(most.expect("the bound of a step")).unwrap();
+    let held = |waited_on| {
+        Ticket::Held(Hold {
+            by: "acme-dev".to_owned(),
+            reason: "not yet".to_owned(),
+            waited_on,
+        })
+    };
+    let states = [
+        Ticket::Queued,
+        Ticket::Running,
+        Ticket::Planning,
+        Ticket::Refreshing,
+        held(vec![]),
+        held(vec![1, 2]),
+        Ticket::Waits(vec![1, 2]),
+        Ticket::Blocked,
+        Ticket::Question,
+        Ticket::Phase("audit-review".to_owned()),
+        Ticket::NeedsPerson,
+        Ticket::InReview,
+        Ticket::Done,
+        Ticket::NotReady,
+    ];
+    let mut presses = vec![
+        Action::Start,
+        Action::Release,
+        Action::Top,
+        Action::Retry,
+        Action::Plan,
+        Action::Refine,
+    ];
+    let words = || "Some words.".to_owned();
+    presses.extend([
+        Action::Hold { reason: words() },
+        Action::Answer { choice: words() },
+        Action::Reply { text: words() },
+        Action::Log { text: words() },
+    ]);
+    presses.extend(Reason::ALL.map(|reason| Action::Close {
+        reason,
+        of: (reason == Reason::Duplicate).then_some(3),
+        note: Some(words()),
+    }));
+    let writes = |step: &queue::ticket::Step| {
+        let noted = !step.comment.is_empty() || !step.markers.is_empty();
+        usize::from(noted) + step.remove.len() + step.add.len() + usize::from(step.close.is_some())
+    };
+    let mut made = std::collections::BTreeSet::new();
+    for press in &presses {
+        for state in &states {
+            let Ok(step) = act(state, press, "acme-dev") else {
+                continue;
+            };
+            let steps = match step.close {
+                Some(_) => {
+                    let (first, after) = step.close_first();
+                    vec![first, after]
+                }
+                None => vec![step],
+            };
+            for step in steps {
+                let asked = writes(&step);
+                assert!(asked <= most, "{press:?} on {state:?}: {asked} of {most}");
+            }
+            made.insert(format!("{press:?}"));
+        }
+    }
+    // Only an answer writes nothing on the tracker.
+    assert_eq!(made.len(), presses.len() - 1, "{made:?}");
+}
+
 /// The mark of a problem filed on Obeya: the workshop's row sets the
 /// project's own label as the App, since the host lets no person set one
 /// (tehas-app/tehas-industry#3115).
