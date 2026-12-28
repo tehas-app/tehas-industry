@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use factory_read::{PORT, Record, RecordError, Road, Writing};
 use files::{Held, Lock, Locked};
 use provision::create::{MachineAct, Runner, Step, run_steps};
-use provision::layout::Layout;
+use provision::layout::{Layout, READ_FORWARD, read_forward_unit};
 use provision::{GuestPath, HostPath, Machines, Service, Target};
 use settings::Settings;
 
@@ -135,11 +135,8 @@ fn begin(l: &Layout, now: DateTime<Utc>) -> Result<(), String> {
 /// The record is written before the name: cut off between, the next run finds a
 /// sound record and adds the name. The other way round it would be taken for
 /// lost.
-pub fn first_records<'a>(
-    l: &Layout,
-    factories: impl IntoIterator<Item = &'a str>,
-    now: DateTime<Utc>,
-) -> Vec<String> {
+pub fn first_records<'a>(l: &Layout, factories: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let now = Utc::now();
     let known = begin(l, now).and_then(|()| known(l));
     let known = match known {
         Ok(known) => known.unwrap_or_default(),
@@ -186,16 +183,49 @@ pub(crate) fn way_in<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let names = s.factories.keys().map(String::as_str);
-    for why in first_records(l, names, Utc::now()) {
+    for why in first_records(l, names) {
         say(&why);
     }
     let on = Target::Service(Service::Workshop);
-    provision::address::hold(r, &on, bridge)?;
+    let workshop = provision::address::hold(r, &on, bridge)?;
+    forwarder(r, l, bridge, workshop, say)?;
     let from = HostPath::new(&l.read_records()).map_err(|e| e.to_string())?;
     let at = GuestPath::new(SHOWN).map_err(|e| e.to_string())?;
     let show = MachineAct::Show { from, at };
     let what = "show the container how each factory is read";
     run_steps(r, &[Step::machine(what, on.name(), show)], say)
+}
+
+/// The forwarder's unit, for the container at `workshop`. It is written and not
+/// started: a person's first yes does that. Where a factory is in its list it was
+/// started by one, and it is started again: its program may be another now, and
+/// systemd may not have read what a run that was cut off wrote. The readers
+/// connect anew.
+fn forwarder<R: Runner>(
+    r: &R,
+    l: &Layout,
+    bridge: Ipv4Addr,
+    workshop: Ipv4Addr,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let unit = l.units().join(READ_FORWARD);
+    let changed = crate::names::put(&unit, &read_forward_unit(l, bridge, workshop))?;
+    let list = fs::read(l.read_factories()).unwrap_or_default();
+    let mut steps = Vec::new();
+    if changed || !list.is_empty() {
+        let words = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
+        steps.push(host("systemd: read the units", &words));
+    }
+    if !list.is_empty() {
+        let words = argv_owners::systemd_argv("try-restart", &[], READ_FORWARD);
+        steps.push(host("restart the way to the read ports", &words));
+    }
+    run_steps(r, &steps, say)
+}
+
+fn host(what: &str, words: &[&'static str]) -> Step {
+    let args = words[1..].iter().map(|w| (*w).to_owned()).collect();
+    Step::new(what, words[0], args)
 }
 
 /// The one factory for which the list is not what its record says.

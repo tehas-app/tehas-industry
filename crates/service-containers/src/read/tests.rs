@@ -21,7 +21,7 @@ fn host() -> (TestDir, Layout) {
 }
 
 fn first(l: &Layout, names: &[&str]) -> Vec<String> {
-    first_records(l, names.iter().copied(), now())
+    first_records(l, names.iter().copied())
 }
 
 fn road(l: &Layout, name: &str) -> Result<Road, RecordError> {

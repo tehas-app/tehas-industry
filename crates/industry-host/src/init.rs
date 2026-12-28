@@ -236,6 +236,13 @@ pub fn units_only<R: HostRunner>(
     let loaded = settings_phase::load(l, &dir).map_err(Stop::Settings)?;
     let millwright = millwright_factories(&loaded.settings);
     let listed = release::host_programs().map_err(Stop::Failed)?;
+    // Each factory that never had one gets a record of how it is read, which is
+    // as before. This is what an upgrade runs of this release first. What goes
+    // wrong stops the reads of that factory, and not its units.
+    let names = loaded.settings.factories.keys().map(String::as_str);
+    for why in service_containers::read::first_records(l, names) {
+        say(&why);
+    }
     // The mark of a run that ended early: systemd may not have read its units.
     let mark = Mark::new(l);
     let stood = mark.now();
