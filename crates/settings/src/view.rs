@@ -25,7 +25,7 @@ mod upstream;
 mod upstream_tests;
 mod workshop;
 
-pub use archive::{Section as ArchiveSection, WAREHOUSE_ARCHIVE_KEY, Warehouse};
+pub use archive::Section as ArchiveSection;
 pub use disk::{Line, Section as DiskSection};
 pub use fleet::{Fleet, Industry};
 pub use listener::{

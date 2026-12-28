@@ -2629,7 +2629,6 @@ impl Dirs {
         settings.notes = Vec::new();
         settings.github = Some(settings::AdapterApp { app_id: 1 });
         settings.archive = None;
-        settings.warehouse = None;
         settings.disk = Default::default();
         settings.developers = Default::default();
         settings.skills = Default::default();
@@ -5526,7 +5525,7 @@ async fn the_clock_s_time_names_the_analytics_copy_and_is_kept_as_its_fetch() {
     assert_eq!(wrote.load(Ordering::SeqCst), 1, "one run writes the copy");
     assert_eq!(reads.len(), 1, "{reads:#?}");
     let at = u64::try_from(NOW).unwrap();
-    let copies: Vec<u64> = provision::pending(&dir, "a")
+    let copies: Vec<u64> = provision::copies(&dir, "a")
         .unwrap()
         .into_iter()
         .map(|(at, _)| at)
@@ -5566,43 +5565,33 @@ async fn the_clock_is_not_read_without_an_archive_job() {
 
 #[tokio::test]
 async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain() {
-    for warehouse in [false, true] {
-        let mut d = Dirs::release("v2.31.0");
-        let f = upgradable("v2.30.0", "v2.31.0");
-        archived(&mut d, &f);
-        if warehouse {
-            with_warehouse(&mut d);
-        }
-        user_says(&f, "tehas export --json", 1, "", "export: disk full");
-        let (r, _) = run_upgrade(&f, &d).await;
-        let (code, e) = outcome(r);
-        assert_eq!(code, 1, "{e}");
-        assert!(e.starts_with("the archive before the upgrade: "), "{e}");
-        assert!(
-            e.contains("disk full") && e.contains("stays drained"),
-            "{e}"
-        );
-        // Settings with [warehouse] and no [archive] do not load.
-        let out = match warehouse {
-            true => "take [archive] and [warehouse] out of industry.toml, both",
-            false => "take [archive] out of industry.toml, and put it back",
-        };
-        assert!(e.contains(out), "{e}");
-        assert!(e.contains("no factory of this host is archived"), "{e}");
-        assert_eq!(e.contains("[warehouse]"), warehouse, "{e}");
-        let calls = f.calls();
-        assert!(
-            !calls
-                .iter()
-                .any(|c| c.contains(&update_head()) || c.starts_with("port push")),
-            "the factory is not touched after a failed archive: {calls:#?}"
-        );
-        assert!(!f.ran("tehas@a limit clear"));
-        assert!(
-            f.port()
-                .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
-        );
-    }
+    let mut d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    archived(&mut d, &f);
+    user_says(&f, "tehas export --json", 1, "", "export: disk full");
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.starts_with("the archive before the upgrade: "), "{e}");
+    assert!(
+        e.contains("disk full") && e.contains("stays drained"),
+        "{e}"
+    );
+    let out = "take [archive] out of industry.toml, and put it back";
+    assert!(e.contains(out), "{e}");
+    assert!(e.contains("no factory of this host is archived"), "{e}");
+    let calls = f.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains(&update_head()) || c.starts_with("port push")),
+        "the factory is not touched after a failed archive: {calls:#?}"
+    );
+    assert!(!f.ran("tehas@a limit clear"));
+    assert!(
+        f.port()
+            .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
+    );
 }
 
 #[tokio::test]
@@ -5622,51 +5611,6 @@ async fn a_fetch_of_the_analytics_that_fails_stops_the_upgrade() {
     assert_eq!(code, 1, "{e}");
     assert!(e.starts_with("the archive before the upgrade: "), "{e}");
     assert!(!f.calls().iter().any(|c| c.contains(&update_head())));
-}
-
-/// Settings with `[warehouse]`, and its key.
-fn with_warehouse(d: &mut Dirs) {
-    d.settings.warehouse = Some(settings::view::Warehouse {
-        url: "http://192.0.2.1:7480".to_owned(),
-    });
-    let env = d.secrets.join("industry.env");
-    std::fs::write(&env, "INDUSTRY_WAREHOUSE_ARCHIVE_KEY=k\n").unwrap();
-    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
-}
-
-#[tokio::test]
-async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
-    let mut d = Dirs::release("v2.31.0");
-    let f = upgradable("v2.30.0", "v2.31.0");
-    let dir = archived(&mut d, &f);
-    with_warehouse(&mut d);
-    // A copy an earlier run left: this fake gives no standard input, so its
-    // post does not reach the warehouse.
-    let pending = provision::pending_dir(&dir);
-    std::fs::create_dir_all(&pending).unwrap();
-    let copy = pending.join(provision::pending_name("a", 1_792_000_000));
-    std::fs::write(&copy, b"SQLite format 3\0").unwrap();
-    let (r, said) = run_upgrade(&f, &d).await;
-    r.unwrap();
-    assert!(copy.is_file(), "the copy waits for the next run");
-    assert!(said.iter().any(|l| l.contains("did not take")), "{said:?}");
-    assert!(f.calls().iter().any(|c| c.contains(&update_cmd("v2.31.0"))));
-}
-
-#[tokio::test]
-async fn a_warehouse_with_no_key_stops_the_upgrade_before_anything() {
-    let mut d = Dirs::release("v2.31.0");
-    let f = upgradable("v2.30.0", "v2.31.0");
-    archived(&mut d, &f);
-    d.settings.warehouse = Some(settings::view::Warehouse {
-        url: "http://192.0.2.1:7480".to_owned(),
-    });
-    let (r, _) = run_tag(&f, &d, "v2.31.1").await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 78, "{e}");
-    assert!(e.contains("industry.env"), "{e}");
-    assert_eq!(f.calls(), Vec::<String>::new());
-    assert_eq!(d.factory(), factory_toml("v2.31.0"), "nothing is written");
 }
 
 #[tokio::test]

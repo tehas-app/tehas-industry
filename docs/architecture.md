@@ -185,7 +185,7 @@ or the wrong one.
 | vipune | its CLI, `{results}` JSON and `version --json`, held to the vendored versions.env pin | none in industry since the wizard went in 2.1 (#2745); wizard/src/memory.rs before |
 | minisign | trusted comments `tehas <tag> <file>`, `industry <tag> <file>` (the old package and the install), `tehas-industry <tag> <file>` (the new package, whose shape the rule of the tag names) | xtask, provision/src/create.rs (industry's before I7 step 12), provision/src/layout/release.rs (`verify_industry` and `verify_signed`, the check of industry's and an annex's; industry host/release.rs's before I7 step 13; industry-host/src/release.rs since step 15 keeps industry's key and `verify`), release.yml |
 | tehas-obeya | `/annex/obeya/*` routes it calls with the annex key in `x-industry-annex-key` (`/obeya/*` and `x-industry-obeya` until 2.1, #2263), its bridge fragment, its config.json and `serve` argv, from the release `industry annex apply` runs | workshop web.rs and web/obeya.rs, fragment.rs, service-containers obeya.rs (industry's before I7 step 13), deploy/obeya |
-| tehas-yokoten (the archive's reader, once "warehouse") | `[warehouse] url`, `POST /v1/analytics/<project>`, INDUSTRY_WAREHOUSE_ARCHIVE_KEY | provision/src/analytics.rs:200-262 (industry's before I7 step 12) |
+| tehas-yokoten (the archive's reader, once "warehouse") | none since 2.4: it reads `analytics/copies/` in the archive; up to 2.3 `[warehouse] url`, `POST /v1/analytics/<project>` | provision/src/analytics.rs owns the layout |
 | tehas-om | its outbox drafts, the `om` labels and marker, the gateway route and keys | industry/src/om.rs (building), gateway |
 | the end-to-end repository | builds factory-api at a release tag | factory-api's public items |
 | millwright memory, tickets index (internal stores read across crates) | table names, the memory.db path | mcp, workshop activity.rs, skills scripts |
@@ -224,7 +224,6 @@ or the wrong one.
 | `host::prompt::Prompt` (industry) | asking a person on the terminal | Terminal, Never | common Script | ours |
 | `host::github_setup::Clock` (industry) | time and sleep for a poll | RealClock | a test clock | ours |
 | `om::Tracker` (industry) | find, open, raise a field report | `OnPorts`, tehas's ports (`Tickets::find_marked`, `search`, `TicketWrites::file`, `note`, `mark`) since I4 slice 21 | a unit-test Record | ours |
-| warehouse (no trait) | post analytics copies | Runner("curl") | archive test Runner | the supplier's; named outcomes Taken, Refused, Down |
 | journal (no trait) | host journal lines | Runner("logger") | journal test Runner | the supplier's |
 | `tick::Ledger` (industry-loop, since IND-G10 S1) | what the budgets are read from: the gateway's month totals, as one typed answer (`Totals::{Known, Unreadable}`), keeping the loop's own copy of the gaps waiting (`Saved::gaps`, #2211) | `usage_db::UsageDb` (rusqlite, `usage.db` beside the records file, its rotated files and the gateway's `live.json`) | loop tests' `FakeLedger`; the budget tests also drive the real one | ours: `usage::Spending` |
 | `usage_db::Store` (industry, no trait) | token totals | rusqlite | real files | ours |
@@ -509,7 +508,7 @@ kinds). Public within 1.x, only added to:
 - The senders' messages, `POST /api/<factory>/messages` and its answer.
 - Labels and markers industry writes: `tehas:millwright-escalated`, 4 markers, 4 marker actions.
 - Milestones: the title, 200 adjectives and 200 animals, the three slots, the release tracker's title and `## Parts`.
-- The analytics copy, `POST /v1/analytics/<project>` (`sends`).
+- The analytics copies in the archive, `analytics/copies/<project>-<time>.db`; posted to `[warehouse] url` up to 2.3 (contract, "Changed in 2.4").
 - The update from 0.37.x of the state, store and usage database. Their shapes are internal. 2.0 updates from 1.0.x instead (`docs/upgrade-2.0.md`).
 
 ### Made public in this work
@@ -545,7 +544,6 @@ items stay internal.
 | The `/annex/obeya/*` (`/obeya/*` until 2.1, #2263) routes and their answers (the `/wizard/*` routes went in 2.1, #2745) | Their handlers move in the workshop's carve (I7); answers typed (I8). The Obeya answers' shapes are public from industry 2.0.0 (#1552), so the typed answers must write the samples unchanged. The xtask surface generator reads these functions' syntax (surface/mod.rs:105-160,715-755), so it must move with them | tehas-obeya |
 | The host bridge answer | Typed in place of `json!` (I8); its fields and limits stay | the factories' dashboards (tehas), tehas-obeya (its fragment) |
 | The gateway's wire | The records and live.json readers typed (I8); the route, key and header stay | tehas-om (the route and its keys), every model caller |
-| The analytics post, `[warehouse]` | A name change to yokoten would be a 2.0 change; the spec retires "warehouse" while the frozen surface keeps it (surface-1.0.txt:1067,1105,1110,1221) | tehas-yokoten |
 | `tehas-app/tehas-factory` as the release repository, `RELEASE_REPO_DEFAULT` (it was `tehas-app/tehas`) | Done in I10: the new default, and `settings check` refuses the old name with 78. The host's front and xtask read the same constant. Industry's own schema ids name tehas-industry and do not change | hosts' settings, the end-to-end tests' own copy of the name |
 | Labels industry writes | The contract names acts, not labels (the adapters); the backlog labels (`component:`, `severity:`, `from:millwright`, `untriaged`) are unclassified today; `om` labels are building | tehas, the skills, people reading the code host |
 | `industry status --json` | Expected to stay; `wire::status::View` embeds factory-api's `Versions` and queue's line `Record`, so a domain refactor can change it without a schema change. Worth a guard | Obeya, dashboards, the skills, the gate's `status --json` |

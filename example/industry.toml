@@ -88,6 +88,10 @@ url = "http://192.0.2.1:8480"
 # the archive row). Optional, and read by nothing until the command that copies
 # it exists, which is the only one that will refuse without it; when the section
 # is here, dir must be an absolute path.
+# Each factory's analytics copies are kept there too, in
+# <dir>/analytics/copies/, for a program that reads the numbers
+# (docs/contract.md, "The analytics copies stay in the
+# archive", which says how long too).
 # [archive]
 # dir = "/var/lib/industry/archive"
 
@@ -108,14 +112,6 @@ url = "http://192.0.2.1:8480"
 # hold_above = 85
 # hold_undo = 80
 # hold_free_bytes = 17179869184
-
-# Where the archive job posts each factory's analytics copy
-# (docs/specs/2026-10-17-industry.md, "The analytics copy"). Optional, and
-# needs [archive]: the copies wait in <dir>/analytics/pending/ until the
-# warehouse takes them. The key is INDUSTRY_WAREHOUSE_ARCHIVE_KEY in the
-# secrets' industry.env, never here.
-# [warehouse]
-# url = "http://192.0.2.1:7480"
 
 # A person's own session on a factory's line, entered through the front
 # door at sandbox.<domain>. Optional, and building: nothing lets a person in

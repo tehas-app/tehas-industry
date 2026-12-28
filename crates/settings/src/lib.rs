@@ -305,18 +305,6 @@
 //! hold_free_bytes = 17179869184  # 16 GiB
 //! ```
 //!
-//! The warehouse is optional too: `url` is where the archive job posts each
-//! factory's analytics copy (spec `2026-10-17-industry.md`, "The analytics
-//! copy"). The copies wait in the archive, so `[warehouse]` needs
-//! `[archive]`. The key is a secret, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`, and is
-//! never written here. Without the section the copies wait and `industry
-//! status` says that nothing takes them.
-//!
-//! ```toml
-//! [warehouse]
-//! url = "http://192.0.2.1:7480"
-//! ```
-//!
 //! A factory takes field reports from tehas-om when its own `[om]` names
 //! the outbox tehas-om writes its drafts to, an absolute path that
 //! `industry om intake` reads and never writes (spec
@@ -661,8 +649,6 @@ pub struct Settings {
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
     pub archive: Option<view::ArchiveSection>,
-    /// Where the analytics copies go, when industry sets one.
-    pub warehouse: Option<view::Warehouse>,
     /// `[fleet]`'s industries by name, when set. [`view::Fleet`] is the only
     /// way in.
     pub(crate) fleet: Option<BTreeMap<String, view::Industry>>,
@@ -2341,6 +2327,11 @@ const IGNORED_TAIL_2_0: &str =
 const IGNORED_TAIL_2_2: &str =
     "take it out of the settings repository once no host that shares it runs industry 2.2.x";
 
+/// The end of the note of each key 2.4 removed: a 2.3.x host that shares
+/// the settings repository may still read the key.
+const IGNORED_TAIL_2_3: &str =
+    "take it out of the settings repository once no host that shares it runs industry 2.3.x";
+
 /// Why the ticket wizard's keys are ignored (#2745). Deprecated: this
 /// upgrade tolerance for the 2.0 wizard's settings is for removal in v3.0,
 /// when the keys are refused as unknown.
@@ -2392,7 +2383,7 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
 }
 
 /// `IndustryFile`'s ignored keys.
-const INDUSTRY_FILE_GONE: [Ignored; 6] = [
+const INDUSTRY_FILE_GONE: [Ignored; 7] = [
     ("[concierge]", "2.0 has no concierge", IGNORED_TAIL),
     (
         "[mcp]",
@@ -2404,7 +2395,13 @@ const INDUSTRY_FILE_GONE: [Ignored; 6] = [
     ("[engineer]", "2.0 scores no cycles", IGNORED_TAIL),
     ("[patrol]", PATROL_WHY, IGNORED_TAIL),
     ("[wizard]", WIZARD_WHY, IGNORED_TAIL_2_0),
+    ("[warehouse]", WAREHOUSE_WHY, IGNORED_TAIL_2_3),
 ];
+
+/// Why `[warehouse]` is ignored. It says where the copies are, so nobody
+/// takes the silence of a store that gets none for a loss.
+const WAREHOUSE_WHY: &str = "2.4 posts no analytics copy: the copies stay in the archive, in \
+     analytics/copies, for the program that reads them there";
 
 /// Why `[patrol]` is ignored, in industry.toml and in a factory.toml.
 const PATROL_WHY: &str = "2.0 has no patrol";
@@ -2445,7 +2442,6 @@ struct IndustryFile {
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
     disk: Option<DiskFile>,
-    warehouse: Option<WarehouseFile>,
     sandbox: Option<SandboxFile>,
     fleet: Option<FleetFile>,
     alerts: Option<AlertsFile>,
@@ -2473,6 +2469,12 @@ struct IndustryFile {
     #[serde(rename = "patrol")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_patrol: Gone,
+    /// Where the archive job posted the analytics copies up to 2.3.
+    /// Deprecated: ignored through 2.x (`api/frozen-2.x.txt`), for removal in
+    /// v3.0.
+    #[serde(rename = "warehouse")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_warehouse: Gone,
 }
 
 /// One plugin industry offers, `[[plugin]]` as written (spec
@@ -2564,13 +2566,6 @@ const DISK_FILE_GONE: [Ignored; 3] = [
     ("pause_undo", PAUSE_WHY, IGNORED_TAIL),
     ("pause_free_bytes", PAUSE_WHY, IGNORED_TAIL),
 ];
-
-/// `[warehouse]` as written: only `url`, which [`warehouse`] checks.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WarehouseFile {
-    url: String,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -4737,9 +4732,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             None
         }
     };
-    let warehouse = file
-        .warehouse
-        .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
     let fleet = file
         .fleet
         .and_then(|f| fleet(f, &factories, &refused, &mut problems));
@@ -4767,7 +4759,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     problems.extend(key_url_problems(
         gateway.as_ref(),
         workshop.as_ref(),
-        warehouse.as_ref(),
         &factories,
     ));
     let developers = developers(file.developers, &pools, &factories, &refused, &mut problems);
@@ -4798,7 +4789,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             annexes,
             registry,
             archive,
-            warehouse,
             fleet,
             developers,
             skills,
@@ -6107,15 +6097,13 @@ pub fn factory_mcp_url(millwright_env: &str, domain: Option<&str>) -> Option<Str
 
 /// Every URL of the settings that a key or a token is sent to, each held to
 /// [`safe_hosts::problem`] with the landing site's suffix: the gateway's,
-/// where every caller's key goes; each model server's that has a token; the
-/// warehouse's, where the archive key goes; and the MCP URL of each factory
-/// the workshop reads,
-/// or whose `millwright.env` names one. A URL of the wrong shape was named
-/// by its own section already, so it is not named twice.
+/// where every caller's key goes; each model server's that has a token; and
+/// the MCP URL of each factory the workshop reads, or whose `millwright.env`
+/// names one. A URL of the wrong shape was named by its own section already,
+/// so it is not named twice.
 fn key_url_problems(
     gateway: Option<&Gateway>,
     workshop: Option<&Workshop>,
-    warehouse: Option<&view::Warehouse>,
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
     let names = safe_hosts::Names::Under(safe_hosts::local_suffix(
@@ -6137,9 +6125,6 @@ fn key_url_problems(
                 check(format!("industry.toml: pool {pool}: server"), &s.url);
             }
         }
-    }
-    if let Some(w) = warehouse {
-        check("industry.toml: warehouse url".to_owned(), &w.url);
     }
     let read: BTreeSet<&str> = workshop
         .map(|w| w.factories.iter())
@@ -6980,36 +6965,6 @@ fn disk(d: DiskFile, problems: &mut Vec<String>) -> view::DiskSection {
         }
     }
     out
-}
-
-/// The warehouse's settings: `[warehouse]` in industry.toml. `url` is
-/// checked as a model server's is ([`is_server_url`]: http(s), a host, no
-/// user, query or space), so no key rides in it; a trailing slash is taken
-/// off, so the path the job adds is never doubled. The copies wait in the
-/// archive, so a warehouse without `[archive]` is refused rather than left
-/// with nothing to post.
-fn warehouse(
-    w: WarehouseFile,
-    archive: bool,
-    problems: &mut Vec<String>,
-) -> Option<view::Warehouse> {
-    let start = problems.len();
-    let url = w.url.trim_end_matches('/');
-    if !is_server_url(url) {
-        problems.push(format!(
-            "industry.toml: warehouse url {:?} is not an http(s) URL without a user or a query",
-            w.url
-        ));
-    }
-    if !archive {
-        problems.push(
-            "industry.toml: [warehouse] needs [archive]: the analytics copies wait there"
-                .to_owned(),
-        );
-    }
-    (problems.len() == start).then(|| view::Warehouse {
-        url: url.to_owned(),
-    })
 }
 
 /// `[fleet]`: see [`view::Fleet`]. Every problem of the section is listed, and the

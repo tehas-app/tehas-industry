@@ -334,7 +334,6 @@ pub const ROUTES: [RouteSource; 3] = [
 const MAIN: &str = "crates/industry/src/main.rs";
 const HOST_CLI: &str = "crates/industry/src/host/cli.rs";
 const CREDS: &str = "crates/industry-host/src/creds.rs";
-const ANALYTICS: &str = "crates/provision/src/analytics.rs";
 const WORKSHOP_RS: &str = "crates/service-containers/src/workshop.rs";
 const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
 /// The gateway's proxy, read for its routes, headers, statuses and
@@ -454,7 +453,6 @@ fn generate_with(root: &Path, interface: &Path) -> Result<Surface, String> {
         MAIN,
         HOST_CLI,
         CREDS,
-        ANALYTICS,
         WORKSHOP_RS,
         GATEWAY_CONFIG,
         PROXY,
@@ -473,7 +471,6 @@ fn generate_with(root: &Path, interface: &Path) -> Result<Surface, String> {
         FLEET_UNLOCK,
         settings::SOURCE,
         settings::OBEYA_VIEW,
-        settings::ARCHIVE_VIEW,
         settings::ANNEX,
     ];
     files.extend(ROUTES.iter().map(|r| r.file));
@@ -1000,14 +997,7 @@ mod tests {
 /// of the parts that are callers by a fixed name.
 fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     let src = settings::SOURCE;
-    for rel in [
-        src,
-        settings::ARCHIVE_VIEW,
-        settings::ANNEX,
-        ANALYTICS,
-        WORKSHOP_RS,
-        CREDS,
-    ] {
+    for rel in [src, settings::ANNEX, WORKSHOP_RS, CREDS] {
         for (_, v) in code.str_consts(rel)? {
             let name = v.starts_with("INDUSTRY_")
                 && !v.ends_with('_')
@@ -1881,9 +1871,8 @@ fn tehas_table(root: &Path, rel: &str) -> Result<String, String> {
     std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))
 }
 
-/// What industry writes on the code host and posts elsewhere: its label,
-/// its markers, how it knows a release's tracking issue, and the analytics
-/// copy. tehas's marker words stand in its vendored table, read as the
+/// What industry writes on the code host: its label, its markers and how it
+/// knows a release's tracking issue. tehas's marker words stand in its vendored table, read as the
 /// adapter's words reader reads them; no word is parsed from an adapter's
 /// crate. Its label is the queue's own word, as tehas's labels' table has
 /// one reader by rule, the adapter's words table.
@@ -1956,15 +1945,6 @@ fn site_words(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<()
     }
     all.insert(format!("release-tracker section {parts}"));
     all.insert("release-tracker title vX.Y.Z".to_owned());
-    for f in code.formats(ANALYTICS, "post_one")? {
-        if f.contains("/v1/") {
-            let path = f.trim_start_matches("{}");
-            all.insert(format!(
-                "sends POST [warehouse] url {}",
-                fill(path, &BTreeMap::new(), &[("", "<project>")])?
-            ));
-        }
-    }
     Ok(())
 }
 

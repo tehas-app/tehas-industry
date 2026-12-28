@@ -582,3 +582,28 @@ fn settings_check_says_the_adapter_upstream_a_factory_pins() {
     );
     assert!(said.contains("the settings are good"), "{said}");
 }
+
+/// Settings that 2.3 took, with a `[warehouse]`, pass: the check says once that
+/// it is ignored and where the copies are, and ends with 0, so an upgrade that
+/// asks it goes on. So they do once `[archive]` is out.
+#[test]
+fn settings_check_passes_2_3s_warehouse_with_one_note() {
+    let d = TestDir::new("industry-warehouse");
+    let repo = d.path().join("settings");
+    copy_example(&repo);
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let archive = "[archive]\ndir = \"/var/lib/industry/archive\"\n";
+    for archive in [archive, ""] {
+        let held = "[warehouse]\nurl = \"http://192.0.2.1:7480\"\n";
+        std::fs::write(&toml, format!("{text}\n{archive}\n{held}")).unwrap();
+        let (code, said) = check(&repo);
+        assert_eq!(code, Some(0), "{said}");
+        let notes: Vec<&str> = said.lines().filter(|l| l.contains("[warehouse]")).collect();
+        assert_eq!(notes.len(), 1, "{said}");
+        assert!(
+            notes[0].contains("is ignored") && notes[0].contains("analytics/copies"),
+            "{said}"
+        );
+    }
+}

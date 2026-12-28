@@ -248,7 +248,7 @@ fn write_cursor(dir: &Path, project: &str, cursor: &Cursor) -> Result<(), String
 
 /// The mode of `path`, said rather than failed: an archive on a filesystem
 /// that cannot take a mode still holds its copies.
-fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     std::fs::set_permissions(path, Permissions::from_mode(mode))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -589,14 +589,14 @@ fn ask_api<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<factory_a
         .map_err(|_| format!("{what}: tehas api printed no answer this reads"))
 }
 
-/// Fetch the factory's analytics into `<dir>/analytics/pending/`, after the
+/// Fetch the factory's analytics into `<dir>/analytics/copies/`, after the
 /// copy, through the run's directory `tmp`. A factory whose `tehas api`
 /// does not name [`analytics::FEATURE`], or whose analytics are off (exit
 /// [`analytics::SETTINGS`] with [`analytics::SAYS_OFF`] on standard error),
 /// is skipped and said. Anything else that keeps the copy from arriving is
 /// an error, another 78 among them: `upgrade` stops on it. The copy lands
 /// under a partial name and is renamed only once whole and a plain file, so a
-/// post never sends half a file.
+/// reader of the folder never finds half a file under a copy's name.
 fn fetch_analytics<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -643,24 +643,29 @@ fn fetch_analytics<R: Runner>(
     if !ran.ended.ok() {
         return Err(format!("{what}: {}", ran.failure()));
     }
-    let pending = analytics::pending_dir(dir);
-    analytics::make_dir(&pending)?;
-    let name = analytics::pending_name(m.name, now);
-    let part = pending.join(format!("{name}.part"));
-    let whole = pending.join(&name);
+    let copies = analytics::copies_dir(dir);
+    analytics::make_dir(&copies)?;
+    let whole = analytics::free_place(&copies, m.name, now);
+    let part = whole.with_added_extension("part");
     let what = format!("copy the analytics to {}", whole.display());
     let copied = copy_down(runner, (m, ids), &what, &on_machine, &part, false, say)
         .and_then(|()| arrival::arrived(&part, Kind::File).map_err(|e| format!("{what}: {e}")))
-        .and_then(|()| give(&part, owner(&pending)?));
+        .and_then(|()| give(&part, owner(&copies)?))
+        // On the disk before it has its name: older copies go once it is there.
+        .and_then(|()| sync(&part).map_err(|e| format!("{what}: {e}")));
     if let Err(e) = copied {
         let _ = std::fs::remove_file(&part);
         return Err(e);
+    }
+    if let Err(e) = set_mode(&part, analytics::COPY_MODE) {
+        say(&format!("{what}: {e}"));
     }
     std::fs::rename(&part, &whole).map_err(|e| format!("{}: {e}", whole.display()))?;
     let mut state = analytics::read_state(dir, m.name)?;
     state.fetched = Some(now);
     analytics::write_state(dir, m.name, &state)?;
     say(&format!("analytics: copied to {}", whole.display()));
+    analytics::delete_past_bound(dir, now, say);
     Ok(())
 }
 
@@ -950,9 +955,9 @@ fn same_store<R: Runner>(
 }
 
 /// Copy one factory's history into the archive `dir` and keep its cursor,
-/// then fetch its analytics and send the waiting copies to the warehouse
-/// (`post`, None without `[warehouse]`). `dir` is `[archive] dir`, and
-/// [`check_dir`] has said it is there. `now` names the analytics copy. A host
+/// then fetch its analytics, and delete the copies of them that are past the
+/// bound ([`analytics::past_bound`]). `dir` is `[archive] dir`, and [`check_dir`]
+/// has said it is there. `now` names the analytics copy. A host
 /// whose Incus does not copy a history is refused first ([`copies_here`]).
 ///
 /// The export and the copy are one step of the run, and the temporary
@@ -963,8 +968,7 @@ fn same_store<R: Runner>(
 /// failure too, after the cursor has moved. An archive that lacks a cycle the
 /// factory holds gets it ([`bring_missing`]); where that fails it is said and
 /// not the run's failure, and the next run tries again, so it never stops an
-/// upgrade. The post never fails the run:
-/// a copy the warehouse did not take waits for the next one.
+/// upgrade.
 ///
 /// Before the cursor is used, the factory is asked whether it still has the
 /// store the archive is of ([`same_store`]). A run that did not fail keeps its
@@ -974,7 +978,6 @@ pub fn archive<R: Runner>(
     m: &Machine<'_>,
     dir: &Path,
     now: u64,
-    post: Option<&analytics::Post<'_>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let project = m.name;
@@ -982,6 +985,16 @@ pub fn archive<R: Runner>(
     // here on.
     if let Err(e) = analytics::first_try(dir, project, now) {
         say(&format!("the time of this try is not kept: {e}"));
+    }
+    match analytics::keep_waiting(dir, project, say) {
+        Ok(0) => {}
+        Ok(n) => say(&format!(
+            "analytics: moved to {}, copies from before: {n}",
+            analytics::copies_dir(dir).display()
+        )),
+        Err(e) => say(&format!(
+            "analytics: the earlier copies stay where they are: {e}"
+        )),
     }
     copies_here(runner)?;
     // The machine's ids first: with none of them no step below would run,
@@ -1040,8 +1053,6 @@ pub fn archive<R: Runner>(
         // Said above: the archive lacks a cycle, or may lack one.
         None => say("the cursor stays"),
     }
-    // What waits from earlier runs goes too when this run's fetch failed.
-    analytics::send(runner, dir, project, post, say);
     fetched?;
     let kept = analytics::read_state(dir, project).and_then(|state| {
         let state = analytics::State {
@@ -1090,53 +1101,23 @@ pub fn lock(dir: &Path, project: &str) -> Result<settings::Held, settings::Locke
 }
 
 /// What a run of the archive job needs besides the machine: `[archive]
-/// dir`, checked, and the warehouse's URL and key when `[warehouse]` is set.
-/// `factory archive` and `factory upgrade` both make it before they touch a
-/// machine. Not `Debug`: it holds the key.
+/// dir`, checked. `factory archive` and `factory upgrade` both make it before
+/// they touch a machine.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Job {
     pub dir: PathBuf,
-    warehouse: Option<(String, String)>,
-}
-
-/// Why a [`Job`] could not be made.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Unready {
-    /// A setting or secret industry cannot use: the commands exit 78.
-    Settings(String),
-    /// The archive directory is not one industry can write into.
-    Failed(String),
 }
 
 impl Job {
-    /// The job of these settings, or None without `[archive]`. A directory
-    /// that is not there fails before the key is read, as the command did.
-    pub fn new(
-        settings: &settings::Settings,
-        secrets: Option<&Path>,
-    ) -> Result<Option<Job>, Unready> {
+    /// The job of these settings, or None without `[archive]`. Fails for a
+    /// directory industry cannot write into.
+    pub fn new(settings: &settings::Settings) -> Result<Option<Job>, String> {
         let Some(archive) = settings.archive.as_ref() else {
             return Ok(None);
         };
-        check_dir(&archive.dir).map_err(Unready::Failed)?;
-        // The key before the machine: a warehouse with no key is a missing
-        // setting (AGENTS.md rule 2).
-        let warehouse = match settings.warehouse.as_ref() {
-            None => None,
-            Some(w) => Some((
-                w.url.clone(),
-                analytics::key(secrets).map_err(Unready::Settings)?,
-            )),
-        };
+        check_dir(&archive.dir)?;
         Ok(Some(Job {
             dir: archive.dir.clone(),
-            warehouse,
         }))
-    }
-
-    /// The warehouse's post, None without `[warehouse]`.
-    pub fn post(&self) -> Option<analytics::Post<'_>> {
-        self.warehouse
-            .as_ref()
-            .map(|(url, key)| analytics::Post { url, key })
     }
 }

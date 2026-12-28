@@ -2027,7 +2027,6 @@ impl Dirs {
         s.notes = Vec::new();
         s.github = Some(settings::AdapterApp { app_id: APP_ID });
         s.archive = None;
-        s.warehouse = None;
         s.disk = Default::default();
         s.developers = Default::default();
         s.skills = Default::default();
@@ -6835,7 +6834,7 @@ fn running_anywhere(args: &str) -> usize {
 
 /// `input_within` waits its own bound, not [`ASK_BOUND`]: a shorter one ends
 /// the command sooner, and a longer one lets it run past the bound on a
-/// question. The warehouse post is the command that needs the longer one.
+/// question.
 #[test]
 fn input_within_waits_its_own_bound() {
     let short = Duration::from_secs(1);

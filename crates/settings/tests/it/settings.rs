@@ -6705,103 +6705,33 @@ fn developers_are_on_while_the_developers_field_is_not_empty() {
     feature_follows_its_field(s, "developers", |s| s.developers.clear());
 }
 
-// --- The warehouse ----------------------------------------------------------
+// --- The archive, and the post that 2.4 has no more -------------------------
 
-const WAREHOUSE: &str = "\n[warehouse]\nurl = \"http://192.0.2.1:7480/\"\n";
-
+/// 2.3's `[warehouse]` loads with one note that says where the copies are,
+/// whatever it holds, and with no `[archive]` too: an industry whose settings
+/// still have it starts.
 #[test]
-fn warehouse_is_optional() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}"));
-    assert_eq!(repo.load().unwrap().warehouse, None);
-}
-
-/// The URL loads with its trailing slash taken off, so the job's path is
-/// added once.
-#[test]
-fn warehouse_loads_its_url() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}"));
-    assert_eq!(
-        repo.load().unwrap().warehouse,
-        Some(settings::view::Warehouse {
-            url: "http://192.0.2.1:7480".to_owned()
-        })
-    );
-}
-
-/// No key rides in the URL, and nothing that is not an http(s) address loads.
-#[test]
-fn warehouse_refuses_a_url_that_is_not_one() {
-    for bad in [
-        "192.0.2.1:7480",
-        "ftp://192.0.2.1",
-        "http://",
-        "http://key@192.0.2.1:7480",
-        "http://192.0.2.1:7480/?key=x",
-        "http://192.0.2.1 :7480",
+fn a_2_3_warehouse_loads_ignored_with_a_note_whatever_it_holds() {
+    let note = "industry.toml: [warehouse] is ignored, since 2.4 posts no analytics copy: the \
+                copies stay in the archive, in analytics/copies, for the program that reads them \
+                there; take it out of the settings repository once no host that shares it runs \
+                industry 2.3.x";
+    for (archive, held) in [
+        (ARCHIVE, "url = \"http://192.0.2.1:7480/\"\n"),
+        (ARCHIVE, "url = 5\nother = [1]\n"),
+        (ARCHIVE, ""),
+        ("", "url = \"http://192.0.2.1:7480\"\n"),
     ] {
         let repo = Repo::new();
         repo.factory("acme-web");
         repo.write(
             "industry.toml",
-            &format!("{INDUSTRY}{ARCHIVE}\n[warehouse]\nurl = {bad:?}\n"),
+            &format!("{INDUSTRY}{archive}\n[warehouse]\n{held}"),
         );
-        // `key=x` in the query is no credential to redact's gate (a short
-        // value with no digit), so the URL check says what is wrong.
-        refused(
-            &repo,
-            &format!(
-                "industry.toml: warehouse url {bad:?} is not an http(s) URL without a user or a query"
-            ),
-        );
-    }
-}
-
-/// The copies wait in the archive, so a warehouse with no archive is refused
-/// (AGENTS.md rule 2) rather than loading with nowhere to post from.
-#[test]
-fn warehouse_needs_the_archive() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write("industry.toml", &format!("{INDUSTRY}{WAREHOUSE}"));
-    refused(
-        &repo,
-        "industry.toml: [warehouse] needs [archive]: the analytics copies wait there",
-    );
-}
-
-/// The way out of an upgrade whose archive fails takes both sections out: the
-/// settings load with both and with neither, and not with the warehouse alone
-/// ([`warehouse_needs_the_archive`]).
-#[test]
-fn the_archive_and_the_warehouse_can_go_together() {
-    for (sections, both) in [
-        (format!("{ARCHIVE}{WAREHOUSE}"), true),
-        (String::new(), false),
-    ] {
-        let repo = Repo::new();
-        repo.factory("acme-web");
-        repo.write("industry.toml", &format!("{INDUSTRY}{sections}"));
         let s = repo.load().unwrap();
-        assert_eq!((s.archive.is_some(), s.warehouse.is_some()), (both, both));
+        assert_eq!(s.notes, [note], "{held}");
+        assert_eq!(s.archive.is_some(), !archive.is_empty());
     }
-}
-
-/// The key is a secret and never a setting: a `key` here is refused.
-#[test]
-fn warehouse_refuses_a_key_or_any_other_field() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "industry.toml",
-        &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}key = \"x\"\n"),
-    );
-    let problems = repo.load().unwrap_err();
-    assert_eq!(problems.len(), 1, "{problems:#?}");
-    assert!(problems[0].contains("unknown field `key`"), "{problems:#?}");
 }
 
 #[test]
@@ -8523,22 +8453,6 @@ fn a_model_server_with_a_token_in_plain_http_off_the_network_is_refused() {
         "{ url = \"http://198.51.100.20:8080/v1\", token_env",
     );
     repo.load().unwrap();
-}
-
-#[test]
-fn a_warehouse_off_the_network_in_plain_http_is_refused() {
-    let repo = Repo::new();
-    with_gateway(&repo);
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[archive]\ndir = \"/var/lib/industry/archive\"\n[warehouse]\nurl = \"http://warehouse.example.org:7480\"\n"),
-    );
-    let e = repo.load().unwrap_err().join("\n");
-    assert!(
-        e.contains("industry.toml: warehouse url") && e.contains("use https"),
-        "{e}"
-    );
 }
 
 /// The MCP URL of a factory the workshop reads: `MW_MCP_URL`, else the one

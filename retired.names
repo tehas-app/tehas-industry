@@ -2043,3 +2043,11 @@ quick-xml	#3129
 \bNoteText\b	#3478
 \btyped_as\b	#3478
 \bMenuItem\b	#3478
+
+# The post of the analytics copies and what read its answers. The public names
+# are not here: they stand without effect until 3.0 (api/frozen-2.x.txt).
+\bpost_one\b	#3474
+\banalytics_answer_of\b	#3474
+\bAnalyticsRefusal\b	#3474
+\bANALYTICS_REASON_MAX\b	#3474
+\bWarehouseFile\b	#3474

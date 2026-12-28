@@ -214,7 +214,7 @@ names and the names of building features.
 | `label`, `marker`, `marker-action` | What industry writes on GitHub | `queue::ticket`, `queue::blocked` and `millwright::marker` |
 | `release-tracker` | How a release's tracking issue is known | `workshop_sync::obeya::release_tracker` and the millwright's `PARTS` |
 | `milestone-title`, `milestone-adjective`, `milestone-animal` | The milestone title's shape and its two name lists | `queue::milestone`: `title`, `parse_title` and `names/*.txt` |
-| `sends` | What industry posts to another service | The warehouse post of `crates/provision/src/analytics.rs` |
+| `sends` | What industry posted to another service. Without effect from 2.4 | `api/frozen-2.x.txt` |
 | `obeya-sentence` | A sentence tehas-obeya matches in a refusal's `"title"` | The string consts of `crates/workshop-sync/src/obeya/says.rs`. See "Obeya's answers" |
 | `obeya-read` | A word tehas-obeya reads in an answer under `/annex/obeya/`: the status words of an ordinary answer, the fewer the event stream reads, the type prefix whose presence lets a title be read, and the four sentences it decides by exact text, each at its route | Obeya's industry adapter, `crates/adapters/src/industry/read.rs` of tehas-app/tehas-annex-obeya at its release v2.0.0-beta.1; the sentences from `crates/workshop-sync/src/obeya/says.rs` and, for the keyed comment's 409, the const of the workshop's web module, and the prefix from `site::problem_body`. See "Obeya's answers" |
 | `feature-word` | A feature word industry reads in a factory's `tehas api --json` | `NEEDED`, `OPTIONAL` and `PLUGIN_WORDS`, the plugin words' own list, of `factory-api` |
@@ -249,7 +249,7 @@ stops the generator with its path rather than dropping names.
 | Labels and markers industry writes on GitHub | Public: `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
 | "Blocked by" links the App writes | Public: see "Blocked by links" | No |
 | Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
-| The analytics copy posted to the warehouse, `POST /v1/analytics/<project>` | Public for what industry sends and when it deletes a copy. The export's shape is tehas's | `sends` |
+| The analytics copies in the archive, `analytics/copies/<project>-<time>.db` | Public for the place, the names, when a copy is whole and how long it is kept ("The analytics copies stay in the archive"). The copy's shape is tehas's | No |
 | State under `--state`, the workshop's store, the usage database | The update from 1.0.x is public (`docs/upgrade-2.0.md`). The files' shapes are internal | No |
 
 GitHub's things are named as GitHub's: a label, a milestone, a comment, the
@@ -4692,7 +4692,7 @@ keeps it: the `init --units-only` of an upgrade takes
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `industry doctor` names a secret that is not set, with the command that sets it, and exits 1: the App's key, the sign-in client's ID and secret with `[workshop]`, each model server's `token_env`, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY` with `[warehouse]`, and `INDUSTRY_FACTORY_APP_KEY` in the layer of a factory with an App of its own. A layer of the secrets that it cannot decrypt, `millwright.env` and each factory's among them, is told as that and exits 1 too. Before, it passed all of this | behaviour, log line | Operators. The check that `industry init` and `industry upgrade` end with says the same lines and does not fail on them. No line holds a value (tehas-app/tehas-industry#3112) |
+| `industry doctor` names a secret that is not set, with the command that sets it, and exits 1: the App's key, the sign-in client's ID and secret with `[workshop]`, each model server's `token_env`, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY` with `[warehouse]` (up to 2.3), and `INDUSTRY_FACTORY_APP_KEY` in the layer of a factory with an App of its own. A layer of the secrets that it cannot decrypt, `millwright.env` and each factory's among them, is told as that and exits 1 too. Before, it passed all of this | behaviour, log line | Operators. The check that `industry init` and `industry upgrade` end with says the same lines and does not fail on them. No line holds a value (tehas-app/tehas-industry#3112) |
 | A gateway that is given no `industry.env`, or one that lacks a secret it cannot start without, still stops with 78, and now names each secret it wants from a person with the command that sets it. A file that does not read is told as that alone. What it says of a file that is not there or does not read begins with `the gateway's secrets: `, where it began with the path of the settings | log line | Operators reading the gateway's journal. No line holds a value (tehas-app/tehas-industry#3112) |
 | A caller of the gateway whose key is missing, empty, holds a space or is shorter than 32 characters no longer stops the gateway with 78: a factory (`INDUSTRY_GATEWAY_KEY_<PROJECT>`), millwright, the workshop and Obeya, which share a key, or a person. The gateway starts, serves the others, answers that caller's model calls with `401`, and its log names the caller and the variable at the start. A key that two callers hold, and a model server's token that is not set, still stop it with 78. `industry doctor` names the factory, or millwright and the workshop, with the variable, the commands that make a new key and those that give it to who uses it (for a factory that runs, with its drain before and its undrain after; for the shared key `workshop create`, and `annex apply obeya` where the settings have Obeya), and exits 1; the check that `industry init` and `industry upgrade` end with says the same lines and does not fail on them. A person's key is said by both and fails neither | behaviour, log line | Operators, and scripts that read the doctor's exit status. No line holds a value (tehas-app/tehas-industry#3318) |
 | Callers of the gateway that have one key between them no longer stop it with 78. The gateway starts, refuses each of them with the `401` of an unknown key, the shared key of millwright, the workshop and Obeya among them, serves the others, and its log names each with the others at the start. `industry doctor` names each with the others, the variables and the commands that give each of them a new key, and exits 1 where a factory or the shared key is among them; people alone are said and fail nothing. The check that `industry init` and `industry upgrade` end with says the same lines and does not fail on them. A factory with models of its own is no caller | behaviour, log line | Operators, and scripts that watch for the gateway's 78 or read the doctor's exit status. No line holds a value (tehas-app/tehas-industry#3363) |
@@ -5217,6 +5217,75 @@ before its release, and a later patch is newer.
 | --- | --- | --- |
 | `factory upgrade` and `factory create` to a tehas newer than industry carries, of a factory that does not run it yet, end with 78: `<project>: tehas <tag> is newer than <carried>, the newest release this industry knows; nothing was changed. Industry first, then its factories: run sudo industry upgrade, to a release that knows <tag>, then the same command again`, and after it what goes on without that | refusal, exit status | Operators, and scripts that upgrade a factory without `--tag`: upgrade industry first, or give `--tag <carried>` |
 | `industry settings check` has a line on stderr for each factory whose tag is newer than industry carries. Its exit status is as before | log line | Operators |
+
+## Changed in 2.4
+
+What industry 2.4 changes in this contract, with the readers of each change.
+No public name leaves. A name that stands without effect has its line in
+`api/frozen-2.x.txt` and is listed here.
+
+### The analytics copies stay in the archive
+
+Up to 2.3 the archive job posted each factory's analytics copy to `[warehouse]
+url` and deleted it once it was taken. By the owner's decision of 2026-12-26 it
+posts none any more: the copies stay in the archive, and a program that wants
+the numbers reads them there. The fetch from the factory, its timer and the
+archive of the cycles are as before.
+
+Four public names stay valid until 3.0 and do nothing: `section industry.toml
+[warehouse]`, `setting industry.toml [warehouse] url`, `secret
+INDUSTRY_WAREHOUSE_ARCHIVE_KEY` and `sends POST [warehouse] url
+/v1/analytics/<project>`.
+
+- A `[warehouse]` in `industry.toml` loads with any value, with `[archive]` or
+  without, and nothing reads it. Its note: `industry.toml: [warehouse] is
+  ignored, since 2.4 posts no analytics copy: the copies stay in the archive, in
+  analytics/copies, for the program that reads them there; take it out of the
+  settings repository once no host that shares it runs industry 2.3.x`.
+- `industry doctor` does not ask for the key, and one that is set is no fault.
+- `industry factory archive` still takes `--secrets` and reads nothing there.
+- The way back to 2.3 reads `[warehouse]` and the key again, by 2.3's rules. It
+  posts the copies it fetches itself. Those in `analytics/copies/` it neither
+  posts nor deletes, and the next run of 2.4 finds them there.
+
+Adopter action: who reads the copies from `[warehouse] url` installs the
+reader's own sender on the host first, before the upgrade.
+
+#### The place, the names and how long a copy is kept
+
+A public place, for a program on the host that reads the numbers:
+`<[archive] dir>/analytics/copies/<project>-<time>.db`.
+
+- `<project>` is the factory's name in the settings. `<time>` is when the copy
+  was fetched, in Unix seconds, always ten digits, so the names of one project
+  sort by age. A project's name may itself hold dashes and digits: read the time
+  from the end. Where a name is taken, the copy gets the next second that is
+  free.
+- A file has such a name only once it is whole, and is never changed after. Any
+  other name in the folder, one that ends in `.part` among them, is not a copy.
+- The file is what `tehas analytics copy` wrote. Its shape and its schema
+  number are tehas's.
+- The folder and the files are readable by the group of `[archive] dir`.
+  A reader needs nothing else of the archive, and writes nothing in it.
+- After a good fetch the job deletes each copy that is older than 14 days (14
+  times 24 hours) and not the last one of its month, in UTC. So it keeps every
+  copy of the last 14 days, the last one of each month, and always the newest of
+  each project, whatever its age. A copy whose time is still to come is kept.
+  The rule is the same for a project that is no longer in the settings.
+- Only a plain file with such a name in this folder is ever deleted. One that
+  cannot be deleted is said and does not fail the run.
+- A reader takes a copy that is gone as one it cannot have, not as an error.
+- The first run of 2.4 for a factory moves the copies that waited for a post in
+  `analytics/pending/` here. None is dropped by the move or written over; from
+  then on the rule above holds for them too.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| No `POST /v1/analytics/<project>` | `sends`, deprecated | The service that took the copies: its own sender reads the folder instead |
+| `[warehouse]` with `url` loads ignored with a note, and `INDUSTRY_WAREHOUSE_ARCHIVE_KEY` is not read | `section`, `setting`, `secret`, deprecated | Operators, settings repository authors |
+| `analytics/copies/` in the archive, and how long a copy is kept there | file, added | Programs on the host that read the numbers |
+| `industry status` says of the analytics only that the last copy is older than seven days, or that its state cannot be read | log line | Operators |
+| `industry-archive@.service` loads no credential | unit | Operators |
 
 ## Contract changes by date
 

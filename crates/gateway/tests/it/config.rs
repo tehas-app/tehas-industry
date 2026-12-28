@@ -409,7 +409,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
     s.refused = BTreeMap::new();
     s.github = Some(settings::AdapterApp { app_id: 1 });
     s.archive = None;
-    s.warehouse = None;
     s.disk = Default::default();
     s.developers = Default::default();
     s.skills = Default::default();

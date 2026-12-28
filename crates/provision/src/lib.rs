@@ -27,11 +27,9 @@
 //! its adapter hosts in industry-host and the workshop container's in
 //! service-containers now call as one copy. Where
 //! two of them declare the same name, or one of them and the root, the
-//! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
-//! `HOLD_REASON_MAX`, `analytics_answer_of`, `AnalyticsRefusal` beside the
-//! port's `Refusal`, `archive_lock`, `hold_read` and `install_read`,
-//! `hold_write`, `install_write` and `journal_write`); each keeps its declared
-//! name in its
+//! root spells it with its module's word (`HOLD_REASON_MAX`,
+//! `archive_lock`, `hold_read` and `install_read`, `hold_write`,
+//! `install_write` and `journal_write`); each keeps its declared name in its
 //! own module.
 
 pub mod create;
@@ -68,14 +66,12 @@ pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
 };
 pub use analytics::{
-    Answer, FEATURE, KEY_ENV, POST_MAX_TIME, Post, REASON_MAX as ANALYTICS_REASON_MAX,
-    Refusal as AnalyticsRefusal, SAYS_OFF, SETTINGS, State as ArchiveState,
-    answer_of as analytics_answer_of, key, note, pending, pending_at, pending_dir, pending_name,
-    read_json, read_note, read_state, state_path, write_state,
+    FEATURE, SAYS_OFF, SETTINGS, State as ArchiveState, copies, copies_dir, copy_at, copy_name,
+    keep_waiting, note, past_bound, read_json, read_note, read_state, state_path, write_state,
 };
 pub use archive::{
     COPY_BOUND, CURSOR, CYCLES, Cursor, EXPORT_BOUND, FIRST_CURSOR, HISTORY_BOUND,
-    HISTORY_DIR_MODE, Job, LOCK, ROOM_LEFT, Unready, archive, check_dir, cursor_path, cycles_dir,
+    HISTORY_DIR_MODE, Job, LOCK, ROOM_LEFT, archive, check_dir, cursor_path, cycles_dir,
     history_dir, lock as archive_lock,
 };
 /// What a terminal may show of a text a machine gave, and how it is told.
