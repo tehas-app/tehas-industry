@@ -127,7 +127,7 @@ while IFS= read -r -d '' path; do
   if [ "$names_only" -eq 0 ] && out=$(grep -n -a -i -E -e "$addresses" -- "$path"); then report "$path" "$out"; fi
   [ -n "$names" ] || continue
   excluded "$path" && continue
-  printf '%s\n' "$path" | grep -q -i -E -e "$names"
+  grep -q -i -E -e "$names" <<<"$path"
   case $? in
     0)
       echo "$(shown "$path"): path names a listed name"
@@ -153,7 +153,7 @@ if [ -n "$range" ] && [ -n "$names" ]; then
     report "commit messages" "$out"
   fi
   branch=${GITHUB_HEAD_REF:-$(git symbolic-ref -q --short HEAD)}
-  if printf '%s\n' "$branch" | grep -q -i -E -e "$names"; then
+  if grep -q -i -E -e "$names" <<<"$branch"; then
     echo "branch: $branch"
     hits=$((hits + 1))
   fi

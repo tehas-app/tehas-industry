@@ -64,7 +64,7 @@ cmp -s "$tmp/want" "$tmp/got" || fail "the skills packed are not the workshop's:
 while read -r s; do
   diff -r "$root/skills/$s" "$tmp/x/skills/$s" >/dev/null || fail "skills/$s is not packed as it is"
 done <"$tmp/want"
-if grep -v '^skills/' "$tmp/list" | grep -vqxF -f "$tmp/programs"; then
+if grep -vqxF -f "$tmp/programs" < <(grep -v '^skills/' "$tmp/list"); then
   fail "the pack has more than the programs and the skills"
 fi
 
@@ -110,9 +110,12 @@ check() { # <top> <old> <new> [pin]
 check "$top" "$tarball" "$newtarball" ||
   fail "the pair the pack wrote was refused: $(tr '\n' ' ' <"$tmp/check-err")"
 repack() { # <out> <dir> [member...]: the same flags the pack uses
-  local out=$1 dir=$2
+  local out=$1 dir=$2 all
   shift 2
-  [ $# -gt 0 ] || set -- $(cd "$dir" && ls)
+  if [ $# = 0 ]; then
+    mapfile -t all < <(cd "$dir" && ls)
+    set -- "${all[@]}"
+  fi
   tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --sort=name \
     -czf "$out" -C "$dir" "$@"
 }
@@ -152,7 +155,7 @@ rm -rf "$tmp/tamper-m"
 cp -R "$odir" "$tmp/tamper-m"
 chmod 700 "$tmp/tamper-m/industry-gateway"
 ( cd "$tmp/tamper-m" && tar --owner=0 --group=0 --numeric-owner --sort=name \
-  -czf "$tmp/moded-old.tar.gz" $(ls) )
+  -czf "$tmp/moded-old.tar.gz" -- * )
 if check "$top" "$tmp/moded-old.tar.gz" "$newtarball"; then
   fail "a member stored with another mode than its twin was accepted"
 fi
@@ -434,7 +437,7 @@ atop=tehas-industry-v9.9.9-alpha.1
 tar -tzf "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" >"$tmp/flist"
 grep -qxF "$atop/libexec/front/tehas-front" "$tmp/flist" ||
   fail "the new package carries no libexec/front/tehas-front"
-if tar -tzf "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" | grep -q '^libexec/'; then
+if grep -q '^libexec/' < <(tar -tzf "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz"); then
   fail "the flat package carries the front, which stands in the new shape alone"
 fi
 rm -rf "$tmp/fx"
@@ -496,8 +499,8 @@ grep -q 'names no tag' "$tmp/fnotag-err" ||
 make_tehas
 front_pin "$fake/vendor/tehas-front.pin"
 pack_front "$tmp/fnone" -
-if tar -tzf "$tmp/fnone/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" |
-  grep -q "^$atop/libexec"; then
+if grep -q "^$atop/libexec" \
+  < <(tar -tzf "$tmp/fnone/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz"); then
   fail "the pack without a front tarball carries libexec"
 fi
 
@@ -512,7 +515,7 @@ fi
 st=0
 out=$(sh "$root/deploy/install" 2>&1) || st=$?
 [ "$st" = 1 ] || fail "the install script in the tree installed something with no tag written in: $st"
-printf '%s\n' "$out" | grep -q 'installs nothing' ||
+grep -q 'installs nothing' <<<"$out" ||
   fail "the install script in the tree does not say it installs nothing: $out"
 if sh "$root/deploy/install" --version v9.9.9 2>/dev/null; then
   fail "the install script in the tree took --version although it carries no tag"
@@ -521,7 +524,7 @@ sed 's/^TAG=$/TAG=v9.9.9/' "$root/deploy/install" >"$tmp/install-tagged"
 st=0
 out=$(sh "$tmp/install-tagged" --version v9.9.8 2>&1) || st=$?
 [ "$st" = 64 ] || fail "--version with another tag was not refused with 64: $st"
-printf '%s\n' "$out" | grep -q 'v9\.9\.8/install' ||
+grep -q 'v9\.9\.8/install' <<<"$out" ||
   fail "--version with another tag did not name that tag's own install: $out"
 # Past the rules of its own release the script asks for root, so on a
 # builder it stops at 77: the tag rules let its own release through and
@@ -550,7 +553,7 @@ swap_at=$(grep -nF 'mv "$ADAPTER/$version" "$kept"' "$root/deploy/install" | hea
 [ -n "$sweep_at" ] && [ -n "$swap_at" ] || fail "the kept sweep or the kept swap cannot be found"
 [ "$sweep_at" -lt "$swap_at" ] || fail "the kept sweep does not stand before the swap begins"
 sweep=$(sed -n '/# kept-sweep begin/,/# kept-sweep end/p' "$root/deploy/install")
-printf '%s\n' "$sweep" | grep -qF '"$ADAPTER"/.kept-' ||
+grep -qF '"$ADAPTER"/.kept-' <<<"$sweep" ||
   fail "the sweep is no sweep of kept copies under the adapter home"
 printf '%s\n' "$sweep" >"$tmp/sweep.sh"
 ahome=$tmp/adapter-home
@@ -653,7 +656,7 @@ out=$(GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
   "$tmp/fetch/tehas-adapter.pin" "$fx/fetch-test-key.pub" "$tmp/fetch/nofetch" adapter \
   "file://$fbase" 2>&1) || st=$?
 [ "$st" = 1 ] || fail "an adapter pin without its release line was fetched: $st"
-printf '%s\n' "$out" | grep -qF tehas-adapter.pin ||
+grep -qF tehas-adapter.pin <<<"$out" ||
   fail "the adapter pin without its release line was refused without naming it: $out"
 [ ! -e "$tmp/fetch/nofetch" ] ||
   fail "an adapter pin without its release line fetched bytes of its own"
@@ -666,7 +669,7 @@ out=$(GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
   "$tmp/fetch/tehas-front.pin" "$tmp/fetch/front-key.pub" "$tmp/fetch/nofetch-front" front \
   "file://$fbase" 2>&1) || st=$?
 [ "$st" = 1 ] || fail "a front pin carrying a release line was fetched: $st"
-printf '%s\n' "$out" | grep -qF tehas-front.pin ||
+grep -qF tehas-front.pin <<<"$out" ||
   fail "the front pin with a release line was refused without naming it: $out"
 [ ! -e "$tmp/fetch/nofetch-front" ] ||
   fail "a front pin with a release line fetched bytes of its own"

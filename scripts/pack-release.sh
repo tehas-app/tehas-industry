@@ -278,7 +278,7 @@ checked_pair() { # <top> <old> <new> [pin] [front-pin]
     # not name, and the adapter folder no file the tar lacks.
     while IFS= read -r f; do
       case $f in */) continue ;; esac
-      if ! sed -n 's#^file [0-9a-f]* libexec/##p' "$pin" | grep -qxF "$f"; then
+      if ! grep -qxF "$f" < <(sed -n 's#^file [0-9a-f]* libexec/##p' "$pin"); then
         refuse "$old: the tar holds $f, which the pin names no file line for"
         return 1
       fi
@@ -346,7 +346,7 @@ for p in $programs; do
   [ -f "$stage/$p" ] || { echo "release-programs names $p, which is not packed" >&2; exit 1; }
 done
 for f in "$stage"/*; do
-  printf '%s\n' "$programs" | grep -qx "$(basename "$f")" ||
+  grep -qx "$(basename "$f")" <<<"$programs" ||
     { echo "$(basename "$f") is packed but not in release-programs" >&2; exit 1; }
 done
 mkdir "$stage/skills"
@@ -474,7 +474,7 @@ printf '%s\n' "$tag" >"$newstage/$top/VERSION"
 cp "$stage/skills/COMMIT" "$newstage/$top/COMMIT"
 install -m 0644 "$root/LICENSE" "$newstage/$top/LICENSE"
 for p in $programs; do
-  printf '%s\n' $gone_rows | grep -qxF "$p" && continue
+  grep -qxF "$p" < <(printf '%s\n' $gone_rows) && continue
   cp "$stage/$p" "$newstage/$top/bin/$p"
 done
 cp -R "$stage/skills" "$newstage/$top/skills"
