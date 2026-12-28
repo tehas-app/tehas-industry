@@ -23,6 +23,8 @@ pub(super) struct Host {
     /// Those of `ran` that went through.
     pub(super) done: RefCell<Vec<String>>,
     pub(super) ends: Cell<usize>,
+    /// Called before each step.
+    pub(super) before: Box<dyn Fn()>,
 }
 
 pub(super) const BRIDGE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
@@ -113,12 +115,14 @@ impl Host {
             ran: RefCell::default(),
             done: RefCell::default(),
             ends: Cell::new(usize::MAX),
+            before: Box::new(|| ()),
         };
         write_list(l, &host.machines, But::None, now()).unwrap();
         host
     }
 
     fn step(&self, line: String) -> io::Result<Output> {
+        (self.before)();
         self.ran.borrow_mut().push(line.clone());
         let status = match self.ran.borrow().len() >= self.ends.get() {
             true => 1,
@@ -168,6 +172,8 @@ impl Runner for Host {
 pub(super) struct Factories {
     features: Option<&'static str>,
     pub(super) ran: Mutex<Vec<String>>,
+    /// Called before each command.
+    pub(super) before: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Factories {
@@ -175,12 +181,14 @@ impl Factories {
         Factories {
             features,
             ran: Mutex::default(),
+            before: Box::new(|| ()),
         }
     }
 }
 
 impl Backend for Factories {
     async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        (self.before)();
         let line = args.join(" ");
         self.ran.lock().unwrap().push(format!("{factory}: {line}"));
         let Some(features) = self.features else {
@@ -596,6 +604,7 @@ async fn a_way_back_where_nothing_went_over_https_raises_no_alarm() {
             ran: RefCell::default(),
             done: RefCell::default(),
             ends: Cell::new(usize::MAX),
+            before: Box::new(|| ()),
         };
         host.machines.machine(&workshop(), presence);
         let (done, said) = left(&host, &l, &factories).await;

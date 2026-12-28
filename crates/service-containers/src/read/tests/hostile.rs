@@ -166,7 +166,7 @@ fn slow_steps_in_the_container_end_in_time() {
         last.contains("acme-59") && !last.contains("acme-0,"),
         "{last}"
     );
-    assert!(said[0].contains("sudo incus exec workshop"));
+    assert!(said[0].contains("with -delete after"));
 }
 
 /// acme's session user writes names into its own folder.
