@@ -126,6 +126,22 @@ async fn a_failed_try_leaves_no_key_behind() {
 }
 
 #[tokio::test]
+async fn before_its_server_ever_ran_a_factory_is_asked_and_given_nothing() {
+    let bench = before(&[(NAME, REPO)]).await;
+    {
+        let mut state = bench.world().state();
+        (state.current, state.word, state.written) = (None, "new", None);
+    }
+    let looked = bench.host().first_offer(NAME).await;
+    assert_eq!(looked.unwrap_err(), Fault::NoCertificate);
+    // A certificate or a key made now would need a person's word for the
+    // server to start an hour later.
+    for makes in ["read-cert make", "read-key make", "read confirm"] {
+        assert_eq!(bench.world().count(makes), 0, "{makes}");
+    }
+}
+
+#[tokio::test]
 async fn what_the_first_step_refuses_makes_nothing() {
     let other = ("beta", "example/beta");
     let bench = before(&[(NAME, REPO), other]).await;

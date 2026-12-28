@@ -73,7 +73,8 @@ impl fmt::Display for ReadError {
             ),
             ReadError::NoPin => f.write_str(
                 "reading stopped: the factory has another certificate than the one that was \
-                 trusted, and a person has to say yes to it and the host to read with it once",
+                 trusted. One that the host renewed is read again after the host's next good \
+                 pass; to any other a person has to say yes first",
             ),
             ReadError::Key(why) => write!(f, "the key for the factory's reads {why}"),
             ReadError::NoMcp => {

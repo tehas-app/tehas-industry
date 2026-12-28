@@ -308,6 +308,45 @@ async fn a_pass_cut_off_behind_a_cut_switch_stops_no_reader() {
     assert_eq!(cuts, 4 + 2 + 3);
 }
 
+/// The same, and the read behind the switch is not good. The factory's word
+/// alone makes the waiting pin the trusted one no more than a yes does: the
+/// readers stop, and the next good pass lets them go on with no person.
+#[tokio::test]
+async fn a_failed_read_behind_a_cut_switch_trusts_no_waiting_pin() {
+    for says in [
+        None,
+        Some(("401 Unauthorized", "{}".to_owned())),
+        Some(("200 OK", status_of("example/other"))),
+    ] {
+        let bench = Bench::new().await;
+        bench.all_due();
+        let (host, asked) = (bench.host(), bench.asked());
+        bench.world().state().shows = Some(0);
+        host.pass(&asked).await;
+        let new = bench.road().waiting.unwrap();
+
+        // The old certificate is shown still, or the answer is a bad one.
+        if says.is_some() {
+            bench.world().state().shows = None;
+        }
+        bench.world().state().says = says.clone();
+        let passed = host.pass(&asked).await;
+        assert!(!passed.faults.is_empty(), "{says:?}");
+        let road = bench.road();
+        assert_eq!((road.pin, road.waiting), (None, Some(new)), "{says:?}");
+        for reader in Reader::ALL {
+            let stopped = bench.reader(reader).reads().unwrap_err();
+            assert_eq!(stopped, crate::reads::ReadError::NoPin, "{says:?}");
+        }
+
+        let mut state = bench.world().state();
+        (state.shows, state.says) = (None, None);
+        drop(state);
+        assert_eq!(host.pass(&asked).await.faults, [], "{says:?}");
+        bench.is_settled("the next good pass").await;
+    }
+}
+
 #[tokio::test]
 async fn two_passes_at_once_renew_once() {
     let bench = Bench::new().await;
