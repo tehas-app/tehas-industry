@@ -3502,14 +3502,13 @@ fn the_doctor_does_not_say_the_proxys_word() {
     assert!(!h.calls.borrow().iter().any(|c| c.contains(&word)));
 }
 
-/// The doctor says where Caddy and the workshop have two words, with the
-/// workshop or the program at the people's address, and what the program had of
-/// requests past the proxy where that has it. It fails for none of these. A
+/// The doctor says where Caddy and the workshop have two words, and what the
+/// program had of requests past the proxy. It fails for none of these. A
 /// container that does not run is asked neither, and the check that `init` and
 /// an upgrade end with says neither: the upgrade makes the word after it.
 #[test]
 fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
-    use service_containers::workshop::{PAST_PROXY_SH, ServedBy};
+    use service_containers::workshop::PAST_PROXY_SH;
 
     let (_r, l, h) = ready();
     let mut a = answers();
@@ -3553,9 +3552,9 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
         ]
         .map(|words| said.iter().any(|x| x.contains(words)))
     };
-    let asked = |by| {
+    let asked = || {
         let mut said = Vec::new();
-        let done = industry_host::doctor_served_by(by, &h, &l, &s, &mut |x: &str| {
+        let done = doctor(&h, &l, &s, &mut |x: &str| {
             said.push(x.to_owned());
         });
         let failed = done.err().unwrap_or_default();
@@ -3564,10 +3563,9 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
     };
     let one = "a request came past industry's proxy, from another address";
     log(0, one);
-    assert_eq!(asked(ServedBy::Program), [true, true, false]);
+    assert_eq!(asked(), [true, true, false]);
     log(1, one);
-    assert_eq!(asked(ServedBy::Program), [true, true, true]);
-    assert_eq!(asked(ServedBy::Workshop), [true, false, false]);
+    assert_eq!(asked(), [true, true, true]);
     let mut said = Vec::new();
     let _ = doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
     assert!(kinds(&said)[0], "{said:#?}");
@@ -3575,7 +3573,7 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
     let _ = check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
     assert_eq!(kinds(&said), [false; 3], "{said:#?}");
     h.port().machine(&workshop, Presence::Stopped);
-    assert_eq!(asked(ServedBy::Program), [false; 3], "it does not run");
+    assert_eq!(asked(), [false; 3], "it does not run");
 }
 
 /// On a host with names and no [workshop] what an upgrade runs writes Caddy's
@@ -4449,9 +4447,8 @@ fn the_doctor_names_a_workshop_create_that_did_not_end() {
     const BEFORE: &str = "/var/lib/industry-workshop/applied";
     const PASSED: &str = "the check passed";
     const BUT: &str = "the check passed, but for what it says of the workshop above";
-    let well = |h: &Host| people_wait(h, 1);
+    let well = |_: &Host| {};
     let silent = |h: &Host| {
-        people_wait(h, 1);
         h.port().fail(Op::Read, Times::Always, times_out(Op::Read));
     };
     let up = Presence::Running;
@@ -4508,7 +4505,6 @@ fn the_doctor_names_a_workshop_create_that_did_not_end() {
 fn the_doctor_names_the_settings_pull_where_the_checkouts_are_apart() {
     for (theirs, apart) in [("abcd\n", true), ("0123\n", false)] {
         let amiss = |h: &Host| {
-            people_wait(h, 1);
             h.answer_containing("rev-parse HEAD", 0, "0123\n");
             let theirs = theirs.to_owned();
             h.port().guest(move |_, run, _, _| {
@@ -4541,9 +4537,7 @@ fn the_doctor_names_the_settings_pull_where_the_checkouts_are_apart() {
 /// as well.
 #[test]
 fn the_doctor_names_a_cut_create_once() {
-    let waits = |h: &Host| people_wait(h, 0);
     let down = |h: &Host| {
-        people_wait(h, 1);
         let ask = [
             "systemctl",
             "is-active",
@@ -4551,26 +4545,12 @@ fn the_doctor_names_a_cut_create_once() {
             "industry-workshop.service",
         ];
         answers_with(h, &ask, 3);
-        answers_with(h, &["test", "-e", "/var/lib/industry-workshop.applied"], 1);
     };
-    type Amiss<'a> = &'a dyn Fn(&Host);
-    let cases: [(Amiss, &str); 2] = [
-        (&waits, "people's requests wait: "),
-        (&down, "nobody answers people: "),
-    ];
-    for (amiss, starts) in cases {
-        let (said, _) = told_of_the_workshop(Presence::Running, &[], amiss, true, false);
-        let [line] = said.as_slice() else {
-            panic!("{starts}{said:#?}");
-        };
-        assert!(line.starts_with(starts), "{line}");
-    }
-}
-
-/// The container's answer whether people's requests wait: 1 where none do.
-fn people_wait(h: &Host, code: i32) {
-    let file = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
-    answers_with(h, &["test", "-e", file], code);
+    let (said, _) = told_of_the_workshop(Presence::Running, &[], down, true, false);
+    let [line] = said.as_slice() else {
+        panic!("{said:#?}");
+    };
+    assert!(line.starts_with("nobody answers people: "), "{line}");
 }
 
 /// `cmd`, asked by root in the workshop's container, ends with `code`.

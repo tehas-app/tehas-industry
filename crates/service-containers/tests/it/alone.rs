@@ -6,9 +6,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use provision::layout::Layout;
-use service_containers::workshop::{Alone, ServedBy, Stop, alone, in_turn};
+use service_containers::workshop::{Alone, Stop, alone, in_turn};
 
-use crate::program::run_served_by;
+use crate::program::run_on;
 use crate::workshop::{World, fake, fix_repo_answers, fresh, full_world};
 
 fn lock_of(w: &World) -> PathBuf {
@@ -17,11 +17,11 @@ fn lock_of(w: &World) -> PathBuf {
 
 /// What refuses a run of `create` now, and whether that run asked anything of
 /// the container or the host.
-fn refused(by: ServedBy, w: &World) -> String {
+fn refused(w: &World) -> String {
     let f = fake();
     fresh(&f);
     fix_repo_answers(&f, w);
-    let Err(Stop::Failed(why)) = run_served_by(by, &f, w) else {
+    let Err(Stop::Failed(why)) = run_on(&f, w) else {
         panic!("two runs at once");
     };
     let ran = f.ran();
@@ -29,43 +29,34 @@ fn refused(by: ServedBy, w: &World) -> String {
     why
 }
 
-/// From its first step to its last a run has the container alone, whichever
-/// of them gives the people's address to the program and whichever takes it
-/// away. The other is told who has it, and goes through once that has ended.
+/// From its first step to its last a run has the container alone. The other is told who has it, and goes through once that has ended.
 #[test]
 fn a_run_of_create_has_the_container_alone_to_its_end() {
-    use ServedBy::{Program, Workshop};
-    for (first, second) in [
-        (Program, Workshop),
-        (Workshop, Program),
-        (Workshop, Workshop),
-    ] {
-        let w = full_world();
-        let f = fake();
-        fresh(&f);
-        fix_repo_answers(&f, &w);
-        let mut asked = 0;
-        crate::program::run_saying(first, &f, &w, &mut |line| {
-            asked += 1;
-            let why = refused(second, &w);
-            let named = format!(
-                "another run is at work on the workshop's container: industry workshop create, \
-                 process {}. This one changed nothing there: run it again when that one has \
-                 ended",
-                std::process::id()
-            );
-            assert!(why.starts_with(&named), "at {line}: {why}");
-        })
-        .unwrap();
-        assert!(asked > 9, "{asked}");
-        let mode = std::fs::metadata(lock_of(&w)).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let mut asked = 0;
+    crate::program::run_saying(&f, &w, &mut |line| {
+        asked += 1;
+        let why = refused(&w);
+        let named = format!(
+            "another run is at work on the workshop's container: industry workshop create, \
+             process {}. This one changed nothing there: run it again when that one has \
+             ended",
+            std::process::id()
+        );
+        assert!(why.starts_with(&named), "at {line}: {why}");
+    })
+    .unwrap();
+    assert!(asked > 9, "{asked}");
+    let mode = std::fs::metadata(lock_of(&w)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 
-        let f = fake();
-        fresh(&f);
-        fix_repo_answers(&f, &w);
-        run_served_by(second, &f, &w).unwrap();
-    }
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run_on(&f, &w).unwrap();
 }
 
 /// A run that fails lets go as one that goes through does.
@@ -75,7 +66,7 @@ fn a_run_that_fails_leaves_the_container_free() {
     let f = fake();
     fresh(&f);
     // The settings checkout gives no answer.
-    assert!(run_served_by(ServedBy::Workshop, &f, &w).is_err());
+    assert!(run_on(&f, &w).is_err());
     assert!(lock_of(&w).is_file());
     assert!(alone(&w.l, "upgrade").is_ok());
 }
@@ -121,7 +112,7 @@ fn a_killed_run_leaves_the_container_free() {
     let f = fake();
     fresh(&f);
     fix_repo_answers(&f, &w);
-    run_served_by(ServedBy::Workshop, &f, &w).unwrap();
+    run_on(&f, &w).unwrap();
 }
 
 fn why(refused: Result<Alone, Stop>) -> String {
@@ -207,27 +198,24 @@ fn a_run_in_its_turn_waits_for_the_one_at_work() {
 /// and never the other way round.
 #[test]
 fn create_takes_the_names_after_the_container() {
-    use ServedBy::{Program, Workshop};
-    for by in [Program, Workshop] {
-        let w = full_world();
-        let answers = provision::layout::Answers {
-            settings_url: "https://git.example.org/acme/settings".to_owned(),
-            settings_dir: None,
-            names: Some("example".to_owned()),
-        };
-        provision::layout::save(&w.l, &answers).unwrap();
-        std::fs::create_dir_all(w.l.names_lock().parent().unwrap()).unwrap();
-        let mut names = Some(files::Lock::new().take(&w.l.names_lock()).unwrap());
-        let f = fake();
-        fresh(&f);
-        fix_repo_answers(&f, &w);
-        crate::program::run_saying(by, &f, &w, &mut |line| {
-            if line.contains("waiting for it") {
-                why(alone(&w.l, "secrets unset"));
-                names = None;
-            }
-        })
-        .unwrap();
-        assert!(names.is_none(), "it never asked for the names");
-    }
+    let w = full_world();
+    let answers = provision::layout::Answers {
+        settings_url: "https://git.example.org/acme/settings".to_owned(),
+        settings_dir: None,
+        names: Some("example".to_owned()),
+    };
+    provision::layout::save(&w.l, &answers).unwrap();
+    std::fs::create_dir_all(w.l.names_lock().parent().unwrap()).unwrap();
+    let mut names = Some(files::Lock::new().take(&w.l.names_lock()).unwrap());
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    crate::program::run_saying(&f, &w, &mut |line| {
+        if line.contains("waiting for it") {
+            why(alone(&w.l, "secrets unset"));
+            names = None;
+        }
+    })
+    .unwrap();
+    assert!(names.is_none(), "it never asked for the names");
 }

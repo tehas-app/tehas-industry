@@ -34,6 +34,12 @@ const NAMES: &str = "GENERIC_NAMES:${{secrets.GENERIC_NAMES}}";
 /// What may start a workflow.
 const EVENTS: [&str; 2] = ["push:", "pull_request:"];
 
+/// The one workflow a schedule starts, or a person by hand: it runs the tests
+/// against the factory ahead of the pin, reports in its summary, and gates
+/// nothing (tehas-app/tehas-industry#3459).
+const AHEAD: &str = "factory-ahead.yml";
+const AHEAD_EVENTS: [&str; 2] = ["schedule:", "workflow_dispatch:"];
+
 /// The keys a workflow has, and the keys a job has.
 const HEAD: [&str; 5] = ["name", "on", "permissions", "defaults", "concurrency"];
 const OWN: [&str; 9] = [
@@ -554,6 +560,11 @@ fn a_push_or_a_pull_request_starts_a_workflow_and_nothing_else() {
             "{}: `on:` stands alone on its line, with the events as keys under it",
             flow.file
         );
+        if flow.file == AHEAD {
+            let events: Vec<&str> = events.iter().map(|e| e.trim_start()).collect();
+            assert_eq!(events, AHEAD_EVENTS, "{}", flow.file);
+            continue;
+        }
         for event in events {
             assert!(
                 EVENTS.contains(&event.trim_start()),
@@ -1207,7 +1218,8 @@ fn the_calls_of_a_workflow_go_where_they_say() {
                 // Behind a `#` stands a comment.
                 let said = words.iter().take_while(|w| **w != "#");
                 for (at, word) in said.enumerate() {
-                    if ["release.yml", "verify.yml", "jigs.yml", "types.yml"].contains(&&*flow.file)
+                    if ["release.yml", "verify.yml", "jigs.yml", "types.yml", AHEAD]
+                        .contains(&&*flow.file)
                         && word.rsplit(['(', '"', '`', '=', ';']).next() == Some("curl")
                     {
                         let next = words.get(at + 1);

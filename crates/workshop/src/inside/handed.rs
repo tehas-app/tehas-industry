@@ -61,7 +61,7 @@ pub struct AnnexSocket {
 }
 
 /// What systemd handed this process. Which of them go together is said in
-/// [`HandedSockets::served_by`].
+/// [`HandedSockets::whole`].
 #[derive(Default)]
 pub struct HandedSockets {
     pub program: Option<ProgramSocket>,
@@ -70,23 +70,19 @@ pub struct HandedSockets {
     pub annex: Option<AnnexSocket>,
 }
 
-/// Who answers people at `[workshop] listen`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ServedBy {
-    /// The workshop, which was handed no socket but the queue's, or none.
-    Workshop,
-    /// The Interface's program, which asks the workshop on its socket.
-    Program,
-}
+/// What a start says that was handed no socket for the program. People are
+/// answered by the program alone, so nobody would be: the unit is one that
+/// `workshop create` of this release did not write.
+pub const NOT_HANDED: &str = "systemd handed no socket: this workshop answers nobody. \
+                              On industry's host run: sudo industry workshop create";
 
 impl HandedSockets {
-    /// Who has the people's address, which the program's socket alone says.
-    /// Err: one is missing that goes with another. `mills` are the queue's
-    /// sockets of this workshop: all of them or none, since a session whose
-    /// own is missing would have no way to its queue. With the program at the
-    /// address they are the sessions' one way there, and the annexes' and the
-    /// senders' one way in is their port, so then none may be missing.
-    fn served_by(&self, mills: &[(&str, &str)]) -> Result<ServedBy, String> {
+    /// Err: one is missing that goes with another, or there is none for the
+    /// program ([`NOT_HANDED`]), which alone answers people. `mills` are the queue's
+    /// sockets of this workshop, the sessions' one way there: a session whose own
+    /// is missing would have none. The annexes' and the senders' one way in is
+    /// their port. So none may be missing.
+    fn whole(&self, mills: &[(&str, &str)]) -> Result<(), String> {
         let program = self.program.is_some();
         if mills.is_empty() && (program || self.annex.is_some()) {
             return Err(format!(
@@ -117,10 +113,10 @@ impl HandedSockets {
                 called(&missing)
             ));
         }
-        Ok(match program {
-            true => ServedBy::Program,
-            false => ServedBy::Workshop,
-        })
+        match program {
+            true => Ok(()),
+            false => Err(NOT_HANDED.to_owned()),
+        }
     }
 }
 
@@ -155,17 +151,20 @@ fn names(pid: u32, var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, 
     Ok(names)
 }
 
-/// What the workshop starts with: the sockets of [`handed_sockets`], and who
-/// has the people's address by them. Err: the start must stop.
+/// What the workshop starts with: the sockets of [`handed_sockets`], all of
+/// them. Err: the start must stop. So it does with
+/// no socket for the program ([`NOT_HANDED`]), also where the queue's are there.
 ///
-/// Called first of all, while nothing else has a descriptor open.
+/// Called first of all: nothing else has a descriptor open, and no secret was
+/// read, no user changed and no store opened before a start that stops here.
 pub fn sockets_to_serve(
     program: &str,
     mills: &[(&str, &str)],
     own: Option<&str>,
-) -> Result<(ServedBy, HandedSockets), String> {
+) -> Result<HandedSockets, String> {
     let handed = handed_sockets(program, mills, own)?;
-    Ok((handed.served_by(mills)?, handed))
+    handed.whole(mills)?;
+    Ok(handed)
 }
 
 /// The sockets named [`PROGRAM_SOCKET`], for the user `program`, those of the
@@ -676,18 +675,18 @@ mod tests {
         }
     }
 
-    /// The sockets alone say who has the people's address, as they come from
-    /// systemd: none, the queue's alone, all in any order, and some, which is
-    /// refused and says which are missing.
+    /// The sockets as they come from systemd: all of them, in any order, are
+    /// taken. None and the queue's alone are refused in the same words, and some
+    /// with the names of those that are missing.
     #[test]
-    fn the_sockets_say_who_has_the_people_s_address() {
+    fn a_start_takes_all_its_sockets_or_none() {
         if let Ok(own) = std::env::var(CHILD) {
             let users: Vec<&str> = own.split(':').collect();
             let mut mills = vec![(MILL_SOCKET, OTHER)];
             mills.extend(users.get(1).map(|user| (SECOND, *user)));
             match sockets_to_serve(users[0], &mills, WORKSHOP) {
-                Ok((by, got)) => println!(
-                    "served by {by:?} {} {} {}",
+                Ok(got) => println!(
+                    "taken {} {} {}",
                     got.program.is_some(),
                     got.mills.len(),
                     got.annex.is_some()
@@ -699,9 +698,9 @@ mod tests {
         let own = User::from_uid(getuid()).unwrap().unwrap().name;
         let (ui, mill, annex) = (PROGRAM_SOCKET, MILL_SOCKET, ANNEX_SOCKET);
         for (named, says) in [
-            (["one", "two", "three"], "served by Workshop false 0 false"),
-            ([ui, mill, annex], "served by Program true 1 true"),
-            ([mill, ui, annex], "served by Program true 1 true"),
+            (["one", "two", "three"], NOT_HANDED),
+            ([ui, mill, annex], "taken true 1 true"),
+            ([mill, ui, annex], "taken true 1 true"),
             (
                 ["one", mill, annex],
                 "\"annex\" and \"mill\" was handed over without \"ui\"",
@@ -718,7 +717,7 @@ mod tests {
                 [ui, "two", "three"],
                 "\"ui\" was handed over without \"annex\" and \"mill\"",
             ),
-            (["one", mill, "three"], "served by Workshop false 1 false"),
+            (["one", mill, "three"], NOT_HANDED),
             (
                 ["one", "two", annex],
                 "\"annex\" was handed over without \"ui\" and \"mill\"",
@@ -726,9 +725,9 @@ mod tests {
             // A socket of the other kind under a name is not taken for it.
             ([ui, annex, mill], "refused: the descriptor \"annex\": "),
         ] {
-            let dir = testing::TestDir::new("inside-served-by");
+            let dir = testing::TestDir::new("inside-all-or-none");
             let bind = |name| UnixListener::bind(dir.path().join(name)).unwrap();
-            let me = "the_sockets_say_who_has_the_people_s_address";
+            let me = "a_start_takes_all_its_sockets_or_none";
             let (first, second) = (bind("first.sock"), bind("second.sock"));
             let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
             let named = named.join(":");
@@ -743,9 +742,9 @@ mod tests {
             (["one", mill, "three"], "\"mill\" was handed over without"),
             ([ui, mill, annex], "\"mill\" was handed over without"),
         ] {
-            let dir = testing::TestDir::new("inside-served-by-two");
+            let dir = testing::TestDir::new("inside-all-or-none-two");
             let bind = |name| UnixListener::bind(dir.path().join(name)).unwrap();
-            let me = "the_sockets_say_who_has_the_people_s_address";
+            let me = "a_start_takes_all_its_sockets_or_none";
             let (first, second) = (bind("first.sock"), bind("second.sock"));
             let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
             let (named, users) = (named.join(":"), format!("{own}:{nobody}"));

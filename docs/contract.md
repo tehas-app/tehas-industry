@@ -743,8 +743,7 @@ whatever uses it.
   `millwright.env` sets no `MW_PASS_MINUTES`; a factory that sets it
   runs on its own.
 - Environment names that are not secrets: `INDUSTRY_BY`,
-  `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`,
-  `INDUSTRY_VERSION`.
+  `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_VERSION`.
 - tehas's labels industry writes (`tehas:ready`, `tehas:blocked` and the
   others): tehas owns them, in `host/labels.tsv`.
 - The markers industry only reads: `<!-- tehas:park ...` and
@@ -4893,26 +4892,27 @@ closed after each answer. A call over that is answered 503. Where the workshop
 may open fewer than 4096 files the annexes' numbers are smaller, and its log
 says them. A body of which nothing comes for 30 seconds ends its call.
 
-Handed none of them the workshop behaves as before, and so it does with the
-queue's alone, on which it then answers too. Handed them all, it leaves the
-people's address to the Interface's program. It does not start (78) when it is
+The workshop starts with all of them, and the Interface's program has the
+people's address. In 2.3 a workshop that was handed none, or the queue's alone,
+answered people itself. Since 2.4 it does not start (78), and names `sudo
+industry workshop create`. It does not start (78) either when it is
 handed `ui` or `annex` without all the others, some of the queue's sockets
 and not each that is named, or a `ui` or one of the queue's whose user is
 not there, is root, or has the uid of the workshop's own user or of the other
 socket's.
 
 `industry-workshop queue` asks on the factory's own socket,
-`/run/industry/mill-<id>.sock`. Only where no such file is there does it ask at
-`INDUSTRY_WORKSHOP_LISTEN`, as in 2.2. A socket that is there and refuses, or
-does not answer, is an error (1), and the command does not go on to the
-address. With neither it exits 78.
+`/run/industry/mill-<id>.sock`, and nowhere else. A socket that is there and
+refuses, or does not answer, is an error (1). Where no such file is there it
+asks nobody and exits 78. In 2.3 it asked at `INDUSTRY_WORKSHOP_LISTEN` then.
 
 No name of the public surface changes, and `scripts/queue` and
 `scripts/approvals` are called as before. `industry workshop create` makes
 the queue's sockets and both of the others. A session has
-no way to the people's address any more. The way over
-`INDUSTRY_WORKSHOP_LISTEN` is deprecated. Where the Interface's program has that
-address the socket is there, and the command asks on it alone.
+no way to the people's address any more. Since 2.4 it is not told that address
+either: `INDUSTRY_WORKSHOP_LISTEN` is given to no session and read by nothing. At
+people's address nobody moves or reads a queue without a sign-in, and that
+holds for a caller in the container too.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
@@ -5405,6 +5405,34 @@ reads it as an approval (tehas-app/tehas-industry#3472).
 
 `refine` stays in the `a2ui` 2.0 catalog and in `api/chat-catalog.schema.json`
 until 3.0. Nothing offers it, and its press gets the 400 above.
+
+### A workshop without its sockets answers nobody
+
+In 2.3 a workshop that systemd handed no sockets, or the queue's alone, answered
+people itself at `[workshop] listen`. Since 2.4 the Interface's program alone
+answers there.
+
+- `industry-workshop serve` without its sockets ends with 78 and names `sudo
+  industry workshop create`, which hands them over.
+- `industry-workshop queue` asks on the factory's own socket alone. Where that is
+  not there it asks nobody and ends with 78.
+- At the address where people are answered nobody reads or moves a queue without a
+  sign-in, and that holds for a caller in the container too.
+- A `workshop create` that stops a workshop without its sockets leaves it off, after
+  a boot too, until a run has gone through.
+
+Adopter action: for a host with a `[workshop]`, and only where the last `sudo
+industry workshop create` did not go through, for one after an upgrade that was
+cut off: run `sudo industry workshop create`. `sudo industry upgrade` runs it
+itself. It worked when `sudo industry doctor` has no line that says `nobody
+answers people` and the workshop's page opens in a browser. A script that asks
+for a queue at the address where people are answered needs a sign-in now.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry-workshop serve` without its sockets ends with 78 | behaviour | The host's owner; systemd, which starts it again every 30 seconds |
+| `industry-workshop queue` without the factory's socket ends with 78 | behaviour | The millwright's skill in a chat, which has the socket; a person who runs the command by hand |
+| A queue asked for without a sign-in, where people are answered, is refused with 401 | behaviour | Scripts of an adopter that asked there |
 
 ## Contract changes by date
 

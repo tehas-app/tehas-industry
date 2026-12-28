@@ -12,9 +12,7 @@ use base64::Engine;
 use provision::layout::Layout;
 use provision::{BootStep, Fault, Op, Presence, Refusal, Said, Service, Target, Times, times_out};
 use service_containers::toolchain;
-use service_containers::workshop::{
-    self, AGENT_USER, PROGRAM, PROGRAM_USER, SERVED_BY, ServedBy, Stop, USERS_APART_SH,
-};
+use service_containers::workshop::{self, AGENT_USER, PROGRAM, PROGRAM_USER, Stop, USERS_APART_SH};
 
 const APP_KEY: &str = include_str!("../../fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
@@ -396,17 +394,12 @@ pub(crate) fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     create(f, w, &s, &mut |l: &str| said.push(l.to_owned())).map(|()| said)
 }
 
-/// The run made and changed nothing. Where the program has the people's
-/// address it asked, once, whether the users are apart, which writes nothing.
+/// The run made and changed nothing. It asked, once, whether the users are apart, which writes nothing.
 fn changed_nothing(ran: &[String]) {
     let asks = format!(
         "exec workshop: sh -c {USERS_APART_SH} apart {PROGRAM_USER} {AGENT_USER} millwright"
     );
-    let looks = match SERVED_BY {
-        ServedBy::Workshop => vec![],
-        ServedBy::Program => vec![asks],
-    };
-    assert_eq!(ran, looks, "a run made or changed");
+    assert_eq!(ran, [asks], "a run made or changed");
 }
 
 pub(crate) fn position(lines: &[String], contains: &str) -> usize {
@@ -4274,9 +4267,7 @@ fn with_github_the_workshop_gets_no_old_app_id() {
 /// question about the container, in its words, and nothing is written there or
 /// on the host's gate.
 ///
-/// Where the workshop has the people's address, that is whether the container
-/// may hold the program, which would be taken out. Where the program has it, that
-/// is whether the workshop has its sockets.
+/// That is whether the workshop has its sockets.
 #[test]
 fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let w = full_world();
@@ -4287,13 +4278,8 @@ fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("the run must stop");
     };
-    let says = match SERVED_BY {
-        ServedBy::Workshop => "cannot tell whether the workshop's container is there: ",
-        ServedBy::Program => {
-            "the workshop's container does not say whether the workshop has its sockets: cannot \
-             reach the machine host"
-        }
-    };
+    let says = "the workshop's container does not say whether the workshop has its sockets: \
+                cannot reach the machine host";
     assert!(e.starts_with(says), "{e}");
     assert!(f.port().bodies().is_empty());
     assert_eq!(f.ran(), [""; 0]);

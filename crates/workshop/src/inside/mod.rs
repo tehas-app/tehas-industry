@@ -60,8 +60,8 @@ use serde::Serialize;
 
 pub use door::{DESCRIPTORS, serve_annexes, serve_annexes_for};
 pub use handed::{
-    ANNEX_SOCKET, AnnexSocket, HandedSockets, MillSocket, PROGRAM_SOCKET, PROGRAM_USER,
-    ProgramSocket, ServedBy, mill_socket, mill_sockets, sockets_to_serve,
+    ANNEX_SOCKET, AnnexSocket, HandedSockets, MillSocket, NOT_HANDED, PROGRAM_SOCKET, PROGRAM_USER,
+    ProgramSocket, mill_socket, mill_sockets, sockets_to_serve,
 };
 pub use mill::{mill_path, mill_queue, serve_mill};
 pub use who::{Handles, handles_of};

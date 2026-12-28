@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin as StdPin;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -688,9 +688,6 @@ pub struct App {
     /// What the relay of the annexes' framed views keeps: its client and
     /// each person's frame session for it.
     relay: relay::Kept,
-    /// Set once millwright asks for the queue on a socket of its own
-    /// (`inside::mill`): the people's address takes nobody for it then.
-    millwright_apart: OnceLock<()>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
@@ -799,16 +796,6 @@ fn new_name(said: &mut BTreeSet<String>, host: &str) -> Option<String> {
     new.then(|| name + last.unwrap_or_default())
 }
 
-/// Whether `host` is a name of this machine itself, by which the queue's
-/// command asks the chat site (main.rs). It is taken from any address: it
-/// picks the same chat site as the real name does, all that follows goes by
-/// the origin of `[workshop] url`, and the cookies are host-only. What the
-/// millwright may do without a sign-in rests on the peer being this machine
-/// ([`App::millwright_queue`]), never on this name, and has to stay so.
-fn on_loopback(host: &str) -> bool {
-    suffix(host).eq_ignore_ascii_case("localhost")
-}
-
 /// The site `host` names. `factory` says whether a name is a factory of
 /// `[workshop]`; the settings refuse a factory called `chat` or `industry`.
 /// `host_of` names the factory whose host site a first label is, if any; the
@@ -901,19 +888,6 @@ fn viewer_of(header: Option<&HeaderValue>) -> Result<String, &'static str> {
         Some(_) => Err("X-Viewer is not a viewer id"),
         None => Err("X-Viewer is missing"),
     }
-}
-
-/// Who moves the queue at the people's address where millwright has no
-/// socket of its own ([`App::mover`]): a window, or, with no `X-Viewer` and
-/// only from this machine, millwright through `industry-workshop queue`.
-/// Where the Interface's program has the address, that socket is there. Windows reach
-/// the server through the host's proxy, never from the loopback, so a
-/// missing header from anywhere else is refused, not taken as millwright.
-fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static str> {
-    if header.is_none() && peer.is_loopback() {
-        return Ok(Who::Millwright);
-    }
-    viewer_of(header).map(Who::Viewer)
 }
 
 /// The issue's text without its first line, [`ticket_acts::SHAPED`], which
@@ -1601,13 +1575,11 @@ impl workshop_sync::Hub for App {
 #[derive(Clone)]
 struct FactorySite(String);
 
-/// The peer address of the connection a request came in on, put on the
-/// request by the accept loop, before the gate's layer and every table.
-/// The gate's millwright exemption and the queue arm's millwright rule
-/// read it. The door's own, set at the accept, never read from the wire
-/// (#2090, as `FactorySite`).
+/// On a request that came in on a connection of the people's address, put there by
+/// the accept loop and never read from the wire (#2090, as `FactorySite`). Obeya's
+/// events count there against the people's places; the annexes' port has its own.
 #[derive(Clone, Copy)]
-struct Peer(SocketAddr);
+struct Peer;
 
 /// Whether `n` is a ticket number: digits, and at least one.
 fn digits(n: &str) -> bool {
@@ -2323,9 +2295,6 @@ fn auth_router() -> Router<Arc<App>> {
 async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
     match app.gate_check(&req).or_else(|| app.check_named(&req)) {
         Some(r) => r,
-        // The millwright's own queue read keeps its door: a program with
-        // no session, which the gate's table already exempted (#2943).
-        None if app.millwright_queue(&req) => next.run(req).await,
         None => {
             // The read gate is asked before the tables: the gate's future
             // waits on GitHub, so the parts it reads are handed over
@@ -2843,7 +2812,6 @@ impl App {
             view_places: Arc::new(Semaphore::new(annex_view::UNDER_WAY)),
             stream_places: Arc::default(),
             relay: relay::Kept::default(),
-            millwright_apart: OnceLock::new(),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             turn_wait: AtomicU64::new(TURN_WAIT.as_millis() as u64),
@@ -3842,37 +3810,13 @@ impl App {
         let _ = self.senders.set(senders);
     }
 
-    /// Whether this request is the millwright's own queue read from the
-    /// loopback: the door exempts it from the sign-in, a program with a
-    /// mover's word and no GitHub sign-in, and the door's layer exempts
-    /// it from the read gate too, as the mover holds no session (#2943).
-    fn millwright_queue(&self, req: &AxumRequest) -> bool {
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        if self.site_of(host, caller::came(req.extensions())) != Some(Site::Chat)
-            || !matches!(
-                site::segments(req.uri().path()).as_slice(),
-                ["api", _, "queue"]
-            )
-        {
-            return false;
-        }
-        req.extensions()
-            .get::<Peer>()
-            .copied()
-            .is_some_and(|Peer(peer)| matches!(self.mover(req, peer), Ok(Who::Millwright)))
-    }
-
     /// Whether the connection of `req` is kept for a next request: that of
-    /// somebody signed in, and millwright's own. A made-up session is none,
+    /// somebody signed in. A made-up session is none,
     /// and a view site and a workshop with no sign-in know nobody. The
     /// health closes like any other answer. A stream with no session is the
     /// last answer on its connection in any case, and lasts as before.
     fn keeps(&self, req: &AxumRequest) -> bool {
-        self.person(req).is_some() || self.millwright_queue(req)
+        self.person(req).is_some()
     }
 
     /// The gate as the door's layer: the response when the request has no
@@ -3920,14 +3864,6 @@ impl App {
             if matches!(site, Site::Host(_)) && host_site_file(path).is_some() {
                 return None;
             }
-        }
-        // millwright on this machine moves the queue through
-        // `industry-workshop queue`, with no window and no sign-in, as
-        // `mover` takes it; windows never come from the loopback. The
-        // accept loop puts the door's own address on the request. The
-        // door's layer keeps the same word for the read gate (#2943).
-        if self.millwright_queue(req) {
-            return None;
         }
         // A sender is a program with a key and no GitHub sign-in. The route
         // checks that key itself (`post_message`), so it stands outside the
@@ -4080,11 +4016,10 @@ impl App {
                 let app = Arc::clone(&app);
                 let asked = req.headers().get(header::IF_NONE_MATCH).cloned();
                 async move {
-                    // The door's own accept address rides the request
-                    // from here, before the gate's layer and every
-                    // table, and is never read from the wire (#2090).
+                    // Whom it counts under goes by the address of the
+                    // connection, never by the wire alone (#2090).
                     let (mut parts, body) = req.into_parts();
-                    parts.extensions.insert(Peer(peer));
+                    parts.extensions.insert(Peer);
                     let from = caller::of(peer.ip(), &mut parts.headers, app.behind.get());
                     parts.extensions.insert(from);
                     let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
@@ -4695,13 +4630,10 @@ impl App {
                     (&Method::POST, "say") => self.say(&f, tab, req).await,
                     (&Method::POST, "waits") => self.press_wait(&f, tab, req).await,
                     (&Method::POST, "queue") => {
-                        // The millwright rule's address rides the request
-                        // from the accept loop, never from the wire.
-                        let Some(&Peer(peer)) = req.extensions().get::<Peer>() else {
-                            return not_found();
-                        };
-                        match self.mover(&req, peer) {
-                            Ok(who) => self.move_queue(&f, tab, req, who).await,
+                        // A window moves it here. Millwright has a socket
+                        // of its own (`inside::mill`).
+                        match Self::viewer(req.headers()) {
+                            Ok(w) => self.move_queue(&f, tab, req, Who::Viewer(w)).await,
                             Err(r) => *r,
                         }
                     }
@@ -4842,7 +4774,7 @@ impl App {
         // the first leads to the workshop's own address from any name. The
         // proxy has checked the whole name of what it sends.
         let any = from.1 || matches!(named, Site::Factory(_) | Site::AnnexView(_));
-        if any || under(&url, host) || (named == Site::Chat && on_loopback(host)) {
+        if any || under(&url, host) {
             return Some(named);
         }
         self.say_other_name(host, &url);
@@ -7113,12 +7045,6 @@ impl App {
         }))
     }
 
-    /// Millwright asks on a socket of its own from now on, so a request at
-    /// the people's address that names no window is nobody's.
-    pub(crate) fn millwright_asks_apart(&self) {
-        let _ = self.millwright_apart.set(());
-    }
-
     /// The queue of `f` for millwright, whom the caller knows by its socket:
     /// read, or moved when `req` is a POST. No header says who asks here.
     pub(crate) async fn queue_as_millwright(&self, f: &str, req: AxumRequest) -> Response<Out> {
@@ -7186,16 +7112,6 @@ impl App {
     /// The window asking, from its `X-Viewer` header.
     fn viewer(headers: &HeaderMap) -> Result<String, Box<Response<Out>>> {
         viewer_of(headers.get("x-viewer")).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
-    }
-
-    /// Who moves the queue at the people's address: by [`mover_of`], or a
-    /// window alone once millwright has a socket of its own.
-    fn mover<B>(&self, req: &Request<B>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
-        if self.millwright_apart.get().is_some() {
-            return Self::viewer(req.headers()).map(Who::Viewer);
-        }
-        mover_of(req.headers().get("x-viewer"), peer.ip())
-            .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
 
     /// The presence rule for an act from `window`: refused when someone else
@@ -9139,9 +9055,6 @@ mod tests {
         }
     }
 
-    const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
-    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-
     #[test]
     fn domain_is_the_host_after_its_first_label() {
         assert_eq!(
@@ -9159,39 +9072,16 @@ mod tests {
         assert_eq!(domain_of("chat.example.org:80x"), None);
     }
 
+    /// A window names itself, wherever it asks from: whoever names none, or
+    /// what is no window's name, moves nothing.
     #[test]
-    fn no_viewer_from_afar_is_refused() {
-        assert_eq!(mover_of(None, AFAR), Err("X-Viewer is missing"));
-        let v6 = "2001:db8::7".parse().unwrap();
-        assert_eq!(mover_of(None, v6), Err("X-Viewer is missing"));
-    }
-
-    #[test]
-    fn no_viewer_from_this_machine_is_millwright() {
-        assert_eq!(mover_of(None, HERE), Ok(Who::Millwright));
-        assert_eq!(
-            mover_of(None, IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)),
-            Ok(Who::Millwright)
-        );
-    }
-
-    #[test]
-    fn valid_viewer_is_that_window_from_anywhere() {
-        let h = HeaderValue::from_static("w1");
-        assert_eq!(mover_of(Some(&h), AFAR), Ok(Who::Viewer("w1".into())));
-        assert_eq!(mover_of(Some(&h), HERE), Ok(Who::Viewer("w1".into())));
-    }
-
-    #[test]
-    fn bad_viewer_is_refused_even_from_this_machine() {
-        let h = HeaderValue::from_static("not a viewer id");
-        assert_eq!(mover_of(Some(&h), HERE), Err("X-Viewer is not a viewer id"));
-        assert_eq!(mover_of(Some(&h), AFAR), Err("X-Viewer is not a viewer id"));
-        let empty = HeaderValue::from_static("");
-        assert_eq!(
-            mover_of(Some(&empty), HERE),
-            Err("X-Viewer is not a viewer id")
-        );
+    fn a_window_is_who_it_says_and_nobody_else_is_one() {
+        let h = |v| HeaderValue::from_static(v);
+        assert_eq!(viewer_of(Some(&h("w1"))), Ok("w1".to_owned()));
+        assert_eq!(viewer_of(None), Err("X-Viewer is missing"));
+        for odd in ["not a viewer id", ""] {
+            assert_eq!(viewer_of(Some(&h(odd))), Err("X-Viewer is not a viewer id"));
+        }
     }
 
     /// The vendored element that frames a plugin's view, as the pinned

@@ -76,6 +76,8 @@ site = { path = "../site" }
 ticket-text = { path = "../ticket-text" }
 
 [dev-dependencies]
+# What a start that ends at once opened of its folders (tests/it/serve.rs).
+nix = { workspace = true, features = ["inotify"] }
 # The route snapshots decode a gzip answer to its plain bytes.
 flate2.workspace = true
 gate-client = { path = "../gate-client" }
