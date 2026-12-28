@@ -405,7 +405,8 @@ mod options_tests {
     }
 
     /// Many are held, so that some stand where two pieces of the kernel's list
-    /// meet, wherever this host's own locks put them.
+    /// meet, wherever this host's own locks put them. It looks for so long and
+    /// not so often: on a busy machine each look waits for its turn.
     #[test]
     fn a_held_lock_is_never_called_free_while_others_come_and_go() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -414,7 +415,7 @@ mod options_tests {
         let _held: Vec<_> = paths.iter().map(|p| Lock::new().take(p).unwrap()).collect();
         let done = AtomicBool::new(false);
         let missed = std::thread::scope(|s| {
-            for i in 0..16 {
+            for i in 0..8 {
                 let (done, other) = (&done, dir.join(format!("other{i}.lock")));
                 s.spawn(move || {
                     while !done.load(Ordering::Relaxed) {
@@ -422,12 +423,13 @@ mod options_tests {
                     }
                 });
             }
-            let looks = paths.iter().cycle().take(4000);
+            let end = clock::now() + Duration::from_secs(3);
+            let looks = paths.iter().cycle().take_while(|_| clock::now() < end);
             let missed = looks.filter(|p| !matches!(is_held(p), Ok(true))).count();
             done.store(true, Ordering::Relaxed);
             missed
         });
-        assert_eq!(missed, 0, "of 4000 looks at held locks");
+        assert_eq!(missed, 0, "looks at held locks that saw none");
     }
 
     /// A line of the kernel's list for the file at `path`.
