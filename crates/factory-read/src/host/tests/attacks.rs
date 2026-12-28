@@ -100,12 +100,8 @@ fn trusted(bench: &Bench, name: &str) -> CertPin {
     }
 }
 
-/// Beta got a new certificate by its own steps, and a person is about to say
-/// yes to it. Acme sees it at beta's port and gives it for a renewal of its own.
-/// The yes counts, and acme's record loses the pin with both names told.
-#[tokio::test]
-async fn a_factory_cannot_hold_the_pin_that_another_is_to_learn() {
-    let bench = Bench::of(&[(NAME, REPO), ("beta", "example/beta")]).await;
+/// Beta gets a new certificate by its own steps. Gives its pin.
+async fn beta_changes(bench: &Bench) -> CertPin {
     let run = async |line: String| {
         let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
         assert!(bench.run("beta", &args).await.unwrap().ok(), "{line}");
@@ -113,7 +109,25 @@ async fn a_factory_cannot_hold_the_pin_that_another_is_to_learn() {
     run("read-cert make --json".to_owned()).await;
     let new = bench.worlds[1].state().certs[1].pin();
     run(format!("read-cert switch --to {} --json", new.as_str())).await;
+    new
+}
 
+/// Acme says that it serves the certificate with the pin `theirs`.
+fn acme_claims(bench: &Bench, theirs: CertPin) -> Turns<'_> {
+    let dates = (real_now(), real_now() + days(90));
+    Turns::new(bench, move |factory, line| {
+        let asked = factory == NAME && line == "read-cert show --json";
+        asked.then(|| show(real_now(), (&theirs, dates), None))
+    })
+}
+
+/// Beta got a new certificate by its own steps, and a person is about to say
+/// yes to it. Acme sees it at beta's port and gives it for a renewal of its own.
+/// The yes counts, and acme's record loses the pin with both names told.
+#[tokio::test]
+async fn a_factory_cannot_hold_the_pin_that_another_is_to_learn() {
+    let bench = Bench::of(&[(NAME, REPO), ("beta", "example/beta")]).await;
+    let new = beta_changes(&bench).await;
     let own = bench.world().state().certs[0].pin();
     // Due at any time, as it says that it was made long ago.
     let own_dates = (real_now() - days(3000), real_now() + days(80));
@@ -161,6 +175,76 @@ async fn a_factory_cannot_hold_the_pin_that_another_is_to_learn() {
     assert_eq!(passed, only(&[Did::Compared], &[others]));
     assert_eq!(host.pass(&beta).await.faults, []);
     assert_eq!(bench.road().waiting, None);
+}
+
+/// Acme calls beta's new certificate its own and a person says yes to that
+/// first. Its port never shows the private key, so beta is learned all the same,
+/// and then no yes gives acme the pin.
+#[tokio::test]
+async fn a_yes_to_one_factory_keeps_the_pin_from_no_other() {
+    let bench = Bench::of(&[(NAME, REPO), ("beta", "example/beta")]).await;
+    let new = beta_changes(&bench).await;
+    let turns = acme_claims(&bench, new.clone());
+    let host = turns.host();
+    let wrong = Fault::Probe(ProbeFault::WrongPin {
+        seen: Some(trusted(&bench, NAME)),
+    });
+    let offer = host.offer(NAME).await.unwrap();
+    let learned = host.learn(&bench.asked(), &offer).await;
+    let did = [Did::PinLearned(new.clone())];
+    assert_eq!(learned, only(&did, std::slice::from_ref(&wrong)));
+    let passed = host.pass(&bench.asked()).await;
+    assert_eq!(passed, only(&[], &[wrong]));
+    assert_eq!(bench.road().pin, None, "acme has shown nothing");
+
+    let theirs = host.offer("beta").await.unwrap();
+    let learned = host.learn(&bench.asked_of(1), &theirs).await;
+    assert_eq!(learned.faults, []);
+    assert_eq!(trusted(&bench, "beta"), new);
+
+    let others = Fault::OthersPin {
+        pin: new.clone(),
+        factory: NAME.to_owned(),
+        other: "beta".to_owned(),
+    };
+    let learned = host.learn(&bench.asked(), &offer).await;
+    assert_eq!(learned, only(&[], std::slice::from_ref(&others)));
+    let passed = host.pass(&bench.asked()).await;
+    assert_eq!(passed.did, [Did::PinDropped(new)]);
+    assert_eq!(passed.faults[0], others);
+    assert_eq!(bench.pins(), []);
+    assert_eq!(host.pass(&bench.asked_of(1)).await.faults, []);
+}
+
+/// Beta is healthy and its renewal was cut off between the switch and the read.
+/// A person's yes to acme for that certificate takes nothing out of beta's
+/// record.
+#[tokio::test]
+async fn a_yes_to_one_factory_takes_no_pin_from_another() {
+    let bench = Bench::of(&[(NAME, REPO), ("beta", "example/beta")]).await;
+    {
+        let mut state = bench.worlds[1].state();
+        state.certs[0].made = real_now() - days(70);
+        state.certs[0].ends = real_now() + days(20);
+        // Its server shows the new one a little later.
+        state.shows = Some(0);
+    }
+    bench.record_as_it_is(&bench.worlds[1]);
+    let old = trusted(&bench, "beta");
+    bench.host().pass(&bench.asked_of(1)).await;
+    let new = bench.worlds[1].state().certs[1].pin();
+    assert_eq!(trusted(&bench, "beta"), old, "the renewal was cut off");
+    bench.worlds[1].state().shows = None;
+
+    let turns = acme_claims(&bench, new.clone());
+    let host = turns.host();
+    let offer = host.offer(NAME).await.unwrap();
+    let learned = host.learn(&bench.asked(), &offer).await;
+    assert_eq!(learned.did, [Did::PinLearned(new.clone())]);
+
+    let passed = host.pass(&bench.asked_of(1)).await;
+    assert_eq!(passed, only(&[Did::PinDropped(old), Did::Compared], &[]));
+    assert_eq!(trusted(&bench, "beta"), new);
 }
 
 /// The host's clock went far back for one pass, so that beta's dates make no

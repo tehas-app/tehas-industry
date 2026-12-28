@@ -39,7 +39,8 @@ pub enum ReadError {
     /// is three days ago or more, or lies ahead. Nothing was asked.
     NotCompared(DateTime<Utc>),
     /// The factory disowned the certificate that was trusted, and no person has
-    /// said yes to another. Nothing was asked.
+    /// said yes to another, or the host has not read with that one yet. Nothing
+    /// was asked.
     NoPin,
     /// The file with this reader's key cannot be used. Nothing was asked.
     Key(&'static str),
@@ -72,7 +73,7 @@ impl fmt::Display for ReadError {
             ),
             ReadError::NoPin => f.write_str(
                 "reading stopped: the factory has another certificate than the one that was \
-                 trusted, and a person has to say yes to it",
+                 trusted, and a person has to say yes to it and the host to read with it once",
             ),
             ReadError::Key(why) => write!(f, "the key for the factory's reads {why}"),
             ReadError::NoMcp => {

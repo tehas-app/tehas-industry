@@ -50,10 +50,12 @@ impl Https {
         let client = match client {
             Some(client) => client,
             None => {
-                let pins: Vec<_> = road.pins().map(|p| p.held()).collect();
-                if pins.is_empty() {
+                // One that waits is not enough: nothing has shown that the
+                // factory has its private key.
+                if road.pin.is_none() {
                     return Err(ReadError::NoPin);
                 }
+                let pins = road.pins().map(|p| p.held()).collect();
                 let client = Client::new(road.at, &record::host_name(factory), pins);
                 Arc::new(client.map_err(ReadError::Failed)?)
             }

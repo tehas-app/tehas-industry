@@ -270,9 +270,42 @@ async fn a_renewal_cut_off_anywhere_is_ended_by_the_next_pass() {
         bench.is_settled(&when).await;
     }
     // Before and after the looks at the certificates and at the keys, the make
-    // and the switch, and for each reader ten: its folder looked at, its key
-    // made, placed in three, and the old one removed in two places.
-    assert_eq!(cuts, 8 + 3 * 10);
+    // and the switch, before the two reads with the watch's key, and for each
+    // reader ten: its folder looked at, its key made, placed in three, and the
+    // old one removed in two places.
+    assert_eq!(cuts, 8 + 2 + 3 * 10);
+}
+
+/// The first pass ended behind the switch, so the trusted pin is the one that
+/// the factory has no more. The next pass is cut off at each step too: the
+/// readers go over from one pin to the other and are stopped at none.
+#[tokio::test]
+async fn a_pass_cut_off_behind_a_cut_switch_stops_no_reader() {
+    let mut cuts = 0;
+    for at in 1.. {
+        let bench = Bench::new().await;
+        bench.all_due();
+        let (host, asked) = (bench.host(), bench.asked());
+        bench.world().state().shows = Some(0);
+        host.pass(&asked).await;
+        bench.world().state().shows = None;
+        let old = bench.road().pin.unwrap().pin().clone();
+        assert!(bench.road().waiting.is_some());
+
+        let whole = bench.cut.at(at, host.pass(&asked)).await;
+        let when = format!("cut at step {at}");
+        bench.readers_read(&when).await;
+        if let Some(whole) = whole {
+            assert_eq!(whole, only(&[Did::PinDropped(old), Did::Compared], &[]));
+            break;
+        }
+        cuts += 1;
+        assert_eq!(host.pass(&asked).await.faults, [], "{when}");
+        bench.is_settled(&when).await;
+    }
+    // Before and after the two looks, before the two reads, and each reader's
+    // folder looked at.
+    assert_eq!(cuts, 4 + 2 + 3);
 }
 
 #[tokio::test]

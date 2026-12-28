@@ -23,6 +23,7 @@ pub struct Offer {
     pin: CertPin,
     made: DateTime<Utc>,
     ends: DateTime<Utc>,
+    is_held: bool,
 }
 
 impl Offer {
@@ -53,9 +54,10 @@ impl Offer {
         self.ends
     }
 
-    /// Whether the record holds the certificate already, and no other.
+    /// Whether the record trusts the certificate already, and holds no other.
+    /// One that only waits for a good read is not held yet.
     pub fn is_held(&self) -> bool {
-        matches!(self.held.as_slice(), [one] if *one.pin() == self.pin)
+        self.is_held
     }
 
     /// Whether `now` is still what the person was shown. An end that came
@@ -151,7 +153,9 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         let (show, clocks) = self.show(factory).await?;
         clocks?;
         let current = show.current.ok_or(Fault::NoCertificate)?;
+        let trusted = road.pin.as_ref().map(Pinned::pin);
         Ok(Offer {
+            is_held: trusted == Some(&current.pin) && road.waiting.is_none(),
             factory: factory.to_owned(),
             held: road.pins().cloned().collect(),
             compared: road.compared,
@@ -163,12 +167,15 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
 
     /// Takes the certificate of `yes`, which a person was shown and said yes to,
     /// for the only one of `asked`. The factory must still serve it by its own
-    /// word, and with the dates that were shown. Then the status is read once,
-    /// and only a good read counts as a comparison. The keys stay as they are:
-    /// after they were removed at the factory [`Host::renew_keys`] follows.
+    /// word, and with the dates that were shown. Then the status is read once.
+    /// Only a good read shows that the factory has the private key, so until
+    /// then the pin waits, no reader reads, and nothing counts as a comparison.
+    /// When this read is not good, that of the next pass or `learn` will do. The
+    /// keys stay as they are: after they were removed at the factory
+    /// [`Host::renew_keys`] follows, whose reads do as well.
     ///
-    /// That another factory gave the same pin for a renewal of its own does not
-    /// stand in the way. That another's record trusts it does.
+    /// That the same pin waits in another factory's record does not stand in
+    /// the way. That another's record trusts it does.
     pub async fn learn(&self, asked: &Asked<'_>, yes: &Offer) -> Passed {
         let mut passed = Passed::default();
         if let Err(fault) = self.learned(asked, yes, &mut passed).await {
@@ -200,10 +207,16 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         // The end of a pin that is held is not put off by a yes either.
         let known = road.pins().find(|p| p.pin() == new.pin());
         let new = known.map_or(new.clone(), |known| known.ending(new.ends()));
-        let served = [new.clone()];
+        self.is_nobodys(asked.name, new.pin())?;
+        // The pin that the record trusts was shown by a good read before.
+        let was_shown = road.pin.as_ref().is_some_and(|p| p.pin() == new.pin());
+        let (pin, waiting) = match was_shown {
+            true => (Some(new.clone()), None),
+            false => (None, Some(new.clone())),
+        };
         let road = HttpsRoad {
-            pin: Some(new),
-            waiting: None,
+            pin,
+            waiting,
             ..road
         };
         Record::https(asked.name, road.clone()).write(&held, self.now())?;
@@ -211,9 +224,12 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
 
         let read = async {
             let key = self.watch_key(asked.name, &road.keys.watch).await?;
-            self.probe(asked, road.at, &served, &key).await?;
+            let served = std::slice::from_ref(&new);
+            self.probe(asked, road.at, served, &key).await?;
             let compared = self.now();
             let road = HttpsRoad {
+                pin: Some(new.clone()),
+                waiting: None,
                 compared,
                 ..road.clone()
             };

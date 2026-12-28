@@ -20,6 +20,11 @@ async fn run(bench: &Bench, line: &str) {
 /// one's private key. Gives the new pin.
 async fn steps_after_a_loss(bench: &Bench) -> CertPin {
     bench.world().state().keys.clear();
+    a_new_certificate(bench).await
+}
+
+/// The factory serves a certificate that no renewal of the host made.
+async fn a_new_certificate(bench: &Bench) -> CertPin {
     run(bench, "read-cert make --replace --json").await;
     let new = bench.world().state().certs.last().unwrap().pin();
     run(
@@ -82,6 +87,8 @@ async fn who_has_the_lost_private_key_gets_nothing_after_the_pass() {
     assert!(bench.world().state().keys.is_empty());
     let sent = bench.world().state().sent.clone();
     assert!(sent.is_empty(), "a key was sent: {sent:?}");
+    // The yes alone lets nobody read.
+    stopped("after the yes").await;
 
     // It is gone.
     {
@@ -117,12 +124,61 @@ async fn a_person_learns_a_new_certificate_by_its_pin() {
     let refused = Fault::Probe(ProbeFault::KeyRefused(401));
     assert_eq!(learned, only(&[Did::PinLearned(new.clone())], &[refused]));
     let road = bench.road();
-    assert_eq!(road.pin.unwrap().pin(), &new);
-    assert_eq!(road.waiting, None);
+    assert_eq!(
+        road.pin, None,
+        "a refused read makes no pin the trusted one"
+    );
+    assert_eq!(road.waiting.unwrap().pin(), &new);
     assert_eq!(road.compared, compared, "a refused read is no comparison");
+    assert!(!host.offer(NAME).await.unwrap().is_held());
     let passed = host.renew_keys(&bench.asked()).await;
     assert_eq!(passed.faults, []);
     bench.is_settled("a person learned the certificate").await;
+    assert!(host.offer(NAME).await.unwrap().is_held());
+}
+
+/// A yes that is cut off at any step: the readers have the pin that a read
+/// showed, or none. The next pass ends it once the pin is in the record, and
+/// the same yes again ends it everywhere.
+#[tokio::test]
+async fn a_yes_cut_off_anywhere_is_ended_by_the_next() {
+    for by_a_pass in [false, true] {
+        let (mut cuts, mut waited) = (0, 0);
+        for at in 1.. {
+            let bench = Bench::new().await;
+            let (host, asked) = (bench.host(), bench.asked());
+            let new = a_new_certificate(&bench).await;
+            let offer = host.offer(NAME).await.unwrap();
+            let when = format!("cut at step {at}");
+            let whole = bench.cut.at(at, host.learn(&asked, &offer)).await;
+            if let Some(whole) = whole {
+                assert_eq!(whole.faults, [], "{when}");
+                bench.is_settled(&when).await;
+                break;
+            }
+            cuts += 1;
+            let waits = bench.road().waiting.is_some();
+            if waits {
+                waited += 1;
+                for reader in Reader::ALL {
+                    let reads = bench.reader(reader).reads();
+                    assert_eq!(reads.unwrap_err(), ReadError::NoPin, "{when}");
+                }
+                bench.asked_no_mcp(&when);
+            }
+            if by_a_pass && waits {
+                let passed = host.pass(&asked).await;
+                assert_eq!(passed, only(&[Did::Compared], &[]), "{when}");
+            } else {
+                let learned = host.learn(&asked, &offer).await;
+                let did = [Did::PinLearned(new), Did::Compared];
+                assert_eq!(learned, only(&did, &[]), "{when}");
+            }
+            bench.is_settled(&when).await;
+        }
+        // Before and after the look at the certificates, and before the read.
+        assert_eq!((cuts, waited), (3, 1));
+    }
 }
 
 #[tokio::test]
@@ -134,6 +190,13 @@ async fn a_certificate_learned_with_good_keys_is_compared_at_once() {
     let pin = offer.pin().clone();
     assert_eq!(learned, only(&[Did::PinLearned(pin), Did::Compared], &[]));
     bench.is_settled("learned again").await;
+
+    // A read that fails takes nothing from a pin that was shown before.
+    bench.world().state().says = Some(("404 Not Found", String::new()));
+    let learned = host.learn(&bench.asked(), &offer).await;
+    assert_eq!(learned.faults, [Fault::Probe(ProbeFault::Declined(404))]);
+    bench.world().state().says = None;
+    bench.readers_read("learned with a read that failed").await;
 
     let before = bench.written(NAME);
     bench.world().state().ahead = 600;
