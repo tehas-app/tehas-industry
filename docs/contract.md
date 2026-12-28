@@ -5283,10 +5283,10 @@ posts none any more: the copies stay in the archive, and a program that wants
 the numbers reads them there. The fetch from the factory, its timer and the
 archive of the cycles are as before.
 
-Four public names stay valid until 3.0 and do nothing: `section industry.toml
+Five public names stay valid until 3.0 and do nothing: `section industry.toml
 [warehouse]`, `setting industry.toml [warehouse] url`, `secret
-INDUSTRY_WAREHOUSE_ARCHIVE_KEY` and `sends POST [warehouse] url
-/v1/analytics/<project>`.
+INDUSTRY_WAREHOUSE_ARCHIVE_KEY`, `sends POST [warehouse] url
+/v1/analytics/<project>` and `flag industry factory archive --secrets`.
 
 - A `[warehouse]` in `industry.toml` is ignored whatever it holds, with
   `[archive]` or without, but a value that looks like a secret is still refused,
@@ -5296,7 +5296,8 @@ INDUSTRY_WAREHOUSE_ARCHIVE_KEY` and `sends POST [warehouse] url
   them there; take it out of the settings repository once no host that shares it
   runs industry 2.3.x`.
 - `industry doctor` does not ask for the key, and one that is set is no fault.
-- `industry factory archive` still takes `--secrets` and reads nothing there.
+- `industry factory archive` still takes `--secrets` and reads nothing there. The
+  usage text does not name it.
 - The way back to 2.3 reads `[warehouse]` and the key again, by 2.3's rules. It
   posts the copies it fetches itself. Those in `analytics/copies/` it neither
   posts nor deletes, and the next run of 2.4 finds them there.
@@ -5324,6 +5325,7 @@ A public place, for a program on the host that reads the numbers:
   times 24 hours) and not the last one of its month, in UTC. So it keeps every
   copy of the last 14 days, the last one of each month, and always the newest of
   each project, whatever its age. A copy whose time is still to come is kept.
+  The age is by the host's clock: a run while it is ahead deletes by that time.
   The rule is the same for a project that is no longer in the settings: the run
   of any factory applies it.
 - Only a plain file with such a name in this folder is ever deleted. One that

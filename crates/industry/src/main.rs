@@ -29,7 +29,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry factory drain|stop <project> --repo DIR [--reason TEXT]
        industry factory undrain|start <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
-       industry factory archive <project> --repo DIR [--secrets DIR]
+       industry factory archive <project> --repo DIR
        industry factory grow --repo DIR
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
                 --pool NAME --size NAME [--priority high|normal|low]
@@ -172,8 +172,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   there. After a good fetch the run deletes each copy that
                   is older than 14 days and not the last of its month, but
                   none in a run that moved copies of 2.3 there. The newest
-                  of each project stays. The run needs no secret,
-                  and --secrets does nothing for it
+                  of each project stays. The run needs no secret
   factory add     make factories/<project>/ from a tehas instance directory
   factory set     change a factory's factory.toml. --app-id N --app-slug S,
                   with add or set, gives it an adapter's app of its own
