@@ -2173,6 +2173,7 @@ fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
             "-/home/millwright/pi-rukas",
             "-/etc/industry-mills/96de3724/rows.json:/etc/industry/adapter/rows.json",
             "/etc/industry-mills/96de3724/hosts:/etc/hosts",
+            "-/var/lib/industry-read/records/acme-web",
         ],
         "{unit}"
     );

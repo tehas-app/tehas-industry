@@ -59,6 +59,91 @@ fn a_staged_file_is_cleared() {
     assert!(!staged.exists() && dir.join(FILE).exists());
 }
 
+/// Two factories are visited at once: a `list` of one may fall between the
+/// staging and the rename of the other's `put`.
+#[test]
+fn a_look_leaves_the_staged_file_of_another_factory() {
+    let dir = folder();
+    let staged = dir.join(format!("{STAGED}beta.watch.0a1b2c3e"));
+    fs::write(&staged, key("0a1b2c3e")).unwrap();
+    for step in ["list", "clear"] {
+        run(&dir, step, "acme-web", "").unwrap();
+        assert!(staged.exists(), "{step}");
+    }
+}
+
+/// One step takes away all of a factory's, more than `list` can name, and
+/// nothing of another's. A folder that is not there has nothing.
+#[test]
+fn all_files_of_a_factory_go_in_one_step() {
+    let dir = folder();
+    let other = "acme-web-two.watch.0a1b2c3e";
+    for n in 0..3000 {
+        fs::write(dir.join(format!("acme-web.session.{n:08x}")), "").unwrap();
+    }
+    for name in [
+        FILE,
+        ".new-acme-web.console.0a1b2c3d",
+        other,
+        "acme-web.txt",
+    ] {
+        fs::write(dir.join(name), "").unwrap();
+    }
+    assert_eq!(run(&dir, "list", "acme-web", ""), Err(PlaceFault::Failed));
+    assert_eq!(run(&dir, "clear", "acme-web", ""), Ok(String::new()));
+    let left = |dir: &Path| {
+        let names = fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(left(&dir), [other, "acme-web.txt"]);
+    // One that cannot go is told, and the others go.
+    fs::create_dir(dir.join(FILE)).unwrap();
+    fs::write(dir.join("acme-web.watch.0a1b2c3f"), "").unwrap();
+    assert_eq!(run(&dir, "clear", "acme-web", ""), Err(PlaceFault::Failed));
+    assert_eq!(left(&dir), [other, "acme-web.txt", FILE]);
+    let gone = dir.join("gone");
+    assert_eq!(run(&gone, "clear", "acme-web", ""), Ok(String::new()));
+    let at = ["factories", "--folder", gone.to_str().unwrap()].map(str::to_owned);
+    assert_eq!(done(&parse(&at).unwrap(), &b""[..]), Ok(String::new()));
+}
+
+#[test]
+fn a_folder_says_whose_keys_it_has() {
+    let dir = folder();
+    for name in [
+        FILE,
+        "acme-web.console.0a1b2c3e",
+        "beta.watch.0a1b2c3f",
+        "x",
+    ] {
+        fs::write(dir.join(name), "").unwrap();
+    }
+    let at = ["factories", "--folder", dir.to_str().unwrap()].map(str::to_owned);
+    let said = done(&parse(&at).unwrap(), &b""[..]);
+    assert_eq!(said, Ok("acme-web\nbeta\n".to_owned()));
+}
+
+/// The old key is removed at the factory once `put` has ended, so the new one
+/// must be on the disk by then: the whole file before it has its name, and the
+/// name after it.
+#[test]
+fn a_key_is_on_the_disk_before_put_ends() {
+    let dir = folder();
+    let whole = format!("{}\n", key("0a1b2c3d"));
+    let key = read_key(whole.as_bytes(), FILE).unwrap();
+    let mut synced = Vec::new();
+    let sync = |file: &File| {
+        let named = fs::read_to_string(dir.join(FILE)).ok();
+        synced.push((file.metadata()?.is_dir(), named));
+        file.sync_all()
+    };
+    let opened = Folder::open(&dir).unwrap();
+    opened.put(FILE, &key, sync).unwrap();
+    assert_eq!(synced, [(false, None), (true, Some(whole))]);
+}
+
 /// A link is followed nowhere: not at the file, not at the folder, and not at
 /// the staged file, whose target is written by nobody.
 #[test]
@@ -174,6 +259,8 @@ fn a_name_is_a_key_files_or_a_factorys() {
         }
     }
     assert!(words("list", "/keys", "../acme").is_err());
+    assert!(words("clear", "/keys", "../acme").is_err());
+    assert!(words("factories", "/keys", "acme").is_err());
     assert!(words("list", "keys", "acme").is_err());
     assert!(words("move", "/keys", FILE).is_err());
     assert!(parse(&[]).is_err());

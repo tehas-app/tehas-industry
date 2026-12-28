@@ -66,7 +66,7 @@ async fn a_new_certificate_is_learned_by_a_yes_and_leads_to_the_keys() {
     );
 
     let old = town.of(ACME, |f| f.served.as_ref().unwrap().pin.clone());
-    let record = fs::read(town.l.read_records().join("acme-web.json")).unwrap();
+    let record = fs::read(town.l.read_records().join("acme-web/record.json")).unwrap();
     let new = another(&town);
     for (answers, yes, wrong) in [
         (Some(&[false][..]), None, "the answer was not yes"),
@@ -81,7 +81,7 @@ async fn a_new_certificate_is_learned_by_a_yes_and_leads_to_the_keys() {
         );
         let shown = said.join("\n");
         assert!(shown.contains(&old) && shown.contains(&new), "{shown}");
-        let now = fs::read(town.l.read_records().join("acme-web.json")).unwrap();
+        let now = fs::read(town.l.read_records().join("acme-web/record.json")).unwrap();
         assert_eq!(now, record, "{wrong}");
     }
 
@@ -291,7 +291,7 @@ async fn a_factory_that_stood_before_its_first_yes_is_confirmed_too() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_record_is_written_anew_by_a_yes_alone() {
     let town = on();
-    let file = town.l.read_records().join("acme-web.json");
+    let file = town.l.read_records().join("acme-web/record.json");
     let whole = fs::read(&file).unwrap();
     let (done, said, asked) = again(&town, Some(&[]));
     assert_eq!((done, asked.len()), (Ok(()), 0));
@@ -337,8 +337,8 @@ async fn a_lost_record_is_written_anew_by_a_yes_alone() {
 async fn lost_names_come_back_and_hide_no_lost_record() {
     let town = on();
     fs::remove_file(town.l.read_known()).unwrap();
-    fs::remove_file(town.l.read_records().join("beta.json")).unwrap();
-    let record = fs::read(town.l.read_records().join("acme-web.json")).unwrap();
+    fs::remove_file(town.l.read_records().join("beta/record.json")).unwrap();
+    let record = fs::read(town.l.read_records().join("acme-web/record.json")).unwrap();
     let (done, said, asked) = again(&town, Some(&[true]));
     assert_eq!((done, asked.len()), (Ok(()), 1), "{said:?}");
     assert!(said[0].contains("read-known was lost"), "{said:?}");
@@ -347,7 +347,7 @@ async fn lost_names_come_back_and_hide_no_lost_record() {
         "acme-web\nbeta\n"
     );
     assert_eq!(
-        fs::read(town.l.read_records().join("acme-web.json")).unwrap(),
+        fs::read(town.l.read_records().join("acme-web/record.json")).unwrap(),
         record
     );
     assert_eq!(first(&town.l, &[ACME, BETA]), Vec::<String>::new());

@@ -7,7 +7,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use files::{Held, Lock, Locked};
 use tokio::time::{Instant, sleep};
 
-use crate::record::{OTHERS_WRITE, Record, RecordError, is_factory};
+use crate::record::{LOCK, OTHERS_WRITE, Record, RecordError, is_factory, sync};
 
 /// How long another writer is waited for. A pass over a factory that does not
 /// answer can hold the lock for longer: its next turn comes by itself, and a
@@ -26,12 +26,15 @@ const WAIT: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(100);
 /// The host's user alone opens the lock: whoever can open it can hold it.
 const MODE: u32 = 0o600;
+/// Every program may read the record in a factory's folder.
+const FOLDER_MODE: u32 = 0o755;
 
 /// The right to change the record of one factory. It lasts as long as this
 /// value, and a process that dies lets go of it.
 #[derive(Debug)]
 pub struct Writing {
     folder: PathBuf,
+    own: PathBuf,
     factory: String,
     owner: Option<u32>,
     _held: Held,
@@ -69,35 +72,45 @@ impl Writing {
         if !is_factory(factory) {
             return Err(RecordError::Damaged("the factory's name"));
         }
-        let folder = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(records)
-            .and_then(|folder| folder.metadata())
-            .map_err(|e| match e.kind() {
-                ErrorKind::NotFound => RecordError::Missing,
-                _ => RecordError::Unreadable,
-            })?;
-        trusted(&folder, owner)?;
-        let lock = Lock::new().mode(MODE).refuse_links();
-        match lock.take(&records.join(format!(".{factory}.lock"))) {
-            Ok(held) => Ok(Writing {
-                folder: records.to_owned(),
-                factory: factory.to_owned(),
-                owner,
-                _held: held,
-            }),
-            Err(Locked::Held(_)) => Err(RecordError::Busy),
-            Err(Locked::Failed(_)) => Err(RecordError::NotWritten),
+        is_ours(records, owner)?;
+        let own = Record::folder(records, factory);
+        match is_ours(&own, owner) {
+            Err(RecordError::Missing) => make(records, &own)?,
+            there => there?,
         }
+        let lock = Lock::new().mode(MODE).refuse_links();
+        let held = lock.take(&own.join(LOCK)).map_err(|e| match e {
+            Locked::Held(_) => RecordError::Busy,
+            // The folder of a factory that was just destroyed.
+            Locked::Failed(_) if !own.exists() => RecordError::Busy,
+            Locked::Failed(_) => RecordError::NotWritten,
+        })?;
+        // A destroy removes the lock with the folder while it holds it. Whoever
+        // opened that one before has a lock that nobody else looks at.
+        if !held.is_at(&own.join(LOCK)) {
+            return Err(RecordError::Busy);
+        }
+        Ok(Writing {
+            folder: records.to_owned(),
+            own,
+            factory: factory.to_owned(),
+            owner,
+            _held: held,
+        })
     }
 
     pub fn factory(&self) -> &str {
         &self.factory
     }
 
+    /// The folder of all records.
     pub(crate) fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// The factory's own in it ([`Record::folder`]).
+    pub(crate) fn own(&self) -> &Path {
+        &self.own
     }
 
     /// Whose the folder and what is in it must be.
@@ -116,6 +129,33 @@ impl Writing {
     pub(crate) fn unshared(&self, now: DateTime<Utc>) -> Result<Record, RecordError> {
         Record::unshared(&self.folder, &self.factory, now, self.owner)
     }
+}
+
+/// Whether `folder` is a folder itself, no link, that `owner` or root alone
+/// writes in.
+fn is_ours(folder: &Path, owner: Option<u32>) -> Result<(), RecordError> {
+    let about = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(folder)
+        .and_then(|folder| folder.metadata())
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => RecordError::Missing,
+            _ => RecordError::Unreadable,
+        })?;
+    trusted(&about, owner)
+}
+
+/// Makes the folder `own` of one factory in `records`, with its mode whatever
+/// the umask. Another writer may have made it just now.
+fn make(records: &Path, own: &Path) -> Result<(), RecordError> {
+    let made = fs::create_dir(own).or_else(|e| match e.kind() {
+        ErrorKind::AlreadyExists => Ok(()),
+        _ => Err(e),
+    });
+    made.and_then(|()| fs::set_permissions(own, fs::Permissions::from_mode(FOLDER_MODE)))
+        .map_err(|_| RecordError::NotWritten)?;
+    sync(records)
 }
 
 /// Whether what `about` tells of is written by `owner` or root alone. With no
@@ -146,8 +186,6 @@ pub(crate) fn own_user() -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     /// No test can give a file to another user, so the user is another here.

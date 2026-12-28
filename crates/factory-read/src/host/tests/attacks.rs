@@ -388,7 +388,7 @@ async fn passes_that_fail_pile_nothing_up() {
             assert!(names_in(&bench.keys()).len() <= 6, "{what}: files");
             assert!(bench.world().state().keys.len() <= 6, "{what}: keys");
         }
-        let records = names_in(&bench.records());
+        let records = names_in(&bench.records().join(NAME));
         assert_eq!(records.len(), 3, "{what}: {records:?}");
         bench.asked_no_mcp(what);
     }

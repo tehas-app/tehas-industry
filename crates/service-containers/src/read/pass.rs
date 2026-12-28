@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use factory_api::factory::{ApiOutcome, Backend, Factory};
@@ -18,7 +18,7 @@ use provision::{Machines, Target};
 use tokio::time::timeout;
 
 use super::words::{line, told};
-use super::{But, ContainerKeys, moved_back, no_keys, over_https, person, write_list};
+use super::{But, ContainerKeys, files_out, moved_back, over_https, person, write_list};
 
 /// How many factories are visited at once. Each step in a machine is a process
 /// of the host's, and each holds its thread.
@@ -214,12 +214,15 @@ async fn left_over<M: Machines + Sync, B: Backend + Sync>(
         return Vec::new();
     }
     // The files last: while one is there the next pass asks the factory too.
-    if let Err(why) = remove_keys(backend, name, mark).await {
-        return vec![told(&l.read_records(), name, &why)];
+    let asked = [name.to_owned()];
+    if let Some((_, why)) = remove_keys(backend, &asked, mark).await.first() {
+        return vec![told(&l.read_records(), name, why)];
     }
-    let mut said = no_keys(&keys, name).await;
-    said.push(format!(
-        "factory {name}: the keys that a cut-off step had left are removed"
-    ));
-    said
+    let left = files_out(machines, &[(name.to_owned(), true)], Instant::now);
+    match left.is_empty() {
+        true => vec![format!(
+            "factory {name}: the keys that a cut-off step had left are removed"
+        )],
+        false => left,
+    }
 }

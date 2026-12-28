@@ -89,7 +89,7 @@ fn a_record_is_read_as_it_was_written() {
     assert_eq!(read(&dir, "acme"), Err(RecordError::Missing));
     acme().write(&hold(&dir, "acme"), now()).unwrap();
     assert_eq!(read(&dir, "acme"), Ok(acme()));
-    let file = dir.join("acme.json");
+    let file = dir.join("acme/record.json");
     let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let ends = "2027-03-27T22:30:00Z";
     assert_eq!(
@@ -118,7 +118,7 @@ fn a_record_is_read_as_it_was_written() {
     Record::back_to_mcp(&hold(&dir, "acme"), Features::Without, now()).unwrap();
     let record = read(&dir, "acme").unwrap();
     assert_eq!((record.factory(), record.road()), ("acme", &Road::Mcp));
-    assert_eq!(files_in(&dir), [".acme.lock", "acme.json"]);
+    assert_eq!(files_in(&dir.join("acme")), ["lock", "record.json"]);
 }
 
 /// What the writer is not to write leaves the record as it was.
@@ -157,7 +157,7 @@ fn a_record_that_would_not_read_is_not_written() {
 fn a_damaged_record_does_not_read() {
     let dir = TestDir::new("factory-read-record");
     acme().write(&hold(&dir, "acme"), now()).unwrap();
-    let file = dir.join("acme.json");
+    let file = dir.join("acme/record.json");
     let good = std::fs::read_to_string(&file).unwrap();
     let whole: Value = serde_json::from_str(&good).unwrap();
     use RecordError::{Damaged, Mixed};
@@ -301,7 +301,7 @@ fn a_damaged_record_does_not_read() {
 fn a_record_that_others_can_change_does_not_read() {
     let dir = TestDir::new("factory-read-record");
     acme().write(&hold(&dir, "acme"), now()).unwrap();
-    let file = dir.join("acme.json");
+    let file = dir.join("acme/record.json");
     for (mode, reads) in [(0o600, true), (0o444, true), (0o664, false), (0o646, false)] {
         std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
         let got = read(&dir, "acme");
@@ -350,7 +350,7 @@ fn two_factories_have_no_pin_and_no_key_in_common() {
         // Written where no other stands, and moved here.
         let apart = TestDir::new("factory-read-record");
         mixed.write(&hold(&apart, "demo"), now()).unwrap();
-        std::fs::copy(apart.join("demo.json"), dir.join("demo.json")).unwrap();
+        std::fs::copy(apart.join("demo/record.json"), dir.join("demo/record.json")).unwrap();
         assert_eq!(read(&dir, "demo"), Err(e));
         assert_eq!(read(&dir, "acme"), Err(shared(what, "acme", "demo")));
         // Neither the clock of the host nor the dates of the other hide it.
@@ -364,7 +364,7 @@ fn two_factories_have_no_pin_and_no_key_in_common() {
     }
     let said = shared("a pin", "acme", "demo").to_string();
     assert!(said.contains("acme") && said.contains("demo"), "{said}");
-    std::fs::copy(dir.join("acme.json"), dir.join("demo.json")).unwrap();
+    std::fs::copy(dir.join("acme/record.json"), dir.join("demo/record.json")).unwrap();
     let e = RecordError::Mixed("the factory's name");
     assert_eq!(read(&dir, "demo"), Err(e));
     assert_eq!(read(&dir, "acme"), Ok(acme()));
@@ -376,7 +376,7 @@ fn two_factories_have_no_pin_and_no_key_in_common() {
 fn a_lost_record_is_no_road() {
     let dir = TestDir::new("factory-read-record");
     acme().write(&hold(&dir, "acme"), now()).unwrap();
-    std::fs::remove_file(dir.join("acme.json")).unwrap();
+    std::fs::remove_file(dir.join("acme/record.json")).unwrap();
     for folder in [dir.path().to_owned(), dir.join("gone")] {
         let lost = read(&folder, "acme");
         assert_eq!(lost, Err(RecordError::Missing));
@@ -405,7 +405,7 @@ fn a_lost_record_is_no_road() {
 #[test]
 fn a_first_record_takes_no_place() {
     let dir = TestDir::new("factory-read-record");
-    let file = dir.join("acme.json");
+    let file = dir.join("acme/record.json");
     let first = || Record::first_mcp(&hold(&dir, "acme"), now());
     first().unwrap();
     assert_eq!(read(&dir, "acme").unwrap().road(), &Road::Mcp);
@@ -421,7 +421,7 @@ fn a_first_record_takes_no_place() {
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(dir.join("nowhere"), &file).unwrap();
     assert_eq!(first(), Err(RecordError::Stands));
-    assert_eq!(files_in(&dir), [".acme.lock", "acme.json"]);
+    assert_eq!(files_in(&dir.join("acme")), ["lock", "record.json"]);
 }
 
 /// Only features that were read and lack the word lead back from HTTPS, and
@@ -435,12 +435,15 @@ fn only_the_missing_word_leads_back_to_mcp() {
         assert_eq!(back(features), Err(RecordError::Unchanged));
         assert_eq!(read(&dir, "acme"), Ok(acme()));
     }
-    std::fs::write(dir.join("acme.json"), "damaged").unwrap();
+    std::fs::write(dir.join("acme/record.json"), "damaged").unwrap();
     assert!(matches!(
         back(Features::Without),
         Err(RecordError::Damaged(_))
     ));
-    assert_eq!(std::fs::read(dir.join("acme.json")).unwrap(), b"damaged");
+    assert_eq!(
+        std::fs::read(dir.join("acme/record.json")).unwrap(),
+        b"damaged"
+    );
     acme().write(&hold(&dir, "acme"), now()).unwrap();
     back(Features::Without).unwrap();
     assert_eq!(back(Features::Without), Err(RecordError::Unchanged));
@@ -509,10 +512,64 @@ fn a_record_has_one_writer_at_a_time() {
     );
     acme().write(&held, now()).unwrap();
     assert_eq!(read(&dir, "acme"), Ok(acme()));
-    let lock = std::fs::metadata(dir.join(".acme.lock")).unwrap();
+    let lock = std::fs::metadata(dir.join("acme/lock")).unwrap();
     assert_eq!(lock.permissions().mode() & 0o7777, 0o600);
     drop(held);
     assert!(Writing::take_now(&dir, "acme").is_ok());
+}
+
+/// A factory that is no more leaves nothing, not what a cut write staged and not
+/// the lock. Whoever waited with that lock open has no right by it, and one of
+/// the same name begins anew.
+#[test]
+fn a_removed_factory_leaves_nothing() {
+    let dir = TestDir::new("factory-read-record");
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
+    let demo = Record::first_mcp(&hold(&dir, "demo"), now());
+    demo.unwrap();
+    assert_eq!(Record::all(&dir).unwrap(), ["acme", "demo"]);
+    std::fs::write(dir.join("acme/.record.json.tmp.7.0"), "{").unwrap();
+    let held = hold(&dir, "acme");
+    let mode = std::fs::metadata(dir.join("acme")).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o7777, 0o755);
+    Record::remove(held).unwrap();
+    assert_eq!(files_in(&dir), ["demo"]);
+    assert_eq!(read(&dir, "acme"), Err(RecordError::Missing));
+    // A folder without a record is no factory of the records.
+    Record::first_mcp(&hold(&dir, "acme"), now()).unwrap();
+    std::fs::remove_file(dir.join("acme/record.json")).unwrap();
+    assert_eq!(Record::all(&dir).unwrap(), ["demo"]);
+    Record::remove(hold(&dir, "acme")).unwrap();
+    // A link in the place of the folder is not written through.
+    std::os::unix::fs::symlink(dir.join("demo"), dir.join("acme")).unwrap();
+    let said = Writing::take_now(&dir, "acme").unwrap_err();
+    assert_eq!(said, RecordError::Unreadable);
+}
+
+/// Factories of one name come and go at once. Nobody has the right to write by a
+/// lock that was removed while it was waited for.
+#[test]
+fn a_removed_lock_gives_no_right() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let dir = TestDir::new("factory-read-record");
+    let (inside, taken) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let one = || {
+        for _ in 0..3000 {
+            let Ok(held) = Writing::take_now(&dir, "acme") else {
+                continue;
+            };
+            assert_eq!(inside.fetch_add(1, SeqCst), 0, "two write at once");
+            taken.fetch_add(1, SeqCst);
+            inside.fetch_sub(1, SeqCst);
+            let _ = Record::remove(held);
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(one);
+        }
+    });
+    assert!(taken.load(SeqCst) > 100);
 }
 
 /// Of many first records at once one is written, and every other writer hears
@@ -567,7 +624,7 @@ fn a_record_without_a_pin_says_that_it_is_stopped() {
     let none = Record::https("acme", road(vec![], IDS));
     none.write(&hold(&dir, "acme"), now()).unwrap();
     assert_eq!(read(&dir, "acme"), Ok(none));
-    let file = dir.join("acme.json");
+    let file = dir.join("acme/record.json");
     let good = std::fs::read_to_string(&file).unwrap();
     assert!(good.contains(r#""stopped": "no pin""#), "{good}");
     let mut record: Value = serde_json::from_str(&good).unwrap();
@@ -595,7 +652,8 @@ fn a_shared_pin_can_be_replaced() {
     let ids = [IDS[0], OTHERS[1], OTHERS[2]];
     let demo = Record::https("demo", road(vec![pin("a")], ids));
     demo.write(&hold(&apart, "demo"), now()).unwrap();
-    std::fs::copy(apart.join("demo.json"), dir.join("demo.json")).unwrap();
+    drop(hold(&dir, "demo"));
+    std::fs::copy(apart.join("demo/record.json"), dir.join("demo/record.json")).unwrap();
     // The key that both have already does not stand in the way of the pin.
     let demo = Record::https("demo", road(vec![pin("c")], ids));
     demo.write(&hold(&dir, "demo"), now()).unwrap();

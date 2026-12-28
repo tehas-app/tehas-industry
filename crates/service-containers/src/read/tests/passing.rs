@@ -163,7 +163,7 @@ async fn a_factory_of_mcp_is_left_alone() {
     assert_eq!(done, Pass::default());
     assert_eq!(town.of(ACME, |f| f.ran.len()), 0);
     assert!(!town.l.read_factories().exists());
-    fs::remove_file(town.l.read_records().join("acme-web.json")).unwrap();
+    fs::remove_file(town.l.read_records().join("acme-web/record.json")).unwrap();
     let done = passed(&town);
     assert!(
         done.wrong[0].ends_with("Next: sudo industry read first acme-web"),
@@ -248,7 +248,7 @@ async fn a_pass_beside_a_create_or_a_persons_command_changes_nothing_of_theirs()
     let town = both();
     age(&town, ACME, 1);
     age(&town, BETA, 1);
-    let record = || fs::read(town.l.read_records().join("acme-web.json")).unwrap();
+    let record = || fs::read(town.l.read_records().join("acme-web/record.json")).unwrap();
     let before = record();
     let held = Writing::take_now(&town.l.read_records(), ACME).unwrap();
     *town.before.lock().unwrap() = Some(Box::new(|town, line| {
@@ -291,13 +291,13 @@ async fn the_doctor_has_one_line_and_one_step_for_each_state() {
         ),
         (
             "a lost record",
-            |t| fs::remove_file(t.l.read_records().join("acme-web.json")).unwrap(),
+            |t| fs::remove_file(t.l.read_records().join("acme-web/record.json")).unwrap(),
             "was lost or never written, so it is not read",
             "sudo industry read first acme-web",
         ),
         (
             "a damaged record",
-            |t| fs::write(t.l.read_records().join("acme-web.json"), "{").unwrap(),
+            |t| fs::write(t.l.read_records().join("acme-web/record.json"), "{").unwrap(),
             "is damaged: ",
             "move ",
         ),
@@ -388,7 +388,7 @@ async fn the_doctor_has_one_line_and_one_step_for_each_state() {
         (
             "no pass for a day",
             |t| {
-                fs::remove_file(t.l.read_records().join("acme-web.pass")).unwrap();
+                fs::remove_file(t.l.read_records().join("acme-web/notes.json")).unwrap();
                 age(t, ACME, 1);
             },
             "no hourly pass has looked at its reads for 1 day and 0 hours",

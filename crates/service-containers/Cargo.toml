@@ -62,6 +62,8 @@ blake2.workspace = true
 ring.workspace = true
 rustls.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
+# A paused clock for the times of a way back.
+tokio = { workspace = true, features = ["test-util"] }
 # A factory's read port of the tests' own.
 tokio-rustls.workspace = true
 

@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use super::{
     ASK_BOUND, Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got,
-    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Limits, MachineHost,
-    MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool,
-    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, Said, Secret,
-    Sent, Service, Size, Status, Target, UserName, Version, Who,
+    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Lease, Limits,
+    MachineHost, MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op,
+    OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run,
+    Said, Secret, Sent, Service, Size, Status, Target, UserName, Version, Who,
 };
 use super::{
     DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND,
@@ -40,6 +40,7 @@ pub enum Call {
     PlugIn(Target),
     Show(Target, HostPath, GuestPath),
     Shown(Target),
+    Leases,
     Annexes,
     Note(MachineName, Note),
     SetNote(MachineName, Note, String),
@@ -85,6 +86,7 @@ impl Call {
             Call::SetNic(..) | Call::Unplug(_) | Call::PlugIn(_) => Op::SetNic,
             Call::Show(..) => Op::Show,
             Call::Shown(_) => Op::Shown,
+            Call::Leases => Op::Leases,
             Call::Note(..) => Op::Note,
             Call::SetNote(..) => Op::SetNote,
             Call::ClearNote(..) => Op::ClearNote,
@@ -294,6 +296,8 @@ struct World {
     profile: bool,
     reachable: Vec<Reach>,
     failing: Vec<Failing>,
+    /// The addresses that the bridge gave out, beside those of the devices.
+    leases: Vec<Lease>,
 }
 
 /// The fake world.
@@ -373,6 +377,15 @@ impl FakeMachines {
     /// none while it is its profile's.
     pub fn with_nic(&self, t: &Target, nic: Option<Nic>) -> &Self {
         self.with_machine(t, |m| m.nic = nic)
+    }
+
+    /// The bridge gave `at` to the machine `name`, whose device names none.
+    pub fn leased(&self, name: &str, at: Ipv4Addr) -> &Self {
+        self.world().leases.push(Lease {
+            machine: name.to_owned(),
+            at,
+        });
+        self
     }
 
     /// The host's folder that the machine is shown, and where.
@@ -875,6 +888,18 @@ impl Machines for FakeMachines {
     fn shown(&self, t: &Target) -> Got<Option<(HostPath, GuestPath)>> {
         self.call(Call::Shown(t.clone()))?;
         self.there(t, |m| Ok(m.shown.clone()))
+    }
+
+    fn leases(&self) -> Got<Vec<Lease>> {
+        self.call(Call::Leases)?;
+        let world = self.world();
+        let held = world.machines.iter().filter_map(|(t, m)| {
+            Some(Lease {
+                machine: t.name().to_owned(),
+                at: m.nic?.ipv4?,
+            })
+        });
+        Ok(held.chain(world.leases.iter().cloned()).collect())
     }
 
     fn stop_hard(&self, t: &Target) -> Did {

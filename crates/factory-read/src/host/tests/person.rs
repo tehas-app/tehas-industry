@@ -263,7 +263,7 @@ async fn a_person_mends_what_two_records_have_in_common() {
     for (theirs, ours, by_a_yes) in [(pins(1), pins(0), true), (ids(1), ids(0), false)] {
         let mixed = good.replace(&theirs, &ours);
         assert_ne!(mixed, good);
-        std::fs::write(bench.records().join("beta.json"), mixed).unwrap();
+        std::fs::write(bench.records().join("beta/record.json"), mixed).unwrap();
         for asked in [bench.asked(), beta] {
             let passed = host.pass(&asked).await;
             let shared = Fault::Record(RecordError::Shared {

@@ -363,6 +363,11 @@ fn read_keys(
             keys.remove(name);
             String::new()
         }
+        "clear" => {
+            let of = format!("{name}.");
+            keys.retain(|f, _| !f.starts_with(&of) || !own(f));
+            String::new()
+        }
         _ => match keys.get(name) {
             None => return ended(66, String::new()),
             Some(key) if step == "show" => key.clone(),
@@ -474,6 +479,11 @@ impl Town {
             let done = match (program, words.as_slice()) {
                 (_, ["read-keys", step, _, folder, name]) => {
                     Some(read_keys(&mut open(&keys), (step, folder, name), stdin))
+                }
+                ("getent", ["passwd"]) => {
+                    let mills = [ACME, BETA].map(|f| crate::workshop::Mill::of(f).user());
+                    let mills = mills.map(|user| format!("{user}:x:2\n")).concat();
+                    Some(ended(0, format!("root:x:0\nmillwright:x:1\n{mills}")))
                 }
                 ("timeout", _) => {
                     let status = if *open(&is_reached) { 0 } else { 1 };

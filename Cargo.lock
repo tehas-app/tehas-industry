@@ -477,6 +477,7 @@ dependencies = [
  "chrono",
  "factory-api",
  "files",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",

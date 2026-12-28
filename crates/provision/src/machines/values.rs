@@ -258,6 +258,14 @@ pub struct RootDisk {
     pub stopped: bool,
 }
 
+/// An address on the bridge that the host gave to a machine or holds for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lease {
+    /// The machine's name as the host has it, or the bridge's own.
+    pub machine: String,
+    pub at: Ipv4Addr,
+}
+
 /// A machine's own network device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Nic {

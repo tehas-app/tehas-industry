@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use factory_read::{Fault, NotTaken, PlaceFault, PortWord, ProbeFault, RecordError};
+use factory_read::{Fault, NotTaken, PlaceFault, PortWord, ProbeFault, Record, RecordError};
 
 /// The most of a factory's words that one line has.
 const MOST: usize = 300;
@@ -99,7 +99,7 @@ fn of_record(records: &Path, factory: &str, fault: &RecordError) -> String {
         | RecordError::Damaged(_)
         | RecordError::Mixed(_) => format!(
             "move {} to another folder, then {}",
-            records.join(format!("{factory}.json")).display(),
+            Record::file(records, factory).display(),
             own("first")
         ),
         RecordError::Shared { what, .. } if what.contains("key") => own("keys"),
@@ -270,7 +270,7 @@ mod tests {
             ),
             (
                 record(RecordError::Damaged("its form")),
-                "move /r/acme.json to another folder, then sudo industry read first acme",
+                "move /r/acme/record.json to another folder, then sudo industry read first acme",
             ),
             (shared("a key"), "sudo industry read keys acme"),
             (shared("a pin"), "sudo industry read learn acme"),

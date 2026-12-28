@@ -1515,9 +1515,11 @@ fn finish<R: HostRunner>(
             )
         })?;
     let reads = older && leaves_the_reads(current, tag)? && service_containers::reads_are_here(l);
-    let over_https = match reads {
-        true => service_containers::over_https(l),
-        false => Vec::new(),
+    // Asked once it failed: a run may fail before it led anything back, and one
+    // that was cut off may have led some before this one began.
+    let reads_led = || match reads {
+        true => reads_led(&service_containers::reads_led_back(l)),
+        false => String::new(),
     };
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten, the old names of the app's secrets first.
@@ -1605,8 +1607,7 @@ fn finish<R: HostRunner>(
         restore(r, l, &kept, &added, installer.as_ref(), say)
             .map_err(|again| format!("{again}{stopped}"))?;
         whole(l, say);
-        let led = reads_led(&over_https);
-        let mut failed = format!("{e}; v{before} is back in place{led}");
+        let mut failed = format!("{e}; v{before} is back in place{}", reads_led());
         if out_first {
             failed.push_str(&started_again(r, l, s, dir, &mut alone, say));
         }
@@ -1778,7 +1779,7 @@ fn finish<R: HostRunner>(
             }
         }
         Err(failed) => {
-            let failed = format!("{failed}{}", reads_led(&over_https));
+            let failed = format!("{failed}{}", reads_led());
             if let Some(line) = bridge_cause(&failed) {
                 say(&line);
             }
@@ -2163,14 +2164,14 @@ fn reads_out<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result
     }
 }
 
-/// What a person is to know of `led`, the factories that were read over HTTPS
-/// when a way back began, once it did not go through.
+/// What a person is to know of `led`, the factories that a way back led from
+/// HTTPS to MCP, once it did not go through.
 fn reads_led(led: &[String]) -> String {
     match led {
         [] => String::new(),
         led => format!(
-            "\nread by MCP since this run, and over HTTPS only once a person says yes to each \
-             again, after sudo industry workshop create: {}",
+            "\nread by MCP now and not over HTTPS as before, which each is again only once a \
+             person says yes to it, after sudo industry workshop create: {}",
             led.join(", ")
         ),
     }

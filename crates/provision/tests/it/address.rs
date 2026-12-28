@@ -39,6 +39,76 @@ fn machine(nic: Option<Nic>, says: &str) -> (Port, Target) {
     (p, t)
 }
 
+/// The host's list has the address for another machine, or the settings keep it:
+/// it is said whose it is, and nothing changes. The machine's own row is no
+/// other's.
+#[test]
+fn an_address_is_held_that_the_host_has_for_no_other() {
+    let refused = |p: &Port, t: &Target, whose: &str| {
+        let said = hold_address(p, t, BRIDGE, ANEW).unwrap_err();
+        assert!(said.contains(whose) && said.contains("acme is"), "{said}");
+        assert!(p.0.never(|c| matches!(c, Call::SetNic(..))), "{whose}");
+    };
+    let (p, t) = machine(None, "192.0.2.21");
+    p.0.leased("acme", at(21)).leased("beta", at(22));
+    assert_eq!(hold_address(&p, &t, BRIDGE, ANEW), Ok(at(21)));
+
+    let (p, t) = machine(None, "192.0.2.21");
+    p.0.leased("acme", at(21)).leased("beta", at(21));
+    refused(&p, &t, "that of the machine beta");
+    let (p, t) = machine(None, "192.0.2.21");
+    p.0.leased("*\u{1b}[2J", at(21));
+    refused(&p, &t, "that of another machine.");
+    // Held for one that does not run.
+    let (p, t) = machine(None, "192.0.2.21");
+    let beta = Target::of("beta").unwrap();
+    p.0.machine(&beta, Presence::Stopped)
+        .with_nic(&beta, Some(held(21)));
+    refused(&p, &t, "that of the machine beta");
+    // A device that a person set, and that is not filtered yet.
+    let open = Nic {
+        ipv4_filtered: false,
+        ..held(21)
+    };
+    let (p, t) = machine(Some(open), "192.0.2.99");
+    p.0.leased("beta", at(21));
+    refused(&p, &t, "that of the machine beta");
+    for (says, whose) in [
+        ("192.0.2.1", "the bridge's own"),
+        ("192.0.2.252", "Obeya's"),
+        ("192.0.2.240", "kept for the annexes"),
+    ] {
+        let (p, t) = machine(None, says);
+        refused(&p, &t, whose);
+    }
+    // The host does not say.
+    let (p, t) = machine(None, "192.0.2.21");
+    p.0.fail(Op::Leases, Times::Once, times_out(Op::Leases));
+    refused(&p, &t, "does not say which addresses");
+}
+
+/// The address of a workshop that is not held may be in no list, so a factory
+/// waits for it. The workshop itself waits for nobody.
+#[test]
+fn no_factory_is_held_before_the_workshop() {
+    let (p, t) = machine(None, "192.0.2.21");
+    let workshop = Target::of("workshop").unwrap();
+    p.0.machine(&workshop, Presence::Running);
+    let said = hold_address(&p, &t, BRIDGE, ANEW).unwrap_err();
+    assert!(said.contains("sudo industry workshop create"), "{said}");
+    assert_eq!(p.0.nic(&t), Ok(None));
+    p.0.with_nic(&workshop, Some(held(9)));
+    assert_eq!(hold_address(&p, &t, BRIDGE, ANEW), Ok(at(21)));
+    p.0.with_nic(
+        &workshop,
+        Some(Nic {
+            ipv4_filtered: false,
+            ..held(9)
+        }),
+    );
+    assert_eq!(hold_address(&p, &workshop, BRIDGE, ANEW), Ok(at(9)));
+}
+
 #[test]
 fn a_machine_is_held_to_the_address_it_has() {
     for nic in [None, Some(ISOLATED)] {

@@ -298,6 +298,45 @@ fn the_read_interface_is_out_before_the_first_program_without_it() {
     assert_eq!((ran(&way), way.says(OUT)), (0, false));
 }
 
+/// It is told who is read by MCP now, as the records say once it failed: nobody
+/// where it failed before the first of them, and those of an earlier run too.
+#[test]
+fn a_way_out_that_failed_names_those_it_led_back() {
+    let mut way = Way::on(READS);
+    let records = way.l.read_records();
+    let of = |name: &str, n: &str| {
+        let folder = records.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let key = |reader: &str, id: u8| format!(r#""{reader}":"{name}.{reader}.{n}00000{id}""#);
+        let keys = [key("watch", 1), key("console", 2), key("session", 3)].join(",");
+        // A certificate that has ended is still that of a sound record.
+        let ended = "2026-12-28T00:00:00Z";
+        let text = format!(
+            r#"{{"record":1,"factory":"{name}","road":"https","https":{{"at":"192.0.2.1:8483",
+            "name":"{name}.incus","pin":{{"pin":"{}","ends":"{ended}"}},"keys":{{{keys}}},
+            "compared":"{ended}"}}}}"#,
+            n.repeat(32)
+        );
+        std::fs::write(folder.join("record.json"), text).unwrap();
+    };
+    of("acme", "0a");
+    of("beta", "0b");
+    assert_eq!(service_containers::over_https(&way.l), ["acme", "beta"]);
+    way.h.answer_containing("industry read leave", 1, "");
+    let why = way.upgrade(NEW, true, None).unwrap_err();
+    assert!(!why.contains("read by MCP now"), "{why}");
+    // acme was led back by a run that was cut off, before this one began.
+    let mcp = r#"{"record":1,"factory":"acme","road":"mcp"}"#;
+    std::fs::write(records.join("acme/record.json"), mcp).unwrap();
+    std::fs::write(records.join("acme/led-back"), "").unwrap();
+    let why = way.upgrade(NEW, true, None).unwrap_err();
+    assert!(why.contains("read by MCP now"), "{why}");
+    assert!(
+        why.contains("workshop create: acme") && !why.contains("beta"),
+        "{why}"
+    );
+}
+
 /// The disk is told of it once it is out: the folder systemd reads.
 #[test]
 fn what_was_taken_out_is_written_to_the_containers_disk() {

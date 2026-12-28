@@ -22,7 +22,7 @@ async fn before(factories: &[(&str, &str)]) -> Bench {
 
 /// The record of `name` is a first one, of MCP.
 fn lead_back(bench: &Bench, name: &str) {
-    std::fs::remove_file(bench.records().join(format!("{name}.json"))).unwrap();
+    std::fs::remove_file(bench.records().join(name).join("record.json")).unwrap();
     let held = Writing::take_now(&bench.records(), name).unwrap();
     Record::first_mcp(&held, real_now()).unwrap();
 }
@@ -200,7 +200,7 @@ async fn what_the_first_step_refuses_makes_nothing() {
     assert_eq!(bench.written(NAME), record);
 
     // A record that is not there is not one of MCP.
-    std::fs::remove_file(bench.records().join(format!("{NAME}.json"))).unwrap();
+    std::fs::remove_file(bench.records().join(NAME).join("record.json")).unwrap();
     let missing = Fault::Record(RecordError::Missing);
     assert_eq!(
         begun(&bench, &yes).await,
@@ -261,7 +261,7 @@ async fn a_closed_store_changes_no_key_and_no_certificate() {
         assert_eq!(bench.road().keys, keys, "{word}");
         assert_eq!(names_in(&bench.keys()), files, "{word}");
         assert!(!format!("{fault} {fault:?}").contains(STEP));
-        let notes = bench.records().join(format!("{NAME}.pass"));
+        let notes = bench.records().join(NAME).join("notes.json");
         let notes = std::fs::read_to_string(notes).unwrap();
         assert!(notes.contains("store-closed") && !notes.contains(STEP));
         assert_eq!(

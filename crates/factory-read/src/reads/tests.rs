@@ -308,7 +308,7 @@ async fn a_record_that_cannot_be_used_stops_the_reads() {
     factory.reads().unwrap().status().await.unwrap();
     assert_eq!(server.seen.connections(), 1);
 
-    let file = bench.folder().join(format!("{NAME}.json"));
+    let file = bench.folder().join(NAME).join("record.json");
     let good = std::fs::read_to_string(&file).unwrap();
     for (bad, error) in [
         (

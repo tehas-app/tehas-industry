@@ -138,7 +138,7 @@ pub(super) fn write(
         keys: keys.collect(),
     };
     if let Ok(text) = serde_json::to_vec_pretty(&form) {
-        let file = held.folder().join(record::notes_name(held.factory()));
+        let file = held.own().join(record::NOTES);
         let _ = files::write_atomic(&file, &text, MODE);
     }
 }
@@ -148,7 +148,7 @@ fn read(held: &Writing) -> Option<Form> {
 }
 
 fn read_at(folder: &Path, factory: &str, owner: Option<u32>) -> Option<Form> {
-    let file = record::open(&folder.join(record::notes_name(factory))).ok()?;
+    let file = record::open(&Record::folder(folder, factory).join(record::NOTES)).ok()?;
     let about = file.metadata().ok()?;
     if !about.is_file() || trusted(&about, owner).is_err() {
         return None;

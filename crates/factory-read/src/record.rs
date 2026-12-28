@@ -6,12 +6,13 @@
 //! The reader is strict, and nothing stands in for a record that it does not
 //! take: reading stops.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::net::SocketAddr;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -31,8 +32,15 @@ const MOST: u64 = 16 << 10;
 const MODE: u32 = 0o644;
 /// The bits of a mode that let another user write.
 pub(crate) const OTHERS_WRITE: u32 = 0o022;
-/// What follows the factory's name in the name of its record.
-const ENDING: &str = ".json";
+/// The record in the folder of its factory ([`Record::folder`]).
+const RECORD: &str = "record.json";
+/// What the last pass over the factory saw, beside its record.
+pub(crate) const NOTES: &str = "notes.json";
+/// Says that a way back of industry led the reads from HTTPS to MCP. It goes
+/// once they go over HTTPS again.
+const LED_BACK: &str = "led-back";
+/// The lock under which all of it is written.
+pub(crate) const LOCK: &str = "lock";
 /// What follows the factory's name in the name its host has on the bridge.
 const HOST: &str = ".incus";
 /// How long a good comparison of the pins with the factory's own is good.
@@ -317,22 +325,58 @@ impl Record {
     /// records is not there. So a record that was lost is never made anew by a
     /// pass: a person says that this factory has none yet.
     pub fn first_mcp(held: &Writing, now: DateTime<Utc>) -> Result<(), RecordError> {
-        let (folder, factory) = (held.folder(), held.factory());
-        let text = Record::mcp(factory).text(now)?;
+        let folder = held.own();
+        let text = Record::mcp(held.factory()).text(now)?;
         // The place is taken by a link, which another file there refuses. A
         // rename would take it from one.
-        let whole = folder.join(format!(".{factory}.first.{}", std::process::id()));
+        let whole = folder.join(format!(".first.{}", std::process::id()));
         files::write_atomic(&whole, &text, MODE).map_err(|e| match e.kind() {
             ErrorKind::NotFound => RecordError::Missing,
             _ => RecordError::NotWritten,
         })?;
-        let taken = std::fs::hard_link(&whole, folder.join(file_name(factory)));
+        let taken = std::fs::hard_link(&whole, folder.join(RECORD));
         let _ = std::fs::remove_file(&whole);
         taken.map_err(|e| match e.kind() {
             ErrorKind::AlreadyExists => RecordError::Stands,
             _ => RecordError::NotWritten,
         })?;
         sync(folder)
+    }
+
+    /// The folder of `factory` in `records`: its record, the notes and the
+    /// lock. A program that is to see one factory alone is shown this folder,
+    /// and not the record: that is replaced by a rename, so a mount of the file
+    /// would show the old one for ever.
+    pub fn folder(records: &Path, factory: &str) -> PathBuf {
+        records.join(factory)
+    }
+
+    /// The record's own file, for a person who is told to move it away.
+    pub fn file(records: &Path, factory: &str) -> PathBuf {
+        Record::folder(records, factory).join(RECORD)
+    }
+
+    /// The factories that have a record in `records`, sound or not.
+    pub fn all(records: &Path) -> std::io::Result<Vec<String>> {
+        let entries = match std::fs::read_dir(records) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name();
+            let Some(name) = name.to_str().filter(|name| is_factory(name)) else {
+                continue;
+            };
+            let record = Record::folder(records, name).join(RECORD);
+            match std::fs::symlink_metadata(record) {
+                Ok(_) => names.push(name.to_owned()),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        names.sort();
+        Ok(names)
     }
 
     /// Writes that the reads go by MCP again. Only a sound record of HTTPS is
@@ -357,25 +401,65 @@ impl Record {
     /// Leads the reads back to MCP because industry itself goes back to a release
     /// that knows no record, by a person's command: whatever the features say.
     /// Two records that have something in common are led back too. A damaged
-    /// record is not touched. Whether it was one of HTTPS.
+    /// record is not touched. Whether it was one of HTTPS. That it was stays
+    /// known after it ([`Record::was_led_back`]), and is written first: a run
+    /// that was cut off names the factory too.
     pub fn leave(held: &Writing, now: DateTime<Utc>) -> Result<bool, RecordError> {
         match held.unshared(now)?.road() {
             Road::Mcp => Ok(false),
-            Road::Https(_) => Record::mcp(held.factory()).put(held, now).map(|()| true),
+            Road::Https(_) => {
+                files::write_atomic(&held.own().join(LED_BACK), b"", MODE)
+                    .map_err(|_| RecordError::NotWritten)?;
+                Record::mcp(held.factory()).put(held, now).map(|()| true)
+            }
         }
     }
 
-    /// Removes what is kept of a factory that is no more. What is not there is
-    /// removed.
-    pub fn remove(held: &Writing) -> Result<(), RecordError> {
-        let (folder, factory) = (held.folder(), held.factory());
-        for name in [file_name(factory), notes_name(factory)] {
-            match std::fs::remove_file(folder.join(name)) {
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(RecordError::NotWritten),
-                _ => {}
+    /// Whether [`Record::leave`] led the reads of `factory` to MCP and nobody
+    /// has said yes to HTTPS since.
+    pub fn was_led_back(records: &Path, factory: &str, now: DateTime<Utc>) -> bool {
+        let is_mcp = |record: Record| record.road == Road::Mcp;
+        Record::folder(records, factory).join(LED_BACK).exists()
+            && Record::read(records, factory, now).is_ok_and(is_mcp)
+    }
+
+    /// Whether `factory` may have been read over HTTPS at any time, by what the
+    /// host kept of it: its record is not a sound one of MCP, or a pass or a way
+    /// back left its word. A first step that was cut off leaves none here.
+    pub fn may_have_been_https(records: &Path, factory: &str, now: DateTime<Utc>) -> bool {
+        let folder = Record::folder(records, factory);
+        let is_mcp = Record::read(records, factory, now).is_ok_and(|r| r.road == Road::Mcp);
+        !is_mcp
+            || [NOTES, LED_BACK]
+                .iter()
+                .any(|name| folder.join(name).exists())
+    }
+
+    /// Removes what is kept of a factory that is no more: its record first, then
+    /// all else in its folder, what a cut write staged too, and the lock last.
+    /// Whoever takes a new lock there from then on has the folder. What is not
+    /// there is removed.
+    pub fn remove(held: Writing) -> Result<(), RecordError> {
+        let folder = held.own();
+        let gone = |name: &OsStr| match std::fs::remove_file(folder.join(name)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(RecordError::NotWritten),
+            _ => Ok(()),
+        };
+        gone(RECORD.as_ref())?;
+        for entry in std::fs::read_dir(folder).map_err(|_| RecordError::NotWritten)? {
+            let name = entry.map_err(|_| RecordError::NotWritten)?.file_name();
+            if name != LOCK {
+                gone(&name)?;
             }
         }
-        sync(folder)
+        gone(LOCK.as_ref())?;
+        match std::fs::remove_dir(folder) {
+            Err(e) if e.kind() != ErrorKind::DirectoryNotEmpty => {
+                return Err(RecordError::NotWritten);
+            }
+            _ => {}
+        }
+        sync(held.folder())
     }
 
     fn mcp(factory: &str) -> Record {
@@ -439,9 +523,12 @@ impl Record {
     /// its own: [`Record::first_mcp`] and [`Record::back_to_mcp`].
     pub fn write(&self, held: &Writing, now: DateTime<Utc>) -> Result<(), RecordError> {
         match self.road {
-            Road::Https(_) => self.put(held, now),
-            Road::Mcp => Err(RecordError::NotWritten),
+            Road::Https(_) => self.put(held, now)?,
+            Road::Mcp => return Err(RecordError::NotWritten),
         }
+        // Left behind it says nothing: the record is one of HTTPS.
+        let _ = std::fs::remove_file(held.own().join(LED_BACK));
+        Ok(())
     }
 
     /// The record as it is written, once it reads.
@@ -462,9 +549,9 @@ impl Record {
         let folder = held.folder();
         let before = Record::alone(folder, &self.factory, None, |_| Ok(())).ok();
         self.shares_nothing(folder, before.as_ref())?;
-        files::write_atomic(&folder.join(file_name(&self.factory)), &text, MODE)
+        files::write_atomic(&held.own().join(RECORD), &text, MODE)
             .map_err(|_| RecordError::NotWritten)?;
-        sync(folder)
+        sync(held.own())
     }
 
     /// The record of `factory`, not held against the others. `ours` judges its
@@ -478,7 +565,7 @@ impl Record {
         if !is_factory(factory) {
             return Err(RecordError::Damaged("the factory's name"));
         }
-        let file = open(&folder.join(file_name(factory)))?;
+        let file = open(&Record::folder(folder, factory).join(RECORD))?;
         let about = file.metadata().map_err(|_| RecordError::Unreadable)?;
         if !about.is_file() {
             return Err(RecordError::Unreadable);
@@ -599,8 +686,7 @@ fn others(
     let entries = std::fs::read_dir(folder).map_err(|_| RecordError::Unreadable)?;
     for entry in entries {
         let name = entry.map_err(|_| RecordError::Unreadable)?.file_name();
-        let name = name.to_str().and_then(|n| n.strip_suffix(ENDING));
-        let Some(name) = name.filter(|n| *n != factory) else {
+        let Some(name) = name.to_str().filter(|n| *n != factory) else {
             continue;
         };
         if let Ok(record) = Record::alone(folder, name, None, |_| Ok(()))
@@ -631,21 +717,12 @@ pub(crate) fn trusted_elsewhere(
 /// Writes the names in `folder` to the disk. Only then does a file that was
 /// renamed into it stay there when the power goes, and what the record does not
 /// name any more can be removed at the factory.
-fn sync(folder: &Path) -> Result<(), RecordError> {
+pub(crate) fn sync(folder: &Path) -> Result<(), RecordError> {
     let folder = File::open(folder).map_err(|_| RecordError::NotWritten)?;
     folder.sync_all().map_err(|_| RecordError::NotWritten)
 }
 
 const NOT_JSON: RecordError = RecordError::Damaged("it does not read");
-
-/// The file with what the last pass over `factory` saw.
-pub(crate) fn notes_name(factory: &str) -> String {
-    format!("{factory}.pass")
-}
-
-fn file_name(factory: &str) -> String {
-    format!("{factory}{ENDING}")
-}
 
 /// The file at `path` itself: no link is followed, and a pipe holds nobody up.
 pub(crate) fn open(path: &Path) -> Result<File, RecordError> {

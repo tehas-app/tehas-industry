@@ -281,7 +281,7 @@ async fn a_comparison_that_lies_ahead_is_put_right() {
 #[tokio::test]
 async fn a_record_or_a_key_file_that_is_not_ones_own_is_not_used() {
     let bench = Bench::new().await;
-    let file = bench.records().join(format!("{NAME}.json"));
+    let file = bench.records().join(NAME).join("record.json");
     let mode = |file: &std::path::Path, mode| {
         std::fs::set_permissions(file, PermissionsExt::from_mode(mode)).unwrap();
     };
@@ -386,7 +386,7 @@ async fn one_factory_touches_no_other() {
 #[tokio::test]
 async fn a_factory_read_over_mcp_is_left_alone() {
     let bench = Bench::new().await;
-    std::fs::remove_file(bench.records().join(format!("{NAME}.json"))).unwrap();
+    std::fs::remove_file(bench.records().join(NAME).join("record.json")).unwrap();
     let lost = bench.host().pass(&bench.asked()).await;
     let missing = Fault::Record(RecordError::Missing);
     assert_eq!(lost, only(&[], &[missing]));
@@ -430,7 +430,7 @@ async fn the_facts_are_the_records_and_the_last_passes() {
     assert_eq!(facts.keys[1].reader, Reader::Console);
     assert_eq!(facts.keys[1].ends, Some(ends));
 
-    let notes = bench.records().join(format!("{NAME}.pass"));
+    let notes = bench.records().join(NAME).join("notes.json");
     let mode = std::fs::metadata(&notes).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o600);
     std::fs::write(&notes, "{").unwrap();

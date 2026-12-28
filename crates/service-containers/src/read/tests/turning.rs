@@ -194,13 +194,13 @@ async fn what_is_not_there_stops_it_before_it_begins() {
         ),
         (
             "a lost record",
-            |t| fs::remove_file(t.l.read_records().join("acme-web.json")).unwrap(),
+            |t| fs::remove_file(t.l.read_records().join("acme-web/record.json")).unwrap(),
             "was lost or never written",
             "sudo industry read first acme-web",
         ),
         (
             "a damaged record",
-            |t| fs::write(t.l.read_records().join("acme-web.json"), "{").unwrap(),
+            |t| fs::write(t.l.read_records().join("acme-web/record.json"), "{").unwrap(),
             "is damaged",
             "move ",
         ),

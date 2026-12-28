@@ -7,8 +7,10 @@ use std::fmt;
 use std::time::Duration;
 
 use factory_api::factory::Backend;
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use tokio::time::timeout;
+use tokio::sync::Semaphore;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use super::{Fault, Mark};
 use crate::answers::{Body, Unread};
@@ -77,20 +79,45 @@ fn rights(reader: Reader) -> &'static str {
     }
 }
 
-/// Removes the keys of this host's `mark` at `factory`, where industry gives
-/// its reads over HTTPS up. Nobody is asked to make new ones, so it needs
+/// How long the removal of all keys at one factory may take. A list and the
+/// three or six keys that a host has there are done in seconds, and one command
+/// that does not answer is ended after 20 of them. But the list is the factory's
+/// own, and may name as many keys as fit in it.
+const REMOVAL: Duration = Duration::from_secs(2 * 60);
+/// The same for all factories of a host. An upgrade gives the whole way back 30
+/// minutes, and no number of slow factories is to use them up.
+pub const REMOVALS: Duration = Duration::from_secs(10 * 60);
+/// How many factories are asked at once.
+const AT_ONCE: usize = 8;
+
+/// Removes the keys of this host's `mark` at each of `factories`, where industry
+/// gives its reads over HTTPS up. Nobody is asked to make new ones, so it needs
 /// neither the record nor the place of the keys. A closed store is left alone.
-pub async fn remove_keys<B: Backend>(backend: &B, factory: &str, mark: &Mark) -> Result<(), Fault> {
-    let channel = Channel {
-        backend,
-        factory,
-        mark,
-    };
-    let list = channel.keys().await?;
-    if let Some(closed) = list.closed {
-        return Err(Fault::StoreClosed(closed.word));
-    }
-    channel.remove_own(&list).await
+/// Those whose keys were not all removed come back; none holds up another.
+pub async fn remove_keys<B: Backend>(
+    backend: &B,
+    factories: &[String],
+    mark: &Mark,
+) -> Vec<(String, Fault)> {
+    let end = Instant::now() + REMOVALS;
+    let turns = Semaphore::new(AT_ONCE);
+    let all = factories.iter().map(|factory| async {
+        let channel = Channel {
+            backend,
+            factory,
+            mark,
+        };
+        let its_turn = async {
+            let _turn = turns.acquire().await;
+            timeout(REMOVAL, channel.remove_all()).await
+        };
+        let removed = match timeout_at(end, its_turn).await {
+            Ok(Ok(removed)) => removed,
+            Ok(Err(_)) | Err(_) => Err(Fault::TooLong),
+        };
+        removed.err().map(|fault| (factory.clone(), fault))
+    });
+    join_all(all).await.into_iter().flatten().collect()
 }
 
 /// The commands of one factory.
@@ -143,6 +170,15 @@ impl<B: Backend> Channel<'_, B> {
     pub(super) async fn remove_key(&self, id: &KeyId) -> Result<KeysRemoved, Unasked> {
         let args = ["read-key", "remove", id.as_str(), "--json"];
         self.ask(&args, |body| body.keys_removed()).await
+    }
+
+    /// Removes each key of this host's.
+    async fn remove_all(&self) -> Result<(), Fault> {
+        let list = self.keys().await?;
+        match list.closed {
+            Some(closed) => Err(Fault::StoreClosed(closed.word)),
+            None => self.remove_own(&list).await,
+        }
     }
 
     /// Removes each key in `list` of this host's.

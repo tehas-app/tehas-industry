@@ -48,7 +48,8 @@ const USAGE: &str =
        industry-workshop fence --refused ADDRESS
        industry-workshop look --socket PATH
        industry-workshop queue <factory> [<move json>]
-       industry-workshop read-keys list --folder DIR <factory>
+       industry-workshop read-keys list|clear --folder DIR <factory>
+       industry-workshop read-keys factories --folder DIR
        industry-workshop read-keys show|holds|put|remove --folder DIR <file>
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
        industry-workshop -c COMMAND

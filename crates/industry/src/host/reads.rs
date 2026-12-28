@@ -8,8 +8,8 @@ use provision::create::{OnProject, Runner};
 use provision::layout::Layout;
 use provision::{Incus, MachineState, Target};
 use service_containers::{
-    ReadAsk, ReadCommands, ReadListBut as But, ReadWaits, first_records, is_https, leave_reads,
-    moved_back, reads_gone, reads_pass, write_read_list,
+    ReadAsk, ReadCommands, ReadWaits, first_records, is_https, leave_reads, moved_back,
+    read_is_left_over, reads_gone, reads_pass,
 };
 
 use super::cli::{say, want_project};
@@ -66,21 +66,28 @@ impl Reads {
         match (op.as_str(), factory) {
             ("destroy", _) if settings::is_name(name) => Ok(Reads::Destroy(machine)),
             ("create", Some(_)) => {
-                before_a_create(l, &machine)?;
+                before_a_create(l, &machine.on().machines(), name)?;
                 Ok(Reads::Nothing)
             }
             ("upgrade", Some(f)) => {
                 let to = flag(rest, "--tag").unwrap_or(&f.tag);
-                let leaves = provision::create::before_the_reads(to);
-                if !leaves || !is_https(l, name) {
+                // One whose record is damaged or missing goes this way too, or
+                // nobody is told that its reads stay stopped.
+                let is_left = || read_is_left_over(l, name).unwrap_or(true);
+                if !provision::create::before_the_reads(to) || !is_left() {
                     return Ok(Reads::Nothing);
                 }
-                // Its line goes first. The reads stop here, and are led to MCP
-                // only once the factory itself says that it has moved.
-                let but = But::Without(name);
-                write_read_list(l, &machine.on().machines(), but, chrono::Utc::now())?
-                    .iter()
-                    .for_each(|line| say(line));
+                // Nothing is changed here. The factory is drained first, for up
+                // to half an hour, and is read all that time; the work switches
+                // its read server off just before it moves. From then on its
+                // reads stop, and only its own word leads them to MCP.
+                if is_https(l, name) {
+                    say(&format!(
+                        "{name} is read over HTTPS until it moves, and by MCP once this command \
+                         has ended. Where the terminal is lost before that, run the same command \
+                         again when the work has ended: its reads stand still until then"
+                    ));
+                }
                 Ok(Reads::Back(machine))
             }
             _ => Ok(Reads::Nothing),
@@ -115,14 +122,14 @@ impl Reads {
     }
 }
 
-fn before_a_create(l: &Layout, machine: &Machine) -> Result<(), String> {
-    let name = machine.name.as_str();
+fn before_a_create(l: &Layout, machines: &impl MachineState, name: &str) -> Result<(), String> {
     let on = Target::of(name).map_err(|e| e.to_string())?;
-    // Asked only where the answer counts.
-    if is_https(l, name) && machine.on().machines().exists(&on) == Ok(false) {
+    // Asked only where the answer counts. Names that do not read are said below.
+    if read_is_left_over(l, name) == Ok(true) && machines.exists(&on) == Ok(false) {
         return Err(format!(
-            "there is no machine of {name}, and the host has a record of how one was read over \
-             HTTPS. Clear what is left of it first: sudo industry factory destroy {name} \
+            "there is no machine of {name}, and the host still has part of how one was read: a \
+             destroy was cut off, or its machine was deleted by hand. A new one would never be \
+             read. Clear what is left of it first: sudo industry factory destroy {name} \
              --delete-disk, then run this again"
         ));
     }
@@ -284,16 +291,13 @@ pub fn leave(l: &Layout) -> Result<(), String> {
         project: project.clone(),
     };
     let mark = factory_read::Mark::of_this_host();
-    let workshop = match &s.workshop {
-        Some(_) => Some(settings::bridge::bridge(s)?.0.into()),
-        None => None,
-    };
+    let has_workshop = s.workshop.is_some();
     alone(|| async {
         let on = OnProject::new(project);
         let machines = on.machines();
         let mut say = |line: &str| say(line);
         let mark = mark.as_ref();
-        leave_reads(&on, &machines, l, workshop, &backend, mark, &mut say).await
+        leave_reads(&on, &machines, l, has_workshop, &backend, mark, &mut say).await
     })
 }
 
@@ -403,7 +407,7 @@ mod tests {
         let (_dir, l) = host();
         assert!(matches!(before(&l, "create acme-web"), Reads::Nothing));
         assert_eq!(road(&l), Ok(Road::Mcp));
-        std::fs::remove_file(l.read_records().join("acme-web.json")).unwrap();
+        std::fs::remove_file(l.read_records().join("acme-web/record.json")).unwrap();
         assert!(matches!(before(&l, "create acme-web"), Reads::Nothing));
         assert_eq!(road(&l), Err(RecordError::Missing));
         // Another word, and a factory of no settings, get none.
@@ -419,10 +423,35 @@ mod tests {
         assert!(!l.read_records().exists());
     }
 
-    /// Only a move of a factory over HTTPS to a release without it takes its line
-    /// away, and nothing has led its reads to MCP then.
+    /// A destroy that was cut off left the name of a factory and not its record:
+    /// one made anew would never be read, and nothing would say so. Where there
+    /// is a machine, or that is not known, no create is stopped.
     #[test]
-    fn a_move_to_a_release_without_the_interface_takes_the_line_away_first() {
+    fn a_create_beside_what_a_cut_destroy_left_is_refused() {
+        let (_dir, l) = host();
+        before(&l, "create acme-web");
+        let on = Target::of(NAME).unwrap();
+        let none = provision::FakeMachines::new();
+        assert_eq!(before_a_create(&l, &none, NAME), Ok(()));
+        std::fs::remove_file(l.read_records().join("acme-web/record.json")).unwrap();
+        let why = before_a_create(&l, &none, NAME).unwrap_err();
+        assert!(
+            why.contains("sudo industry factory destroy acme-web --delete-disk"),
+            "{why}"
+        );
+        let there = provision::FakeMachines::new();
+        there.machine(&on, provision::Presence::Stopped);
+        assert_eq!(before_a_create(&l, &there, NAME), Ok(()));
+        let silent = provision::FakeMachines::new();
+        silent.unreachable();
+        assert_eq!(before_a_create(&l, &silent, NAME), Ok(()));
+    }
+
+    /// Only a move of a factory over HTTPS to a release without it is followed.
+    /// It is drained first, for up to half an hour, and read all that time: its
+    /// line stays, and nothing has led its reads to MCP then.
+    #[test]
+    fn a_factory_that_leaves_the_interface_is_read_until_it_moves() {
         let (_dir, l) = host();
         before(&l, "create acme-web");
         let back = "upgrade acme-web --tag v2.3.1";
@@ -441,9 +470,16 @@ mod tests {
         for goes in [back, "upgrade acme-web"] {
             std::fs::write(l.read_factories(), line).unwrap();
             assert!(matches!(before(&l, goes), Reads::Back(_)), "{goes}");
-            assert_eq!(std::fs::read_to_string(l.read_factories()).unwrap(), "");
+            assert_eq!(std::fs::read_to_string(l.read_factories()).unwrap(), line);
             assert!(matches!(road(&l), Ok(Road::Https(_))), "{goes}");
         }
+        // Nor is a damaged or a lost record passed over: its reads stay stopped,
+        // which is said after the move.
+        let record = l.read_records().join("acme-web/record.json");
+        std::fs::write(&record, "{").unwrap();
+        assert!(matches!(before(&l, back), Reads::Back(_)));
+        std::fs::remove_file(&record).unwrap();
+        assert!(matches!(before(&l, back), Reads::Back(_)));
         assert!(matches!(
             before(&l, "destroy acme-web --delete-disk"),
             Reads::Destroy(_)

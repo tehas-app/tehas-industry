@@ -933,6 +933,42 @@ fn a_session_is_shown_the_rows_and_names_of_its_own_factory_alone() {
     }
 }
 
+/// The records of all factories are open to every user of the container. A
+/// session has the folder of its own factory's alone, read only, and the
+/// workshop, whose watch and console read them all, has them all.
+#[test]
+fn a_session_is_shown_the_record_of_its_own_factory_alone() {
+    use provision::Machines as _;
+    let w = rows_world();
+    let f = made_anew(&w);
+    let on = Target::Service(Service::Workshop);
+    let (from, at) = f.port().shown(&on).unwrap().expect("the records are shown");
+    for (mill, other) in [(&MILLS[0], &MILLS[1]), (&MILLS[1], &MILLS[0])] {
+        // The host has a folder for each, and the container the same.
+        assert!(from.as_path().join(mill.factory).is_dir());
+        let unit = lines(&f, &mill.unit());
+        let empty = words(&unit, "TemporaryFileSystem=");
+        assert!(
+            empty.contains(&"/var/lib/industry-read:ro".to_owned()),
+            "{empty:?}"
+        );
+        assert!(at.as_str().starts_with("/var/lib/industry-read/"));
+        let mut over = words(&unit, "BindReadOnlyPaths=");
+        over.retain(|path| path.contains("industry-read"));
+        assert_eq!(over, [format!("-{}/{}", at.as_str(), mill.factory)]);
+        assert!(!unit.iter().any(|line| line.contains(other.factory)));
+    }
+    let whole = lines(&f, &format!("{UNITS}/industry-workshop.service"));
+    assert!(
+        !whole
+            .iter()
+            .any(|line| line.contains("/var/lib/industry-read"))
+    );
+    let adapter = adapter(&f, MILLS[0].repository);
+    let hidden = words(&adapter, "InaccessiblePaths=");
+    assert!(hidden.contains(&"-/var/lib/industry-read".to_owned()));
+}
+
 /// Nothing that is written for a factory's sessions tells of another.
 #[test]
 fn no_file_of_a_factorys_folder_names_another() {
