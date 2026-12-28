@@ -6213,9 +6213,10 @@ impl App {
             .collect();
         let why = why.map_or_else(String::new, |o| format!(" {}", ticket_port::says(&o)));
         let says = format!(
-            "#{n} is closed, but not all of its labels could be taken off.{why} Look on {} for {} \
-             and take off what is there before somebody opens the ticket again, or the factory \
-             may start it.",
+            "#{n} is closed, but not all of its labels could be taken off.{why} Press Close again \
+             within 30 minutes of the first time: that takes them off. Or look on {} for {} and \
+             take off what is there before somebody opens the ticket again, or the factory may \
+             start it.",
             port_site::entry::label(),
             on.join(", "),
         );

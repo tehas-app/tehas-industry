@@ -4018,12 +4018,22 @@ async fn a_ticket_opened_again_with_labels_left_is_closed_anew() {
     let close = json!({"kind": "close", "reason": "completed"});
     let (status, body) = s.act(&s.jules, MANAGED, 398, close.clone()).await;
     assert_eq!(status, 502, "{body}");
+    assert!(
+        body["title"]
+            .as_str()
+            .unwrap()
+            .contains("within 30 minutes"),
+        "{body}"
+    );
     assert!(s.store.cut(MANAGED, 398, who("jules")).unwrap().is_some());
-    s.fake.put(issue(398, &labels, Vec::new()));
+    assert!(!ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
+    ports_fake::open_again(s.fake.world(), &issue(398, &labels, Vec::new()), 9398);
     assert!(ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
+    let notes = s.fake.writes().len();
     let (status, body) = s.act(&s.jules, MANAGED, 398, close).await;
     assert_eq!(status, 200, "{body}");
     assert!(!ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
+    assert_eq!(s.fake.writes().len(), notes + 1, "a note of its own");
     let on = marks_of(&s, 398);
     assert!(
         !labels

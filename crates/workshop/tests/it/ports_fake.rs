@@ -572,6 +572,15 @@ pub fn replace(world: &World, v: &Value) -> Vec<(CommentId, String)> {
     named
 }
 
+/// Files `v` as the open ticket of its number, in place of one that is closed: the
+/// World opens no ticket again, so the closed one, with its comments, moves to
+/// the number `aside`.
+pub fn open_again(world: &World, v: &Value, aside: u64) {
+    let n = v["number"].as_u64().unwrap();
+    assert!(world.move_ticket(&world.key(n), world.key(aside)));
+    put(world, v);
+}
+
 /// Ticket `n` of `site`'s World as a page reads it, its comments numbered.
 pub fn item(site: &Counted, n: u64) -> WorkItem {
     use tehas_ports::{Actor, Scope};
