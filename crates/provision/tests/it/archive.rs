@@ -2198,7 +2198,7 @@ fn a_copy_that_is_not_synced_gets_no_name() {
     let seen = Arc::clone(&opened);
     f.port.lays(&file, move |to| {
         std::fs::write(to, "x").unwrap();
-        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o000)).unwrap();
         seen.store(std::fs::File::open(to).is_ok(), Ordering::Relaxed);
     });
     let done = run_archive(&f, d.path());
