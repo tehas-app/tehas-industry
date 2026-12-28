@@ -1219,8 +1219,6 @@ async fn big_body_is_413() {
 
 #[tokio::test]
 async fn move_with_a_bad_viewer_is_400_and_moves_nothing() {
-    // A missing X-Viewer from afar is refused too; the test's requests come
-    // from the loopback, so the unit tests of mover_of in web.rs cover that.
     let s = server().await;
     let (status, body) = s.queue("not a viewer id", pin9(0)).await;
     assert_eq!(status, 400, "{body}");
@@ -1326,25 +1324,56 @@ async fn queue_cli_says_a_refusal_s_title() {
     assert!(said.contains("Held back by its chain."), "{said}");
 }
 
+/// Without its socket the command asks nobody, also where a workshop's address is
+/// said and somebody listens there: another program could have taken that port.
 #[tokio::test]
 async fn queue_cli_fails_closed() {
     let home = testing::TestDir::new("workshop-home");
-    let run = |args: &[&str], listen: Option<&str>| {
+    let listens = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listens.set_nonblocking(true).unwrap();
+    let at = listens.local_addr().unwrap().to_string();
+    let run = |args: &[&str]| {
         let mut c = crate::program::queue(&home);
-        c.args(args).env_remove("INDUSTRY_WORKSHOP_LISTEN");
-        if let Some(l) = listen {
-            c.env("INDUSTRY_WORKSHOP_LISTEN", l);
-        }
-        c.output().unwrap().status.code()
+        c.args(args).env("INDUSTRY_WORKSHOP_LISTEN", &at);
+        c.output().unwrap()
     };
-    assert_eq!(run(&["queue", FACTORY], None), Some(78));
-    assert_eq!(run(&["queue", FACTORY], Some("not an address")), Some(78));
-    assert_eq!(
-        run(&["queue", FACTORY, "not json"], Some("127.0.0.1:9")),
-        Some(64)
-    );
-    assert_eq!(run(&["queue"], Some("127.0.0.1:9")), Some(64));
-    assert_eq!(run(&["nonsense"], None), Some(64));
+    let pin = pin9(0).to_string();
+    for args in [&["queue", FACTORY][..], &["queue", FACTORY, &pin]] {
+        let out = run(args);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(78), "{said}");
+        assert!(said.contains("is not there"), "{said}");
+        assert!(out.stdout.is_empty());
+        let asked = listens.accept().map(|(_, from)| from);
+        assert_eq!(asked.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+    for args in [
+        &["queue", FACTORY, "not json"][..],
+        &["queue"],
+        &["nonsense"],
+    ] {
+        assert_eq!(run(args).status.code(), Some(64), "{args:?}");
+    }
+}
+
+/// A move without a window's name is nobody's, from loopback too: with a person's
+/// session it is refused for the name, and without one for the sign-in.
+#[tokio::test]
+async fn a_move_from_loopback_that_names_no_window_moves_nothing() {
+    let (s, _auth, landing, jules) = signed_server().await;
+    pulls_of(&s, read_by(&jules));
+    let cookie = chat_cookie(&s, &landing).await;
+    let path = format!("/api/{FACTORY}/queue");
+    for (cookie, want) in [(cookie.as_str(), 400), ("", 401)] {
+        let origin = format!("http://{CHAT}");
+        let mut with = vec![("host", CHAT), ("origin", origin.as_str())];
+        with.push(("cookie", cookie));
+        let (status, _, body) = raw(&s, "POST", &path, &with, Some(pin9(0))).await;
+        assert_eq!(status, want, "{body}");
+        assert_eq!(body.contains("X-Viewer is missing"), want == 400, "{body}");
+    }
+    assert_eq!(s.store.order(FACTORY).unwrap().priority, Vec::<Pin>::new());
+    assert!(s.notes().is_empty(), "{:?}", s.notes());
 }
 
 // --- Sign-in inside a frame (tehas-obeya's spec 2026-11-18-obeya.md) ----------
@@ -1509,7 +1538,6 @@ async fn signed_out_the_chat_of_a_public_repository_answers_as_of_a_private_one(
         assert_eq!(!status.2.contains("/auth/signin?back="), public);
         let mut answers = Vec::new();
         for (host, path) in CHAT_ASKS {
-            // The queue without a window's name is millwright's own read.
             let window = [("host", host), ("x-viewer", "w1")];
             let (status, headers, body) = raw(&s, "GET", path, &window, None).await;
             let to = headers.get("location").map(|l| l.to_str().unwrap());
@@ -1726,7 +1754,6 @@ fn queue_cli_names_a_bad_move() {
     let stderr = |m: &str| {
         let out = crate::program::queue(&home)
             .args(["queue", FACTORY, m])
-            .env("INDUSTRY_WORKSHOP_LISTEN", "127.0.0.1:9")
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(64), "{m}");
@@ -3846,23 +3873,20 @@ async fn a_slow_reader_with_no_session_has_the_whole_file() {
     assert!(got[head..] == want, "{} bytes", got.len() - head);
 }
 
-/// Somebody signed in keeps the connection for the next request, and so
-/// does millwright, which reads the queue from this machine.
+/// Somebody signed in keeps the connection for the next request.
 #[tokio::test]
-async fn the_connections_of_a_session_and_of_millwright_are_kept() {
+async fn the_connections_of_a_session_are_kept() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (s, _, cookie, _) = signed_server().await;
-    let queue = format!("/api/{FACTORY}/queue");
-    for (host, path, cookie) in [(LANDING, "/health", &*cookie), (CHAT, &queue, "")] {
-        let (mut c, first) = stream(&s, host, path, cookie).await;
-        let ask = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {cookie}\r\n\r\n");
-        c.write_all(ask.as_bytes()).await.unwrap();
-        let mut buf = [0; 4096];
-        let n = c.read(&mut buf).await.unwrap();
-        for got in [first, String::from_utf8_lossy(&buf[..n]).into_owned()] {
-            assert!(got.starts_with(OK), "{path}: {got}");
-            assert!(!got.contains("connection: close"), "{path}: {got}");
-        }
+    let (host, path) = (LANDING, "/health");
+    let (mut c, first) = stream(&s, host, path, &cookie).await;
+    let ask = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {cookie}\r\n\r\n");
+    c.write_all(ask.as_bytes()).await.unwrap();
+    let mut buf = [0; 4096];
+    let n = c.read(&mut buf).await.unwrap();
+    for got in [first, String::from_utf8_lossy(&buf[..n]).into_owned()] {
+        assert!(got.starts_with(OK), "{path}: {got}");
+        assert!(!got.contains("connection: close"), "{path}: {got}");
     }
 }
 
@@ -4432,8 +4456,8 @@ async fn a_name_of_the_proxys_needs_the_proxy() {
     }
 }
 
-/// The port and the case of a name are set aside, and a closing dot. The
-/// queue's command asks the chat by a name of the machine itself.
+/// The port and the case of a name are set aside, and a closing dot. A name of
+/// the machine itself is no site's.
 #[tokio::test]
 async fn a_site_s_name_has_one_meaning_however_it_is_written() {
     let (s, _auth) = sites_server("http").await;
@@ -4444,10 +4468,13 @@ async fn a_site_s_name_has_one_meaning_however_it_is_written() {
     ] {
         assert_eq!(meet(&s, "GET", host, "/", b"").await.status, 200, "{host}");
     }
-    let queue = meet(&s, "GET", "chat.localhost", "/api/factories", b"").await;
-    assert_eq!(queue.status, 401, "{}", queue.body);
-    let landing = meet(&s, "GET", "industry.localhost", "/", b"").await;
-    assert_eq!(landing.status, 404, "{}", landing.body);
+    for (host, path) in [
+        ("chat.localhost", "/api/factories"),
+        ("industry.localhost", "/"),
+    ] {
+        let got = meet(&s, "GET", host, path, b"").await;
+        assert_eq!(got.status, 404, "{host}: {}", got.body);
+    }
 }
 
 /// A cookie of the shorter name, which an older or a newer workshop set,

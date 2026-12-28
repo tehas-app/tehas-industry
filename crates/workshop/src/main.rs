@@ -33,7 +33,6 @@ mod agent;
 mod fence;
 mod queue_command;
 
-use queue_command::LISTEN_ENV;
 use tokio::task::JoinSet;
 use workshop::ServedBy;
 
@@ -49,8 +48,9 @@ const USAGE: &str =
        industry-workshop queue <factory> [<move json>]
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
        industry-workshop -c COMMAND
-  serve   run a millwright per factory of [workshop], and the web server
-          of the chat and the landing page
+  serve   run a millwright per factory of [workshop], and answer the
+          Interface's program, which answers people. systemd hands it the
+          sockets for that; without them it ends with 78
           --repo     the settings repository
           --state    where the workshop keeps the chat's lines and transcripts
           --secrets  the secrets as files of mode 600, each named by its
@@ -96,8 +96,8 @@ const USAGE: &str =
           last read for it, and age, its seconds now (both null before the first
           read). With a move, make it, then print the same. It asks on
           the factory's socket in /run/industry, which answers the user of
-          that factory's sessions alone; where there is no such socket, at INDUSTRY_WORKSHOP_LISTEN, which
-          serve gives pi
+          that factory's sessions alone, and nowhere else; where there is no
+          such socket it ends with 78
   relay   pi's way to the model gateway, under a user pi cannot read
           --listen    the loopback address and port to listen on
           --gateway   the gateway's root URL
@@ -640,7 +640,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     for (name, why) in &doors.shut {
         eprintln!("industry-workshop: annex {name}'s door stays shut: {why}");
     }
-    let listen = workshop::loopback(workshop.listen).to_string();
 
     let mut known = Known {
         factories: settings.factories.keys().cloned().collect(),
@@ -758,7 +757,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
             },
         );
         let mut env = workshop_sessions::pi_env(name, &reach);
-        env.push((LISTEN_ENV.to_owned(), listen.clone()));
         env.push((
             "MW_CHAT_DB".to_owned(),
             s.state.join("chat.db").display().to_string(),

@@ -5,9 +5,8 @@
 //! test host wrote, as the millwright's child runs do.
 //!
 //! It starts as on a host ([`testing::Units`]): with the sockets that systemd
-//! hands over, and with the Interface's program at the people's address. What is
-//! about a start without them says so by its starter,
-//! [`Setup::serve_without_sockets`]. A refusal of the arguments (64) comes before a
+//! hands over, and with the Interface's program at the people's address. A start
+//! without them answers nobody and ends with 78. A refusal of the arguments (64) comes before a
 //! socket is looked at, so those starts have none.
 
 use mcp::FactoryTool;
@@ -335,7 +334,7 @@ impl Setup {
         write_exe(
             &bin.join("pi"),
             &format!(
-                "#!/bin/sh\nenv -0 >'{log}/env'\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\necho \"$MW_FACTORY_LOGIN\" >'{log}/factory-login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\nenv -0 >'{log}/env'\necho \"${{INDUSTRY_WORKSHOP_LISTEN-none}}\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\necho \"$MW_FACTORY_LOGIN\" >'{log}/factory-login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
                 fake_pi.display(),
                 log = self.d.path().join("log").display(),
             ),
@@ -648,6 +647,16 @@ impl Setup {
 
     /// [`Setup::handed`], each call of `answers` answered with its errno.
     async fn handed_as(&self, secrets: &Path, answers: &[(&str, i32)]) -> tokio::process::Command {
+        self.handed_by(secrets, answers, &[]).await
+    }
+
+    /// [`Setup::handed_as`], the program started by the words `by`.
+    async fn handed_by(
+        &self,
+        secrets: &Path,
+        answers: &[(&str, i32)],
+        by: &[&str],
+    ) -> tokio::process::Command {
         let plain = |program: &Path| std::process::Command::new(program);
         let mut host = self.host.lock().await;
         if host.is_none() {
@@ -668,6 +677,7 @@ impl Setup {
         let of = self.command(secrets);
         let of = of.as_std();
         c.args(testing::calls_answered(answers))
+            .args(by)
             .arg(of.get_program())
             .args(of.get_args())
             .envs(of.get_envs().filter_map(|(k, v)| Some((k, v?))))
@@ -739,16 +749,6 @@ impl Setup {
         host.as_mut().unwrap().program_is_up().await.unwrap();
         drop(host);
         served
-    }
-
-    /// Starts serve by the command `c` with no socket of the workshop's units handed
-    /// over, so that it answers people itself, and returns once it says it is
-    /// listening. For a test that is about just that.
-    async fn serve_without_sockets(&self, c: tokio::process::Command) -> Served {
-        let served = Served::start(c, None);
-        served
-            .once_it_says("industry-workshop: listening on ")
-            .await
     }
 
     /// Signs in once serve listens, and keeps the session cookie for `ask`.
@@ -904,16 +904,13 @@ async fn without_chat_is_78() {
 /// Each socket is for its user alone: handed one on a machine that has no
 /// such user, the workshop does not start, and says why. On a machine that
 /// has the program's it does not start either: the other sockets are missing.
-/// The queue's alone is one a workshop starts with, so where its user is there
-/// this has nothing to ask.
+/// The queue's alone is not enough either.
 #[tokio::test]
 async fn a_socket_with_no_user_to_ask_on_it_is_78() {
     use workshop::{PROGRAM_SOCKET, PROGRAM_USER, mill_socket};
     no_user_to_ask(PROGRAM_SOCKET, PROGRAM_USER).await;
     let mill = mill_socket(FACTORY);
-    if workshop::user_named(&mill).unwrap().is_none() {
-        no_user_to_ask(&mill, &mill).await;
-    }
+    no_user_to_ask(&mill, &mill).await;
 }
 
 async fn no_user_to_ask(name: &str, user: &str) {
@@ -929,38 +926,102 @@ async fn no_user_to_ask(name: &str, user: &str) {
     assert_eq!(out.status.code(), Some(78), "{said}");
     let why = match workshop::user_named(user).unwrap() {
         None => format!("the socket {name:?} is for {user:?}, no user here"),
-        Some(_) => format!("the socket {name:?} was handed over without"),
+        Some(_) if name == workshop::PROGRAM_SOCKET => {
+            format!("the socket {name:?} was handed over without")
+        }
+        Some(_) => workshop::NOT_HANDED.to_owned(),
     };
     assert!(said.contains(&why), "{said}");
     assert_opened_nothing(&s);
 }
 
+/// A start that ends before it began, by `c`: with 78 and the one line that says
+/// so, and nothing of the workshop was opened or made. It says the rest that it
+/// wrote.
+async fn ends_unhanded(s: &Setup, mut c: tokio::process::Command, what: &str) -> String {
+    use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+    let opened = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    for folder in ["keys", "secrets", "state"] {
+        let flags = AddWatchFlags::IN_OPEN | AddWatchFlags::IN_CREATE;
+        opened.add_watch(&s.d.path().join(folder), flags).unwrap();
+    }
+    // One that starts after all would run for ever.
+    let out = tokio::time::timeout(Duration::from_secs(20), c.output()).await;
+    let touched: Vec<_> = opened.read_events().unwrap_or_default();
+    let touched: Vec<_> = touched.into_iter().filter_map(|e| e.name).collect();
+    assert!(touched.is_empty(), "{what}: {touched:?}");
+    let out = out.unwrap_or_else(|_| panic!("{what}: it runs")).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(78), "{what}: {said}");
+    let line = format!("industry-workshop: {}\n", workshop::NOT_HANDED);
+    assert!(said.ends_with(&line), "{what}: {said}");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+    said
+}
+
+/// The folder of root's keys, with a file under each name serve asks for.
+fn keys(s: &Setup) -> PathBuf {
+    let keys = s.d.path().join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    write_mode(&keys.join("INDUSTRY_GITHUB_APP_KEY"), &app_key_pem(), 0o600);
+    write_mode(&keys.join("INDUSTRY_GITHUB_CLIENT_ID"), "client-id", 0o600);
+    keys
+}
+
+/// Handed no socket of its own, a workshop answers nobody: it ends with 78 before
+/// it reads a key or opens its store. So does one with the queue's sockets alone,
+/// started as root with the keys, as its unit starts it, and one without them.
+#[tokio::test]
+async fn a_start_without_the_program_s_socket_is_78_and_touches_nothing() {
+    if no_sandbox() {
+        return;
+    }
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    let keys = keys(&s);
+    let mill = workshop::mill_socket(CHAT_FACTORY);
+    for (what, stays) in [("none", "nothing"), ("the queue's alone", mill.as_str())] {
+        // Each other socket has a name that is none of the workshop's.
+        let by = "names=; for n in $(printf %s \"$LISTEN_FDNAMES\" | tr : ' '); do \
+                  [ \"$n\" = \"$0\" ] || n=other; names=$names:$n; done; \
+                  LISTEN_FDNAMES=${names#:} exec \"$@\"";
+        let by = ["/bin/sh", "-c", by, stays];
+        let c = s.handed_by(&secrets, &AS_ROOT, &by).await;
+        let said = ends_unhanded(&s, c, what).await;
+        let closed = said.matches("closed the descriptor \"other\"").count();
+        assert_eq!(closed, if stays == mill { 2 } else { 3 }, "{said}");
+
+        let mut c = s.handed_by(&secrets, &AS_ROOT, &by).await;
+        c.arg("--keys").arg(&keys).args(["--user", OWN_USER]);
+        ends_unhanded(&s, c, &format!("{what}, with --keys")).await;
+    }
+}
+
 /// A descriptor of another name is closed and nothing answers on it, and one
-/// handed to another process is not looked at. Either way the workshop runs
-/// as it does with none.
+/// handed to another process is not looked at. Either way the workshop ends as
+/// one that was handed none.
 #[tokio::test]
 async fn a_descriptor_that_is_not_the_program_s_is_not_taken() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
+    keys(&s);
     let closed = "closed the descriptor \"other\"";
     for (name, pid, says) in [
         ("other", "$$", true),
         (workshop::PROGRAM_SOCKET, "1", false),
     ] {
-        let (c, _) = s.handed_one(&secrets, name, pid);
-        let served = s.serve_without_sockets(c).await;
-        if says {
-            let path = s.d.path().join("handed.sock");
-            let e = std::os::unix::net::UnixStream::connect(path).unwrap_err();
-            assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
-        }
-        let (status, _) = s.ask("GET", "/health", None).await;
-        assert_eq!(status, 200, "{name}");
-        let said = served.stop().await;
+        let (c, path) = s.handed_one(&secrets, name, pid);
+        let said = ends_unhanded(&s, c, name).await;
+        assert_opened_nothing(&s);
         assert_eq!(said.contains(closed), says, "{said}");
-        assert!(!said.contains("the program's socket"), "{said}");
+        let e = std::os::unix::net::UnixStream::connect(path).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
     }
+    // Nor with no word of systemd's at all.
+    ends_unhanded(&s, s.command(&secrets), "no word").await;
+    assert_opened_nothing(&s);
 }
 
 #[tokio::test]
@@ -1201,9 +1262,9 @@ async fn serves_a_factory_end_to_end() {
     }
     assert!(texts.iter().any(|t| t == REPLY), "{texts:?}");
 
-    // pi was told where the server is.
+    // pi is told of no address: its way to the queue is the socket.
     let listen = std::fs::read_to_string(s.d.path().join("log/listen")).unwrap();
-    assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port()));
+    assert_eq!(listen.trim(), "none");
     // Its own login is the App's, kept as `<slug>[bot]`: the site answers
     // `Identity::me` with the bare slug, and the workshop gives the word
     // the millwright's verbs take an App by (I-P15b, tehas-app/tehas-industry#3114).

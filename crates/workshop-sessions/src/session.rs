@@ -177,6 +177,8 @@ pub const AGENT_ENV: [&str; 15] = [
     "MW_MILLWRIGHT_LOGIN",
     "MW_FACTORY_LOGIN",
     "MW_SKILLS_COMMIT",
+    // No workshop of this release gives it. One that started before an upgrade
+    // put this program here does, until it starts again.
     "INDUSTRY_WORKSHOP_LISTEN",
     leftovers::MARK_ENV,
     crate::shell::BOUND_ENV,

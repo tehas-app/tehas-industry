@@ -70,6 +70,12 @@ pub struct HandedSockets {
     pub annex: Option<AnnexSocket>,
 }
 
+/// What a start says that was handed no socket for the program. People are
+/// answered by the program alone, so nobody would be: the unit is one that
+/// `workshop create` of this release did not write.
+pub const NOT_HANDED: &str = "systemd handed no socket: this workshop answers nobody. \
+                              On industry's host run: sudo industry workshop create";
+
 /// Who answers people at `[workshop] listen`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServedBy {
@@ -81,7 +87,8 @@ pub enum ServedBy {
 
 impl HandedSockets {
     /// Who has the people's address, which the program's socket alone says.
-    /// Err: one is missing that goes with another. `mills` are the queue's
+    /// Err: one is missing that goes with another, or there is none for the
+    /// program ([`NOT_HANDED`]). `mills` are the queue's
     /// sockets of this workshop: all of them or none, since a session whose
     /// own is missing would have no way to its queue. With the program at the
     /// address they are the sessions' one way there, and the annexes' and the
@@ -117,10 +124,10 @@ impl HandedSockets {
                 called(&missing)
             ));
         }
-        Ok(match program {
-            true => ServedBy::Program,
-            false => ServedBy::Workshop,
-        })
+        match program {
+            true => Ok(ServedBy::Program),
+            false => Err(NOT_HANDED.to_owned()),
+        }
     }
 }
 
@@ -156,9 +163,11 @@ fn names(pid: u32, var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, 
 }
 
 /// What the workshop starts with: the sockets of [`handed_sockets`], and who
-/// has the people's address by them. Err: the start must stop.
+/// has the people's address by them. Err: the start must stop. So it does with
+/// no socket for the program ([`NOT_HANDED`]), also where the queue's are there.
 ///
-/// Called first of all, while nothing else has a descriptor open.
+/// Called first of all: nothing else has a descriptor open, and no secret was
+/// read, no user changed and no store opened before a start that stops here.
 pub fn sockets_to_serve(
     program: &str,
     mills: &[(&str, &str)],
@@ -699,7 +708,7 @@ mod tests {
         let own = User::from_uid(getuid()).unwrap().unwrap().name;
         let (ui, mill, annex) = (PROGRAM_SOCKET, MILL_SOCKET, ANNEX_SOCKET);
         for (named, says) in [
-            (["one", "two", "three"], "served by Workshop false 0 false"),
+            (["one", "two", "three"], NOT_HANDED),
             ([ui, mill, annex], "served by Program true 1 true"),
             ([mill, ui, annex], "served by Program true 1 true"),
             (
@@ -718,7 +727,7 @@ mod tests {
                 [ui, "two", "three"],
                 "\"ui\" was handed over without \"annex\" and \"mill\"",
             ),
-            (["one", mill, "three"], "served by Workshop false 1 false"),
+            (["one", mill, "three"], NOT_HANDED),
             (
                 ["one", "two", annex],
                 "\"annex\" was handed over without \"ui\" and \"mill\"",

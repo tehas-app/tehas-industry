@@ -411,8 +411,7 @@ async fn every_public_route_is_passed_on_or_says_why_not() {
 
 /// Pages, presses, the sign-in, streams, files, the relay and the socket's
 /// own calls: none is reached, on any site, with a person's good session, a
-/// handle of the program's, or a word that the caller is somebody. The
-/// queue is among them, which millwright alone moves with no session.
+/// handle of the program's, or a word that the caller is somebody.
 #[tokio::test]
 async fn nothing_that_wants_a_person_is_reached() {
     let (w, cookie) = workshop().await;
