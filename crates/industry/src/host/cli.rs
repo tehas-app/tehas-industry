@@ -859,25 +859,25 @@ fn finish_pull(args: &[String]) -> Option<ExitCode> {
 /// does, and brings the checkout to it only when they pass. A commit
 /// refused stays out, and the last one that passed stays live: the
 /// refusal, with every problem, is kept in `--state` for the loop, which
-/// says it in the status and on each factory's page, and the pull ends
+/// says it in the status, and on each factory's page only that the pull is
+/// refused, and the pull ends
 /// with 78. One that cannot be fetched, judged or brought ends with 1, as
 /// `finish-pull` does.
+///
+/// A refused commit is judged again on each run, as a plugin's repository
+/// may answer later. Its problems go to the journal on the first run that
+/// refuses it; a later run that refuses the same commit says one line.
+///
+/// It never ends with 64, not even for arguments it does not take: the unit
+/// takes 64 for an industry without this command, and pulls unchecked then.
 fn pull(args: &[String]) -> Option<ExitCode> {
-    let (mut checkout, mut repo, mut state) = (None, None, None);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let slot = match a.as_str() {
-            "--checkout" => &mut checkout,
-            "--repo" => &mut repo,
-            "--state" => &mut state,
-            _ => return None,
-        };
-        if slot.is_some() {
-            return None;
-        }
-        *slot = Some(PathBuf::from(it.next()?));
-    }
-    let (checkout, repo, state) = (checkout?, repo?, state?);
+    let Some((checkout, repo, state)) = pull_args(args) else {
+        say(
+            "usage: industry settings pull --checkout DIR --repo DIR --state DIR \
+             (the checkout is left as it is)",
+        );
+        return code(EX_FAILED);
+    };
     let Ok(within) = repo.strip_prefix(&checkout) else {
         say(&format!(
             "{} is not in the settings checkout {}",
@@ -942,14 +942,22 @@ fn pull(args: &[String]) -> Option<ExitCode> {
             return code(EX_FAILED);
         }
         Judged::Refused { problems, later } => {
-            say(&format!(
-                "the settings at {to} are refused, so the checkout stays at {live}:"
-            ));
-            problems
-                .iter()
-                .flat_map(|p| p.lines())
-                .for_each(|line| say(&format!("  {line}")));
-            later.iter().for_each(|l| say(l));
+            let before = industry_host::pull_refused(&state).ok().flatten();
+            if before.is_some_and(|b| b.commit == to && b.live == live) {
+                say(&format!(
+                    "the settings at {to} are still refused, with {} problems, so the checkout stays at {live}",
+                    problems.len()
+                ));
+            } else {
+                say(&format!(
+                    "the settings at {to} are refused, so the checkout stays at {live}:"
+                ));
+                problems
+                    .iter()
+                    .flat_map(|p| p.lines())
+                    .for_each(|line| say(&format!("  {line}")));
+                later.iter().for_each(|l| say(l));
+            }
             let at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -986,6 +994,26 @@ fn pull(args: &[String]) -> Option<ExitCode> {
             code(EX_FAILED)
         }
     }
+}
+
+/// The checkout, the settings' folder and the state folder of
+/// `industry settings pull`'s arguments, each given once, or None.
+fn pull_args(args: &[String]) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let (mut checkout, mut repo, mut state) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let slot = match a.as_str() {
+            "--checkout" => &mut checkout,
+            "--repo" => &mut repo,
+            "--state" => &mut state,
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(PathBuf::from(it.next()?));
+    }
+    Some((checkout?, repo?, state?))
 }
 
 /// `industry settings check --repo <dir> [--secrets <dir>]`: the settings

@@ -4,8 +4,10 @@
 # industry settings check checks: a commit the check refuses never reaches
 # the checkout, so the loop keeps reading the last one that passed. The
 # refusal and every problem are kept in the pull's state folder, and the
-# loop says them in industry status and on each factory's page; the pull
-# then fails with 78. Fast-forward only: a checkout that cannot be moved is
+# loop says them in industry status, and on each factory's page only that
+# the pull is refused; the pull then fails with 78. A refused commit is
+# checked again on each run, and its problems are logged on the first.
+# An industry with this command never ends it with 64. Fast-forward only: a checkout that cannot be moved is
 # left as it is, and the loop keeps reading it. The checkout's own
 # core.sshCommand names the deploy key.
 # git also stops at a change here that is the very one that comes in, such

@@ -630,10 +630,19 @@ fn a_refused_commit_leaves_the_last_good_one_live() {
         );
     }
     assert!(refusal.why().contains("factories/acme-web/factory.toml"));
-    // Pulled again, it is refused again, and stays out.
+    // Pulled again, it is judged and refused again, and stays out. The
+    // journal has its problems once: this run says one line.
     let said = h.stops();
-    assert!(said.contains("are refused"), "{said}");
+    assert!(
+        said.contains(&format!(
+            "the settings at {bad} are still refused, with {} problems, so the checkout stays at {good}",
+            refusal.problems.len()
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("nor_this"), "{said}");
     assert_eq!(h.head().trim(), good);
+    assert_eq!(h.refusal().unwrap().problems, refusal.problems);
 
     // The fix is merged: it goes live, with what came between.
     let text = std::fs::read_to_string(&factory).unwrap();
@@ -644,6 +653,58 @@ fn a_refused_commit_leaves_the_last_good_one_live() {
     assert!(said.contains("checked"), "{said}");
     assert_eq!(h.read("notes"), "two\n");
     assert_eq!(h.refusal(), None, "the refusal is taken away");
+}
+
+/// The command the unit runs never ends with 64, which the unit takes for
+/// an industry without it, for arguments it does not take: the checkout is
+/// left as it is, and the unit does not pull unchecked.
+#[test]
+fn a_pull_with_arguments_it_does_not_take_is_no_older_industry() {
+    let h = Host::new();
+    write(&h.upstream(), OTHER, &factory("v2"));
+    h.merge("b at v2");
+    let before = h.head();
+    let checkout = h.checkout.display().to_string();
+    let repo = h.checkout.join(SETTINGS).display().to_string();
+    let state = h.root.join("state").display().to_string();
+    for args in [
+        vec![],
+        vec!["--checkout", &checkout],
+        vec!["--checkout", &checkout, "--repo", &repo, "--state"],
+        vec![
+            "--checkout",
+            &checkout,
+            "--repo",
+            &repo,
+            "--state",
+            &state,
+            "--more",
+        ],
+        vec![
+            "--checkout",
+            &checkout,
+            "--checkout",
+            &checkout,
+            "--repo",
+            &repo,
+            "--state",
+            &state,
+        ],
+        vec!["--nor-this", "x"],
+    ] {
+        let mut words = vec!["settings", "pull"];
+        words.extend(&args);
+        let out = h.run(env!("CARGO_BIN_EXE_industry"), &h.root, &words);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+        assert!(said.contains("usage: industry settings pull"), "{said}");
+    }
+    // The unit's own line, with a word too many: nothing is pulled.
+    let line = h.line.replace(" --state ", " --nor-this x --state ");
+    assert_ne!(line, h.line);
+    let out = h.run("/bin/sh", &h.root, &["-c", &line]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(h.head(), before);
 }
 
 /// A good merged change to the settings goes live, and no refusal is kept.
