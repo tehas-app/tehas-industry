@@ -125,6 +125,26 @@ async fn the_old_pin_goes_only_after_the_new_certificate_was_seen() {
     bench.is_settled("the new certificate is shown").await;
 }
 
+/// Between the hold and the switch both pins are in the record. Only the one
+/// that the factory says it serves is good then: a port that shows the waiting
+/// one does not agree with that word.
+#[tokio::test]
+async fn a_waiting_certificate_that_is_shown_already_is_no_agreement() {
+    let bench = Bench::new().await;
+    bench.all_due();
+    bench.world().state().lies = vec![("read-cert switch", Lie::Exits(1))];
+    bench.host().pass(&bench.asked()).await;
+    assert_eq!(bench.road().pins.len(), 2);
+    let waits = bench.world().state().certs[1].pin();
+    bench.world().state().shows = Some(1);
+    let before = bench.written(NAME);
+    let passed = bench.host().pass(&bench.asked()).await;
+    let seen = Some(waits);
+    let wrong = Fault::Probe(ProbeFault::WrongPin { seen });
+    assert_eq!(passed, only(&[], &[wrong]));
+    assert_eq!(bench.written(NAME), before);
+}
+
 /// A certificate for a renewal that ends too soon, or that is the served one
 /// again, and a switch to another: none of them comes into the record alone.
 #[tokio::test]

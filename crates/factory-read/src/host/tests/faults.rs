@@ -76,6 +76,8 @@ async fn a_certificate_the_record_does_not_know_is_never_taken() {
 #[tokio::test]
 async fn a_port_that_does_not_answer_well_is_told_and_changes_nothing() {
     let huge = format!(r#"{{"api": 1, "x": "{}"}}"#, "x".repeat(9 << 20));
+    // A whole status that does not say of which repository it is.
+    let nameless = status_of(REPO).replace(r#""repo""#, r#""other""#);
     for (status, body, fault) in [
         (
             "200 OK",
@@ -88,6 +90,7 @@ async fn a_port_that_does_not_answer_well_is_told_and_changes_nothing() {
             r#"{"api": 1}"#.to_owned(),
             ProbeFault::NotUnderstood,
         ),
+        ("200 OK", nameless, ProbeFault::NotUnderstood),
         ("200 OK", huge, ProbeFault::TooLarge),
         ("403 Forbidden", String::new(), ProbeFault::KeyRefused(403)),
         ("404 Not Found", String::new(), ProbeFault::Declined(404)),
