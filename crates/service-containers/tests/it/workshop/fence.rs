@@ -1,6 +1,8 @@
 //! The network fence of the workshop's container: which user reaches what,
 //! when `create` loads it, and what stops where it cannot be loaded.
 
+use service_containers::{NFTABLES_BOUND, nftables_unavailable};
+
 use super::rows::{
     API, BACKLOG, SETTINGS, WEB, after, first, id, millwright_says, next, pin, pin_is, rows_world,
 };
@@ -644,7 +646,7 @@ fn only_a_clear_no_says_that_the_workshop_cannot_have_nftables() {
     ] {
         let f = running();
         f.answer(&["--download-only"], code, "");
-        let said = service_containers::nftables_unavailable(&f);
+        let said = nftables_unavailable(&f, NFTABLES_BOUND);
         assert_eq!(said.is_some(), clear, "{code}: {said:?}");
         if let Some(line) = said {
             assert!(line.contains("nftables"), "{line}");
@@ -655,7 +657,7 @@ fn only_a_clear_no_says_that_the_workshop_cannot_have_nftables() {
     // No workshop: it is asked nothing.
     let none = fake();
     fresh(&none);
-    assert_eq!(service_containers::nftables_unavailable(&none), None);
+    assert_eq!(nftables_unavailable(&none, NFTABLES_BOUND), None);
     assert!(!none.every_line().iter().any(|l| l.contains("nft")));
 }
 
@@ -668,7 +670,7 @@ fn the_question_for_nftables_ends_in_time_and_installs_nothing() {
     let f = fake();
     f.port()
         .machine(&Target::Service(ON), provision::Presence::Running);
-    service_containers::nftables_unavailable(&f);
+    nftables_unavailable(&f, NFTABLES_BOUND);
     let asked = f.port().calls().into_iter().find_map(|c| match c {
         provision::Call::Exec(_, run, _) => run.cmd.args().last().cloned(),
         _ => None,

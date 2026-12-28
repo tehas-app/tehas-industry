@@ -702,6 +702,22 @@ for an external API would:
 
 It ends when a program of anybody else is to use these calls.
 
+### Written departure: the pages' move to the Interface
+
+std5's C12 wants the old part's code gone in the release set that ships the
+feature's new part. The pages people meet moved from the workshop to the
+Interface's program in 2.3, and the old code is still here. Both repositories
+record the pair, `ui-program` of the Interface and `web-server` here, so
+`cargo xtask pairs check` fails with one line that names the two.
+
+On a host that is set up to its end people do not meet the workshop's own pages
+and sign-in: `workshop create` hands the workshop its sockets, and the program
+alone listens at people's address. A workshop that was not handed them still
+answers there with the old pages, until step 4 of tehas-app/tehas-interface#186.
+
+An alpha may be tagged while that is the check's only failing line; the first
+beta stops on it. It ends when that code goes, before that beta.
+
 ### Written departure: where a patch's tag stands
 
 The standard has a candidate and a final tagged on the default branch, patches

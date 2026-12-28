@@ -1222,9 +1222,9 @@ fn chat_send_gives_each_message_a_key_of_its_own() {
 /// The chat is not there at first, as while it restarts.
 #[test]
 fn chat_send_waits_for_a_chat_that_comes_up() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = listener.local_addr().unwrap();
-    drop(listener);
+    // Held until the chat listens there, so that nobody else is given it.
+    let port = testing::Port::hold();
+    let at = port.at();
     let later = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let script = answers(&[

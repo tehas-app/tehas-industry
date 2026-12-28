@@ -4184,8 +4184,10 @@ fn the_check_an_upgrade_asks_first_looks_at_the_workshops_nftables() {
         std::fs::write(at.join("industry"), "").unwrap();
         at.join("industry")
     };
-    let asked =
-        |exe: &Path, s: &settings::Settings| industry_host::upgrade::fence_refused(&h, &l, s, exe);
+    let asked = |exe: &Path, s: &settings::Settings| {
+        let within = service_containers::NFTABLES_BOUND;
+        industry_host::upgrade::fence_refused(&h, &l, s, exe, within)
+    };
     let place = program(l.root.join("usr/local/bin"));
     assert_eq!(asked(&place, &s), None);
     assert_eq!(h.port().calls(), [], "a person's check asks nothing");
