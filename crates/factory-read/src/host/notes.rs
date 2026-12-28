@@ -110,10 +110,6 @@ fn written<S: Serializer>(at: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(&time::text(*at))
 }
 
-fn file_name(factory: &str) -> String {
-    format!("{factory}.pass")
-}
-
 /// Notes what a pass over the factory of `held` saw at `at`. The ends that it
 /// did not hear stay as they were. Notes that cannot be written are none: the
 /// pass is as good without them.
@@ -142,7 +138,7 @@ pub(super) fn write(
         keys: keys.collect(),
     };
     if let Ok(text) = serde_json::to_vec_pretty(&form) {
-        let file = held.folder().join(file_name(held.factory()));
+        let file = held.folder().join(record::notes_name(held.factory()));
         let _ = files::write_atomic(&file, &text, MODE);
     }
 }
@@ -152,7 +148,7 @@ fn read(held: &Writing) -> Option<Form> {
 }
 
 fn read_at(folder: &Path, factory: &str, owner: Option<u32>) -> Option<Form> {
-    let file = record::open(&folder.join(file_name(factory))).ok()?;
+    let file = record::open(&folder.join(record::notes_name(factory))).ok()?;
     let about = file.metadata().ok()?;
     if !about.is_file() || trusted(&about, owner).is_err() {
         return None;

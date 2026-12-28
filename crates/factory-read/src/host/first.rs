@@ -8,11 +8,10 @@ use chrono::{DateTime, Utc};
 use factory_api::factory::Backend;
 use tokio::time::timeout;
 
-use super::channel::key_name;
 use super::notes::{self, KeyEnds};
 use super::pass::TIME;
 use super::{Asked, Did, Fault, Host, KeyPlace, Passed};
-use crate::commands::{Cert, CertPin, KeyId, KeyList, KeyName};
+use crate::commands::{Cert, CertPin, KeyId, KeyList};
 use crate::pin::Pinned;
 use crate::record::{HttpsRoad, Keys, Reader, Record, Road};
 use crate::writing::Writing;
@@ -156,19 +155,11 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
     /// Removes each key of this host's in `list` at the factory, and each file
     /// with a key of its readers.
     async fn clear_all(&self, factory: &str, list: &KeyList) -> Result<(), Fault> {
+        self.channel(factory).remove_own(list).await?;
         for reader in Reader::ALL {
-            let name = KeyName::new(&key_name(&self.mark, reader));
-            let own = list.keys.iter().filter(|k| k.name == name);
-            for id in own.filter_map(|k| k.id.as_ref()) {
-                let gone = self.channel(factory).remove_key(id).await?;
-                if !gone.removed.iter().any(|k| k.id.as_ref() == Some(id)) {
-                    return Err(Fault::KeyNotRemoved(reader));
-                }
-            }
             let files = self.placed(reader, self.place.list(reader, factory));
             for file in files.await? {
-                let id = file.rsplit_once('.').and_then(|(_, id)| KeyId::new(id));
-                if id.is_some_and(|id| reader.key_file(factory, &id) == file) {
+                if Reader::of_key_file(&file).is_some_and(|(_, of, _)| of == reader) {
                     self.placed(reader, self.place.remove(reader, &file))
                         .await?;
                 }

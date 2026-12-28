@@ -354,6 +354,30 @@ impl Record {
         Record::mcp(held.factory()).put(held, now)
     }
 
+    /// Leads the reads back to MCP because industry itself goes back to a release
+    /// that knows no record, by a person's command: whatever the features say.
+    /// Two records that have something in common are led back too. A damaged
+    /// record is not touched. Whether it was one of HTTPS.
+    pub fn leave(held: &Writing, now: DateTime<Utc>) -> Result<bool, RecordError> {
+        match held.unshared(now)?.road() {
+            Road::Mcp => Ok(false),
+            Road::Https(_) => Record::mcp(held.factory()).put(held, now).map(|()| true),
+        }
+    }
+
+    /// Removes what is kept of a factory that is no more. What is not there is
+    /// removed.
+    pub fn remove(held: &Writing) -> Result<(), RecordError> {
+        let (folder, factory) = (held.folder(), held.factory());
+        for name in [file_name(factory), notes_name(factory)] {
+            match std::fs::remove_file(folder.join(name)) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(RecordError::NotWritten),
+                _ => {}
+            }
+        }
+        sync(folder)
+    }
+
     fn mcp(factory: &str) -> Record {
         Record {
             factory: factory.to_owned(),
@@ -613,6 +637,11 @@ fn sync(folder: &Path) -> Result<(), RecordError> {
 }
 
 const NOT_JSON: RecordError = RecordError::Damaged("it does not read");
+
+/// The file with what the last pass over `factory` saw.
+pub(crate) fn notes_name(factory: &str) -> String {
+    format!("{factory}.pass")
+}
 
 fn file_name(factory: &str) -> String {
     format!("{factory}{ENDING}")

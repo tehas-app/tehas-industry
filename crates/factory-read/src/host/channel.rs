@@ -10,10 +10,10 @@ use factory_api::factory::Backend;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use super::Mark;
+use super::{Fault, Mark};
 use crate::answers::{Body, Unread};
 use crate::commands::{
-    CertMade, CertPin, CertShow, CertSwitched, KeyId, KeyList, KeyMade, KeysRemoved,
+    CertMade, CertPin, CertShow, CertSwitched, KeyId, KeyList, KeyMade, KeyName, KeysRemoved,
 };
 use crate::record::Reader;
 
@@ -77,6 +77,22 @@ fn rights(reader: Reader) -> &'static str {
     }
 }
 
+/// Removes the keys of this host's `mark` at `factory`, where industry gives
+/// its reads over HTTPS up. Nobody is asked to make new ones, so it needs
+/// neither the record nor the place of the keys. A closed store is left alone.
+pub async fn remove_keys<B: Backend>(backend: &B, factory: &str, mark: &Mark) -> Result<(), Fault> {
+    let channel = Channel {
+        backend,
+        factory,
+        mark,
+    };
+    let list = channel.keys().await?;
+    if let Some(closed) = list.closed {
+        return Err(Fault::StoreClosed(closed.word));
+    }
+    channel.remove_own(&list).await
+}
+
 /// The commands of one factory.
 ///
 /// They belong with the other commands of `tehas`, as methods of
@@ -127,6 +143,21 @@ impl<B: Backend> Channel<'_, B> {
     pub(super) async fn remove_key(&self, id: &KeyId) -> Result<KeysRemoved, Unasked> {
         let args = ["read-key", "remove", id.as_str(), "--json"];
         self.ask(&args, |body| body.keys_removed()).await
+    }
+
+    /// Removes each key in `list` of this host's.
+    pub(super) async fn remove_own(&self, list: &KeyList) -> Result<(), Fault> {
+        for reader in Reader::ALL {
+            let name = KeyName::new(&key_name(self.mark, reader));
+            let own = list.keys.iter().filter(|k| k.name == name);
+            for id in own.filter_map(|k| k.id.as_ref()) {
+                let gone = self.remove_key(id).await?;
+                if !gone.removed.iter().any(|k| k.id.as_ref() == Some(id)) {
+                    return Err(Fault::KeyNotRemoved(reader));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `tehas read confirm`, which has no answer but its exit status.

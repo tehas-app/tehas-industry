@@ -7,6 +7,7 @@
 //! then was lost, and reading stops until a person comes. It is never made
 //! anew here.
 
+mod leave;
 mod place;
 
 use std::collections::BTreeSet;
@@ -18,13 +19,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use factory_read::{PORT, Record, RecordError, Road, Writing};
+use factory_read::{KeyPlace, PORT, PlaceFault, Reader, Record, RecordError, Road, Writing};
 use files::{Held, Lock, Locked};
 use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::{Layout, READ_FORWARD, read_forward_unit};
 use provision::{GuestPath, HostPath, Machines, Service, Target};
 use settings::Settings;
 
+pub use leave::{is_here, leave, moved_back, over_https};
 pub use place::{ContainerKeys, keys_folder};
 
 /// Every program reads what is here, and root alone writes it.
@@ -168,6 +170,75 @@ fn first_record(l: &Layout, factory: &str, now: DateTime<Utc>) -> Result<(), Str
     put_known(l, &names)
 }
 
+/// Whether a key file of `factory` is in the container, `keys`. One that does
+/// not answer may have some.
+async fn has_keys(keys: &impl KeyPlace, factory: &str) -> bool {
+    for reader in Reader::ALL {
+        if !matches!(keys.list(reader, factory).await, Ok(files) if files.is_empty()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Removes each key file of `factory` in the container, `keys`. What is not
+/// removed is said: the container may not run, or not be there.
+async fn no_keys(keys: &impl KeyPlace, factory: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    for reader in Reader::ALL {
+        let cleared = async {
+            for file in keys.list(reader, factory).await? {
+                if Reader::of_key_file(&file).is_some_and(|(_, of, _)| of == reader) {
+                    keys.remove(reader, &file).await?;
+                }
+            }
+            Ok::<(), PlaceFault>(())
+        };
+        if let Err(why) = cleared.await {
+            said.push(format!(
+                "factory {factory}: a file with a key to its read port may be left in the \
+                 workshop's container: it {why}"
+            ));
+        }
+    }
+    said
+}
+
+/// Forgets how `factory` was read, once its machine is destroyed. The name goes
+/// last: cut off before, the same command again does the rest.
+pub async fn gone(
+    l: &Layout,
+    machines: &(impl Machines + Sync),
+    factory: &str,
+) -> Result<Vec<String>, String> {
+    let Some(names) = known(l)?.filter(|names| names.contains(factory)) else {
+        return Ok(Vec::new());
+    };
+    drop(names);
+    let held = Writing::take(&l.read_records(), factory).await;
+    let held = held.map_err(|e| e.to_string())?;
+    let was_read = !matches!(
+        held.record(Utc::now()).map(|r| r.road().clone()),
+        Ok(Road::Mcp)
+    );
+    let mut said = write_list(l, machines, But::Without(factory), Utc::now())?;
+    if was_read {
+        said.extend(no_keys(&ContainerKeys(machines), factory).await);
+    }
+    Record::remove(&held).map_err(|e| e.to_string())?;
+    let _list = lock(l)?;
+    let mut names = known(l)?.unwrap_or_default();
+    names.remove(factory);
+    put_known(l, &names)?;
+    Ok(said)
+}
+
+/// Whether the record of `factory` says HTTPS.
+pub fn is_https(l: &Layout, factory: &str) -> bool {
+    let record = Record::read(&l.read_records(), factory, Utc::now());
+    record.is_ok_and(|record| matches!(record.road(), Road::Https(_)))
+}
+
 /// What the workshop's container needs to read a factory over HTTPS, once it
 /// runs: it is held to the one address by which the forwarder knows it, and it
 /// is shown the records as the host writes them. A copy would be older than
@@ -175,6 +246,7 @@ fn first_record(l: &Layout, factory: &str, now: DateTime<Utc>) -> Result<(), Str
 ///
 /// The factories of the settings `s` have their first records before the
 /// container sees the folder. One that has none stops itself alone.
+/// An address that cannot be held stops nothing that worked before.
 pub(crate) fn way_in<R: Runner>(
     r: &R,
     l: &Layout,
@@ -187,8 +259,13 @@ pub(crate) fn way_in<R: Runner>(
         say(&why);
     }
     let on = Target::Service(Service::Workshop);
-    let workshop = provision::address::hold(r, &on, bridge)?;
-    forwarder(r, l, bridge, workshop, say)?;
+    let anew = "stop its container and start it again, then sudo industry workshop create";
+    match provision::address::hold(r, &on, bridge, anew) {
+        Ok(workshop) => forwarder(r, l, bridge, workshop, say)?,
+        Err(why) => say(&format!(
+            "{why}. The workshop works on; it does not read a factory over HTTPS until that is done"
+        )),
+    }
     let from = HostPath::new(&l.read_records()).map_err(|e| e.to_string())?;
     let at = GuestPath::new(SHOWN).map_err(|e| e.to_string())?;
     let show = MachineAct::Show { from, at };
@@ -214,16 +291,17 @@ fn forwarder<R: Runner>(
     let mut steps = Vec::new();
     if changed || !list.is_empty() {
         let words = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
-        steps.push(host("systemd: read the units", &words));
+        steps.push(step("systemd: read the units", &words));
     }
     if !list.is_empty() {
         let words = argv_owners::systemd_argv("try-restart", &[], READ_FORWARD);
-        steps.push(host("restart the way to the read ports", &words));
+        steps.push(step("restart the way to the read ports", &words));
     }
     run_steps(r, &steps, say)
 }
 
-fn host(what: &str, words: &[&'static str]) -> Step {
+/// `words` run on the host.
+fn step(what: &str, words: &[&'static str]) -> Step {
     let args = words[1..].iter().map(|w| (*w).to_owned()).collect();
     Step::new(what, words[0], args)
 }
@@ -277,12 +355,9 @@ pub fn write_list(
     }
     let (mut text, mut said) = (String::new(), Vec::new());
     for name in &names {
-        let line = Target::of(name).map_err(|e| e.to_string()).map(|on| {
-            let nic = machines.nic(&on);
-            nic.map(|nic| nic.filter(|nic| nic.ipv4_filtered).and_then(|nic| nic.ipv4))
-        })?;
+        let on = Target::of(name).map_err(|e| e.to_string())?;
         let host = format!("{name}.incus ");
-        match line {
+        match provision::address::held(machines, &on) {
             Ok(Some(address)) => text.push_str(&format!("{host}{address}:{PORT}\n")),
             Ok(None) => said.push(format!(
                 "factory {name}: its machine is not held to one address, so the workshop does not \

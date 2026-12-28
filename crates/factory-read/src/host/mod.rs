@@ -51,7 +51,7 @@ use crate::record::{Reader, Record, RecordError};
 use crate::writing::{Writing, own_user};
 use channel::Channel;
 
-pub use channel::Unasked;
+pub use channel::{Unasked, remove_keys};
 pub use first::First;
 pub use mark::Mark;
 pub use notes::{Facts, KeyFacts, LastPass};

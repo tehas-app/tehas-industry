@@ -17,6 +17,8 @@ const ON: Service = Service::Workshop;
 /// The unit that loads the fence.
 pub(crate) const UNIT: &str = "industry-fence.service";
 const FILE: &str = "/etc/industry-fence.nft";
+/// The table of the rules, of the family inet.
+const TABLE: &str = "industry_fence";
 pub(crate) const HOSTS: &str = "/etc/hosts";
 const PROGRAM: &str = "/usr/local/bin/industry-workshop";
 
@@ -40,9 +42,7 @@ pub(crate) fn rules(users: &[Fenced]) -> String {
         for at in &f.to {
             let family = if at.is_ipv4() { "ip" } else { "ip6" };
             let (ip, port) = (at.ip(), at.port());
-            out.push_str(&format!(
-                "    {family} daddr {ip} tcp dport {port} accept\n"
-            ));
+            out.push_str(&format!("    {family} daddr {ip} {}\n", opens(port)));
         }
         out.push_str("    counter reject\n  }\n");
     }
@@ -62,11 +62,15 @@ pub(crate) fn rules(users: &[Fenced]) -> String {
 
 /// The file the fence is loaded from.
 pub(crate) fn file(users: &[Fenced]) -> Put {
+    written(rules(users))
+}
+
+fn written(text: String) -> Put {
     Put {
         path: FILE.to_owned(),
         owner: "root".to_owned(),
         mode: "0644",
-        text: rules(users),
+        text,
     }
 }
 
@@ -181,6 +185,59 @@ pub(crate) fn load(users: &[String], refused: IpAddr) -> Built<Vec<Step>> {
         steps.push(machine::step(&what, ON, run, provision::STEP_BOUND)?);
     }
     Ok(steps)
+}
+
+/// How a rule ends that lets a user reach `port`.
+fn opens(port: u16) -> String {
+    format!("tcp dport {port} accept")
+}
+
+/// The rules `text` without those that open `port`.
+fn without(text: &str, port: u16) -> String {
+    let rule = opens(port);
+    let kept = text.lines().filter(|line| !line.ends_with(&rule));
+    kept.map(|line| format!("{line}\n")).collect()
+}
+
+/// The users of the rules `text`: each chain has its user's name above it.
+fn behind(text: &str) -> Vec<String> {
+    let named = text.lines().filter_map(|line| line.strip_prefix("  # "));
+    named.map(str::to_owned).collect()
+}
+
+/// Closes `port` of the host to every user behind the fence, and sees that it
+/// still holds for each. The fence is loaded again where what is loaded has the
+/// port too, whatever the file says: a run may have ended between the two. No
+/// session ends by it. A container that does not run cannot be changed; that is
+/// said, and its next `create` writes the fence anew.
+pub(crate) fn shut<R: Runner>(
+    r: &R,
+    port: u16,
+    refused: IpAddr,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    if !runs(r) {
+        say(&format!(
+            "the workshop's container does not run, so port {port} is not closed in its network \
+             fence. Nothing listens there any more"
+        ));
+        return Ok(());
+    }
+    let Some(have) = machine::read(r, ON, FILE)? else {
+        return Ok(());
+    };
+    let rule = opens(port);
+    let text = without(&have, port);
+    let listed = machine::asked(r, ON, &root(&["nft", "list", "table", "inet", TABLE])?)
+        .ok_or("the container did not say which network fence is loaded")?;
+    let mut steps = Vec::new();
+    if text.trim_end() != have {
+        steps.push(machine::put_in(ON, &written(text.clone()))?);
+    }
+    if !steps.is_empty() || listed.contains(&rule) {
+        steps.extend(load(&behind(&text), refused)?);
+    }
+    run_steps(r, &steps, say)
 }
 
 /// Whether the fence that is loaded now holds for each of `users`.
@@ -356,6 +413,25 @@ pub(crate) fn hosts<R: Runner>(r: &R, bridge: IpAddr, names: &[String]) -> Built
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`shut`] finds the lines of a port, and the users, in the text that
+    /// [`rules`] writes, and leaves what [`rules`] would write without it.
+    #[test]
+    fn a_port_is_taken_out_of_the_rules() {
+        let at = |port| SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), port));
+        let users = |ports: &[u16]| {
+            let users = [("one", 7), ("two", 8)];
+            let users = users.map(|(user, uid)| Fenced {
+                user: user.to_owned(),
+                uid,
+                to: ports.iter().map(|p| at(*p)).collect(),
+            });
+            rules(&users)
+        };
+        let text = without(&users(&[80, 8483, 18483]), 8483);
+        assert_eq!(text, users(&[80, 18483]));
+        assert_eq!(behind(&text), ["one", "two"]);
+    }
 
     /// A block of before goes with its names, and
     /// every other line stays as it was.
