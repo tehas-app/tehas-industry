@@ -32,8 +32,8 @@ const HANDS_OVER_SINCE: &str = "v2.3.0";
 /// `client` looks, which names none either. One may have been made while root's
 /// client pointed at the project of the settings, which `r` names: where there is
 /// one, it is asked too, and a workshop without its sockets in either place stops
-/// the upgrade. The sockets come first: the question on nftables has the
-/// container fetch a package.
+/// the upgrade. So does one that cannot have nftables. The sockets come first:
+/// the question on nftables has the container fetch a package.
 pub fn workshop_refused<C: Runner, R: Runner>(
     client: &C,
     r: &R,
@@ -56,7 +56,11 @@ pub fn workshop_refused<C: Runner, R: Runner>(
     };
     refused(handed(client), None)
         .or_else(|| r.project().and_then(|p| refused(handed(r), Some(p))))
-        .or_else(|| upgrade::fence_refused(r, l, s, exe))
+        .or_else(|| upgrade::fence_refused(client, l, s, exe))
+        .or_else(|| {
+            r.project()
+                .and_then(|_| upgrade::fence_refused(r, l, s, exe))
+        })
 }
 
 /// Why `init` writes no names for Caddy: they are those of a workshop that is

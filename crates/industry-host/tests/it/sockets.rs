@@ -281,6 +281,47 @@ fn an_upgrade_looks_for_the_workshop_in_both_projects() {
     }
 }
 
+/// The network fence needs nftables wherever the workshop is, so the container
+/// is asked for it in the project that root's client has selected and in that of
+/// the settings, and one that cannot have it stops the upgrade.
+#[test]
+fn an_upgrade_asks_for_nftables_in_both_projects() {
+    let missing: Set = |port| {
+        port.machine(&ON, Presence::Missing);
+    };
+    let without: Set = |port| {
+        handed(port);
+        port.guest(|_, run, _, _| {
+            (run.cmd.program() == "sh").then(|| Ran {
+                ended: Ended::Exit(69),
+                stdout: Vec::new(),
+                said: "no package nftables".to_owned(),
+            })
+        });
+    };
+    let cases: [(Set, Set, bool); 5] = [
+        (without, missing, true),
+        (without, handed, true),
+        (missing, without, true),
+        (handed, without, true),
+        (handed, handed, false),
+    ];
+    for (i, (client, there, stops)) in cases.into_iter().enumerate() {
+        let (_r, l, h) = with_workshop();
+        let shop = shop();
+        client(h.port());
+        there(shop.port());
+        let why = check_both(&l, &h, &shop, "v2.3.0");
+        assert_eq!(why.is_some(), stops, "{i}: {why:?}");
+        if let Some(why) = why {
+            assert!(
+                why.contains("cannot get the package nftables"),
+                "{i}: {why}"
+            );
+        }
+    }
+}
+
 /// The way that a refused upgrade names leads through, wherever the workshop is:
 /// each of its commands does what it does on a host, and the upgrade after them
 /// goes on. A command that hands the workshop its sockets reaches the one that
