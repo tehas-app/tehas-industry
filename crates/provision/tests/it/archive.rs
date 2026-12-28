@@ -9,6 +9,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -2181,6 +2182,34 @@ fn a_failed_analytics_pull_leaves_no_copy() {
         provision::read_state(d.path(), "acme-web").unwrap().fetched,
         None
     );
+}
+
+/// A copy whose sync to the disk fails gets no copy's name and deletes none: older
+/// ones go only once the new one is safe. One that its owner may not open stands in
+/// for the failing sync; root opens it all the same, so root has nothing to show.
+#[test]
+fn a_copy_that_is_not_synced_gets_no_name() {
+    let d = dir();
+    let old = two_old_copies(d.path());
+    let f = Fake::new();
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
+    let file = GuestPath::new("/var/tmp/industry-archive.exp/analytics.db").unwrap();
+    let opened = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&opened);
+    f.port.lays(&file, move |to| {
+        std::fs::write(to, "x").unwrap();
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0)).unwrap();
+        seen.store(std::fs::File::open(to).is_ok(), Ordering::Relaxed);
+    });
+    let done = run_archive(&f, d.path());
+    if opened.load(Ordering::Relaxed) {
+        return eprintln!("run as root: nothing to show");
+    }
+    let e = done.unwrap_err();
+    assert!(e.contains("copy the analytics to"), "{e}");
+    let left = provision::copies(d.path(), "acme-web").unwrap();
+    let left: Vec<_> = left.into_iter().map(|(_, file)| file).collect();
+    assert_eq!(left, old);
 }
 
 /// The analytics come down as a plain file or not at all, and a waiting copy

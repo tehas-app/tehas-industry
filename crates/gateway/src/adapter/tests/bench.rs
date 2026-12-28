@@ -15,6 +15,7 @@
 
 mod program;
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::{Child, Command, Stdio};
 
@@ -25,10 +26,11 @@ use port_site::{callers, pass};
 use settings::view::{Named, Place, Row};
 use tehas_adapter_api::site::Lender;
 use tehas_ports::{
-    AccountId, Actor, At, BoardAsk, Body, Bound, ChangeNo, ChangeStates, Credentials, Depth,
-    FileName, Filter, Got as Answered, HappenedKind, Mark, MarkName, Marker, NewTicket, Outcome,
-    Passing, PersonKey, PersonToken, Priority, Refusal, Scope, Secret, Sent, SignInCode, Site,
-    State, TagName, TicketKey, Token, WebLink, Window,
+    AccountId, Actor, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeNo, ChangeStates, CommitId,
+    Credentials, Depth, FileName, Filter, Got as Answered, HappenedKind, Mark, MarkName, Marker,
+    NewChange, NewTicket, Outcome, Passing, PersonKey, PersonToken, Priority, Proposal, Refusal,
+    RepoPath, Scope, Secret, Sent, Sha256, SignInCode, Site, State, Sum, TagName, Takeover,
+    TicketKey, Token, WebLink, Window,
 };
 
 use super::mint_laws::{
@@ -628,6 +630,94 @@ async fn a_persons_press_is_written_as_them() {
         mints(&bench.provider).is_empty(),
         "nothing is minted for a person"
     );
+}
+
+/// The largest version bump that industry makes: as many files as `[release] files`
+/// may name, one of them with a NUL in it, which goes in a request of its own. Its
+/// writes are as many as the program's own table lets one proposal make, so one more
+/// would be refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_version_bump_fills_the_bound_of_a_proposal() {
+    const FILES: usize = 20;
+    let table = program::program().with_file_name("adapter/dist/routes.json");
+    let table = std::fs::read_to_string(table).expect("the program's table");
+    let table: serde_json::Value = serde_json::from_str(&table).expect("the table reads");
+    let most = table["methods"]["code-host-writes.propose"]["writes"].as_u64();
+    let texts: BTreeMap<String, Vec<u8>> = (0..FILES)
+        .map(|n| {
+            let end = if n == 0 { "\0" } else { "\n" };
+            let text = format!("version = \"0.3.0\" # {n}{end}");
+            (format!("part-{n}/VERSION"), text.into_bytes())
+        })
+        .collect();
+    let blobs = Given(
+        texts
+            .values()
+            .map(|text| (sum_of(text).sha256.as_str().to_owned(), text.clone()))
+            .collect(),
+    );
+    let branch = Branch::new("release-v0.3.0").unwrap();
+    let title = "release v0.3.0".to_owned();
+    let bump = Proposal {
+        base: CommitId::new("d4".repeat(20)).unwrap(),
+        branch: branch.clone(),
+        files: texts
+            .iter()
+            .map(|(path, text)| (RepoPath::new(path.clone()).unwrap(), sum_of(text)))
+            .collect(),
+        message: title.clone(),
+        change: NewChange {
+            head: branch,
+            base: Branch::new("main").unwrap(),
+            title: title.clone(),
+            body: Body::Text("Release v0.3.0.".to_owned()),
+            draft: false,
+            closes: Vec::new(),
+        },
+        takeover: Takeover::SameShape { message: title },
+    };
+    let bench = Bench::of(Place::Workshop, FACTORY).await;
+    let made = bench
+        .pass("a version bump", move |h| {
+            Ok(h.code_host_writes(&person())?.propose(&bump, &blobs))
+        })
+        .await
+        .expect("the bump is made whole");
+    assert_eq!(made.change.id, ChangeNo::new(9).unwrap());
+    let got = bench.provider.got.lock().unwrap();
+    let sent = got.iter().filter(|g| !as_app(g) && g.method != "GET");
+    let sent: Vec<&str> = sent
+        .filter_map(|g| g.target.split(FACTORY).nth(1))
+        .collect();
+    let each = [
+        "/git/blobs",
+        "/git/trees",
+        "/git/commits",
+        "/git/refs",
+        "/pulls",
+    ];
+    assert_eq!(sent, each);
+    assert_eq!(most, Some(sent.len() as u64), "the bound of a proposal");
+}
+
+fn sum_of(bytes: &[u8]) -> Sum {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(bytes);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Sum {
+        len: bytes.len() as u64,
+        sha256: Sha256::new(hex).unwrap(),
+    }
+}
+
+/// The files of a proposal, by their sum.
+struct Given(BTreeMap<String, Vec<u8>>);
+
+impl Blobs for Given {
+    fn open(&self, sum: &Sum) -> Option<Box<dyn std::io::Read + '_>> {
+        let bytes = self.0.get(sum.sha256.as_str())?;
+        Some(Box::new(bytes.as_slice()))
+    }
 }
 
 /// The mark of a problem filed on Obeya: the workshop's row sets the
