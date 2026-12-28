@@ -50,7 +50,8 @@ impl Host {
             "acme.session.00010003",
             "beta.watch.00020001",
         ];
-        let keys = Arc::new(Mutex::new(keys.map(str::to_owned).into_iter().collect()));
+        let keys: BTreeSet<String> = keys.map(str::to_owned).into();
+        let keys = Arc::new(Mutex::new(keys));
         let machines = FakeMachines::new();
         for (name, last) in [("acme", 21), ("beta", 22), ("gamma", 23)] {
             machine(&machines, name, pin_at(last));
