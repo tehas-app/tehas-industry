@@ -796,3 +796,25 @@ fn the_command_for_the_files_takes_what_is_left_and_no_more() {
         }
     }
 }
+
+/// Another command has the record for longer than it is waited for, at the end of
+/// a move: it is said whose reads stand still, and what ends that.
+#[tokio::test(start_paused = true)]
+async fn a_record_that_is_held_at_the_end_of_a_move_is_told_with_the_next_step() {
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    let held = Writing::take_now(&l.read_records(), "acme").unwrap();
+    let factories = Factories::with(Some(""));
+    let back = || moved_back(&l, &host.machines, None, &factories, "acme");
+    let why = back().await.unwrap_err();
+    for part in [
+        "acme has moved",
+        "stand still",
+        "Run the same command again",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    drop(held);
+    back().await.unwrap();
+    assert_eq!(road(&l, "acme"), Ok(Road::Mcp));
+}

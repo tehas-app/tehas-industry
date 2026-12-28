@@ -36,7 +36,12 @@ pub async fn moved_back<B: Backend>(
     match features {
         Features::Without => {
             let held = Writing::take(&l.read_records(), factory).await;
-            let held = held.map_err(|e| e.to_string())?;
+            let held = held.map_err(|e| {
+                format!(
+                    "{factory} has moved, and its reads stand still: {e}. Run the same command \
+                     again, which leads them to MCP and moves nothing"
+                )
+            })?;
             match Record::back_to_mcp(&held, features, Utc::now()) {
                 Ok(()) => said.push(format!("{factory} is read by MCP again")),
                 Err(RecordError::Unchanged) => {}
