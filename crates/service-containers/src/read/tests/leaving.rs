@@ -25,14 +25,14 @@ struct Host {
     ends: Cell<usize>,
 }
 
-const BRIDGE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
-const FENCE: &str = "/etc/industry-fence.nft";
+pub(super) const BRIDGE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+pub(super) const FENCE: &str = "/etc/industry-fence.nft";
 
-fn workshop() -> Target {
+pub(super) fn workshop() -> Target {
     Target::Service(Service::Workshop)
 }
 
-fn ended(status: i32, printed: String) -> Ran {
+pub(super) fn ended(status: i32, printed: String) -> Ran {
     Ran {
         ended: Ended::Exit(status),
         stdout: printed.into_bytes(),
@@ -133,7 +133,7 @@ impl Host {
     }
 }
 
-fn path(at: &str) -> GuestPath {
+pub(super) fn path(at: &str) -> GuestPath {
     GuestPath::new(at).unwrap()
 }
 
@@ -201,7 +201,7 @@ impl Backend for Factories {
 
 /// The mark of the machine that runs the test, or the test's own where that has
 /// no id.
-fn mark() -> Mark {
+pub(super) fn mark() -> Mark {
     Mark::of_this_host().expect("the machine of the tests has an id")
 }
 

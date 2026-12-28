@@ -7,8 +7,12 @@
 //! then was lost, and reading stops until a person comes. It is never made
 //! anew here.
 
+mod doctor;
 mod leave;
+mod pass;
+mod person;
 mod place;
+mod words;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -25,7 +29,10 @@ use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::{Layout, READ_FORWARD, read_forward_unit};
 use provision::{GuestPath, HostPath, Machines, Service, Target};
 
+pub use doctor::doctor;
 pub use leave::{is_here, leave, moved_back, over_https};
+pub use pass::{Pass, pass};
+pub use person::{Ask, Commands, Waits};
 pub use place::{ContainerKeys, keys_folder};
 
 /// Every program reads what is here, and root alone writes it.
@@ -124,12 +131,19 @@ fn begin(l: &Layout, now: DateTime<Utc>) -> Result<(), String> {
              read was written",
         ));
     }
+    folders(l)?;
+    put_known(l, &BTreeSet::new())
+}
+
+/// The folder of the records and the one that it is in.
+fn folders(l: &Layout) -> Result<(), String> {
+    let records = l.read_records();
     for folder in records.parent().into_iter().chain([&*records]) {
         fs::create_dir_all(folder)
             .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(FOLDER_MODE)))
             .map_err(|e| at(folder, e))?;
     }
-    put_known(l, &BTreeSet::new())
+    Ok(())
 }
 
 /// Gives each of `factories` that never had a record its first, which says that

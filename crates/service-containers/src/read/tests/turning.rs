@@ -1,0 +1,362 @@
+//! `industry read on`: whole, cut off at each step, and what it refuses.
+
+use provision::layout::{READ_FORWARD, READ_PASS};
+
+use super::town::{ACME, BETA, ON, Town, secret};
+use super::*;
+use crate::read::words::NEXT;
+
+/// Nothing of the way to HTTPS was begun: no unit was started, no key was made and
+/// `name` is read by MCP.
+fn is_untouched(town: &Town, name: &str, when: &str) {
+    assert_eq!(road(&town.l, name), Ok(Road::Mcp), "{when}");
+    let log = town.log();
+    for begun in [ON, "read-key make", "read confirm", "systemctl "] {
+        let of = |line: &&String| line.contains(begun) && !line.contains(" show ");
+        assert_eq!(log.iter().find(of), None, "{when}");
+    }
+    assert!(!town.l.read_factories().exists(), "{when}");
+    assert_eq!(town.files(), Vec::<String>::new(), "{when}");
+}
+
+/// A server that never ran: a yes to its start, then one to the certificate that
+/// it made, which is shown before. The unit comes before any key, and systemd reads
+/// the host's units before it starts them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_leads_a_factory_to_https() {
+    let town = Town::new();
+    let (done, said, asked) = town.turned_on(ACME);
+    assert_eq!(done, Ok(()), "{said:#?}");
+    town.is_settled(ACME, "a yes");
+    let pin = town.of(ACME, |f| f.served.as_ref().unwrap().pin.clone());
+    let shown = said.iter().position(|l| l.contains(&pin)).unwrap();
+    assert!(said[shown + 1].contains("is good until 20"), "{said:#?}");
+    assert_eq!(asked.len(), 2, "{asked:#?}");
+    assert!(asked[0].starts_with("start the read server") && asked[1].contains("never by MCP"));
+
+    let log = town.log();
+    let at = |what: &str| {
+        let first = log.iter().position(|l| l.contains(what));
+        first.unwrap_or_else(|| panic!("{what}: {log:#?}"))
+    };
+    let order = [
+        "read-cert show",
+        ON,
+        "systemctl daemon-reload",
+        "systemctl enable --now industry-read-forward.service",
+        "systemctl enable --now industry-read-pass.timer",
+        "workshop: timeout",
+        "read-key make",
+    ];
+    assert!(
+        order.windows(2).all(|two| at(two[0]) < at(two[1])),
+        "{log:#?}"
+    );
+    // No key is in any line, and the other factory is as it was.
+    let all = format!("{said:?}{asked:?}{log:?}");
+    let ids = town.of(ACME, |f| f.keys.clone());
+    assert!(ids.iter().all(|(id, _)| !all.contains(&secret(id))));
+    assert_eq!(road(&town.l, BETA), Ok(Road::Mcp));
+    assert_eq!(town.of(BETA, |f| f.ran.len()), 0);
+
+    // Once more says so, asks nothing and starts nothing.
+    let (steps, (done, said, asked)) = (log.len(), town.turned_on(ACME));
+    assert_eq!((done, asked.len()), (Ok(()), 0));
+    assert!(said[0].contains("over HTTPS already"), "{said:?}");
+    assert_eq!(town.log().len(), steps);
+
+    // A second factory beside it.
+    assert_eq!(town.turned_on(BETA).0, Ok(()));
+    town.is_settled(ACME, "beside another");
+    town.is_settled(BETA, "a second one");
+}
+
+/// Ended at any step the factory is read by MCP as it was, or by HTTPS whole, and
+/// the same command ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn cut_off_anywhere_the_reads_stay_and_the_same_command_goes_on() {
+    let mut cuts = 0;
+    for at in 1.. {
+        let town = Town::new();
+        if town.on_cut(at, ACME).is_some() {
+            break;
+        }
+        cuts += 1;
+        let when = format!("cut at {at}");
+        match road(&town.l, ACME) {
+            Ok(Road::Mcp) => {}
+            _ => town.is_settled(ACME, &when),
+        }
+        let (done, said, _) = town.turned_on(ACME);
+        assert_eq!(done, Ok(()), "{when}: {said:#?}");
+        town.is_settled(ACME, &when);
+        assert!(town.of(ACME, |f| !f.ran.contains(&"read confirm".to_owned())));
+    }
+    assert!(cuts > 40, "only {cuts} places");
+}
+
+/// Each thing that is not there stops it before anything is begun, in one line
+/// with one next step.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_not_there_stops_it_before_it_begins() {
+    type Harm = fn(&mut Town);
+    let refused: [(&str, Harm, &str, &str); 15] = [
+        (
+            "not of the workshop",
+            |t| t.s.workshop.as_mut().unwrap().factories = vec![BETA.to_owned()],
+            "is not in [workshop] factories",
+            "none is needed",
+        ),
+        (
+            "no such release",
+            |t| t.of(ACME, |f| f.features = Some("status")),
+            "has no read interface",
+            "sudo industry factory upgrade acme-web, to a release",
+        ),
+        (
+            "a word that is none",
+            |t| t.of(ACME, |f| f.api = Some("broken. Next: \u{1b}[2Jsudo \"sh\"")),
+            "its words: \"tehas api: broken. Next: \\u{1b}[2Jsudo 'sh'\"",
+            "sudo industry factory start acme-web, where",
+        ),
+        (
+            "no address of its own",
+            |t| machine(&t.machines, ACME, None),
+            "is not held to one address",
+            "sudo industry factory drain acme-web, sudo industry factory create acme-web, then",
+        ),
+        (
+            "an address of another",
+            |t| machine(&t.machines, ACME, pin_at(254)),
+            "which the settings give to another",
+            "sudo industry factory drain acme-web",
+        ),
+        (
+            "not switched on",
+            |t| t.of(ACME, |f| f.is_set = false),
+            "do not have TEHAS_READ_SERVER=on",
+            "sudo industry factory drain acme-web",
+        ),
+        (
+            "no workshop runs",
+            |t| {
+                let on = Target::Service(Service::Workshop);
+                t.machines.machine(&on, Presence::Stopped);
+            },
+            "container does not run",
+            "sudo industry workshop create",
+        ),
+        (
+            "a shut fence",
+            |t| {
+                let on = Target::Service(Service::Workshop);
+                let file = GuestPath::new("/etc/industry-fence.nft").unwrap();
+                t.machines.file(&on, &file, b"  tcp dport 80 accept\n");
+            },
+            "does not let its sessions reach port 8483",
+            "sudo industry workshop create",
+        ),
+        (
+            "a workshop at any address",
+            |t| machine(&t.machines, "workshop", None),
+            "not held to one address, by which the way",
+            "sudo industry workshop create",
+        ),
+        (
+            "no forwarder",
+            |t| fs::remove_file(t.l.units().join(READ_FORWARD)).unwrap(),
+            "industry-read-forward.service is not on this host",
+            "sudo industry workshop create",
+        ),
+        (
+            "no pass",
+            |t| fs::remove_file(t.l.units().join(READ_PASS[1])).unwrap(),
+            "the units of the hourly pass",
+            "sudo industry init --units-only",
+        ),
+        (
+            "a closed store",
+            |t| {
+                t.of(ACME, |f| {
+                    f.closed = true;
+                    f.served = Some(super::town::Pair::make());
+                    f.word = "good";
+                });
+            },
+            "store of the readers' keys is closed",
+            "what the factory's manual says of a closed store of keys",
+        ),
+        (
+            "a state that may be old",
+            |t| t.of(ACME, |f| f.word = "old"),
+            "it stood for more than an hour",
+            "sudo industry read confirm",
+        ),
+        (
+            "a lost record",
+            |t| fs::remove_file(t.l.read_records().join("acme-web.json")).unwrap(),
+            "was lost or never written",
+            "sudo industry read first acme-web",
+        ),
+        (
+            "a damaged record",
+            |t| fs::write(t.l.read_records().join("acme-web.json"), "{").unwrap(),
+            "is damaged",
+            "move ",
+        ),
+    ];
+    for (when, harm, wrong, next) in refused {
+        let mut town = Town::new();
+        harm(&mut town);
+        let (done, ..) = town.turned_on(ACME);
+        let why = done.unwrap_err();
+        assert!(why.contains(wrong), "{when}: {why}");
+        assert!(
+            !why.contains('\n') && !why.contains('\u{1b}'),
+            "{when}: {why}"
+        );
+        assert!(
+            !why.contains("everything"),
+            "{when}: the store's own step: {why}"
+        );
+        let (_, step) = why.rsplit_once(NEXT).unwrap();
+        assert!(step.starts_with(next), "{when}: {why}");
+        if !when.ends_with(" record") {
+            is_untouched(&town, ACME, when);
+        }
+        is_untouched(&town, BETA, when);
+    }
+    let town = Town::new();
+    let (done, ..) = town.turned_on("gamma");
+    assert_eq!(done, Err("no factory gamma in the settings".to_owned()));
+}
+
+/// Only a yes counts, given here or by the pin that is served. Where nobody can
+/// answer nothing is begun, and it says how to.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_yes_to_the_pin_nothing_is_begun() {
+    let on = |town: &Town, answers: Option<&[bool]>, yes: Option<String>| {
+        let done = town.does(0, answers, async |c, ask, said| {
+            c.on(ACME, yes.as_deref(), ask, &mut |l: &str| {
+                said.push(l.to_owned())
+            })
+            .await
+        });
+        done.unwrap().0
+    };
+    let town = Town::new();
+    for (answers, yes, wrong) in [
+        (None, None, "Run it at a terminal"),
+        (None, Some("0a".repeat(32)), "without --yes"),
+        (Some(&[false][..]), None, "the answer was not yes"),
+    ] {
+        let why = on(&town, answers, yes).unwrap_err();
+        assert!(
+            why.contains(wrong) && why.contains("nothing was changed"),
+            "{why}"
+        );
+        is_untouched(&town, ACME, wrong);
+    }
+    // Its server starts by the first yes; the second question is of the pin.
+    let why = on(&town, Some(&[true, false]), None).unwrap_err();
+    assert!(why.contains("answers nobody"), "{why}");
+    assert_eq!(road(&town.l, ACME), Ok(Road::Mcp));
+    assert_eq!(town.of(ACME, |f| f.keys.len()), 0);
+
+    let pin = town.of(ACME, |f| f.served.as_ref().unwrap().pin.clone());
+    for (yes, wrong) in [
+        (None, "give the pin you say yes to with --yes"),
+        (Some("0a".repeat(32)), "--yes names the pin 0a0a"),
+    ] {
+        let why = on(&town, None, yes).unwrap_err();
+        assert!(why.contains(wrong), "{why}");
+        assert_eq!(town.of(ACME, |f| f.keys.len()), 0);
+    }
+    assert_eq!(on(&town, None, Some(pin)), Ok(()));
+    town.is_settled(ACME, "a yes by its pin");
+}
+
+/// A server that does not serve is told with its status and the factory's own words,
+/// and industry confirms nothing for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_ends_is_told_in_the_factorys_words() {
+    let town = Town::new();
+    town.of(ACME, |f| {
+        f.ends_with = Some(78);
+        f.reasons = vec![
+            "TEHAS_PLUGIN_GATE_ADDR has port 8083".to_owned(),
+            "a\nNext: sudo \"sh\"".to_owned(),
+        ];
+    });
+    let (done, ..) = town.turned_on(ACME);
+    let why = done.unwrap_err();
+    let words = "ended with 78. The factory's words: \"TEHAS_PLUGIN_GATE_ADDR has port 8083\", \
+                 \"a\\nNext: sudo 'sh'\". Next: put that right, then sudo industry read on acme-web";
+    assert!(why.ends_with(words), "{why}");
+    assert_eq!(road(&town.l, ACME), Ok(Road::Mcp));
+    let ran = town.of(ACME, |f| f.ran.clone());
+    assert!(
+        !ran.iter()
+            .any(|l| l == "read confirm" || l.contains("make")),
+        "{ran:?}"
+    );
+    // The cause is gone, and the same command goes on.
+    town.of(ACME, |f| f.ends_with = None);
+    assert_eq!(town.turned_on(ACME).0, Ok(()));
+    town.is_settled(ACME, "after the cause went");
+}
+
+/// What fails after the start leaves no line for the factory and no key, and MCP as
+/// it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_last_part_leaves_nothing_behind() {
+    let town = Town::new();
+    *town.is_reached.lock().unwrap() = false;
+    let why = town.turned_on(ACME).0.unwrap_err();
+    assert!(
+        why.starts_with("acme-web is read by MCP as before. "),
+        "{why}"
+    );
+    assert!(why.contains("does not reach 192.0.2.1:8483"), "{why}");
+    assert_eq!(
+        (road(&town.l, ACME), list(&town.l)),
+        (Ok(Road::Mcp), String::new())
+    );
+    assert_eq!(town.of(ACME, |f| f.keys.len()), 0);
+
+    // Somebody else answers at its port.
+    *town.is_reached.lock().unwrap() = true;
+    town.of(ACME, |f| f.shows = Some(super::town::Pair::make()));
+    let why = town.turned_on(ACME).0.unwrap_err();
+    assert!(
+        why.contains("does not show the pinned certificate"),
+        "{why}"
+    );
+    assert_eq!(
+        (road(&town.l, ACME), list(&town.l)),
+        (Ok(Road::Mcp), String::new())
+    );
+    assert_eq!(
+        (town.of(ACME, |f| f.keys.len()), town.files().len()),
+        (0, 0)
+    );
+}
+
+/// An hourly pass that ends in the middle writes the list by the records, where
+/// the factory still says MCP: its line is there in the end all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_in_the_middle_takes_no_line_away() {
+    let town = Town::new();
+    *town.before.lock().unwrap() = Some(Box::new(|town, line| {
+        let is_it = line.contains("read-key make");
+        if is_it {
+            assert!(list(&town.l).contains(ACME));
+            write_list(&town.l, &town.machines, But::None, now()).unwrap();
+            assert!(!list(&town.l).contains(ACME));
+        }
+        is_it
+    }));
+    assert_eq!(town.turned_on(ACME).0, Ok(()));
+    assert!(town.before.lock().unwrap().is_none(), "no pass came");
+    town.is_settled(ACME, "a pass in the middle");
+}

@@ -35,6 +35,8 @@ port-site = { path = "../port-site" }
 provision = { path = "../provision" }
 # `login::is_repo`.
 queue = { path = "../queue" }
+# A factory's words that a person is shown have no secret's shape in them.
+redact = { path = "../redact" }
 # Obeya's declaration, read into its one shape.
 serde.workspace = true
 serde_json.workspace = true
@@ -44,6 +46,9 @@ tar.workspace = true
 # The scope of the token that the settings are fetched with, and the one
 # reader of a checkout's address.
 tehas-ports.workspace = true
+# The waits for a factory's read server, and the runtime of each thread of the
+# hourly pass.
+tokio.workspace = true
 # The one check of what hides in a text or steers a terminal.
 wire = { path = "../wire" }
 
@@ -55,8 +60,10 @@ provision = { path = "../provision", features = ["fakes"] }
 # blake2b-512 of the file: the prehash mode every release is signed in.
 blake2.workspace = true
 ring.workspace = true
+rustls.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
-tokio.workspace = true
+# A factory's read port of the tests' own.
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true
