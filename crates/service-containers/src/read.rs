@@ -12,6 +12,7 @@ mod place;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
+use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -19,8 +20,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use factory_read::{PORT, Record, RecordError, Road, Writing};
 use files::{Held, Lock, Locked};
+use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::Layout;
-use provision::{Machines, Target};
+use provision::{GuestPath, HostPath, Machines, Service, Target};
+use settings::Settings;
 
 pub use place::{ContainerKeys, keys_folder};
 
@@ -30,6 +33,9 @@ const FILE_MODE: u32 = 0o644;
 /// How long another writer of the list is waited for.
 const WAIT: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(100);
+
+/// Where the workshop's container has the records, as the host's folder is.
+pub const SHOWN: &str = "/var/lib/industry-read/records";
 
 /// Taken after a factory's [`Writing`] and never before one.
 fn lock(l: &Layout) -> Result<Held, String> {
@@ -163,6 +169,33 @@ fn first_record(l: &Layout, factory: &str, now: DateTime<Utc>) -> Result<(), Str
     }
     names.insert(factory.to_owned());
     put_known(l, &names)
+}
+
+/// What the workshop's container needs to read a factory over HTTPS, once it
+/// runs: it is held to the one address by which the forwarder knows it, and it
+/// is shown the records as the host writes them. A copy would be older than
+/// what the host does next. Nothing is read otherwise than before by this.
+///
+/// The factories of the settings `s` have their first records before the
+/// container sees the folder. One that has none stops itself alone.
+pub(crate) fn way_in<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    bridge: Ipv4Addr,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let names = s.factories.keys().map(String::as_str);
+    for why in first_records(l, names, Utc::now()) {
+        say(&why);
+    }
+    let on = Target::Service(Service::Workshop);
+    provision::address::hold(r, &on, bridge)?;
+    let from = HostPath::new(&l.read_records()).map_err(|e| e.to_string())?;
+    let at = GuestPath::new(SHOWN).map_err(|e| e.to_string())?;
+    let show = MachineAct::Show { from, at };
+    let what = "show the container how each factory is read";
+    run_steps(r, &[Step::machine(what, on.name(), show)], say)
 }
 
 /// The one factory for which the list is not what its record says.

@@ -629,6 +629,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<[Vec<Step>; 3]> {
         ),
         dir_of(USER, STATE, "0750")?,
         dir(SECRETS, "0700")?,
+        dir(&crate::read::keys_folder(), "0700")?,
         dir(PULL_ADAPTER, "0700")?,
         dir(SCRATCH, "0700")?,
         dir_of("root", KEYS, "0700")?,
@@ -2561,6 +2562,8 @@ fn create_all<R: Runner>(
              starts there without it; put that right and run sudo industry workshop create again"
         ))
     })?;
+    // Before anything goes by its address, or by a record.
+    crate::read::way_in(r, l, s, bridge, say).map_err(Stop::Failed)?;
     // Asked once the container runs: one that is stopped says of no user that
     // it is there. What was applied before is forgotten before a user is made
     // again, since the workshop knows its uid only from a start after that.
@@ -2646,7 +2649,10 @@ fn create_all<R: Runner>(
     c.puts.extend(adapter.puts);
     let front = SocketAddr::from((bridge, port_site::FRONT_PORT));
     let relay = RELAY_LISTEN.parse().expect("the relay's own address");
-    let to = vec![relay, front];
+    // Whether anything listens at the last is the forwarder's to say, and whom
+    // it takes to a factory the factory's.
+    let read = SocketAddr::from((bridge, provision::layout::READ_FORWARD_PORT));
+    let to = vec![relay, front, read];
     let mut users: Vec<_> = mills.iter().map(|m| (m.user(), to.clone())).collect();
     let all = mills::users(r).map_err(Stop::Failed)?;
     let gone = mills::gone(&all, &mills);
