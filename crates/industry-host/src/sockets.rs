@@ -35,7 +35,13 @@ pub fn workshop_refused<R: Runner>(r: &R, l: &Layout, s: &Settings, exe: &Path) 
     if s.workshop.is_none() || !upgrade::is_unpacked(l, exe) {
         return None;
     }
-    unhandled(r, r, l, "Nothing was changed", "run the upgrade again")
+    let is = match handed(r) {
+        // Nobody is answered there today either, and the `create` that did not
+        // end may be one that this release mends.
+        Handed::HalfMade => Handed::NotThere,
+        is => is,
+    };
+    unhandled(is, r, r, l, "Nothing was changed", "run the upgrade again")
         .or_else(|| upgrade::fence_refused(r, l, s, exe))
 }
 
@@ -49,16 +55,17 @@ pub(crate) fn names_refused<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> O
         "run sudo industry init again",
     );
     match r.on_project_of(s) {
-        Some(there) => unhandled(r, &there, l, kept, again),
-        None => unhandled(r, r, l, kept, again),
+        Some(there) => unhandled(handed(&there), r, &there, l, kept, again),
+        None => unhandled(handed(r), r, r, l, kept, again),
     }
 }
 
-/// Why this release cannot go by the workshop's sockets on the host of `r`, whose
-/// containers `there` reaches in the project they are in, what was
-/// `kept` from change, and what a person does before they do it `again`, on one
-/// line. None where the workshop has them, and where it has no container yet.
+/// Why this release cannot go by the workshop's sockets, by what [`handed`] says
+/// (`is`), on the host of `r`, whose containers `there` reaches in the project
+/// they are in; what was `kept` from change, and what a person does before they
+/// do it `again`, on one line. None where the workshop has them, and where it has no container yet.
 fn unhandled<H: Runner, R: Runner>(
+    is: Handed,
     r: &H,
     there: &R,
     l: &Layout,
@@ -67,7 +74,7 @@ fn unhandled<H: Runner, R: Runner>(
 ) -> Option<String> {
     let project = there.project().map(|p| format!(" --project {p}"));
     let project = project.unwrap_or_default();
-    let (why, way) = match handed(there) {
+    let (why, way) = match is {
         Handed::Yes | Handed::NotThere => return None,
         Handed::Stopped => (
             "its container is stopped, so it cannot be asked whether it is handed its sockets"
@@ -78,7 +85,7 @@ fn unhandled<H: Runner, R: Runner>(
             format!("its container does not say whether it is handed its sockets: {why}"),
             format!("see with sudo incus{project} list {CONTAINER} that it runs"),
         ),
-        Handed::No => {
+        Handed::No | Handed::HalfMade => {
             let not = "it is not handed its sockets, without which this release answers nobody";
             match in_place(r, l) {
                 Ok(way) => (not.to_owned(), way),

@@ -4221,6 +4221,24 @@ fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     assert!(e.starts_with(says), "{e}");
     assert!(f.port().bodies().is_empty());
     assert_eq!(f.ran(), [""; 0]);
+
+    // The host answers, and makes no container: nothing comes after that.
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let fault = provision::Fault::Refused(provision::Refusal::Invalid, provision::Said::new("no"));
+    f.port()
+        .fail(provision::Op::Launch, provision::Times::Always, fault);
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the run must stop");
+    };
+    assert!(e.starts_with("make the container workshop: "), "{e}");
+    assert!(f.port().bodies().is_empty());
+    let ran = f.ran();
+    assert!(
+        ran.len() == 1 && ran[0].starts_with("launch workshop"),
+        "{ran:#?}"
+    );
 }
 
 /// The container's checkout of the settings (tehas-app/tehas-industry#2923).

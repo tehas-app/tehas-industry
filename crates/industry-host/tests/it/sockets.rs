@@ -14,6 +14,7 @@ use crate::host_init::ready;
 use crate::host_settings::answers;
 
 const ON: Target = Target::Service(Service::Workshop);
+const UNIT: &str = "/etc/systemd/system/industry-workshop.service";
 const HANDS_OVER: &str = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
 
 /// Sets what the workshop's container is and says.
@@ -50,8 +51,22 @@ fn handed(port: &FakeMachines) {
     asked(port, Ended::Exit(0), "");
 }
 
+/// The container has a workshop, as every release makes it, and no drop-in.
 fn unhandled(port: &FakeMachines) {
+    has_the_unit(port, Ended::Exit(0), "");
+}
+
+/// The same without the drop-in, where the question for the workshop's unit ends
+/// as `ended` says, with `said` as its words.
+fn has_the_unit(port: &FakeMachines, ended: Ended, said: &'static str) {
     asked(port, Ended::Exit(1), "");
+    port.guest(move |_, run, _, _| {
+        (run.cmd.args() == ["-e", UNIT]).then(|| Ran {
+            ended,
+            stdout: Vec::new(),
+            said: said.to_owned(),
+        })
+    });
 }
 
 /// The program that the upgrade of an older release unpacked.
@@ -188,6 +203,41 @@ fn an_upgrade_that_gets_no_answer_of_the_sockets_stops() {
         );
         assert!(why.ends_with(&ends), "{why}");
         assert_eq!(why.contains("--project"), project.is_some(), "{why}");
+    }
+}
+
+/// A container that a first `workshop create` left without a workshop holds no
+/// upgrade up: that `create` may be what the new release mends. It is asked for
+/// nftables, as any other. One of 2.2 has the unit, and stops. Where nobody can
+/// tell whether the unit is there, the upgrade stops too, and names no way that
+/// is for one of the two.
+#[test]
+fn an_upgrade_goes_on_over_a_container_that_has_no_workshop_yet() {
+    for is in ["v2.2.3", "v2.3.0", "v2.4.0"] {
+        let (_r, l, h) = with_workshop();
+        has_the_unit(h.port(), Ended::Exit(1), "");
+        assert_eq!(check(&l, &h, is), None, "{is}");
+        let calls = h.port().calls();
+        let sh = |c: &Call| matches!(c, Call::Exec(_, run, _) if run.cmd.program() == "sh");
+        assert!(calls.iter().any(sh), "{is}: {calls:#?}");
+
+        let (_r, l, h) = with_workshop();
+        has_the_unit(h.port(), Ended::Exit(0), "");
+        let why = check(&l, &h, is).unwrap_or_else(|| panic!("{is}: it goes on"));
+        assert!(why.contains("it is not handed its sockets"), "{is}: {why}");
+
+        for (ended, said) in [
+            (Ended::Signal, ""),
+            (Ended::Exit(1), "Error: no answer"),
+            (Ended::Exit(127), ""),
+        ] {
+            let (_r, l, h) = with_workshop();
+            has_the_unit(h.port(), ended, said);
+            let why = check(&l, &h, is).unwrap_or_else(|| panic!("{is}: {ended:?} goes on"));
+            assert!(why.contains("its container does not say whether"), "{why}");
+            assert!(!why.contains("industry upgrade --"), "{why}");
+            assert!(!why.contains("workshop create"), "{why}");
+        }
     }
 }
 

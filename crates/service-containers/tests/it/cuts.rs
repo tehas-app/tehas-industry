@@ -1044,59 +1044,78 @@ fn a_changed_drop_in_starts_caddy_once_and_nothing_at_the_next_run() {
     }
 }
 
-/// Where the container does not answer whether the workshop has its sockets, the
-/// run stops there and says what it could not ask: Caddy keeps its names and the
-/// workshop runs on, whoever has the people's address. `test` writes nothing, so
-/// a 1 with words is of whoever ran it. A 1 without is "no": the runs that turn it
-/// on go by that.
+/// `create` asks whether the workshop has its sockets: before its first
+/// change, and right before Caddy's names. Where the container does not answer,
+/// the run stops there and says what it could not ask. Caddy keeps its names each
+/// time, whoever has the people's address. A workshop that has its sockets runs
+/// on, and one without them does where the first question is the one without an
+/// answer. `test` writes nothing, so a 1 with words is of whoever ran it. A 1
+/// without is "no": the runs that turn it on go by that.
 #[test]
 fn a_run_that_cannot_ask_for_the_sockets_stops_before_caddy() {
     let question = format!("test -e {HANDS_OVER}");
+    let caddy = "Caddy was not changed";
     for before in [&[OFF][..], &[OFF, ON]] {
         for ended in [None, Some(Ended::Signal), Some(Ended::Exit(1))] {
-            let w = named_world();
-            let state = after(&w, before);
-            let was = tree(&w.l.root);
-            let f = host_of(&state, &w);
-            run_served_by(ON, &f, &w).unwrap();
-            let calls = f.port().calls();
-            let execs = calls.iter().filter(|c| matches!(c, Call::Exec(..)));
-            let asked: Vec<String> = execs.map(|c| shown(c).1).collect();
-            let nth = asked.iter().position(|line| line.ends_with(&question));
-            let nth = nth.expect("the run asks for the sockets");
-            put_back(&w.l.root, &was);
+            for (last, words) in [(false, "The workshop was not changed"), (true, caddy)] {
+                let w = named_world();
+                let state = after(&w, before);
+                let was = tree(&w.l.root);
+                let f = host_of(&state, &w);
+                run_served_by(ON, &f, &w).unwrap();
+                let calls = f.port().calls();
+                let execs = calls.iter().filter(|c| matches!(c, Call::Exec(..)));
+                let asked: Vec<String> = execs.map(|c| shown(c).1).collect();
+                let asks = asked.iter().enumerate();
+                let asks = asks.filter(|(_, line)| line.ends_with(&question));
+                let asks: Vec<usize> = asks.map(|(at, _)| at).collect();
+                assert!(asks.len() > 1, "{asked:#?}");
+                let nth = if last { asks.len() - 1 } else { 0 };
+                put_back(&w.l.root, &was);
 
-            let f = host_of(&state, &w);
-            if let Some(ended) = ended {
-                let question = question.clone();
-                f.port().guest(move |t, run, _, _| {
-                    let ours = exec_text(t, run).ends_with(&question);
-                    ours.then(|| Ran {
-                        ended,
-                        stdout: Vec::new(),
-                        said: "Error: no answer".to_owned(),
-                    })
-                });
-            } else {
-                let fault = Fault::Refused(Refusal::Invalid, Said::new("Error: no answer"));
-                f.port().fail(Op::Exec, Times::Nth(nth), fault);
+                let f = host_of(&state, &w);
+                if let Some(ended) = ended {
+                    let (question, seen) = (question.clone(), Mutex::new(0));
+                    f.port().guest(move |t, run, _, _| {
+                        if !exec_text(t, run).ends_with(&question) {
+                            return None;
+                        }
+                        let mut seen = seen.lock().unwrap();
+                        *seen += 1;
+                        (*seen == nth + 1).then(|| Ran {
+                            ended,
+                            stdout: Vec::new(),
+                            said: "Error: no answer".to_owned(),
+                        })
+                    });
+                } else {
+                    let fault = Fault::Refused(Refusal::Invalid, Said::new("Error: no answer"));
+                    f.port().fail(Op::Exec, Times::Nth(asks[nth]), fault);
+                }
+                let what = format!("{before:?}, {ended:?}, last {last}");
+                let Err(Stop::Failed(why)) = run_served_by(ON, &f, &w) else {
+                    panic!("{what}: the run went on: {:#?}", f.ran());
+                };
+                for words in [
+                    "whether the workshop has its sockets",
+                    "Error: no answer",
+                    words,
+                ] {
+                    assert!(why.contains(words), "{what}: {why}");
+                }
+                let ran = f.ran();
+                let has = |what: &str| ran.iter().any(|line| line.contains(what));
+                assert!(!has("restart caddy"), "{what}: {ran:#?}");
+                let stopped = last && before == [OFF];
+                assert_eq!(
+                    has(&format!("stop {WORKSHOP}")),
+                    stopped,
+                    "{what}: {ran:#?}"
+                );
+                let said = why.contains("the workshop is stopped until");
+                assert_eq!(said, stopped, "{what}: {why}");
+                assert!(tree(&w.l.root) == was, "{what}: a file of the host changed");
             }
-            let what = format!("{before:?}, {ended:?}");
-            let Err(Stop::Failed(why)) = run_served_by(ON, &f, &w) else {
-                panic!("{what}: the run went on: {:#?}", f.ran());
-            };
-            for words in [
-                "whether the workshop has its sockets",
-                "Error: no answer",
-                "was not changed",
-            ] {
-                assert!(why.contains(words), "{what}: {why}");
-            }
-            let ran = f.ran();
-            for not in ["restart caddy".to_owned(), format!("stop {WORKSHOP}")] {
-                assert!(!ran.iter().any(|l| l.contains(&not)), "{what}: {ran:#?}");
-            }
-            assert!(tree(&w.l.root) == was, "{what}: a file of the host changed");
         }
     }
 }
@@ -1226,6 +1245,10 @@ fn a_part_that_fails_stops_before_the_names_change() {
     let ran = f.ran();
     let caddy = "systemctl restart caddy";
     assert!(!ran.iter().any(|line| line.contains(caddy)), "{ran:#?}");
+    // The one before the first file, and not the one at the turn.
+    let stops = format!("systemctl stop {WORKSHOP}");
+    let stops = ran.iter().filter(|line| line.contains(&stops));
+    assert_eq!(stops.count(), 1, "{ran:#?}");
 }
 
 /// A run that stops at Caddy's start has the factories' sockets already. It says
@@ -1253,6 +1276,9 @@ fn a_run_that_stops_at_caddy_says_which_chats_start() {
         has("systemctl restart industry-agent-96de3724.socket"),
         "{ran:#?}"
     );
+    let stops = format!("systemctl stop {WORKSHOP}");
+    let stops = ran.iter().filter(|line| line.contains(&stops));
+    assert_eq!(stops.count(), 1, "the one before the first file: {ran:#?}");
 }
 
 /// At every line of the run that turns it on an `init` finds the container

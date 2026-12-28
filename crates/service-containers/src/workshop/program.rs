@@ -905,7 +905,13 @@ pub(super) fn clear<R: Runner>(
 /// Whether the workshop is handed its sockets, so that the program has the
 /// people's address. An error where its container does not say so.
 pub(super) fn is_handed<R: Runner>(r: &R) -> Built<bool> {
-    let ask = root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")])?;
+    has_unit(r, HANDS_OVER)
+}
+
+/// Whether the file `name` is under [`UNITS`]. An error where the container does
+/// not say so.
+fn has_unit<R: Runner>(r: &R, name: &str) -> Built<bool> {
+    let ask = root(&["test", "-e", &format!("{UNITS}/{name}")])?;
     let asked = r.machines().exec(&Target::Service(ON), &ask);
     let asked = asked.map_err(|e| e.to_string())?;
     match asked.ended {
@@ -1060,6 +1066,9 @@ pub enum Handed {
     /// The container runs and the workshop is not: one of a release before
     /// 2.3, or a `workshop create` ended on the way.
     No,
+    /// The container runs and has no workshop yet: the `workshop create` that
+    /// made it ended before it wrote the workshop's unit.
+    HalfMade,
     /// There is no container.
     NotThere,
     /// The container is stopped, so nothing in it can be asked.
@@ -1077,7 +1086,11 @@ pub fn handed<R: Runner>(r: &R) -> Handed {
         Ok(Presence::Stopped) => Handed::Stopped,
         Ok(Presence::Running) => match is_handed(r) {
             Ok(true) => Handed::Yes,
-            Ok(false) => Handed::No,
+            Ok(false) => match has_unit(r, WORKSHOP_UNIT) {
+                Ok(true) => Handed::No,
+                Ok(false) => Handed::HalfMade,
+                Err(why) => Handed::NoAnswer(why),
+            },
             Err(why) => Handed::NoAnswer(why),
         },
     }
@@ -1104,7 +1117,7 @@ pub(crate) fn stop_unhandled<R: Runner>(
     }
     match is {
         Handed::Yes | Handed::NotThere | Handed::Stopped => Ok(()),
-        Handed::No => {
+        Handed::No | Handed::HalfMade => {
             *stopped = true;
             stop_steps()
                 .and_then(|steps| run_steps(r, &steps, say))
@@ -1121,7 +1134,7 @@ pub(crate) fn stop_unhandled<R: Runner>(
 pub(crate) fn refuse_unhandled<R: Runner>(r: &R) -> Result<(), Stop> {
     match handed(r) {
         Handed::Yes | Handed::NotThere | Handed::Stopped => Ok(()),
-        Handed::No => Err(Stop::Failed(
+        Handed::No | Handed::HalfMade => Err(Stop::Failed(
             "the workshop is not handed its sockets, which an annex goes by. The workshop was \
              not changed: first run sudo industry workshop create, then run this again"
                 .to_owned(),
