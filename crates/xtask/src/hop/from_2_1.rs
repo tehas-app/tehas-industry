@@ -318,7 +318,7 @@ pub(super) fn run(
     tree: &Tree,
     said: &Said,
 ) -> Result<(), String> {
-    let old = Programs::unpacked(tag, tarball, &scratch.join("old"))?;
+    let old = Programs::unpacked(tag, tarball, &scratch.join("old"), false)?;
     let new = tree.programs(root)?;
     let mut wrong = Vec::new();
     for repository in [Repository::Private, Repository::Public] {

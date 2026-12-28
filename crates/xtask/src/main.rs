@@ -57,7 +57,8 @@
 //! guide says (#2335), the 2.1 one on a host's settings, whose state
 //! this tree's programs then go on from (tehas-app/tehas-interface#24), and
 //! the 2.2 one the same with two factories, and then back to 2.2 and forward
-//! again. `cargo xtask hop 2.1 2.2` runs those it names, side by side. Each
+//! again. The 2.3 one does as the 2.2 one, with its own Interface program in
+//! front. `cargo xtask hop 2.1 2.2` runs those it names, side by side. Each
 //! needs the network the first time.
 //! `cargo xtask pins` is a check before a release is tagged: whatever this
 //! tree pins holds the newest published patch of the line before it, asked
@@ -114,7 +115,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask surface [check]
        cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
-       cargo xtask hop [2.0] [2.1] [2.2]
+       cargo xtask hop [2.0] [2.1] [2.2] [2.3]
        cargo xtask pins [<checkout>]
        cargo xtask pairs check
        cargo xtask quick [base]

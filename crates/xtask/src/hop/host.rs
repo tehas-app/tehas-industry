@@ -33,8 +33,9 @@ pub(super) const LOOP: &str = "loop.json";
 /// examples (RFC 6676), so no machine has it. This tree's client takes plain
 /// http to a loopback or a private address alone (`net::connect`), and so
 /// refuses this one before it makes a socket. For a program that did not,
-/// the kernel refuses the TCP connection before anything is sent. In the hop from
-/// 2.2 this tree's workshop has another in its place ([`Host::address`]).
+/// the kernel refuses the TCP connection before anything is sent. In the hops from
+/// 2.2 and 2.3 a workshop with its sockets handed over has another in its place
+/// ([`Host::address`]).
 pub(super) const NOWHERE: &str = "233.252.0.1";
 
 /// How long a workshop whose session is down may take to end by itself.
@@ -71,15 +72,20 @@ pub(super) struct Programs {
     pub(super) industry: PathBuf,
     pub(super) workshop: PathBuf,
     pub(super) millwright: PathBuf,
-    /// The Interface's program, which people ask. A release asked here has
-    /// none: its workshop answers them itself.
+    /// The Interface's program, which people ask. A release before 2.3 has
+    /// none here: its workshop answers them itself.
     pub(super) interface: Option<PathBuf>,
 }
 
 impl Programs {
     /// Those in the `tarball` of the release `tag`, unpacked into the new
-    /// folder `into`.
-    pub(super) fn unpacked(tag: &str, tarball: &[u8], into: &Path) -> Result<Programs, String> {
+    /// folder `into`, and the Interface's program too where people ask `by_it`.
+    pub(super) fn unpacked(
+        tag: &str,
+        tarball: &[u8],
+        into: &Path,
+        by_it: bool,
+    ) -> Result<Programs, String> {
         std::fs::create_dir(into).map_err(|e| format!("{tag}: {e}"))?;
         let folder = match release_is_new(tag) {
             true => format!("{}/bin/", top_folder(tag)),
@@ -94,7 +100,10 @@ impl Programs {
             industry: program("industry")?,
             workshop: program("industry-workshop")?,
             millwright: program("industry-millwright")?,
-            interface: None,
+            interface: match by_it {
+                true => Some(program("industry-interface")?),
+                false => None,
+            },
         })
     }
 }
@@ -200,10 +209,10 @@ pub(super) struct Host {
     pub(super) pi: PathBuf,
     /// The people's address.
     pub(super) port: Port,
-    /// The address of this computer that is the bridge's for this tree's
-    /// workshop. None where [`NOWHERE`] stays it.
+    /// The address of this computer that is the bridge's for a workshop with its
+    /// sockets handed over. None where [`NOWHERE`] stays it.
     pub(super) address: Option<Ipv4Addr>,
-    /// The annexes' port of this tree's workshop, there.
+    /// The annexes' port of such a workshop, there.
     pub(super) door: Port,
     /// The gateway's and the annex's, where nobody answers.
     pub(super) silent: [Port; 2],
@@ -525,7 +534,7 @@ impl Host {
     }
 
     /// The workshop of `p` at work on the host's state, asking the code host
-    /// that `more`, arguments of its start, names. This tree's has its sockets
+    /// that `more`, arguments of its start, names. One since 2.3 has its sockets
     /// handed over, and the Interface's program beside it.
     pub(super) async fn serve(&self, p: &Programs, more: &[OsString]) -> Result<Served, String> {
         let units = match p.interface {
@@ -651,7 +660,7 @@ impl Host {
 /// A running workshop, killed when dropped.
 pub(super) struct Served {
     pub(super) child: tokio::process::Child,
-    /// This tree's sockets and the Interface's program.
+    /// The sockets it was handed, and the Interface's program.
     units: Option<Units>,
     /// Where each factory's stand-in pi says what became of each of its
     /// starts in this workshop.
@@ -744,8 +753,8 @@ impl Served {
     /// session and its writes: with SIGTERM, and with SIGKILL once its session is
     /// down and it goes on. It may then measure `/tmp`, which is the computer's
     /// own, so how long that takes says nothing of a hop
-    /// (tehas-app/tehas-industry#3176).
-    pub(super) async fn stop(mut self, p: &Programs) -> Result<(), String> {
+    /// (tehas-app/tehas-industry#3176). Its sockets stay, and are given back.
+    pub(super) async fn stop(mut self, p: &Programs) -> Result<Option<Units>, String> {
         // Its session starts after it listens.
         self.until(p, "start", session_started).await?;
         if let Some(units) = &mut self.units {
@@ -770,9 +779,10 @@ impl Served {
             }
         };
         ended?;
-        self.units
-            .as_ref()
-            .map_or(Ok(()), Units::settings_are_as_given)
+        if let Some(units) = &self.units {
+            units.settings_are_as_given()?;
+        }
+        Ok(self.units)
     }
 }
 
