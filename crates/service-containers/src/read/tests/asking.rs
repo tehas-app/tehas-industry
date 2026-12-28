@@ -224,6 +224,10 @@ async fn each_factory_that_stood_is_asked_for_by_itself() {
         "{why}"
     );
     assert!(why.contains("restored, copied or brought back"), "{why}");
+    assert!(
+        why.contains("read-key remove --all") && why.contains("read learn beta"),
+        "{why}"
+    );
     assert!(town.of(ACME, |f| f.runs.is_some()) && town.of(BETA, |f| f.runs.is_none()));
     town.is_settled(ACME, "confirmed");
 

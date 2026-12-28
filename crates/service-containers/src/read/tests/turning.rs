@@ -276,6 +276,29 @@ async fn without_a_yes_to_the_pin_nothing_is_begun() {
     town.is_settled(ACME, "a yes by its pin");
 }
 
+/// A factory that has a certificate while its server is off may be back from an older
+/// release: the steps are said before the question, and a no leaves it off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_from_before_is_said_before_its_server_starts() {
+    let town = Town::new();
+    town.of(ACME, |f| {
+        f.served = Some(super::town::Pair::make());
+        f.word = "good";
+    });
+    let done = town.does(0, Some(&[false]), async |c, ask, said| {
+        c.on(ACME, None, ask, &mut |l: &str| said.push(l.to_owned()))
+            .await
+    });
+    let (done, said, _) = done.unwrap();
+    assert!(done.unwrap_err().contains("nothing was changed"));
+    let last = said.last().unwrap();
+    assert!(
+        last.contains("answer no") && last.contains("read-key remove --all"),
+        "{said:?}"
+    );
+    is_untouched(&town, ACME, "a no");
+}
+
 /// A server that does not serve is told with its status and the factory's own words,
 /// and industry confirms nothing for it.
 #[tokio::test(flavor = "multi_thread")]

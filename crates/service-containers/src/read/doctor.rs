@@ -13,7 +13,7 @@ use provision::{Machines, Service, Target};
 use settings::Settings;
 
 use super::words::{NEXT, anew, line, long, time, told};
-use super::{SHOWN, is_here, known, over_https};
+use super::{ContainerKeys, SHOWN, is_here, known, over_https};
 use crate::fence;
 
 const CREATE: &str = "sudo industry workshop create";
@@ -95,11 +95,35 @@ pub fn doctor<R: Runner>(
         wrong.extend(host_problems(r, machines, l));
     }
     let list = fs::read_to_string(l.read_factories()).unwrap_or_default();
+    // One whose record cannot be read has a line of its own below.
+    let has_right = |name: &str| match facts(&l.read_records(), name).road {
+        Ok(road) => road != Road::Mcp,
+        Err(_) => s.factories.contains_key(name),
+    };
+    let strays = list
+        .lines()
+        .filter(|at| !at.split_once(".incus ").is_some_and(|(n, _)| has_right(n)));
+    let strays = strays.count();
+    if strays > 0 {
+        wrong.push(format!(
+            "{} leads to {strays} read port{} of no factory that is read over HTTPS. {NEXT}sudo \
+             industry read pass",
+            l.read_factories().display(),
+            if strays == 1 { "" } else { "s" }
+        ));
+    }
+    // A host that never led a factory to HTTPS has no list, and no key either.
+    let has_keys = l.read_factories().exists() && fence::runs(r);
     let shown = s.workshop.as_ref().map_or(&[][..], |w| &w.factories);
     for (name, f) in &s.factories {
         let facts = facts(&l.read_records(), name);
         match &facts.road {
             Ok(Road::Mcp) => {
+                if has_keys && ContainerKeys(machines).has_any(name) {
+                    let what = "it is read by MCP, and keys to its read port are left in the \
+                                workshop's container";
+                    wrong.push(line(name, what, "sudo industry read pass"));
+                }
                 if shown.contains(name) && takes_reads(&f.tag, &r.kit_words()) {
                     let what = "it can be read over HTTPS, and is read by MCP";
                     let next = format!("sudo industry read on {name}, when you want it so");

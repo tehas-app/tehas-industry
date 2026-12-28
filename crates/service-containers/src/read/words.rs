@@ -64,6 +64,20 @@ pub(super) fn anew(factory: &str) -> String {
     )
 }
 
+/// The steps of the read interface's specification for a factory whose state may be
+/// an old one: restored, copied, or back from a release without the interface. Keys that
+/// were removed work there again, so each key goes and the certificate is another,
+/// before its read server runs. They are a person's, as `user` in its machine; industry
+/// takes none of them.
+pub(super) fn steps_of_old(factory: &str, user: &str) -> String {
+    let unit = [factory_read::UNIT];
+    let off = argv_owners::systemd_user_argv("disable", &["--now"], &unit).join(" ");
+    format!(
+        "as {user} in the machine of {factory}: {off}; tehas read-key remove --all; tehas read-cert \
+         make --replace; tehas read-cert switch --to with the pin that this gave; tehas read confirm"
+    )
+}
+
 /// One line on `factory`: what is wrong, and the step out of it.
 pub(super) fn line(factory: &str, wrong: &str, next: &str) -> String {
     format!("factory {factory}: {wrong}. {NEXT}{next}")
@@ -214,6 +228,21 @@ mod tests {
         ] {
             assert_eq!(long(TimeDelta::minutes(minutes)), want);
         }
+    }
+
+    /// The keys go before the certificate, and the confirm is the last.
+    #[test]
+    fn the_steps_of_an_old_state_are_in_the_specifications_order() {
+        let said = steps_of_old("acme", "tehas");
+        let order = [
+            "disable --now tehas-read.service",
+            "read-key remove --all",
+            "read-cert make --replace",
+            "read-cert switch --to",
+            "read confirm",
+        ];
+        let at: Vec<_> = order.iter().map(|step| said.find(step).unwrap()).collect();
+        assert!(at.is_sorted() && !said.contains("sudo industry"), "{said}");
     }
 
     /// Each fault has one line with one next step, and the step never sends a

@@ -172,6 +172,44 @@ async fn a_factory_of_mcp_is_left_alone() {
     assert_eq!(road(&town.l, ACME), Err(RecordError::Missing));
 }
 
+/// A first step that was cut off after a key was placed: the factory is read by MCP, and
+/// its key is good and in a file. The doctor says so once a list is there, and the pass
+/// removes both, but not under a person's command that is at work.
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_that_a_cut_step_left_are_removed_by_the_pass() {
+    let mut met = 0;
+    for at in 1.. {
+        let town = Town::new();
+        if town.on_cut(at, ACME).is_some() {
+            break;
+        }
+        if town.files().is_empty() || is_https(&town.l, ACME) {
+            continue;
+        }
+        met += 1;
+        let (wrong, _) = told(&town);
+        assert!(
+            wrong
+                .iter()
+                .any(|l| l.contains("are left in the workshop's container")),
+            "{wrong:?}"
+        );
+        let held = Writing::take_now(&town.l.read_records(), ACME).unwrap();
+        passed(&town);
+        assert!(
+            !town.files().is_empty(),
+            "cut at {at}: taken from under a command"
+        );
+        drop(held);
+        let done = passed(&town);
+        assert_eq!(done.wrong, Vec::<String>::new(), "cut at {at}");
+        assert_eq!(town.files(), Vec::<String>::new(), "cut at {at}");
+        assert_eq!(town.of(ACME, |f| f.keys.len()), 0, "cut at {at}");
+        assert_eq!(told(&town).0, Vec::<String>::new(), "cut at {at}");
+    }
+    assert!(met > 5, "{met}");
+}
+
 /// An upgrade to a release without the interface took the line away and has not moved
 /// the factory: a pass in between puts the line back and leads nobody to MCP. Moved,
 /// and cut off before the host knew, the pass does the rest.
@@ -241,7 +279,16 @@ async fn a_pass_beside_a_create_or_a_persons_command_changes_nothing_of_theirs()
 #[tokio::test(flavor = "multi_thread")]
 async fn the_doctor_has_one_line_and_one_step_for_each_state() {
     type Harm = fn(&Town);
-    let rows: [(&str, Harm, &str, &str); 14] = [
+    let rows: [(&str, Harm, &str, &str); 15] = [
+        (
+            "a line of nobody",
+            |t| {
+                let more = format!("{}gamma.incus 192.0.2.30:8083\n", list(&t.l));
+                fs::write(t.l.read_factories(), more).unwrap();
+            },
+            "leads to 1 read port of no factory",
+            "sudo industry read pass",
+        ),
         (
             "a lost record",
             |t| fs::remove_file(t.l.read_records().join("acme-web.json")).unwrap(),

@@ -192,6 +192,9 @@ pub enum Stop {
     Failed(String),
 }
 
+const NO_MARK: &str = "this host has no id of its own in /etc/machine-id, by which its keys are told \
+     from another host's. Next: sudo systemd-machine-id-setup";
+
 /// Runs `order` as root on a host that init set up.
 pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
     let loaded = super::cli::host_settings(l).map_err(Stop::Settings)?;
@@ -205,7 +208,7 @@ pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
     };
     let mark = factory_read::Mark::of_this_host();
     if *order == Order::Pass {
-        let mark = mark.ok_or_else(|| Stop::Failed("this host has no /etc/machine-id".into()))?;
+        let mark = mark.ok_or_else(|| Stop::Failed(NO_MARK.to_owned()))?;
         let on = OnProject::new(project);
         let done = reads_pass(l, &on.machines(), &backend, &mark, s.factories.values());
         done.said
@@ -213,7 +216,7 @@ pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
             .chain(&done.wrong)
             .for_each(|line| say(line));
         say(&format!(
-            "{} factories are read over HTTPS and were found good",
+            "factories read over HTTPS and found good: {}",
             done.good
         ));
         return match done.wrong.is_empty() {

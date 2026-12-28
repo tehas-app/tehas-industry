@@ -9,13 +9,16 @@ use std::time::Duration;
 
 use chrono::Utc;
 use factory_api::factory::{ApiOutcome, Backend, Factory};
-use factory_read::{Did, FEATURE, Fault, Host, Mark, PASS_TIME, PORT, Record, RecordError, Road};
+use factory_read::{
+    Did, FEATURE, Fault, Host, Mark, PASS_TIME, PORT, Record, RecordError, Road, Writing,
+    remove_keys,
+};
 use provision::layout::Layout;
 use provision::{Machines, Target};
 use tokio::time::timeout;
 
 use super::words::{line, told};
-use super::{But, ContainerKeys, moved_back, over_https, person, write_list};
+use super::{But, ContainerKeys, moved_back, no_keys, over_https, person, write_list};
 
 /// How many factories are visited at once. Each step in a machine is a process
 /// of the host's, and each holds its thread.
@@ -45,7 +48,8 @@ pub struct Pass {
 }
 
 /// One pass over `factories`, the settings' own, on the host with the mark
-/// `mark`. A factory whose record says MCP is left alone. What each visit saw is
+/// `mark`. Of a factory whose record says MCP only keys that
+/// were left are removed. What each visit saw is
 /// in its notes too, which the doctor reads.
 pub fn pass<'s, M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
@@ -119,7 +123,10 @@ async fn visit<M: Machines + Sync, B: Backend + Sync>(
     let (records, name) = (l.read_records(), f.name.as_str());
     let mut pass = Pass::default();
     match Record::read(&records, name, Utc::now()).map(|r| r.road().clone()) {
-        Ok(Road::Mcp) => return pass,
+        Ok(Road::Mcp) => {
+            pass.said = left_over(l, machines, backend, mark, name).await;
+            return pass;
+        }
         Ok(Road::Https(_)) => {}
         // One that shares a pin or a key is told by the pass itself, which clears
         // what it can.
@@ -180,4 +187,39 @@ async fn visit<M: Machines + Sync, B: Backend + Sync>(
         pass.good = 1;
     }
     pass
+}
+
+/// The keys of a factory that is read by MCP are of a first step to HTTPS that was cut
+/// off, or of a way back that did not reach the container: they go at the factory, and
+/// then their files. A person's command that is at work has the record, and is left
+/// alone.
+async fn left_over<M: Machines + Sync, B: Backend + Sync>(
+    l: &Layout,
+    machines: &M,
+    backend: &B,
+    mark: &Mark,
+    name: &str,
+) -> Vec<String> {
+    let keys = ContainerKeys(machines);
+    if !keys.has_any(name) {
+        return Vec::new();
+    }
+    let Ok(held) = Writing::take_now(&l.read_records(), name) else {
+        return Vec::new();
+    };
+    if !matches!(
+        held.record(Utc::now()).map(|r| r.road().clone()),
+        Ok(Road::Mcp)
+    ) {
+        return Vec::new();
+    }
+    // The files last: while one is there the next pass asks the factory too.
+    if let Err(why) = remove_keys(backend, name, mark).await {
+        return vec![told(&l.read_records(), name, &why)];
+    }
+    let mut said = no_keys(&keys, name).await;
+    said.push(format!(
+        "factory {name}: the keys that a cut-off step had left are removed"
+    ));
+    said
 }

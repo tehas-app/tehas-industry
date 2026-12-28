@@ -22,7 +22,7 @@ use provision::{Ended, GuestCommand, Machines, Run, STEP_BOUND, Service, Target,
 use settings::Settings;
 use tokio::time::{Instant, sleep, timeout};
 
-use super::words::{NEXT, anew, line, long, quoted, time, told};
+use super::words::{NEXT, anew, line, long, quoted, steps_of_old, time, told};
 use super::{But, ContainerKeys, folders, known, lock, put_known, recorded, step, write_list};
 use crate::{fence, machine};
 
@@ -205,6 +205,16 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
             time(offer.made()),
             time(offer.ends())
         ));
+        // Within its first hour a state that came back is not seen by the factory
+        // itself.
+        if !is_started && self.unit(name)?.0 != "active" {
+            say(&format!(
+                "that server does not run now, and {name} has had this certificate before. If it \
+                 was restored, copied or on a release before 2.4 since then, answer no, and first, \
+                 {}",
+                steps_of_old(name, self.user())
+            ));
+        }
         let question = format!(
             "read {name} over HTTPS from now on, where this certificate is shown, and never by \
              MCP when that fails?"
@@ -733,8 +743,14 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                 name,
                 "nothing was confirmed, as the answer was not yes",
                 &format!(
-                    "what the factory's manual says of a machine that was restored, copied or \
-                     brought back, then sudo industry read learn {name}"
+                    "where it was restored, copied or brought back, {}; then sudo industry read \
+                     confirm, which starts its read server, and sudo industry read {} {name}",
+                    steps_of_old(name, self.user()),
+                    if super::is_https(self.l, name) {
+                        "learn"
+                    } else {
+                        "on"
+                    }
                 ),
             ));
         }
