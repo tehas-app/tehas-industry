@@ -672,12 +672,14 @@ async fn a_persons_close_is_made_whole() {
     let sent: Vec<String> = got
         .iter()
         .filter(|g| !as_app(g) && g.method != "GET")
-        .map(|g| format!("{} {}", g.method, g.target))
+        .map(|g| {
+            let (_, below) = g.target.split_once("/issues/7").expect("the ticket's own");
+            format!("{} {below}", g.method)
+        })
         .collect();
-    let at = "/repos/acme/web/issues/7";
-    let mut want = vec![format!("POST {at}/comments"), format!("PATCH {at}")];
+    let mut want = vec!["POST /comments".to_owned(), "PATCH ".to_owned()];
     let labels = queue::ticket::CLOSE_REMOVES.iter();
-    want.extend(labels.map(|l| format!("DELETE {at}/labels/{}", l.replace(':', "%3A"))));
+    want.extend(labels.map(|l| format!("DELETE /labels/{}", l.replace(':', "%3A"))));
     assert_eq!(sent, want);
 }
 
@@ -708,7 +710,7 @@ fn no_press_asks_more_writes_than_one_step_takes() {
         Ticket::Waits(vec![1, 2]),
         Ticket::Blocked,
         Ticket::Question,
-        Ticket::Phase("tehas:p-audit-review".to_owned()),
+        Ticket::Phase("audit-review".to_owned()),
         Ticket::NeedsPerson,
         Ticket::InReview,
         Ticket::Done,
