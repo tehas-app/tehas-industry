@@ -366,7 +366,7 @@ fn each_refusal_comes_before_anything_is_changed() {
             },
             FACTORY("v2.2.0"),
             1,
-            "a token folder of ~/tehas/state is a link or no folder",
+            "a token folder of ~/tehas/state is a link, no folder, or not one",
         ),
     ];
     for (case, change, factory, exit, says) in cases {
@@ -385,6 +385,9 @@ fn each_refusal_comes_before_anything_is_changed() {
             e.contains(says) && e.contains("nothing was changed"),
             "{case}: {e}"
         );
+        // The refusal is the flag's own, and not the one of a create that would
+        // restart the user's manager, which not every create does.
+        assert!(!e.contains("this create restarts"), "{case}: {e}");
         assert_eq!(changed(&fake), [""; 0], "{case}");
         assert_eq!(fake.files_under("/home/tehas"), before, "{case}");
         assert!(
@@ -1053,7 +1056,19 @@ fn an_odd_token_folder_or_lock_is_not_opened() {
     use std::os::unix::fs::symlink;
     let pipe = |at: PathBuf| assert!(Command::new("mkfifo").arg(at).status().unwrap().success());
     type Odd<'a> = &'a dyn Fn(&Folders);
-    let cases: [(Odd, i32); 7] = [
+    let mode = |at: PathBuf, mode| {
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let cases: [(Odd, i32); 9] = [
+        // What is another user's to change, shown here by its mode.
+        (&|f| mode(f.at("github"), 0o555), 4),
+        (
+            &|f| {
+                std::fs::write(f.at("github/lock"), "").unwrap();
+                mode(f.at("github/lock"), 0o444);
+            },
+            5,
+        ),
         (
             &|f| symlink(f.at("github"), f.at("github-cycle")).unwrap(),
             4,
@@ -1072,7 +1087,10 @@ fn an_odd_token_folder_or_lock_is_not_opened() {
         for act in ["look", "drop"] {
             let f = Folders::new();
             odd(&f);
-            assert_eq!(f.run(act, "1"), Some(code), "case {n}, {act}");
+            let ended = f.run(act, "1");
+            // So that the folder can be removed.
+            mode(f.at("github"), 0o755);
+            assert_eq!(ended, Some(code), "case {n}, {act}");
         }
     }
     // A token that is a link goes itself.

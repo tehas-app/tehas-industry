@@ -274,8 +274,10 @@ pub const TOKENS_GONE_SH: &str = "do=$1 wait=$2 at=$3; shift 3; \
     for n do d=$at/$n; \
     if [ ! -e \"$d\" ] && [ ! -L \"$d\" ]; then continue; fi; \
     if [ -L \"$d\" ] || [ ! -d \"$d\" ]; then exit 4; fi; \
+    if [ ! -w \"$d\" ] || [ ! -x \"$d\" ]; then exit 4; fi; \
     if [ -L \"$d/lock\" ]; then exit 5; fi; \
     if [ -e \"$d/lock\" ] && [ ! -f \"$d/lock\" ]; then exit 5; fi; \
+    if [ -e \"$d/lock\" ] && [ ! -w \"$d/lock\" ]; then exit 5; fi; \
     for t in token token.expires token.app token.new token.expires.new; do \
     if [ -d \"$d/$t\" ] && [ ! -L \"$d/$t\" ]; then exit 8; fi; done; \
     [ \"$do\" = drop ] || continue; \
@@ -293,8 +295,13 @@ fn tokens_args(m: &Machine<'_>, act: &str) -> Vec<String> {
 /// What an exit of [`TOKENS_GONE_SH`] means.
 fn tokens_mean(code: i32) -> Option<&'static str> {
     match code {
-        4 => Some("a token folder of ~/tehas/state is a link or no folder"),
-        5 => Some("the lock of a token folder of ~/tehas/state is no plain file"),
+        4 => Some(
+            "a token folder of ~/tehas/state is a link, no folder, or not one that the factory's \
+             user can change",
+        ),
+        5 => Some(
+            "the lock of a token folder of ~/tehas/state is no plain file of the factory's user",
+        ),
         6 => Some(
             "the lock of a token folder of ~/tehas/state was held for a minute: something in the \
              factory still makes a token",
