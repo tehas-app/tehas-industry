@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::commands::{CertPin, KeyId};
 use crate::pin::Pinned;
+use crate::road::{Choice, Features, LastRead, Recorded, choose};
 use crate::{shape, time};
 
 /// The version of the record's form.
@@ -41,8 +42,10 @@ const AHEAD: TimeDelta = TimeDelta::minutes(5);
 /// Why a record is not taken. Its text is safe to print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordError {
-    /// There is none.
+    /// There is none, or no folder of the records.
     Missing,
+    /// One is written for a first time, and there is something in its place.
+    Stands,
     /// It is there and could not be read, or is no plain file.
     Unreadable,
     /// Users other than its owner may write it.
@@ -59,7 +62,8 @@ impl fmt::Display for RecordError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("the record of the factory's reads ")?;
         match self {
-            RecordError::Missing => f.write_str("is not there"),
+            RecordError::Missing => f.write_str("was lost or never written"),
+            RecordError::Stands => f.write_str("is there already"),
             RecordError::Unreadable => f.write_str("cannot be read"),
             RecordError::Open => f.write_str("can be written by other users"),
             RecordError::Damaged(what) => write!(f, "is damaged: {what}"),
@@ -224,15 +228,51 @@ fn is_factory(name: &str) -> bool {
 }
 
 impl Record {
-    /// The record that `factory`'s reads go by MCP.
-    pub fn mcp(factory: &str) -> Record {
+    /// Writes the first record of a factory that is being created or taken
+    /// over, which says that its reads go by MCP. It is refused where anything
+    /// stands in the record's place, sound or not, and where the folder of the
+    /// records is not there. So a record that was lost is never made anew by a
+    /// pass: a person says that this factory has none yet.
+    pub fn first_mcp(folder: &Path, factory: &str, now: DateTime<Utc>) -> Result<(), RecordError> {
+        let text = Record::mcp(factory).text(now)?;
+        // The place is taken by a link, which another file there refuses. A
+        // rename would take it from one.
+        let whole = folder.join(format!(".{factory}.first.{}", std::process::id()));
+        files::write_atomic(&whole, &text, MODE).map_err(|e| match e.kind() {
+            ErrorKind::NotFound => RecordError::Missing,
+            _ => RecordError::NotWritten,
+        })?;
+        let taken = std::fs::hard_link(&whole, folder.join(file_name(factory)));
+        let _ = std::fs::remove_file(&whole);
+        taken.map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => RecordError::Stands,
+            _ => RecordError::NotWritten,
+        })
+    }
+
+    /// Writes that the reads go by MCP again. Only a sound record of HTTPS is
+    /// led back, and only by features that were read and lack the word.
+    pub fn back_to_mcp(
+        folder: &Path,
+        factory: &str,
+        features: Features,
+        now: DateTime<Utc>,
+    ) -> Result<(), RecordError> {
+        let record = Record::read(folder, factory, now);
+        if choose(features, Recorded::of(&record), LastRead::Nothing) != Choice::BackToMcp {
+            return Err(record.err().unwrap_or(RecordError::NotWritten));
+        }
+        Record::mcp(factory).put(folder, now)
+    }
+
+    fn mcp(factory: &str) -> Record {
         Record {
             factory: factory.to_owned(),
             road: Road::Mcp,
         }
     }
 
-    /// The record that they go over HTTPS, as `road` has it.
+    /// The record that `factory`'s reads go over HTTPS, as `road` has it.
     pub fn https(factory: &str, road: HttpsRoad) -> Record {
         Record {
             factory: factory.to_owned(),
@@ -255,14 +295,28 @@ impl Record {
         Ok(record)
     }
 
-    /// Writes the record into the folder of the records, whole or not at all.
-    /// One that [`Record::read`] would not take is not written.
+    /// Writes a record of HTTPS into the folder of the records, whole or not at
+    /// all. One that [`Record::read`] would not take is not written. MCP has
+    /// ways of its own: [`Record::first_mcp`] and [`Record::back_to_mcp`].
     pub fn write(&self, folder: &Path, now: DateTime<Utc>) -> Result<(), RecordError> {
+        match self.road {
+            Road::Https(_) => self.put(folder, now),
+            Road::Mcp => Err(RecordError::NotWritten),
+        }
+    }
+
+    /// The record as it is written, once it reads.
+    fn text(&self, now: DateTime<Utc>) -> Result<Vec<u8>, RecordError> {
         let mut text = serde_json::to_vec_pretty(&self.form()).map_err(|_| NOT_JSON)?;
         text.push(b'\n');
         if Record::parse(&text, &self.factory, now)? != *self {
             return Err(RecordError::Damaged("a time in parts of a second"));
         }
+        Ok(text)
+    }
+
+    fn put(&self, folder: &Path, now: DateTime<Utc>) -> Result<(), RecordError> {
+        let text = self.text(now)?;
         self.shares_nothing(folder, now)?;
         files::write_atomic(&folder.join(file_name(&self.factory)), &text, MODE)
             .map_err(|_| RecordError::NotWritten)

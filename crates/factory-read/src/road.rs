@@ -4,7 +4,12 @@
 //!
 //! No failed read leads from HTTPS back to MCP. Only a factory that answered
 //! its features over the command channel, without the word for the interface,
-//! does.
+//! does, and only from a sound record.
+//!
+//! A record that is not there is no road, whatever else is known: it cannot be
+//! told from one that was lost, and a lost one may have said HTTPS.
+
+use std::fmt;
 
 use crate::FEATURE;
 use crate::record::{Record, RecordError, Road};
@@ -33,8 +38,9 @@ impl Features {
 /// What the factory's record says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recorded {
-    /// There is no record yet.
-    Nothing,
+    /// There is none, or the folder of the records is not there: it was lost,
+    /// or never written.
+    Missing,
     /// There is one, and it cannot be used.
     Damaged,
     Mcp,
@@ -48,7 +54,7 @@ impl Recorded {
                 Road::Mcp => Recorded::Mcp,
                 Road::Https(_) => Recorded::Https,
             },
-            Err(RecordError::Missing) => Recorded::Nothing,
+            Err(RecordError::Missing) => Recorded::Missing,
             Err(_) => Recorded::Damaged,
         }
     }
@@ -67,18 +73,18 @@ pub enum LastRead {
 /// The road, and what the host does about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
-    /// MCP: the factory has no other, or its features were not read and MCP
-    /// was the last road.
+    /// MCP, as the record says: the factory has no other, or its features were
+    /// not read.
     Mcp,
-    /// MCP for now: the factory has the interface and its setup is not
-    /// finished. The doctor says so.
+    /// MCP for now, as the record says: the factory has the interface and its
+    /// setup is not finished. The doctor says so.
     McpUnfinished,
     /// HTTPS from here on: one read worked, and the record is to say so.
     MoveToHttps,
     /// HTTPS, however the last read went.
     Https,
-    /// MCP again: the factory said that it has no interface any more. The
-    /// record is to say so.
+    /// MCP again: the factory said that it has no interface any more.
+    /// [`Record::back_to_mcp`] makes the record say so.
     BackToMcp,
     Stop(NoRoad),
 }
@@ -88,21 +94,34 @@ pub enum Choice {
 pub enum NoRoad {
     /// The record is there and cannot be used. A person looks at it.
     DamagedRecord,
-    /// No record names a last road, and the features were not read.
-    NothingKnown,
+    /// The record is not there. A person's command writes it.
+    NoRecord,
+}
+
+impl fmt::Display for NoRoad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NoRoad::DamagedRecord => {
+                "the record of the factory's reads cannot be used: a person has to look at it"
+            }
+            NoRoad::NoRecord => {
+                "the record of the factory's reads was lost or never written: \
+                 a person's command has to write it"
+            }
+        })
+    }
 }
 
 /// The road to a factory of which this is known.
 pub fn choose(features: Features, recorded: Recorded, last: LastRead) -> Choice {
     match (recorded, features, last) {
         (Recorded::Damaged, _, _) => Choice::Stop(NoRoad::DamagedRecord),
+        (Recorded::Missing, _, _) => Choice::Stop(NoRoad::NoRecord),
         (Recorded::Https, Features::Without, _) => Choice::BackToMcp,
         (Recorded::Https, _, _) => Choice::Https,
-        (_, Features::Without, _) => Choice::Mcp,
-        (Recorded::Nothing, Features::Unread, _) => Choice::Stop(NoRoad::NothingKnown),
-        (Recorded::Mcp, Features::Unread, _) => Choice::Mcp,
-        (_, Features::With, LastRead::Worked) => Choice::MoveToHttps,
-        (_, Features::With, _) => Choice::McpUnfinished,
+        (Recorded::Mcp, Features::Unread | Features::Without, _) => Choice::Mcp,
+        (Recorded::Mcp, Features::With, LastRead::Worked) => Choice::MoveToHttps,
+        (Recorded::Mcp, Features::With, _) => Choice::McpUnfinished,
     }
 }
 
@@ -114,17 +133,13 @@ mod tests {
     fn every_row_has_its_road() {
         use Choice::{BackToMcp, Https, Mcp, McpUnfinished, MoveToHttps, Stop};
         let damaged = Stop(NoRoad::DamagedRecord);
-        let nothing = Stop(NoRoad::NothingKnown);
+        let none = Stop(NoRoad::NoRecord);
         // For each record and each state of the features: the choice after no
         // read over HTTPS, after one that worked and after one that failed.
         let rows = [
-            (Recorded::Nothing, Features::Unread, [nothing; 3]),
-            (Recorded::Nothing, Features::Without, [Mcp; 3]),
-            (
-                Recorded::Nothing,
-                Features::With,
-                [McpUnfinished, MoveToHttps, McpUnfinished],
-            ),
+            (Recorded::Missing, Features::Unread, [none; 3]),
+            (Recorded::Missing, Features::Without, [none; 3]),
+            (Recorded::Missing, Features::With, [none; 3]),
             (Recorded::Damaged, Features::Unread, [damaged; 3]),
             (Recorded::Damaged, Features::Without, [damaged; 3]),
             (Recorded::Damaged, Features::With, [damaged; 3]),
@@ -160,9 +175,9 @@ mod tests {
     }
 
     #[test]
-    fn only_a_record_that_is_not_there_is_no_record() {
+    fn a_record_that_is_not_there_is_not_a_damaged_one() {
         let of = |e| Recorded::of(&Err(e));
-        assert_eq!(of(RecordError::Missing), Recorded::Nothing);
+        assert_eq!(of(RecordError::Missing), Recorded::Missing);
         for e in [
             RecordError::Unreadable,
             RecordError::Damaged("a pin"),

@@ -6,7 +6,8 @@ use std::path::Path;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use factory_read::{
-    Body, Cert, HttpsRoad, KeyId, Keys, NotTaken, Pinned, Reader, Record, RecordError, Road,
+    Body, Cert, Choice, Features, HttpsRoad, KeyId, Keys, LastRead, NoRoad, NotTaken, Pinned,
+    Reader, Record, RecordError, Recorded, Road, choose,
 };
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -98,7 +99,7 @@ fn a_record_is_read_as_it_was_written() {
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o644);
 
-    Record::mcp("acme").write(&dir, now()).unwrap();
+    Record::back_to_mcp(&dir, "acme", Features::Without, now()).unwrap();
     let record = read(&dir, "acme").unwrap();
     assert_eq!((record.factory(), record.road()), ("acme", &Road::Mcp));
     let left: Vec<_> = std::fs::read_dir(&*dir).unwrap().collect();
@@ -126,13 +127,14 @@ fn a_record_that_would_not_read_is_not_written() {
         assert!(matches!(e, RecordError::Damaged(_)), "{e:?}");
     }
     for name in ["", "..", "a/b", "-a", "A", "a.b", &"a".repeat(64)] {
-        assert!(Record::mcp(name).write(&dir, now()).is_err(), "{name:?}");
+        assert!(Record::first_mcp(&dir, name, now()).is_err(), "{name:?}");
         assert!(read(&dir, name).is_err(), "{name:?}");
     }
     assert_eq!(read(&dir, "acme"), Ok(acme()));
     let gone = dir.join("gone");
-    let e = Record::mcp("acme").write(&gone, now()).unwrap_err();
-    assert_eq!(e, RecordError::NotWritten);
+    let e = Record::first_mcp(&gone, "acme", now()).unwrap_err();
+    assert_eq!(e, RecordError::Missing);
+    assert!(!gone.exists());
 }
 
 /// Every field changed, doubled, left out or of another kind stops the reader.
@@ -332,6 +334,83 @@ fn two_factories_have_no_pin_and_no_key_in_common() {
     let e = RecordError::Mixed("the factory's name");
     assert_eq!(read(&dir, "demo"), Err(e));
     assert_eq!(read(&dir, "acme"), Ok(acme()));
+}
+
+/// A lost record, or a lost folder of them all, leads nowhere, whatever the
+/// features and the last read say, and says so in its own words.
+#[test]
+fn a_lost_record_is_no_road() {
+    let dir = TestDir::new("factory-read-record");
+    acme().write(&dir, now()).unwrap();
+    std::fs::remove_file(dir.join("acme.json")).unwrap();
+    for folder in [dir.path().to_owned(), dir.join("gone")] {
+        let lost = read(&folder, "acme");
+        assert_eq!(lost, Err(RecordError::Missing));
+        for features in [Features::Unread, Features::Without, Features::With] {
+            for last in [LastRead::Nothing, LastRead::Worked, LastRead::Failed] {
+                let choice = choose(features, Recorded::of(&lost), last);
+                assert_eq!(
+                    choice,
+                    Choice::Stop(NoRoad::NoRecord),
+                    "{features:?} {last:?}"
+                );
+            }
+            let e = Record::back_to_mcp(&folder, "acme", features, now()).unwrap_err();
+            assert_eq!(e, RecordError::Missing, "{features:?}");
+        }
+    }
+    let said = NoRoad::NoRecord.to_string();
+    assert!(said.contains("lost or never written"), "{said}");
+    assert!(NoRoad::DamagedRecord.to_string().contains("cannot be used"));
+}
+
+/// The first record is written where nothing stands, and takes the place of
+/// nothing: not of a sound record, nor of a damaged one, nor of a link.
+#[test]
+fn a_first_record_takes_no_place() {
+    let dir = TestDir::new("factory-read-record");
+    let file = dir.join("acme.json");
+    let first = || Record::first_mcp(&dir, "acme", now());
+    first().unwrap();
+    assert_eq!(read(&dir, "acme").unwrap().road(), &Road::Mcp);
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o644);
+    assert_eq!(first(), Err(RecordError::Stands));
+    acme().write(&dir, now()).unwrap();
+    assert_eq!(first(), Err(RecordError::Stands));
+    assert_eq!(read(&dir, "acme"), Ok(acme()));
+    std::fs::write(&file, "damaged").unwrap();
+    assert_eq!(first(), Err(RecordError::Stands));
+    assert_eq!(std::fs::read(&file).unwrap(), b"damaged");
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(dir.join("nowhere"), &file).unwrap();
+    assert_eq!(first(), Err(RecordError::Stands));
+    let left: Vec<_> = std::fs::read_dir(&*dir).unwrap().collect();
+    assert_eq!(left.len(), 1, "a staged file is left: {left:?}");
+}
+
+/// Only features that were read and lack the word lead back from HTTPS, and
+/// only a sound record; and no record of MCP is written in another way.
+#[test]
+fn only_the_missing_word_leads_back_to_mcp() {
+    let dir = TestDir::new("factory-read-record");
+    acme().write(&dir, now()).unwrap();
+    let back = |features| Record::back_to_mcp(&dir, "acme", features, now());
+    for features in [Features::Unread, Features::With] {
+        assert_eq!(back(features), Err(RecordError::NotWritten));
+        assert_eq!(read(&dir, "acme"), Ok(acme()));
+    }
+    std::fs::write(dir.join("acme.json"), "damaged").unwrap();
+    assert!(matches!(
+        back(Features::Without),
+        Err(RecordError::Damaged(_))
+    ));
+    assert_eq!(std::fs::read(dir.join("acme.json")).unwrap(), b"damaged");
+    acme().write(&dir, now()).unwrap();
+    back(Features::Without).unwrap();
+    let mcp = read(&dir, "acme").unwrap();
+    assert_eq!(mcp.road(), &Road::Mcp);
+    assert_eq!(mcp.write(&dir, now()), Err(RecordError::NotWritten));
 }
 
 #[test]
