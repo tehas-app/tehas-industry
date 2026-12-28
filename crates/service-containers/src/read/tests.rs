@@ -1,4 +1,6 @@
+mod hostile;
 mod leaving;
+mod twice;
 
 use std::net::Ipv4Addr;
 
@@ -98,7 +100,7 @@ fn what_was_lost_is_not_made_anew() {
     let (_dir, l) = host();
     first(&l, &["acme", "beta"]);
     to_https(&l, "acme", 1);
-    let acme = l.read_records().join("acme.json");
+    let acme = l.read_records().join("acme/record.json");
     let whole = fs::read(&acme).unwrap();
     fs::remove_file(&acme).unwrap();
     first(&l, &["acme", "beta"]);
@@ -106,7 +108,7 @@ fn what_was_lost_is_not_made_anew() {
 
     // The names are lost, and a factory is read over HTTPS.
     fs::write(&acme, whole).unwrap();
-    fs::remove_file(l.read_records().join("beta.json")).unwrap();
+    fs::remove_file(l.read_records().join("beta/record.json")).unwrap();
     fs::remove_file(l.read_known()).unwrap();
     let said = first(&l, &["acme", "beta", "gamma"]);
     assert!(said.len() == 1 && said[0].contains("was lost"), "{said:?}");
@@ -157,13 +159,17 @@ fn a_run_that_was_cut_off_is_ended_by_the_next() {
 fn a_damaged_record_stops_its_own_factory_alone() {
     let (_dir, l) = host();
     first(&l, &[]);
-    fs::write(l.read_records().join("acme.json"), "{").unwrap();
+    fs::create_dir(l.read_records().join("acme")).unwrap();
+    fs::write(l.read_records().join("acme/record.json"), "{").unwrap();
     let said = first(&l, &["acme", "beta"]);
     assert!(
         said.len() == 1 && said[0].starts_with("factory acme: "),
         "{said:?}"
     );
-    assert_eq!(fs::read(l.read_records().join("acme.json")).unwrap(), b"{");
+    assert_eq!(
+        fs::read(l.read_records().join("acme/record.json")).unwrap(),
+        b"{"
+    );
     assert_eq!(road(&l, "beta"), Ok(Road::Mcp));
     assert_eq!(fs::read_to_string(l.read_known()).unwrap(), "beta\n");
 }
@@ -196,7 +202,7 @@ fn the_list_has_the_factories_of_https_at_their_pinned_addresses() {
     assert_eq!(list(&l), format!("{acme}{beta}"));
 
     // A damaged record, and what is no list, spoil no other line.
-    fs::write(l.read_records().join("beta.json"), "{").unwrap();
+    fs::write(l.read_records().join("beta/record.json"), "{").unwrap();
     fs::write(l.read_factories(), [0xff, 0xfe]).unwrap();
     write(But::None);
     assert_eq!(list(&l), acme);

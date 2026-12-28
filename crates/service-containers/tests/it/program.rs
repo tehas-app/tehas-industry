@@ -1652,8 +1652,8 @@ fn the_programs_unit_has_these_lines_and_no_other() {
             "LimitNOFILE=4096",
             "ProtectSystem=strict",
             "ProtectHome=yes",
-            "InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop \
-             -/var/lib/industry-workshop-keys -/var/lib/industry-workshop-agent \
+            "InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-read \
+             -/var/lib/industry-workshop -/var/lib/industry-workshop-keys -/var/lib/industry-workshop-agent \
              -/var/lib/industry-mills -/var/lib/industry-workshop-relay",
             "InaccessiblePaths=-/run/systemd/resolve -/run/dbus",
             "PrivateTmp=yes",

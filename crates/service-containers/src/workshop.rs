@@ -81,8 +81,8 @@ pub use copies::{
     Forgotten, Held, files_of, forget_copies, given, given_by_create, restart_command, spellings,
 };
 use copies::{Given, RELAY_UNIT, WORKSHOP_UNIT, cut, take_earlier};
-pub(crate) use mills::users;
 pub use mills::{Mill, PART_SH, chats_refused, chats_shut};
+pub(crate) use mills::{ROOT as MILLS_ROOT, users};
 pub(crate) use program::refuse_unhandled;
 pub use program::{Handed, handed};
 
@@ -3975,7 +3975,7 @@ mod tests {
             "After=industry-fence.service",
             "Wants=industry-fence.service",
             "ExecStartPre=/usr/local/bin/industry-workshop fence --refused @LISTENER_ADDRESSES@",
-            "InaccessiblePaths=-/run/systemd/resolve -/run/dbus",
+            "InaccessiblePaths=-/run/systemd/resolve -/run/dbus -/var/lib/industry-read",
         ];
         let (its, rest): (Vec<_>, Vec<_>) = same(ADAPTER_TEMPLATE)
             .into_iter()

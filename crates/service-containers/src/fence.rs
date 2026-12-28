@@ -175,17 +175,19 @@ fn question(user: &str, refused: IpAddr) -> Built<Run> {
     machine::as_user(user, "/", &[], &cmd)
 }
 
+/// The fence loaded from its file, now and at boot.
+fn loaded() -> Built<Vec<Step>> {
+    let systemd = argv_owners::systemd_argv;
+    let at_boot = "load the network fence at boot";
+    Ok(vec![
+        machine::in_root(at_boot, ON, &systemd("enable", &[], UNIT))?,
+        machine::in_root("load the network fence", ON, &systemd("restart", &[], UNIT))?,
+    ])
+}
+
 /// The fence loaded, and seen to hold for each of `users`.
 pub(crate) fn load(users: &[String], refused: IpAddr) -> Built<Vec<Step>> {
-    let systemd = argv_owners::systemd_argv;
-    let mut steps = vec![
-        machine::in_root(
-            "load the network fence at boot",
-            ON,
-            &systemd("enable", &[], UNIT),
-        )?,
-        machine::in_root("load the network fence", ON, &systemd("restart", &[], UNIT))?,
-    ];
+    let mut steps = loaded()?;
     for user in users {
         let what = format!("see the network fence hold for {user}");
         let run = question(user, refused)?;
@@ -206,45 +208,47 @@ fn without(text: &str, port: u16) -> String {
     kept.map(|line| format!("{line}\n")).collect()
 }
 
-/// The users of the rules `text`: each chain has its user's name above it.
-fn behind(text: &str) -> Vec<String> {
-    let named = text.lines().filter_map(|line| line.strip_prefix("  # "));
-    named.map(str::to_owned).collect()
+/// Closes `port` of the host to every user behind the fence. Nothing listens
+/// there by then, so what goes wrong is said and stops nothing: the next `create`
+/// writes the fence anew, of any release. The fence is loaded again where what is
+/// loaded has the port too, or is not known, whatever the file says: a run may
+/// have ended between the two. No session ends by it.
+pub(crate) fn shut<R: Runner>(r: &R, port: u16, say: &mut impl FnMut(&str)) {
+    let done = match runs(r) {
+        true => shut_now(r, port, say),
+        false => Err("the workshop's container does not run".to_owned()),
+    };
+    if let Err(why) = done {
+        say(&format!(
+            "{why}, so port {port} may be open in its network fence. Nothing listens there any \
+             more, and this goes on. sudo industry workshop create writes the fence anew"
+        ));
+    }
 }
 
-/// Closes `port` of the host to every user behind the fence, and sees that it
-/// still holds for each. The fence is loaded again where what is loaded has the
-/// port too, whatever the file says: a run may have ended between the two. No
-/// session ends by it. A container that does not run cannot be changed; that is
-/// said, and its next `create` writes the fence anew.
-pub(crate) fn shut<R: Runner>(
-    r: &R,
-    port: u16,
-    refused: IpAddr,
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    if !runs(r) {
-        say(&format!(
-            "the workshop's container does not run, so port {port} is not closed in its network \
-             fence. Nothing listens there any more"
-        ));
-        return Ok(());
-    }
+fn shut_now<R: Runner>(r: &R, port: u16, say: &mut impl FnMut(&str)) -> Result<(), String> {
     let Some(have) = machine::read(r, ON, FILE)? else {
         return Ok(());
     };
     let rule = opens(port);
     let text = without(&have, port);
-    let listed = machine::asked(r, ON, &root(&["nft", "list", "table", "inet", TABLE])?)
-        .ok_or("the container did not say which network fence is loaded")?;
+    // Root's own look at what is loaded. The users behind the fence are asked
+    // nothing: each could hold up or end a question that runs as itself.
+    let list = root(&["nft", "list", "table", "inet", TABLE])?;
+    let is_shut = || machine::asked(r, ON, &list).is_some_and(|loaded| !loaded.contains(&rule));
     let mut steps = Vec::new();
     if text.trim_end() != have {
-        steps.push(machine::put_in(ON, &written(text.clone()))?);
+        steps.push(machine::put_in(ON, &written(text))?);
     }
-    if !steps.is_empty() || listed.contains(&rule) {
-        steps.extend(load(&behind(&text), refused)?);
+    if steps.is_empty() && is_shut() {
+        return Ok(());
     }
-    run_steps(r, &steps, say)
+    steps.extend(loaded()?);
+    run_steps(r, &steps, say)?;
+    match is_shut() {
+        true => Ok(()),
+        false => Err("the network fence was loaded again and does not show it".to_owned()),
+    }
 }
 
 /// Whether the fence that is loaded now holds for each of `users`.
@@ -421,7 +425,7 @@ pub(crate) fn hosts<R: Runner>(r: &R, bridge: IpAddr, names: &[String]) -> Built
 mod tests {
     use super::*;
 
-    /// [`shut`] finds the lines of a port, and the users, in the text that
+    /// [`shut`] finds the lines of a port in the text that
     /// [`rules`] writes, and leaves what [`rules`] would write without it.
     #[test]
     fn a_port_is_taken_out_of_the_rules() {
@@ -437,7 +441,6 @@ mod tests {
         };
         let text = without(&users(&[80, 8483, 18483]), 8483);
         assert_eq!(text, users(&[80, 18483]));
-        assert_eq!(behind(&text), ["one", "two"]);
     }
 
     /// A block of before goes with its names, and

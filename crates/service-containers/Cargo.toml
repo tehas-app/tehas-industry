@@ -56,7 +56,8 @@ provision = { path = "../provision", features = ["fakes"] }
 blake2.workspace = true
 ring.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
-tokio.workspace = true
+# A paused clock for the times of a way back.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

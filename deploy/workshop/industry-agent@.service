@@ -47,6 +47,12 @@ TemporaryFileSystem=@MILL_FOLDER@/settings:ro
 # factory, so this one's own stands over it. A container with no rows has
 # neither rows file.
 BindReadOnlyPaths=-@SHOWN@/rows.json:@ROWS@ @SHOWN@/hosts:@HOSTS@
+# How each factory is read stands in a folder for each, which all users of this
+# container can read. Of these the session has its own factory's alone. It is
+# the folder that is shown and not the record in it: the host puts a new record
+# in the place of the old one, and a file that is shown would stay the old one.
+TemporaryFileSystem=@READS@:ro
+BindReadOnlyPaths=-@READ_RECORD@
 InaccessiblePaths=-@STATE@ -@KEYS@ -@RELAY_HOME@
 # The folders the sessions of every factory had before.
 InaccessiblePaths=-@AGENT_ROOT@

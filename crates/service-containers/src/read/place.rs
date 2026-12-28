@@ -2,6 +2,8 @@
 //! [`KeyPlace`]: each step is one run of the container's own program, as the
 //! user whose key it is (`industry-workshop read-keys`). The host keeps none.
 
+use std::collections::BTreeSet;
+
 use factory_read::{KeyId, KeyPlace, PlaceFault, Reader};
 use provision::{Ended, Fault, Keep, Machines, Ran, Run, Secret, Service, Target};
 
@@ -24,7 +26,7 @@ pub struct ContainerKeys<'a, M>(pub &'a M);
 
 /// Whose key it is and the folder it is in. A factory's session has a user and
 /// a folder of its own, so no session reads another factory.
-fn owner(reader: Reader, factory: &str) -> (String, String) {
+pub(super) fn owner(reader: Reader, factory: &str) -> (String, String) {
     match reader {
         Reader::Watch | Reader::Console => (USER.to_owned(), keys_folder()),
         Reader::Session => {
@@ -38,6 +40,12 @@ fn step(reader: Reader, factory: &str, what: &str, name: &str) -> Built<Run> {
     let (user, folder) = owner(reader, factory);
     let cmd = [PROGRAM, "read-keys", what, "--folder", &folder, name];
     as_user(&user, "/", &[], &cmd)
+}
+
+/// The step that names the factories of the folder of the watch and the console.
+fn factories() -> Built<Run> {
+    let cmd = [PROGRAM, "read-keys", "factories", "--folder"];
+    as_user(USER, "/", &[], &[&cmd[..], &[&keys_folder()]].concat())
 }
 
 /// What was printed, or why the step was not done. Nothing that it printed is
@@ -56,6 +64,21 @@ fn told(ran: provision::Got<Ran>) -> Result<String, PlaceFault> {
 }
 
 impl<M: Machines> ContainerKeys<'_, M> {
+    /// Removes every file with a key to `factory` in the folder of `reader`, in
+    /// one step, however many there are. The watch and the console have one
+    /// folder, so either name takes away both of theirs.
+    pub(super) fn clear(&self, reader: Reader, factory: &str) -> Result<(), PlaceFault> {
+        self.ask(step(reader, factory, "clear", factory), None)
+            .map(drop)
+    }
+
+    /// The factories with a key in the folder of the watch and the console.
+    pub(super) fn factories(&self) -> Result<BTreeSet<String>, PlaceFault> {
+        let names = self.ask(factories(), None)?;
+        let names = names.lines().filter(|name| settings::is_name(name));
+        Ok(names.map(str::to_owned).collect())
+    }
+
     /// The step `what` on `file`, which must be a key's of `reader`. `key` goes
     /// in by standard input.
     fn on_file(

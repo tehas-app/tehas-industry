@@ -386,6 +386,7 @@ impl Fake {
                 Call::SetNic(t, nic) => adapter.set_nic(t, nic).map(|_| ()),
                 Call::Show(t, from, at) => adapter.show(t, from, at),
                 Call::Shown(t) => adapter.shown(t).map(|_| ()),
+                Call::Leases => adapter.leases().map(|_| ()),
                 Call::Stop(t) => adapter.stop(t),
                 Call::StopHard(t) => adapter.stop_hard(t),
                 Call::Unplug(t) => adapter.unplug(t).map(|_| ()),
@@ -730,6 +731,7 @@ pub fn told(c: &Call) -> String {
         Call::WaitBooted(t, _) => format!("wait for {} to boot", t.name()),
         Call::Nic(t) => format!("nic {}", t.name()),
         Call::Shown(t) => format!("what {} is shown", t.name()),
+        Call::Leases => "the addresses that the host gave".to_owned(),
         Call::Show(t, from, at) => {
             format!("show {} {} at {}", t.name(), from.as_str(), at.as_str())
         }

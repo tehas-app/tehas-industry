@@ -407,6 +407,8 @@ pub(super) fn units(
                 .replace("@MILL_USER@", &mill.user())
                 .replace("@SHOWN@", &format!("{SHOWN}/{}", mill.id))
                 .replace("@ROWS@", super::ADAPTER_ROWS)
+                .replace("@READS@", crate::read::IN_CONTAINER)
+                .replace("@READ_RECORD@", &crate::read::record_shown(factory))
                 .replace("@HOSTS@", crate::fence::HOSTS)
                 .replace("@FACTORY@", factory)
                 .replace("@UNREACHED@", &unreached)

@@ -7,6 +7,7 @@
 //! then was lost, and reading stops until a person comes. It is never made
 //! anew here.
 
+mod files;
 mod leave;
 mod place;
 
@@ -16,16 +17,17 @@ use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ::files::{Held, Lock, Locked};
 use chrono::{DateTime, Utc};
-use factory_read::{KeyPlace, PORT, PlaceFault, Reader, Record, RecordError, Road, Writing};
-use files::{Held, Lock, Locked};
+use factory_read::{PORT, Record, RecordError, Road, Writing};
 use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::{Layout, READ_FORWARD, read_forward_unit};
 use provision::{GuestPath, HostPath, Machines, Service, Target};
 
-pub use leave::{is_here, leave, moved_back, over_https};
+use files::files_out;
+pub use leave::{is_here, leave, led_back, moved_back, over_https};
 pub use place::{ContainerKeys, keys_folder};
 
 /// Every program reads what is here, and root alone writes it.
@@ -37,6 +39,16 @@ const STEP: Duration = Duration::from_millis(100);
 
 /// Where the workshop's container has the records, as the host's folder is.
 pub const SHOWN: &str = "/var/lib/industry-read/records";
+/// The folder there with nothing else in it, which no session of a factory sees.
+pub(crate) const IN_CONTAINER: &str = "/var/lib/industry-read";
+
+/// Where the container has the folder with the record of `factory`, which is all
+/// that a session of it is shown.
+pub(crate) fn record_shown(factory: &str) -> String {
+    Record::folder(Path::new(SHOWN), factory)
+        .display()
+        .to_string()
+}
 
 /// Taken after a factory's [`Writing`] and never before one.
 fn lock(l: &Layout) -> Result<Held, String> {
@@ -57,7 +69,7 @@ fn put(path: &Path, text: &str) -> Result<(), String> {
     if fs::read_to_string(path).is_ok_and(|have| have == text) {
         return Ok(());
     }
-    files::write_atomic(path, text.as_bytes(), FILE_MODE).map_err(|e| at(path, e))
+    ::files::write_atomic(path, text.as_bytes(), FILE_MODE).map_err(|e| at(path, e))
 }
 
 /// The factories that ever had a record, or none where nothing was written yet.
@@ -82,25 +94,28 @@ fn put_known(l: &Layout, names: &BTreeSet<String>) -> Result<(), String> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|e| at(folder, e))?;
     }
-    put(&path, &text)
+    put(&path, &text)?;
+    // Or a cut of the power brings a name back whose record is gone, or takes
+    // one away whose record is there.
+    let folder = path.parent().unwrap_or(Path::new("/"));
+    fs::File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .map_err(|e| at(folder, e))
 }
 
 /// The names of the factories whose records are in the folder.
 fn recorded(l: &Layout) -> Result<Vec<String>, String> {
     let folder = l.read_records();
-    let entries = match fs::read_dir(&folder) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(at(&folder, e)),
-    };
-    let mut names = Vec::new();
-    for entry in entries {
-        let name = entry.map_err(|e| at(&folder, e))?.file_name();
-        let name = name.to_str().and_then(|name| name.strip_suffix(".json"));
-        names.extend(name.filter(|n| settings::is_name(n)).map(str::to_owned));
-    }
-    names.sort();
-    Ok(names)
+    let names = Record::all(&folder).map_err(|e| at(&folder, e))?;
+    Ok(names.into_iter().filter(|n| settings::is_name(n)).collect())
+}
+
+/// The factories in the forwarder's list.
+fn listed(l: &Layout) -> Vec<String> {
+    let text = fs::read_to_string(l.read_factories()).unwrap_or_default();
+    let names = text.lines().filter_map(|line| line.split_once(".incus "));
+    let names = names.map(|(name, _)| name).filter(|n| settings::is_name(n));
+    names.map(str::to_owned).collect()
 }
 
 /// The folders and an empty [`Layout::read_known`], on a host that has none of
@@ -173,66 +188,52 @@ fn first_record(l: &Layout, factory: &str, now: DateTime<Utc>) -> Result<(), Str
     put_known(l, &names)
 }
 
-/// Whether a key file of `factory` is in the container, `keys`. One that does
-/// not answer may have some.
-async fn has_keys(keys: &impl KeyPlace, factory: &str) -> bool {
-    for reader in Reader::ALL {
-        if !matches!(keys.list(reader, factory).await, Ok(files) if files.is_empty()) {
-            return true;
-        }
+/// Whether the host still has something of how `factory` was read, and no sound
+/// record of it that says MCP: a destroy that was cut off leaves the name alone,
+/// and a factory made then would never be read.
+pub fn is_left_over(l: &Layout, factory: &str) -> Result<bool, String> {
+    match Record::read(&l.read_records(), factory, Utc::now()) {
+        Ok(record) => Ok(*record.road() != Road::Mcp),
+        Err(RecordError::Missing) => Ok(known(l)?.is_some_and(|names| names.contains(factory))),
+        Err(_) => Ok(true),
     }
-    false
 }
 
-/// Removes each key file of `factory` in the container, `keys`. What is not
-/// removed is said: the container may not run, or not be there.
-async fn no_keys(keys: &impl KeyPlace, factory: &str) -> Vec<String> {
-    let mut said = Vec::new();
-    for reader in Reader::ALL {
-        let cleared = async {
-            for file in keys.list(reader, factory).await? {
-                if Reader::of_key_file(&file).is_some_and(|(_, of, _)| of == reader) {
-                    keys.remove(reader, &file).await?;
-                }
-            }
-            Ok::<(), PlaceFault>(())
-        };
-        if let Err(why) = cleared.await {
-            said.push(format!(
-                "factory {factory}: a file with a key to its read port may be left in the \
-                 workshop's container: it {why}"
-            ));
-        }
-    }
-    said
-}
-
-/// Forgets how `factory` was read, once its machine is destroyed. The name goes
-/// last: cut off before, the same command again does the rest.
+/// Forgets how `factory` was read, once its machine is destroyed. It goes by all
+/// that may be left: the name, the record, the line of the list and the files in
+/// the container. The name goes last: cut off before, the same command again
+/// does the rest. Names that were lost are not begun anew here.
 pub async fn gone(
     l: &Layout,
     machines: &(impl Machines + Sync),
     factory: &str,
 ) -> Result<Vec<String>, String> {
-    let Some(names) = known(l)?.filter(|names| names.contains(factory)) else {
+    let records = l.read_records();
+    if known(l)?.is_none() && !records.exists() {
         return Ok(Vec::new());
-    };
-    drop(names);
-    let held = Writing::take(&l.read_records(), factory).await;
-    let held = held.map_err(|e| e.to_string())?;
-    let was_read = !matches!(
-        held.record(Utc::now()).map(|r| r.road().clone()),
-        Ok(Road::Mcp)
-    );
-    let mut said = write_list(l, machines, But::Without(factory), Utc::now())?;
-    if was_read {
-        said.extend(no_keys(&ContainerKeys(machines), factory).await);
     }
-    Record::remove(&held).map_err(|e| e.to_string())?;
+    let left = Record::may_have_been_https(&records, factory, Utc::now());
+    let left = [(factory.to_owned(), left)];
+    let mut said = Vec::new();
+    // The records' folder may be lost and the rest be there.
+    let held = match records.exists() {
+        true => Some(Writing::take(&records, factory).await),
+        false => None,
+    };
+    let held = held.transpose().map_err(|e| e.to_string())?;
+    if l.read_factories().exists() {
+        said.extend(write_list(l, machines, But::Without(factory), Utc::now())?);
+    }
+    said.extend(files_out(machines, &left, Instant::now));
+    if let Some(held) = held {
+        Record::remove(held).map_err(|e| e.to_string())?;
+    }
     let _list = lock(l)?;
-    let mut names = known(l)?.unwrap_or_default();
-    names.remove(factory);
-    put_known(l, &names)?;
+    if let Some(mut names) = known(l)?
+        && names.remove(factory)
+    {
+        put_known(l, &names)?;
+    }
     Ok(said)
 }
 
@@ -259,6 +260,11 @@ pub(crate) fn way_in<'a, R: Runner>(
 ) -> Result<(), String> {
     for why in first_records(l, factories) {
         say(&why);
+    }
+    // Whatever a run before this one left in the list is put right.
+    if !over_https(l).is_empty() {
+        let said = write_list(l, &r.machines(), But::None, Utc::now())?;
+        said.iter().for_each(|line| say(line));
     }
     let on = Target::Service(Service::Workshop);
     let anew = "stop its container and start it again, then sudo industry workshop create";
