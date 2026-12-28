@@ -2804,8 +2804,6 @@ dependencies = [
  "toml",
  "wire",
  "workshop",
- "workshop-auth",
- "workshop-sessions",
  "workshop-sync",
 ]
 

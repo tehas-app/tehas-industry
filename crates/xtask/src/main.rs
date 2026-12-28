@@ -65,7 +65,8 @@
 //! guide says (#2335), the 2.1 one on a host's settings, whose state
 //! this tree's programs then go on from (tehas-app/tehas-interface#24), and
 //! the 2.2 one the same with two factories, and then back to 2.2 and forward
-//! again. `cargo xtask hop 2.1 2.2` runs those it names, side by side. Each
+//! again. The 2.3 one does as the 2.2 one, with its own Interface program in
+//! front. `cargo xtask hop 2.1 2.2` runs those it names, side by side. Each
 //! needs the network the first time.
 //! `cargo xtask pins` is a check before a release is tagged: whatever this
 //! tree pins holds the newest published patch of the line before it, asked
@@ -83,19 +84,13 @@
 
 use std::process::ExitCode;
 
-/// The oracle's built-pages fixture: the workshop's own router served in
-/// process and seeded with the sample world, for `oracle-fixture` (#2095).
-/// A binary-only module: it is a developer step, not part of xtask's
-/// library surface.
-mod oracle;
-
 /// The released programs a host upgrades from, on settings and state this
-/// tree reads too: a gate step of `scripts/verify.sh`, binary-only like the
-/// oracle's fixture.
+/// tree reads too: a gate step of `scripts/verify.sh`. A binary-only module:
+/// it is a developer step, not part of xtask's library surface.
 mod hop;
 
 /// The served APIs' records: `api-versions` and its check, binary-only
-/// like the two above, so the records add nothing to xtask's library.
+/// like the one above, so the records add nothing to xtask's library.
 mod api_versions;
 
 /// The check of the pins before a tag, binary-only like the ones above.
@@ -123,12 +118,11 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask surface [check]
        cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
-       cargo xtask hop [2.0] [2.1] [2.2]
+       cargo xtask hop [2.0] [2.1] [2.2] [2.3]
        cargo xtask pins [<checkout>]
        cargo xtask pairs check
        cargo xtask quick [base]
-       cargo xtask changed <base>
-       cargo xtask oracle-fixture <scratch-dir>";
+       cargo xtask changed <base>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -163,7 +157,6 @@ fn main() -> ExitCode {
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         ["changed", base] => changed(base),
-        ["oracle-fixture", dir] => oracle(dir),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -471,13 +464,6 @@ fn api_versions_check() -> Result<(), String> {
     } else {
         Err(problems.join("\n"))
     }
-}
-
-/// `oracle-fixture <scratch-dir>`: the oracle's built-pages fixture, the
-/// workshop's own router served in process and seeded with the sample
-/// world. It answers until the kit ends it.
-fn oracle(dir: &str) -> Result<(), String> {
-    oracle::run(std::path::Path::new(dir))
 }
 
 /// The paths changed since the merge base with `base`, untracked files

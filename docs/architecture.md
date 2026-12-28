@@ -773,14 +773,13 @@ shell scripts here, and leaves out two languages:
   same. Decided by the programme manager of 2.4 on the advice of its lane, 28
   December 2026. It ends when the standard says that such a checker may stand
   in another job.
-- **JavaScript.** No `tsc` runs here. Two places hold JavaScript of our own. The
-  scenarios in `prototype/oracle` leave industry with the prototype, which is
-  step 5 of tehas-app/tehas-interface#186, so they get no types before that.
-  `crates/workshop/tests/it/inside_presses/cut_press.mjs`, a test's helper, sets
-  Node's own `lookup` and a stand-in for `document`, and would be the one file
-  that the job needs Node's types and `tsc` for. It ends with that ticket: once
-  the prototype is out, this helper gets its types and the job its `tsc`, or the
-  helper goes too.
+- **JavaScript.** No `tsc` runs here. One place holds JavaScript of our own, since the
+  prototype and its scenarios are the Interface's:
+  `crates/workshop/tests/it/inside_presses/cut_press.mjs`, a test's helper. It
+  sets Node's own `lookup` and a stand-in for `document`, and is the one file
+  that the job would need Node's types and `tsc` for. It ends with
+  tehas-app/tehas-interface#186: this helper gets its types and the job its
+  `tsc`, or the helper goes too.
 
 The standard's own `scripts/architecture.py` and `scripts/architecture_test.py`
 are not checked here either. They are vendored byte for byte, and their types

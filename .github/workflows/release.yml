@@ -11,8 +11,9 @@
 # without its larger runs for an alpha, and the release's own checks.
 #
 # The job `gate` runs these checks but the count, which stands in `build`
-# before anything is built. `build` builds and packs the programs, and
-# `release` checks the packs against the sums `build` gave, signs them and
+# before anything is built. `hops` runs the upgrades from the released versions
+# to this tree, for every tag. `build` builds and packs the programs, and
+# `release` waits for them all, checks the packs against the sums `build` gave, signs them and
 # publishes: the release is built on one machine and signed and published on
 # another. Each job works on the run's commit. `gate` and `release` look
 # where the tag stands and who pushed it, and `release` asks GitHub for the

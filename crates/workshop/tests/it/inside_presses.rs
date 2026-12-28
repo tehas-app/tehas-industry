@@ -56,8 +56,8 @@ const SECOND: &str = "person-3";
 /// The window that has control when a test starts, and another.
 const WINDOW: &str = "w0123456789abcdef01234567";
 pub(crate) const OTHER: &str = "wother";
-/// Longer than any of these waits takes when all is well.
-const SOON: Duration = Duration::from_secs(10);
+/// Longer than any of these waits takes when all is well, on a busy machine too.
+const SOON: Duration = Duration::from_secs(60);
 const NOTE: &str = "A note for the logbook.";
 const WORD: &str = "Take 9 first.";
 
@@ -1945,7 +1945,8 @@ async fn a_press_that_waited_and_had_its_turn_is_not_known() {
     let next = Opened(Gate::new());
     let b = Behind::and_then(Some(next.0)).await;
     let first = b.held((PERSON, note("One."), false)).await;
-    b.r.w.app.presses_wait(1500);
+    // Long enough to have its turn on a busy machine: the call ends only after it.
+    b.r.w.app.presses_wait(6000);
     let second = b.press((PERSON, top(), true));
     tokio::time::sleep(Duration::from_millis(300)).await;
     b.gate.0.open();

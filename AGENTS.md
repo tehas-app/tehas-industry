@@ -63,6 +63,8 @@ order:
    that fails with `cargo: command not found`, or a job with no steps, is
    the runner, not the code: rerun it once. The tag of a candidate or a
    final runs the Kani proofs first, and nothing is published without them.
+   Every tag, an alpha's too, runs the upgrades from the released versions in the
+   job `hops`, and nothing is published without them either.
    When a proof is red, cure the code and tag the next candidate; a tag is
    never moved. When the job waits or runs out of time, look at its runner,
    then rerun the failed job. Rerun `release` by itself: it takes the packs of
@@ -202,7 +204,8 @@ final, and decisions with weight made in proved Rust". The rules in short:
   pinned, with a small number of cases on each pull request and a larger
   number in the release gate";
 - R14 a plugin uses the host's surfaces, never its own copies;
-- R15 the prototype is the oracle (a SHOULD, with the oracle kit in
+- R15 the prototype is the oracle (a SHOULD): the pages, their prototype and
+  its oracle are the Interface's (tehas-app/tehas-interface,
   `prototype/oracle/`);
 - R16 a front end searches the existing code first, uses what the browser
   offers natively, and reviews Modern Web Guidance 1.x for the features

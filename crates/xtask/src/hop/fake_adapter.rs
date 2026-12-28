@@ -1,7 +1,7 @@
 //! The made-up adapter host that a workshop reaches: the code host behind the
 //! sockets of its rows. In the hop from 2.1 this tree's asks it, where 2.1's
 //! programs ask the made-up GitHub ([`super::fake_github`]), and it holds the
-//! same issue and signs in the same person. In the hop from 2.2 both ask it.
+//! same issue and signs in the same person. In the hops from 2.2 and 2.3 both ask it.
 
 use std::sync::Arc;
 

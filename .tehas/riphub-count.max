@@ -25,11 +25,10 @@
   "crates/workshop-auth": 53,
   "crates/workshop-sessions": 131,
   "crates/workshop-sync": 444,
-  "crates/xtask": 175,
+  "crates/xtask": 173,
   "deploy": 88,
   "docs": 428,
   "docs/gateway-check": 1,
-  "prototype": 45,
   "scripts": 29,
   "skills/millwright": 16,
   "skills/millwright-audit": 2,
@@ -40,10 +39,10 @@
   "gh_call": 389,
   "gh_ident": 309,
   "graphql": 610,
-  "host": 828,
-  "name": 3913,
+  "host": 802,
+  "name": 3866,
   "path": 3,
   "token": 333,
-  "total": 5325
+  "total": 5278
  }
 }

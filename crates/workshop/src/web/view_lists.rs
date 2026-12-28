@@ -2945,9 +2945,8 @@ mod vouched_tests {
     }
 
     /// The workshop's own reading: an annex it serves gives its vouched
-    /// views on its view site beside the landing site; an annex off, the
-    /// oracle's fixture, which serves no view site, and a workshop with no
-    /// sign-in give none.
+    /// views on its view site beside the landing site; an annex off and a
+    /// workshop with no sign-in give none.
     #[test]
     fn the_workshop_reads_the_views_of_the_annexes_it_serves() {
         let d = testing::TestDir::new("workshop-vouched-app");
@@ -2969,11 +2968,6 @@ mod vouched_tests {
         assert_eq!(on.plugin_views(), [served_in(&views, room(450))]);
         let off = app(ViewListAnnexes::serving(&[]), true);
         assert!(off.plugin_views().is_empty());
-        let oracle = app(
-            ViewListAnnexes::one_at("http://plant.tehas".to_owned()),
-            true,
-        );
-        assert!(oracle.plugin_views().is_empty());
         let unsigned = app(ViewListAnnexes::serving(&[(ANNEX, PINNED)]), false);
         assert!(unsigned.plugin_views().is_empty());
     }
