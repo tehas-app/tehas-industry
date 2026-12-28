@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use provision::create::ISOLATED;
 use provision::{
     Call, Ended, FakeMachines, Fault, GuestCommand, Machines, Nic, Op, Presence, Ran, Refusal,
-    Said, Target, Times, Who, address, times_out,
+    Said, Target, Times, Who, address_held, hold_address, times_out,
 };
 
 use crate::machine_acts::Port;
