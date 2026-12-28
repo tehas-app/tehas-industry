@@ -95,12 +95,19 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         // The record names no key, so all of this host's are left over.
         let list = self.open_store(factory).await?;
         self.clear_all(factory, &list).await?;
+        // Before the first key: from here on a cut may leave one behind.
+        Record::first_step(&held)?;
         let written = self.keys_and_record(&held, asked, at, &served).await;
-        if written.is_err() {
+        let is_clear = match written {
+            Ok(()) => true,
             // What stays behind when this fails too goes with the next try.
-            if let Ok(list) = self.open_store(factory).await {
-                let _ = self.clear_all(factory, &list).await;
-            }
+            Err(_) => match self.open_store(factory).await {
+                Ok(list) => self.clear_all(factory, &list).await.is_ok(),
+                Err(_) => false,
+            },
+        };
+        if is_clear {
+            Record::first_step_ended(&held);
         }
         written
     }

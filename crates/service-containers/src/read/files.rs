@@ -19,14 +19,18 @@ const ON: Target = Target::Service(Service::Workshop);
 /// session's is run as the session's own user, who can hold it up for as long.
 pub(super) const FILES: Duration = Duration::from_secs(8 * 60);
 
-/// A factory whose files go, and whether it may have been read over HTTPS by
-/// what the host kept of it.
+/// A factory whose files go, and whether it may have a key by what the host kept
+/// of it ([`Record::may_have_keys`](factory_read::Record::may_have_keys)).
 pub(super) type Left = (String, bool);
 
-/// The factories with a key in the folder of the watch and the console, or none
-/// where that is not known. The watch's is the first that is placed.
-pub(super) fn owners(machines: &impl Machines) -> BTreeSet<String> {
-    ContainerKeys(machines).factories().unwrap_or_default()
+/// The factories with a key in the folder of the watch and the console, or None
+/// where the container does not say. One that is not there has none. The watch's
+/// key is the first that is placed.
+pub(super) fn owners(machines: &impl Machines) -> Option<BTreeSet<String>> {
+    if machines.exists(&ON) == Ok(false) {
+        return Some(BTreeSet::new());
+    }
+    ContainerKeys(machines).factories().ok()
 }
 
 /// Removes each key file of `factories` in the container. What is not removed is
@@ -83,31 +87,21 @@ pub(super) fn files_out(
     said
 }
 
-/// What is said where nobody could look into the container.
+/// What is said of the files where nobody could look into the container. One that
+/// the host kept nothing of has none, or [`leave`](super::leave) says of it what
+/// is not known.
 fn not_looked(project: Option<&str>, factories: &[Left]) -> Vec<String> {
-    let of = |was: bool| -> Vec<&str> {
-        let of = factories.iter().filter(|(_, https)| *https == was);
-        of.map(|(name, _)| name.as_str()).collect()
-    };
-    let mut said = Vec::new();
-    let (read, never) = (of(true), of(false));
-    if !read.is_empty() {
-        said.push(format!(
-            "{}: files with the keys to their read ports may be left in the workshop's \
-             container, which does not run or does not answer. Once it runs: {}",
-            read.join(", "),
-            by_hand(project, &read)
-        ));
+    let of = factories.iter().filter(|(_, may_have)| *may_have);
+    let names: Vec<&str> = of.map(|(name, _)| name.as_str()).collect();
+    if names.is_empty() {
+        return Vec::new();
     }
-    if !never.is_empty() {
-        said.push(format!(
-            "{}: not read over HTTPS as far as this host knows. Whether a first step to it that \
-             was cut off left a file was not looked at, since the workshop's container does not \
-             run or does not answer",
-            never.join(", ")
-        ));
-    }
-    said
+    vec![format!(
+        "{}: files with the keys to their read ports may be left in the workshop's container, \
+         which does not run or does not answer. Once it runs: {}",
+        names.join(", "),
+        by_hand(project, &names)
+    )]
 }
 
 /// How a person removes the files of `factories`, and no others: the keys of the

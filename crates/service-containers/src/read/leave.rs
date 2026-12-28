@@ -132,16 +132,18 @@ pub async fn leave<R: Runner, B: Backend>(
     let known = known.unwrap_or_default();
     let records = l.read_records();
     let recorded = recorded(l)?;
-    // Before a record says MCP: which of them went over HTTPS.
-    let was_https = |name: &str| Record::may_have_been_https(&records, name, Utc::now());
-    let placed = files::owners(machines);
+    // Before a record says MCP: which of them may have a key.
+    let may_have = |name: &str| Record::may_have_keys(&records, name, Utc::now());
+    let looked = files::owners(machines);
+    let is_known = looked.is_some();
+    let placed = looked.unwrap_or_default();
     let mut names = known.clone();
     names.extend(listed(l));
     names.extend(recorded.iter().cloned());
     names.extend(placed.iter().cloned());
     let left: Vec<files::Left> = names
         .into_iter()
-        .map(|n| (n.clone(), was_https(&n)))
+        .map(|n| (n.clone(), may_have(&n)))
         .collect();
 
     for name in known.iter().filter(|name| !recorded.contains(name)) {
@@ -172,7 +174,7 @@ pub async fn leave<R: Runner, B: Backend>(
     // The files last: while one is there the next run asks the factory too.
     let asked = left
         .iter()
-        .filter(|(name, was)| *was || placed.contains(name));
+        .filter(|(name, may_have)| *may_have || placed.contains(name));
     let asked: Vec<String> = asked.map(|(name, _)| name.clone()).collect();
     match mark {
         _ if asked.is_empty() => {}
@@ -190,6 +192,20 @@ pub async fn leave<R: Runner, B: Backend>(
             asked.join(", "),
             ended_there("industry-")
         )),
+    }
+    let never = left.iter().filter(|(_, may_have)| !may_have);
+    let never: Vec<&str> = never.map(|(name, _)| name.as_str()).collect();
+    if !is_known && !never.is_empty() {
+        // The host knows of no key of theirs. The container could name one all
+        // the same, where the host's own files were lost or put back.
+        let own = mark.map_or("industry-".to_owned(), Mark::names);
+        say(&format!(
+            "{}: not read over HTTPS as far as this host knows, so they were not asked for keys. \
+             The workshop's container does not say whose keys it has. If one of them has a key of \
+             this host's: {}",
+            never.join(", "),
+            ended_there(&own)
+        ));
     }
     let files = files::files_out(machines, r.project(), &left, Instant::now);
     files.iter().for_each(|line| say(line));

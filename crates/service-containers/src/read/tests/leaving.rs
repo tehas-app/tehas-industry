@@ -614,8 +614,8 @@ async fn a_way_back_where_nothing_went_over_https_raises_no_alarm() {
         assert_eq!(done, Ok(()));
         assert_eq!(of(&said, "may be left").len(), 0, "{said:#?}");
         // One line for both, and only where there is a place to look into.
-        let looked = of(&said, "was not looked at").len();
-        assert_eq!(looked, usize::from(presence == Presence::Stopped));
+        let unsaid = of(&said, "does not say whose keys it has").len();
+        assert_eq!(unsaid, usize::from(presence == Presence::Stopped));
     }
     assert_eq!(*factories.ran.lock().unwrap(), Vec::<String>::new());
 }
@@ -817,4 +817,56 @@ async fn a_record_that_is_held_at_the_end_of_a_move_is_told_with_the_next_step()
     drop(held);
     back().await.unwrap();
     assert_eq!(road(&l, "acme"), Ok(Road::Mcp));
+}
+
+/// A first step to HTTPS was cut off once gamma had a key: its record says MCP,
+/// and the word beside it that a step began. The factory is asked for its keys
+/// though the container does not say that it has one of gamma's.
+#[tokio::test]
+async fn a_key_of_a_cut_first_step_is_removed_at_the_factory() {
+    for is_down in [false, true] {
+        let (_dir, l) = self::host();
+        let host = Host::new(&l);
+        fs::write(l.read_records().join("gamma/first-step"), "").unwrap();
+        match is_down {
+            true => {
+                host.machines.machine(&workshop(), Presence::Stopped);
+            }
+            false => {
+                host.machines.guest(|_, run, _, _| {
+                    let step = run.cmd.args().get(1).map(String::as_str);
+                    (step == Some("factories")).then(|| ended(74, String::new()))
+                });
+            }
+        }
+        let f = Factories::with(Some(r#","read-interface""#));
+        let (done, said) = left(&host, &l, &f).await;
+        assert_eq!(done, Ok(()));
+        let ran = f.ran.lock().unwrap().clone();
+        let removed = "gamma: read-key remove 0a0a0a0a --json".to_owned();
+        assert!(ran.contains(&removed), "{is_down}: {ran:?}");
+        let files = of(&said, "may be left in the workshop's container");
+        assert_eq!(files.iter().any(|line| line.contains("gamma")), is_down);
+    }
+}
+
+/// Nothing on the host tells of a key of gamma's, and the container does not say
+/// whose it has: that is said, with how a key at the factory is ended.
+#[tokio::test]
+async fn a_container_that_does_not_name_its_keys_is_told() {
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    host.machines.guest(|_, run, _, _| {
+        let step = run.cmd.args().get(1).map(String::as_str);
+        (step == Some("factories")).then(|| ended(74, String::new()))
+    });
+    let (done, said) = left(&host, &l, &Factories::with(Some(""))).await;
+    assert_eq!(done, Ok(()));
+    let told = of(&said, "does not say whose keys it has");
+    assert!(
+        told.len() == 1 && told[0].starts_with("gamma: "),
+        "{said:#?}"
+    );
+    let own = mark().names();
+    assert!(told[0].contains("tehas read-key remove") && told[0].ends_with(&own));
 }

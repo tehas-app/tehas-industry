@@ -214,7 +214,7 @@ pub async fn gone(
     if known(l)?.is_none() && !records.exists() {
         return Ok(Vec::new());
     }
-    let left = Record::may_have_been_https(&records, factory, Utc::now());
+    let left = Record::may_have_keys(&records, factory, Utc::now());
     let left = [(factory.to_owned(), left)];
     let mut said = Vec::new();
     // The records' folder may be lost and the rest be there.
