@@ -70,7 +70,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use testing::fake_mcp;
 
-use super::browser::{Answer, Browser, CHAT, LANDING, Lines, Queue, decoded, differing, texts};
+use super::browser::{
+    Answer, Browser, CAN_START, CHAT, LANDING, Lines, NEEDS_APPROVAL, Queue, decoded, differing,
+    texts,
+};
 use super::fake_adapter;
 use super::fake_github::LOGIN;
 use super::host::{Host, Programs, Said, Served, Tree, WITHIN, json_of, new_lines};
@@ -288,6 +291,22 @@ impl Factory {
             .replace("{n}", &self.issue.to_string())
     }
 
+    /// Those of the answers to [`ASKED`] that are not what they are once the
+    /// repository and the ticket are read: signed in, each is there and tells of the
+    /// factory; signed out, a page does where the repository is public, and what a
+    /// page is drawn from never does.
+    fn not_read(&self, now: &[(String, Answer)]) -> Vec<String> {
+        let read = |at: &str, a: &Answer| {
+            let signed = at.ends_with(" signed in");
+            let open = signed || !(self.private || at.contains("/api/"));
+            (!signed || a.shape.status == 200) && (!at.contains(self.name) || a.shape.tells == open)
+        };
+        now.iter()
+            .filter(|(at, a)| !read(at, a))
+            .map(|(at, a)| format!("{at}: {:?}, before all is read", a.shape))
+            .collect()
+    }
+
     /// The words that only the other factory has.
     fn others(&self) -> [&'static str; 2] {
         let other = FACTORIES.iter().find(|f| f.name != self.name);
@@ -350,6 +369,8 @@ struct Kept {
     /// text. It is all of these kinds that the chat may hold.
     said: Vec<(&'static str, String)>,
     queue: Option<Queue>,
+    /// How the queue has the ticket once the last press on it is read.
+    stands: &'static str,
     /// The messages and the presses of the ticket's chat, in order.
     thread: Vec<(String, String)>,
     /// The number of each sender's message, and what its sender reads of it.
@@ -368,6 +389,7 @@ impl Kept {
             html: BTreeMap::new(),
             said: Vec::new(),
             queue: None,
+            stands: CAN_START,
             thread: Vec::new(),
             answers: Vec::new(),
             left: BTreeSet::new(),
@@ -545,6 +567,7 @@ impl Kept {
             at.is_some_and(|at| all[at..].iter().any(|t| t == REPLY))
         })
         .await
+        .map(drop)
     }
 
     /// A press on the ticket, of which the page then has `text`.
@@ -573,7 +596,18 @@ impl Kept {
         let reason = format!("{} {words}", self.f.pressed);
         let hold = json!({"kind": "hold", "reason": reason});
         self.press(b, on, &hold, &format!("{LOGIN} held this: {reason}"))
-            .await
+            .await?;
+        self.stands = NEEDS_APPROVAL;
+        Ok(())
+    }
+
+    /// Releases the ticket, which is held.
+    async fn release(&mut self, b: &Browser, on: On) -> Result<(), String> {
+        let release = json!({"kind": "release"});
+        self.press(b, on, &release, &format!("{LOGIN} released the hold"))
+            .await?;
+        self.stands = CAN_START;
+        Ok(())
     }
 
     /// The ticket's chat has one row more, of `kind` with `text`, and
@@ -741,21 +775,20 @@ impl Walk<'_> {
             let f = k.f;
             let asked = ASKED.map(|(host, path)| (host, f.at(path)));
             let end = Instant::now() + WITHIN;
-            // Some answers wait on a first read of the code host or the gate.
+            // Some answers wait on a first read of the code host or the gate, so those
+            // of the release are kept once each is what it is after that.
             loop {
                 b.the_chat_is_shut(f.name).await?;
                 let now = b.answers(f.name, &asked).await?;
                 for (at, a) in now.iter().filter(|(at, _)| at.contains(f.name)) {
                     f.alone(at, &decoded(&String::from_utf8_lossy(&a.body)))?;
                 }
-                let Some(before) = &k.asked else {
-                    // Asked again, so what comes late is in the answers kept.
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    k.asked = Some(b.answers(f.name, &asked).await?);
-                    break;
+                let differ = match &k.asked {
+                    Some(before) => differing(before, &now, &[], from, Clone::clone),
+                    None => f.not_read(&now),
                 };
-                let differ = differing(before, &now, &[], from, Clone::clone);
                 if differ.is_empty() {
+                    k.asked.get_or_insert(now);
                     break;
                 }
                 if Instant::now() > end {
@@ -778,11 +811,15 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// What the pages have now is what has to be there after the next start.
+    /// What the pages have now is what has to be there after the next start. The
+    /// queue is kept once it has the ticket as the last press left it.
     async fn keeps(&mut self, b: &Browser, on: On) -> Result<(), String> {
         for k in &mut self.kept {
             k.lines = k.shown(b, on).await?;
-            k.queue = Some(b.json(&k.f.at("/api/{f}/queue")).await?);
+            let what = format!("the ticket of {} at {} in the queue", k.f.name, k.stands);
+            let path = k.f.at("/api/{f}/queue");
+            let queue = b.until(&what, &path, |q: &Queue| q.has(k.f.issue, k.stands));
+            k.queue = Some(queue.await?);
         }
         Ok(())
     }
@@ -1044,9 +1081,7 @@ impl Walk<'_> {
             if self.from == On::V2_3 {
                 k.hold(&b, on, words).await?;
             }
-            let release = json!({"kind": "release"});
-            k.press(&b, on, &release, &format!("{LOGIN} released the hold"))
-                .await?;
+            k.release(&b, on).await?;
             let log = json!({
                 "kind": "log",
                 "text": format!("{} {words}", f.pressed),
