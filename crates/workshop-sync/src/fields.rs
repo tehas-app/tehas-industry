@@ -26,7 +26,8 @@ use port_site::{callers::WORKSHOP_SYNC, pass::blocking};
 use queue::{Changes, Fields, FieldsLink, Options, Place, Refused};
 use queue::{State, View};
 use tehas_ports::{
-    AccountKind, Happened, Item, Kind, OpenWork, Outcome, Ref, Refusal, TicketKey, WorkItem,
+    Account, AccountKind, Happened, Item, Kind, OpenWork, Outcome, Ref, Refusal, TicketKey,
+    WorkItem,
 };
 
 use crate::open_work::{self, QUEUE_ACTOR, QueueSite};
@@ -69,16 +70,13 @@ pub fn org(kinds: &[Kind]) -> Org {
 /// Whether an event's actor is a person: an account that is neither the
 /// factory's own nor another program's. An actor the read does not name
 /// counts as a person, so what they set is kept (AGENTS.md rule 2).
-fn by_person(by: Option<&tehas_ports::Account>) -> bool {
+fn by_person(by: Option<&Account>) -> bool {
     by.is_none_or(|a| !matches!(a.kind, AccountKind::Ours | AccountKind::Bot))
 }
 
-/// Whether the newest event of `item` that added a link to `blocker` was
-/// made by the App: the factory's own account (`AccountKind::Ours`), which
-/// the site tells by the account's type and id; the login decides nothing.
-/// None seen, or no id known to the site, is not the App's: the link is a
-/// person's (AGENTS.md rule 2).
-fn added_by_app(item: &WorkItem, blocker: u64) -> bool {
+/// Who made the newest event of `item` that added a link to `blocker`. None
+/// when the read saw no such event, or the event names nobody.
+pub(crate) fn newest_link(item: &WorkItem, blocker: u64) -> Option<&Account> {
     item.ticket
         .history
         .items
@@ -87,7 +85,16 @@ fn added_by_app(item: &WorkItem, blocker: u64) -> bool {
             Happened::BlockerAdded(Ref::Here(on)) => item_number(on) == Some(blocker),
             _ => false,
         })
-        .is_some_and(|e| e.by.as_ref().is_some_and(|by| by.kind == AccountKind::Ours))
+        .and_then(|e| e.by.as_ref())
+}
+
+/// Whether the App added the link to `blocker` ([`newest_link`]): the
+/// factory's own account (`AccountKind::Ours`), which the site tells by the
+/// account's type and id; the login decides nothing. None seen, or no id
+/// known to the site, is not the App's: the link is a person's (AGENTS.md
+/// rule 2).
+fn added_by_app(item: &WorkItem, blocker: u64) -> bool {
+    newest_link(item, blocker).is_some_and(|by| by.kind == AccountKind::Ours)
 }
 
 fn item_number(on: &Item) -> Option<u64> {
@@ -181,7 +188,7 @@ pub struct Write {
     pub changes: Changes,
 }
 
-fn numbered(items: &[WorkItem]) -> BTreeMap<u64, &WorkItem> {
+pub(crate) fn numbered(items: &[WorkItem]) -> BTreeMap<u64, &WorkItem> {
     items
         .iter()
         .filter_map(|i| Some((open_work::number_of(&i.ticket.digest.key)?, i)))
