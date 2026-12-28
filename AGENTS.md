@@ -204,7 +204,8 @@ final, and decisions with weight made in proved Rust". The rules in short:
   pinned, with a small number of cases on each pull request and a larger
   number in the release gate";
 - R14 a plugin uses the host's surfaces, never its own copies;
-- R15 the prototype is the oracle (a SHOULD, with the oracle kit in
+- R15 the prototype is the oracle (a SHOULD): the pages, their prototype and
+  its oracle are the Interface's (tehas-app/tehas-interface,
   `prototype/oracle/`);
 - R16 a front end searches the existing code first, uses what the browser
   offers natively, and reviews Modern Web Guidance 1.x for the features

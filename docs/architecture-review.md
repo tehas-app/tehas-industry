@@ -42,4 +42,8 @@ it with a reason. A reason that holds becomes a raised `max` with its
 | C11 | Does a feature now turn on or off other than by its flag in the record, is a flag read outside the shell or tested at more than one place, does a building or experimental feature pass its `retire-by` without a reason, is a feature on by default while it has a flag, or does a shipped feature's branch for "off" stay in the code? |
 | §10 | Does the change edit a file a jig writes other than through its spec or the jig? (`check` answers it for generated files and regions; review asks it for a scaffold copied by hand.) |
 
+R15: the pages, their prototype and its oracle are the Interface's
+(tehas-app/tehas-interface), whose gate runs the oracle. Ask it of a change
+there.
+
 The code style is not reviewed here; it stays as `AGENTS.md` says.
