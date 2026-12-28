@@ -1,0 +1,161 @@
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+use testing::TestDir;
+
+use super::*;
+
+const FILE: &str = "acme-web.watch.0a1b2c3d";
+
+fn key(id: &str) -> String {
+    format!("tehasr_{id}_{}key", "made-up_".repeat(5))
+}
+
+fn folder() -> TestDir {
+    let dir = TestDir::new("workshop-read-keys");
+    open_to(&dir, 0o700);
+    dir
+}
+
+fn open_to(at: &Path, mode: u32) {
+    fs::set_permissions(at, PermissionsExt::from_mode(mode)).unwrap();
+}
+
+fn run(dir: &Path, step: &str, name: &str, input: &str) -> Result<String, Fault> {
+    let words = [step, "--folder", dir.to_str().unwrap(), name];
+    let args = parse(&words.map(str::to_owned)).unwrap();
+    done(&args, input.as_bytes())
+}
+
+#[test]
+fn a_key_is_put_shown_and_removed() {
+    let dir = folder();
+    let text = key("0a1b2c3d");
+    assert_eq!(run(&dir, "holds", FILE, ""), Err(Fault::Missing));
+    assert_eq!(run(&dir, "put", FILE, &text), Ok(String::new()));
+    let about = fs::metadata(dir.join(FILE)).unwrap();
+    assert_eq!(about.mode() & 0o7777, 0o600);
+    assert_eq!(run(&dir, "holds", FILE, ""), Ok(String::new()));
+    assert_eq!(run(&dir, "show", FILE, ""), Ok(format!("{text}\n")));
+    let other = "beta.watch.0a1b2c3e";
+    run(&dir, "put", other, &key("0a1b2c3e")).unwrap();
+    assert_eq!(run(&dir, "list", "acme-web", ""), Ok(format!("{FILE}\n")));
+    for _ in 0..2 {
+        assert_eq!(run(&dir, "remove", FILE, ""), Ok(String::new()));
+    }
+    assert_eq!(run(&dir, "list", "acme-web", ""), Ok(String::new()));
+    assert!(dir.join(other).exists());
+}
+
+/// What a cut `put` left is no key and goes with the next look or `put`.
+#[test]
+fn a_staged_file_is_cleared() {
+    let dir = folder();
+    let staged = dir.join(format!("{STAGED}{FILE}"));
+    fs::write(&staged, "tehasr_").unwrap();
+    assert_eq!(run(&dir, "list", "acme-web", ""), Ok(String::new()));
+    assert!(!staged.exists());
+    fs::write(&staged, "tehasr_").unwrap();
+    run(&dir, "put", FILE, &key("0a1b2c3d")).unwrap();
+    assert!(!staged.exists() && dir.join(FILE).exists());
+}
+
+/// A link is followed nowhere: not at the file, not at the folder, and not at
+/// the staged file, whose target is written by nobody.
+#[test]
+fn no_link_is_followed() {
+    let (dir, other) = (folder(), folder());
+    let theirs = other.join("theirs");
+    fs::write(&theirs, key("0a1b2c3e")).unwrap();
+    open_to(&theirs, 0o600);
+    symlink(&theirs, dir.join(FILE)).unwrap();
+    for step in ["show", "holds"] {
+        assert_eq!(run(&dir, step, FILE, ""), Err(Fault::Open), "{step}");
+    }
+    symlink(&theirs, dir.join(format!("{STAGED}{FILE}"))).unwrap();
+    run(&dir, "put", FILE, &key("0a1b2c3d")).unwrap();
+    assert!(fs::symlink_metadata(dir.join(FILE)).unwrap().is_file());
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), key("0a1b2c3e"));
+
+    let way = other.join("way");
+    symlink(&*dir, &way).unwrap();
+    for step in ["show", "holds", "put", "remove"] {
+        let said = run(&way, step, FILE, &key("0a1b2c3d"));
+        assert_eq!(said, Err(Fault::Failed), "{step}");
+    }
+    assert!(dir.join(FILE).exists());
+}
+
+#[test]
+fn what_is_not_the_readers_own_whole_key_is_refused() {
+    let dir = folder();
+    let at = dir.join(FILE);
+    for (text, mode, fault) in [
+        (key("0a1b2c3d"), 0o640, Fault::Open),
+        (key("0a1b2c3d"), 0o604, Fault::Open),
+        (key("0a1b2c3e"), 0o600, Fault::Damaged),
+        (format!("{} ", key("0a1b2c3d")), 0o600, Fault::Damaged),
+        (String::new(), 0o600, Fault::Damaged),
+        ("a".repeat(1 << 20), 0o600, Fault::Damaged),
+    ] {
+        fs::write(&at, &text).unwrap();
+        open_to(&at, mode);
+        for step in ["show", "holds"] {
+            assert_eq!(run(&dir, step, FILE, ""), Err(fault), "{mode:o}");
+        }
+    }
+    // A folder and a pipe are no files, and the pipe holds nobody up.
+    fs::remove_file(&at).unwrap();
+    fs::create_dir(&at).unwrap();
+    assert_eq!(run(&dir, "show", FILE, ""), Err(Fault::Open));
+    fs::remove_dir(&at).unwrap();
+    let mut pipe = std::process::Command::new("mkfifo");
+    let made = pipe.args(["-m", "600"]).arg(&at).status();
+    assert!(made.unwrap().success());
+    assert_eq!(run(&dir, "show", FILE, ""), Err(Fault::Open));
+    fs::remove_file(&at).unwrap();
+
+    // What comes in is held to the name too, and leaves nothing.
+    for text in [key("0a1b2c3e"), String::new(), "a".repeat(1 << 20)] {
+        assert_eq!(run(&dir, "put", FILE, &text), Err(Fault::Damaged));
+    }
+    assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
+
+    open_to(&dir, 0o750);
+    let said = run(&dir, "put", FILE, &key("0a1b2c3d"));
+    assert_eq!(said, Err(Fault::Open));
+}
+
+#[test]
+fn the_names_are_bounded() {
+    let dir = folder();
+    for n in 0..300 {
+        fs::write(dir.join(format!("{n:0>250}")), "").unwrap();
+    }
+    assert_eq!(run(&dir, "list", "acme-web", ""), Err(Fault::Failed));
+}
+
+/// Only the names that the host gives are taken: none leads out of the folder.
+#[test]
+fn a_name_is_a_key_files_or_a_factorys() {
+    let words = |step: &str, folder: &str, name: &str| {
+        parse(&[step, "--folder", folder, name].map(str::to_owned))
+    };
+    assert!(words("show", "/keys", FILE).is_ok());
+    for name in [
+        "../acme-web.watch.0a1b2c3d",
+        "acme-web.watch",
+        "acme-web.watch.0a1b2c3d.",
+        "acme-web.other.0a1b2c3d",
+        "acme/web.watch.0a1b2c3d",
+        "acme-web.watch.0A1B2C3D",
+        "",
+    ] {
+        for step in ["show", "holds", "put", "remove"] {
+            assert!(words(step, "/keys", name).is_err(), "{step} {name:?}");
+        }
+    }
+    assert!(words("list", "/keys", "../acme").is_err());
+    assert!(words("list", "keys", "acme").is_err());
+    assert!(words("move", "/keys", FILE).is_err());
+    assert!(parse(&[]).is_err());
+}
