@@ -7,6 +7,11 @@
 #               They are vendored byte for byte and never edited here.
 #   Shell       shellcheck, on every script but the fixtures of tests. An
 #               error and a warning fail; the notes below them do not.
+#   Of both     what is in vendor/ is left out. A Python script is known by
+#               its .py; a shell script by its .sh, or by a first line that
+#               ends with the shell's name. One with no such name, or with a
+#               flag behind the shell's, is not seen; none is there today.
+#               No settings file is read, of the tree or of the runner's home.
 #   Rust        not here: clippy with -D warnings is a step of
 #               scripts/verify.sh, which the job `verify` runs on the same
 #               pull requests. A second run would need a build of its own.
@@ -73,10 +78,12 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
       - name: mypy, strict
         run: |
+          set -o pipefail
           git ls-files -z '*.py' ':!vendor' ':!scripts/architecture.py' ':!scripts/architecture_test.py' |
-            xargs -0 mypy --strict --python-version 3.11 --follow-imports=silent
+            xargs -0 mypy --strict --config-file= --python-version 3.11 --follow-imports=silent
       - name: shellcheck
         run: |
+          set -o pipefail
           { git ls-files -z '*.sh' ':!vendor' ':!crates/*/tests/*'
             git grep -zlIE '^#!.*sh$' -- ':!*.sh' ':!*.rs' ':!*.md' ':!vendor' ':!crates/*/tests/*'; } |
-            xargs -0 shellcheck -x -P SCRIPTDIR -S warning
+            xargs -0 shellcheck -x --norc -P SCRIPTDIR -S warning

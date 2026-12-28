@@ -769,8 +769,9 @@ shell scripts here, and leaves out two languages:
   request too, but in the job `verify`: it is a step of `scripts/verify.sh`,
   which a person runs as well. A second run in `types` would build the
   workspace once more, on a runner and in a folder of its own, and find the
-  same. It ends when the standard says that such a checker may stand in
-  another job.
+  same. Decided by the programme manager of 2.4 on the advice of its lane, 28
+  December 2026. It ends when the standard says that such a checker may stand
+  in another job.
 - **JavaScript.** No `tsc` runs here. Two places hold JavaScript of our own. The
   scenarios in `prototype/oracle` leave industry with the prototype, which is
   step 5 of tehas-app/tehas-interface#186, so they get no types before that.
@@ -783,6 +784,19 @@ shell scripts here, and leaves out two languages:
 The standard's own `scripts/architecture.py` and `scripts/architecture_test.py`
 are not checked here either. They are vendored byte for byte, and their types
 are the standard's to give.
+
+### Written departure: the jobs `jigs` and `types` use the network
+
+The standard has the jobs of a pull request run with no network (std5
+`repository.md`, section 3). These two download their programs on each run:
+`jigs` the pinned `tehas-jig`, and `types` pip, mypy with what it needs, and
+shellcheck. Each download is held to its sha256 before it runs. `jigs` also
+fetches the standard's latest stamp, since this repository follows the line
+`std5`, and that one has no sum. None of it needs a token. Decided by the
+programme manager of 2.4 on the advice of its lane, 28 December 2026.
+
+It ends for the programs once the runners bring them at the pinned versions.
+The fetch of the stamp ends only if this repository freezes one.
 
 ### Fork values
 
