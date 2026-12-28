@@ -179,7 +179,7 @@ INDUSTRY_TEST_FENCE_LISTENS_AT=$at unshare -n sh -c '
     until ip link set beside up 2>/dev/null; do sleep 0.02; done
     ip addr add "$0/24" dev beside; exec "$@"' "$at" "$@" >&2 &
 other=$!; trap 'kill $other' EXIT
-until [ "$(readlink /proc/$other/ns/net)" != "$(readlink /proc/$/ns/net)" ]; do sleep 0.02; done
+until [ "$(readlink /proc/$other/ns/net)" != "$(readlink /proc/$$/ns/net)" ]; do sleep 0.02; done
 ip link add here type veth peer name beside netns $other
 ip addr add 192.0.2.8/24 dev here; ip link set here up
 nft -f "$fence"
