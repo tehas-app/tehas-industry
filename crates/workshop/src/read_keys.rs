@@ -12,7 +12,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use factory_read::{Key, KeyId};
+use factory_read::{Key, PlaceFault, Reader};
 
 /// The most bytes of a key's file.
 const KEY_MOST: u64 = 1 << 10;
@@ -22,24 +22,10 @@ const NAMES_MOST: usize = 64 << 10;
 const STAGED: &str = ".new-";
 const MODE: u32 = 0o600;
 
-/// Why a step was not done. The number is the exit status, which the host
-/// reads (service-containers, `read/place.rs`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fault {
-    /// The file does not hold the key that its name says.
-    Damaged = 65,
-    Missing = 66,
-    Failed = 74,
-    /// The file or the folder is not the user's own and closed to others.
-    Open = 77,
-}
-
-impl From<std::io::Error> for Fault {
-    fn from(e: std::io::Error) -> Self {
-        match e.kind() {
-            ErrorKind::NotFound => Fault::Missing,
-            _ => Fault::Failed,
-        }
+fn failed(e: std::io::Error) -> PlaceFault {
+    match e.kind() {
+        ErrorKind::NotFound => PlaceFault::Missing,
+        _ => PlaceFault::Failed,
     }
 }
 
@@ -81,7 +67,7 @@ pub fn parse(rest: &[String]) -> Result<Args, String> {
     if flag != "--folder" || !Path::new(folder).is_absolute() {
         return Err("read-keys needs --folder and a whole path".into());
     }
-    let file = || match id_of(name) {
+    let file = || match Reader::of_key_file(name) {
         Some(_) => Ok(name.clone()),
         None => Err(format!("{name:?} is not the name of a key's file")),
     };
@@ -101,30 +87,21 @@ pub fn parse(rest: &[String]) -> Result<Args, String> {
     })
 }
 
-/// The id in the name `<factory>.<reader>.<id>`.
-fn id_of(file: &str) -> Option<KeyId> {
-    let mut parts = file.split('.');
-    let (factory, reader, id) = (parts.next()?, parts.next()?, parts.next()?);
-    let reader = matches!(reader, "watch" | "console" | "session");
-    let whole = parts.next().is_none() && reader && settings::is_name(factory);
-    KeyId::new(id).filter(|_| whole)
-}
-
 /// An open folder. A name in it is reached through its descriptor, so nobody
 /// puts another folder in its place between two steps.
 struct Folder(File);
 
 impl Folder {
-    fn open(at: &Path) -> Result<Folder, Fault> {
+    fn open(at: &Path) -> Result<Folder, PlaceFault> {
         let folder = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(at)
-            .map_err(|_| Fault::Failed)?;
-        let about = folder.metadata()?;
+            .map_err(|_| PlaceFault::Failed)?;
+        let about = folder.metadata().map_err(failed)?;
         match is_own(&about) && about.mode() & 0o077 == 0 {
             true => Ok(Folder(folder)),
-            false => Err(Fault::Open),
+            false => Err(PlaceFault::Open),
         }
     }
 
@@ -136,17 +113,17 @@ impl Folder {
         format!("/proc/self/fd/{}", self.0.as_raw_fd()).into()
     }
 
-    fn names(&self) -> Result<Vec<String>, Fault> {
+    fn names(&self) -> Result<Vec<String>, PlaceFault> {
         let mut names = Vec::new();
         let mut long = 0;
-        for entry in fs::read_dir(self.path())? {
+        for entry in fs::read_dir(self.path()).map_err(failed)? {
             // A name that is no text is no name of ours.
-            let Ok(name) = entry?.file_name().into_string() else {
+            let Ok(name) = entry.map_err(failed)?.file_name().into_string() else {
                 continue;
             };
             long += name.len() + 1;
             if long > NAMES_MOST {
-                return Err(Fault::Failed);
+                return Err(PlaceFault::Failed);
             }
             names.push(name);
         }
@@ -155,37 +132,38 @@ impl Folder {
     }
 
     /// The key in `file`, which must be the one of its name.
-    fn key(&self, file: &str) -> Result<Key, Fault> {
+    fn key(&self, file: &str) -> Result<Key, PlaceFault> {
         let opened = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(self.at(file));
         let opened = opened.map_err(|e| match e.raw_os_error() {
-            Some(libc::ELOOP | libc::EACCES) => Fault::Open,
-            _ => e.into(),
+            Some(libc::ELOOP | libc::EACCES) => PlaceFault::Open,
+            _ => failed(e),
         })?;
-        let about = opened.metadata()?;
+        let about = opened.metadata().map_err(failed)?;
         if !about.is_file() || !is_own(&about) || about.mode() & 0o7777 != MODE {
-            return Err(Fault::Open);
+            return Err(PlaceFault::Open);
         }
         read_key(opened, file)
     }
 
     /// Whole or not at all. The file and then the folder are on the disk when
     /// this returns.
-    fn put(&self, file: &str, key: &Key) -> Result<(), Fault> {
+    fn put(&self, file: &str, key: &Key) -> Result<(), PlaceFault> {
         let staged = self.at(&format!("{STAGED}{file}"));
         remove(&staged)?;
         let mut new = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(MODE)
-            .open(&staged)?;
-        new.write_all(key.secret().as_bytes())?;
-        new.write_all(b"\n")?;
-        new.sync_all()?;
-        fs::rename(&staged, self.at(file))?;
-        Ok(self.0.sync_all()?)
+            .open(&staged)
+            .map_err(failed)?;
+        new.write_all(key.secret().as_bytes()).map_err(failed)?;
+        new.write_all(b"\n").map_err(failed)?;
+        new.sync_all().map_err(failed)?;
+        fs::rename(&staged, self.at(file)).map_err(failed)?;
+        self.0.sync_all().map_err(failed)
     }
 }
 
@@ -193,27 +171,27 @@ fn is_own(about: &fs::Metadata) -> bool {
     about.uid() == nix::unistd::geteuid().as_raw()
 }
 
-fn remove(at: &Path) -> Result<(), Fault> {
+fn remove(at: &Path) -> Result<(), PlaceFault> {
     match fs::remove_file(at) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(failed(e)),
         _ => Ok(()),
     }
 }
 
-fn read_key(from: impl Read, file: &str) -> Result<Key, Fault> {
+fn read_key(from: impl Read, file: &str) -> Result<Key, PlaceFault> {
     let mut text = String::new();
     let read = from.take(KEY_MOST + 1).read_to_string(&mut text);
     if read.is_err() || text.len() as u64 > KEY_MOST {
-        return Err(Fault::Damaged);
+        return Err(PlaceFault::Damaged);
     }
     let key = Key::new(text.strip_suffix('\n').unwrap_or(&text));
-    let id = id_of(file).ok_or(Fault::Failed)?;
+    let (_, _, id) = Reader::of_key_file(file).ok_or(PlaceFault::Failed)?;
     key.filter(|key| key.id() == id.as_str())
-        .ok_or(Fault::Damaged)
+        .ok_or(PlaceFault::Damaged)
 }
 
 /// Does the step, with a key from `input`. Gives what is printed.
-fn done(args: &Args, input: impl Read) -> Result<String, Fault> {
+fn done(args: &Args, input: impl Read) -> Result<String, PlaceFault> {
     let folder = Folder::open(&args.folder)?;
     match &args.step {
         Step::List { factory } => {
@@ -222,7 +200,7 @@ fn done(args: &Args, input: impl Read) -> Result<String, Fault> {
                 remove(&folder.at(staged))?;
             }
             let own = format!("{factory}.");
-            names.retain(|name| name.starts_with(&own) && id_of(name).is_some());
+            names.retain(|name| name.starts_with(&own) && Reader::of_key_file(name).is_some());
             Ok(names.iter().map(|name| format!("{name}\n")).collect())
         }
         Step::Show { file } => Ok(format!("{}\n", folder.key(file)?.secret())),
@@ -233,7 +211,7 @@ fn done(args: &Args, input: impl Read) -> Result<String, Fault> {
         }
         Step::Remove { file } => {
             remove(&folder.at(file))?;
-            folder.0.sync_all()?;
+            folder.0.sync_all().map_err(failed)?;
             Ok(String::new())
         }
     }
@@ -243,10 +221,10 @@ pub fn command(args: &Args) -> u8 {
     let printed = done(args, std::io::stdin().lock());
     let written = printed.and_then(|text| {
         let mut out = std::io::stdout().lock();
-        out.write_all(text.as_bytes())?;
-        Ok(out.flush()?)
+        out.write_all(text.as_bytes()).map_err(failed)?;
+        out.flush().map_err(failed)
     });
-    written.err().map_or(0, |fault| fault as u8)
+    written.err().map_or(0, |fault| fault.exit())
 }
 
 #[cfg(test)]

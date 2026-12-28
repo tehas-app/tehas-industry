@@ -34,11 +34,6 @@ fn owner(reader: Reader, factory: &str) -> (String, String) {
     }
 }
 
-/// The factory in the name of a key's file.
-fn factory_of(file: &str) -> &str {
-    file.split_once('.').map_or(file, |(factory, _)| factory)
-}
-
 fn step(reader: Reader, factory: &str, what: &str, name: &str) -> Built<Run> {
     let (user, folder) = owner(reader, factory);
     let cmd = [PROGRAM, "read-keys", what, "--folder", &folder, name];
@@ -46,7 +41,7 @@ fn step(reader: Reader, factory: &str, what: &str, name: &str) -> Built<Run> {
 }
 
 /// What was printed, or why the step was not done. Nothing that it printed is
-/// in the fault: a key may be in it. The numbers are the program's own.
+/// in the fault: a key may be in it.
 fn told(ran: provision::Got<Ran>) -> Result<String, PlaceFault> {
     let ran = ran.map_err(|fault| match fault {
         Fault::NoAnswer { .. } => PlaceFault::Slow,
@@ -54,33 +49,47 @@ fn told(ran: provision::Got<Ran>) -> Result<String, PlaceFault> {
     })?;
     match ran.ended {
         Ended::Exit(0) => String::from_utf8(ran.stdout).map_err(|_| PlaceFault::Failed),
-        Ended::Exit(65) => Err(PlaceFault::Damaged),
-        Ended::Exit(66) => Err(PlaceFault::Missing),
-        Ended::Exit(77) => Err(PlaceFault::Open),
+        Ended::Exit(status) => Err(PlaceFault::of_exit(status)),
         Ended::GuestLimit => Err(PlaceFault::Slow),
-        _ => Err(PlaceFault::Failed),
+        Ended::Signal => Err(PlaceFault::Failed),
     }
 }
 
 impl<M: Machines> ContainerKeys<'_, M> {
-    fn ask(&self, reader: Reader, what: &str, name: &str) -> Result<String, PlaceFault> {
-        let run = step(reader, factory_of(name), what, name).map_err(|_| PlaceFault::Failed)?;
-        let run = Run {
-            keep: Keep::UpTo(PRINTED),
-            ..run
-        };
+    /// The step `what` on `file`, which must be a key's of `reader`. `key` goes
+    /// in by standard input.
+    fn on_file(
+        &self,
+        reader: Reader,
+        what: &str,
+        file: &str,
+        key: Option<&Secret>,
+    ) -> Result<String, PlaceFault> {
+        let named = Reader::of_key_file(file).filter(|(_, of, _)| *of == reader);
+        let (factory, ..) = named.ok_or(PlaceFault::Failed)?;
+        self.ask(step(reader, factory, what, file), key)
+    }
+
+    fn ask(&self, run: Built<Run>, key: Option<&Secret>) -> Result<String, PlaceFault> {
+        let mut run = run.map_err(|_| PlaceFault::Failed)?;
+        // The port bounds no run that is given an input. `put` prints nothing.
+        match key {
+            Some(key) => run.stdin = Some(key.clone()),
+            None => run.keep = Keep::UpTo(PRINTED),
+        }
         told(self.0.exec(&Target::Service(Service::Workshop), &run))
     }
 }
 
 impl<M: Machines + Sync> KeyPlace for ContainerKeys<'_, M> {
     async fn list(&self, reader: Reader, factory: &str) -> Result<Vec<String>, PlaceFault> {
-        let names = self.ask(reader, "list", factory)?;
+        let names = self.ask(step(reader, factory, "list", factory), None)?;
         Ok(names.lines().map(str::to_owned).collect())
     }
 
     async fn watch_key(&self, file: &str) -> Result<Secret, PlaceFault> {
-        self.ask(Reader::Watch, "show", file).map(Secret::new)
+        self.on_file(Reader::Watch, "show", file, None)
+            .map(Secret::new)
     }
 
     async fn holds(&self, reader: Reader, file: &str, id: &KeyId) -> Result<(), PlaceFault> {
@@ -88,20 +97,15 @@ impl<M: Machines + Sync> KeyPlace for ContainerKeys<'_, M> {
         if !file.ends_with(&format!(".{}", id.as_str())) {
             return Err(PlaceFault::Damaged);
         }
-        self.ask(reader, "holds", file).map(drop)
+        self.on_file(reader, "holds", file, None).map(drop)
     }
 
     async fn put(&self, reader: Reader, file: &str, key: &Secret) -> Result<(), PlaceFault> {
-        let run = step(reader, factory_of(file), "put", file).map_err(|_| PlaceFault::Failed)?;
-        let run = Run {
-            stdin: Some(key.clone()),
-            ..run
-        };
-        told(self.0.exec(&Target::Service(Service::Workshop), &run)).map(drop)
+        self.on_file(reader, "put", file, Some(key)).map(drop)
     }
 
     async fn remove(&self, reader: Reader, file: &str) -> Result<(), PlaceFault> {
-        self.ask(reader, "remove", file).map(drop)
+        self.on_file(reader, "remove", file, None).map(drop)
     }
 }
 

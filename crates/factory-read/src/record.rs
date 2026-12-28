@@ -173,6 +173,15 @@ impl Reader {
     pub fn key_file(self, factory: &str, id: &KeyId) -> String {
         format!("{factory}.{}.{}", self.word(), id.as_str())
     }
+
+    /// The factory, the reader and the key's id in a name that
+    /// [`Reader::key_file`] gives, or none for any other name.
+    pub fn of_key_file(file: &str) -> Option<(&str, Reader, KeyId)> {
+        let (factory, rest) = file.split_once('.')?;
+        let (word, id) = rest.split_once('.')?;
+        let reader = Reader::ALL.into_iter().find(|r| r.word() == word)?;
+        is_factory(factory).then_some((factory, reader, KeyId::new(id)?))
+    }
 }
 
 impl Keys {

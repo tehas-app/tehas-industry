@@ -20,7 +20,7 @@ fn open_to(at: &Path, mode: u32) {
     fs::set_permissions(at, PermissionsExt::from_mode(mode)).unwrap();
 }
 
-fn run(dir: &Path, step: &str, name: &str, input: &str) -> Result<String, Fault> {
+fn run(dir: &Path, step: &str, name: &str, input: &str) -> Result<String, PlaceFault> {
     let words = [step, "--folder", dir.to_str().unwrap(), name];
     let args = parse(&words.map(str::to_owned)).unwrap();
     done(&args, input.as_bytes())
@@ -30,7 +30,7 @@ fn run(dir: &Path, step: &str, name: &str, input: &str) -> Result<String, Fault>
 fn a_key_is_put_shown_and_removed() {
     let dir = folder();
     let text = key("0a1b2c3d");
-    assert_eq!(run(&dir, "holds", FILE, ""), Err(Fault::Missing));
+    assert_eq!(run(&dir, "holds", FILE, ""), Err(PlaceFault::Missing));
     assert_eq!(run(&dir, "put", FILE, &text), Ok(String::new()));
     let about = fs::metadata(dir.join(FILE)).unwrap();
     assert_eq!(about.mode() & 0o7777, 0o600);
@@ -69,7 +69,7 @@ fn no_link_is_followed() {
     open_to(&theirs, 0o600);
     symlink(&theirs, dir.join(FILE)).unwrap();
     for step in ["show", "holds"] {
-        assert_eq!(run(&dir, step, FILE, ""), Err(Fault::Open), "{step}");
+        assert_eq!(run(&dir, step, FILE, ""), Err(PlaceFault::Open), "{step}");
     }
     symlink(&theirs, dir.join(format!("{STAGED}{FILE}"))).unwrap();
     run(&dir, "put", FILE, &key("0a1b2c3d")).unwrap();
@@ -80,7 +80,7 @@ fn no_link_is_followed() {
     symlink(&*dir, &way).unwrap();
     for step in ["show", "holds", "put", "remove"] {
         let said = run(&way, step, FILE, &key("0a1b2c3d"));
-        assert_eq!(said, Err(Fault::Failed), "{step}");
+        assert_eq!(said, Err(PlaceFault::Failed), "{step}");
     }
     assert!(dir.join(FILE).exists());
 }
@@ -90,12 +90,12 @@ fn what_is_not_the_readers_own_whole_key_is_refused() {
     let dir = folder();
     let at = dir.join(FILE);
     for (text, mode, fault) in [
-        (key("0a1b2c3d"), 0o640, Fault::Open),
-        (key("0a1b2c3d"), 0o604, Fault::Open),
-        (key("0a1b2c3e"), 0o600, Fault::Damaged),
-        (format!("{} ", key("0a1b2c3d")), 0o600, Fault::Damaged),
-        (String::new(), 0o600, Fault::Damaged),
-        ("a".repeat(1 << 20), 0o600, Fault::Damaged),
+        (key("0a1b2c3d"), 0o640, PlaceFault::Open),
+        (key("0a1b2c3d"), 0o604, PlaceFault::Open),
+        (key("0a1b2c3e"), 0o600, PlaceFault::Damaged),
+        (format!("{} ", key("0a1b2c3d")), 0o600, PlaceFault::Damaged),
+        (String::new(), 0o600, PlaceFault::Damaged),
+        ("a".repeat(1 << 20), 0o600, PlaceFault::Damaged),
     ] {
         fs::write(&at, &text).unwrap();
         open_to(&at, mode);
@@ -106,23 +106,23 @@ fn what_is_not_the_readers_own_whole_key_is_refused() {
     // A folder and a pipe are no files, and the pipe holds nobody up.
     fs::remove_file(&at).unwrap();
     fs::create_dir(&at).unwrap();
-    assert_eq!(run(&dir, "show", FILE, ""), Err(Fault::Open));
+    assert_eq!(run(&dir, "show", FILE, ""), Err(PlaceFault::Open));
     fs::remove_dir(&at).unwrap();
     let mut pipe = std::process::Command::new("mkfifo");
     let made = pipe.args(["-m", "600"]).arg(&at).status();
     assert!(made.unwrap().success());
-    assert_eq!(run(&dir, "show", FILE, ""), Err(Fault::Open));
+    assert_eq!(run(&dir, "show", FILE, ""), Err(PlaceFault::Open));
     fs::remove_file(&at).unwrap();
 
     // What comes in is held to the name too, and leaves nothing.
     for text in [key("0a1b2c3e"), String::new(), "a".repeat(1 << 20)] {
-        assert_eq!(run(&dir, "put", FILE, &text), Err(Fault::Damaged));
+        assert_eq!(run(&dir, "put", FILE, &text), Err(PlaceFault::Damaged));
     }
     assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
 
     open_to(&dir, 0o750);
     let said = run(&dir, "put", FILE, &key("0a1b2c3d"));
-    assert_eq!(said, Err(Fault::Open));
+    assert_eq!(said, Err(PlaceFault::Open));
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn the_names_are_bounded() {
     for n in 0..300 {
         fs::write(dir.join(format!("{n:0>250}")), "").unwrap();
     }
-    assert_eq!(run(&dir, "list", "acme-web", ""), Err(Fault::Failed));
+    assert_eq!(run(&dir, "list", "acme-web", ""), Err(PlaceFault::Failed));
 }
 
 /// Only the names that the host gives are taken: none leads out of the folder.

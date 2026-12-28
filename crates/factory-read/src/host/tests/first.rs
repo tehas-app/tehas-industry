@@ -112,6 +112,19 @@ async fn a_certificate_that_the_port_does_not_show_gives_no_record() {
     assert!(bench.world().state().sent.is_empty());
 }
 
+/// The console's key is not made, and the watch's stays nowhere.
+#[tokio::test]
+async fn a_failed_try_leaves_no_key_behind() {
+    let bench = before(&[(NAME, REPO)]).await;
+    let (record, yes) = (bench.written(NAME), offered(&bench).await);
+    let make = format!("read-key make --name {}", world::names()[1]);
+    bench.world().state().lies = vec![(make.leak(), Lie::Exits(1))];
+    let failed = Fault::Unasked(Unasked::Ended(Some(1)));
+    assert_eq!(begun(&bench, &yes).await, only(&[], &[failed]));
+    assert_eq!(bench.world().count("read-key make"), 2);
+    as_before(&bench, &record, "a second key that is not made");
+}
+
 #[tokio::test]
 async fn what_the_first_step_refuses_makes_nothing() {
     let other = ("beta", "example/beta");

@@ -25,6 +25,28 @@ pub enum PlaceFault {
     Slow,
 }
 
+impl PlaceFault {
+    /// Those that a program in the place tells, by its exit status.
+    const TOLD: [(PlaceFault, u8); 4] = [
+        (PlaceFault::Damaged, 65),
+        (PlaceFault::Missing, 66),
+        (PlaceFault::Failed, 74),
+        (PlaceFault::Open, 77),
+    ];
+
+    /// What a program in the place ends with to tell this.
+    pub fn exit(self) -> u8 {
+        let told = Self::TOLD.iter().find(|(fault, _)| *fault == self);
+        told.map_or(74, |(_, status)| *status)
+    }
+
+    /// What such a program told by ending with `status`, which is not 0.
+    pub fn of_exit(status: i32) -> PlaceFault {
+        let told = Self::TOLD.iter().find(|(_, s)| i32::from(*s) == status);
+        told.map_or(PlaceFault::Failed, |(fault, _)| *fault)
+    }
+}
+
 impl fmt::Display for PlaceFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
