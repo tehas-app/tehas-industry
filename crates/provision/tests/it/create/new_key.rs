@@ -1,11 +1,14 @@
 //! `industry factory create --replace-app-key`: the host's key of the
 //! adapter's app in the place of the factory's own, and the comparison of the
-//! two. The scripts of [`provision::app_key`] run for real, on a folder of the
+//! two. The scripts of the App key run for real, on a folder of the
 //! test that holds the fake machine's files.
 
 use super::*;
-use provision::app_key::{self, Beside, KEY_NAMED_SH, KEY_SUM_SH, KEYS_PLAIN_SH, TOKENS_GONE_SH};
 use provision::lifecycle::Stop;
+use provision::{
+    AppKeyBeside as Beside, KEY_NAMED_SH, KEY_SUM_SH, KEYS_PLAIN_SH, TOKENS_GONE_SH,
+    app_key_beside, app_key_read_at,
+};
 use std::io::{BufRead as _, Write as _};
 
 /// The key a factory held before, made up: no key at all, and nothing reads it.
@@ -697,7 +700,7 @@ fn a_second_run_stops_at_the_copies_of_the_first() {
     let (fake, s) = holding(&d, "v2.2.0", &KEYS);
     let mut second = None;
     replace_with(&fake, &at_rest("v2.2.0"), &d, &s, |l| {
-        if l == "tehas setup" {
+        if l == "drop the tokens made with the key before" {
             let before = changed(&fake).len();
             let beside = std::thread::scope(|t| {
                 let files = fake.port.files(&target());
@@ -794,7 +797,7 @@ fn what_the_machine_says_of_its_key_leaves_no_step_out() {
 
 fn asked_beside(fake: &Fake, release: &str) -> Beside {
     let pem = provision::Secret::new(APP_KEY);
-    app_key::beside(fake, &machine(), USER_IDS, release, &pem)
+    app_key_beside(fake, &machine(), USER_IDS, release, &pem)
 }
 
 /// The comparison is of the file that the release reads: 2.1 knows one name,
@@ -802,10 +805,10 @@ fn asked_beside(fake: &Fake, release: &str) -> Beside {
 #[test]
 fn the_key_is_compared_in_the_file_that_the_release_reads() {
     let [old, new] = KEYS;
-    assert_eq!(app_key::read_at("v2.1.9"), [old]);
-    assert_eq!(app_key::read_at("v2.2.0-alpha.9"), [old]);
+    assert_eq!(app_key_read_at("v2.1.9"), [old]);
+    assert_eq!(app_key_read_at("v2.2.0-alpha.9"), [old]);
     for release in ["v2.2.0-alpha.10", "v2.2.0", "v2.3.1"] {
-        assert_eq!(app_key::read_at(release), [new, old], "{release}");
+        assert_eq!(app_key_read_at(release), [new, old], "{release}");
     }
     for (files, before, since) in [
         (&[][..], Beside::Missing, Beside::Missing),
@@ -1059,7 +1062,7 @@ fn an_odd_token_folder_or_lock_is_not_opened() {
     let mode = |at: PathBuf, mode| {
         std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
     };
-    let cases: [(Odd, i32); 9] = [
+    let cases: [(Odd, i32); 10] = [
         // What is another user's to change, shown here by its mode.
         (&|f| mode(f.at("github"), 0o555), 4),
         (
@@ -1076,6 +1079,13 @@ fn an_odd_token_folder_or_lock_is_not_opened() {
         (&|f| std::fs::write(f.at("github-cycle"), "").unwrap(), 4),
         (&|f| pipe(f.at("github-cycle")), 4),
         (&|f| symlink("/dev/zero", f.at("github/lock")).unwrap(), 5),
+        (
+            &|f| {
+                std::fs::write(f.at("own"), "").unwrap();
+                symlink(f.at("own"), f.at("github/lock")).unwrap();
+            },
+            5,
+        ),
         (&|f| pipe(f.at("github/lock")), 5),
         (&|f| std::fs::create_dir(f.at("github/lock")).unwrap(), 5),
         (

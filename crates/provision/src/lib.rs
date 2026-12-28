@@ -34,7 +34,6 @@
 //! name in its
 //! own module.
 
-pub mod app_key;
 pub mod create;
 pub mod disk;
 pub mod layout;
@@ -44,6 +43,7 @@ pub mod releases;
 mod adapter;
 mod adopt;
 mod analytics;
+mod app_key;
 mod archive;
 mod bounds;
 mod downloads;
@@ -73,6 +73,12 @@ pub use analytics::{
     Refusal as AnalyticsRefusal, SAYS_OFF, SETTINGS, State as ArchiveState,
     answer_of as analytics_answer_of, key, note, pending, pending_at, pending_dir, pending_name,
     read_json, read_note, read_state, state_path, write_state,
+};
+/// Whether a factory's key of the adapter's app is the host's, and which file
+/// its release reads.
+pub use app_key::{
+    Beside as AppKeyBeside, KEY_NAMED_SH, KEY_SUM_SH, KEYS_PLAIN_SH, TOKENS_GONE_SH,
+    beside as app_key_beside, read_at as app_key_read_at,
 };
 pub use archive::{
     COPY_BOUND, CURSOR, CYCLES, Cursor, EXPORT_BOUND, FIRST_CURSOR, HISTORY_BOUND,

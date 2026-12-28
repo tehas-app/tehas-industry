@@ -191,6 +191,30 @@ pub(crate) fn stop_by_hand(name: &str) -> String {
     format!("sudo incus stop {name}")
 }
 
+/// Where a factory keeps its state, in the `home` of its user.
+pub(crate) fn state_folder(home: &str) -> String {
+    format!("{home}/tehas/state")
+}
+
+/// The folders in `~/tehas/state` where a factory keeps the tokens it made with
+/// its key, under the names of 2.1 and those of 2.2 and later. The logins that
+/// people gave are in others (`github-logins`, `adapter-logins`).
+pub(crate) const TOKEN_FOLDERS: [&str; 13] = [
+    "github",
+    "github-cycle",
+    "github-session",
+    "github-access",
+    "github-release",
+    "adapter-cycle",
+    "adapter-session",
+    "adapter-lend",
+    "adapter-access",
+    "adapter-read",
+    "adapter-release",
+    "git-read",
+    "git-push",
+];
+
 /// The installed command itself, in the factory user's `home`.
 pub(crate) fn installed_tehas(home: &str) -> String {
     format!("{home}/tehas/bin/tehas")

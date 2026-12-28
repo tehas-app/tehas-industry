@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::create::{
     APP_KEYS, Machine, Runner, Step, as_user, instance_on_machine, takes_adapter_app_id,
 };
+use crate::incus::factory::{TOKEN_FOLDERS, state_folder};
 use crate::machines::{Ended, Ids, Run, Secret};
 
 /// The settings that name a key file of the factory's own choice, the one of
@@ -241,25 +242,6 @@ pub(crate) fn look<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<(
     ask("look at the factory's tokens", &cmd, &tokens_mean)
 }
 
-/// The folders in `~/tehas/state` where a factory keeps the tokens it made with
-/// its key, under the names of 2.1 and those of 2.2 and later. The logins that
-/// people gave are in others (`github-logins`, `adapter-logins`).
-const TOKEN_FOLDERS: [&str; 13] = [
-    "github",
-    "github-cycle",
-    "github-session",
-    "github-access",
-    "github-release",
-    "adapter-cycle",
-    "adapter-session",
-    "adapter-lend",
-    "adapter-access",
-    "adapter-read",
-    "adapter-release",
-    "git-read",
-    "git-push",
-];
-
 /// How many seconds the lock of one folder is waited for: a mint waits half as
 /// long for it itself.
 const LOCK_WAIT: &str = "60";
@@ -286,7 +268,7 @@ pub const TOKENS_GONE_SH: &str = "do=$1 wait=$2 at=$3; shift 3; \
     done";
 
 fn tokens_args(m: &Machine<'_>, act: &str) -> Vec<String> {
-    let state = format!("{}/tehas/state", m.home());
+    let state = state_folder(&m.home());
     let mut args = vec![act.to_owned(), LOCK_WAIT.to_owned(), state];
     args.extend(TOKEN_FOLDERS.map(str::to_owned));
     args
