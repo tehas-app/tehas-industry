@@ -21,7 +21,7 @@ use serde_json::Value;
 
 mod prompt;
 
-pub use prompt::{Prompt, Reply};
+pub use prompt::{NoReply, Prompt, Reply};
 
 /// How long a question waits unless the caller sets its own bound.
 pub const TIMEOUT: Duration = Duration::from_secs(120);
@@ -35,19 +35,6 @@ pub struct Gateway {
     model: String,
     timeout: Duration,
     answer_max: usize,
-}
-
-/// Why a request got no answer to read.
-#[derive(Debug)]
-enum Error {
-    /// The key cannot be a header value.
-    Key,
-    /// The request could not be made or sent. The words are hyper's.
-    Send(String),
-    /// The gateway answered with this status.
-    Status(u16),
-    /// No answer within the bound.
-    Timeout,
 }
 
 impl Gateway {
@@ -84,9 +71,9 @@ impl Gateway {
     /// `body` posted to the pool. A 200's body, or `None` when it was too
     /// long or broke off: the model ran, and what to make of that is the
     /// caller's.
-    async fn post(&self, body: &Value) -> Result<Option<Bytes>, Error> {
+    async fn post(&self, body: &Value) -> Result<Option<Bytes>, NoReply> {
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.key.expose()))
-            .map_err(|_| Error::Key)?;
+            .map_err(|_| NoReply::Key)?;
         auth.set_sensitive(true);
         let req = Request::builder()
             .method(Method::POST)
@@ -94,16 +81,17 @@ impl Gateway {
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, auth)
             .body(Full::new(Bytes::from(body.to_string())))
-            .map_err(|e| Error::Send(e.to_string()))?;
+            .map_err(|e| NoReply::Unreached(e.to_string()))?;
         tokio::time::timeout(self.timeout, async {
             let res = self
                 .client
                 .request(req)
                 .await
-                .map_err(|e| Error::Send(e.to_string()))?;
+                .map_err(|e| NoReply::Unreached(e.to_string()))?;
             let status = res.status().as_u16();
             if status != 200 {
-                return Err(Error::Status(status));
+                let model = self.model.clone();
+                return Err(NoReply::Refused { status, model });
             }
             let bytes = Limited::new(res.into_body(), self.answer_max)
                 .collect()
@@ -111,6 +99,9 @@ impl Gateway {
             Ok(bytes.ok().map(|b| b.to_bytes()))
         })
         .await
-        .map_err(|_| Error::Timeout)?
+        .map_err(|_| NoReply::TimedOut {
+            model: self.model.clone(),
+            after: self.timeout,
+        })?
     }
 }

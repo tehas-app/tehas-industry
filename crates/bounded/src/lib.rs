@@ -362,7 +362,24 @@ pub fn run_while(
     out: Out,
 ) -> Result<Ran, Fail> {
     let grouped = kill == Kill::Group && !on_a_terminal();
-    run_grouped(name, command, input, (bound, left), kill, out, grouped)
+    let limit = Limit::Whole(bound, left);
+    run_grouped(name, command, input, limit, kill, out, grouped)
+}
+
+/// [`run`] with [`Out::Capture`] of `cap` bytes for a program that may take
+/// as long as it likes while it prints: it is ended once nothing has come from
+/// it, on either end, for `silence`. [`Fail`] keeps all that came before, and
+/// [`Fail::timed_out`] tells the silence from the other failures.
+pub fn run_until_silent(
+    name: &str,
+    command: &mut Command,
+    silence: Duration,
+    kill: Kill,
+    cap: usize,
+) -> Result<Ran, Fail> {
+    let grouped = kill == Kill::Group && !on_a_terminal();
+    let limit = Limit::Silence(silence);
+    run_grouped(name, command, None, limit, kill, Out::Capture(cap), grouped)
 }
 
 /// The run behind [`run`], with the tty question answered instead of
@@ -382,7 +399,31 @@ pub fn run_with_group(
     out: Out,
     grouped: bool,
 ) -> Result<Ran, Fail> {
-    run_grouped(name, command, input, (bound, &|| None), kill, out, grouped)
+    let limit = Limit::Whole(bound, &|| None);
+    run_grouped(name, command, input, limit, kill, out, grouped)
+}
+
+/// What bounds a run.
+enum Limit<'a> {
+    /// The whole of it, and what may end it sooner ([`run_while`]).
+    Whole(Duration, &'a dyn Fn() -> Option<Duration>),
+    /// The time it may print nothing ([`run_until_silent`]).
+    Silence(Duration),
+}
+
+/// A pipe that keeps when something last came on it.
+struct Heard<R>(R, Arc<Mutex<Instant>>);
+
+impl<R: Read> Read for Heard<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if n > 0
+            && let Ok(mut at) = self.1.lock()
+        {
+            *at = Instant::now();
+        }
+        Ok(n)
+    }
 }
 
 /// When a run is ended: at its bound, or sooner when `left` says so meanwhile.
@@ -393,6 +434,8 @@ struct End<'a> {
     sooner: Cell<Duration>,
     left: &'a dyn Fn() -> Option<Duration>,
     asked: Cell<Option<Instant>>,
+    /// When something last came, for a run whose silence is bounded.
+    heard: Option<Arc<Mutex<Instant>>>,
 }
 
 impl End<'_> {
@@ -400,6 +443,10 @@ impl End<'_> {
     const ASK: Duration = Duration::from_secs(1);
 
     fn at(&self) -> Instant {
+        if let Some(heard) = &self.heard {
+            let heard = heard.lock().map_or(self.began, |at| *at);
+            return heard + self.bound;
+        }
         let asked = self.asked.get();
         if asked.is_none_or(|at| at.elapsed() >= End::ASK) {
             self.asked.set(Some(Instant::now()));
@@ -427,17 +474,24 @@ fn run_grouped(
     name: &str,
     command: &mut Command,
     input: Option<&[u8]>,
-    (bound, left): (Duration, &dyn Fn() -> Option<Duration>),
+    limit: Limit<'_>,
     kill: Kill,
     out: Out,
     grouped: bool,
 ) -> Result<Ran, Fail> {
+    let began = Instant::now();
+    let last = Arc::new(Mutex::new(began));
+    let (bound, left, heard) = match limit {
+        Limit::Whole(bound, left) => (bound, left, None),
+        Limit::Silence(silence) => (silence, &(|| None) as _, Some(Arc::clone(&last))),
+    };
     let end = End {
-        began: Instant::now(),
+        began,
         bound,
         sooner: Cell::new(bound),
         left,
         asked: Cell::new(None),
+        heard,
     };
     let until = || end.at();
     command.stdin(if input.is_some() {
@@ -470,8 +524,16 @@ fn run_grouped(
     let past_cap = Arc::new(AtomicBool::new(false));
     let mut captured = match out {
         Out::Capture(cap) => Some((
-            reader(child.stdout.take(), cap, Arc::clone(&past_cap)),
-            reader(child.stderr.take(), cap, Arc::clone(&past_cap)),
+            reader(
+                child.stdout.take().map(|p| Heard(p, Arc::clone(&last))),
+                cap,
+                Arc::clone(&past_cap),
+            ),
+            reader(
+                child.stderr.take().map(|p| Heard(p, Arc::clone(&last))),
+                cap,
+                Arc::clone(&past_cap),
+            ),
         )),
         Out::Stream | Out::LastLine => None,
     };
@@ -521,6 +583,12 @@ fn run_grouped(
                 }
                 let _ = child.kill();
                 let _ = child.wait();
+                // What it had printed is on our output before the caller
+                // says that it was ended.
+                let grace = Instant::now() + READER_GRACE;
+                for lines in &mut shown {
+                    let _ = finished_by(lines, || grace);
+                }
                 let (stdout, stderr, last_line) =
                     kept(&mut captured, &mut last_line, Instant::now() + READER_GRACE);
                 return Err(Fail {

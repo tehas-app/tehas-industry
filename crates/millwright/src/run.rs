@@ -294,7 +294,23 @@ fn input(
 pub trait HostStart {
     /// Approve `issue` of factory `project` from the host. An error is
     /// anything but a recorded approval.
-    fn start(&self, project: &str, issue: u64) -> impl Future<Output = Result<(), String>>;
+    fn start(&self, project: &str, issue: u64) -> impl Future<Output = Result<(), NotStarted>>;
+}
+
+/// Why a host start is not one the run counts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotStarted {
+    /// The factory said no: nothing was recorded.
+    Refused(String),
+    /// No answer that says either way: the approval may be recorded.
+    Unknown(String),
+}
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (NotStarted::Refused(why) | NotStarted::Unknown(why)) = self;
+        f.write_str(why)
+    }
 }
 
 /// What a run did for one factory, for the log.
@@ -459,7 +475,7 @@ pub async fn run(
             PROMPT.replace("@MAX@", &check::APPLY_MAX.to_string()),
             serde_json::to_string_pretty(&given).expect("JSON")
         );
-        let answer = model.ask_text(&ask).await?.text;
+        let answer = model.ask_text(&ask).await.map_err(|e| e.to_string())?.text;
         let object = object(&answer).ok_or("the model's answer holds no JSON object")?;
         let facts: Vec<Facts> = for_model.iter().map(|(_, x)| x.clone()).collect();
         // An index that does not answer is not one that holds nothing: read
@@ -532,7 +548,10 @@ pub async fn run(
         .map_err(|o| site::failed(&format!("{what}: the decision"), &o))?;
         let escalated = now.ticket.digest.marks.contains(&facts::LEFT_TO_PERSON);
         match d.action {
-            Action::Retry => host.start(&f.project, d.issue).await?,
+            Action::Retry => {
+                let started = host.start(&f.project, d.issue).await;
+                started.map_err(|e| e.to_string())?;
+            }
             Action::Person | Action::Ask => {
                 let on = key.clone();
                 // The mark's label is made, or brought to tehas's colour and

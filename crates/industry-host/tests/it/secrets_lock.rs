@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use industry_host::creds;
 use industry_host::settings_phase_run as init;
-use industry_host::{HostRunner, Needs, Never, Prompt};
+use industry_host::{HostRunner, Needs, Never, NoAnswer, Prompt};
 use provision::create::Runner;
 use provision::layout::Layout;
 use provision::{MachineHost, Machines, Output, Presence, Service, Target};
@@ -653,21 +653,21 @@ struct Asked<'a> {
 }
 
 impl Prompt for Asked<'_> {
-    fn line(&mut self, question: &str, default: Option<&str>) -> Result<String, String> {
+    fn line(&mut self, question: &str, default: Option<&str>) -> Result<String, NoAnswer> {
         if self.at.is_empty() {
             (self.then)();
         }
         self.person.line(question, default)
     }
 
-    fn hidden(&mut self, question: &str) -> Result<String, String> {
+    fn hidden(&mut self, question: &str) -> Result<String, NoAnswer> {
         if question == self.at {
             (self.then)();
         }
         self.person.hidden(question)
     }
 
-    fn wait(&mut self, message: &str) -> Result<(), String> {
+    fn wait(&mut self, message: &str) -> Result<(), NoAnswer> {
         self.person.wait(message)
     }
 }

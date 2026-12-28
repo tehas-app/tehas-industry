@@ -3,6 +3,7 @@
 //! answer from. The index is this crate's ([`crate::tickets`]), so its
 //! tables are read here and nowhere else.
 
+use crate::NotRead;
 use crate::records;
 
 /// The one SQL statement of the decisions: the comments of `projects` that
@@ -136,7 +137,7 @@ trait PrepareAndMap {
         sql: &str,
         args: Arguments<'_>,
         map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<Vec<T>, String>;
+    ) -> Result<Vec<T>, NotRead>;
 }
 
 impl PrepareAndMap for rusqlite::Connection {
@@ -145,16 +146,31 @@ impl PrepareAndMap for rusqlite::Connection {
         sql: &str,
         args: Arguments<'_>,
         map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<Vec<T>, String> {
-        let mut stmt = self.prepare(sql).map_err(|e| format!("{sql}: {e}"))?;
+    ) -> Result<Vec<T>, NotRead> {
+        let mut stmt = self
+            .prepare(sql)
+            .map_err(|e| NotRead::NoAnswer(format!("{sql}: {e}")))?;
         // rusqlite takes each argument as a reference to what implements
         // `ToSql`, which for a text argument is the `&str` it holds.
         let bound = args.as_params();
         let rows = stmt
             .query_map(bound.as_slice(), map)
-            .map_err(|e| format!("{sql}: {e}"))?;
+            .map_err(|e| NotRead::NoAnswer(format!("{sql}: {e}")))?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
+            .map_err(|e| unread_row(&e))
+    }
+}
+
+/// The failure `e` of a row: one whose fields are not what they are to be is
+/// an answer that does not read, any other is the index not answering.
+fn unread_row(e: &rusqlite::Error) -> NotRead {
+    use rusqlite::Error;
+    let why = e.to_string();
+    match e {
+        Error::FromSqlConversionFailure(..)
+        | Error::IntegralValueOutOfRange(..)
+        | Error::InvalidColumnType(..) => NotRead::Malformed(why),
+        _ => NotRead::NoAnswer(why),
     }
 }
 
@@ -199,7 +215,7 @@ impl Store {
 
     /// Whether millwright's last sync of `project` left more of its history
     /// to read (the index's `more` cursor).
-    pub fn catching_up(&self, project: &str) -> Result<bool, String> {
+    pub fn catching_up(&self, project: &str) -> Result<bool, NotRead> {
         let rows = self.db.prepare_and_map(
             "SELECT since FROM cursors WHERE project = ?1 AND what = 'more'",
             Arguments::new().text(project),
@@ -209,7 +225,7 @@ impl Store {
     }
 
     /// Whether the index holds the ticket `issue` of `project`.
-    fn holds(&self, project: &str, issue: u64) -> Result<bool, String> {
+    fn holds(&self, project: &str, issue: u64) -> Result<bool, NotRead> {
         let issue = stored(issue, "number", format_args!("ticket {project}#{issue}"))?;
         let n: i64 = self
             .db
@@ -218,7 +234,7 @@ impl Store {
                 rusqlite::params![project, issue],
                 |r| r.get(0),
             )
-            .map_err(|e| format!("tickets: {e}"))?;
+            .map_err(|e| NotRead::NoAnswer(format!("tickets: {e}")))?;
         Ok(n > 0)
     }
 
@@ -234,7 +250,7 @@ impl Store {
         after: &str,
         bot: &str,
         me: &str,
-    ) -> Result<Vec<Option<String>>, String> {
+    ) -> Result<Vec<Option<String>>, NotRead> {
         // The factory's bot is millwright's App, `ours`, or an App of its
         // own: a Bot account of the id millwright's last run read for it by
         // its login (the index's `bot-id`), never its login. With no id
@@ -266,7 +282,7 @@ impl Store {
 
     /// The id of the factory's own App's bot account, as millwright's last
     /// run read it; None where none was read.
-    fn bot_id(&self, project: &str) -> Result<Option<String>, String> {
+    fn bot_id(&self, project: &str) -> Result<Option<String>, NotRead> {
         let rows = self.db.prepare_and_map(
             "SELECT since FROM cursors WHERE project = ?1 AND what = 'bot-id'",
             Arguments::new().text(project),
@@ -277,7 +293,7 @@ impl Store {
 
     /// The comments of `project`s `issue`, oldest first, at most
     /// [`records::COMMENTS_MAX`], each with its marker line taken off.
-    fn comments(&self, project: &str, issue: u64) -> Result<Vec<records::Said>, String> {
+    fn comments(&self, project: &str, issue: u64) -> Result<Vec<records::Said>, NotRead> {
         let limit = records::COMMENTS_MAX as i64;
         let name = format!("ticket {project}#{issue}");
         let issue = stored(issue, "number", &name)?;
@@ -321,7 +337,7 @@ impl records::Records for Store {
         me: &str,
         bot: &str,
         limit: u64,
-    ) -> Result<Vec<records::Decision>, String> {
+    ) -> Result<Vec<records::Decision>, NotRead> {
         let projects = bounded(projects)?;
         // Read the rows whole before anything else is prepared: rusqlite lets
         // one statement read at a time on a connection, and a decision's
@@ -420,7 +436,7 @@ impl records::Records for Store {
         projects: &[String],
         label: &str,
         limit: u64,
-    ) -> Result<Vec<records::Left>, String> {
+    ) -> Result<Vec<records::Left>, NotRead> {
         let projects = bounded(projects)?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = self.db.prepare_and_map(
@@ -506,26 +522,33 @@ impl records::Records for Store {
 // by field and row instead of a bare number from rusqlite (rule 2).
 
 /// `n`, the `field` of `row`, as SQLite keeps it.
-fn stored(n: u64, field: &str, row: impl std::fmt::Display) -> Result<i64, String> {
-    i64::try_from(n).map_err(|_| format!("tickets: {field} {n} of {row} is too large to keep"))
+fn stored(n: u64, field: &str, row: impl std::fmt::Display) -> Result<i64, NotRead> {
+    i64::try_from(n).map_err(|_| {
+        NotRead::NotAsked(format!(
+            "tickets: {field} {n} of {row} is too large to keep"
+        ))
+    })
 }
 
 /// `n`, the `field` of `row` as SQLite kept it, as the records' number.
-fn unsigned(n: i64, field: &str, row: impl std::fmt::Display) -> Result<u64, String> {
-    u64::try_from(n).map_err(|_| format!("tickets: {field} {n} of {row} is below zero"))
+fn unsigned(n: i64, field: &str, row: impl std::fmt::Display) -> Result<u64, NotRead> {
+    u64::try_from(n)
+        .map_err(|_| NotRead::Malformed(format!("tickets: {field} {n} of {row} is below zero")))
 }
 
 /// The projects a statement is given, refused when there are none or more
 /// than one statement can name.
-fn bounded(projects: &[String]) -> Result<Vec<String>, String> {
+fn bounded(projects: &[String]) -> Result<Vec<String>, NotRead> {
     if projects.is_empty() {
-        return Err("no factory is allowed to millwright".into());
+        return Err(NotRead::NotAsked(
+            "no factory is allowed to millwright".to_owned(),
+        ));
     }
     if projects.len() > PROJECTS_MAX {
-        return Err(format!(
+        return Err(NotRead::NotAsked(format!(
             "{} factories is more than {PROJECTS_MAX}",
             projects.len()
-        ));
+        )));
     }
     Ok(projects.to_vec())
 }

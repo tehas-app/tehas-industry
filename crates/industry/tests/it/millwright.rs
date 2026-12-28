@@ -245,20 +245,33 @@ fn a_start_needs_host_start_in_the_factory_s_api() {
 #[test]
 fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
     use industry::millwright::started;
+    use millwright::NotStarted::{Refused, Unknown};
 
     let ok = r#"{"api": 1, "issue": 7, "approval": {"at": "2026-11-14T10:00:00Z", "by": "host", "how": "host", "body_sha256": "a", "title_sha256": "b"}, "cleared": false}"#;
     assert_eq!(started(answered(0, ok, ""), 7), Ok(()));
 
     let e = started(answered(0, ok, ""), 8).unwrap_err();
-    assert!(e.contains("no host approval of #8"), "{e}");
+    assert!(e.to_string().contains("no host approval of #8"), "{e}");
+    assert!(matches!(e, Unknown(_)), "{e:?}");
     let e = started(answered(1, "", "#7 is closed"), 7).unwrap_err();
-    assert_eq!(e, "tehas start 7: refused: it said \"#7 is closed\"");
+    assert_eq!(
+        e,
+        Refused("tehas start 7: refused: it said \"#7 is closed\"".into())
+    );
     let e = started(answered(78, "", "TEHAS_REPO unset"), 7).unwrap_err();
-    assert_eq!(e, "tehas start 7: exit 78: it said \"TEHAS_REPO unset\"");
+    assert_eq!(
+        e,
+        Refused("tehas start 7: exit 78: it said \"TEHAS_REPO unset\"".into())
+    );
     let e = started(answered(0, "approved #7", ""), 7).unwrap_err();
-    assert!(e.starts_with("tehas start 7: "), "{e}");
+    assert!(e.to_string().starts_with("tehas start 7: "), "{e}");
+    assert!(matches!(e, Unknown(_)), "{e:?}");
     let e = started(Err(io::Error::other("incus: gone")), 7).unwrap_err();
-    assert_eq!(e, "tehas start 7: incus: gone");
+    assert_eq!(e, Unknown("tehas start 7: incus: gone".into()));
+    // A command that a signal ended may have recorded it before.
+    let mut ended = answered(0, "", "").unwrap();
+    ended.status = None;
+    assert!(matches!(started(Ok(ended), 7), Err(Unknown(_))));
 }
 
 /// `tehas start` reads the issue with `gh`, which in a factory is the shim
