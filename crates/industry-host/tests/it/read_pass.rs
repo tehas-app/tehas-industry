@@ -85,22 +85,48 @@ fn init_starts_the_pass_where_a_factory_is_read_over_https() {
     }
 }
 
-/// What an upgrade and each pull run writes the units again and starts neither.
+/// What an upgrade and each pull run: it writes the units again, and starts the
+/// timer that is off while a factory is read over HTTPS, as after a way back that took
+/// it out and failed. On any other host it starts nothing.
 #[test]
-fn the_units_are_written_and_not_started_by_a_pull() {
+fn a_pull_writes_the_units_and_starts_the_pass_that_is_needed() {
+    for https in [true, false] {
+        let (_r, l, h) = ready();
+        std::fs::create_dir_all(l.read_lock().parent().unwrap()).unwrap();
+        provision::layout::save(&l, &answers()).unwrap();
+        h.answer("sh -c systemctl is-enabled", 1, "");
+        if https {
+            to_https(&l);
+        }
+        assert!(units_only(&h, &l, None, &mut quiet()).unwrap());
+        assert_eq!(started(&h), [https, false]);
+        let calls = h.calls.borrow().clone();
+        let at = |what: &str| calls.iter().position(|c| c.contains(what));
+        assert!(at("daemon-reload").is_some());
+        assert!(
+            !https || at("daemon-reload") < at("enable --now"),
+            "{calls:#?}"
+        );
+
+        let service = l.units().join(READ_PASS[1]);
+        let text = std::fs::read_to_string(&service).unwrap();
+        assert!(text.contains("/industry read pass\n"), "{text}");
+        std::fs::write(&service, "[Unit]\n").unwrap();
+        assert!(units_only(&h, &l, None, &mut quiet()).unwrap());
+        assert_eq!(std::fs::read_to_string(&service).unwrap(), text);
+    }
+}
+
+/// The first of this release's programs that an upgrade from 2.3 runs gives each
+/// factory of the settings its first record, by which it is read as before.
+#[test]
+fn an_upgrade_gives_each_factory_its_first_record() {
     let (_r, l, h) = ready();
     std::fs::create_dir_all(l.read_lock().parent().unwrap()).unwrap();
     provision::layout::save(&l, &answers()).unwrap();
-    to_https(&l);
-    assert!(units_only(&h, &l, None, &mut quiet()).unwrap());
-    let service = l.units().join(READ_PASS[1]);
-    let text = std::fs::read_to_string(&service).unwrap();
-    assert!(text.contains("/industry read pass\n"), "{text}");
-    std::fs::write(&service, "[Unit]\n").unwrap();
-    assert!(units_only(&h, &l, None, &mut quiet()).unwrap());
-    assert_eq!(std::fs::read_to_string(&service).unwrap(), text);
-    assert!(h.ran("systemctl daemon-reload"));
-    assert_eq!(started(&h), [false, false]);
+    units_only(&h, &l, None, &mut quiet()).unwrap();
+    let record = Record::read(&l.read_records(), NAME, Utc::now()).unwrap();
+    assert_eq!(*record.road(), factory_read::Road::Mcp);
 }
 
 /// The check that `init` and `upgrade` end with asks for the timer and not for the
