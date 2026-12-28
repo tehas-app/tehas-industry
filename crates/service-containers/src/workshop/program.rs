@@ -19,7 +19,7 @@ use super::{
 };
 use crate::machine::{self, Built, root, step, unless};
 use provision::create::{Runner, Step, run_steps};
-use provision::{Ended, Machines, STEP_BOUND, Target};
+use provision::{Ended, Fault, Machines, STEP_BOUND, Target};
 use settings::bridge::ANNEXES_PORT;
 
 /// Who answers people at `[workshop] listen`.
@@ -609,9 +609,16 @@ pub enum NobodyAnswers {
 }
 
 /// Why nobody answers people now, where `by` has their address, on `port`. None
-/// where somebody does, where there is no container that runs, or where nobody
-/// can tell. The program is asked only where the workshop is handed its sockets.
+/// where somebody does, or where nobody can tell. A container that is stopped or
+/// not there answers none of the questions: `workshop create` starts or makes it.
 pub fn nobody_answers<R: Runner>(r: &R, by: ServedBy, port: u16) -> Option<NobodyAnswers> {
+    container_says(r, by, port)
+        .or_else(|| container_is_down(r).then_some(NobodyAnswers::CreateStarts))
+}
+
+/// [`nobody_answers`], as far as the container says it. The program is asked only
+/// where the workshop is handed its sockets.
+fn container_says<R: Runner>(r: &R, by: ServedBy, port: u16) -> Option<NobodyAnswers> {
     let ask = |args: &[&str]| {
         let ask = root(args).ok()?;
         r.machines().exec(&Target::Service(ON), &ask).ok()
@@ -794,6 +801,15 @@ pub fn program_out() -> Built<Vec<Step>> {
     Ok(steps)
 }
 
+/// What [`program_out`] did, written to the disk.
+pub fn out_to_the_disk() -> Built<Step> {
+    machine::in_root(
+        "write that to the container's disk",
+        ON,
+        &["sync", "-f", UNITS],
+    )
+}
+
 /// Says the holds that stand in the memory of each of `factories`, before a
 /// way back to a release that reads the memory of before: it knows none that
 /// was set since. One that does not read is said and stops nothing.
@@ -954,15 +970,15 @@ fn leads_to_the_port(l: &provision::layout::Layout) -> bool {
 
 /// Whether Caddy sends the annexes and the senders to [`ANNEXES_PORT`] while the
 /// workshop is not handed it, so that nobody hears them there: `workshop create`
-/// writes Caddy's names first, and ended before the workshop's start. False where
-/// the container cannot be asked.
+/// writes Caddy's names first, and ended before the workshop's start. Nobody does
+/// in a container that is down either. False where it cannot be asked.
 pub fn annexes_unheard<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool {
     leads_to_the_port(l)
-        && root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")]).is_ok_and(|ask| {
+        && (root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")]).is_ok_and(|ask| {
             r.machines()
                 .exec(&Target::Service(ON), &ask)
                 .is_ok_and(|out| !out.ended.ok())
-        })
+        }) || container_is_down(r))
 }
 
 /// Whether the workshop has its sockets while Caddy's names on this host do not
@@ -971,6 +987,17 @@ pub fn annexes_unheard<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool 
 /// and where the container cannot be asked.
 pub fn annexes_led_past<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool {
     super::names_of_init(l).is_some() && !leads_to_the_port(l) && is_handed(r) == Ok(true)
+}
+
+/// Whether a command in the workshop's container is refused since the container is
+/// not running or not there, so that nothing in it can say that the workshop does
+/// not run ([`workshop_is_down`]). It is for what a person is told. False where
+/// there is no answer.
+pub fn container_is_down<R: Runner>(r: &R) -> bool {
+    root(&["true"]).is_ok_and(|ask| {
+        let ran = r.machines().exec(&Target::Service(ON), &ask);
+        matches!(ran, Err(Fault::NotRunning(_) | Fault::NotFound(_)))
+    })
 }
 
 /// Whether the workshop's container says that the workshop does not run.

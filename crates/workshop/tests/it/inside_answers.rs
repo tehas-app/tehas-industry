@@ -824,6 +824,11 @@ async fn of_the_relay(book: &mut Book) {
     let person = r.w.person.clone().unwrap();
     let handle = &*inside_relay::open(&r, &person);
     let on = &r.w.socket;
+    // This workshop serves the views of an annex, which `hello` names a site of.
+    let word = redact::Secret::new("5ec2e7");
+    r.w.app.behind([192, 0, 2, 1].into(), word);
+    let state = "good, behind the people's proxy and with an annex's view";
+    note(book, "1 hello", state, get("/v1/hello"), on).await;
     let to = |path: &str| get(format!("/v1/relay/{path}")).with("x-industry-factory", FACTORY);
     let reload = "HTTP/1.1 409 X\r\nx-industry-relay: reload\r\nconnection: close\r\n\r\n";
     for (state, does) in [

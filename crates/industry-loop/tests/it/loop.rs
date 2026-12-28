@@ -3219,6 +3219,9 @@ async fn the_loop_replaces_every_limit_of_its_own() {
         "industry: the pool is full",
         "industry: token budget spent",
         "industry: the host's disk is over its hold line",
+        "industry: the host's disk guard has not reported for over five minutes, see systemctl \
+         status industry-disk.timer",
+        "industry: how full the host's disk is could not be read",
     ] {
         let own = by_a_person(0, T + 3600, Some(reason));
         let fake = Fake::default().with("a", with_room(1, &own));
@@ -5789,6 +5792,104 @@ async fn a_stale_hold_holds_every_factory() {
         ),
         "{log:?}"
     );
+    let calls = fake.take();
+    let want = "acme-web: limit set --cycles 0 --plan off --for 90 --reason industry: the host's \
+                disk guard has not reported for over five minutes, see systemctl status \
+                industry-disk.timer";
+    assert_eq!(limits(&calls), [want], "{calls:?}");
+}
+
+/// A disk that could not be read, or a finding that does not read, is told as
+/// that: nobody knows that the disk is over its line.
+#[tokio::test]
+async fn a_hold_for_a_disk_that_is_not_read_does_not_say_that_it_is_full() {
+    let d = dir();
+    let state = d.join("loop");
+    let fake = Fake::default().with("acme-web", machine());
+    let s = settings(4, &[("acme-web", Priority::Normal)]);
+    let mut unread = guard_read(T - 30, 50, true);
+    unread.fs = None;
+    let mut m = Memory::default();
+    tick(&fake, &s, Some(beside(&state, unread)), &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    let want = "acme-web: limit set --cycles 0 --plan off --for 90 --reason industry: how full \
+                the host's disk is could not be read";
+    assert_eq!(limits(&calls), [want], "{calls:?}");
+}
+
+/// The lines of the disk in one turn after another, each with its hold.
+async fn disk_lines<const N: usize>(holds: [disk::Hold; N]) -> [Vec<String>; N] {
+    let d = dir();
+    let state = d.join("loop");
+    let fake = Fake::default().with("acme-web", machine());
+    let s = settings(4, &[("acme-web", Priority::Normal)]);
+    let mut m = Memory::default();
+    let mut said = [const { Vec::new() }; N];
+    for ((hold, said), at) in holds.into_iter().zip(&mut said).zip((T..).step_by(30)) {
+        let on = Some(beside(&state, hold));
+        *said = tick(&fake, &s, on, &UsageDb, &mut m, at).await;
+        said.retain(|l| l.starts_with("disk:"));
+    }
+    said
+}
+
+/// The hold of a guard that last read the disk over its line `age` seconds ago.
+fn silent_for(age: i64) -> disk::Hold {
+    let mut hold = guard_read(T - age, 86, true);
+    hold.stale = true;
+    hold.why = format!("as the disk guard last read it {age} s ago");
+    hold
+}
+
+/// A hold that goes on for another reason says the new one, with no word that
+/// it began or ended.
+#[tokio::test]
+async fn a_disk_hold_that_changes_its_reason_says_the_new_one() {
+    let mut unread = guard_read(T + 60, 86, true);
+    unread.fs = None;
+    unread.why = "the disk guard could not read the pool's disk".to_owned();
+    let [_, silent, unread, full] = disk_lines([
+        guard_read(T, 86, true),
+        silent_for(330),
+        unread,
+        guard_read(T + 90, 86, true),
+    ])
+    .await;
+    let now = "disk: hold goes on for another reason:";
+    assert_eq!(
+        silent,
+        [format!("{now} as the disk guard last read it 330 s ago")]
+    );
+    assert_eq!(
+        unread,
+        [format!(
+            "{now} the disk guard could not read the pool's disk"
+        )]
+    );
+    assert_eq!(
+        full,
+        [format!(
+            "{now} the pool's disk is 86% in use, over the hold line"
+        )]
+    );
+}
+
+/// A reason that stands is said once, though its words tell a new age or fill
+/// at each turn.
+#[tokio::test]
+async fn a_disk_hold_whose_reason_stands_is_said_once() {
+    let [full, fuller, silent, longer, longest] = disk_lines([
+        guard_read(T, 86, true),
+        guard_read(T + 30, 87, true),
+        silent_for(330),
+        silent_for(360),
+        silent_for(390),
+    ])
+    .await;
+    assert_eq!((full.len(), silent.len()), (1, 1), "{full:?} {silent:?}");
+    for said in [fuller, longer, longest] {
+        assert!(said.is_empty(), "{said:?}");
+    }
 }
 
 /// No finding at all, as before the guard's first turn, holds nothing.

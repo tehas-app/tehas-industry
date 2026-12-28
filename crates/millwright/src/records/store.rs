@@ -222,7 +222,8 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// The bot's parks on `issue` written after `after`, oldest first. The
+    /// The bot's parks on `issue` written after `after`, oldest first, each
+    /// with its sig, or none where the row holds none that reads. The
     /// bot is told by its kind and id, never its login: the
     /// same rows answer both whether the decision was parked and what its sig
     /// is, so one comment cannot say parked and another give the sig.
@@ -233,7 +234,7 @@ impl Store {
         after: &str,
         bot: &str,
         me: &str,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<Option<String>>, String> {
         // The factory's bot is millwright's App, `ours`, or an App of its
         // own: a Bot account of the id millwright's last run read for it by
         // its login (the index's `bot-id`), never its login. With no id
@@ -255,13 +256,11 @@ impl Store {
                 .text(after)
                 .with(&bot_is_me)
                 .with(&bot_id),
-            |r| r.get::<_, Option<String>>(0),
+            |r| r.get::<_, String>(0),
         )?;
         Ok(rows
             .into_iter()
-            // A row whose column holds no sig is not a park the record can
-            // answer for, whatever it was written as.
-            .filter_map(|sig| sig.filter(|s| records::is_sig(s)))
+            .map(|sig| Some(sig).filter(|s| records::is_sig(s)))
             .collect())
     }
 
@@ -399,7 +398,7 @@ impl records::Records for Store {
                 queue::ticket::resolution(pull, &state, reason.as_deref(), merged, &labels)
             });
             // The decision's own comment carries no sig: the park does.
-            let sig = parks.into_iter().next();
+            let sig = parks.into_iter().next().flatten();
             out.push(records::Decision {
                 sig,
                 project,

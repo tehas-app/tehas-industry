@@ -518,7 +518,7 @@ fn files_that_fail_with_an_answer_leave_the_other_group_to_go_back() {
         e.ends_with(&format!(
             "putting the previous files back failed too (put the previous files back: exit 1: not \
              back: the disk is full): what is not back of instance, env, instance-dir, \
-             github-app.pem is in {KEPT} on acme-web; the client's files are as they were before \
+             github-app.pem, adapter-app.pem is in {KEPT} on acme-web; the client's files are as they were before \
              the run{may}{ROOT_STANDS}. Next: {}, which shows what is kept \
              there: put it back or remove it, remove the place, and run the create again",
             look(&[KEPT])
@@ -540,7 +540,7 @@ fn files_that_are_back_are_told_with_the_timers_and_the_next_command() {
         e,
         format!(
             "tehas setup: exit 78: {REFUSED}; the previous files are back in place (instance, env, \
-             instance-dir, github-app.pem); the client's files are as they were before the \
+             instance-dir, github-app.pem, adapter-app.pem); the client's files are as they were before the \
              run{may}{ROOT_STANDS}. Next: sudo industry factory create \
              acme-web"
         )
@@ -592,6 +592,82 @@ fn alone(lock: &Path, script: &str, args: &[&Path]) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     c
+}
+
+/// Wherever an interrupt meets a create that moves a factory from its key onto
+/// the gateway, the factory has one of the two: its settings name the gateway
+/// and setup took them, or each previous file is back, both names of the key
+/// among them.
+#[test]
+fn a_cut_move_to_the_gateway_leaves_the_key_or_the_gateway() {
+    let d = Dirs::new();
+    let (mut back, mut through) = (0, 0);
+    for at in 1.. {
+        let (fake, s) = with_client_files(&d);
+        let before = fake.files_under(CONFIG);
+        fake.guest.lock().unwrap().cut = Some((at, true));
+        let done = run_create(&fake, &d, &s);
+        if fake.met.get().is_none() {
+            break;
+        }
+        let env = fake.files_under(CONFIG);
+        let env = env.iter().find(|(p, _)| p == LIVE_ENV).unwrap();
+        if env.1.contains("TEHAS_ADAPTER_UPSTREAM=") {
+            let setup = commands(&fake)
+                .iter()
+                .any(|r| command_line(r).contains(SETUP));
+            assert!(setup, "cut at {at}: {done:?}");
+            through += 1;
+        } else {
+            let now = fake.files_under(CONFIG);
+            assert_eq!(now, before, "cut at {at}: {done:?}");
+            back += 1;
+        }
+    }
+    assert!(back > 3 && through > 0, "{back} back, {through} through");
+}
+
+/// The real script takes away the names it is given and the copies whose names
+/// it knows the beginning of, and nothing beside them. A link goes itself: what
+/// it names stays, a file or a folder. Run again it finds nothing and is well.
+#[test]
+fn the_real_removal_takes_links_and_leaves_what_they_name() {
+    let home = testing::TestDir::new("keys-gone");
+    let config = home.join("tehas");
+    std::fs::create_dir_all(config.join("folder")).unwrap();
+    let stay = [
+        "env",
+        "own.pem",
+        "adapter-app.client-id",
+        "tehas-key.x",
+        "folder/key",
+    ];
+    let go = common::KEY_FILES;
+    for n in stay.iter().chain(&go) {
+        std::fs::write(config.join(n), "a key\n").unwrap();
+    }
+    for (link, to) in [
+        ("adapter-app.pem", "own.pem"),
+        (".tehas-key.0a1b2c", "folder"),
+    ] {
+        std::fs::remove_file(config.join(link)).unwrap();
+        std::os::unix::fs::symlink(config.join(to), config.join(link)).unwrap();
+    }
+    let mut args = vec![config.join(".tehas-key.")];
+    args.extend(go[..10].iter().map(|n| config.join(n)));
+    let args: Vec<&Path> = args.iter().map(PathBuf::as_path).collect();
+    for _ in 0..2 {
+        let out = alone(&home, provision::create::KEYS_GONE_SH, &args)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        for n in go {
+            assert!(config.join(n).symlink_metadata().is_err(), "{n} stands");
+        }
+        for n in stay {
+            assert_eq!(read(config.join(n)), "a key\n");
+        }
+    }
 }
 
 /// A home with the three files `names` kept aside and new ones in place.

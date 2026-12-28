@@ -50,17 +50,17 @@ use crate::annex_key;
 use crate::fence::{self, Fenced};
 use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
-pub use alone::{Alone, Keys, Renew, TURN, WAITS, alone, in_turn, lock_file};
+pub use alone::{Alone, Keys, Renew, TURN, WAITS, alone, create_did_not_end, in_turn, lock_file};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
 pub(crate) use program::served_now;
 pub use program::{
     AILS_SH, ANSWERS_SH, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers, PAST_PROXY_SH,
     PROGRAM, PROGRAM_USER, PastProxy, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH,
-    annexes_led_past, annexes_unheard, annexes_unreached, came_past_the_proxy, nobody_answers,
-    people_wait, program_down_command, program_down_sh, program_is_out_sh, program_out,
-    program_units, program_waits_sh, quoted, say_holds, sockets_not_open, switch_down_sh,
-    workshop_is_down,
+    annexes_led_past, annexes_unheard, annexes_unreached, came_past_the_proxy, container_is_down,
+    nobody_answers, out_to_the_disk, people_wait, program_down_command, program_down_sh,
+    program_is_out_sh, program_out, program_units, program_waits_sh, quoted, say_holds,
+    sockets_not_open, switch_down_sh, workshop_is_down,
 };
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
@@ -81,6 +81,7 @@ pub use copies::{
     Forgotten, Held, files_of, forget_copies, given, given_by_create, restart_command, spellings,
 };
 use copies::{Given, RELAY_UNIT, WORKSHOP_UNIT, cut, take_earlier};
+pub(crate) use mills::users;
 pub use mills::{Mill, PART_SH, chats_refused, chats_shut};
 
 /// The container, and the user that runs the workshop in it. The user keeps
@@ -2356,7 +2357,7 @@ pub fn create_served_by<R: Runner>(
         if on_the_way {
             also.push_str(&format!("\n{}", annex_key::ON_THE_WAY));
         }
-        if cleared.stopped && workshop_is_down(r) {
+        if cleared.stopped && (workshop_is_down(r) || container_is_down(r)) {
             also.push_str(
                 "\nthe workshop is stopped until a run of industry workshop create goes through",
             );
@@ -2544,7 +2545,7 @@ fn create_all<R: Runner>(
     let may_have_it = !on && program::is_there(r)?;
     // A run before this one may have ended between Caddy and the workshop.
     let turned = on && program::annexes_unheard(r, l);
-    let was_down = turned && workshop_is_down(r);
+    let was_down = turned && (workshop_is_down(r) || container_is_down(r));
     if turned {
         say(if was_down {
             program::TURNS
@@ -2698,6 +2699,14 @@ fn create_all<R: Runner>(
     {
         say("the workshop's network fence does not hold");
         applied = None;
+    }
+    if applied.as_deref() == Some(digest.as_str()) {
+        for factory in crate::chat_keys::copies_off(r, &mills, &tokens) {
+            say(&format!(
+                "the chat of {factory} does not have its factory's MCP key: all is applied again"
+            ));
+            applied = None;
+        }
     }
     // Not in the digest: the rest of that file is the container's own.
     let all: Vec<String> = names.into_iter().map(|(_, name)| name).collect();
@@ -3066,6 +3075,25 @@ fn asked_of_checkout<R: Runner>(r: &R, repo: &Path, words: &[&str]) -> Option<St
     let all = [&["-C", at.as_str()], words].concat();
     let line = provision::host_as_user(HOST_USER, &strings(&git_argv(&all)));
     asked(r, line.program, &line.args)
+}
+
+/// What leaves the record of a whole `workshop create` where there is none
+/// ([`create_did_not_end`]): a run of it, which leaves none while the
+/// container's settings checkout is at another commit than the host's. That run
+/// brings the container's forward, so the host's goes first.
+pub fn what_leaves_the_record<R: Runner>(r: &R, l: &Layout) -> String {
+    let head = git_argv(&["-C", CLONE, "rev-parse", "HEAD"]);
+    let has = as_user(HOME, &[], &head).ok();
+    let has = has.and_then(|ask| machine::asked(r, ON, &ask));
+    let hosts = asked_of_checkout(r, &l.settings(), &["rev-parse", "HEAD"]);
+    if has.is_some() && hosts.is_some() && has != hosts {
+        return "A run leaves none while the settings checkout in the workshop's container is at \
+                another commit than the host's. Push the commits that only one of them has, \
+                then, if none runs now: sudo systemctl start industry-pull && sudo industry \
+                workshop create"
+            .to_owned();
+    }
+    "If none runs now, this makes one: sudo industry workshop create".to_owned()
 }
 
 /// The settings repository's name, `owner/name`, as its own remote says:

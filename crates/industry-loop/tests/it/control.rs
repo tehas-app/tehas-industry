@@ -1,6 +1,6 @@
 //! A factory's status into the decision, and an allowance into a limit.
 
-use decision::{Allowance, Priority, Why};
+use decision::{Allowance, DiskHold, Priority, Why};
 use factory_api::Status;
 use industry_loop::control::{
     Answer, LIMIT_FOR, ReadFrom, Sent, Stands, limit_to_send, observe, stands, theirs,
@@ -196,7 +196,9 @@ fn every_reason_is_one_short_line_tehas_takes() {
         Why::Priority,
         Why::PoolFull,
         Why::BudgetSpent,
-        Why::DiskHeld,
+        Why::DiskHeld(DiskHold::Full),
+        Why::DiskHeld(DiskHold::Silent),
+        Why::DiskHeld(DiskHold::Unread),
     ] {
         let mut a = allowance(1, true);
         a.why = why;
@@ -210,7 +212,7 @@ fn every_reason_is_one_short_line_tehas_takes() {
 #[test]
 fn a_disk_hold_is_sent_as_a_limit_of_0_that_expires() {
     let mut a = allowance(0, false);
-    a.why = Why::DiskHeld;
+    a.why = Why::DiskHeld(DiskHold::Full);
     let args = crate::asked::limit_args(&limit_to_send(&a, None, 0).unwrap()).unwrap();
     assert_eq!(
         args,

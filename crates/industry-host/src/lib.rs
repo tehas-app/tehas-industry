@@ -37,6 +37,7 @@ mod release;
 mod settings_phase;
 mod settings_pull;
 mod skill_repos;
+mod units_mark;
 
 pub use adapter_app_setup::{
     Clock, Done as GithubDone, On, Options as GithubOptions, RealClock, Report as GithubReport,
@@ -106,6 +107,23 @@ pub trait HostRunner: Runner {
         Self: Sized,
     {
         None::<OnProject>
+    }
+
+    /// The runner for the machines of the Incus project `name`.
+    fn on_named_project(&self, name: &str) -> impl Runner + '_
+    where
+        Self: Sized,
+    {
+        OnProject::new(Some(name.to_owned()))
+    }
+
+    /// The runner for the machines of the project that the Incus client has
+    /// selected: it names none, as `workshop create` names none.
+    fn on_clients_project(&self) -> impl Runner + '_
+    where
+        Self: Sized,
+    {
+        OnProject::new(None)
     }
 
     /// Put the `tehas` command in place, read through the adapter files

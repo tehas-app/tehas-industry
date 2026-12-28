@@ -542,7 +542,8 @@ fn a_host_running_obeya_on_2_0_is_refused_with_nothing_changed() {
         assert!(!c.contains(".prev"), "{c}");
         assert!(!c.contains(&format!("{bin}/industry init")), "{c}");
         assert!(!c.contains("systemd-creds encrypt"), "{c}");
-        assert!(!c.contains("systemctl"), "{c}");
+        let asks = c.starts_with("systemctl is-");
+        assert!(asks || !c.contains("systemctl"), "{c}");
     }
 }
 
@@ -602,6 +603,66 @@ fn an_upgrade_enables_a_unit_the_release_adds() {
     drop(calls);
 }
 
+/// A timer that is enabled and stands still is found before anything is
+/// fetched or changed, on the way to a release and on the way back, and by the
+/// new release's own program where that one finishes the upgrade. It is named
+/// with the command that starts it, and no upgrade starts it.
+#[test]
+fn an_upgrade_stops_at_a_timer_that_stands_still_and_changes_nothing() {
+    let stops = |h: &Host, l: &Layout, timers: &str, go: &mut dyn FnMut() -> Result<(), String>| {
+        let before = all_of(&l.settings());
+        let e = go().unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "enabled and not running: {}. The check at the end of an upgrade fails on that. \
+                 Start it with sudo systemctl start {timers}, then run the upgrade again; \
+                 nothing was changed",
+                timers.replace(' ', ", ")
+            )
+        );
+        assert!(
+            all_of(&l.settings()) == before && !l.bin().exists(),
+            "{timers}"
+        );
+        assert!(h.2.asked().is_empty(), "nothing is downloaded");
+        let calls = h.calls.borrow();
+        for change in ["start", "enable", "try-restart", "disable"] {
+            let change = format!("systemctl {change} ");
+            assert!(!calls.iter().any(|c| c.starts_with(&change)), "{calls:#?}");
+        }
+        assert!(!calls.iter().any(|c| c.contains("--units-only")));
+    };
+    let still = |h: &Host, timers: &str| {
+        for timer in timers.split(' ') {
+            h.answer(&format!("systemctl is-active --quiet {timer}"), 3, "");
+        }
+    };
+    let both = "industry-pull.timer industry-disk.timer";
+    for timers in ["industry-pull.timer", "industry-disk.timer", both] {
+        for (tag, force) in [("v9.0.0", false), ("v1.0.0", true)] {
+            let (_r, l, h) = host();
+            still(&h, timers);
+            stops(&h, &l, timers, &mut || {
+                run(&h, &l, CURRENT, Some(tag), force, signed, &mut quiet())
+            });
+        }
+        let (_r, l, h) = host();
+        stand_unpack(&l, "v9.0.0");
+        still(&h, timers);
+        stops(&h, &l, timers, &mut || {
+            carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet())
+        });
+    }
+    // Settings that only the new release reads name no fewer of them.
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    still(&h, "industry-pull.timer");
+    stops(&h, &l, "industry-pull.timer", &mut || {
+        run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet())
+    });
+}
+
 #[test]
 fn a_rollback_turns_off_the_unit_the_release_turned_on() {
     let (_r, l, h) = host();
@@ -653,6 +714,66 @@ fn failed_check_rolls_back() {
         .unwrap();
     assert!(back < units, "the old program writes its own units back");
     drop(calls);
+}
+
+/// The check at the end of an upgrade says nothing of the `tehas` command of a
+/// release that is not the checking program's, on the way to a release and on
+/// the way back. Where its own release is in place it does: put in again, put
+/// back by a rollback, or upgraded to by the program that finishes it.
+#[test]
+fn an_upgrade_holds_the_tehas_command_to_no_pin_but_that_of_the_release_in_place() {
+    let own = format!("v{CURRENT}");
+    let another = |l: &Layout| {
+        std::fs::create_dir_all(l.bin()).unwrap();
+        let front = provision::layout::tehas_front("v9.9.8");
+        let to = Path::new("../lib/industry").join(front);
+        std::os::unix::fs::symlink(to, l.bin().join("tehas")).unwrap();
+    };
+    let of_it = |said: &[String]| {
+        let line = |s: &&String| s.contains("is not the front of tehas");
+        said.iter().filter(line).count()
+    };
+    for (tag, passes, lines) in [
+        ("v9.0.0", true, 0),
+        ("v1.0.0", true, 0),
+        (own.as_str(), true, 1),
+        ("v9.0.0", false, 1),
+    ] {
+        let (_r, l, h) = host();
+        another(&l);
+        if !passes {
+            let back = format!("install -m 0755 {}/industry.prev", l.bin().display());
+            h.until(
+                &back,
+                "systemctl is-active --quiet industry-loop.service",
+                3,
+                "",
+            );
+        }
+        let mut said = Vec::new();
+        let mut say = |s: &str| said.push(s.to_owned());
+        let done = run(&h, &l, CURRENT, Some(tag), true, signed, &mut say);
+        assert_eq!(done.is_ok(), passes, "{tag}: {done:?}");
+        assert_eq!(of_it(&said), lines, "{tag}, {passes}: {said:#?}");
+        assert!(said.iter().any(|s| s == "the check passed"), "{said:#?}");
+    }
+    // A command that is not industry's is told whichever release is in place.
+    let (_r, l, h) = host();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("tehas"), "a person's").unwrap();
+    let mut said = Vec::new();
+    let mut say = |s: &str| said.push(s.to_owned());
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut say).unwrap();
+    let theirs = |s: &String| s.ends_with("is a tehas of its own, not industry's");
+    assert!(said.iter().any(theirs), "{said:#?}");
+
+    let (_r, l, h) = host();
+    another(&l);
+    stand_unpack(&l, "v9.0.0");
+    let mut said = Vec::new();
+    let mut say = |s: &str| said.push(s.to_owned());
+    carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut say).unwrap();
+    assert_eq!(of_it(&said), 1, "{said:#?}");
 }
 
 #[test]
@@ -1443,7 +1564,7 @@ fn paths(l: &Layout) -> (String, String, String) {
 /// The folder the programs of a `tag` unpacking stand in: the flat top
 /// for a release that stands flat, `<top>/bin` under the one top folder
 /// of a new one.
-fn programs_folder(l: &Layout, tag: &str) -> String {
+pub(crate) fn programs_folder(l: &Layout, tag: &str) -> String {
     let new = work(l).join("new");
     (if provision::layout::release_is_new(tag) {
         new.join(provision::layout::top_folder(tag)).join("bin")
@@ -1671,13 +1792,13 @@ pub(crate) fn with_workshop_settings(l: &Layout) {
 }
 
 /// The workshop's container is here when `there` names it.
-fn containers(h: &Host, there: &[&str]) {
+pub(crate) fn containers(h: &Host, there: &[&str]) {
     if there.contains(&"workshop") {
         h.port().machine(&workshop(), Presence::Running);
     }
 }
 
-fn workshop() -> Target {
+pub(crate) fn workshop() -> Target {
     Target::Service(Service::Workshop)
 }
 
@@ -1687,7 +1808,7 @@ fn asked_for_the_workshop(h: &Host) -> bool {
 }
 
 /// The `workshop create` an upgrade runs, as `systemd-run` is called for it.
-fn workshop_create_line(h: &Host) -> Option<String> {
+pub(crate) fn workshop_create_line(h: &Host) -> Option<String> {
     h.calls
         .borrow()
         .iter()
@@ -2360,7 +2481,7 @@ fn with_millwright(l: &Layout) {
     let text = std::fs::read_to_string(&env).unwrap();
     std::fs::write(&env, text).unwrap();
     let factories = vec!["acme-web".to_owned()];
-    industry_host::write_units(l, &l.settings(), Some(&factories)).unwrap();
+    industry_host::write_units(l, &l.settings(), Some(&factories), &mut || Ok(())).unwrap();
 }
 
 #[test]
@@ -2961,7 +3082,7 @@ fn an_upgrade_driven_by_this_release_whose_check_fails_puts_them_back_too() {
 
 /// The settings with a table this release does not know, as a newer
 /// release's settings are when they are merged before the upgrade.
-fn with_an_unknown_table(l: &Layout) {
+pub(crate) fn with_an_unknown_table(l: &Layout) {
     let toml = l.settings().join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str("\n[from_a_newer_release]\nsetting = 1\n");
@@ -5246,24 +5367,29 @@ fn a_prev_left_from_before_is_cleared_and_the_kept_folder_lands_whole() {
 /// carries, stands its adapter program up. Everything else the fake
 /// answers. So a placing that is refused fails the check of the upgrade
 /// that asked for it, and the upgrade goes the way it would on a host.
-struct Standing<'a> {
-    h: &'a Host,
-    l: &'a Layout,
-    releases: &'a [Release],
+pub(crate) struct Standing<'a> {
+    pub(crate) h: &'a Host,
+    pub(crate) l: &'a Layout,
+    pub(crate) releases: &'a [Release],
 }
 
 /// A release of the laws of the steps: its tag, the pin it carries, the
 /// bytes of its adapter files, and whether its init sweeps the flat tar.
 /// The releases that went out before that sweep leave it.
-struct Release {
-    tag: &'static str,
+pub(crate) struct Release {
+    pub(crate) tag: &'static str,
     pin: industry_host::adapter::Pin,
     body: &'static [u8],
     sweeps: bool,
 }
 
 impl Release {
-    fn new(tag: &'static str, adapter: &str, body: &'static [u8], sweeps: bool) -> Release {
+    pub(crate) fn new(
+        tag: &'static str,
+        adapter: &str,
+        body: &'static [u8],
+        sweeps: bool,
+    ) -> Release {
         let mut pin = law_pin(body);
         pin.tag = adapter.to_owned();
         Release {
@@ -5276,12 +5402,12 @@ impl Release {
 
     /// Its package in the new shape: each program holds the tag, so the
     /// host says which release stands, and the adapter folder its files.
-    fn package(&self) -> Vec<u8> {
+    pub(crate) fn package(&self) -> Vec<u8> {
         self.package_of(release_members(self.tag))
     }
 
     /// [`Release::package`] of a release that has no `program`.
-    fn package_without(&self, program: &str) -> Vec<u8> {
+    pub(crate) fn package_without(&self, program: &str) -> Vec<u8> {
         let mut made = release_members(self.tag);
         let whole = made.len();
         made.retain(|(name, _, _)| !name.ends_with(&format!("/bin/{program}")));
@@ -5314,7 +5440,7 @@ impl Release {
 }
 
 /// The tag of the release whose program stands on the host.
-fn in_place(l: &Layout) -> String {
+pub(crate) fn in_place(l: &Layout) -> String {
     std::fs::read_to_string(l.bin().join("industry")).unwrap()
 }
 
@@ -5353,6 +5479,9 @@ impl Standing<'_> {
 impl provision::create::Runner for Standing<'_> {
     fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
         let mut out = self.h.ask(program, args)?;
+        if !out.ok() {
+            return Ok(out);
+        }
         let (ok, stderr) = if ["cp", "install", "rm", "mv"].contains(&program) {
             // Root's umask: the tests' own may let the group write.
             let did = std::process::Command::new("sh")
@@ -5390,12 +5519,24 @@ impl provision::create::Runner for Standing<'_> {
         self.h.machines()
     }
 
+    fn project(&self) -> Option<&str> {
+        self.h.project()
+    }
+
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
         self.h.machine_host()
     }
 }
 
 impl industry_host::HostRunner for Standing<'_> {
+    fn on_named_project(&self, name: &str) -> impl provision::create::Runner + '_ {
+        self.h.on_named_project(name)
+    }
+
+    fn on_clients_project(&self) -> impl provision::create::Runner + '_ {
+        self.h.on_clients_project()
+    }
+
     fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
         self.h.host()
     }
@@ -5405,7 +5546,7 @@ impl industry_host::HostRunner for Standing<'_> {
 /// end: the flat package `first` is unpacked in the work folder, every
 /// file named as a program goes into the programs folder, the adapter tar
 /// among them, and nothing of 2.1.3 takes that tar away again.
-fn upgraded_by_2_1_3(s: &Standing, first: &Release) {
+pub(crate) fn upgraded_by_2_1_3(s: &Standing, first: &Release) {
     use provision::create::Runner;
     let (l, new) = (s.l, work(s.l).join("new"));
     stand_host_files(l);
@@ -5718,7 +5859,7 @@ fn release_without_the_program(h: &Host, tag: &str) {
 
 /// How often the workshop's container was told to take the Interface's
 /// program away.
-fn program_taken_down(h: &Host) -> usize {
+pub(crate) fn program_taken_down(h: &Host) -> usize {
     let calls = h.port().calls();
     let told = calls.iter().filter(|c| {
         matches!(c, Call::Exec(t, run, _) if *t == workshop()
@@ -6173,6 +6314,32 @@ fn a_create_that_fails_after_the_program_is_out_says_the_workshop_is_stopped() {
         let says = e.contains(&format!("{end}; the workshop is stopped until then"));
         assert_eq!(says, stopped, "{e}");
     }
+}
+
+/// An upgrade ends well on a host whose settings have a workshop that was never
+/// made, and makes none: what its check says of it fails nothing.
+#[test]
+fn an_upgrade_before_the_first_workshop_create_ends_well() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    assert_eq!(done, Ok(()), "{said:#?}");
+    let ends = said.iter().any(|x| x.starts_with("the check passed"));
+    assert!(ends, "{said:#?}");
+    assert!(workshop_create_line(&h).is_none());
+}
+
+/// The same words where the container itself is stopped and cannot say it.
+#[test]
+fn a_failed_create_with_the_container_stopped_says_the_workshop_is_stopped() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    h.port().machine(&workshop(), Presence::Stopped);
+    h.answer_containing(" workshop create --repo", 5, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), true, signed, &mut quiet()).unwrap_err();
+    let says = "then sudo industry workshop create brings it up to date again; the workshop is \
+                stopped until then";
+    assert!(e.contains(says), "{e}");
 }
 
 /// To a release that has the program and takes it away by itself, forward and

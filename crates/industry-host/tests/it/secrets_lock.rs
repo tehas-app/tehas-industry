@@ -502,8 +502,9 @@ fn a_write_that_fails_is_told_and_changes_nothing() {
                 kept.display()
             );
             assert!(e.starts_with(why) && e.ends_with(&end), "{road:?}: {e}");
+            let done = ["before its last change", "still holds"];
             assert!(
-                !said.iter().any(|m| m.contains("before its last change")),
+                !said.iter().any(|m| done.iter().any(|d| m.contains(d))),
                 "{road:?}: {said:?}"
             );
             assert_eq!(bytes(&l, SHARED), before, "{road:?}");
@@ -542,13 +543,50 @@ fn an_unset_tells_what_is_set_by_then() {
     creds::unset(&r, &l, None, None, &[MCP], say).unwrap();
     let again = format!("{MCP} is still set in industry.env, and the next sudo industry");
     assert!(lines.iter().any(|m| m.starts_with(&again)), "{lines:#?}");
-    let kept = l.credstore().join("industry.env.previous");
-    let last = format!(
-        "{0} holds industry.env as it was before its last change, the removed names too unless \
-         another change came since: delete that file with rm {0} once the units run",
-        kept.display()
-    );
-    assert_eq!(lines.last(), Some(&last));
+}
+
+/// Each road that takes a value out of the layer or puts another in its place
+/// says whose earlier value the copy beside it holds, and the ones that add a
+/// name say nothing of it.
+#[test]
+fn every_road_tells_whose_earlier_value_the_copy_holds() {
+    for road in Road::ALL {
+        let (_root, l) = started();
+        let mut lines = Vec::new();
+        let say = &mut |m: &str| lines.push(m.to_owned());
+        road.go(&Vault::new(&l), &l, say).unwrap();
+        let told = lines.iter().filter_map(|m| m.split_once(" still holds "));
+        let whose: Vec<&str> = told
+            .map(|(_, rest)| rest.split_once(", until ").unwrap().0)
+            .collect();
+        let want: &[&str] = match road {
+            Road::Set | Road::Init => &[],
+            Road::Unset => &["the earlier value of GONE"],
+            Road::UnsetLine => &["the earlier value of a line with no name to show"],
+            Road::Renew => &["the earlier value of INDUSTRY_MCP_KEY_ACME_WEB"],
+        };
+        assert_eq!(whose, want, "{road:?}: {lines:#?}");
+        assert!(!lines.iter().any(|m| m.contains("c2Vj")), "{lines:#?}");
+    }
+}
+
+/// The command that takes the copy away does so as it is pasted, whatever is in
+/// the path, and leaves the layer.
+#[test]
+fn the_command_for_the_kept_copy_can_be_pasted() {
+    let root = testing::TestDir::new("industry-kept");
+    let l = Layout::under(&root.join("it's a $(false); root"));
+    put(&l, "acme-web.env", "A_A=1\nB_B=2\n");
+    let mut lines = Vec::new();
+    let say = &mut |m: &str| lines.push(m.to_owned());
+    creds::unset(&Vault::new(&l), &l, None, Some("acme-web"), &["A_A"], say).unwrap();
+    let copy = l.credstore().join("acme-web.env.previous");
+    assert!(copy.exists());
+    let command = lines.iter().find_map(|m| m.split_once(": sudo "));
+    let (_, command) = command.unwrap_or_else(|| panic!("{lines:#?}"));
+    let done = Command::new("sh").args(["-c", command]).status().unwrap();
+    assert!(done.success() && !copy.exists(), "{command}");
+    assert_eq!(text(&l, "acme-web.env"), "B_B=2\n");
 }
 
 /// Two setups try at once whether a key can be kept, each with a file of its

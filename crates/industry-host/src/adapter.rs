@@ -1033,7 +1033,12 @@ pub fn sync<R: Runner>(
         }
         let at = l.units().join(name);
         let stood = at.exists();
-        let changed = put(&at, text)?;
+        let changed = if stood {
+            // Where this run does not come to the restart, the next one does.
+            put_marked(&mut || put(&hosts_stale(l), "").map(drop), &at, text)?
+        } else {
+            put(&at, text)?
+        };
         out.changed |= changed;
         if let Some(id) = row_id_of_unit(name) {
             if !stood && name.ends_with(".service") {
@@ -1171,6 +1176,7 @@ pub fn adapter_unit_name(id: &str) -> String {
     provision::layout::adapter_unit_name(id)
 }
 
+use super::machine::put_marked;
 use service_containers::names::put;
 
 /// Whether a socket answers: someone has bound it. The check opens every

@@ -103,7 +103,8 @@ use crate::machines::{
 pub const FINDING: &str = "disk.json";
 
 /// A finding older than this is stale: the timer runs every minute, so five
-/// missed turns is a guard that has stopped, not a quiet host.
+/// missed turns is a guard that has stopped, not a quiet host. The reason a
+/// factory is told of it (`decision::DiskHold::Silent`) has it in words.
 pub const STALE_AFTER: i64 = 300;
 
 /// What `timeout` gives one run of a factory's cleaner inside its machine. A

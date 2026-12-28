@@ -154,13 +154,13 @@ impl<F: Fn() -> Option<Duration>> Transport for Ending<F> {
 }
 
 #[cfg(feature = "fakes")]
-pub use replay::{Replay, Sample};
+pub use replay::{NoneRuns, OnClients, Replay, Sample};
 
 #[cfg(feature = "fakes")]
 mod replay {
     use std::collections::{BTreeMap, VecDeque};
     use std::io;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use serde::{Deserialize, Serialize};
 
@@ -194,6 +194,76 @@ mod replay {
         /// It could not be run at all, and this is why.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub spawn: Option<String>,
+    }
+
+    /// An Incus on which no machine runs: each is `there` and stopped, or none
+    /// is there. It says the state, where that `reads`, and refuses each command
+    /// in a machine with `exit`, 1 or, as 7.8 does, 255. For a test of what a person is told then.
+    #[derive(Clone, Copy, Debug)]
+    pub struct NoneRuns {
+        pub there: bool,
+        pub reads: bool,
+        pub exit: i32,
+    }
+
+    impl Transport for NoneRuns {
+        fn call(&self, line: &Line, _: Option<&[u8]>, _: How) -> io::Result<Output> {
+            let gone = "Error: Instance not found";
+            let (status, stdout, stderr) = match (line.args.first().map(String::as_str), self.there)
+            {
+                (Some("query"), _) if !self.reads => (0, r#"{"status":"Error"}"#, ""),
+                (Some("query"), true) => (0, r#"{"status":"Stopped"}"#, ""),
+                (Some("query"), false) => (1, "", gone),
+                (Some("exec"), true) => (self.exit, "", "Error: Instance is not running"),
+                (Some("exec"), false) => (self.exit, "", gone),
+                _ => {
+                    let asked = line.args.join(" ");
+                    return Err(io::Error::other(format!("not asked: {asked}")));
+                }
+            };
+            Ok(Output {
+                status: Some(status),
+                stdout: stdout.into(),
+                stderr: stderr.to_owned(),
+                stderr_bytes: stderr.len(),
+            })
+        }
+    }
+
+    /// An Incus whose client has a project selected that no line names, and in it
+    /// the machine `name` runs. In a project that a line does name no machine is
+    /// there, and a command in one ends with `exit`. It keeps the lines it gets,
+    /// and each clone has the same ones.
+    #[derive(Clone, Debug)]
+    pub struct OnClients {
+        pub name: &'static str,
+        pub exit: i32,
+        pub asked: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl Transport for OnClients {
+        fn call(&self, line: &Line, _: Option<&[u8]>, _: How) -> io::Result<Output> {
+            let argv = line.argv();
+            let names = |a: &String| a.starts_with("--project=") || a.contains("?project=");
+            let named = argv.iter().any(names);
+            let is = |verb: &str| argv.iter().any(|a| a == verb);
+            let gone = "Error: Instance not found";
+            let (status, stdout, stderr) = match named {
+                true if is("list") => (0, String::new(), ""),
+                true if is("query") => (1, String::new(), gone),
+                true => (self.exit, String::new(), gone),
+                false if is("list") => (0, format!("{}\n", self.name), ""),
+                false => (0, String::new(), ""),
+            };
+            let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+            asked.push(argv);
+            Ok(Output {
+                status: Some(status),
+                stdout: stdout.into(),
+                stderr: stderr.to_owned(),
+                stderr_bytes: stderr.len(),
+            })
+        }
     }
 
     /// Answers each line from its samples, in turn, the last one again. A
@@ -282,16 +352,16 @@ mod replay {
                 ));
             }
             // What each way of running keeps, as the runner of today keeps it.
-            let (stdout, stderr) = match how {
-                How::RunWithin(_) => (Vec::new(), String::new()),
-                How::RunLastErrorWithin(_) => (Vec::new(), s.stderr),
-                _ => (s.stdout.into_bytes(), s.stderr),
+            let (stdout, stderr, counted) = match how {
+                How::RunWithin(_) => (Vec::new(), String::new(), false),
+                How::RunLastErrorWithin(_) => (Vec::new(), s.stderr, false),
+                _ => (s.stdout.into_bytes(), s.stderr, true),
             };
             Ok(Output {
                 status: s.status,
                 stdout,
+                stderr_bytes: if counted { stderr.len() } else { 0 },
                 stderr,
-                stderr_bytes: 0,
             })
         }
 

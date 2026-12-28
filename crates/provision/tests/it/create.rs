@@ -431,7 +431,7 @@ impl Credentials for CredRefused {
 type CredFail = (Outcome, Option<&'static str>);
 
 /// A row's port whose host names `cause` beside its one outcome.
-struct CredCaused(CredRefused, &'static str);
+pub(crate) struct CredCaused(pub(crate) CredRefused, pub(crate) &'static str);
 
 impl Reports for CredCaused {
     fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
@@ -630,6 +630,10 @@ fn file_command(dirs: &mut BTreeSet<String>, files: &mut Files, run: &Run) -> Op
                     all.remove(&k);
                 }
             }
+            ran(0, b"", "")
+        }
+        "sh" if rest[1] == provision::create::KEYS_GONE_SH => {
+            all.retain(|p, _| !common::key_goes(run.cmd.args(), p));
             ran(0, b"", "")
         }
         "sh" if rest[1] == provision::create::LEFT_SH => {
@@ -8414,12 +8418,14 @@ fn with_the_upstream_word_open_a_create_before_the_kit_keeps_the_app_key_path() 
     );
 }
 
-/// A factory an earlier setup gave the App key, at a release past the kit's,
+/// A factory an earlier setup gave the App key, under both its names, at a release past the kit's,
 /// with industry's gateway and its named adapter listener: what a create
 /// or an upgrade with the word open moves onto the upstream path.
 fn on_the_key_path(d: &Dirs) -> (Fake, settings::Settings) {
     let fake = running_factory();
-    fake.file(&format!("{CONFIG}/github-app.pem"), APP_KEY);
+    for name in ["github-app.pem", "adapter-app.pem"] {
+        fake.file(&format!("{CONFIG}/{name}"), APP_KEY);
+    }
     publish_checked(&fake);
     (fake, beside(d, named_listener()))
 }
@@ -8448,10 +8454,7 @@ fn with_the_upstream_word_open_a_machine_moved_from_the_key_path_ends_with_no_ke
     run_create(&fake, &d, &s).unwrap();
     assert!(Dirs::instance_env_pushed(&fake).ends_with(UPSTREAM_BLOCK));
     let files = fake.files_under(CONFIG);
-    assert!(
-        !files.iter().any(|(p, _)| p.contains("github-app.pem")),
-        "{files:#?}"
-    );
+    assert_eq!(keys_on(&fake), [""; 0]);
     assert!(
         !files.iter().any(|(p, _)| p.contains("industry-kept")),
         "{files:#?}"
@@ -8468,41 +8471,54 @@ fn with_the_upstream_word_open_a_machine_moved_from_the_key_path_ends_with_no_ke
     assert!(rm < at(SETUP), "before setup: {calls:#?}");
 }
 
-/// The step that removes the App key on the upstream path: both files an
-/// earlier setup can leave, the key it installed and the copy it was
-/// given, and what a killed put can leave beside them.
+/// The step that removes the App key on the upstream path.
 fn key_removal() -> String {
-    format!(
-        ": rm -f -- {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup \
-         {CONFIG}/.github-app.pem.new {CONFIG}/.github-app.pem.setup.new"
-    )
+    format!(": {}", common::key_removal())
 }
 
-/// With the word open, a machine that holds the copy of the key an
-/// earlier setup was given, alone or beside the key, or a part of either
-/// that a killed put left, ends the create with none of them.
+/// The key files of machine `fake` that stand in `~/.config/tehas`, or below.
+fn keys_on(fake: &Fake) -> Vec<String> {
+    let key = |p: &String| p.contains("-app.pem") || p.contains("tehas-key");
+    let files = fake.files_under(CONFIG).into_iter().map(|(p, _)| p);
+    files.filter(key).collect()
+}
+
+/// With the word open, a machine that holds a file of the key, whichever one
+/// or all of them, ends the create with none, and so does one that has been on
+/// the gateway all along and is at its tag. A key elsewhere, which only the
+/// factory's own settings can name, is not touched.
 #[test]
-fn with_the_upstream_word_open_a_machine_holding_either_key_file_or_both_ends_with_none() {
-    for files in [
-        &["github-app.pem.setup"][..],
-        &["github-app.pem", "github-app.pem.setup"],
-        &[".github-app.pem.new", ".github-app.pem.setup.new"],
-    ] {
+fn with_the_upstream_word_open_a_machine_holding_any_key_file_ends_with_none() {
+    let each = common::KEY_FILES.iter().map(std::slice::from_ref);
+    for (files, moved) in each
+        .map(|f| (f, false))
+        .chain([(&common::KEY_FILES[..], false), (&common::KEY_FILES, true)])
+    {
         let d = Dirs::new();
         let fake = running_factory();
         publish_checked(&fake);
-        for f in files {
-            fake.file(&format!("{CONFIG}/{f}"), APP_KEY);
+        let own = [
+            "/home/tehas/keys/app.pem",
+            "/home/tehas/.config/tehas/own.pem",
+        ];
+        for f in files.iter().map(|f| format!("{CONFIG}/{f}")) {
+            fake.file(&f, APP_KEY);
+        }
+        own.iter().for_each(|f| fake.file(f, APP_KEY));
+        if moved {
+            fake.file(LIVE_ENV, &format!("TEHAS_REPO=acme/web\n{UPSTREAM_BLOCK}"));
+            holding_client_files(&fake);
         }
         let s = beside(&d, named_listener());
         *fake.words.borrow_mut() = Some(upstream_open());
         run_create(&fake, &d, &s).unwrap();
         assert!(Dirs::instance_env_pushed(&fake).ends_with(UPSTREAM_BLOCK));
-        let left = fake.files_under(CONFIG);
-        assert!(
-            !left.iter().any(|(p, _)| p.contains("github-app.pem")),
-            "{files:?}: {left:#?}"
-        );
+        let left = keys_on(&fake);
+        assert!(left.is_empty(), "{files:?}, moved {moved}: {left:#?}");
+        let paths = fake.paths();
+        for f in own {
+            assert!(paths.iter().any(|p| p == f), "{f} is gone: {paths:#?}");
+        }
     }
 }
 
@@ -8569,12 +8585,10 @@ fn without_the_pair_a_create_leaves_the_app_key_in_place() {
             "{tag}"
         );
         let files = fake.files_under(CONFIG);
-        assert!(
-            files
-                .iter()
-                .any(|(p, b)| p == &format!("{CONFIG}/github-app.pem") && b == APP_KEY),
-            "{tag}: {files:#?}"
-        );
+        for name in ["github-app.pem", "adapter-app.pem"] {
+            let key = (format!("{CONFIG}/{name}"), APP_KEY.to_owned());
+            assert!(files.contains(&key), "{tag}, {name}: {files:#?}");
+        }
         assert!(
             !fake.calls().iter().any(|c| c.contains(&key_removal())
                 || c.ends_with(&format!(": rm -f -- {CONFIG}/github-app.pem"))),
@@ -8838,7 +8852,7 @@ impl Answers {
                 r#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#,
             )
             .says(
-                "drain --json",
+                "drain --wait 5 --json",
                 if running.is_empty() { 0 } else { 3 },
                 &drain.to_string(),
             )
@@ -9206,6 +9220,86 @@ async fn a_create_that_will_restart_the_manager_of_a_factory_at_work_stops_befor
     }
 }
 
+/// A factory of [`Answers`] whose poll runs for the first `polls` questions of
+/// `tehas drain`, each of which waits as long as it was asked to.
+struct Polls {
+    factory: Answers,
+    polls: std::sync::atomic::AtomicUsize,
+}
+
+impl provision::Backend for Polls {
+    async fn run(&self, name: &str, args: &[String]) -> io::Result<Output> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let out = provision::Backend::run(&self.factory, name, args).await?;
+        if args[0] != "drain" {
+            return Ok(out);
+        }
+        let seconds = provision::lifecycle::DRAIN_WAIT;
+        tokio::time::sleep(std::time::Duration::from_secs(seconds.into())).await;
+        let polls = self.polls.load(Relaxed);
+        if polls == 0 {
+            return Ok(out);
+        }
+        self.polls.store(polls - 1, Relaxed);
+        let said = String::from_utf8(out.stdout).unwrap();
+        Ok(Output {
+            status: Some(3),
+            stdout: said.replace("true", "false").into_bytes(),
+            ..out
+        })
+    }
+}
+
+/// The create of a drained factory whose poll runs waits for its end, and then
+/// goes on. Where the poll outlasts the bound, or the create is interrupted, it
+/// stops before it touches the machine and says that the factory stays drained.
+#[tokio::test(start_paused = true)]
+async fn a_create_waits_for_a_poll_of_a_drained_factory() {
+    let poll = "a poll of the factory runs; waiting for it to end";
+    let end = "nothing was changed, and the factory stays drained; run the same command again";
+    for (polls, cut, stops) in [
+        (13, false, None),
+        (
+            10_000,
+            false,
+            Some("a poll of the factory still runs after 10m"),
+        ),
+        (
+            10_000,
+            true,
+            Some("interrupted while a poll of the factory runs"),
+        ),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        fake.guest.lock().unwrap().interrupted = cut;
+        let factory = Polls {
+            factory: Answers::drained(&[]),
+            polls: polls.into(),
+        };
+        let target = provision::lifecycle::Create {
+            repo: &d.repo,
+            secrets: &d.secrets,
+            name: "acme-web",
+            industry_version: INDUSTRY_VERSION,
+        };
+        let mut said = Vec::new();
+        let mut say = |l: &str| said.push(l.to_owned());
+        let done =
+            provision::lifecycle::create_factory(&fake, &factory, &s, target, &mut say).await;
+        let told = said.iter().filter(|l| *l == poll).count();
+        assert_eq!(told, usize::from(!cut), "{said:#?}");
+        let Some(why) = stops else {
+            done.unwrap();
+            assert!(!fake.pushed().is_empty());
+            continue;
+        };
+        let want = format!("acme-web: {why}: {end}");
+        assert_eq!(done, Err(provision::lifecycle::Stop::Failed(want)));
+        assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
+    }
+}
+
 /// A factory held until cleared by a limit that is not industry's drain, a
 /// person's with cycles 0 or one in a state industry does not know, is
 /// never drained by the create: `tehas drain` would replace that limit. The
@@ -9264,7 +9358,7 @@ async fn a_drained_factory_is_created_with_the_restart_of_its_manager() {
     command_create(&fake, &factory, &d, &s).await.unwrap();
     assert_eq!(
         factory.asked(),
-        ["status --json", "limit --json", "drain --json"],
+        ["status --json", "limit --json", "drain --wait 5 --json"],
         "the drain is read as the stop reads it"
     );
     let calls = fake.calls();
@@ -10057,7 +10151,9 @@ fn an_upgrade_whose_apply_fails_gives_the_client_files_and_the_key_back() {
     assert!(
         fake.files_under(CONFIG)
             .iter()
-            .any(|(p, t)| p.ends_with("github-app.pem") && t == APP_KEY),
+            .filter(|(p, t)| p.ends_with("-app.pem") && t == APP_KEY)
+            .count()
+            == 2,
         "the App key the run removed is back with the rest: {:#?}",
         fake.files_under(CONFIG)
     );
