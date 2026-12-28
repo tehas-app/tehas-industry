@@ -436,7 +436,8 @@ impl Record {
     }
 
     /// The word away again: the step ended with a record, or cleared all that it
-    /// had made. One that stays costs a question at the factory later.
+    /// had made, and no key can land after that. One that stays costs a question at
+    /// the factory later.
     pub fn first_step_ended(held: &Writing) {
         let _ = std::fs::remove_file(held.own().join(FIRST_STEP));
     }

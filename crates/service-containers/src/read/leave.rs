@@ -12,6 +12,7 @@ use factory_read::{FEATURE, Features, Mark, REMOVALS, Record, RecordError, Writi
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, READ_FORWARD, READ_FORWARD_PORT, READ_PASS};
 use provision::{Machines, STEP_BOUND};
+use settings::Settings;
 
 use super::{But, at, files, is_https, known, listed, recorded, step, write_list};
 use crate::fence;
@@ -136,16 +137,18 @@ const _: () = assert!((REMOVALS.as_secs() + files::FILES.as_secs()) * 3 < STEP_B
 /// keys, the forwarder, its port in the fence, and the list.
 ///
 /// It goes by all that names a factory: those that ever had a record, the
-/// records, the list and the key files in the container. One that does not
-/// answer, or not in time, holds nothing up: it is named, and no reader uses its
-/// keys any more. A record that is damaged is left as it is; its factory's reads
-/// stand still with this release, and the other one does not look at it.
-/// Where the settings have a workshop, its fence has the port.
+/// records, the list and the key files in the container. Where the names of
+/// those that ever had a record were lost, the factories of the settings `s`
+/// count too. One that does not answer, or not in time, holds nothing up: it is
+/// named, and no reader uses its keys any more. A record that is damaged is left
+/// as it is; its factory's reads stand still with this release, and the other one
+/// does not look at it. Where the settings have a workshop, its fence has the
+/// port.
 pub async fn leave<R: Runner, B: Backend>(
     r: &R,
     machines: &(impl Machines + Sync),
     l: &Layout,
-    has_workshop: bool,
+    s: &Settings,
     backend: &B,
     mark: Option<&Mark>,
     say: &mut impl FnMut(&str),
@@ -156,10 +159,11 @@ pub async fn leave<R: Runner, B: Backend>(
     }
     let known = known(l).unwrap_or_else(|why| {
         say(&format!(
-            "{why}. The factories are taken from their records"
+            "{why}. The factories are taken from their records and the settings"
         ));
         None
     });
+    let are_names_lost = known.is_none();
     let known = known.unwrap_or_default();
     let records = l.read_records();
     let recorded = recorded(l)?;
@@ -172,7 +176,10 @@ pub async fn leave<R: Runner, B: Backend>(
     names.extend(listed(l));
     names.extend(recorded.iter().cloned());
     names.extend(placed.iter().cloned());
-    let left: Vec<files::Left> = names
+    if are_names_lost {
+        names.extend(s.factories.keys().cloned());
+    }
+    let mut left: Vec<files::Left> = names
         .into_iter()
         .map(|n| (n.clone(), may_have(&n)))
         .collect();
@@ -188,6 +195,10 @@ pub async fn leave<R: Runner, B: Backend>(
             Ok(held) => held,
             Err(e) => return Err(format!("factory {name}: {e}. Run this again")),
         };
+        // Once more: a first step may have made keys until it let the record go.
+        if let Some((_, has)) = left.iter_mut().find(|(one, _)| one == name) {
+            *has = *has || may_have(name);
+        }
         match Record::leave(&held, Utc::now()) {
             Ok(true) => say(&format!(
                 "factory {name}: read by MCP again, until a person says yes to HTTPS once more"
@@ -237,6 +248,17 @@ pub async fn leave<R: Runner, B: Backend>(
             ended_there(mark)
         ));
     }
+    if !is_known && are_names_lost {
+        // One that is in no settings any more is named by nothing.
+        say(&format!(
+            "the names of the factories that had a record were lost, and the workshop's container \
+             does not say whose keys it has. Keys of factories that are not named here may be left \
+             in it and at those factories. To look, once it runs: {}. The name of each file begins \
+             with its factory's. {}",
+            files::to_look(r.project()),
+            ended_there(mark)
+        ));
+    }
     let files = files::files_out(machines, r.project(), &left, Instant::now);
     files.iter().for_each(|line| say(line));
     // Once more: a pull of the settings writes the units, and starts the pass
@@ -245,7 +267,7 @@ pub async fn leave<R: Runner, B: Backend>(
         unit_away(r, l, unit, say)?;
     }
     unit_away(r, l, READ_FORWARD, say)?;
-    if has_workshop {
+    if s.workshop.is_some() {
         fence::shut(r, READ_FORWARD_PORT, say);
     }
     let list = l.read_factories();

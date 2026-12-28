@@ -301,13 +301,12 @@ pub fn leave(l: &Layout) -> Result<(), String> {
         project: project.clone(),
     };
     let mark = factory_read::Mark::of_this_host();
-    let has_workshop = s.workshop.is_some();
     alone(|| async {
         let on = OnProject::new(project);
         let machines = on.machines();
         let mut say = |line: &str| say(line);
         let mark = mark.as_ref();
-        leave_reads(&on, &machines, l, has_workshop, &backend, mark, &mut say).await
+        leave_reads(&on, &machines, l, s, &backend, mark, &mut say).await
     })
 }
 

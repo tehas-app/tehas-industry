@@ -81,7 +81,7 @@ fn a_way_back_of_industry_that_is_cut_twice_is_ended_by_the_next() {
         let f = answering(r#","read-interface""#, steps);
         let own = mark();
         let (m, mut say) = (&host.machines, |_: &str| ());
-        steps.run(cut, leave(host, m, l, true, &f, Some(&own), &mut say))
+        steps.run(cut, leave(host, m, l, &host.s, &f, Some(&own), &mut say))
     };
     let mut pairs = 0;
     for one in 1.. {

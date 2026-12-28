@@ -10,6 +10,7 @@ use factory_read::Mark;
 use provision::create::Runner;
 use provision::layout::{READ_FORWARD, READ_PASS};
 use provision::{Ended, GuestPath, Ran};
+use settings::Settings;
 
 use super::*;
 use crate::read::{files_out, gone, is_left_over, leave, led_back, moved_back, over_https};
@@ -25,6 +26,26 @@ pub(super) struct Host {
     pub(super) ends: Cell<usize>,
     /// Called before each step.
     pub(super) before: Box<dyn Fn()>,
+    pub(super) s: Settings,
+}
+
+/// The settings of the example with a workshop, for `factories`.
+pub(super) fn settings_of(l: &Layout, factories: &[&str]) -> Settings {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let mut s = provision::layout::load_settings(l, &example)
+        .unwrap()
+        .settings;
+    let (_, one) = s.factories.pop_first().unwrap();
+    s.factories = factories
+        .iter()
+        .map(|name| {
+            let mut f = one.clone();
+            f.name = (*name).to_owned();
+            (f.name.clone(), f)
+        })
+        .collect();
+    s.workshop = Some(super::town::a_workshop(factories));
+    s
 }
 
 pub(super) const BRIDGE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
@@ -116,6 +137,7 @@ impl Host {
             done: RefCell::default(),
             ends: Cell::new(usize::MAX),
             before: Box::new(|| ()),
+            s: settings_of(l, &["acme", "beta", "gamma"]),
         };
         write_list(l, &host.machines, But::None, now()).unwrap();
         host
@@ -230,7 +252,7 @@ pub(super) async fn left(
     let mut said = Vec::new();
     let mut say = |line: &str| said.push(line.to_owned());
     let (m, own) = (&host.machines, mark());
-    let done = leave(host, m, l, true, f, Some(&own), &mut say).await;
+    let done = leave(host, m, l, &host.s, f, Some(&own), &mut say).await;
     (done, said)
 }
 
@@ -620,7 +642,7 @@ async fn a_way_back_without_a_mark_says_that_keys_stay() {
     let mut said = Vec::new();
     let mut say = |line: &str| said.push(line.to_owned());
     let f = Factories::with(Some(""));
-    let done = leave(&host, &host.machines, &l, true, &f, None, &mut say).await;
+    let done = leave(&host, &host.machines, &l, &host.s, &f, None, &mut say).await;
     assert_eq!(done, Ok(()));
     let told = of(&said, "has no machine id");
     assert!(
@@ -657,6 +679,7 @@ async fn a_way_back_where_nothing_went_over_https_raises_no_alarm() {
             done: RefCell::default(),
             ends: Cell::new(usize::MAX),
             before: Box::new(|| ()),
+            s: settings_of(&l, &["acme", "beta"]),
         };
         host.machines.machine(&workshop(), presence);
         let (done, said) = left(&host, &l, &factories).await;
@@ -915,7 +938,7 @@ async fn each_word_on_keys_without_a_mark_warns_of_a_second_host() {
     host.machines.machine(&workshop(), Presence::Stopped);
     let (f, mut said) = (Factories::with(Some("")), Vec::new());
     let mut say = |line: &str| said.push(line.to_owned());
-    let done = leave(&host, &host.machines, &l, true, &f, None, &mut say).await;
+    let done = leave(&host, &host.machines, &l, &host.s, &f, None, &mut say).await;
     assert_eq!(done, Ok(()));
     let removes = said.iter().filter(|l| l.contains("read-key remove"));
     let removes: Vec<_> = removes.collect();

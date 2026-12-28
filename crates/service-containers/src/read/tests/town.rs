@@ -642,7 +642,7 @@ impl Town {
     }
 }
 
-fn a_workshop(factories: &[&str]) -> settings::Workshop {
+pub(super) fn a_workshop(factories: &[&str]) -> settings::Workshop {
     settings::Workshop {
         listen: "0.0.0.0:8085".parse().unwrap(),
         factories: factories.iter().map(|f| (*f).to_owned()).collect(),

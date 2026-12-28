@@ -10,7 +10,7 @@ use tokio::time::timeout;
 
 use super::notes::{self, KeyEnds};
 use super::pass::TIME;
-use super::{Asked, Did, Fault, Host, KeyPlace, Passed};
+use super::{Asked, Did, Fault, Host, KeyPlace, Passed, Unasked};
 use crate::commands::{Cert, CertPin, KeyId, KeyList};
 use crate::pin::Pinned;
 use crate::record::{HttpsRoad, Keys, Reader, Record, Road};
@@ -106,7 +106,13 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
                 Err(_) => false,
             },
         };
-        if is_clear {
+        // A key that is made without an answer may land after the clearing: the word
+        // stays, and the hourly pass looks once more.
+        let is_answered = !matches!(
+            written,
+            Err(Fault::Unasked(Unasked::Slow | Unasked::NotRun))
+        );
+        if is_clear && is_answered {
             Record::first_step_ended(&held);
         }
         written

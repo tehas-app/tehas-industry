@@ -107,12 +107,25 @@ fn not_looked(project: Option<&str>, factories: &[Left]) -> Vec<String> {
 /// How a person removes the files of `factories`, and no others: the keys of the
 /// rest may be in use.
 fn by_hand(project: Option<&str>, factories: &[&str]) -> String {
-    let folders = format!("{} {MILLS_ROOT}/*/read-keys", super::keys_folder());
     format!(
         "To remove them: {} sh -c '{}'",
         in_it(project),
-        removal(factories, &folders)
+        removal(factories, &folders())
     )
+}
+
+/// The command by which a person sees every file with a key in the container.
+pub(super) fn to_look(project: Option<&str>) -> String {
+    format!(
+        "{} sh -c 'find {} -maxdepth 1 -type f'",
+        in_it(project),
+        folders()
+    )
+}
+
+/// The folders with keys, for a shell in the container.
+fn folders() -> String {
+    format!("{} {MILLS_ROOT}/*/read-keys", super::keys_folder())
 }
 
 /// The beginning of a command that a person runs in the container.
