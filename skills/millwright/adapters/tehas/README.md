@@ -268,23 +268,25 @@ A changed body ends the approval, so the owner approves it again with
 nothing for it. While it is on an issue it holds a start by `tehas:ready`,
 `tehas:blocked` or `tehas start`, and the start again after an outage of the
 model's provider. An answered retry of a park, a refresh and `tehas:finish`
-go on.
+go on. The factory keeps what waits, and starts it at the first poll after
+`tehas:refine` is taken off. So ask the owner what they want:
 
-The factory keeps `tehas:ready` and the approval. Where the issue has them,
-**a cycle starts at the first poll after `tehas:refine` is taken off**, and a
-start that `tehas start` approved goes on then too. So before you ask the owner to
-take it off, look what else is on the issue, and ask for what they want:
-
-- **no cycle:** take `tehas:ready` and `tehas:blocked` off first, then
-  `tehas:refine`. The factory's comment on the issue says what starts once
-  `tehas:refine` is off;
-- **a plan:** the same, then apply `tehas:plan`;
+- **no cycle:** leave `tehas:refine` on;
+- **a plan:** leave `tehas:refine` on and apply `tehas:plan`. The session opens
+  all the same, and a cycle that the finished plan would start is held too;
 - **the cycle:** take `tehas:refine` off.
+
+Who wants the label off and no cycle takes back first whatever waits. For an
+approval by `tehas start` that is `tehas start <n> --clear`.
+
+One case differs. Where the factory ends an old session of refine after the
+update, `tehas:ready`, `tehas:blocked`, the approval of `tehas start` and what
+an outage left waiting come off, and its comment names them. A waiting refresh
+and the automatic finish are dropped there too.
 
 For you alone, an approval from before the `tehas:refine` no longer counts:
 `industry-millwright` passes the issue over as `not-approved` until the owner
-applies `tehas:ready` anew (off first where it is still on). That changes
-nothing of what the factory starts.
+applies `tehas:ready` anew. That changes nothing of what the factory starts.
 
 ## Epics made ready
 

@@ -5233,7 +5233,7 @@ reads it as an approval (tehas-app/tehas-industry#3472).
 | --- | --- | --- |
 | `{"kind": "refine"}` on `POST /api/<factory>/ticket/<n>/act` and `POST /annex/obeya/f/<f>/ticket/<n>/act` is a 400 with `Refine was removed. Ask for a blueprint instead, or split the ticket if it is too large for one pull request.` Nothing is written to the ticket | refusal | Obeya and the ticket's page |
 | A `refine` that waited in the workshop's store, or that the code host took part of, is dropped when the store is opened. The ticket keeps its comment and its label | state file | Operators |
-| Only `tehas:ready` approves an issue for the millwright. A `tehas:refine` put on after it ends that approval for the millwright until an allowed account applies `tehas:ready` again. The factory keeps the approval: its cycle starts once `tehas:refine` is off. `tehas:refine` alone makes no issue busy, and `industry-millwright approvals` lists an issue that has it without `tehas:ready` | behaviour | Operators and the millwright's agent |
+| Only `tehas:ready` approves an issue for the millwright. A `tehas:refine` put on after it ends that approval for the millwright until an allowed account applies `tehas:ready` again. The factory keeps the approval: its cycle starts once `tehas:refine` is off, except where the factory ends an old session of refine, which takes the approval off. `tehas:refine` alone makes no issue busy, and `industry-millwright approvals` lists an issue that has it without `tehas:ready` | behaviour | Operators and the millwright's agent |
 | The history of a ticket still says who asked to refine it. Closing a ticket still takes `tehas:refine` off | none | People |
 
 `refine` stays in the `a2ui` 2.0 catalog and in `api/chat-catalog.schema.json`
