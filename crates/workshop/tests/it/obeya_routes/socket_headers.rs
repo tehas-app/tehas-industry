@@ -610,7 +610,7 @@ const HOLDS_THE_WORD: [(&str, &str, &str); 8] = [
     ("web.rs", "pub(crate) fn behind_whom(", "\n    }\n"),
     (
         "web.rs",
-        "let (mut parts, body) = req.into_parts();\n                    parts.extensions.insert(Peer(peer));",
+        "let (mut parts, body) = req.into_parts();\n                    parts.extensions.insert(Peer);",
         "let areq",
     ),
     ("web/caller.rs", "", "#[cfg(test)]"),

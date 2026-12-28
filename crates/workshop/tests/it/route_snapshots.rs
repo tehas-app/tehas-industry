@@ -1223,10 +1223,9 @@ fn cases() -> Vec<Case> {
             empty(),
         ),
         case("chat not found", "GET", CHAT, "/nonsense", COOKIE, None),
-        // The millwright's path: with no viewer header, and only from this
-        // machine, the queue moves without a session.
+        // With no session nobody moves the queue here, from this machine either.
         case(
-            "chat queue millwright",
+            "chat queue nobody",
             "POST",
             CHAT,
             "/api/acme-web/queue",

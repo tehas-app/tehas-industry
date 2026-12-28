@@ -1575,7 +1575,10 @@ pub(super) mod tests {
             req = req.header(*k, *v);
         }
         let mut req = req.body(axum::body::Body::empty()).unwrap();
-        req.extensions_mut().insert(Peer(peer.parse().unwrap()));
+        let peer: SocketAddr = peer.parse().unwrap();
+        let from = caller::CameFrom(Some(peer.ip().into()), false);
+        req.extensions_mut().insert(from);
+        req.extensions_mut().insert(Peer);
         let answer = Arc::clone(app).ask_door(req).await;
         let status = answer.status();
         // A stream that is open has no end to wait for: what it says at once.
@@ -1733,23 +1736,23 @@ pub(super) mod tests {
         }
     }
 
-    /// Millwright on this machine reads the queue without a sign-in, of a
-    /// public repository and of a private one. A window does not, nor does
-    /// anybody who asks from elsewhere.
+    /// Nobody reads a queue here without a sign-in, of a public repository or of a
+    /// private one, from this machine or from elsewhere: millwright has a socket.
     #[tokio::test]
-    async fn millwright_reads_the_queue_from_this_machine_alone() {
+    async fn without_a_sign_in_nobody_reads_the_queue() {
         let d = testing::TestDir::new("workshop-door-millwright");
         let (app, _) = door(&d).await;
         let window: &[(&str, &str)] = &[("x-viewer", "w1")];
         for f in ["acme-web", "acme-api"] {
             let path = format!("/api/{f}/queue");
-            for (peer, with, status) in [
-                ("127.0.0.1:9", &[][..], StatusCode::OK),
-                ("127.0.0.1:9", window, StatusCode::UNAUTHORIZED),
-                ("192.0.2.7:9", &[][..], StatusCode::UNAUTHORIZED),
+            for (peer, with) in [
+                ("127.0.0.1:9", &[][..]),
+                ("127.0.0.1:9", window),
+                ("192.0.2.7:9", &[][..]),
             ] {
                 let got = answer(&app, CHAT, &path, peer, with).await;
-                assert_eq!(got.0, status, "{path} from {peer} with {with:?}");
+                let refused = StatusCode::UNAUTHORIZED;
+                assert_eq!(got.0, refused, "{path} from {peer} with {with:?}");
             }
         }
     }
