@@ -7,7 +7,7 @@
 //! take: reading stops.
 
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::net::SocketAddr;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::commands::{CertPin, KeyId};
 use crate::pin::Pinned;
 use crate::road::{Choice, Features, LastRead, Recorded, choose};
+use crate::writing::{Writing, trusted};
 use crate::{shape, time};
 
 /// The version of the record's form.
@@ -29,7 +30,7 @@ const MOST: u64 = 16 << 10;
 /// Every program reads it, the host's own user alone writes it.
 const MODE: u32 = 0o644;
 /// The bits of a mode that let another user write.
-const OTHERS_WRITE: u32 = 0o022;
+pub(crate) const OTHERS_WRITE: u32 = 0o022;
 /// What follows the factory's name in the name of its record.
 const ENDING: &str = ".json";
 /// What follows the factory's name in the name its host has on the bridge.
@@ -50,6 +51,13 @@ pub enum RecordError {
     Unreadable,
     /// Users other than its owner may write it.
     Open,
+    /// It, or the folder of the records, belongs to another user than the
+    /// host's own.
+    NotOurs,
+    /// Another writer has it.
+    Busy,
+    /// It needed no change, and none was made.
+    Unchanged,
     /// It is not as the host writes it. The word says what is wrong.
     Damaged(&'static str),
     /// It has what is another factory's. The word says what.
@@ -66,6 +74,9 @@ impl fmt::Display for RecordError {
             RecordError::Stands => f.write_str("is there already"),
             RecordError::Unreadable => f.write_str("cannot be read"),
             RecordError::Open => f.write_str("can be written by other users"),
+            RecordError::NotOurs => f.write_str("belongs to another user"),
+            RecordError::Busy => f.write_str("is being changed by another command"),
+            RecordError::Unchanged => f.write_str("needs no change"),
             RecordError::Damaged(what) => write!(f, "is damaged: {what}"),
             RecordError::Mixed(what) => write!(f, "is mixed with another factory's: {what}"),
             RecordError::NotWritten => f.write_str("could not be written"),
@@ -114,7 +125,8 @@ pub struct Keys {
 
 /// Which of industry's readers of a factory reads. Each has a key of its own,
 /// with the rights it needs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Reader {
     /// The workshop's watch: the status and the events.
     Watch,
@@ -125,7 +137,9 @@ pub enum Reader {
 }
 
 impl Reader {
-    fn word(self) -> &'static str {
+    pub const ALL: [Reader; 3] = [Reader::Watch, Reader::Console, Reader::Session];
+
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Reader::Watch => "watch",
             Reader::Console => "console",
@@ -150,7 +164,15 @@ impl Keys {
         }
     }
 
-    fn ids(&self) -> [&KeyId; 3] {
+    pub(crate) fn set(&mut self, reader: Reader, id: KeyId) {
+        match reader {
+            Reader::Watch => self.watch = id,
+            Reader::Console => self.console = id,
+            Reader::Session => self.session = id,
+        }
+    }
+
+    pub(crate) fn ids(&self) -> [&KeyId; 3] {
         [&self.watch, &self.console, &self.session]
     }
 }
@@ -219,7 +241,7 @@ pub(crate) fn host_name(factory: &str) -> String {
 
 /// Whether `name` can be a factory's: a DNS label, so it goes into a file's
 /// name and into the hello as it is.
-fn is_factory(name: &str) -> bool {
+pub(crate) fn is_factory(name: &str) -> bool {
     let sign = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
     (1..=63).contains(&name.len())
         && name.bytes().all(sign)
@@ -233,7 +255,8 @@ impl Record {
     /// stands in the record's place, sound or not, and where the folder of the
     /// records is not there. So a record that was lost is never made anew by a
     /// pass: a person says that this factory has none yet.
-    pub fn first_mcp(folder: &Path, factory: &str, now: DateTime<Utc>) -> Result<(), RecordError> {
+    pub fn first_mcp(held: &Writing, now: DateTime<Utc>) -> Result<(), RecordError> {
+        let (folder, factory) = (held.folder(), held.factory());
         let text = Record::mcp(factory).text(now)?;
         // The place is taken by a link, which another file there refuses. A
         // rename would take it from one.
@@ -251,18 +274,22 @@ impl Record {
     }
 
     /// Writes that the reads go by MCP again. Only a sound record of HTTPS is
-    /// led back, and only by features that were read and lack the word.
+    /// led back, and only by features that were read and lack the word. A sound
+    /// record that is not to be led back is [`RecordError::Unchanged`].
+    ///
+    /// The features are the factory's own answer. So a factory can lead its own
+    /// reads back to MCP, and no other's: the specification means it so, for a
+    /// factory that went back to a release without the interface.
     pub fn back_to_mcp(
-        folder: &Path,
-        factory: &str,
+        held: &Writing,
         features: Features,
         now: DateTime<Utc>,
     ) -> Result<(), RecordError> {
-        let record = Record::read(folder, factory, now);
+        let record = held.record(now);
         if choose(features, Recorded::of(&record), LastRead::Nothing) != Choice::BackToMcp {
-            return Err(record.err().unwrap_or(RecordError::NotWritten));
+            return Err(record.err().unwrap_or(RecordError::Unchanged));
         }
-        Record::mcp(factory).put(folder, now)
+        Record::mcp(held.factory()).put(held, now)
     }
 
     fn mcp(factory: &str) -> Record {
@@ -288,19 +315,33 @@ impl Record {
         &self.road
     }
 
-    /// The record of `factory` in the folder of the records, at `now`.
+    /// The record of `factory` in the folder of the records, at `now`, for a
+    /// program that reads the factory. In a container the owner of the file is
+    /// not known by its number, so it is not looked at.
     pub fn read(folder: &Path, factory: &str, now: DateTime<Utc>) -> Result<Record, RecordError> {
-        let record = Record::alone(folder, factory, now)?;
+        let record = Record::alone(folder, factory, now, |_| Ok(()))?;
         record.shares_nothing(folder, now)?;
         Ok(record)
     }
 
-    /// Writes a record of HTTPS into the folder of the records, whole or not at
-    /// all. One that [`Record::read`] would not take is not written. MCP has
-    /// ways of its own: [`Record::first_mcp`] and [`Record::back_to_mcp`].
-    pub fn write(&self, folder: &Path, now: DateTime<Utc>) -> Result<(), RecordError> {
+    /// The same on the host, where the record must be `owner`'s.
+    pub(crate) fn read_of(
+        folder: &Path,
+        factory: &str,
+        now: DateTime<Utc>,
+        owner: Option<u32>,
+    ) -> Result<Record, RecordError> {
+        let record = Record::alone(folder, factory, now, |about| trusted(about, owner))?;
+        record.shares_nothing(folder, now)?;
+        Ok(record)
+    }
+
+    /// Writes a record of HTTPS, whole or not at all. One that
+    /// [`Record::read`] would not take is not written. MCP has ways of its own:
+    /// [`Record::first_mcp`] and [`Record::back_to_mcp`].
+    pub fn write(&self, held: &Writing, now: DateTime<Utc>) -> Result<(), RecordError> {
         match self.road {
-            Road::Https(_) => self.put(folder, now),
+            Road::Https(_) => self.put(held, now),
             Road::Mcp => Err(RecordError::NotWritten),
         }
     }
@@ -315,15 +356,24 @@ impl Record {
         Ok(text)
     }
 
-    fn put(&self, folder: &Path, now: DateTime<Utc>) -> Result<(), RecordError> {
+    fn put(&self, held: &Writing, now: DateTime<Utc>) -> Result<(), RecordError> {
+        if self.factory != held.factory() {
+            return Err(RecordError::Mixed("the factory's name"));
+        }
         let text = self.text(now)?;
-        self.shares_nothing(folder, now)?;
-        files::write_atomic(&folder.join(file_name(&self.factory)), &text, MODE)
+        self.shares_nothing(held.folder(), now)?;
+        files::write_atomic(&held.folder().join(file_name(&self.factory)), &text, MODE)
             .map_err(|_| RecordError::NotWritten)
     }
 
-    /// The record of `factory`, not held against the others.
-    fn alone(folder: &Path, factory: &str, now: DateTime<Utc>) -> Result<Record, RecordError> {
+    /// The record of `factory`, not held against the others. `ours` judges its
+    /// file.
+    fn alone(
+        folder: &Path,
+        factory: &str,
+        now: DateTime<Utc>,
+        ours: impl FnOnce(&Metadata) -> Result<(), RecordError>,
+    ) -> Result<Record, RecordError> {
         if !is_factory(factory) {
             return Err(RecordError::Damaged("the factory's name"));
         }
@@ -335,6 +385,7 @@ impl Record {
         if about.mode() & OTHERS_WRITE != 0 {
             return Err(RecordError::Open);
         }
+        ours(&about)?;
         let mut text = Vec::new();
         file.take(MOST + 1)
             .read_to_end(&mut text)
@@ -408,7 +459,7 @@ impl Record {
             let Ok(Record {
                 road: Road::Https(other),
                 ..
-            }) = Record::alone(folder, other, now)
+            }) = Record::alone(folder, other, now, |_| Ok(()))
             else {
                 continue;
             };

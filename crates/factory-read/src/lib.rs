@@ -24,6 +24,7 @@ mod refusal;
 mod road;
 mod shape;
 mod time;
+mod writing;
 
 pub use answers::{Body, Unread};
 pub use client::{Ask, Client, Failure, Pin, Said};
@@ -38,6 +39,7 @@ pub use record::{HttpsRoad, Keys, Reader, Record, RecordError, Road};
 pub use refusal::{Kind, Refusal};
 pub use road::{Choice, Features, LastRead, NoRoad, Recorded, choose};
 pub use time::running_id;
+pub use writing::Writing;
 
 /// The feature word of a release that has the interface. It does not say
 /// that the factory has it switched on. It stands here while the interface is

@@ -281,7 +281,8 @@ impl Reads {
     /// and the log is one of seven words. Over MCP the size can be left out
     /// before the log's end, and any word is asked for. A part from another
     /// place than `offset` is an error over HTTPS, but for the few bytes to the
-    /// next character that the factory goes on when `offset` is inside one.
+    /// next character that the factory goes on when `offset` is inside one. The
+    /// first part starts at 0.
     pub async fn log(
         &self,
         id: &str,

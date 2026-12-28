@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 use std::io::Read as _;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use crate::commands::{Key, KeyId};
 use crate::pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
 use crate::record::{self, HttpsRoad, Reader};
 use crate::refusal::Refusal;
+use crate::writing::own_user;
 
 /// The most of a log that the factory gives in one answer.
 const PART_MOST: usize = 1 << 20;
@@ -26,6 +28,8 @@ const PART_MOST: usize = 1 << 20;
 const CHARACTER_REST: u64 = 3;
 /// More than a key's file has.
 const KEY_MOST: u64 = 1 << 10;
+/// The bits of a mode that let anybody but the owner in.
+const NOT_OWNER: u32 = 0o077;
 
 /// One factory's read interface with one reader's key.
 #[derive(Debug)]
@@ -123,7 +127,9 @@ impl Https {
         );
         let part = self.read(&path, Ask::Log, |b| b.log()).await?;
         let asked = offset.unwrap_or(0);
-        let there = |at: u64| (asked..=asked.saturating_add(CHARACTER_REST)).contains(&at);
+        // The log's start is always the start of a character.
+        let rest = if asked == 0 { 0 } else { CHARACTER_REST };
+        let there = |at: u64| (asked..=asked.saturating_add(rest)).contains(&at);
         if part.id != id || part.file != file || !part.part.offset.is_some_and(there) {
             return Err(ReadError::NotAsked("log"));
         }
@@ -164,6 +170,12 @@ impl Https {
     /// factory's.
     fn key(&self) -> Result<Secret, ReadError> {
         let file = record::open(&self.key).map_err(|_| ReadError::Key("cannot be read"))?;
+        let about = file
+            .metadata()
+            .map_err(|_| ReadError::Key("cannot be read"))?;
+        if own_user() != Some(about.uid()) || about.mode() & NOT_OWNER != 0 {
+            return Err(ReadError::Key("is not this program's own, mode 0600"));
+        }
         let mut text = String::new();
         file.take(KEY_MOST)
             .read_to_string(&mut text)

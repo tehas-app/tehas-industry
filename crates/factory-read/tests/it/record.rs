@@ -7,7 +7,7 @@ use std::path::Path;
 use chrono::{DateTime, TimeDelta, Utc};
 use factory_read::{
     Body, Cert, Choice, Features, HttpsRoad, KeyId, Keys, LastRead, NoRoad, NotTaken, Pinned,
-    Reader, Record, RecordError, Recorded, Road, choose,
+    Reader, Record, RecordError, Recorded, Road, Writing, choose,
 };
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -61,6 +61,21 @@ fn acme() -> Record {
     Record::https("acme", road(vec![pin("a"), pin("b")], IDS))
 }
 
+/// The right to change the record of `factory`.
+fn hold(folder: &Path, factory: &str) -> Writing {
+    std::fs::set_permissions(folder, PermissionsExt::from_mode(0o755)).unwrap();
+    Writing::take_now(folder, factory).unwrap()
+}
+
+fn files_in(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 fn read(folder: &Path, factory: &str) -> Result<Record, RecordError> {
     Record::read(folder, factory, now())
 }
@@ -69,7 +84,7 @@ fn read(folder: &Path, factory: &str) -> Result<Record, RecordError> {
 fn a_record_is_read_as_it_was_written() {
     let dir = TestDir::new("factory-read-record");
     assert_eq!(read(&dir, "acme"), Err(RecordError::Missing));
-    acme().write(&dir, now()).unwrap();
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
     assert_eq!(read(&dir, "acme"), Ok(acme()));
     let file = dir.join("acme.json");
     let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -99,18 +114,17 @@ fn a_record_is_read_as_it_was_written() {
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o644);
 
-    Record::back_to_mcp(&dir, "acme", Features::Without, now()).unwrap();
+    Record::back_to_mcp(&hold(&dir, "acme"), Features::Without, now()).unwrap();
     let record = read(&dir, "acme").unwrap();
     assert_eq!((record.factory(), record.road()), ("acme", &Road::Mcp));
-    let left: Vec<_> = std::fs::read_dir(&*dir).unwrap().collect();
-    assert_eq!(left.len(), 1, "a staged file is left: {left:?}");
+    assert_eq!(files_in(&dir), [".acme.lock", "acme.json"]);
 }
 
 /// What the writer is not to write leaves the record as it was.
 #[test]
 fn a_record_that_would_not_read_is_not_written() {
     let dir = TestDir::new("factory-read-record");
-    acme().write(&dir, now()).unwrap();
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
     let mut part = road(vec![pin("a")], IDS);
     part.compared += TimeDelta::milliseconds(1);
     let mut nowhere = road(vec![pin("a")], IDS);
@@ -123,16 +137,18 @@ fn a_record_that_would_not_read_is_not_written() {
         part,
         nowhere,
     ] {
-        let e = Record::https("acme", bad).write(&dir, now()).unwrap_err();
+        let e = Record::https("acme", bad)
+            .write(&hold(&dir, "acme"), now())
+            .unwrap_err();
         assert!(matches!(e, RecordError::Damaged(_)), "{e:?}");
     }
     for name in ["", "..", "a/b", "-a", "A", "a.b", &"a".repeat(64)] {
-        assert!(Record::first_mcp(&dir, name, now()).is_err(), "{name:?}");
+        assert!(Writing::take_now(&dir, name).is_err(), "{name:?}");
         assert!(read(&dir, name).is_err(), "{name:?}");
     }
     assert_eq!(read(&dir, "acme"), Ok(acme()));
     let gone = dir.join("gone");
-    let e = Record::first_mcp(&gone, "acme", now()).unwrap_err();
+    let e = Writing::take_now(&gone, "acme").unwrap_err();
     assert_eq!(e, RecordError::Missing);
     assert!(!gone.exists());
 }
@@ -141,7 +157,7 @@ fn a_record_that_would_not_read_is_not_written() {
 #[test]
 fn a_damaged_record_does_not_read() {
     let dir = TestDir::new("factory-read-record");
-    acme().write(&dir, now()).unwrap();
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
     let file = dir.join("acme.json");
     let good = std::fs::read_to_string(&file).unwrap();
     let whole: Value = serde_json::from_str(&good).unwrap();
@@ -286,7 +302,7 @@ fn a_damaged_record_does_not_read() {
 #[test]
 fn a_record_that_others_can_change_does_not_read() {
     let dir = TestDir::new("factory-read-record");
-    acme().write(&dir, now()).unwrap();
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
     let file = dir.join("acme.json");
     for (mode, reads) in [(0o600, true), (0o444, true), (0o664, false), (0o646, false)] {
         std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
@@ -308,9 +324,9 @@ fn a_record_that_others_can_change_does_not_read() {
 #[test]
 fn two_factories_have_no_pin_and_no_key_in_common() {
     let dir = TestDir::new("factory-read-record");
-    acme().write(&dir, now()).unwrap();
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
     let demo = Record::https("demo", road(vec![pin("c")], OTHERS));
-    demo.write(&dir, now()).unwrap();
+    demo.write(&hold(&dir, "demo"), now()).unwrap();
     assert_eq!(
         (read(&dir, "acme"), read(&dir, "demo")),
         (Ok(acme()), Ok(demo))
@@ -322,10 +338,10 @@ fn two_factories_have_no_pin_and_no_key_in_common() {
     ] {
         let mixed = Record::https("demo", road(pins, ids));
         let e = Err(RecordError::Mixed(what));
-        assert_eq!(mixed.write(&dir, now()), e);
+        assert_eq!(mixed.write(&hold(&dir, "demo"), now()), e);
         // Written where no other stands, and moved here.
         let apart = TestDir::new("factory-read-record");
-        mixed.write(&apart, now()).unwrap();
+        mixed.write(&hold(&apart, "demo"), now()).unwrap();
         std::fs::copy(apart.join("demo.json"), dir.join("demo.json")).unwrap();
         assert_eq!(read(&dir, "demo"), Err(RecordError::Mixed(what)));
         assert_eq!(read(&dir, "acme"), Err(RecordError::Mixed(what)));
@@ -341,7 +357,7 @@ fn two_factories_have_no_pin_and_no_key_in_common() {
 #[test]
 fn a_lost_record_is_no_road() {
     let dir = TestDir::new("factory-read-record");
-    acme().write(&dir, now()).unwrap();
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
     std::fs::remove_file(dir.join("acme.json")).unwrap();
     for folder in [dir.path().to_owned(), dir.join("gone")] {
         let lost = read(&folder, "acme");
@@ -355,7 +371,9 @@ fn a_lost_record_is_no_road() {
                     "{features:?} {last:?}"
                 );
             }
-            let e = Record::back_to_mcp(&folder, "acme", features, now()).unwrap_err();
+            let e = Writing::take_now(&folder, "acme")
+                .and_then(|held| Record::back_to_mcp(&held, features, now()))
+                .unwrap_err();
             assert_eq!(e, RecordError::Missing, "{features:?}");
         }
     }
@@ -370,13 +388,13 @@ fn a_lost_record_is_no_road() {
 fn a_first_record_takes_no_place() {
     let dir = TestDir::new("factory-read-record");
     let file = dir.join("acme.json");
-    let first = || Record::first_mcp(&dir, "acme", now());
+    let first = || Record::first_mcp(&hold(&dir, "acme"), now());
     first().unwrap();
     assert_eq!(read(&dir, "acme").unwrap().road(), &Road::Mcp);
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o644);
     assert_eq!(first(), Err(RecordError::Stands));
-    acme().write(&dir, now()).unwrap();
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
     assert_eq!(first(), Err(RecordError::Stands));
     assert_eq!(read(&dir, "acme"), Ok(acme()));
     std::fs::write(&file, "damaged").unwrap();
@@ -385,8 +403,7 @@ fn a_first_record_takes_no_place() {
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(dir.join("nowhere"), &file).unwrap();
     assert_eq!(first(), Err(RecordError::Stands));
-    let left: Vec<_> = std::fs::read_dir(&*dir).unwrap().collect();
-    assert_eq!(left.len(), 1, "a staged file is left: {left:?}");
+    assert_eq!(files_in(&dir), [".acme.lock", "acme.json"]);
 }
 
 /// Only features that were read and lack the word lead back from HTTPS, and
@@ -394,10 +411,10 @@ fn a_first_record_takes_no_place() {
 #[test]
 fn only_the_missing_word_leads_back_to_mcp() {
     let dir = TestDir::new("factory-read-record");
-    acme().write(&dir, now()).unwrap();
-    let back = |features| Record::back_to_mcp(&dir, "acme", features, now());
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
+    let back = |features| Record::back_to_mcp(&hold(&dir, "acme"), features, now());
     for features in [Features::Unread, Features::With] {
-        assert_eq!(back(features), Err(RecordError::NotWritten));
+        assert_eq!(back(features), Err(RecordError::Unchanged));
         assert_eq!(read(&dir, "acme"), Ok(acme()));
     }
     std::fs::write(dir.join("acme.json"), "damaged").unwrap();
@@ -406,11 +423,15 @@ fn only_the_missing_word_leads_back_to_mcp() {
         Err(RecordError::Damaged(_))
     ));
     assert_eq!(std::fs::read(dir.join("acme.json")).unwrap(), b"damaged");
-    acme().write(&dir, now()).unwrap();
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
     back(Features::Without).unwrap();
+    assert_eq!(back(Features::Without), Err(RecordError::Unchanged));
     let mcp = read(&dir, "acme").unwrap();
     assert_eq!(mcp.road(), &Road::Mcp);
-    assert_eq!(mcp.write(&dir, now()), Err(RecordError::NotWritten));
+    assert_eq!(
+        mcp.write(&hold(&dir, "acme"), now()),
+        Err(RecordError::NotWritten)
+    );
 }
 
 #[test]
@@ -452,4 +473,57 @@ fn a_keys_file_names_its_factory_its_reader_and_its_id() {
     let names = [Reader::Watch, Reader::Console, Reader::Session].map(|r| r.key_file("acme", &id));
     let own = ["watch", "console", "session"].map(|w| format!("acme.{w}.0a1b2c3d"));
     assert_eq!(names, own);
+}
+
+/// One writer at a time for a factory, and none waits for another factory's.
+/// The readers wait for nobody.
+#[test]
+fn a_record_has_one_writer_at_a_time() {
+    let dir = TestDir::new("factory-read-record");
+    let held = hold(&dir, "acme");
+    let busy = Writing::take_now(&dir, "acme").unwrap_err();
+    assert_eq!(busy, RecordError::Busy);
+    assert_eq!(read(&dir, "acme"), Err(RecordError::Missing));
+    let other = hold(&dir, "demo");
+    assert_eq!(
+        acme().write(&other, now()),
+        Err(RecordError::Mixed("the factory's name"))
+    );
+    acme().write(&held, now()).unwrap();
+    assert_eq!(read(&dir, "acme"), Ok(acme()));
+    let lock = std::fs::metadata(dir.join(".acme.lock")).unwrap();
+    assert_eq!(lock.permissions().mode() & 0o7777, 0o600);
+    drop(held);
+    assert!(Writing::take_now(&dir, "acme").is_ok());
+}
+
+/// Of many first records at once one is written, and every other writer hears
+/// that it stands.
+#[test]
+fn two_first_records_at_once_are_one() {
+    let dir = TestDir::new("factory-read-record");
+    drop(hold(&dir, "acme"));
+    let first = || loop {
+        match Writing::take_now(&dir, "acme") {
+            Err(RecordError::Busy) => std::thread::yield_now(),
+            held => break Record::first_mcp(&held.unwrap(), now()),
+        }
+    };
+    let all: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = (0..8).map(|_| s.spawn(first)).collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    assert_eq!(all.iter().filter(|r| r.is_ok()).count(), 1, "{all:?}");
+    let stands = Err(RecordError::Stands);
+    assert_eq!(all.iter().filter(|r| **r == stands).count(), 7, "{all:?}");
+}
+
+/// A folder that others can write is none of the host's.
+#[test]
+fn a_folder_that_others_can_write_has_no_writer() {
+    let dir = TestDir::new("factory-read-record");
+    std::fs::set_permissions(&*dir, PermissionsExt::from_mode(0o775)).unwrap();
+    let e = Writing::take_now(&dir, "acme").unwrap_err();
+    assert_eq!(e, RecordError::Open);
+    assert!(files_in(&dir).is_empty());
 }

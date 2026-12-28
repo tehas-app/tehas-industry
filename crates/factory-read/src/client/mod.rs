@@ -245,7 +245,7 @@ impl Client {
         Client::with_clock(at, name, pins, Arc::new(tls::SystemClock))
     }
 
-    fn with_clock(
+    pub(crate) fn with_clock(
         at: SocketAddr,
         name: &str,
         pins: Vec<Pin>,

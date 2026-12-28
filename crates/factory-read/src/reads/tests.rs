@@ -1,6 +1,7 @@
 //! Both roads against a factory that has both doors open: its read interface
 //! and, beside it, an MCP server and a health page that would answer.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -19,6 +20,7 @@ use crate::commands::{CertPin, KeyId};
 use crate::pin::Pinned;
 use crate::record::{HttpsRoad, Keys};
 use crate::road::Features;
+use crate::writing::Writing;
 
 const NAME: &str = "acme-web";
 const RUN: &str = "work-406-1700000002";
@@ -73,11 +75,16 @@ impl Bench {
         for id in ["0a1b2c30", "0a1b2c31", "0a1b2c32"] {
             for reader in [Reader::Watch, Reader::Console, Reader::Session] {
                 let file = reader.key_file(NAME, &KeyId::new(id).unwrap());
-                std::fs::write(dir.join(file), key(id) + "\n").unwrap();
+                files::write_atomic(&dir.join(file), (key(id) + "\n").as_bytes(), 0o600).unwrap();
             }
         }
+        std::fs::set_permissions(&*dir, PermissionsExt::from_mode(0o755)).unwrap();
         let fake = fake_mcp::start(script);
         Bench { dir, fake }
+    }
+
+    fn hold(&self) -> Writing {
+        Writing::take_now(self.folder(), NAME).unwrap()
     }
 
     fn folder(&self) -> &Path {
@@ -92,14 +99,14 @@ impl Bench {
             compared,
         };
         let record = Record::https(NAME, road);
-        record.write(self.folder(), now()).unwrap();
+        record.write(&self.hold(), now()).unwrap();
     }
 
     /// The record says MCP from here on, whatever it said.
     fn goes_by_mcp(&self) {
         match Record::read(self.folder(), NAME, now()) {
-            Err(RecordError::Missing) => Record::first_mcp(self.folder(), NAME, now()).unwrap(),
-            _ => Record::back_to_mcp(self.folder(), NAME, Features::Without, now()).unwrap(),
+            Err(RecordError::Missing) => Record::first_mcp(&self.hold(), now()).unwrap(),
+            _ => Record::back_to_mcp(&self.hold(), Features::Without, now()).unwrap(),
         }
     }
 
@@ -371,6 +378,14 @@ async fn a_key_the_record_does_not_name_is_not_sent() {
         let errors = all_fail(&bench, &reads, why).await;
         assert_eq!(errors[0], ReadError::Key(why));
     }
+    // The right key, in a file that others can read or write.
+    std::fs::write(&file, key("0a1b2c30")).unwrap();
+    for mode in [0o640, 0o604, 0o620] {
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+        let errors = all_fail(&bench, &reads, "an open key file").await;
+        let why = "is not this program's own, mode 0600";
+        assert_eq!(errors[0], ReadError::Key(why), "{mode:o}");
+    }
     assert_eq!(server.seen.connections(), 0);
 }
 
@@ -629,6 +644,8 @@ async fn an_answer_of_another_place_or_issue_is_none() {
     };
     for (asked, given, good) in [
         (None, 0, true),
+        (None, 1, false),
+        (Some(0), 3, false),
         (Some(6), 6, true),
         // The rest of a character of four bytes is passed over.
         (Some(6), 9, true),

@@ -6,7 +6,7 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::answers::{Body, Unread, damaged};
 use crate::{shape, time};
@@ -42,7 +42,7 @@ pub struct PortState {
 }
 
 /// What the factory found when it held the written time against its clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PortWord {
     Good,
@@ -83,7 +83,7 @@ pub struct CertMade {
 }
 
 /// Where a certificate stands at the factory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Place {
     Current,
@@ -115,7 +115,7 @@ pub struct Cert {
 
 /// The SHA-256 of a certificate's public key, as 64 lower-case hexadecimal
 /// digits.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct CertPin(String);
 
 impl CertPin {
@@ -125,6 +125,11 @@ impl CertPin {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The pin whose hash is `hash`.
+    pub(crate) fn of(hash: &[u8; 32]) -> Self {
+        CertPin(hash.iter().map(|b| format!("{b:02x}")).collect())
     }
 
     /// The hash itself.
@@ -215,7 +220,7 @@ pub struct KeyGone {
 
 /// The part of a key that is no secret, 8 lower-case hexadecimal digits:
 /// what `read-key remove` takes.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct KeyId(String);
 
 impl KeyId {
