@@ -4870,26 +4870,27 @@ closed after each answer. A call over that is answered 503. Where the workshop
 may open fewer than 4096 files the annexes' numbers are smaller, and its log
 says them. A body of which nothing comes for 30 seconds ends its call.
 
-Handed none of them the workshop behaves as before, and so it does with the
-queue's alone, on which it then answers too. Handed them all, it leaves the
-people's address to the Interface's program. It does not start (78) when it is
+The workshop starts with all of them, and the Interface's program has the
+people's address. In 2.3 a workshop that was handed none, or the queue's alone,
+answered people itself. Since 2.4 it does not start (78), and names `sudo
+industry workshop create`. It does not start (78) either when it is
 handed `ui` or `annex` without all the others, some of the queue's sockets
 and not each that is named, or a `ui` or one of the queue's whose user is
 not there, is root, or has the uid of the workshop's own user or of the other
 socket's.
 
 `industry-workshop queue` asks on the factory's own socket,
-`/run/industry/mill-<id>.sock`. Only where no such file is there does it ask at
-`INDUSTRY_WORKSHOP_LISTEN`, as in 2.2. A socket that is there and refuses, or
-does not answer, is an error (1), and the command does not go on to the
-address. With neither it exits 78.
+`/run/industry/mill-<id>.sock`, and nowhere else. A socket that is there and
+refuses, or does not answer, is an error (1). Where no such file is there it
+asks nobody and exits 78. In 2.3 it asked at `INDUSTRY_WORKSHOP_LISTEN` then.
 
 No name of the public surface changes, and `scripts/queue` and
 `scripts/approvals` are called as before. `industry workshop create` makes
 the queue's sockets and both of the others. A session has
-no way to the people's address any more. The way over
-`INDUSTRY_WORKSHOP_LISTEN` is deprecated. Where the Interface's program has that
-address the socket is there, and the command asks on it alone.
+no way to the people's address any more. Since 2.4 it is not told that address
+either: `INDUSTRY_WORKSHOP_LISTEN` is given to no session and read by nothing. At
+people's address nobody moves or reads a queue without a sign-in, and that
+holds for a caller in the container too.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
