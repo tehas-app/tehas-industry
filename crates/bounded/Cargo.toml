@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 # The real group of this process, which every program starts with.
 nix.workspace = true
+unicode-general-category.workspace = true
 
 [dev-dependencies]
 testing = { path = "../testing" }

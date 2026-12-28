@@ -63,7 +63,7 @@ fn ids_read_as_create_reads_them() {
     assert!(matches!(e, Fault::Refused(Refusal::Invalid, _)));
     assert_eq!(
         e.to_string(),
-        "id -u tehas: exit 1: incus: Instance not found"
+        "id -u tehas: exit 1: it said \"incus: Instance not found\""
     );
     no_misses(&m);
 }
@@ -722,7 +722,10 @@ fn a_live_exec_that_incus_7_8_refuses_is_no_answer_of_the_guest() {
     let m = of(&stopped);
     let e = m.exec(&recorded(), &sh("true")).unwrap_err();
     assert!(matches!(e, Fault::NotRunning(_)), "{e:?}");
-    assert_eq!(e.to_string(), "exit 255: Error: Instance is not running");
+    assert_eq!(
+        e.to_string(),
+        "exit 255: it said \"Error: Instance is not running\""
+    );
     no_misses(&m);
     let m = of(&stopped);
     let run = Run {
@@ -739,7 +742,10 @@ fn a_live_exec_that_incus_7_8_refuses_is_no_answer_of_the_guest() {
     let gone = factory("industry-record-x-gone");
     let e = m.exec(&gone, &sh("true")).unwrap_err();
     assert!(matches!(e, Fault::NotFound(_)), "{e:?}");
-    assert_eq!(e.to_string(), "exit 255: Error: Instance not found");
+    assert_eq!(
+        e.to_string(),
+        "exit 255: it said \"Error: Instance not found\""
+    );
     assert_eq!(m.state(&gone), Ok(Presence::Missing));
     no_misses(&m);
 }

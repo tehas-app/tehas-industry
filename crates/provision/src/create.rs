@@ -33,6 +33,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use bounded::{outside_quotes, quoted, word};
+
 use crate::bounds::guest_limit;
 use crate::bounds::{
     AFTER_INTERRUPT, APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, PUT_BACK_BOUND, SETUP_BOUND,
@@ -1084,7 +1086,8 @@ pub(crate) fn last_error(
                 if said.is_empty() {
                     io::Error::new(f.kind, f.why)
                 } else {
-                    io::Error::new(f.kind, format!("{}: {said}", f.why))
+                    let said = quoted(&said);
+                    io::Error::new(f.kind, format!("{}: it said {said}", f.why))
                 }
             }
             None => io::Error::new(f.kind, f.why),
@@ -1457,7 +1460,8 @@ pub fn slice_check(memory_max: &str, memory_gib: u32) -> Result<(), String> {
     let have = memory_max.trim();
     let Ok(bytes) = have.parse::<u64>() else {
         return Err(format!(
-            "tehas.slice's MemoryMax is {have:?}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({})",
+            "tehas.slice's MemoryMax is {}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({})",
+            quoted(have),
             gib(want)
         ));
     };
@@ -1766,7 +1770,7 @@ pub fn boot_state(out: &Output) -> Boot {
     if state.is_empty() {
         return Boot::Waiting(format!("none, {}", out.failure()));
     }
-    Boot::Waiting(state)
+    Boot::Waiting(word(&state))
 }
 
 /// The user's numeric ids on the machine, for the files pushed to it.
@@ -2541,10 +2545,8 @@ pub fn app_keys_there<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Resul
             .filter(|n| !n.contains('/'))
             .partition(|n| n.starts_with(KEY_COPY));
         let shown = named.iter().chain(copies.iter().take(COPIES_NAMED));
-        let clean = |n: &str| n.replace(|c: char| c.is_control(), " ");
-        let mut keys: Vec<String> = shown
-            .map(|n| format!("{config}{dir}{}", clean(n)))
-            .collect();
+        // A person is shown it, and the factory's user names the files.
+        let mut keys: Vec<String> = shown.map(|n| word(&format!("{config}{dir}{n}"))).collect();
         if let more @ 1.. = copies.len().saturating_sub(COPIES_NAMED) {
             keys.push(format!("{more} more at {config}{dir}{KEY_COPY}*"));
         }
@@ -3868,7 +3870,8 @@ fn client_told(m: &Machine<'_>, back: &Result<(), Failed>) -> String {
 }
 
 /// What begins the last sentence of a failure, which names the one command that
-/// comes next.
+/// comes next. It is looked for in [`outside_quotes`] alone: words of a machine
+/// stand in quotes, and never name the next step.
 const NEXT: &str = ". Next: ";
 
 /// What begins it where something in the machine must end first.
@@ -3880,7 +3883,8 @@ pub(crate) const STILL: &str = "; a step may still be at work in the machine";
 /// `e` with `more` said before its last sentence ([`NEXT`]), or at its end where
 /// it has none.
 pub(crate) fn before_next(e: &str, more: &str) -> String {
-    let (e, next) = e.split_at(e.rfind(NEXT).unwrap_or(e.len()));
+    let at = outside_quotes(e).rfind(NEXT);
+    let (e, next) = e.split_at(at.unwrap_or(e.len()));
     format!("{e}{more}{next}")
 }
 
@@ -3889,7 +3893,7 @@ pub(crate) fn before_next(e: &str, more: &str) -> String {
 /// done, a person first sees that step end, and only then goes on: with what `e`
 /// names next, or with `again`.
 pub(crate) fn told_end<R: Runner>(runner: &R, name: &str, e: String, again: &str) -> String {
-    let e = if e.contains(STILL) {
+    let e = if outside_quotes(&e).contains(STILL) {
         e
     } else if runner.left().is_some_and(|left| left.is_zero()) {
         before_next(&e, STILL)
@@ -3897,8 +3901,8 @@ pub(crate) fn told_end<R: Runner>(runner: &R, name: &str, e: String, again: &str
         return e;
     };
     let see = at_work_in(runner.project(), name);
-    let (e, next) = match e.rsplit_once(NEXT) {
-        Some((e, next)) => (e.to_owned(), next),
+    let (e, next) = match outside_quotes(&e).rfind(NEXT) {
+        Some(at) => (e[..at].to_owned(), &e[at + NEXT.len()..]),
         None => (
             format!("{e}; what was done till then stays as it is"),
             again,
@@ -4292,7 +4296,7 @@ fn put_back<R: Runner>(
     };
     let left = Leaves {
         // Said once, also of the step that failed.
-        still: still && !e.contains(STILL),
+        still: still && !outside_quotes(&e).contains(STILL),
         setup,
         whole: &left,
         ..Leaves::default()
@@ -6051,7 +6055,7 @@ fn manager_pid<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<Man
     let pid = std::str::from_utf8(pid)
         .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
     if !pid.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("{asked}: {unit} answered {pid:?}"));
+        return Err(format!("{asked}: {unit} answered {}", quoted(pid)));
     }
     Ok(ManagerPid::Runs(pid.to_owned()))
 }
@@ -6349,8 +6353,8 @@ fn instance_ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, S
             match (id, std::str::from_utf8(name)) {
                 (true, Ok(name)) => Ok(name.to_owned()),
                 _ => Err(format!(
-                    "{asked}: {INSTANCE_RECORDS} holds {:?}",
-                    String::from_utf8_lossy(name)
+                    "{asked}: {INSTANCE_RECORDS} holds {}",
+                    quoted(&String::from_utf8_lossy(name))
                 )),
             }
         })
@@ -6385,7 +6389,7 @@ fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<u32,
         .map_err(|e| format!("{asked}: the line is no words: {e}"))?;
     match line.split(':').nth(2).map(str::parse::<u32>) {
         Some(Ok(gid)) => Ok(gid),
-        _ => Err(format!("{asked}: the line holds no gid: {line:?}")),
+        _ => Err(format!("{asked}: the line holds no gid: {}", quoted(line))),
     }
 }
 
@@ -7471,7 +7475,7 @@ pub fn factory_settings_check<R: Runner>(
     let mut refused: Vec<String> = rules
         .unset_required(&values)
         .into_iter()
-        .map(|name| format!("{name} is not set"))
+        .map(|name| format!("{} is not set", word(name)))
         .collect();
     let trees = match factory_trees(m, &values) {
         Ok(trees) => trees,
@@ -7503,7 +7507,7 @@ pub fn factory_settings_check<R: Runner>(
     let answers = valid_answers(&out, pairs.len()).map_err(|e| format!("{checked}: {e}"))?;
     for ((name, _), why) in pairs.iter().zip(answers) {
         if let Some(why) = why {
-            refused.push(format!("{name}: {why}"));
+            refused.push(format!("{name}: {}", quoted(&why)));
         }
     }
     if !refused.is_empty() {

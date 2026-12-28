@@ -150,6 +150,159 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
+/// `words`, which another program or a machine wrote, in quotes that they
+/// cannot close: a person sees which words are not ours, and a search in
+/// [`outside_quotes`] never meets them. What looks like a double quote is a
+/// single one in them, and a backslash is doubled. What a terminal acts on,
+/// turns around or hides is written as its escape; letters, digits and signs of
+/// any script stay.
+pub fn quoted(words: &str) -> String {
+    let mut out = String::with_capacity(words.len() + 2);
+    out.push('"');
+    for (at, c) in words.char_indices() {
+        if like_a_quote(c) {
+            out.push('\'');
+        } else if c == '\\' {
+            out.push_str("\\\\");
+        } else if hides(c) || at == 0 && is_mark(c) {
+            // A mark would sit on our quote.
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A double quote, and the characters that a terminal shows like one.
+fn like_a_quote(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\u{2ba}'
+            | '\u{2dd}'
+            | '\u{2ee}'
+            | '\u{5f4}'
+            | '\u{2018}'..='\u{201f}'
+            | '\u{2033}'
+            | '\u{2034}'
+            | '\u{2036}'
+            | '\u{2037}'
+            | '\u{2057}'
+            | '\u{275d}'
+            | '\u{275e}'
+            | '\u{2760}'
+            | '\u{3003}'
+            | '\u{301d}'..='\u{301f}'
+            | '\u{ff02}'
+            | '\u{1f676}'..='\u{1f678}'
+    )
+}
+
+/// Whether a terminal acts on `c`, turns the line around for it, or shows
+/// nothing or nothing certain: a control or format character, the end of a line
+/// or a paragraph, one of no meaning, and the letters and marks that are blank.
+fn hides(c: char) -> bool {
+    use unicode_general_category::GeneralCategory as Of;
+    matches!(
+        unicode_general_category::get_general_category(c),
+        Of::Control
+            | Of::Format
+            | Of::LineSeparator
+            | Of::ParagraphSeparator
+            | Of::PrivateUse
+            | Of::Surrogate
+            | Of::Unassigned
+    ) || matches!(
+        c,
+        '\u{34f}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{ffa0}'
+            | '\u{e0100}'..='\u{e01ef}'
+    )
+}
+
+fn is_mark(c: char) -> bool {
+    use unicode_general_category::GeneralCategory as Of;
+    matches!(
+        unicode_general_category::get_general_category(c),
+        Of::NonspacingMark | Of::SpacingMark | Of::EnclosingMark
+    )
+}
+
+/// `words` as they are where they are one word, as a tag or a state is, and
+/// [`quoted`] where they could read as a sentence of ours.
+pub fn word(words: &str) -> String {
+    let one = |b: u8| b.is_ascii_graphic() && b != b'"';
+    if !words.is_empty() && words.bytes().all(one) {
+        words.to_owned()
+    } else {
+        quoted(words)
+    }
+}
+
+/// `text` cut to `most` characters. A quote that the cut leaves open is closed
+/// within them, so what stands behind it later is outside.
+pub fn cut(text: &str, most: usize) -> String {
+    const CLOSED: &str = "...\"";
+    let to = |n: usize| text.chars().take(n).collect::<String>();
+    let all = to(most);
+    if all.len() == text.len() || !ends_in_quotes(&all) {
+        return all;
+    }
+    // The cut that leaves room for the end can stand before the quote.
+    let short = to(most.saturating_sub(CLOSED.len()));
+    if ends_in_quotes(&short) {
+        short + CLOSED
+    } else {
+        short
+    }
+}
+
+/// `text` with a NUL for each byte that stands in double quotes, the quotes
+/// too: a place found in it is the same place in `text`. A quote behind a
+/// backslash closes nothing, as in [`quoted`] and in `{:?}`. One that is never
+/// closed reaches to the end.
+pub fn outside_quotes(text: &str) -> String {
+    masked(text).0
+}
+
+/// `text` with `to` for each `from` that stands outside its quotes.
+pub fn replace_outside(text: &str, from: &str, to: &str) -> String {
+    let mut out = text.to_owned();
+    for (at, _) in outside_quotes(text).rmatch_indices(from) {
+        out.replace_range(at..at + from.len(), to);
+    }
+    out
+}
+
+fn ends_in_quotes(text: &str) -> bool {
+    masked(text).1
+}
+
+fn masked(text: &str) -> (String, bool) {
+    let mut out = String::with_capacity(text.len());
+    let (mut inside, mut escaped) = (false, false);
+    for c in text.chars() {
+        let quote = c == '"' && !escaped;
+        if inside || quote {
+            out.extend(std::iter::repeat_n('\0', c.len_utf8()));
+        } else {
+            out.push(c);
+        }
+        escaped = inside && c == '\\' && !escaped;
+        inside ^= quote;
+    }
+    (out, inside)
+}
+
 /// Writes `text` on `terminal` at once. A terminal that is gone takes nothing
 /// and ends nothing: what is told is no answer, and the work goes on.
 pub fn tell(mut terminal: impl Write, text: &str) {

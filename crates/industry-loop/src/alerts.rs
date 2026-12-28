@@ -115,11 +115,12 @@ fn stopped(status: &Status, stands: Option<Stands>, name: &str) -> Option<(Strin
     // The factory's own words for its hold, when they are about this, as one
     // line: the alert has one row in the status.
     let said = |why: &str| {
-        status
-            .hold
-            .as_ref()
-            .filter(|h| h.why == why)
-            .map(|h| message_text(&h.text))
+        status.hold.as_ref().filter(|h| h.why == why).map(|h| {
+            format!(
+                "the factory says {}",
+                bounded::quoted(&message_text(&h.text))
+            )
+        })
     };
     if status.paused.local {
         let reason =

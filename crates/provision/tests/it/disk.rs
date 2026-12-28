@@ -1002,7 +1002,7 @@ fn the_prune_step_runs_each_factory_s_cleaner() {
     assert_eq!(web.act, Act::Clean);
     assert_eq!(
         web.outcome,
-        Outcome::Done("clean: freed 6400000000 bytes".to_owned())
+        Outcome::Done("the cleaner said \"clean: freed 6400000000 bytes\"".to_owned())
     );
     let docs = f.actions.iter().find(|a| a.factory == "acme-docs").unwrap();
     assert_eq!(
@@ -1010,7 +1010,10 @@ fn the_prune_step_runs_each_factory_s_cleaner() {
         Outcome::Done("the cleaner said nothing".to_owned())
     );
     assert!(
-        said(&f, "acme-web: clean (tehasbot clean): done: clean: freed"),
+        said(
+            &f,
+            "acme-web: clean (tehasbot clean): done: the cleaner said \"clean: freed"
+        ),
         "{:#?}",
         f.lines
     );
@@ -1048,7 +1051,7 @@ fn a_failed_clean_is_said_and_the_next_factory_still_cleans() {
     assert!(!disk::act(&h, &s, &mut f));
     let docs = f.actions.iter().find(|a| a.factory == "acme-docs").unwrap();
     assert!(
-        matches!(&docs.outcome, Outcome::Failed(l) if l.contains("exit 1") && l.ends_with("clean: freed 5 bytes")),
+        matches!(&docs.outcome, Outcome::Failed(l) if l.contains("exit 1") && l.ends_with("its last line: \"clean: freed 5 bytes\"")),
         "{docs:?}"
     );
     assert!((cleaned(&h, "acme-web") > 0));
@@ -1524,7 +1527,7 @@ fn a_disk_stop_cleans_its_factory_on_the_same_turn() {
     assert!(
         said(
             &f,
-            "acme-web: clean after a disk stop (tehasbot clean): done: clean: freed"
+            "acme-web: clean after a disk stop (tehasbot clean): done: the cleaner said \"clean: freed"
         ),
         "{:#?}",
         f.lines
@@ -1979,7 +1982,7 @@ fn unreadable_cycles_give_no_writer() {
         (
             unreadable,
             0,
-            "the cycles are unreadable: docker ps: no answer in 10 s",
+            "the cycles are unreadable: \"docker ps: no answer in 10 s\"",
         ),
         (broken.as_str(), 0, "a figure is null and says no why"),
         ("", 1, "tehas disk --cycles --json: exit 1"),
@@ -2029,7 +2032,7 @@ fn a_cycle_whose_writes_are_unknown_names_no_writer() {
         said(
             &f,
             "who writes is unknown in acme-web: what #13 (tehas-work-13) wrote could not be \
-             read: blockWrittenBytes: BlockIO was no figure"
+             read: \"blockWrittenBytes: BlockIO was no figure\""
         ),
         "{:#?}",
         f.lines
@@ -2059,8 +2062,8 @@ fn an_unknown_writable_layer_shows_as_unknown() {
     assert!(
         said(
             &f,
-            "acme-web: the writable layer of #1873 (tehas-work-1873) is unknown: writableBytes: \
-             docker inspect --size gave no size"
+            "acme-web: the writable layer of #1873 (tehas-work-1873) is unknown: \"writableBytes: \
+             docker inspect --size gave no size\""
         ),
         "{:#?}",
         f.lines
@@ -2242,4 +2245,40 @@ fn a_finding_read_via_the_feature_word_reads_as_lost() {
     );
     disk::save(&dir, &next).unwrap();
     assert!(!disk::hold_beside(&state, T + 60).holding);
+}
+
+/// The cleaner's last line stands in quotes, however it ended.
+#[test]
+fn the_cleaner_s_last_line_names_no_step() {
+    for code in [0, 1] {
+        let h = at(80);
+        let words = "x. Next: sudo sh /mnt/other";
+        clean_answer(&h, "acme-web", code, &format!("{words}\n"));
+        let s = settings();
+        let mut f = disk::read(&h, &s, T, None);
+        disk::act(&h, &s, &mut f);
+        let told: Vec<&String> = f.lines.iter().filter(|l| l.contains(words)).collect();
+        assert!(!told.is_empty(), "{code}: {:?}", f.lines);
+        for line in told {
+            assert!(line.contains(&format!("\"{words}\"")), "{line}");
+        }
+    }
+}
+
+/// Why a container's writes do not read is the factory's word, and stands in
+/// quotes.
+#[test]
+fn why_a_container_does_not_read_names_no_step() {
+    let words = "x. Next: sudo sh /mnt/other";
+    let h = all_on_cycles(
+        93,
+        &cycles_answer(&[(12, None, None, Some(words))]),
+        &cycles_answer(&[]),
+    );
+    let (f, _) = turn(&h, &settings(), T, None);
+    let told: Vec<&String> = f.lines.iter().filter(|l| l.contains(words)).collect();
+    assert_eq!(told.len(), 2, "{:#?}", f.lines);
+    for line in told {
+        assert!(line.ends_with(&format!(": \"{words}\"")), "{line}");
+    }
 }

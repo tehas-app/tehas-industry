@@ -77,7 +77,8 @@ impl Output {
         }
     }
 
-    /// Why it did not succeed, in a few words for the log.
+    /// Why it did not succeed, in a few words for the log. What the command
+    /// wrote is named as its own and stands in quotes ([`bounded::quoted`]).
     pub fn failure(&self) -> String {
         let status = match self.status {
             Some(s) => format!("exit {s}"),
@@ -86,7 +87,7 @@ impl Output {
         if self.stderr.is_empty() {
             status
         } else {
-            format!("{status}: {}", self.stderr)
+            format!("{status}: it said {}", bounded::quoted(&self.stderr))
         }
     }
 }
@@ -353,7 +354,10 @@ impl<'a, B: Backend> Factory<'a, B> {
                 Err(_) => ApiOutcome::Broken("tehas api: its answer is not UTF-8".to_owned()),
                 Ok(text) => match Api::parse(text.trim()) {
                     Ok(api) => ApiOutcome::Named(api),
-                    Err(_) => ApiOutcome::Silent(format!("tehas api: {}", first_line(&out.stdout))),
+                    Err(_) => {
+                        let said = bounded::quoted(&first_line(&out.stdout));
+                        ApiOutcome::Silent(format!("tehas api: it said {said}"))
+                    }
                 },
             },
         }
@@ -925,10 +929,8 @@ fn first_line(bytes: &[u8]) -> String {
 /// `text`, a factory's own words, as one line of a log: each control
 /// character a space, and cut to [`REASON_LINE_MAX`] characters.
 fn one_line(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(REASON_LINE_MAX)
-        .collect()
+    let line = text.replace(char::is_control, " ");
+    bounded::cut(&line, REASON_LINE_MAX)
 }
 
 /// Room for an exit status and the two error lines a backend may keep, each
@@ -1576,8 +1578,8 @@ impl QuestionOutcome {
         }
         let text = std::str::from_utf8(&out.stdout)
             .map_err(|_| "tehas question: its answer is not UTF-8".to_owned())?;
-        let printed: Printed =
-            serde_json::from_str(text.trim()).map_err(|e| format!("tehas question: {e}"))?;
+        let printed: Printed = serde_json::from_str(text.trim())
+            .map_err(|e| format!("tehas question: {}", crate::Error::from(e)))?;
         if printed.issue != issue {
             return Err("tehas question: it names another issue".to_owned());
         }

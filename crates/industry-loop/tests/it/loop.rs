@@ -2389,7 +2389,9 @@ async fn a_factory_that_stops_answering_keeps_its_running_cycles_counted() {
     });
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
     assert!(
-        log.contains(&"busy: no status: exit 78: tehas: instance.env is missing".to_owned()),
+        log.contains(
+            &"busy: no status: exit 78: it said \"tehas: instance.env is missing\"".to_owned()
+        ),
         "{log:?}"
     );
     assert!(
@@ -2647,7 +2649,7 @@ async fn exit_3_without_a_status_is_no_status() {
     let mut m = Memory::default();
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     assert!(
-        log.contains(&"a: no status: exit 3: tehas: no health file yet".to_owned()),
+        log.contains(&"a: no status: exit 3: it said \"tehas: no health file yet\"".to_owned()),
         "{log:?}"
     );
 }
@@ -2680,7 +2682,7 @@ async fn exit_1_without_a_status_is_still_no_status() {
     let mut m = Memory::default();
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     assert!(
-        log.contains(&"a: no status: exit 1: tehas: no queue snapshot".to_owned()),
+        log.contains(&"a: no status: exit 1: it said \"tehas: no queue snapshot\"".to_owned()),
         "{log:?}"
     );
 }
@@ -2835,7 +2837,7 @@ async fn a_factory_that_cannot_be_asked_goes_by_its_status() {
         let s = settings(2, &[("a", Priority::Normal)]);
         let mut m = Memory::default();
         let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
-        let said = "a: its own limit not read: tehas limit: exit 1: cannot read; \
+        let said = "a: its own limit not read: tehas limit: exit 1: it said \"cannot read\"; \
             going by its status's copy";
         assert!(log.contains(&said.to_owned()), "{log:?}");
         assert_eq!(cycles_set(&fake.take(), "a"), sent, "{log:?}");
@@ -3277,7 +3279,7 @@ async fn a_factory_whose_limit_cannot_be_read_gets_no_limit() {
     fake.set("a", |m| m.shown = failed(1, "tehas: limit: cannot read"));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let said = "a: no limit read: tehas limit: exit 1: tehas: limit: cannot read; no limit sent";
+    let said = "a: no limit read: tehas limit: exit 1: it said \"tehas: limit: cannot read\"; no limit sent";
 
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     assert!(log.contains(&said.to_owned()), "{log:?}");
@@ -3334,7 +3336,9 @@ async fn a_limit_that_was_not_set_is_tried_again_next_turn() {
     let mut m = Memory::default();
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     assert!(
-        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        log.contains(
+            &"a: limit not set: exit 1: it said \"tehas: limit: cannot write\"".to_owned()
+        ),
         "{log:?}"
     );
     assert!(m.sent.is_empty());
@@ -3391,7 +3395,9 @@ async fn an_unconfirmed_reduction_holds_the_increase_it_would_pay_for() {
         "{calls:?}"
     );
     assert!(
-        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        log.contains(
+            &"a: limit not set: exit 1: it said \"tehas: limit: cannot write\"".to_owned()
+        ),
         "{log:?}"
     );
     assert!(
@@ -3437,7 +3443,9 @@ async fn a_reduction_that_keeps_failing_frees_its_cycles_when_its_limit_expires(
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
     let calls = fake.take();
     assert!(
-        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        log.contains(
+            &"a: limit not set: exit 1: it said \"tehas: limit: cannot write\"".to_owned()
+        ),
         "{log:?}"
     );
     assert!(
@@ -4723,10 +4731,10 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
         "last turn 5 s ago\n\
          pool main: 0 of 1 cycles running, max wait 86400 s\n\
          \x20 high   high    0 running  allowed 1, plan on: given\n\
-         \x20        adapter not read: tehas plugin: exit 78: TEHAS_PLUGINS names no plugin\n\
+         \x20        adapter not read: tehas plugin: exit 78: it said \"TEHAS_PLUGINS names no plugin\"\n\
          \x20 lowly  low     0 running  allowed 0, plan on: down\n\
-         \x20        adapter not read: tehas plugin: exit 78: TEHAS_PLUGINS names no plugin\n\
-         \x20        no status: exit 78: tehas: no instance"
+         \x20        adapter not read: tehas plugin: exit 78: it said \"TEHAS_PLUGINS names no plugin\"\n\
+         \x20        no status: exit 78: it said \"tehas: no instance\""
     );
 }
 
@@ -4938,7 +4946,7 @@ async fn the_status_shows_what_the_analytics_copy_needs() {
         "last turn 5 s ago\n\
          pool main: 0 of 1 cycles running, max wait 86400 s\n\
          \x20 high  high    0 running  allowed 1, plan on: given\n\
-         \x20       adapter not read: tehas plugin: exit 78: TEHAS_PLUGINS names no plugin\n\
+         \x20       adapter not read: tehas plugin: exit 78: it said \"TEHAS_PLUGINS names no plugin\"\n\
          \x20       analytics: last copied 8 days ago"
     );
 }
@@ -5439,7 +5447,9 @@ async fn a_managed_factory_whose_api_call_fails_still_gets_its_limit() {
         "its limit is still set, not left to expire: {calls:?}"
     );
     assert!(
-        log.contains(&"a: no api answer: tehas api: exit 78: tehas: no instance".to_owned()),
+        log.contains(
+            &"a: no api answer: tehas api: exit 78: it said \"tehas: no instance\"".to_owned()
+        ),
         "{log:?}"
     );
     assert_eq!(
@@ -5464,7 +5474,9 @@ async fn a_managed_factory_whose_api_call_fails_still_gets_its_limit() {
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 2 * API_EVERY).await;
     assert!(m.managed["a"]);
     assert!(
-        log.contains(&"a: no api answer: tehas api: exit 78: tehas: no instance".to_owned()),
+        log.contains(
+            &"a: no api answer: tehas api: exit 78: it said \"tehas: no instance\"".to_owned()
+        ),
         "{log:?}"
     );
 }
@@ -5521,7 +5533,9 @@ async fn a_factory_not_known_good_is_not_made_good_by_a_failure_to_read_it() {
         "{calls:?}"
     );
     assert!(
-        log.contains(&"a: no api answer: tehas api: exit 78: tehas: no instance".to_owned()),
+        log.contains(
+            &"a: no api answer: tehas api: exit 78: it said \"tehas: no instance\"".to_owned()
+        ),
         "{log:?}"
     );
 }
@@ -5963,7 +5977,9 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 7200).await;
     assert_eq!(
         alert(&log),
-        ["a: alert paused: Takes no new work: drained. To end it: industry factory undrain a."]
+        [
+            "a: alert paused: Takes no new work: the factory says \"drained\". To end it: industry factory undrain a."
+        ]
     );
     assert!(
         alert(&tick(&fake, &s, None, &UsageDb, &mut m, T + 7230).await).is_empty(),
@@ -6274,4 +6290,19 @@ async fn a_factory_without_host_start_is_not_managed() {
         log[0], "a: not managed: the factory lacks \"host-start\"",
         "{log:?}"
     );
+}
+
+/// A tag is one word: lines name it as it is.
+#[tokio::test]
+async fn a_reported_tag_of_several_words_is_not_kept() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("v0.9.9. Next: sudo sh /mnt/other"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let snap = industry_loop::status::snapshot(&s, &m, T);
+    let view = industry_loop::status::View::new(snap, Vec::new());
+    let text = industry_loop::status::render(&view, T, None);
+    assert!(!log.iter().any(|l| l.contains("/mnt/other")), "{log:?}");
+    assert!(!text.contains("/mnt/other"), "{text}");
 }

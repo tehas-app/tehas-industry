@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bounded::{outside_quotes, quoted, replace_outside, word};
 use chrono::{DateTime, SubsecRound, Utc};
 
 use factory_api::factory::{ReadFailure, quote};
@@ -446,7 +447,8 @@ fn told(limit: &Limit) -> String {
 
 fn person(reason: &str) -> String {
     format!(
-        "it holds a limit a person set until cleared ({reason:?}); a drain would replace it, so clear it on the factory first"
+        "it holds a limit a person set until cleared ({}); a drain would replace it, so clear it on the factory first",
+        quoted(reason)
     )
 }
 
@@ -784,7 +786,8 @@ fn holds(limit: &Limit) -> Option<String> {
         Held::No => Some("the factory cannot read its limit".to_owned()),
         Held::Drain => Some("a drain stands again".to_owned()),
         Held::Person(reason) => Some(format!(
-            "a limit a person set stands until cleared ({reason:?})"
+            "a limit a person set stands until cleared ({})",
+            quoted(&reason)
         )),
         Held::Unknown => Some("its limit is in a state industry does not know".to_owned()),
     }
@@ -923,7 +926,8 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
     match held_by(&before) {
         Held::No => Ok(Cleared::Nothing { before, at }),
         Held::Person(reason) => Err(format!(
-            "its limit lasts until cleared but is not a drain ({reason:?}); a person set it, so clear it on the factory"
+            "its limit lasts until cleared but is not a drain ({}); a person set it, so clear it on the factory",
+            quoted(&reason)
         )),
         Held::Unknown => Err(
             "its limit is in a state industry does not know, so it is not cleared; read `tehas limit` on the factory".to_owned(),
@@ -951,7 +955,8 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
                     "tehas limit clear ran, but the factory still holds its drain".to_owned(),
                 ),
                 Held::Person(reason) => Err(format!(
-                    "tehas limit clear ran, but the factory now holds a limit until cleared ({reason:?})"
+                    "tehas limit clear ran, but the factory now holds a limit until cleared ({})",
+                    quoted(&reason)
                 )),
                 Held::Unknown => Err(
                     "tehas limit clear ran, but the factory's limit is now in a state industry does not know, so the clear is not confirmed".to_owned(),
@@ -1051,7 +1056,14 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
         .api_read()
         .await
         .map_err(|e| e.to_string())?;
-    Ok(api.tehas)
+    match api.tehas {
+        // Sentences name it as it is, so it is one word.
+        Some(tag) if word(&tag) != tag => Err(format!(
+            "tehas api: the release it names is no tag: {}",
+            quoted(&tag)
+        )),
+        tag => Ok(tag),
+    }
 }
 
 /// What `create_factory` acts on.
@@ -2368,15 +2380,15 @@ pub async fn upgrade<R: Runner, B: Backend>(
             let e = if same_again.load(Ordering::Relaxed) && target.tag.is_none() {
                 let to = tag.unwrap_or(&now.tag);
                 let tagged = format!("run sudo industry factory upgrade {name} --tag {to}");
-                e.replace("run the same command again", &tagged)
-                    .replace("run the upgrade again", &tagged)
+                let e = replace_outside(&e, "run the same command again", &tagged);
+                replace_outside(&e, "run the upgrade again", &tagged)
             } else {
                 e
             };
             // No cycle is to begin beside a step or a setup at work.
-            Stop::Failed(if e.contains(create::WAIT_FIRST) {
-                e.replace(&or_undrain(name), "")
-                    .replace(&then_undrain(name), "")
+            Stop::Failed(if outside_quotes(&e).contains(create::WAIT_FIRST) {
+                let e = replace_outside(&e, &or_undrain(name), "");
+                replace_outside(&e, &then_undrain(name), "")
             } else {
                 e
             })
@@ -3698,7 +3710,8 @@ async fn drained<R: Runner, B: Backend>(
         Held::Person(reason) => {
             return Err(NotDrained::Held {
                 stop: format!(
-                    "not drained: it holds a limit a person set until cleared ({reason:?}), not a drain; clear it on the factory, then run industry factory drain {name}"
+                    "not drained: it holds a limit a person set until cleared ({}), not a drain; clear it on the factory, then run industry factory drain {name}",
+                    quoted(&reason)
                 ),
                 why: person(&reason),
             });
