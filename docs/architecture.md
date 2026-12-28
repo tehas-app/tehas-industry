@@ -710,12 +710,13 @@ Interface's program in 2.3, and the old code is still here. Both repositories
 record the pair, `ui-program` of the Interface and `web-server` here, so
 `cargo xtask pairs check` fails with one line that names the two.
 
-The workshop's own pages and sign-in are not offered to people: `workshop
-create` hands the workshop its sockets, and the program alone listens at
-people's address (tehas-app/tehas-interface#186).
+On a host that is set up to its end people do not meet the workshop's own pages
+and sign-in: `workshop create` hands the workshop its sockets, and the program
+alone listens at people's address. A workshop that was not handed them still
+answers there with the old pages, until step 4 of tehas-app/tehas-interface#186.
 
-An alpha or a beta may be tagged while that is the check's only failing line. It
-ends when that code goes, before the first release candidate of 2.4.
+An alpha may be tagged while that is the check's only failing line; the first
+beta stops on it. It ends when that code goes, before that beta.
 
 ### Written departure: where a patch's tag stands
 
