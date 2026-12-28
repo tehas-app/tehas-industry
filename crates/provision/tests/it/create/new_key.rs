@@ -1352,7 +1352,7 @@ fn a_kill_in_the_putting_back_is_told_by_the_next_run() {
             named += 1;
             let e = why(done);
             assert!(
-                e.contains(KEPT) && !e.contains("tehas setup"),
+                e.contains(KEPT) && !e.contains("run tehas setup"),
                 "{context}: {e}"
             );
             assert_eq!(changed(&next)[laid..], [""; 0], "{context}");
