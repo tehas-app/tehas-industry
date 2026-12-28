@@ -4,6 +4,33 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.3.0 (2026-12-28)
+
+Industry 2.3: the pages for people come from the Interface's program, and each factory's chat is on its own. Nothing of the program changed after v2.3.0-rc.2 but its version and the versions it carries.
+
+These versions belong together: industry v2.3.0, tehas v2.3.0, the GitHub plugin v2.1.0, which comes with tehas, and the Interface v2.3.0, which comes with industry. Obeya v2.1.0 is made for it.
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.3.0, which has the GitHub plugin v2.1.0.
+- The Interface's program and its pages are of v2.3.0.
+
+### Known issues
+
+- **A ticket cannot be closed from its page or from Obeya, as in 2.2.3.** The page says "GitHub refused it.", but GitHub was not asked, and nothing on the ticket changes. Close the ticket on GitHub.
+- A factory behind the gateway cannot read a file or a picture of an issue in a private project. v2.2.3 planned this for 2.3; it is not in it. With `TEHAS_WORK_IMAGES=on` the factory leaves the file out, says so on the issue and starts with what came (tehas-app/tehas-industry#3092).
+- **A label whose name holds a slash, such as `kind/bug`, still cannot be taken off an issue or a pull request behind an industry.** The page of tehas v2.2.3 promised this cure for 2.3; it is not in it. Take the label off on GitHub (tehas-app/tehas-factory#5752).
+- **A secret that you take out or replace is still in the copy beside its layer.** `industry secrets unset` and `secrets set` keep the state before the change, encrypted, as `<layer>.previous`, and the old value stays in it until the next change of the same layer. `secrets unset` says so and names the command that deletes the file. `secrets set` names the file and does not say that the old value is in it. When the units run and you do not want to go back, delete it: `sudo rm /etc/credstore.encrypted/industry.env.previous` for the shared layer, and for a factory's layer the file that the command named (tehas-app/tehas-industry#3440).
+- `industry doctor` can say "there is no record of a whole run of industry workshop create", although every run ended well, where the settings in the workshop's container are at another commit than the host's. Push what is not pushed, or wait for the next pull of the settings, which comes every five minutes, and then run `sudo industry workshop create` once more. The line alone does not make the command fail.
+- After you renew a factory's MCP key, `industry doctor` does not say when the last `sudo industry workshop create` is missing; until it has run, those chats cannot read their factory's records.
+- After you set a new private key for industry's app, `sudo industry factory upgrade <project>` to another version can stop at `tehas setup` and leave the factory drained, because the factory still holds the old key. This concerns only a factory that holds a copy of the key of industry's app, not one behind the gateway. Put the new file into the factory by hand first, as the guide says under "The app's key from 2.1" in `deploy/README.md`. If the upgrade has already stopped, put the file there and run the same command again. It is the same in v2.2.3.
+- **A factory's upgrade can stop with `docker takes none of the CPUs this process may run on`.** It happens where Incus has moved the CPUs of the factory's machine since docker started there. The factory may stay drained. Once no cycle runs, start docker again in its machine, with `sudo incus exec <project> -- systemctl restart docker`, and run the same upgrade command again.
+
+### Adopter action
+
+- From v2.2.3: follow "From v2.2.3" and then "From any version" under "If you take it" on the [page of v2.3.0](https://github.com/tehas-app/tehas-industry/releases/tag/v2.3.0). From an older release, go to v2.2.3 first. The sections of the alphas, betas and candidates below have more on single steps under their own "Adopter action", those for an `[archive]` among them, above all v2.3.0-alpha.2.
+- From a candidate of 2.3: `sudo industry upgrade --version v2.3.0`, then each factory with `sudo industry factory upgrade <project> --tag v2.3.0`, and the same `tag` in the settings repository.
+
 ## v2.3.0-rc.2 (2026-12-27)
 
 ### Changes

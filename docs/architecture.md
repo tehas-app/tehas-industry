@@ -698,6 +698,22 @@ for an external API would:
 
 It ends when a program of anybody else is to use these calls.
 
+### Written departure: the pages' move to the Interface
+
+std5's C12 wants a feature that moves between two parts recorded in both, and
+the old part's code gone in the same release set. In 2.3 the pages people meet
+moved from the workshop to the Interface's program, without either:
+
+- **No record.** Neither repository records the pair, and no tool checks it
+  (tehas-app/tehas-interface#30, tehas-app/tehas-interface#33).
+- **The old code is still here.** The workshop's own pages and sign-in are not
+  offered to people: `workshop create` hands the workshop its sockets, and the
+  program alone listens at people's address. The code still answers the
+  factories' dashboards, the annexes and the senders
+  (tehas-app/tehas-interface#186).
+
+It ends when that code goes, planned for 2.4.
+
 ### Written departure: where a patch's tag stands
 
 The standard has a candidate and a final tagged on the default branch, patches

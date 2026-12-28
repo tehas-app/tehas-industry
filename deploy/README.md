@@ -1,7 +1,5 @@
 # Running industry on one machine
 
-> This is the text of 2.3, which is a release candidate. The text of the newest release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-industry/blob/v2.2.3/deploy/README.md).
-
 `industry init` sets a host up: Incus 7.7 or newer, the `industry` user, the
 settings checkout, the secrets and the system units below. Industry's settings
 are not in this repository. They are in a repository of their own, with the layout of
@@ -458,7 +456,9 @@ sudo industry secrets unset --line 7
 `sudo industry secrets renew acme-web` sets a new MCP key for a factory of the
 chat and shows it nowhere. The factory goes by the old one until its next
 `industry factory upgrade`, also one to the tag it runs, and its chat stands
-still from there to the next `industry workshop create`. On a host that comes
+still from there to the next `industry workshop create`. `industry doctor`
+does not say when that last `sudo industry workshop create` is missing; until
+it has run, the chat cannot read its factory's records. On a host that comes
 from 2.1, or that went back to it and up again, `industry doctor` may name no
 factory whose key is to be renewed: renew the key of every factory of the chat
 all the same.
@@ -2421,6 +2421,10 @@ cut fell while `industry` itself was written, that program does not run:
 `sudo cp /usr/local/bin/industry.prev /usr/local/bin/industry`, then the
 upgrade again.
 
+A way back from 2.3 to 2.2 that was cut: run the same command again, and when
+it has ended run the command under "The workshop on the way back to 2.2" and
+then `sudo industry workshop create`, also where the second run ended with 0.
+
 A host that runs Obeya on 2.0, or whose settings still hold `[obeya]` or an
 `obeya` line under `[workshop]`, takes those names out before the upgrade to
 2.1 and writes them back in 2.1's names after it. With them in place the
@@ -2479,7 +2483,7 @@ alone, as after a move from 2.1. Where it has `adapter-app.pem`, the upgrade
 stops and the factory stays drained, and with `--no-drain` it brings no key. So
 in every case put the new file there yourself first, for each such factory,
 while it is drained, and only then run a create or an upgrade of it. A factory
-behind the gateway holds no key and needs none of this; one with an app of its
+behind the gateway needs none of this; one with an app of its
 own keeps its own key. `<user>` is `user` under `[backend]` in `industry.toml`.
 `<file>` is `github-app.pem` on tehas 2.1, whatever else stands there. On tehas
 2.2 it is `adapter-app.pem`, or `github-app.pem` where the second command does
@@ -2794,10 +2798,21 @@ in `state/backup` that an update made before it changed the store. What the fact
 recorded after that copy is not in it. Where it says that there is no copy that
 the older release reads, there is no way back to that release.
 
+First, with `[archive]` in `industry.toml`, run `sudo industry factory archive
+<project>`. Then take `[archive]`, and `[warehouse]` where it is there, out of
+the settings repository until the factory is on the older release, and wait
+until that change has reached the host: else the upgrade stops at its archive.
+Before you put `[archive]` back, and while no archive of that factory runs, move
+the folder `<dir>/history/<project>` out of `<dir>/history`, where `<dir>` is
+`[archive] dir` in `industry.toml`. Otherwise the older release can leave out
+the factory's next cycles and does not say so. Keep the folder: it has cycles
+that the new history does not get.
+
 As the factory's user, stop its units and put the copy back as "Backups and
 restore" in the factory's manual says, as far as `tehas state check`, and leave
-the units stopped. On the way to 2.1 tehas prints steps for root too: do them
-first as well. Commit the changed tag in the factory's `factory.toml`, then run
+the units stopped. On the way from 2.3 to 2.2, then take away what the manual
+names under "Going back from 2.3 to a 2.2". On the way to 2.1 tehas prints steps
+for root too: do them first as well. Commit the changed tag in the factory's `factory.toml`, then run
 the same command of industry again, in place of the `tehas update --to` that
 tehas names. It starts the factory's timers, and the MCP server of a factory in
 `[workshop] factories`. On any other that uses the server, start

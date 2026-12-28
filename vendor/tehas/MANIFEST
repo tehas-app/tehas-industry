@@ -2,9 +2,9 @@
 # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:
 # run the step with the new tag. `cargo xtask tehas check` pulls
 # the tag again and compares.
-tag v2.3.0-rc.2
-commit e62eaf92c22fd9a70273d30ddeee2a3baa5c0203
-release tehas-v2.3.0-rc.2-linux-x86_64.tar.gz c8245ffbd001f5e601a187d621fb439cd8acbb572ae2736fd812f7af5f7fdcc7
+tag v2.3.0
+commit 0e2358a910da6df18e45b8f618180fd2202b30f5
+release tehas-v2.3.0-linux-x86_64.tar.gz 271feb4829838937c69a638daa15644fa56db40a4894abdaa86170e592924f84
 file c0e69c21a78b60c7163402ee00848dab851eaad9eb21d67e04f56e1feae08f72 LICENSE
 file 3b3e4fbb91a6f6d370cfa5997962790851f2fe1c68931aacbba1ed6a9bc1231e NOTICE
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
@@ -14,7 +14,7 @@ file 7cca99f511dde700e32c13d6682534a2ed394b0c48a8ea6023bd9257c25d00e1 api/adapte
 file 10768bf3d58895c0ccaec2c94df7fa5352681228b31ffd96a4d2a72e0f59d07f api/adapter-routes.schema.json
 file 2ecab24cfe25b614e23d0a91d4b42834fb9fe814014954008183fab88d4c1da5 api/adapter/adapter.wit
 file 651f22a1b78be9332ef84d0002ec2f3e5d2e950c8cfc0769f0a47436399ad8a2 api/adapter/blobs.wit
-file f14c94c20b46151d900147588a325163ea547b9eaad2d8cc569307002d819e1d api/adapter/component.pin
+file e139ed6d5fc398da61502386cff6a54e595de0c05fcac6bbd6c8196ac68e93a8 api/adapter/component.pin
 file a1fece1a8bc882dd357e53af182a5be5977589eb3fc95f92c46bcae31e1509ce api/adapter/credential.wit
 file d738b022f1d2cd90f9031e4b1a902c22ab20a3907458c876a0159d5422b33b81 api/adapter/http.wit
 file 3aa8a193bb24f8c56ca6b6dc47d2d8532d7e3c4f57f13381aa9fe2840cd84a53 api/adapter/log.wit
@@ -283,7 +283,7 @@ file dc63b9a9fdbf4d84bc697cf5c77317d51088c6ef750f5aa51db504c2cded0a81 api/plugin
 file 60c060a03b921b2a73a1b73e8fed9bfbab253cdf9cb985bdba12cf7cbf04300e api/plugin.sample.json
 file 610273a38431e43a2e8964ec71559ae8c6efa4a6636b500ed0ada1c49055a884 api/plugin.schema.json
 file b656d7d99e8fd7962290472ef3ec2821d6d74b340ffde98007ec6087c1cf3a77 api/plugins-blessed
-file cf1f960e43a543b7a10c16e4f504891381aad1fdcba01929e520338816e4f600 api/plugins-default
+file 448a98cfa456f2d51752bd496c2214f4b186a9f888a9aa0963da14a08c7be02a api/plugins-default
 file 9828128c27335fa34f0f383ad39d1eb37464275f123906eec7b1935e4c780270 api/plugins-hosts
 file 4a6f87eafbce382e14fc1898196fa9c5c367552416b7ab53100488976227e691 api/plugins-hosts.schema.json
 file 7831144a8b2d403b0beb013f237f35c8730d0eb5a6fd2a74485ee059cf5ffaf4 api/plugins-signers
