@@ -297,10 +297,7 @@ pub(crate) fn count(v: &Value, field: &str) -> Result<Option<u64>, String> {
             .map(Some)
             .ok_or_else(|| format!("{field} is {n}, not a whole number")),
         Value::Array(a) => Ok(Some(a.len() as u64)),
-        other => Err(format!(
-            "{field} is {}, not a number or a list",
-            bounded::word(&other.to_string())
-        )),
+        other => Err(format!("{field} is {other}, not a number or a list")),
     }
 }
 

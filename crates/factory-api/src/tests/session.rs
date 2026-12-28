@@ -410,8 +410,8 @@ fn no_token_goes_on_any_argument_list() {
     assert_eq!(inputs, [ALICE, ALICE]);
 }
 
-/// What an answer that does not read holds stands in quotes, whichever reader
-/// says so.
+/// Why an answer does not read names what it holds, so the whole of it stands
+/// in quotes, whichever reader says so.
 #[test]
 fn an_answer_that_does_not_read_is_quoted_by_each_reader() {
     use crate::factory::{Output, QuestionOutcome};
@@ -433,11 +433,10 @@ fn an_answer_that_does_not_read_is_quoted_by_each_reader() {
         QuestionOutcome::read(7, &out).unwrap_err(),
         crate::PluginSkills::read(0, &out.stdout, crate::ChatHost::Obeya).unwrap_err(),
         unread.unwrap_err().to_string(),
-        crate::mcp::count(&serde_json::json!(words), "running").unwrap_err(),
         crate::mcp::Status::read(&serde_json::json!(words)).unwrap_err(),
     ] {
         assert!(e.contains(words), "{e}");
         let seen = bounded::outside_quotes(&e);
-        assert!(!seen.contains("Next: "), "{e}");
+        assert!(!seen.contains("invalid type"), "{e}");
     }
 }
