@@ -518,8 +518,28 @@ async fn a_destroy_goes_by_each_trace_that_is_left() {
     fs::remove_dir_all(l.read_records()).unwrap();
     gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!(keys_of(&host, "acme"), Vec::<String>::new());
-    assert!(!list(&l).contains("acme") && !l.read_records().exists());
+    // The line of beta stays: it tells that factories were read over HTTPS.
+    let of_beta = "beta.incus 192.0.2.22:8083\n";
+    assert!(list(&l) == of_beta && !l.read_records().exists());
     assert_eq!(fs::read_to_string(l.read_known()).unwrap(), "beta\ngamma\n");
+
+    // Both are lost. No other factory is taken for a new one after it.
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    fs::remove_dir_all(l.read_records()).unwrap();
+    fs::remove_file(l.read_known()).unwrap();
+    gone(&l, &host.machines, None, "acme").await.unwrap();
+    assert_eq!(keys_of(&host, "acme"), Vec::<String>::new());
+    assert!(!keys_of(&host, "beta").is_empty());
+    assert_eq!(list(&l), of_beta);
+    assert_eq!(first(&l, &["beta"]).len(), 1);
+    assert_eq!(road(&l, "beta"), Err(RecordError::Missing));
+
+    // A host that never had any of it is not touched.
+    let (_dir, l) = self::host();
+    let host = FakeMachines::new();
+    assert_eq!(gone(&l, &host, None, "acme").await, Ok(Vec::new()));
+    assert_eq!(host.calls(), []);
 }
 
 /// The folder of a destroyed factory goes whole, with the lock in it.

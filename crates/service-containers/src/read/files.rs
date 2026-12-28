@@ -88,8 +88,8 @@ pub(super) fn files_out(
 }
 
 /// What is said of the files where nobody could look into the container. One that
-/// the host kept nothing of has none, or [`leave`](super::leave) says of it what
-/// is not known.
+/// the host kept nothing of has none, or a way back of industry says of it what is
+/// not known.
 fn not_looked(project: Option<&str>, factories: &[Left]) -> Vec<String> {
     let of = factories.iter().filter(|(_, may_have)| *may_have);
     let names: Vec<&str> = of.map(|(name, _)| name.as_str()).collect();
