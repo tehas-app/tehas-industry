@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use managers::{
     About, Action, Audience, By, Charter, Did, Event, Grounds, Manager, Matter, MatterNo,
-    MatterState, Now, Opening, Press, Question, QuestionNo, REASON_MAX, Reason, Record, RecordNo,
-    Refusal, Rights, Subject, UndoWay, check_question, chosen, disputed, known, may_restore, open,
-    step, step_back_due, stepped_back, undo,
+    MatterState, Now, Opening, Press, Question, QuestionNo, REASON_MAX, Readable, Reason, Record,
+    RecordNo, Refusal, Rights, Subject, UndoWay, check_question, chosen, disputed, known,
+    may_restore, open, step, step_back_due, stepped_back, undo,
 };
 use messages::{Login, TicketRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -276,8 +276,21 @@ impl Store {
 
     /// Takes a person's press on a question: the record, the end of the
     /// question and the matter's new state, or none of them.
-    pub fn answer(&mut self, q: QuestionNo, press: &Press, at: At) -> Result<RecordNo, Error> {
+    ///
+    /// `read` is what [`managers::readable`] said of this question for this
+    /// person. Without it the question is one that is not there, before all
+    /// else: that it ended, or that they may not answer it, would tell of it.
+    pub fn answer(
+        &mut self,
+        q: QuestionNo,
+        read: Option<Readable>,
+        press: &Press,
+        at: At,
+    ) -> Result<RecordNo, Error> {
         let tx = self.write()?;
+        if !read.is_some_and(|r| r.is_of(q, press.who)) {
+            return Err(Error::Unknown("question"));
+        }
         let question = question(&tx, q)?.ok_or(Error::Unknown("question"))?;
         let mut of = match question.about {
             About::Matter(no) => Some(matter(&tx, no)?.ok_or(Error::Unknown("matter"))?),

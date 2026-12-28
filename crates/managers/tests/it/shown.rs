@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use managers::{
     About, Action, Also, Asking, Audience, By, Did, Manager, Matter, MatterNo, Question,
     QuestionNo, Reads, Record, RecordNo, Rights, Shown, Subject, Unread, factories, may_read,
-    shown,
+    readable, shown,
 };
 use messages::{DoneWhen, FactoryName, Id, Login, Request, TicketRef};
 use tehas_ports::{At, KeyText, TicketKey};
@@ -44,6 +44,10 @@ fn asking<'a>(q: &'a Question, matter: Option<&'a Matter>) -> Asking<'a> {
 
 fn of_web() -> Matter {
     matter(Action::AcceptRequest, on_ticket("A title", "Words."))
+}
+
+fn login(text: &str) -> Login {
+    Login::new(text).unwrap()
 }
 
 fn number(n: u64) -> QuestionNo {
@@ -455,6 +459,23 @@ fn a_question_is_read_by_who_may_read_all_it_names() {
     }
     // One that nobody asked.
     assert!(!of(&[("web", Reads::Yes)]));
+}
+
+/// A press needs the same right, for this question and this person.
+#[test]
+fn what_lets_a_person_press_is_of_one_question_and_one_person() {
+    let mut q = question(1);
+    q.blocks.insert(ticket("port", 2));
+    let m = of_web();
+    let (alice, bob) = (login("alice"), login("bob"));
+    let of = |port| {
+        let of = reads(&[("web", Reads::Yes), ("port", port)]);
+        readable(&asking(&q, Some(&m)), &of, &alice)
+    };
+    assert!(of(Reads::No).is_none() && of(Reads::Unread).is_none());
+    let read = of(Reads::Yes).unwrap();
+    assert!(read.is_of(number(1), &alice));
+    assert!(!read.is_of(number(2), &alice) && !read.is_of(number(1), &bob));
 }
 
 /// Its subject can name a factory that nothing else does.

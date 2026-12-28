@@ -122,11 +122,48 @@ pub fn shown(
 
 /// Whether one who `reads` the factories so may read the question. This is
 /// the one place that says who may see a question of more than one factory:
-/// only who may read them all. What is not known is no. A press on a question
-/// that the person may not read gets the answer of one that is not there.
+/// only who may read them all. What is not known is no.
 pub fn may_read(asking: &Asking<'_>, reads: &BTreeMap<FactoryName, Reads>) -> bool {
     let yes = |f: &FactoryName| reads.get(f) == Some(&Reads::Yes);
     factories(asking).is_ok_and(|all| all.iter().all(yes))
+}
+
+/// That one person may read one question. Only [`readable`] makes one, and a
+/// press takes it, so nobody decides a question that they may not read. It
+/// counts for one press, on what the caller read right before it:
+///
+/// ```
+/// fn copied<T: Clone>() {}
+/// copied::<managers::Question>();
+/// ```
+///
+/// ```compile_fail
+/// fn copied<T: Clone>() {}
+/// copied::<managers::Readable>();
+/// ```
+#[derive(Debug)]
+pub struct Readable {
+    question: QuestionNo,
+    who: Login,
+}
+
+impl Readable {
+    pub fn is_of(&self, question: QuestionNo, who: &Login) -> bool {
+        self.question == question && self.who == *who
+    }
+}
+
+/// What lets `who`, who `reads` the factories so, press on the question. None
+/// when they may not read it, by [`may_read`].
+pub fn readable(
+    asking: &Asking<'_>,
+    reads: &BTreeMap<FactoryName, Reads>,
+    who: &Login,
+) -> Option<Readable> {
+    may_read(asking, reads).then(|| Readable {
+        question: asking.question.no,
+        who: who.clone(),
+    })
 }
 
 /// The factories that a question and what it is about name. The caller reads

@@ -3,7 +3,9 @@
 use managers::{About, Did, Press, Question, Refusal, Subject};
 use managers_store::{Asked, Error, Store};
 
-use crate::support::{File, at, login, on_ticket, overdue, press, proposed, rights, ticket, why};
+use crate::support::{
+    File, at, login, on_ticket, overdue, press, proposed, read, rights, ticket, why,
+};
 use managers::{By, Now, RecordNo};
 
 fn answered(s: &mut Store, q: managers::QuestionNo, choice: usize) -> RecordNo {
@@ -13,7 +15,8 @@ fn answered(s: &mut Store, q: managers::QuestionNo, choice: usize) -> RecordNo {
         choice,
         now: &Now::NotRead,
     };
-    s.answer(q, &press, at(20)).unwrap()
+    let read = read(s, q, "alice");
+    s.answer(q, read, &press, at(20)).unwrap()
 }
 
 #[test]

@@ -7,7 +7,7 @@ use managers_store::{Error, Opened, Store};
 use rusqlite::Connection;
 
 use crate::support::{
-    File, at, in_order, lets, login, on_order, on_ticket, press, proposal, proposed, rights,
+    File, at, in_order, lets, login, on_order, on_ticket, press, proposal, proposed, read, rights,
     ticket, why, wish,
 };
 use managers::{MatterNo, QuestionNo, RecordNo, Subject};
@@ -79,10 +79,58 @@ fn a_press_that_does_not_count_writes_nothing() {
             choice: 1,
             now: &now,
         };
-        assert_eq!(refused(s.answer(q, &press, at(20))), want);
+        let read = read(&s, q, who);
+        assert_eq!(refused(s.answer(q, read, &press, at(20))), want);
     }
     assert_eq!(state(&s, m), MatterState::Proposed);
     assert!(!ended(&s, q) && s.records().unwrap().is_empty());
+}
+
+/// It says the same of a question that waits, of one that ended and of one
+/// that was never asked.
+#[test]
+fn a_question_that_may_not_be_read_is_not_there() {
+    let file = File::new();
+    let mut s = file.open();
+    let (m, waits) = proposed(&mut s, 1);
+    let (_, over) = proposed(&mut s, 2);
+    let r = press(&mut s, over, 2, 1).unwrap();
+    let never = QuestionNo::new(99).unwrap();
+    let now = Now::Read(on_ticket(1, "Words."));
+    let (rights, none) = (rights(), Default::default());
+    for q in [waits, over, never] {
+        // Nothing was read, or it was another question, or another person.
+        for of in [None, Some((waits, "bob")), Some((over, "bob"))] {
+            for (rights, choice) in [(&rights, 1), (&none, 1), (&rights, 9)] {
+                let press = Press {
+                    who: &login("alice"),
+                    rights,
+                    choice,
+                    now: &now,
+                };
+                let read = of.and_then(|(q, who)| read(&s, q, who));
+                assert_eq!(read.is_some(), of.is_some());
+                let got = s.answer(q, read, &press, at(20));
+                assert!(matches!(got, Err(Error::Unknown("question"))), "{got:?}");
+            }
+        }
+    }
+    // What was read of the one says nothing of the other.
+    let press = Press {
+        who: &login("alice"),
+        rights: &rights,
+        choice: 1,
+        now: &now,
+    };
+    let of_other = read(&s, over, "alice");
+    let got = s.answer(waits, of_other, &press, at(20));
+    assert!(matches!(got, Err(Error::Unknown("question"))), "{got:?}");
+    assert_eq!(state(&s, m), MatterState::Proposed);
+    assert!(!ended(&s, waits));
+    assert_eq!(s.records().unwrap().last().map(|r| r.no), Some(r));
+    // Who may read it hears that it ended.
+    let own = read(&s, over, "alice");
+    assert_eq!(refused(s.answer(over, own, &press, at(20))), Refusal::Ended);
 }
 
 #[test]

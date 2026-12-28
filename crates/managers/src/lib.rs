@@ -60,6 +60,9 @@ pub use record::{
     ticket_sums,
 };
 pub use refusal::Refusal;
-pub use shown::{Also, Asking, Reads, Shown, ShownQuestion, Unread, factories, may_read, shown};
+pub use shown::{
+    Also, Asking, Readable, Reads, Shown, ShownQuestion, Unread, factories, may_read, readable,
+    shown,
+};
 pub use step_back::{REVERSALS, REVERSALS_WITHIN, may_restore, step_back_due, stepped_back};
 pub use undo::{Doubt, UndoWay, may_undo, undo};

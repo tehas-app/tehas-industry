@@ -4,8 +4,9 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use managers::{
-    About, Action, Audience, Charter, Manager, MatterNo, MatterState, Now, Press, QuestionNo,
-    RawManagers, RawSeat, Reason, RecordNo, Rights, Subject, charter, ticket_sums,
+    About, Action, Also, Asking, Audience, Charter, Manager, MatterNo, MatterState, Now, Press,
+    Question, QuestionNo, RawManagers, RawSeat, Readable, Reads, Reason, RecordNo, Rights, Subject,
+    charter, factories, readable, ticket_sums,
 };
 use managers_store::{Error, NewMatter, NewQuestion, Opened, Proposal, Store};
 use messages::{FactoryName, Id, Login, TicketRef};
@@ -180,6 +181,29 @@ pub fn decided(m: Opened) -> RecordNo {
     }
 }
 
+/// What lets `who` press on `q`: they may read every factory that it names.
+/// A page reads the request of an overdue one. Here a name stands for it.
+pub fn read(s: &Store, q: QuestionNo, who: &str) -> Option<Readable> {
+    let mut question: Question = s.question(q).unwrap()?;
+    let web = [FactoryName::new("web")].into();
+    let (mut matter, mut also) = (None, None);
+    match question.about {
+        About::Matter(no) => matter = s.matter(no).unwrap(),
+        _ => {
+            question.about = About::Rounds(Id(1));
+            also = Some(Also::Named(&web));
+        }
+    }
+    let asking = Asking {
+        question: &question,
+        matter: matter.as_ref(),
+        also,
+    };
+    let all = factories(&asking).unwrap();
+    let all = all.into_iter().map(|f| (f, Reads::Yes)).collect();
+    readable(&asking, &all, &login(who))
+}
+
 /// Alice's press on `choice`, with the ticket `n` as it was.
 pub fn press(s: &mut Store, q: QuestionNo, n: u64, choice: usize) -> Result<RecordNo, Error> {
     let press = Press {
@@ -188,5 +212,6 @@ pub fn press(s: &mut Store, q: QuestionNo, n: u64, choice: usize) -> Result<Reco
         choice,
         now: &Now::Read(on_ticket(n, "Words.")),
     };
-    s.answer(q, &press, at(20))
+    let read = read(s, q, "alice");
+    s.answer(q, read, &press, at(20))
 }
