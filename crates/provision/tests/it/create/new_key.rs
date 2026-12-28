@@ -1554,3 +1554,17 @@ fn a_lock_swapped_for_a_pipe_does_not_block_the_drop() {
         assert!(f.at("github/token").exists());
     }
 }
+
+/// The release that the factory says it runs is one line of plain characters
+/// where the refusal is made, before anything that shows it.
+#[test]
+fn the_release_a_factory_names_is_quoted_in_plain_characters() {
+    let d = Dirs::new();
+    let (fake, s) = holding(&d, "v2.2.0", &KEYS);
+    let tag = "v1\u{1b}[2J\u{202e}\u{2066}\u{2028}\nfake: installed";
+    let factory = at_rest("v2.2.0").says("api --json", 0, &api(tag));
+    let e = why(replace_with(&fake, &factory, &d, &s, |_| {}));
+    let quoted = r"it runs v1\u{1b}[2J\u{202e}\u{2066}\u{2028}\u{a}fake: installed, and its";
+    assert!(e.contains(quoted), "{e}");
+    assert!(e.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "{e:?}");
+}
