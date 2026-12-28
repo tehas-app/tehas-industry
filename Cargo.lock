@@ -1125,6 +1125,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
+name = "managers"
+version = "0.1.0"
+dependencies = [
+ "messages",
+ "queue",
+ "serde",
+ "sha2",
+ "tehas-ports",
+ "toml",
+]
+
+[[package]]
+name = "managers-store"
+version = "0.1.0"
+dependencies = [
+ "managers",
+ "messages",
+ "queue",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tehas-ports",
+ "testing",
+]
+
+[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1154,6 +1180,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "messages"
+version = "0.1.0"
+dependencies = [
+ "queue",
+ "redact",
+ "tehas-ports",
+]
 
 [[package]]
 name = "micromap"

@@ -1,0 +1,41 @@
+//! The message rules (spec `docs/specs/2026-11-07-messages.md`): what one
+//! part of an industry may say to another.
+//!
+//! Pure functions (AGENTS.md rule 4). The caller keeps the messages, reads
+//! the clock and the code host, and carries out what these decide. Nothing
+//! here gives a message's text the force of a permission.
+//!
+//! `names` is who and what a message can name.
+//!
+//! `body` is what each kind of message says, and [`check_body`].
+//!
+//! `put` is a message as it is put, and `request` a request that was filed.
+//!
+//! `again` says whether a message was put before.
+//!
+//! `circle` finds requests that come back, and tickets that wait on each
+//! other.
+//!
+//! `within` holds the limits.
+//!
+//! `step` says how a reading of the asked factory moves a request on.
+
+mod again;
+mod body;
+mod circle;
+mod names;
+mod put;
+mod request;
+mod step;
+mod verdict;
+mod within;
+
+pub use again::{Again, Seen, again};
+pub use body::{ANSWER_MAX, Body, DoneWhen, NOTE_MAX, REQUEST_MAX, Refusal, check_body};
+pub use circle::{CHAIN_MAX, chain, circle, may_go_on};
+pub use names::{FactoryName, Id, Kind, Login, TicketRef};
+pub use put::{Key, Put, Receiver, Sender};
+pub use request::{Landed, Request, State};
+pub use step::{Asked, Issue, QUIET, Read, Reading, Step, step};
+pub use verdict::{Verdict, Why};
+pub use within::{Counts, Limit, NOTES_AN_HOUR, NOTES_WAITING, RequestLimits, Seconds, within};

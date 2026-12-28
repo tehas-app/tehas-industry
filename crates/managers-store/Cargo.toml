@@ -1,0 +1,23 @@
+[package]
+name = "managers-store"
+version = "0.1.0"
+description = "The managers' file: records, matters, questions and passes, each change in one transaction"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+managers = { path = "../managers" }
+messages = { path = "../messages" }
+queue = { path = "../queue" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tehas-ports.workspace = true
+
+[dev-dependencies]
+testing = { path = "../testing" }
+
+[lints]
+workspace = true
