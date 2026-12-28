@@ -27,11 +27,9 @@
 //! its adapter hosts in industry-host and the workshop container's in
 //! service-containers now call as one copy. Where
 //! two of them declare the same name, or one of them and the root, the
-//! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
-//! `HOLD_REASON_MAX`, `analytics_answer_of`, `AnalyticsRefusal` beside the
-//! port's `Refusal`, `archive_lock`, `hold_read` and `install_read`,
-//! `hold_write`, `install_write` and `journal_write`); each keeps its declared
-//! name in its
+//! root spells it with its module's word (`HOLD_REASON_MAX`,
+//! `archive_lock`, `hold_read` and `install_read`, `hold_write`,
+//! `install_write` and `journal_write`); each keeps its declared name in its
 //! own module.
 
 pub mod create;
@@ -41,6 +39,7 @@ pub mod lifecycle;
 pub mod releases;
 
 mod adapter;
+mod address;
 mod adopt;
 mod analytics;
 mod app_key;
@@ -65,14 +64,13 @@ pub use adapter::{
     parse_pin, parse_rows, pin_of, read_rows, render_rows, rows_file, shift_pins, spki,
     stand_rows_folder, workshop_rows,
 };
+pub use address::{held as address_held, hold as hold_address};
 pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
 };
 pub use analytics::{
-    Answer, FEATURE, KEY_ENV, POST_MAX_TIME, Post, REASON_MAX as ANALYTICS_REASON_MAX,
-    Refusal as AnalyticsRefusal, SAYS_OFF, SETTINGS, State as ArchiveState,
-    answer_of as analytics_answer_of, key, note, pending, pending_at, pending_dir, pending_name,
-    read_json, read_note, read_state, state_path, write_state,
+    FEATURE, SAYS_OFF, SETTINGS, State as ArchiveState, copies, copies_dir, copy_at, copy_name,
+    keep_waiting, note, past_bound, read_json, read_note, read_state, state_path, write_state,
 };
 /// Whether a factory's key of the adapter's app is the host's, and which file
 /// its release reads.
@@ -82,7 +80,7 @@ pub use app_key::{
 };
 pub use archive::{
     COPY_BOUND, CURSOR, CYCLES, Cursor, EXPORT_BOUND, FIRST_CURSOR, HISTORY_BOUND,
-    HISTORY_DIR_MODE, Job, LOCK, ROOM_LEFT, Unready, archive, check_dir, cursor_path, cycles_dir,
+    HISTORY_DIR_MODE, Job, LOCK, ROOM_LEFT, archive, check_dir, cursor_path, cycles_dir,
     history_dir, lock as archive_lock,
 };
 /// What a terminal may show of a text a machine gave, and how it is told.
@@ -120,7 +118,7 @@ pub use incus::argv::{
 pub use incus::guest::{roots_in, users_folders};
 pub use incus::transport::{How, Local, Transport};
 #[cfg(feature = "fakes")]
-pub use incus::transport::{NoneRuns, Replay, Sample};
+pub use incus::transport::{NoneRuns, OnClients, Replay, Sample};
 pub use incus::{IncusMachines, over_runner};
 #[cfg(feature = "fakes")]
 pub use machines::fake::{
@@ -129,8 +127,8 @@ pub use machines::fake::{
 pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostName, HostPath, Ids, Image, Invalid, Keep,
-    Kind, Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
-    NameSuffix, Nic, Note, OfSetup, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran,
-    Reach, Refusal, RootDisk, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status,
-    Target, UserName, Version, Who,
+    Kind, Lease, Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines,
+    MemoryLimit, Mode, NameSuffix, Nic, Note, OfSetup, Op, OwnNic, Owner, Pool, Presence,
+    ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, SAID_MAX, Said, Secret,
+    Sent, Service, Size, Status, Target, UserName, Version, Who,
 };

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Runs an export and ends it before it fills the disk (watch.rs):
 #   bash -c <this> watch <the run's directory> <the export, a line for bash>
 # The exit code is the export's own, or 108 when it was ended for room and 109

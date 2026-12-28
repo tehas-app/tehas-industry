@@ -2035,3 +2035,41 @@ quick-xml	#3129
 # The end of every session of a login: a sign-in ends by one rule,
 # Auth::end_sign_in, and a refusal goes by the number of the account.
 \bend_login\b	#2926
+
+# What only tests called, and the typed forms that only tests read.
+\bproject_of_origin\b	#3478
+\bcommand_args\b	#3478
+\bCommentRef\b	#3478
+\bNoteText\b	#3478
+\btyped_as\b	#3478
+\bMenuItem\b	#3478
+
+# industry-fleet, the laptop's program, left in 2.4: its crate, the settings'
+# view of its table and its place in the host's layout. The program's own name
+# is not here, since an upgrade back to a release that carries it leaves it
+# out by name. Nor are its public names, which stand without effect until 3.0
+# (api/frozen-2.x.txt).
+crates/fleet	2.4
+fleet::unlock	2.4
+fleet::approval	2.4
+fleet::rollout	2.4
+view::fleet	2.4
+\bFleetFile\b	2.4
+\bFleetIndustryFile\b	2.4
+\bfleet_command\b	2.4
+\bFLEET_UNLOCK\b	2.4
+Goes::Laptop	2.4
+
+# The post of the analytics copies and what read its answers. The public names
+# are not here: they stand without effect until 3.0 (api/frozen-2.x.txt).
+\bpost_one\b	#3474
+\banalytics_answer_of\b	#3474
+\bAnalyticsRefusal\b	#3474
+\bANALYTICS_REASON_MAX\b	#3474
+\bWarehouseFile\b	#3474
+
+# Refine: its press, and the millwright's question about one that failed. The
+# label stays, so that an old ticket's history reads.
+Action::Refine	#3472
+\bASK_REFINE\b	#3472
+NO_PARK_REFINE	#3472

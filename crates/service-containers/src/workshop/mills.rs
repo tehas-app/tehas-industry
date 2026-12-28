@@ -20,6 +20,8 @@ pub const MEMORY: &str = "/var/lib/industry-mills/{mill}/memory/memory.db";
 
 /// The folder of every factory's folder, root's.
 pub const ROOT: &str = "/var/lib/industry-mills";
+/// The folder in a mill's with its key to the factory's read interface.
+const READ_KEYS: &str = "read-keys";
 /// The socket the workshop asks for a session of a factory on: `{mill}` in it
 /// is the factory's identifier.
 pub const SOCKET: &str = "/run/industry-agent-{mill}.sock";
@@ -63,6 +65,11 @@ impl Mill {
     /// The folder of pi's key to the factory.
     pub fn keys(&self) -> String {
         format!("{}/keys", self.folder())
+    }
+
+    /// The folder of its key to the factory's read interface, its user's own.
+    pub fn read_keys(&self) -> String {
+        format!("{}/{READ_KEYS}", self.folder())
     }
 
     /// Where the unit shows the factory's settings from the clone, read only:
@@ -332,6 +339,7 @@ pub(super) fn ground(mills: &[Mill]) -> Built<Vec<Step>> {
         let user = mill.user();
         steps.extend(user_steps(&user, &mill.folder())?);
         steps.push(dir_of(&user, &mill.keys(), "0700")?);
+        steps.push(dir_of(&user, &mill.read_keys(), "0700")?);
         steps.push(dir_of("root", &dropin(mill), "0755")?);
         let shown = format!("{SHOWN}/{}", mill.id);
         steps.push(dir_of("root", &shown, "0700")?);
@@ -399,6 +407,8 @@ pub(super) fn units(
                 .replace("@MILL_USER@", &mill.user())
                 .replace("@SHOWN@", &format!("{SHOWN}/{}", mill.id))
                 .replace("@ROWS@", super::ADAPTER_ROWS)
+                .replace("@READS@", crate::read::IN_CONTAINER)
+                .replace("@READ_RECORD@", &crate::read::record_shown(factory))
                 .replace("@HOSTS@", crate::fence::HOSTS)
                 .replace("@FACTORY@", factory)
                 .replace("@UNREACHED@", &unreached)

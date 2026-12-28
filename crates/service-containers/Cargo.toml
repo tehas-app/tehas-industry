@@ -17,6 +17,12 @@ base64.workspace = true
 # The fence of a process that can gain nothing, as Obeya's check and the
 # agent's verb both read it from the process's status.
 bounded = { path = "../bounded" }
+# The time by which a record is judged.
+chrono.workspace = true
+# The words of a factory's release, which say whether it can be read over HTTPS.
+factory-api = { path = "../factory-api" }
+# How each factory is read: its record, of which the forwarder's list is made.
+factory-read = { path = "../factory-read" }
 # The lock the proxy's names are written under.
 files = { path = "../files" }
 # Obeya's release tarball, with tar: read in-process, so each entry is
@@ -50,6 +56,8 @@ provision = { path = "../provision", features = ["fakes"] }
 blake2.workspace = true
 ring.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
+# A paused clock for the times of a way back.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

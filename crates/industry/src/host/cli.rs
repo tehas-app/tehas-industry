@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::host::attended;
+use crate::host::reads::{self, Reads};
 use industry_host::creds::{self, elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
@@ -34,8 +35,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry settings check --repo DIR [--secrets DIR]
        industry settings finish-pull --checkout DIR
        industry workshop lock
+       industry read leave
        industry version
-       industry fleet unlock [--force] INDUSTRY | status INDUSTRY
 
   init            set this host up, or bring it up to date: Incus, the
                   industry user, the settings checkout, the secrets, the
@@ -109,11 +110,6 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   has the workshop's container. industry upgrade asks it of
                   the release it puts in place
   version         the release this program is, as vX.Y.Z
-  fleet           industry-fleet's host side, run as industry: unlock voids
-                  the rollout's ticket so a running rollout stops before its
-                  next step, never killed; --force also clears the lock a
-                  run that died left. status says what holds the industry.
-                  It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
   run as industry with that factory's secrets, workshop create and annex
   apply as root with millwright's";
@@ -128,7 +124,7 @@ pub const EX_USAGE: u8 = 64;
 pub const EX_REFUSED: u8 = 77;
 pub const EX_CONFIG: u8 = 78;
 
-fn say(line: &str) {
+pub(super) fn say(line: &str) {
     #[cfg(test)]
     tests::said(line);
     let line = provision::entry(line);
@@ -164,7 +160,7 @@ fn host() -> Layout {
 /// The settings of the host `l`, loaded as root loads them
 /// ([`provision::layout::load_settings`]): from a copy of root's own, kept while
 /// they are, when the command runs as root. None before init has run.
-fn host_settings(l: &Layout) -> Result<Option<Loaded>, String> {
+pub(super) fn host_settings(l: &Layout) -> Result<Option<Loaded>, String> {
     match provision::layout::load(l)? {
         Some(a) => industry_host::load(l, &industry_host::settings_dir(l, &a)).map(Some),
         None => Ok(None),
@@ -186,6 +182,20 @@ fn root() -> Result<(), ExitCode> {
     } else {
         say("run it with sudo");
         Err(ExitCode::from(EX_REFUSED))
+    }
+}
+
+/// `industry read leave`, on a host init set up.
+fn read_leave() -> ExitCode {
+    if let Err(refused) = root() {
+        return refused;
+    }
+    match reads::leave(&host()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            say(&why);
+            ExitCode::from(EX_FAILED)
+        }
     }
 }
 
@@ -239,6 +249,37 @@ const REMANUFACTURE_REMOVED: &str = "remanufacture: removed in industry 2.3, and
 fn remanufacture_removed() -> ExitCode {
     say(REMANUFACTURE_REMOVED);
     ExitCode::from(EX_FAILED)
+}
+
+/// What the known forms of `industry fleet` answer since 2.4. Deprecated:
+/// the names stand until v3.0 (`api/frozen-2.x.txt`), when the command is
+/// unknown as any other.
+const FLEET_NOTHING: &str = "fleet: does nothing since industry 2.4; move the host with \
+    industry upgrade, and each factory with industry factory upgrade";
+
+/// The forms of `industry fleet` that are taken, and only these.
+const FLEET_FORMS: [&str; 3] = [
+    "industry fleet unlock <industry>",
+    "industry fleet unlock --force <industry>",
+    "industry fleet status <industry>",
+];
+
+/// `industry fleet`: a form of [`FLEET_FORMS`] says [`FLEET_NOTHING`] and
+/// ends with 0. It opens no file and no lock. Anything else is a usage
+/// error. Deprecated: for removal in v3.0.
+fn fleet_nothing(rest: &[String]) -> ExitCode {
+    let args: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["unlock" | "status", i] | ["unlock", "--force", i] if settings::is_name(i) => {
+            say(FLEET_NOTHING);
+            ExitCode::SUCCESS
+        }
+        _ => {
+            say("the fleet commands, which do nothing since industry 2.4, are:");
+            FLEET_FORMS.iter().for_each(|l| say(l));
+            ExitCode::from(EX_USAGE)
+        }
+    }
 }
 
 /// `annex apply [<name>]` on a host init set up: run as root, without
@@ -1223,7 +1264,7 @@ fn host_secrets_refused(
         && let Ok(exe) = std::env::current_exe()
     {
         let r = OnProject::new(want_project(None, Some(s)));
-        refused.extend(upgrade::fence_refused(&r, &l, s, &exe));
+        refused.extend(industry_host::workshop_refused(&System, &r, &l, s, &exe));
     }
     refused
 }
@@ -1329,6 +1370,15 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
     if let Err(refused) = factory_place(&l, &dir, rest) {
         return code(refused);
     }
+    // How a factory is read is root's to write, and the work below is not
+    // root's.
+    let reads = match Reads::before(&l, &dir, rest) {
+        Ok(reads) => reads,
+        Err(why) => {
+            say(&why);
+            return code(EX_FAILED);
+        }
+    };
     // systemd-run starts the command afresh, so the person who asked is
     // passed on for a drain's or stop's hold note.
     let by = std::env::var("SUDO_USER")
@@ -1354,6 +1404,10 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
     line.iter().for_each(|l| say(l));
     if let Some(before) = before.filter(|_| ended) {
         before.told(&System, &l, code != 0, &mut say);
+    }
+    if ended && let Err(why) = reads.after(&l, code == 0) {
+        say(&why);
+        return self::code(if code == 0 { EX_FAILED } else { code });
     }
     Some(ExitCode::from(code))
 }
@@ -1550,30 +1604,6 @@ pub fn upgrade_gated<R: HostRunner>(r: &R, wanted: Option<&str>, force: bool) ->
     }
 }
 
-/// `industry fleet ...`: only the forms `fleet::unlock::parse` takes, run
-/// on the fleet state directory and nothing else. It needs no root: the
-/// laptop runs it as industry, which owns that directory.
-fn fleet_command(rest: &[String]) -> ExitCode {
-    let form = match fleet::unlock::parse(rest) {
-        Ok(f) => f,
-        Err(e) => {
-            e.lines().for_each(say);
-            return ExitCode::from(fleet::unlock::USAGE);
-        }
-    };
-    let now = net::now();
-    match fleet::unlock::host(&provision::layout::Layout::system(), &form, now) {
-        Ok((lines, code)) => {
-            lines.iter().for_each(|l| println!("{l}"));
-            ExitCode::from(code)
-        }
-        Err(e) => {
-            say(&e);
-            ExitCode::from(EX_FAILED)
-        }
-    }
-}
-
 /// The host's commands, or None for one `main.rs` parses itself.
 pub fn main(args: &[String]) -> Option<ExitCode> {
     let (command, rest) = args.split_first()?;
@@ -1593,6 +1623,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
+        "read" if rest == ["leave"] => Some(read_leave()),
         "wizard" if rest.first().map(String::as_str) == Some("create") => {
             return Some(wizard_removed());
         }
@@ -1602,7 +1633,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
             println!("{}", crate::tag());
             Some(ExitCode::SUCCESS)
         }
-        "fleet" => return Some(fleet_command(rest)),
+        "fleet" => return Some(fleet_nothing(rest)),
         _ => return None,
     };
     // A command of the host's with arguments it does not take.

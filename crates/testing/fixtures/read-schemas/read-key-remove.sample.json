@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "removed": [
+    {
+      "id": "0a1b2c3d",
+      "name": "industry-1"
+    }
+  ]
+}

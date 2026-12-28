@@ -14,7 +14,7 @@ use provision::{
 };
 
 /// No host command runs here: every step is on the port.
-struct Port(FakeMachines);
+pub(crate) struct Port(pub(crate) FakeMachines);
 
 impl Runner for Port {
     fn machine_host(&self) -> impl provision::MachineHost + '_ {

@@ -33,6 +33,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use bounded::{outside_quotes, quoted, replace_outside, word};
+
 use crate::app_key;
 use crate::bounds::guest_limit;
 use crate::bounds::{
@@ -91,6 +93,11 @@ pub enum MachineAct {
     /// has `nic` already is left as it is, and when its card can't be read
     /// the step fails with nothing touched.
     PlugIn(Nic),
+    /// The host's folder `from` shown at `at`, read only ([`Machines::show`]).
+    Show {
+        from: HostPath,
+        at: GuestPath,
+    },
     Exec(Run),
     /// A file of the host, or with `tree` its directory, put at `to`.
     Push {
@@ -458,8 +465,8 @@ pub trait Runner {
         ))
     }
     /// `input`, waiting up to `bound` rather than the bound on a question:
-    /// for a command that carries a large file, such as a post to the
-    /// warehouse. A fake that has no clock keeps `input`.
+    /// for a command that carries a large file. A fake that has no clock keeps
+    /// `input`.
     fn input_within(
         &self,
         program: &str,
@@ -1085,7 +1092,8 @@ pub(crate) fn last_error(
                 if said.is_empty() {
                     io::Error::new(f.kind, f.why)
                 } else {
-                    io::Error::new(f.kind, format!("{}: {said}", f.why))
+                    let said = quoted(&said);
+                    io::Error::new(f.kind, format!("{}: it said {said}", f.why))
                 }
             }
             None => io::Error::new(f.kind, f.why),
@@ -1458,7 +1466,8 @@ pub fn slice_check(memory_max: &str, memory_gib: u32) -> Result<(), String> {
     let have = memory_max.trim();
     let Ok(bytes) = have.parse::<u64>() else {
         return Err(format!(
-            "tehas.slice's MemoryMax is {have:?}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({})",
+            "tehas.slice's MemoryMax is {}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({})",
+            quoted(have),
             gib(want)
         ));
     };
@@ -1767,7 +1776,7 @@ pub fn boot_state(out: &Output) -> Boot {
     if state.is_empty() {
         return Boot::Waiting(format!("none, {}", out.failure()));
     }
-    Boot::Waiting(state)
+    Boot::Waiting(word(&state))
 }
 
 /// The user's numeric ids on the machine, for the files pushed to it.
@@ -2548,10 +2557,8 @@ pub fn app_keys_there<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Resul
             .filter(|n| !n.contains('/'))
             .partition(|n| n.starts_with(KEY_COPY));
         let shown = named.iter().chain(copies.iter().take(COPIES_NAMED));
-        let clean = |n: &str| n.replace(|c: char| c.is_control(), " ");
-        let mut keys: Vec<String> = shown
-            .map(|n| format!("{config}{dir}{}", clean(n)))
-            .collect();
+        // A person is shown it, and the factory's user names the files.
+        let mut keys: Vec<String> = shown.map(|n| word(&format!("{config}{dir}{n}"))).collect();
         if let more @ 1.. = copies.len().saturating_sub(COPIES_NAMED) {
             keys.push(format!("{more} more at {config}{dir}{KEY_COPY}*"));
         }
@@ -3903,7 +3910,8 @@ fn client_told(m: &Machine<'_>, back: &Result<(), Failed>) -> String {
 }
 
 /// What begins the last sentence of a failure, which names the one command that
-/// comes next.
+/// comes next. It is looked for in [`outside_quotes`] alone: words of a machine
+/// stand in quotes, and never name the next step.
 const NEXT: &str = ". Next: ";
 
 /// What begins it where something in the machine must end first.
@@ -3915,7 +3923,8 @@ pub(crate) const STILL: &str = "; a step may still be at work in the machine";
 /// `e` with `more` said before its last sentence ([`NEXT`]), or at its end where
 /// it has none.
 pub(crate) fn before_next(e: &str, more: &str) -> String {
-    let (e, next) = e.split_at(e.rfind(NEXT).unwrap_or(e.len()));
+    let at = outside_quotes(e).rfind(NEXT);
+    let (e, next) = e.split_at(at.unwrap_or(e.len()));
     format!("{e}{more}{next}")
 }
 
@@ -3924,7 +3933,7 @@ pub(crate) fn before_next(e: &str, more: &str) -> String {
 /// done, a person first sees that step end, and only then goes on: with what `e`
 /// names next, or with `again`.
 pub(crate) fn told_end<R: Runner>(runner: &R, name: &str, e: String, again: &str) -> String {
-    let e = if e.contains(STILL) {
+    let e = if outside_quotes(&e).contains(STILL) {
         e
     } else if runner.left().is_some_and(|left| left.is_zero()) {
         before_next(&e, STILL)
@@ -3932,8 +3941,8 @@ pub(crate) fn told_end<R: Runner>(runner: &R, name: &str, e: String, again: &str
         return e;
     };
     let see = at_work_in(runner.project(), name);
-    let (e, next) = match e.rsplit_once(NEXT) {
-        Some((e, next)) => (e.to_owned(), next),
+    let (e, next) = match outside_quotes(&e).rfind(NEXT) {
+        Some(at) => (e[..at].to_owned(), &e[at + NEXT.len()..]),
         None => (
             format!("{e}; what was done till then stays as it is"),
             again,
@@ -4210,7 +4219,8 @@ fn apply<R: Runner>(
     };
     if let Err(e) = run_steps(runner, &parts.setup, told) {
         let e = put_back(e, say);
-        let asks = how.replaces.is_none() && !runner.interrupted() && !e.contains(STILL);
+        let asks =
+            how.replaces.is_none() && !runner.interrupted() && !outside_quotes(&e).contains(STILL);
         return Err(match src.app_key.filter(|_| asks) {
             Some(pem) => other_key(runner, m, ids, how.release, pem, e),
             None => e,
@@ -4421,7 +4431,7 @@ fn put_back<R: Runner>(
     };
     let left = Leaves {
         // Said once, also of the step that failed.
-        still: still && !e.contains(STILL),
+        still: still && !outside_quotes(&e).contains(STILL),
         setup,
         whole: &left,
         ..Leaves::default()
@@ -4907,6 +4917,15 @@ fn on_machine(
             port.plug_in(&t).map_err(&failed)?;
             port.set_nic(&t, nic).map_err(failed)?;
         }
+        MachineAct::Show { from, at } => {
+            let has = port.shown(&t).map_err(&failed)?;
+            if has.is_some_and(|(f, a)| (&f, &a) == (from, at)) {
+                say(&done);
+            } else {
+                say(what);
+                port.show(&t, from, at).map_err(&failed)?;
+            }
+        }
         MachineAct::Exec(run) => {
             say(what);
             let ran = port.exec(&t, run).map_err(failed)?;
@@ -5160,6 +5179,42 @@ pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The first tehas release whose factory can be read over HTTPS.
+const READS_SINCE: &str = "v2.4.0-alpha.1";
+
+/// Whether industry switches the read server of a factory at `release` on. While
+/// the interface is being built a release refuses the setting with every
+/// command, so the vendored kit must have the word too.
+pub fn takes_reads(release: &str, words: &[&str]) -> bool {
+    words.contains(&factory_read::FEATURE) && at_or_past(release, READS_SINCE)
+}
+
+/// Whether a factory at `release` has the unit of the read interface.
+pub(crate) fn has_reads(release: &str) -> bool {
+    at_or_past(release, READS_SINCE)
+}
+
+/// Whether `release` is a release without the read interface. A tag that is no
+/// release is not known to be one.
+pub fn before_the_reads(release: &str) -> bool {
+    before(release, READS_SINCE)
+}
+
+/// `tokens` with the factory's read server switched on, or with no word of it. A
+/// line of the secrets that sets it is left out: it is industry's to set. The
+/// server starts only once a person said yes to it.
+pub fn with_read_server(tokens: &str, on: bool) -> String {
+    let own = tokens
+        .lines()
+        .filter(|l| sets(l).is_none_or(|n| n != factory_read::SETTING));
+    let mut out: String = own.map(|l| format!("{l}\n")).collect();
+    if on {
+        out.push_str("# Set by industry: the read interface, for the workshop.\n");
+        out.push_str(&format!("{}=on\n", factory_read::SETTING));
+    }
+    out
+}
+
 /// The name in the factory's `~/.config/tehas/env` that tells it which
 /// industry runs it: its health (`checks.manager`) and footer name it.
 pub const MANAGER_VERSION: &str = "TEHAS_MANAGER_VERSION";
@@ -5300,10 +5355,13 @@ fn env_tokens(
     all: &str,
     gateway: Option<&[String]>,
     industry_version: &str,
+    words: &[&str],
 ) -> Result<String, String> {
     let mut tokens = factory_tokens(all, name, gateway)?;
     if mcp_readers(settings, name) {
         tokens = with_mcp(&tokens, all, name)?;
+        let tag = settings.factories.get(name).map(|f| f.tag.as_str());
+        tokens = with_read_server(&tokens, tag.is_some_and(|tag| takes_reads(tag, words)));
     }
     Ok(with_industry_version(&tokens, industry_version))
 }
@@ -5319,6 +5377,7 @@ pub fn upgrade_tokens(
     f: &settings::Factory,
     all: &str,
     industry_version: &str,
+    words: &[&str],
 ) -> Result<String, String> {
     let refused = settings::refused_secrets(all);
     if !refused.is_empty() {
@@ -5328,7 +5387,14 @@ pub fn upgrade_tokens(
         Some(text) => Some(providers(&text)?),
         None => None,
     };
-    env_tokens(settings, &f.name, all, gateway.as_deref(), industry_version)
+    env_tokens(
+        settings,
+        &f.name,
+        all,
+        gateway.as_deref(),
+        industry_version,
+        words,
+    )
 }
 
 /// Make or bring up to date the machine of factory `name`.
@@ -5378,8 +5444,8 @@ pub(crate) fn create_as<R: Runner>(
         }
         let flagged = format!("{again} {REPLACE_KEY}");
         // The end that has files to see to names the create in words alone.
-        let e = e.replace(&again, &flagged);
-        let e = e.replace("run the create again", &format!("run {flagged}"));
+        let e = replace_outside(&e, &again, &flagged);
+        let e = replace_outside(&e, "run the create again", &format!("run {flagged}"));
         told_end(runner, name, e, &flagged)
     };
     let ask = Installs {
@@ -6153,7 +6219,11 @@ fn restart_user_manager<R: Runner>(
 
 /// The units of the cycles that run now, by the factory user's own manager.
 /// No answer is an error: a cycle may run.
-fn running_cycles<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<Vec<String>, String> {
+pub(crate) fn running_cycles<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+) -> Result<Vec<String>, String> {
     let words = argv_owners::systemd_user_argv(
         "list-units",
         &[
@@ -6251,7 +6321,7 @@ fn manager_pid<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<Man
     let pid = std::str::from_utf8(pid)
         .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
     if !pid.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("{asked}: {unit} answered {pid:?}"));
+        return Err(format!("{asked}: {unit} answered {}", quoted(pid)));
     }
     Ok(ManagerPid::Runs(pid.to_owned()))
 }
@@ -6549,8 +6619,8 @@ fn instance_ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, S
             match (id, std::str::from_utf8(name)) {
                 (true, Ok(name)) => Ok(name.to_owned()),
                 _ => Err(format!(
-                    "{asked}: {INSTANCE_RECORDS} holds {:?}",
-                    String::from_utf8_lossy(name)
+                    "{asked}: {INSTANCE_RECORDS} holds {}",
+                    quoted(&String::from_utf8_lossy(name))
                 )),
             }
         })
@@ -6585,7 +6655,7 @@ fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<u32,
         .map_err(|e| format!("{asked}: the line is no words: {e}"))?;
     match line.split(':').nth(2).map(str::parse::<u32>) {
         Some(Ok(gid)) => Ok(gid),
-        _ => Err(format!("{asked}: the line holds no gid: {line:?}")),
+        _ => Err(format!("{asked}: the line holds no gid: {}", quoted(line))),
     }
 }
 
@@ -6825,6 +6895,50 @@ exit 0
 fn stopped<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<bool, String> {
     let state = runner.machines().state(&m.target()?);
     Ok(state.map_err(|e| format!("read the state of {}: {e}", m.name))? == Presence::Stopped)
+}
+
+/// Holds the factory's machine to its address on the bridge
+/// ([`crate::address`]), which its reads over HTTPS need. Nothing else does, so
+/// what stops it is said and stops no install. An upgrade has `drained` the
+/// factory; a create may be of one that works, whose network nobody touches.
+fn hold_address<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    m: &Machine<'_>,
+    drained: bool,
+    say: &mut impl FnMut(&str),
+) {
+    let Ok((bridge, _)) = settings::bridge::bridge(settings) else {
+        return;
+    };
+    let name = m.name;
+    let hold = || -> Result<(), String> {
+        let on = m.target()?;
+        if crate::address::held(&runner.machines(), &on)
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Ok(());
+        }
+        if !drained && !crate::lifecycle::at_rest(runner, m)? {
+            return Err(format!(
+                "{name} is not held to one address, since it is not drained: sudo industry \
+                 factory drain {name}, then this create again, then sudo industry factory \
+                 undrain {name}"
+            ));
+        }
+        let anew = format!(
+            "sudo industry factory stop {name}, sudo industry factory start {name}, then sudo \
+             industry factory create {name} while it is drained"
+        );
+        crate::address::hold(runner, &on, bridge, &anew).map(drop)
+    };
+    if let Err(why) = hold() {
+        say(&format!(
+            "{why}. The factory works on, and its reads go as before; they cannot go over HTTPS \
+             until that is done"
+        ));
+    }
 }
 
 /// Keep that a create's install of the factory's tag has begun, once its
@@ -7127,6 +7241,7 @@ fn install_as<R: Runner>(
         &all_tokens,
         gateway_providers.as_deref(),
         industry_version,
+        &words,
     )?;
     let mcp = mcp_readers(settings, name);
     let instance_files = settings::view::files(f, true);
@@ -7241,6 +7356,7 @@ fn install_as<R: Runner>(
             }
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
+            hold_address(runner, settings, &m, upgrade, say);
             begun(runner, f, upgrade)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
@@ -7416,6 +7532,7 @@ fn install_as<R: Runner>(
                     crate::lifecycle::started_takes_a_drain(runner, settings, &m)?;
                 }
             }
+            hold_address(runner, settings, &m, upgrade, say);
             begun(runner, f, upgrade)?;
             // The installer refuses a credential file that is not there,
             // so on the upstream's path the client's files go on first,
@@ -7760,7 +7877,7 @@ pub fn factory_settings_check<R: Runner>(
     let mut refused: Vec<String> = rules
         .unset_required(&values)
         .into_iter()
-        .map(|name| format!("{name} is not set"))
+        .map(|name| format!("{} is not set", word(name)))
         .collect();
     let trees = match factory_trees(m, &values) {
         Ok(trees) => trees,
@@ -7792,7 +7909,7 @@ pub fn factory_settings_check<R: Runner>(
     let answers = valid_answers(&out, pairs.len()).map_err(|e| format!("{checked}: {e}"))?;
     for ((name, _), why) in pairs.iter().zip(answers) {
         if let Some(why) = why {
-            refused.push(format!("{name}: {why}"));
+            refused.push(format!("{name}: {}", quoted(&why)));
         }
     }
     if !refused.is_empty() {

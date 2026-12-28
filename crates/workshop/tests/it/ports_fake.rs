@@ -69,6 +69,8 @@ struct Shared {
     /// What the code host answers each person here, by login, when they ask
     /// for the repository; a person not here is answered by the World.
     told: Mutex<BTreeMap<String, tehas_ports::Outcome>>,
+    /// Where the writes of a step end.
+    stops: crate::ports_forward::Stops,
 }
 
 /// A site over a World whose board counts each ticket's reads, and makes
@@ -110,7 +112,11 @@ impl Counted {
             let s = Arc::clone(&s);
             Ok(Box::new(crate::ports_forward::PassWrites::naming(
                 site.ticket_writes(by, c)?,
-                Box::new(move |id| read_as(&id, &s.names.lock().unwrap())),
+                Box::new({
+                    let s = Arc::clone(&s);
+                    move |id| read_as(&id, &s.names.lock().unwrap())
+                }),
+                Arc::clone(&s.stops),
             )))
         }));
         // The view with a deadline is told the same.
@@ -144,6 +150,11 @@ impl Counted {
             Some(o) => told.insert(login.to_owned(), o),
             None => told.remove(login),
         };
+    }
+
+    /// Ends the writes of steps where `stop` says, once.
+    pub(crate) fn stop(&self, stop: crate::ports_forward::Stop) {
+        *self.shared.stops.lock().unwrap() = Some(stop);
     }
 
     /// How many times ticket `n` was read.
@@ -559,6 +570,15 @@ pub fn replace(world: &World, v: &Value) -> Vec<(CommentId, String)> {
         .collect();
     set_labels(world, n, &labels);
     named
+}
+
+/// Files `v` as the open ticket of its number, in place of one that is closed: the
+/// World opens no ticket again, so the closed one, with its comments, moves to
+/// the number `aside`.
+pub fn open_again(world: &World, v: &Value, aside: u64) {
+    let n = v["number"].as_u64().unwrap();
+    assert!(world.move_ticket(&world.key(n), world.key(aside)));
+    put(world, v);
 }
 
 /// Ticket `n` of `site`'s World as a page reads it, its comments numbered.

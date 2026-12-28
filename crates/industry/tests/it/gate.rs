@@ -1700,8 +1700,8 @@ fn gate_question_prints_no_control_character() {
     assert!(!out.trim_end().chars().any(char::is_control), "{out:?}");
 }
 
-/// The disk guard's lines are its own: a further line of a machine's words is
-/// set in under the line it belongs to.
+/// The disk guard's lines are its own: a further line of a machine's words
+/// stands in the quotes of the line it belongs to.
 #[test]
 fn a_line_of_a_machine_is_no_line_of_the_disk_guards() {
     let d = dir();
@@ -1728,8 +1728,8 @@ fn a_line_of_a_machine_is_no_line_of_the_disk_guards() {
         .output()
         .unwrap();
     let out = String::from_utf8_lossy(&out.stdout);
-    assert!(out.contains(&format!("\n    {like_ours}")), "{out}");
-    assert!(!out.lines().any(|l| l == like_ours), "{out}");
+    assert!(out.contains(&format!("\"gone\\n{like_ours}\"")), "{out}");
+    assert!(!out.lines().any(|l| l.trim_start() == like_ours), "{out}");
 }
 
 /// The question an issue waits on: an issue number of a factory of

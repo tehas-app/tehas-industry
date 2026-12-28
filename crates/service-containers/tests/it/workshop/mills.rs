@@ -728,10 +728,10 @@ fn each_factorys_queue_has_a_socket_for_its_own_user() {
     assert_eq!(handed.len(), MILLS.len(), "{handed:?}");
 }
 
-/// Over the network a session reaches the model's relay and the host's front,
-/// and not the people's address. The user of before reaches nothing.
+/// Over the network a session reaches the model's relay, the host's front and the
+/// way to the factories' read ports, and not the people's address. The user of before reaches nothing.
 #[test]
-fn a_session_reaches_the_relay_and_the_front_and_no_other_port() {
+fn a_session_reaches_the_relay_the_front_and_the_read_ports_and_no_other() {
     let w = rows_world();
     let f = made_anew(&w);
     assert_eq!(chain(&f, 991), ["counter reject"]);
@@ -741,6 +741,7 @@ fn a_session_reaches_the_relay_and_the_front_and_no_other_port() {
             [
                 "ip daddr 127.0.0.1 tcp dport 47810 accept",
                 "ip daddr 192.0.2.1 tcp dport 80 accept",
+                "ip daddr 192.0.2.1 tcp dport 8483 accept",
                 "counter reject",
             ]
         );
@@ -930,6 +931,42 @@ fn a_session_is_shown_the_rows_and_names_of_its_own_factory_alone() {
             assert!(hidden.contains(&format!("-{path}")), "{path}: {hidden:?}");
         }
     }
+}
+
+/// The records of all factories are open to every user of the container. A
+/// session has the folder of its own factory's alone, read only, and the
+/// workshop, whose watch and console read them all, has them all.
+#[test]
+fn a_session_is_shown_the_record_of_its_own_factory_alone() {
+    use provision::Machines as _;
+    let w = rows_world();
+    let f = made_anew(&w);
+    let on = Target::Service(Service::Workshop);
+    let (from, at) = f.port().shown(&on).unwrap().expect("the records are shown");
+    for (mill, other) in [(&MILLS[0], &MILLS[1]), (&MILLS[1], &MILLS[0])] {
+        // The host has a folder for each, and the container the same.
+        assert!(from.as_path().join(mill.factory).is_dir());
+        let unit = lines(&f, &mill.unit());
+        let empty = words(&unit, "TemporaryFileSystem=");
+        assert!(
+            empty.contains(&"/var/lib/industry-read:ro".to_owned()),
+            "{empty:?}"
+        );
+        assert!(at.as_str().starts_with("/var/lib/industry-read/"));
+        let mut over = words(&unit, "BindReadOnlyPaths=");
+        over.retain(|path| path.contains("industry-read"));
+        assert_eq!(over, [format!("-{}/{}", at.as_str(), mill.factory)]);
+        assert!(!unit.iter().any(|line| line.contains(other.factory)));
+    }
+    let whole = lines(&f, &format!("{UNITS}/industry-workshop.service"));
+    assert!(
+        !whole
+            .iter()
+            .any(|line| line.contains("/var/lib/industry-read"))
+    );
+    let adapter = adapter(&f, MILLS[0].repository);
+    let hidden = words(&adapter, "InaccessiblePaths=");
+    assert!(hidden.contains(&"-/var/lib/industry-read".to_owned()));
 }
 
 /// Nothing that is written for a factory's sessions tells of another.
@@ -1671,16 +1708,28 @@ fn which_keys_are_to_be_renewed_is_kept_before_any_step() {
         names: Some("example".to_owned()),
     };
     provision::layout::save(&w.l, &answers).unwrap();
-    for stop in [
-        "rm -f -- /var/lib/industry-workshop.applied",
-        "part acme-web ",
-        "systemctl restart caddy",
-    ] {
+    // The first of the steps is the second that forgets what was applied: the
+    // stop of a workshop without its sockets has the other, before all else.
+    let forgets = "rm -f -- /var/lib/industry-workshop.applied";
+    for stop in [forgets, "part acme-web ", "systemctl restart caddy"] {
         assert!(!kept.exists());
         let f = of_before(with_users(next(&new, &w)), true, 0);
         applied_is(&f, "of 2.2");
         f.answer(&["test -e", "interface.conf"], 1, "");
-        f.fail(stop);
+        if stop == forgets {
+            let seen = std::sync::atomic::AtomicUsize::new(0);
+            f.port().guest(move |t, run, _, _| {
+                let ours = crate::common::fake::exec_text(t, run).ends_with(forgets);
+                let before = seen.fetch_add(usize::from(ours), std::sync::atomic::Ordering::SeqCst);
+                (ours && before == 1).then(|| provision::Ran {
+                    ended: provision::Ended::Exit(1),
+                    stdout: Vec::new(),
+                    said: String::new(),
+                })
+            });
+        } else {
+            f.fail(stop);
+        }
         let done = crate::program::run_served_by(ServedBy::Program, &f, &w);
         assert!(done.is_err(), "{stop}: {:#?}", f.ran());
         assert!(f.ran().iter().any(|l| l.contains(stop)), "{:#?}", f.ran());

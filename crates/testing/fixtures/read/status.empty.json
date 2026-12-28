@@ -1,0 +1,57 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "A field with no value is left out, as in all of tehas's JSON.",
+  "answer": {
+    "api": 1,
+    "status": "pass",
+    "output": "Nothing is waiting.",
+    "time": "2026-12-27T22:30:00Z",
+    "stale": false,
+    "generatedAt": "2026-12-27T22:30:00Z",
+    "paused": false,
+    "planning": 0,
+    "limit": {
+      "state": "none"
+    },
+    "queue": {
+      "inLine": 0,
+      "building": 0,
+      "review": 0,
+      "stopped": 0,
+      "time": "2026-12-27T22:30:00Z"
+    },
+    "cycles": [],
+    "demand": {
+      "waiting": 0,
+      "time": "2026-12-27T22:30:00Z"
+    }
+  },
+  "mcp": {
+    "api": 1,
+    "status": "pass",
+    "output": "Nothing is waiting.",
+    "time": "2026-12-27T22:30:00Z",
+    "stale": false,
+    "generatedAt": "2026-12-27T22:30:00Z",
+    "paused": false,
+    "planning": 0,
+    "limit": {
+      "state": "none"
+    },
+    "queue": {
+      "inLine": 0,
+      "building": 0,
+      "review": 0,
+      "stopped": 0,
+      "time": "2026-12-27T22:30:00Z"
+    },
+    "cycles": [],
+    "demand": {
+      "waiting": 0,
+      "time": "2026-12-27T22:30:00Z"
+    }
+  },
+  "mcpFrom": "made from the schema of factory_status of the same commit"
+}

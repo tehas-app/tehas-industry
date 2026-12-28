@@ -13,7 +13,6 @@
 pub mod annex;
 mod archive;
 mod disk;
-mod fleet;
 mod listener;
 mod names;
 mod obeya;
@@ -25,9 +24,8 @@ mod upstream;
 mod upstream_tests;
 mod workshop;
 
-pub use archive::{Section as ArchiveSection, WAREHOUSE_ARCHIVE_KEY, Warehouse};
+pub use archive::Section as ArchiveSection;
 pub use disk::{Line, Section as DiskSection};
-pub use fleet::{Fleet, Industry};
 pub use listener::{
     LISTENER_CERT_KEY_PATH, LISTENER_CERT_PATH, LISTENER_LOOPBACK, LISTENER_NAME, LISTENER_PORT,
     listener_of,

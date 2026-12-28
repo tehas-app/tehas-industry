@@ -3,6 +3,7 @@
 //! one before, and what the answers hold that the state keeps.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -13,7 +14,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::fake_github::LOGIN;
 use super::host::{WITHIN, json_of};
+use super::units::is_for_the_annexes;
 
 /// The sites of the fixtures' `[workshop] url`.
 pub(super) const LANDING: &str = "industry.example.org";
@@ -166,7 +169,12 @@ pub(super) struct Answer {
 
 /// A person's browser, one window: its cookies, for every site of the host.
 pub(super) struct Browser {
-    pub(super) port: u16,
+    port: u16,
+    /// Where the Interface's program has the people's address: the annexes' port,
+    /// which is asked from its own address, the bridge's, as Caddy does. A press then says
+    /// what the program wants of every page: whom the page was drawn for, and
+    /// that it sends JSON.
+    door: Option<SocketAddr>,
     pub(super) jar: BTreeMap<String, String>,
     /// Words that are said to people who are signed in alone: an answer to
     /// somebody who is not, with one of them in its body or in a header, as it
@@ -178,9 +186,16 @@ impl Browser {
     pub(super) fn new(port: u16) -> Browser {
         Browser {
             port,
+            door: None,
             jar: BTreeMap::new(),
             kept_back: &[],
         }
+    }
+
+    /// What is for the annexes' port is asked at `door` from now on, and all
+    /// else of the Interface's program.
+    pub(super) fn asks_the_program(&mut self, door: SocketAddr) {
+        self.door = Some(door);
     }
 
     async fn ask(
@@ -198,6 +213,11 @@ impl Browser {
         }
         if method == "POST" {
             headers.push((header::ORIGIN, format!("https://{host}")));
+            if self.door.is_some() {
+                let names = header::HeaderName::from_static(settings::view::annex::LOGIN_HEADER);
+                headers.push((names, LOGIN.to_owned()));
+                headers.push((header::CONTENT_TYPE, "application/json".to_owned()));
+            }
         }
         let answer = self.ask_with(method, host, path, headers, body).await?;
         if !signed && let Some((word, place)) = said_in(&answer, self.kept_back) {
@@ -219,10 +239,17 @@ impl Browser {
         body: String,
     ) -> Result<Answer, String> {
         let said = |e: String| format!("{method} {host}{path}: {e}");
+        let at = match self.door {
+            Some(door) if is_for_the_annexes(path) => door,
+            _ => SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
+        };
         let asked = async {
-            let stream = tokio::net::TcpStream::connect(("127.0.0.1", self.port))
-                .await
-                .map_err(|e| e.to_string())?;
+            let connects = async {
+                let socket = tokio::net::TcpSocket::new_v4()?;
+                socket.bind(SocketAddr::new(at.ip(), 0))?;
+                socket.connect(at).await
+            };
+            let stream = connects.await.map_err(|e| e.to_string())?;
             let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
                 .await
                 .map_err(|e| e.to_string())?;

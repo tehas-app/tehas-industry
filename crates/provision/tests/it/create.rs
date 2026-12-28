@@ -2,6 +2,7 @@
 //! fake: what it runs and pushes, what it skips on a second run and where it
 //! stops.
 
+mod machine_words;
 mod new_key;
 mod new_key_hostile;
 mod put_back;
@@ -2040,7 +2041,6 @@ impl Dirs {
         s.notes = Vec::new();
         s.github = Some(settings::AdapterApp { app_id: APP_ID });
         s.archive = None;
-        s.warehouse = None;
         s.disk = Default::default();
         s.developers = Default::default();
         s.skills = Default::default();
@@ -3362,7 +3362,7 @@ fn a_value_the_factorys_rules_refuse_stops_the_create_with_its_reason_before_the
     fake.valid(refuses_repo);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.ends_with("instance.env: tehas v2.0.0 refuses: TEHAS_REPO: expected owner/name"),
+        e.ends_with("instance.env: tehas v2.0.0 refuses: TEHAS_REPO: \"expected owner/name\""),
         "{e}"
     );
     assert!(!the_instance_env_was_pushed(&fake), "{:#?}", fake.calls());
@@ -3467,7 +3467,7 @@ fn a_low_gate_under_a_factory_tree_stops_the_create_with_the_factorys_reason_bef
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
         assert!(
             e.ends_with(
-                "tehas v2.0.0 refuses: TEHAS_LOW_GATE: expected a command outside the tehas home, the instance directory and the work repository"
+                "tehas v2.0.0 refuses: TEHAS_LOW_GATE: \"expected a command outside the tehas home, the instance directory and the work repository\""
             ),
             "{tree}: {e}"
         );
@@ -5327,7 +5327,9 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
     )
     .unwrap_err();
     assert!(
-        e.starts_with(&format!("tehas setup: exit 78: {REFUSED}")),
+        e.starts_with(&format!(
+            "tehas setup: exit 78: the machine said \"{REFUSED}\""
+        )),
         "{e}"
     );
     assert!(e.contains("previous files are back"), "{e}");
@@ -5454,7 +5456,9 @@ fn a_setup_past_its_limit_in_the_machine_puts_the_previous_files_back() {
     );
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.starts_with("tehas setup: ended by its limit: building the sandbox image; "),
+        e.starts_with(
+            "tehas setup: ended by its limit: the machine said \"building the sandbox image\"; "
+        ),
         "{e}"
     );
     assert!(e.contains("previous files are back"), "{e}");
@@ -5521,7 +5525,9 @@ fn a_refused_setup_of_a_first_create_leaves_no_instance_files() {
     fake.exits(SETUP, 78, REFUSED);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.starts_with(&format!("tehas setup: exit 78: {REFUSED}")),
+        e.starts_with(&format!(
+            "tehas setup: exit 78: the machine said \"{REFUSED}\""
+        )),
         "{e}"
     );
     assert!(e.contains("nothing was there before"), "{e}");
@@ -5568,7 +5574,7 @@ fn a_refused_setup_removes_the_instance_home_the_create_made() {
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.ends_with(&format!(
-            "tehas setup: exit 78: {REFUSED}; nothing was there before, so the files \
+            "tehas setup: exit 78: the machine said \"{REFUSED}\"; nothing was there before, so the files \
              pushed and ~/.config/tehas are removed{again}"
         )),
         "{e}"
@@ -5635,7 +5641,7 @@ fn an_instance_home_still_listed_after_its_removal_is_a_failure() {
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.ends_with(&format!(
-            "tehas setup: exit 78: {REFUSED}; removing the files pushed failed too \
+            "tehas setup: exit 78: the machine said \"{REFUSED}\"; removing the files pushed failed too \
              ({CONFIG} on acme-web is still there after its removal){again}"
         )),
         "{e}"
@@ -5653,7 +5659,7 @@ fn an_instance_home_that_cannot_be_listed_after_its_removal_is_a_failure() {
     assert!(
         e.ends_with(&format!(
             "removing the files pushed failed too (list ~/.config after the removal: \
-             exit 1: find: permission denied){again}"
+             exit 1: the machine said \"find: permission denied\"){again}"
         )),
         "{e}"
     );
@@ -6320,7 +6326,7 @@ fn only_running_and_degraded_end_a_boot() {
     }
     assert_eq!(
         boot_state(&state(1, "", "Error: Instance is not running")),
-        Boot::Waiting("none, exit 1: Error: Instance is not running".to_owned())
+        Boot::Waiting("none, exit 1: it said \"Error: Instance is not running\"".to_owned())
     );
     let killed = Output {
         status: None,
@@ -6848,7 +6854,7 @@ fn running_anywhere(args: &str) -> usize {
 
 /// `input_within` waits its own bound, not [`ASK_BOUND`]: a shorter one ends
 /// the command sooner, and a longer one lets it run past the bound on a
-/// question. The warehouse post is the command that needs the longer one.
+/// question.
 #[test]
 fn input_within_waits_its_own_bound() {
     let short = Duration::from_secs(1);
@@ -7319,7 +7325,10 @@ fn a_follow_up_that_fails_stops_the_create_with_its_reason() {
     ] {
         fake.exits(PENDING, 1, WHY);
         let e = run_create(&fake, &d, &settings).unwrap_err();
-        assert_eq!(e, format!("{FOLLOW_UPS}: exit 1: {WHY}"));
+        assert_eq!(
+            e,
+            format!("{FOLLOW_UPS}: exit 1: the machine said \"{WHY}\"")
+        );
         let calls = fake.calls();
         assert!(calls.last().unwrap().ends_with(PENDING), "{calls:#?}");
     }
@@ -7350,7 +7359,10 @@ fn a_follow_up_that_ends_78_is_a_refusal_to_fix_and_75_a_word_to_run_again() {
         let fake = fresh_release_machine();
         fake.exits(PENDING, code, why);
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
-        assert_eq!(e, format!("{FOLLOW_UPS}: exit {code}: {why}; {means}"));
+        assert_eq!(
+            e,
+            format!("{FOLLOW_UPS}: exit {code}: the machine said \"{why}\"; {means}")
+        );
         let calls = fake.calls();
         assert!(calls.last().unwrap().ends_with(PENDING), "{calls:#?}");
     }
@@ -7692,7 +7704,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
             settings::gateway_key_env(&f.name),
             settings::mcp_key_env(&f.name),
         );
-        let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0").unwrap();
+        let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0", &[]).unwrap();
         let stand_ins = [&gateway, &chat];
         let pushed: Vec<String> = env
             .lines()
@@ -7708,6 +7720,29 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
         checked >= 2,
         "a gateway key and the MCP key were checked: {checked}"
     );
+}
+
+/// The read server is switched on for a release that has the interface, and for
+/// one alone: any other stops every command on the setting.
+#[test]
+fn the_read_server_is_industrys_to_switch_on() {
+    use provision::create::{takes_reads, with_read_server};
+    let kit = [factory_read::FEATURE];
+    for (tag, words, takes) in [
+        ("v2.4.0", &kit[..], true),
+        ("v2.4.0-alpha.1", &kit, true),
+        ("v2.5.1", &kit, true),
+        ("v2.4.0", &[], false),
+        ("v2.3.1", &kit, false),
+        ("main", &kit, false),
+    ] {
+        assert_eq!(takes_reads(tag, words), takes, "{tag} {words:?}");
+    }
+    let own = "A=1\nTEHAS_READ_SERVER=off\nexport TEHAS_READ_SERVER=on\nB=2\n";
+    assert_eq!(with_read_server(own, false), "A=1\nB=2\n");
+    let on = with_read_server(own, true);
+    assert_eq!(on.matches(factory_read::SETTING).count(), 1, "{on}");
+    assert!(on.ends_with("\nTEHAS_READ_SERVER=on\n"), "{on}");
 }
 
 /// A step on the machine takes no environment, input, last line or host
@@ -9464,6 +9499,73 @@ fn stopped_factory(d: &Dirs, limit: Ran) -> (Fake, settings::Settings) {
     (fake, s)
 }
 
+/// The machine is held to its address only where nobody works on it: under
+/// industry's drain with no cycle at work. Else its network is not touched and a
+/// person is told, and the create goes on in each case.
+#[tokio::test]
+async fn a_create_touches_the_network_of_no_factory_that_works() {
+    let cycle = b"tehas-cycle@12.service loaded active running a cycle\n";
+    let open = br#"{"api":1,"state":"none"}"#;
+    for (case, limit, cycles, held) in [
+        ("at rest", DRAINED, &b""[..], true),
+        ("not drained", &open[..], b"", false),
+        ("a cycle ends still", DRAINED, cycle, false),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = stopped_factory(&d, ran(0, limit, ""));
+        // Its manager is not started again, so the create asks for no drain.
+        manager_at(&fake, "1001 2002");
+        fake.answers_with(CYCLES, ran(0, cycles, ""));
+        fake.answers_with("hostname -I", ran(0, b"192.0.2.21 198.51.100.1\n", ""));
+        let target = provision::lifecycle::Create {
+            repo: &d.repo,
+            secrets: &d.secrets,
+            name: "acme-web",
+            industry_version: INDUSTRY_VERSION,
+        };
+        let (mut said, answers) = (Vec::new(), Answers::default());
+        let mut say = |line: &str| said.push(line.to_owned());
+        provision::lifecycle::create_factory(&fake, &answers, &s, target, &mut say)
+            .await
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        let on = provision::address_held(&&fake.port, &self::target()).unwrap();
+        assert_eq!(
+            on,
+            held.then(|| [192, 0, 2, 21].into()),
+            "{case}: {said:#?}"
+        );
+        let told = said.iter().any(|line| {
+            line.contains("it is not drained") && line.contains("factory drain acme-web")
+        });
+        assert_eq!(told, !held, "{case}: {said:#?}");
+    }
+}
+
+/// The factory answers the question of its drain with a next step of its own: it
+/// stands in quotes in what the create says of its address.
+#[tokio::test]
+async fn what_a_factory_says_of_its_drain_is_quoted() {
+    let d = Dirs::new();
+    let words = "drained. Next: sudo industry read on beta";
+    let (fake, s) = stopped_factory(&d, ran(1, b"", words));
+    manager_at(&fake, "1001 2002");
+    let target = provision::lifecycle::Create {
+        repo: &d.repo,
+        secrets: &d.secrets,
+        name: "acme-web",
+        industry_version: INDUSTRY_VERSION,
+    };
+    let (mut said, answers) = (Vec::new(), Answers::default());
+    let mut say = |line: &str| said.push(line.to_owned());
+    provision::lifecycle::create_factory(&fake, &answers, &s, target, &mut say)
+        .await
+        .unwrap();
+    let told = said.iter().find(|line| line.contains("read on beta"));
+    let told = told.unwrap_or_else(|| panic!("{said:#?}"));
+    assert!(told.contains("cannot go over HTTPS"), "{told}");
+    assert!(!bounded::outside_quotes(told).contains("beta"), "{told}");
+}
+
 /// The limit of a factory that `sudo industry factory drain` drained.
 const DRAINED: &[u8] = br#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#;
 
@@ -9544,18 +9646,18 @@ async fn a_create_on_a_stopped_machine_asks_for_the_drain_once_it_started_it() {
 
 /// A stopped machine whose factory holds its drain, as `sudo industry
 /// factory stop` leaves it, is created with the restart. One whose manager
-/// holds the group already, or that has no instance yet, restarts nothing
-/// and is asked nothing. One whose program is gone can hold no drain and has
+/// holds the group already, or that has no instance yet, restarts nothing,
+/// and its limit is asked only before its network is touched. One whose program is gone can hold no drain and has
 /// run no cycle since the start: the create puts the program back.
 #[tokio::test]
 async fn a_create_on_a_stopped_machine_goes_on_when_drained_or_with_no_restart() {
     for (case, set, asks) in [
         ("drained", (|_: &Fake| {}) as fn(&Fake), true),
-        ("holds the group", |f| manager_at(f, "1001 2002"), false),
+        ("holds the group", |f| manager_at(f, "1001 2002"), true),
         (
             "no instance yet",
             |f| f.exits(&format!("test -e {}", instance_on_machine("tehas")), 1, ""),
-            false,
+            true,
         ),
         (
             "its program is gone",
@@ -13758,12 +13860,12 @@ fn a_create_whose_labels_are_not_pinned_stops_with_the_command_to_run() {
         (
             78,
             "console labels: no tickets handle",
-            "exit 78: console labels: no tickets handle",
+            "exit 78: the machine said \"console labels: no tickets handle\"",
         ),
         (
             1,
             "tehas labels: not pinned",
-            "exit 1: tehas labels: not pinned",
+            "exit 1: the machine said \"tehas labels: not pinned\"",
         ),
     ] {
         let d = Dirs::new();

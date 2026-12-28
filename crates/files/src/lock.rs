@@ -4,6 +4,7 @@
 //! ([`lock_as`]); a [`Lock`] says otherwise where a caller needs it to.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::Duration;
@@ -25,6 +26,17 @@ pub enum Locked {
 /// kernel closes its files.
 #[derive(Debug)]
 pub struct Held(File);
+
+impl Held {
+    /// Whether the file at `path` is the one that is locked. It is not where
+    /// somebody removed it, or put another in its place, after it was opened:
+    /// the next one locks that, and both would hold the lock.
+    pub fn is_at(&self, path: &Path) -> bool {
+        let of = |about: fs::Metadata| (about.dev(), about.ino());
+        let there = fs::symlink_metadata(path).map(of);
+        matches!((self.0.metadata().map(of), there), (Ok(own), Ok(there)) if own == there)
+    }
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
@@ -69,20 +81,76 @@ pub fn holder(path: &str) -> String {
     said.trim().to_owned()
 }
 
+/// How many looks at the kernel's list must agree that a lock is free. The
+/// kernel gives a long list in pieces, and a lock let go between two of them
+/// moves the rest up, so that a look can miss one that is held all the time.
+/// With each look's pieces cut elsewhere ([`SHIFT`]) at most two in a row did,
+/// beside 16 threads that took and dropped others, and four in a row where each
+/// of them let 40 go at once. So this many make a miss unlikely, not impossible.
+const LOOKS: usize = 8;
+
+/// How much of the kernel's list is asked for at once: more than it gives in
+/// one piece, so that the pieces are as few as it allows.
+const PIECE: usize = 1 << 16;
+
+/// By how much the first piece of each look is longer than that of the look
+/// before, from the second look on: the eight of them cut a page of 4096 bytes,
+/// the most that the kernel gives in a piece, at even steps. A lock that stands
+/// where two pieces meet stands there at each look that is cut alike, and up to
+/// 15 of those in a row missed it.
+const SHIFT: usize = 512;
+
 /// Whether a process has the lock on the file at `path`, by the kernel's own
 /// list. This takes no lock, not for a moment, so a run that begins now is not
-/// refused for it. False where the file is not there or the list does not read.
-pub fn is_held(path: &Path) -> bool {
-    let Ok(file) = fs::symlink_metadata(path) else {
-        return false;
+/// refused for it. False where the file is not there. An error says that it is
+/// not known: the file cannot be asked about, or the list does not read.
+///
+/// The file is found in the list by its device and inode, as on the tmpfs of
+/// `/run`. Where a filesystem tells `stat` another device than the kernel's list
+/// has, a held lock would not be found: such a caller needs another way.
+pub fn is_held(path: &Path) -> io::Result<bool> {
+    is_listed(path, || File::open("/proc/locks"))
+}
+
+/// [`is_held`], by the list that `open` gives anew for each look.
+fn is_listed<L: Read>(path: &Path, open: impl Fn() -> io::Result<L>) -> io::Result<bool> {
+    let file = match fs::symlink_metadata(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
     };
     let (major, minor) = (libc::major(file.dev()), libc::minor(file.dev()));
     let at = format!("{major:02x}:{minor:02x}:{}", file.ino());
-    let locks = fs::read_to_string("/proc/locks").unwrap_or_default();
-    locks.lines().any(|lock| {
-        let has = |what: &str| lock.split_whitespace().any(|word| word == what);
-        has("FLOCK") && has(&at)
-    })
+    for look in 0..LOOKS {
+        let first = if look == 0 { PIECE } else { look * SHIFT };
+        let held = whole(open()?, first)?.lines().any(|lock| {
+            let has = |what: &str| lock.split_whitespace().any(|word| word == what);
+            has("FLOCK") && has(&at)
+        });
+        if held {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The text of `list`: `first` bytes of it at most, and then as much at once as
+/// [`PIECE`]. The standard library's read to the end may begin with small ones.
+fn whole(mut list: impl Read, first: usize) -> io::Result<String> {
+    let (mut text, mut piece) = (Vec::new(), vec![0; PIECE]);
+    let mut ask = first;
+    loop {
+        match list.read(&mut piece[..ask]) {
+            Ok(0) => break,
+            Ok(n) => {
+                text.extend_from_slice(&piece[..n]);
+                ask = PIECE;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    String::from_utf8(text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 impl Lock {
@@ -210,6 +278,23 @@ mod lock_tests {
     }
 }
 
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_knows_whether_its_file_is_still_there() {
+        let dir = testing::TestDir::new("industry-held");
+        let path = dir.join("x.lock");
+        let held = lock_as(&dir, "x.lock").unwrap();
+        assert!(held.is_at(&path));
+        fs::remove_file(&path).unwrap();
+        assert!(!held.is_at(&path));
+        fs::write(&path, "").unwrap();
+        assert!(!held.is_at(&path));
+    }
+}
+
 /// The options of [`Lock`], each against what [`lock_as`] does. None waits
 /// out a real time: a wait that is meant to give up has a bound of zero, and
 /// one that is meant to end in the lock has a bound no test reaches.
@@ -317,13 +402,13 @@ mod options_tests {
     fn a_look_at_a_lock_says_whether_it_is_held_and_makes_no_file() {
         let dir = testing::TestDir::new("files-lock-look");
         let path = dir.join("x.lock");
-        assert!(!is_held(&path));
+        assert!(!is_held(&path).unwrap());
         assert!(!path.exists(), "the look made it");
         let held = Lock::new().take(&path).unwrap();
-        assert!(is_held(&path));
-        assert!(!is_held(&dir.join("y.lock")));
+        assert!(is_held(&path).unwrap());
+        assert!(!is_held(&dir.join("y.lock")).unwrap());
         drop(held);
-        assert!(path.exists() && !is_held(&path));
+        assert!(path.exists() && !is_held(&path).unwrap());
     }
 
     /// The looks go on for as long as the lock is taken and let go, so one that
@@ -338,7 +423,7 @@ mod options_tests {
         let refused = std::thread::scope(|s| {
             s.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
-                    is_held(&path);
+                    is_held(&path).unwrap();
                     looks.fetch_add(1, Ordering::Relaxed);
                 }
             });
@@ -350,6 +435,98 @@ mod options_tests {
             refused
         });
         assert_eq!(refused, 0, "a take was refused while another looked");
+    }
+
+    /// Many are held, so that some stand where two pieces of the kernel's list
+    /// meet, wherever this host's own locks put them. It looks for so long and
+    /// not so often: on a busy machine each look waits for its turn.
+    #[test]
+    fn a_held_lock_is_never_called_free_while_others_come_and_go() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = testing::TestDir::new("files-lock-beside");
+        let paths: Vec<_> = (0..40).map(|i| dir.join(format!("held{i}.lock"))).collect();
+        let _held: Vec<_> = paths.iter().map(|p| Lock::new().take(p).unwrap()).collect();
+        let done = AtomicBool::new(false);
+        let missed = std::thread::scope(|s| {
+            for i in 0..8 {
+                let (done, other) = (&done, dir.join(format!("other{i}.lock")));
+                s.spawn(move || {
+                    while !done.load(Ordering::Relaxed) {
+                        drop(Lock::new().take(&other));
+                    }
+                });
+            }
+            let end = clock::now() + Duration::from_secs(3);
+            let looks = paths.iter().cycle().take_while(|_| clock::now() < end);
+            let missed = looks.filter(|p| !matches!(is_held(p), Ok(true))).count();
+            done.store(true, Ordering::Relaxed);
+            missed
+        });
+        assert_eq!(missed, 0, "looks at held locks that saw none");
+    }
+
+    /// A line of the kernel's list for the file at `path`.
+    fn line_of(path: &Path) -> String {
+        let file = fs::metadata(path).unwrap();
+        let (major, minor) = (libc::major(file.dev()), libc::minor(file.dev()));
+        let ino = file.ino();
+        format!("7: FLOCK  ADVISORY  WRITE 42 {major:02x}:{minor:02x}:{ino} 0 EOF\n")
+    }
+
+    /// The kernel's list while a lock near its top is let go after each piece:
+    /// what comes next begins a line later than the last piece ended.
+    struct Moving(Vec<String>);
+
+    impl Read for Moving {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            let (most, mut n) = (into.len().min(4096), 0);
+            while let Some(line) = self.0.first().filter(|line| n + line.len() <= most) {
+                into[n..n + line.len()].copy_from_slice(line.as_bytes());
+                n += line.len();
+                self.0.remove(0);
+            }
+            if !self.0.is_empty() {
+                self.0.remove(0);
+            }
+            Ok(n)
+        }
+    }
+
+    /// Wherever in the list the lock stands, some look has it inside a piece.
+    #[test]
+    fn a_lock_where_two_pieces_meet_is_seen_by_a_look_that_is_cut_elsewhere() {
+        let dir = testing::TestDir::new("files-lock-pieces");
+        let path = dir.join("x.lock");
+        fs::write(&path, "").unwrap();
+        let other = "7: FLOCK  ADVISORY  WRITE 42 00:00:1 0 EOF\n".to_owned();
+        for at in 0..200 {
+            let mut lines = vec![other.clone(); 200];
+            lines[at] = line_of(&path);
+            let held = is_listed(&path, || Ok(Moving(lines.clone())));
+            assert!(held.unwrap(), "line {at}");
+        }
+        let held = is_listed(&path, || Ok(Moving(vec![other.clone(); 200])));
+        assert!(!held.unwrap(), "no line is its");
+    }
+
+    /// A list that does not open, one that breaks off, and a lock file that
+    /// cannot be asked about: none says that the lock is free.
+    #[test]
+    fn what_cannot_be_read_says_neither_held_nor_free() {
+        struct Breaks;
+        impl Read for Breaks {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+        }
+        let dir = testing::TestDir::new("files-lock-unknown");
+        let path = dir.join("x.lock");
+        fs::write(&path, "").unwrap();
+        let shut = || Err::<Breaks, _>(io::ErrorKind::PermissionDenied.into());
+        assert!(is_listed(&path, shut).is_err());
+        assert!(is_listed(&path, || Ok(Breaks)).is_err());
+        assert!(!is_listed(&dir.join("none.lock"), shut).unwrap());
+        assert!(is_held(&path.join("under-a-file.lock")).is_err());
     }
 
     #[test]

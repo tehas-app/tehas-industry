@@ -19,7 +19,7 @@ pub fn current(kind: &str, old: &str) -> Option<&'static str> {
 }
 
 /// The release that brought the new names and calls the old ones deprecated.
-pub const DEPRECATED_IN: &str = "2.2";
+const DEPRECATED_IN: &str = "2.2";
 
 /// The deprecation notice for an old name, if it is carried: the one
 /// line a loader prints or logs when it meets it.

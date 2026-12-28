@@ -5,9 +5,11 @@ mod common;
 
 mod adapter;
 mod adapter_cert;
+mod address;
 mod adopt;
 mod archive;
 mod backend;
+mod copies;
 mod create;
 mod disk;
 mod downloads;

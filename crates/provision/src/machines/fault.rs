@@ -22,6 +22,12 @@ pub enum Op {
     Resize,
     Nic,
     SetNic,
+    /// The folder of the host that a machine is shown.
+    Shown,
+    /// The addresses that the host gave to machines.
+    Leases,
+    /// A folder of the host shown in a machine, read only.
+    Show,
     Note,
     SetNote,
     ClearNote,
@@ -61,6 +67,8 @@ impl Op {
                 | Op::WaitBooted
                 | Op::Size
                 | Op::Nic
+                | Op::Shown
+                | Op::Leases
                 | Op::Note
                 | Op::Read
                 | Op::Ids
@@ -101,7 +109,7 @@ pub const SAID_MAX: usize = 256;
 
 fn one_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or("");
-    line.chars().take(SAID_MAX).collect()
+    bounded::cut(line, SAID_MAX)
 }
 
 impl Said {

@@ -3,10 +3,10 @@
 //! theirs, and this tree's once more.
 //!
 //! This is NOT the whole upgrade. `industry upgrade` itself, the users of the
-//! sessions, the sockets, systemd and the workshop's container are not in it,
-//! and neither is a factory that runs. What is in it is what the two releases'
-//! programs make of the same files: the loop's state, the workshop's store and
-//! the millwright's memories.
+//! sessions, systemd, Caddy and the workshop's container are not in it, only
+//! what [`super::units`] has in their place, and neither is a factory that runs.
+//! What is in it is what the two releases' programs make of the same files: the
+//! loop's state, the workshop's store and the millwright's memories.
 //!
 //! The host is the one of the hop from 2.1 ([`super::host`]) with the settings
 //! of `tests/fixtures/hop-from-2.2`. Both releases ask the same made-up adapter
@@ -20,7 +20,8 @@
 //!   all, and the parting of the memory is killed at each of its two ends.
 //! - C, this tree goes on: each factory has what is its own and nothing of the
 //!   other's. The page and a sender write rows into each table that 2.2 does
-//!   not know, and the workshop is killed with a message unanswered.
+//!   not know, and the workshop is killed with a message unanswered. Its sockets
+//!   and the Interface's program go on, and the next workshop answers there.
 //! - D, back: 2.2 goes on from that store and from the memory that the
 //!   sessions shared, and writes.
 //! - E, forward again: every line of A, C and D is there once and in order,
@@ -73,6 +74,7 @@ use super::browser::{Answer, Browser, CHAT, LANDING, Lines, Queue, decoded, diff
 use super::fake_adapter;
 use super::fake_github::LOGIN;
 use super::host::{Host, Programs, Said, Served, Tree, WITHIN, json_of, new_lines};
+use super::units::Units;
 use memory::Memory;
 
 /// The settings of a host on 2.2.
@@ -143,9 +145,14 @@ const ASKED: [(&str, &str); 14] = [
 ];
 
 /// What this tree's `settings check` says of the settings and 2.2's does not.
-const NEW_LINE: &str = "industry: industry.toml: [workshop] vision_model is ignored, since 2.3 has \
-     no chat about a ticket; take it out of the settings repository once no host that shares it \
-     runs industry 2.2.x";
+/// The order is the one the notes are said in.
+const NEW_LINES: [&str; 2] = [
+    "industry: industry.toml: [fleet] is ignored, since 2.4 has no industry-fleet; take it out of \
+     the settings repository once no host that shares it runs industry 2.3.x",
+    "industry: industry.toml: [workshop] vision_model is ignored, since 2.3 has no chat about a \
+     ticket; take it out of the settings repository once no host that shares it runs industry \
+     2.2.x",
+];
 
 /// The tables of this tree's store that 2.2's does not have.
 const NEW_TABLES: [&str; 3] = ["not_answered", "said_keys", "sent_keys"];
@@ -269,21 +276,24 @@ impl Factory {
 }
 
 /// `settings check` of both programs takes the settings, and this tree's says
-/// [`NEW_LINE`] beside what 2.2's does and nothing else.
+/// [`NEW_LINES`] beside what 2.2's does and nothing else.
 fn settings_read(host: &Host, old: &Programs, new: &Programs) -> Result<(), String> {
     let settings = host.settings().display().to_string();
     let ask = ["settings", "check", "--repo", &settings];
     let (was, before) = host.industry(old, &ask)?;
     let (now, says) = host.industry(new, &ask)?;
-    if (was, now) != (0, 0) || new_lines(&before, &says) != [NEW_LINE] {
+    if (was, now) != (0, 0) || new_lines(&before, &says) != NEW_LINES {
         return Err(format!(
             "settings check of {} exits {was} and says:\n{before}\nand of this tree {now}:\n{says}\n\
-             where this line is known to be new: {NEW_LINE}",
-            old.name
+             where these lines are known to be new:\n{}",
+            old.name,
+            NEW_LINES.join("\n")
         ));
     }
     host.said
-        .ok("the settings of 2.2: settings check passes and says one new line that is known");
+        .ok("the settings of 2.2: settings check passes and says the two new lines that are known");
+    host.said
+        .line("     [fleet] is ignored: docs/contract.md, \"industry-fleet is removed\"");
     host.said.line(
         "     [workshop] vision_model is ignored: docs/contract.md, \"The chat about a ticket is \
          removed\"",
@@ -564,9 +574,14 @@ impl Walk<'_> {
     /// The workshop of `p` at work, and a person signed in there.
     async fn opened(&self, p: &Programs) -> Result<(Served, Browser), String> {
         let served = self.host.serve(p, &self.asks).await?;
+        self.signed_in(p, served).await
+    }
+
+    /// A person signed in at `served`, a workshop of `p`.
+    async fn signed_in(&self, p: &Programs, served: Served) -> Result<(Served, Browser), String> {
         // A session may be told of a message that was left: it goes on.
         served.goes_on()?;
-        let mut b = Browser::new(self.host.port.number());
+        let mut b = self.host.browser(p);
         b.kept_back = &KEPT_BACK;
         b.sign_in().await?;
         Ok((served, b))
@@ -689,13 +704,16 @@ impl Walk<'_> {
         let kept = self.host.dir.join("before-the-cut");
         std::fs::create_dir(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
         store_files(&state, &kept)?;
+        // The sockets and the Interface's program are there at every start, and
+        // the program finds nobody who answers it.
+        let mut units = Units::new(self.host).await?;
         for _ in 0..TRIES {
             let db = self.host.store()?;
             db.busy_timeout(Duration::ZERO).map_err(said)?;
             if new_tables(&db).map_err(said)? != 0 {
                 return Err("2.2's store has a table that is new in this tree".to_owned());
             }
-            let (mut child, _) = self.host.start(new, &self.asks)?;
+            let (mut child, _) = self.host.start(new, &self.asks, Some(&mut units))?;
             let end = Instant::now() + WITHIN;
             let made = loop {
                 if Instant::now() > end {
@@ -711,11 +729,11 @@ impl Walk<'_> {
                 db.execute_batch("ROLLBACK").map_err(said)?;
                 std::thread::yield_now();
             };
-            let killed = child.kill().await;
-            killed.map_err(|e| format!("the workshop of this tree: {e}"))?;
+            units.kill_workshop(&mut child).await?;
             db.execute_batch("ROLLBACK").map_err(said)?;
             drop(db);
             if made < NEW_TABLES.len() {
+                units.settings_are_as_given()?;
                 self.down()?;
                 self.host.said.ok(
                     "this tree's workshop is killed in its first start with only some of its new \
@@ -914,7 +932,7 @@ impl Walk<'_> {
             left.push(id);
         }
         self.keeps(&b, on).await?;
-        served.killed_at(new, UNANSWERED).await?;
+        let units = served.killed_at(new, UNANSWERED).await?;
         self.down()?;
         for (k, &id) in self.kept.iter_mut().zip(&left) {
             k.left.insert(id);
@@ -923,8 +941,10 @@ impl Walk<'_> {
                 .push((id, json!({"state": "not-answered", "why": why})));
         }
 
+        // With the program that went on.
         let since = now();
-        let (served, b) = self.opened(new).await?;
+        let served = self.host.serve_with(new, &self.asks, units).await?;
+        let (served, b) = self.signed_in(new, served).await?;
         for (k, id) in self.kept.iter().zip(left) {
             // Marked once the session starts, which is after the pages answer.
             let what = format!("the mark on message {id} to {}", k.f.name);
@@ -1007,6 +1027,16 @@ fn store_files(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The notes of the hop's settings are the known new lines, in their order,
+    /// read here with no release and no network.
+    #[test]
+    fn the_known_lines_are_the_notes_of_the_settings() {
+        let dir = xtask::root().join(FIXTURE);
+        let notes = settings::load(&dir).unwrap().notes;
+        let said: Vec<String> = notes.iter().map(|n| format!("industry: {n}")).collect();
+        assert_eq!(said, NEW_LINES);
+    }
 
     /// Each way in which a chat can lose, double, move or mix its lines is
     /// named, also where the store numbers a line anew.

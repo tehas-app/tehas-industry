@@ -28,7 +28,7 @@ Environment=TEHAS_ADAPTER_UPSTREAM=https://@LISTENER@
 Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=@PINS@"
 ProtectHome=tmpfs
 InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop
-InaccessiblePaths=-/run/systemd/resolve -/run/dbus
+InaccessiblePaths=-/run/systemd/resolve -/run/dbus -/var/lib/industry-read
 ProtectSystem=strict
 ReadWritePaths=/var/lib/tehas/@ID@/sock
 @EXTRA_PATHS@

@@ -255,11 +255,12 @@ fn tag_fill(text: &str) {
 /// A literal appended to a fixed template, checked whole by the gate: the
 /// gate refuses with `Rule::Path` exactly when the path fails `path_ok` or
 /// the rebuild at the origin changes it under `Url::set_path`. A template
-/// the call cannot name is refused before the call, as `Rule::NoCall`.
+/// the call cannot name is refused before the call, as `Rule::NoCall`, and
+/// so is one with a variable, which this route declares none of.
 fn rebuild(text: &str) {
     let template = format!("/p/{text}");
     let e = ask(&template, Vec::new(), &[]);
-    if !rules::template_ok(&template) {
+    if !rules::template_ok(&template) || template.contains('{') {
         assert!(
             matches!(e, Error::Refused(Rule::NoCall)),
             "a call that could not begin answered {e:?} for {template:?}",
@@ -386,7 +387,8 @@ pub fn adapter_headers(bytes: &[u8]) {
         named(&READ) && !listed(&name, &NEVER_READ),
         "read answered {read} for {name:?}",
     );
-    if read {
+    // A grant takes no extra that is no token, so no gate asks with one.
+    if read && extras.iter().all(|e| rules::extra_read_ok(e)) {
         assert!(
             !name.contains(['\r', '\n', '\0']),
             "{name:?} is read as a broken name",
@@ -1046,9 +1048,11 @@ fn holds_one_repository(query: &str, repo: &str) {
             );
             continue;
         }
-        if let Some(("repo", v)) = term.split_once(':') {
-            named += 1;
-            value = v.to_string();
+        if let Some((key, v)) = term.split_once(':') {
+            if key.eq_ignore_ascii_case("repo") {
+                named += 1;
+                value = v.to_string();
+            }
         }
     }
     assert_eq!(

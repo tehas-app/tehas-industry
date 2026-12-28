@@ -10,14 +10,14 @@ use std::time::Duration;
 
 use super::{
     ASK_BOUND, Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got,
-    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Limits, MachineHost,
-    MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool,
-    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, Said, Secret,
-    Sent, Service, Size, Status, Target, UserName, Version, Who,
+    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Lease, Limits,
+    MachineHost, MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op,
+    OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run,
+    Said, Secret, Sent, Service, Size, Status, Target, UserName, Version, Who,
 };
 use super::{
     DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND,
-    RESIZE_BOUND, WriteBound, put_bound,
+    RESIZE_BOUND, SHOW_BOUND, WriteBound, put_bound,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -38,6 +38,9 @@ pub enum Call {
     StopHard(Target),
     Unplug(Target),
     PlugIn(Target),
+    Show(Target, HostPath, GuestPath),
+    Shown(Target),
+    Leases,
     Annexes,
     Note(MachineName, Note),
     SetNote(MachineName, Note, String),
@@ -81,6 +84,9 @@ impl Call {
             Call::Resize(..) => Op::Resize,
             Call::Nic(_) => Op::Nic,
             Call::SetNic(..) | Call::Unplug(_) | Call::PlugIn(_) => Op::SetNic,
+            Call::Show(..) => Op::Show,
+            Call::Shown(_) => Op::Shown,
+            Call::Leases => Op::Leases,
             Call::Note(..) => Op::Note,
             Call::SetNote(..) => Op::SetNote,
             Call::ClearNote(..) => Op::ClearNote,
@@ -179,6 +185,7 @@ fn write_bound(op: Op) -> Option<WriteBound> {
         Op::Resize => Some(RESIZE_BOUND),
         Op::Delete => Some(DELETE_BOUND),
         Op::SetNic => Some(NIC_BOUND),
+        Op::Show => Some(SHOW_BOUND),
         Op::Push => Some(PUSH_BOUND),
         Op::InstallProgram => Some(PROGRAM_PUSH_BOUND),
         Op::Reach => Some(PROBE_LAUNCH_BOUND),
@@ -234,6 +241,8 @@ struct Machine {
     nic: Option<Nic>,
     /// Its card is taken out: a device that is none.
     unplugged: bool,
+    /// The host's folder it is shown, and where.
+    shown: Option<(HostPath, GuestPath)>,
     notes: BTreeMap<Note, String>,
     users: BTreeMap<UserName, Ids>,
     files: Files,
@@ -287,6 +296,8 @@ struct World {
     profile: bool,
     reachable: Vec<Reach>,
     failing: Vec<Failing>,
+    /// The addresses that the bridge gave out, beside those of the devices.
+    leases: Vec<Lease>,
 }
 
 /// The fake world.
@@ -330,6 +341,7 @@ impl FakeMachines {
                 limits: Limits::of(size),
                 nic: None,
                 unplugged: false,
+                shown: None,
                 notes: BTreeMap::new(),
                 users: BTreeMap::new(),
                 files: BTreeMap::new(),
@@ -365,6 +377,20 @@ impl FakeMachines {
     /// none while it is its profile's.
     pub fn with_nic(&self, t: &Target, nic: Option<Nic>) -> &Self {
         self.with_machine(t, |m| m.nic = nic)
+    }
+
+    /// The bridge gave `at` to the machine `name`, whose device names none.
+    pub fn leased(&self, name: &str, at: Ipv4Addr) -> &Self {
+        self.world().leases.push(Lease {
+            machine: name.to_owned(),
+            at,
+        });
+        self
+    }
+
+    /// The host's folder that the machine is shown, and where.
+    pub fn with_shown(&self, t: &Target, from: HostPath, at: GuestPath) -> &Self {
+        self.with_machine(t, |m| m.shown = Some((from, at)))
     }
 
     pub fn sized(&self, t: &Target, size: Size) -> &Self {
@@ -847,6 +873,33 @@ impl Machines for FakeMachines {
                 Ok(was)
             })
         })
+    }
+
+    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Did {
+        self.apply(|| -> Did {
+            self.call(Call::Show(t.clone(), from.clone(), at.clone()))?;
+            self.there(t, |m| {
+                m.shown = Some((from.clone(), at.clone()));
+                Ok(())
+            })
+        })
+    }
+
+    fn shown(&self, t: &Target) -> Got<Option<(HostPath, GuestPath)>> {
+        self.call(Call::Shown(t.clone()))?;
+        self.there(t, |m| Ok(m.shown.clone()))
+    }
+
+    fn leases(&self) -> Got<Vec<Lease>> {
+        self.call(Call::Leases)?;
+        let world = self.world();
+        let held = world.machines.iter().filter_map(|(t, m)| {
+            Some(Lease {
+                machine: t.name().to_owned(),
+                at: m.nic?.ipv4?,
+            })
+        });
+        Ok(held.chain(world.leases.iter().cloned()).collect())
     }
 
     fn stop_hard(&self, t: &Target) -> Did {

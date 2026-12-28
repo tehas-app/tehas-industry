@@ -67,12 +67,11 @@ const OPTIONS_HEAD: &str = "**The answers I see**";
 /// The marks of a ticket a cycle or a planning session owns, or whose
 /// start is asked for: the millwright reads no answer on it then
 /// (millwright's `facts::BUSY`).
-const BUSY: [tehas_ports::Mark; 5] = [
+const BUSY: [tehas_ports::Mark; 4] = [
     tehas_ports::Mark::State(tehas_ports::State::Running),
     tehas_ports::Mark::Act(tehas_ports::Act::Approve),
     tehas_ports::Mark::Act(tehas_ports::Act::Plan),
     tehas_ports::Mark::State(tehas_ports::State::Planning),
-    tehas_ports::Mark::Act(tehas_ports::Act::Refine),
 ];
 
 /// The accounts whose marked comments are the machine's, as the millwright
@@ -693,7 +692,7 @@ pub fn draft_id(draft: &str, sub: Option<usize>) -> String {
 }
 
 /// The heading "Add to the ticket" puts the points agreed in a chat under,
-/// in the ticket's own text: a later Refine reads the title and the text,
+/// in the ticket's own text: a later blueprint reads the title and the text,
 /// never the comments.
 pub const AGREED: &str = "## Agreed in the chat";
 /// The longest point "Add to the ticket" adds, in characters.

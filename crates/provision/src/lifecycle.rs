@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bounded::{outside_quotes, quoted, replace_outside, word};
 use chrono::{DateTime, SubsecRound, Utc};
 
 use factory_api::factory::{ReadFailure, quote};
@@ -61,23 +62,10 @@ const DRAINING: &str = "draining";
 /// a factory file (AGENTS.md rule 1).
 const BY_UPGRADE: &str = "upgrade";
 
-/// The way out of an upgrade whose archive fails. Settings with [warehouse]
-/// and no [archive] do not load, so the two go together where both are.
-fn without_archive(settings: &settings::Settings) -> &'static str {
-    match settings.warehouse {
-        Some(_) => {
-            "To upgrade the factory without an archive, take [archive] and [warehouse] out of \
-             industry.toml, both, since [warehouse] alone does not load, and put both back after \
-             the upgrade: while they are out, no factory of this host is archived. The factory keeps the lines of its history, but tehas removes the logs \
-             of its cycles after seven days: archive again before that"
-        }
-        None => {
-            "To upgrade the factory without an archive, take [archive] out of industry.toml, and \
-             put it back after the upgrade: while it is out, no factory of this host is archived. The factory keeps the lines of its history, but tehas \
-             removes the logs of its cycles after seven days: archive again before that"
-        }
-    }
-}
+/// The way out of an upgrade whose archive fails.
+const WITHOUT_ARCHIVE: &str = "To upgrade the factory without an archive, take [archive] out of industry.toml, and \
+     put it back after the upgrade: while it is out, no factory of this host is archived. The factory keeps the lines of its history, but tehas \
+     removes the logs of its cycles after seven days: archive again before that";
 
 /// Whether `name`'s machine carries an upgrade's mark: `Ok(false)` when it
 /// carries none, and the failure when the mark does not read, kept apart
@@ -447,7 +435,8 @@ fn told(limit: &Limit) -> String {
 
 fn person(reason: &str) -> String {
     format!(
-        "it holds a limit a person set until cleared ({reason:?}); a drain would replace it, so clear it on the factory first"
+        "it holds a limit a person set until cleared ({}); a drain would replace it, so clear it on the factory first",
+        quoted(reason)
     )
 }
 
@@ -785,7 +774,8 @@ fn holds(limit: &Limit) -> Option<String> {
         Held::No => Some("the factory cannot read its limit".to_owned()),
         Held::Drain => Some("a drain stands again".to_owned()),
         Held::Person(reason) => Some(format!(
-            "a limit a person set stands until cleared ({reason:?})"
+            "a limit a person set stands until cleared ({})",
+            quoted(&reason)
         )),
         Held::Unknown => Some("its limit is in a state industry does not know".to_owned()),
     }
@@ -924,7 +914,8 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
     match held_by(&before) {
         Held::No => Ok(Cleared::Nothing { before, at }),
         Held::Person(reason) => Err(format!(
-            "its limit lasts until cleared but is not a drain ({reason:?}); a person set it, so clear it on the factory"
+            "its limit lasts until cleared but is not a drain ({}); a person set it, so clear it on the factory",
+            quoted(&reason)
         )),
         Held::Unknown => Err(
             "its limit is in a state industry does not know, so it is not cleared; read `tehas limit` on the factory".to_owned(),
@@ -952,7 +943,8 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
                     "tehas limit clear ran, but the factory still holds its drain".to_owned(),
                 ),
                 Held::Person(reason) => Err(format!(
-                    "tehas limit clear ran, but the factory now holds a limit until cleared ({reason:?})"
+                    "tehas limit clear ran, but the factory now holds a limit until cleared ({})",
+                    quoted(&reason)
                 )),
                 Held::Unknown => Err(
                     "tehas limit clear ran, but the factory's limit is now in a state industry does not know, so the clear is not confirmed".to_owned(),
@@ -1052,7 +1044,15 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
         .api_read()
         .await
         .map_err(|e| e.to_string())?;
-    Ok(api.tehas)
+    match api.tehas {
+        // Sentences name it as it is, so it is one word.
+        Some(tag) if word(&tag) != tag => Err(format!(
+            "tehas api: the release it names is no tag: {}",
+            // Its user picks the word: no more of it than a tag needs.
+            quoted(&tag.chars().take(100).collect::<String>())
+        )),
+        tag => Ok(tag),
+    }
 }
 
 /// What `create_factory` acts on.
@@ -1745,6 +1745,18 @@ fn drained_since_the_start<R: Runner>(
     ))
 }
 
+/// Whether nobody works on the machine `m`: it has no factory yet, or
+/// industry's drain holds it and no cycle runs. A question that is not answered
+/// is an error: a cycle may run.
+pub(crate) fn at_rest<R: Runner>(runner: &R, m: &create::Machine<'_>) -> Result<bool, String> {
+    if !create::path_there(runner, m.name, &installed_tehas(&m.home()))? {
+        return Ok(true);
+    }
+    let limit = limit_on(runner, m)?;
+    let drained = matches!(held_by(&limit), Held::Drain) && limit.cycles == Some(0);
+    Ok(drained && create::running_cycles(runner, m, ids(runner, m)?)?.is_empty())
+}
+
 /// The release that the factory on the machine `m` says it runs, asked from
 /// within a create as [`limit_on`] asks. None where it names none.
 pub(crate) fn says_it_runs<R: Runner>(runner: &R, m: &create::Machine<'_>) -> Option<String> {
@@ -2080,13 +2092,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
     } else {
         runner.kit_words()
     };
-    // The archive job's settings before anything is written or asked: a
-    // warehouse with no key, or an archive directory that is not there,
-    // would stop the upgrade later, after the drain (AGENTS.md rule 2).
-    let job = archive::Job::new(settings, Some(target.secrets)).map_err(|e| match e {
-        archive::Unready::Settings(e) => Stop::Settings(e),
-        archive::Unready::Failed(e) => Stop::Failed(e),
-    })?;
+    // The archive job's directory before anything is written or asked: one
+    // that is not there would stop the upgrade later, after the drain
+    // (AGENTS.md rule 2).
+    let job = archive::Job::new(settings).map_err(Stop::Failed)?;
     let newest;
     let tag = match (tag, &settings.backend) {
         (
@@ -2520,15 +2529,15 @@ pub async fn upgrade<R: Runner, B: Backend>(
             let e = if same_again.load(Ordering::Relaxed) && target.tag.is_none() {
                 let to = tag.unwrap_or(&now.tag);
                 let tagged = format!("run sudo industry factory upgrade {name} --tag {to}");
-                e.replace("run the same command again", &tagged)
-                    .replace("run the upgrade again", &tagged)
+                let e = replace_outside(&e, "run the same command again", &tagged);
+                replace_outside(&e, "run the upgrade again", &tagged)
             } else {
                 e
             };
             // No cycle is to begin beside a step or a setup at work.
-            Stop::Failed(if e.contains(create::WAIT_FIRST) {
-                e.replace(&or_undrain(name), "")
-                    .replace(&then_undrain(name), "")
+            Stop::Failed(if outside_quotes(&e).contains(create::WAIT_FIRST) {
+                let e = replace_outside(&e, &or_undrain(name), "");
+                replace_outside(&e, &then_undrain(name), "")
             } else {
                 e
             })
@@ -2903,8 +2912,7 @@ fn plugins_left_off<R: Runner>(runner: &R, settings: &settings::Settings, name: 
 /// before the move, and a run that fails stops the upgrade there: a release
 /// that raises the analytics' schema starts an empty file, and a move that
 /// lost the history cannot be undone (spec, "The analytics copy",
-/// "Upgrades"). A warehouse that only did not take the copy is no failure:
-/// the copy waits in the archive. The caller's clock comes with the job and
+/// "Upgrades"). The caller's clock comes with the job and
 /// is read after the drain, just before the archive: its seconds name the
 /// analytics copy, and a drain can wait up to [`DRAIN_FOR`], so a time read
 /// before it would be too early.
@@ -3012,7 +3020,13 @@ async fn move_at<R: Runner, B: Backend>(
             let all = pre
                 .map(|p| p.tokens.clone())
                 .ok_or_else(|| format!("{name}: the upgrade carried no tokens of its own"))?;
-            Some(create::upgrade_tokens(settings, f, &all, industry_version)?)
+            Some(create::upgrade_tokens(
+                settings,
+                f,
+                &all,
+                industry_version,
+                &runner.kit_words(),
+            )?)
         }
         _ => None,
     };
@@ -3209,9 +3223,8 @@ async fn move_at<R: Runner, B: Backend>(
         Some((job, clock)) => {
             say("archive before the upgrade");
             let now = u64::try_from(clock()).unwrap_or(0);
-            archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say).map_err(|e| {
-                let without = without_archive(settings);
-                format!("the archive before the upgrade: {e}. {without}{stays}")
+            archive::archive(runner, &m, job, now, say).map_err(|e| {
+                format!("the archive before the upgrade: {e}. {WITHOUT_ARCHIVE}{stays}")
             })?;
         }
         None => say("no [archive] in industry.toml: nothing is archived before the upgrade"),
@@ -3377,6 +3390,21 @@ async fn move_at<R: Runner, B: Backend>(
                 begun(to, &stays)?;
                 stays = stays_if(back);
                 same_again.store(back, Ordering::Relaxed);
+            }
+        }
+        // A release without the read interface knows neither its unit nor how
+        // to stop it.
+        if from.as_deref().is_some_and(create::has_reads) && create::before_the_reads(to) {
+            let words =
+                argv_owners::systemd_user_argv("disable", &["--now"], &[factory_read::UNIT]);
+            let off = as_user(&m, ids, &m.home(), "stop the factory's read server", &words)
+                .and_then(|step| run_steps(runner, &[step], say));
+            if let Err(e) = off {
+                say(&format!(
+                    "{e}; {to} does not know that unit, so its health may warn of it until, as \
+                     the factory's user, systemctl --user disable --now {}",
+                    factory_read::UNIT
+                ));
             }
         }
         // tehas update downloads the release with gh, signed in as the bot.
@@ -3850,7 +3878,8 @@ async fn drained<R: Runner, B: Backend>(
         Held::Person(reason) => {
             return Err(NotDrained::Held {
                 stop: format!(
-                    "not drained: it holds a limit a person set until cleared ({reason:?}), not a drain; clear it on the factory, then run industry factory drain {name}"
+                    "not drained: it holds a limit a person set until cleared ({}), not a drain; clear it on the factory, then run industry factory drain {name}",
+                    quoted(&reason)
                 ),
                 why: person(&reason),
             });

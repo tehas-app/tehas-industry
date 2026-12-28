@@ -27,6 +27,8 @@ const OLD_2_3: &str = "v2.3.0";
 const NO_RECORD: &str = "v2.2.2";
 /// A candidate of the first release that has the sockets.
 const CANDIDATE: &str = "v2.3.0-rc.1";
+/// The first release that reads its factories over HTTPS.
+const READS: &str = "v2.4.0";
 /// The Interface's program, which 2.2 does not have.
 const PROGRAM: &str = service_containers::workshop::PROGRAM;
 
@@ -36,13 +38,14 @@ const TO_THE_DISK: &str = "write that to the container's disk";
 const FIRST_PROGRAM: &str = "put v2.2.3's industry in place";
 const CREATE: &str = "bring the workshop's container up to date";
 
-fn releases() -> [Release; 5] {
+fn releases() -> [Release; 6] {
     [
         Release::new(OLD, "v8.0.0", b"the first files", true),
         Release::new(OLD_2_3, "v8.1.0", b"the next files", true),
         Release::new(NEW, "v8.2.0", b"the last files", true),
         Release::new(NO_RECORD, "v7.9.0", b"the files before", true),
         Release::new(CANDIDATE, "v8.0.1", b"the files between", true),
+        Release::new(READS, "v8.3.0", b"the files of now", true),
     ]
 }
 
@@ -67,7 +70,7 @@ impl Shop {
     /// `industry workshop create` of the release `tag`: 2.3's makes its sockets,
     /// and 2.2's leaves those that it finds, on which its workshop never starts.
     fn create(&mut self, tag: &str) {
-        let knows = tag.starts_with("v2.3.");
+        let knows = tag.starts_with("v2.3.") || tag == READS;
         self.answers = knows || !self.sockets;
         self.sockets |= knows;
     }
@@ -116,7 +119,7 @@ struct Way {
     _root: testing::TestDir,
     l: Layout,
     h: Host,
-    releases: [Release; 5],
+    releases: [Release; 6],
     shop: Shop,
     down: Arc<AtomicBool>,
     said: Vec<String>,
@@ -253,6 +256,91 @@ fn the_sockets_are_out_before_the_first_program_of_2_2() {
     assert_eq!(way.shop, OF_2_2);
     way.all_are(OLD);
     assert_eq!(unfinished(&way.l, OLD), None);
+}
+
+/// The read interface is out before the first program of a release that does not
+/// know it, by the command of the program in place. Where that fails nothing is
+/// replaced. A host that never had it is not asked for it.
+#[test]
+fn the_read_interface_is_out_before_the_first_program_without_it() {
+    const OUT: &str = "lead the factories' reads back to MCP";
+    const FIRST: &str = "put v2.3.1's industry in place";
+    let ran = |way: &Way| {
+        let calls = way.h.calls.borrow();
+        let leaves = calls.iter().filter(|c| c.contains("industry read leave"));
+        leaves.count()
+    };
+    let with_it = || {
+        let way = Way::on(READS);
+        std::fs::create_dir_all(way.l.units()).unwrap();
+        let unit = way.l.units().join(provision::layout::READ_FORWARD);
+        std::fs::write(unit, "[Unit]\n").unwrap();
+        way
+    };
+    let mut way = with_it();
+    way.h.answer_containing("industry read leave", 0, "");
+    way.upgrade(NEW, true, None).unwrap();
+    assert!(way.at(OUT) < way.at(FIRST), "{:#?}", way.said);
+    assert_eq!(ran(&way), 1);
+    way.all_are(NEW);
+
+    let mut way = with_it();
+    way.h.answer_containing("industry read leave", 1, "");
+    let why = way.upgrade(NEW, true, None).unwrap_err();
+    assert!(why.contains("the way out of HTTPS"), "{why}");
+    assert!(why.contains("v2.4.0 is back in place"), "{why}");
+    assert!(!way.says(FIRST), "{:#?}", way.said);
+    way.all_are(READS);
+    assert_eq!(unfinished(&way.l, READS), None);
+
+    let mut way = Way::on(READS);
+    way.upgrade(NEW, true, None).unwrap();
+    assert_eq!((ran(&way), way.says(OUT)), (0, false));
+}
+
+/// It is told who is read by MCP now, as the records say once it failed: nobody
+/// where it failed before the first of them, and those of an earlier run too.
+#[test]
+fn a_way_out_that_failed_names_those_it_led_back() {
+    let mut way = Way::on(READS);
+    let records = way.l.read_records();
+    // One that a group may write is no record, whatever the umask here.
+    let write = |at: &std::path::Path, text: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(at, text).unwrap();
+        std::fs::set_permissions(at, PermissionsExt::from_mode(0o644)).unwrap();
+    };
+    let of = |name: &str, n: &str| {
+        let folder = records.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let key = |reader: &str, id: u8| format!(r#""{reader}":"{name}.{reader}.{n}00000{id}""#);
+        let keys = [key("watch", 1), key("console", 2), key("session", 3)].join(",");
+        // A certificate that has ended is still that of a sound record.
+        let ended = "2026-12-28T00:00:00Z";
+        let text = format!(
+            r#"{{"record":1,"factory":"{name}","road":"https","https":{{"at":"192.0.2.1:8483",
+            "name":"{name}.incus","pin":{{"pin":"{}","ends":"{ended}"}},"keys":{{{keys}}},
+            "compared":"{ended}"}}}}"#,
+            n.repeat(32)
+        );
+        write(&folder.join("record.json"), &text);
+    };
+    of("acme", "0a");
+    of("beta", "0b");
+    assert_eq!(service_containers::over_https(&way.l), ["acme", "beta"]);
+    way.h.answer_containing("industry read leave", 1, "");
+    let why = way.upgrade(NEW, true, None).unwrap_err();
+    assert!(!why.contains("read by MCP now"), "{why}");
+    // acme was led back by a run that was cut off, before this one began.
+    let mcp = r#"{"record":1,"factory":"acme","road":"mcp"}"#;
+    write(&records.join("acme/record.json"), mcp);
+    std::fs::write(records.join("acme/led-back"), "").unwrap();
+    let why = way.upgrade(NEW, true, None).unwrap_err();
+    assert!(why.contains("read by MCP now"), "{why}");
+    assert!(
+        why.contains("workshop create: acme") && !why.contains("beta"),
+        "{why}"
+    );
 }
 
 /// The disk is told of it once it is out: the folder systemd reads.
@@ -690,6 +778,31 @@ fn a_container_in_the_project_of_the_settings_refuses_the_hand_over() {
         let handed = calls.iter().any(|c| c.contains(" upgrade --continue "));
         assert_eq!(handed, !refused, "{case}: {done:?}");
         assert_eq!(done.is_err(), refused, "{case}: {done:?}");
+    }
+}
+
+/// Settings that the program in place cannot read: a release without the read
+/// interface would finish the way back and leave it. It is refused with nothing
+/// changed, and handed over where there is nothing of it.
+#[test]
+fn a_way_back_that_would_be_handed_over_is_refused_beside_the_reads() {
+    for (is_here, tag, refused) in [(true, NEW, true), (false, NEW, false)] {
+        let mut way = Way::on(READS);
+        with_an_unknown_table(&way.l);
+        if is_here {
+            std::fs::create_dir_all(way.l.read_records()).unwrap();
+        }
+        way.h.answer_containing("settings check", 0, "");
+        let done = way.upgrade(tag, true, None);
+        let calls = way.h.calls.borrow().clone();
+        let handed = calls.iter().any(|c| c.contains(" upgrade --continue "));
+        assert_eq!(handed, !refused, "{is_here}: {done:?}");
+        assert_eq!(done.is_err(), refused, "{is_here}: {done:?}");
+        if let Err(e) = done {
+            assert!(e.starts_with("v2.4.0 cannot read the settings"), "{e}");
+            assert!(e.contains("nothing was changed"), "{e}");
+        }
+        way.all_are(READS);
     }
 }
 

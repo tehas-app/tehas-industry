@@ -246,35 +246,47 @@ exempt, and it has its own retry rule. So what follows a stop is:
   rewrite or a split), is the owner's: a change to the body ends the
   approval. Propose it to the owner the same way.
 
-## A person's refine
+## A cycle parked as `too-large` or `underspecified`
 
-`tehas:refine` from an account in `TEHAS_ALLOWED_LABELERS` asks for a
-refining session: a planning session that files the request as one issue a
-cycle can finish (tehas `host/docs/operating.md`, "Refining a request"). It
-is always actionable (owner decision, 2026-11-01): the newest `tehas:ready`
-or `tehas:refine` from an allowed account is the approval, and an edit to
-the body since ends it, as for `tehas:ready`. While the label is on, the
-session is asked for or running: the issue is busy, leave it alone.
+Neither is the factory's fault, and a start as it is parks the same way.
+Read why the cycle stopped (the bot's last comments,
+`industry-millwright issue <n> --comments`), then:
 
-A refine that failed or parked (a planning turn with exit 2, a handoff
-with `needs-human-attention`) is the millwright's to pick up. The
-millwright binary reads it as approved and offers only `person` and `ask`:
-its `tehas:ready` would build the unrefined request, and its own
-`tehas:refine` starts nothing outside an epic made ready. So what it may do on a refine is:
+- `too-large`: split it. Shape the first half as an issue a cycle can finish
+  and block the rest on it (the `millwright-shape` skill, and `planning.md`,
+  "Planning a split or a new issue").
+- `underspecified`: add what the code settles (a path, a name, a test that
+  shows it is done), and ask the person the rest as one named question. What
+  the body should ask for is theirs to say.
 
-- read why the session stopped (the bot's last comments,
-  `industry-millwright issue <n> --comments`; `planning.md`);
-- ask the owner one named question when a choice holds it (the request
-  reads two ways, a part is the owner's to decide);
-- hand it to the owner in the chat with its link and the one step to take:
-  apply `tehas:refine` again (a planner failure, exit 40), change the
-  request first (`draft-invalid`, a body the planner cannot ground), or
-  change a people-only file (`triage.md`, "Where each verdict goes");
-- once the session filed, read the filed issue and ask the owner's
-  `tehas:ready` for it, as for any issue a person has not approved.
+A changed body ends the approval, so the owner approves it again with
+`tehas:ready`.
 
-Never leave a failed refine parked with no word: every pick-up ends in a
-filed issue or a named ask.
+### An issue that still carries `tehas:refine`
+
+`tehas:refine` is no approval, and no step of yours. The factory starts
+nothing for it. While it is on an issue it holds a start by `tehas:ready`,
+`tehas:blocked` or `tehas start`, and the start again after an outage of the
+model's provider. An answered retry of a park, a refresh and `tehas:finish`
+go on. The factory keeps what waits, and starts it at the first poll after
+`tehas:refine` is taken off. So ask the owner what they want:
+
+- **no cycle:** leave `tehas:refine` on;
+- **a plan:** leave `tehas:refine` on and apply `tehas:plan`. The session opens
+  all the same, and a cycle that the finished plan would start is held too;
+- **the cycle:** take `tehas:refine` off.
+
+Who wants the label off and no cycle takes back first whatever waits. For an
+approval by `tehas start` that is `tehas start <n> --clear`.
+
+One case differs. Where the factory ends an old session of refine after the
+update, `tehas:ready`, `tehas:blocked`, the approval of `tehas start` and what
+an outage left waiting come off, and its comment names them. What else waited
+there to start by itself is dropped too, and the comment names each.
+
+For you alone, an approval from before the `tehas:refine` no longer counts:
+`industry-millwright` passes the issue over as `not-approved` until the owner
+applies `tehas:ready` anew. That changes nothing of what the factory starts.
 
 ## Epics made ready
 
@@ -320,7 +332,7 @@ the label to apply (`tehas:plan` or `tehas:ready`).
 | --- | --- |
 | run | cycle |
 | stop, park | handoff with a cap (`needs-human-attention`, often `tehas:question`) |
-| approve, queue | the label `tehas:ready`, applied by an account in `TEHAS_ALLOWED_LABELERS`; `tehas:refine` from such an account approves too, for a refining session |
+| approve, queue | the label `tehas:ready`, applied by an account in `TEHAS_ALLOWED_LABELERS` |
 | in review | an open PR from `feature/issue-<n>-*` that closes the issue |
 | owns the issue | `tehas:running` |
 | block | `tehas:blocked` plus `<!-- tehas:blocked by=12,34 -->` in a comment |
@@ -332,15 +344,15 @@ the label to apply (`tehas:plan` or `tehas:ready`).
 - **A cycle sees only the issue title and body.** Comments never reach it,
   a millwright marker comment included.
 - **The label approves the body as it is at labelling time.** Edit the body,
-  then label. A person's `tehas:refine` approves the same way (see "A
-  person's refine"). The dispatcher reads label events and checks who applied the
+  then label. The dispatcher reads label events and checks who applied the
   label; a label that is already there makes no event. To re-approve, remove
   `tehas:ready` first, then add it.
 - Test for a label with `any(.labels[].name; . == "tehas:running")`, never
   `index(...)` on the list: it answered "running" for an issue that was not,
   and a chain of edits then skipped the body but kept the relabel.
 - `tehas:ready` from an allowed labeller starts a fresh cycle whatever other
-  labels the issue carries.
+  labels the issue carries, but for `tehas:refine`, which holds that start
+  until it is taken off.
 - The dispatcher starts the ranked ready issues in the start order, then
   refreshes, then other ready issues lowest number first; with `--only`,
   which the workshop sends with every order it sends, ready issues outside
@@ -380,7 +392,7 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   Flag it to the owner: mark it ready, or rebase it. Where the factory's
   notes let the millwright mark such a draft ready itself, the caps in
   SKILL.md ("Feed the line") decide which drafts it may take.
-- `tehas:question` hides an issue from refine and plan. A handoff applies it
+- `tehas:question` hides an issue from the planner. A handoff applies it
   with `needs-human-attention`. Taking `tehas:question` off an issue in
   review is the owner's call (the auto mode refused it).
 - The refresh takes a draft and a handed-off pull request alike since

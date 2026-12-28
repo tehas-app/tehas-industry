@@ -199,6 +199,35 @@ fn what_an_upgrade_runs_asks_for_no_lock_of_its() {
     doctor(&h, &l, &s, &mut quiet()).unwrap();
 }
 
+/// The first that an upgrade from a release without the read interface runs of
+/// this one: each factory of the settings gets its record, which says that it is
+/// read as before. Without it every factory would stand still once the programs
+/// go by the records.
+#[test]
+fn units_only_gives_each_factory_its_first_record() {
+    let (_r, l, h) = ready();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    assert!(!s.factories.is_empty());
+    // As a host of that release has it.
+    let records = l.read_records();
+    let _ = std::fs::remove_dir_all(records.parent().unwrap());
+    let _ = std::fs::remove_file(l.read_known());
+    let mut said = Vec::new();
+    units_only(&h, &l, None, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    for name in s.factories.keys() {
+        let text = std::fs::read_to_string(records.join(name).join("record.json"));
+        assert!(text.unwrap().contains(r#""road": "mcp""#), "{name}");
+        assert_eq!(
+            service_containers::read_is_left_over(&l, name),
+            Ok(false),
+            "{name}: {said:#?}"
+        );
+    }
+    let known: String = s.factories.keys().map(|n| format!("{n}\n")).collect();
+    assert_eq!(std::fs::read_to_string(l.read_known()).unwrap(), known);
+}
+
 /// A host with names and no [workshop]: what an upgrade and each pull run
 /// writes Caddy's names again where its log has more of a call than it is to
 /// have, starts Caddy once for it, and again only where that start failed. It
@@ -2376,31 +2405,28 @@ fn add(l: &Layout, file: &str, text: &str) {
     std::fs::write(&at, format!("{had}\n{text}")).unwrap();
 }
 
-const WAREHOUSE: &str = "[archive]\ndir = \"/var/lib/industry/archive\"\n\n\
-    [warehouse]\nurl = \"http://192.0.2.1:7480\"\n";
-const ARCHIVE_KEY_NOT_SET: &str = "INDUSTRY_WAREHOUSE_ARCHIVE_KEY is not set: \
-    printf '%s' \"$VALUE\" | sudo industry secrets set INDUSTRY_WAREHOUSE_ARCHIVE_KEY";
-const OWN_APP: &str = "[adapter]\napp_id = 77\nslug = \"acme-web-app\"\n";
-
-/// The archive job reads the key and stops without it; the gateway does not
-/// read it, so its own list does not ask for it (#3112).
+/// 2.3's settings and its key load and do nothing, so the doctor asks for no
+/// such key and finds no fault with one that is set.
 #[test]
-fn the_doctor_names_the_warehouses_key_when_it_is_not_set() {
+fn the_doctor_passes_with_2_3s_warehouse_and_its_key_or_without() {
     let (_r, l, h) = ready();
-    add(&l, "industry.toml", WAREHOUSE);
+    let held = "[archive]\ndir = \"/var/lib/industry/archive\"\n\n\
+        [warehouse]\nurl = \"http://192.0.2.1:7480\"\n";
+    add(&l, "industry.toml", held);
     h.answer(ARCHIVE_UNITS, 0, &[TIMER_ON, RAN_WELL].join("\n"));
     let s = settings::load(&l.settings()).unwrap();
-    assert!(settings::secrets::unset(&s, |n| SECRETS.contains(n)).is_empty());
-    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
-    assert_eq!(e, [ARCHIVE_KEY_NOT_SET]);
-    let mut said = Vec::new();
-    check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
-    assert!(said.iter().any(|x| x == ARCHIVE_KEY_NOT_SET), "{said:#?}");
-
-    let held = format!("{SECRETS}INDUSTRY_WAREHOUSE_ARCHIVE_KEY=d\n");
-    h.answer("systemd-creds decrypt", 0, &held);
-    doctor(&h, &l, &s, &mut quiet()).unwrap();
+    for key in ["", "INDUSTRY_WAREHOUSE_ARCHIVE_KEY=d\n"] {
+        h.answer("systemd-creds decrypt", 0, &format!("{SECRETS}{key}"));
+        let mut said = Vec::new();
+        doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+        assert!(
+            !said.iter().any(|x| x.contains("_ARCHIVE_KEY")),
+            "{said:#?}"
+        );
+    }
 }
+
+const OWN_APP: &str = "[adapter]\napp_id = 77\nslug = \"acme-web-app\"\n";
 
 /// The key of a factory's own App is in the factory's layer, and the shared
 /// one does not stand in for it (#3112).
@@ -4184,8 +4210,10 @@ fn the_check_an_upgrade_asks_first_looks_at_the_workshops_nftables() {
         std::fs::write(at.join("industry"), "").unwrap();
         at.join("industry")
     };
-    let asked =
-        |exe: &Path, s: &settings::Settings| industry_host::upgrade::fence_refused(&h, &l, s, exe);
+    let asked = |exe: &Path, s: &settings::Settings| {
+        let within = service_containers::NFTABLES_BOUND;
+        industry_host::upgrade::fence_refused(&h, &l, s, exe, within)
+    };
     let place = program(l.root.join("usr/local/bin"));
     assert_eq!(asked(&place, &s), None);
     assert_eq!(h.port().calls(), [], "a person's check asks nothing");

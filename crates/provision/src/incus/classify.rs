@@ -3,7 +3,7 @@
 //! question the adapter asks.
 
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -11,8 +11,8 @@ use serde::Deserialize;
 use super::argv::PROGRAM;
 use super::factory::Output;
 use crate::machines::{
-    Fault, GuestPath, NameSuffix, Op, Presence, Refusal, RootDisk, RootUsage, Said, Sent, Status,
-    Version,
+    Fault, GuestPath, Lease, NameSuffix, Op, Presence, Refusal, RootDisk, RootUsage, Said, Sent,
+    Status, Version,
 };
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
@@ -38,6 +38,35 @@ impl<T> Lenient<T> {
             Lenient::Other(_) => None,
         }
     }
+}
+
+/// The part of a row of `network list-leases` the adapter reads.
+#[derive(Debug, Deserialize)]
+struct LeaseRow {
+    hostname: String,
+    address: String,
+}
+
+/// The IPv4 rows of `network list-leases`, or why they do not read. One row that
+/// does not read spoils them all: an address in it would look like nobody's.
+pub(crate) fn leases(stdout: &[u8]) -> Result<Vec<Lease>, String> {
+    let rows: Vec<LeaseRow> = serde_json::from_slice(stdout).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        // What a device says that is to have no address.
+        if row.address == "none" {
+            continue;
+        }
+        let at = row.address.parse::<IpAddr>();
+        match at.map_err(|_| format!("{:?} is no address", row.address))? {
+            IpAddr::V4(at) => out.push(Lease {
+                machine: row.hostname,
+                at,
+            }),
+            IpAddr::V6(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 /// The part of the state the root disk's usage is read from. Read apart
@@ -396,7 +425,10 @@ mod tests {
     fn a_refusal_reads_by_its_words() {
         let f = failed(&out(1, "Error: Instance not found"), None);
         assert!(matches!(f, Fault::NotFound(_)));
-        assert_eq!(f.to_string(), "exit 1: Error: Instance not found");
+        assert_eq!(
+            f.to_string(),
+            "exit 1: it said \"Error: Instance not found\""
+        );
         assert!(matches!(
             failed(&out(1, "Error: Failed to connect to local daemon"), None),
             Fault::Unreachable(_)
@@ -413,7 +445,10 @@ mod tests {
             Fault::Refused(Refusal::Invalid, _)
         ));
         let f = failed(&out(1, "Error: boom"), Some("incus start"));
-        assert_eq!(f.to_string(), "incus start: exit 1: Error: boom");
+        assert_eq!(
+            f.to_string(),
+            "incus start: exit 1: it said \"Error: boom\""
+        );
     }
 
     /// The runner keeps a second line of a factory's `tehas` behind the
@@ -672,22 +707,18 @@ mod tests {
         assert_eq!(version("7\n"), None);
     }
 
-    /// The marked row of a `project list` table: its name, and nothing else.
+    /// Today no project reads from what Incus 7.8 prints: it says `(current)`
+    /// after the name and has other borders than are looked for. So the
+    /// preflight's warning of the client's project stays silent on such a host,
+    /// until every command goes by one project.
     #[test]
-    fn the_selected_project_reads_from_the_marked_row() {
-        let table = "+------------+-------------+---------+\n\
-             |    NAME    | DESCRIPTION | USED BY |\n\
-             +------------+-------------+---------+\n\
-             |* default   |             |    10   |\n\
-             |  lab       | a tenant    |     2   |\n\
-             +------------+-------------+---------+\n";
-        assert_eq!(current_project(table), Some("default".to_owned()));
-        let two = table
-            .replace("|* default", "|  default")
-            .replace("|  lab", "|* lab");
-        assert_eq!(current_project(&two), Some("lab".to_owned()));
-        // No mark, no answer: the preflight says nothing rather than guess.
-        assert_eq!(current_project(&two.replace('*', " ")), None);
+    fn no_project_reads_from_the_table_of_incus_7_8() {
+        let floor = include_str!("../../tests/samples/incus/floor.json");
+        let samples = crate::Replay::parse(floor).unwrap();
+        let list = ["incus", "project", "list"];
+        let table = samples.iter().find(|s| s.argv == list).unwrap();
+        assert!(table.stdout.contains(" default (current) "));
+        assert_eq!(current_project(&table.stdout), None);
         assert_eq!(current_project(""), None);
         assert_eq!(current_project("|  |\n"), None);
     }

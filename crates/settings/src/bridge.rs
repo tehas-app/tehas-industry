@@ -6,6 +6,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use crate::Settings;
+use crate::view::annex::SLOTS;
 
 /// The bridge's prefix. Its address is `[gateway] listen`'s.
 pub const PREFIX: u8 = 24;
@@ -53,6 +54,16 @@ pub(crate) fn bridge_at(listen: Option<SocketAddr>) -> Result<(Ipv4Addr, u8), St
 /// settings register (#3224; service-containers' `names`).
 pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
     fixed_addresses(bridge)[2]
+}
+
+/// Whether `at` is one of the addresses that the settings give by themselves,
+/// used or not: no other machine is to be held to it.
+pub fn is_fixed(bridge: Ipv4Addr, at: Ipv4Addr) -> bool {
+    // One more, since the bridge's own is left out of the slots.
+    let lowest = u32::from(obeya_address(bridge)) - u32::from(SLOTS) - 1;
+    let host = u32::MAX >> PREFIX;
+    let last = u32::from(bridge) | host;
+    at == bridge || (lowest..=last).contains(&u32::from(at))
 }
 
 /// Where the workshop asks Obeya for its bridge fragments: Caddy on the

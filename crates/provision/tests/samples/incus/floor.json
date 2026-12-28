@@ -344,14 +344,14 @@
   "ms": 0
  },
  {
-  "from": "written in Incus's words; the client's selected project marked in the table",
+  "from": "recorded: Incus 7.8, a test host; the client has the first project selected, its output is no terminal",
   "argv": [
    "incus",
    "project",
    "list"
   ],
   "status": 0,
-  "stdout": "+------------+-------------+---------+\n|    NAME    | DESCRIPTION | USED BY |\n+------------+-------------+---------+\n|* default   |             |    10   |\n|  lab       | a tenant    |     2   |\n+------------+-------------+---------+\n",
+  "stdout": "┌───────────────────┬────────┬──────────┬─────────────────┬─────────────────┬──────────┬───────────────┬───────────────────────┬─────────┐\n│       NAME        │ IMAGES │ PROFILES │ STORAGE VOLUMES │ STORAGE BUCKETS │ NETWORKS │ NETWORK ZONES │      DESCRIPTION      │ USED BY │\n├───────────────────┼────────┼──────────┼─────────────────┼─────────────────┼──────────┼───────────────┼───────────────────────┼─────────┤\n│ default (current) │ YES    │ YES      │ YES             │ YES             │ YES      │ YES           │ Default Incus project │ 3       │\n├───────────────────┼────────┼──────────┼─────────────────┼─────────────────┼──────────┼───────────────┼───────────────────────┼─────────┤\n│ lab               │ YES    │ YES      │ YES             │ YES             │ NO       │ NO            │                       │ 1       │\n└───────────────────┴────────┴──────────┴─────────────────┴─────────────────┴──────────┴───────────────┴───────────────────────┴─────────┘\n",
   "stderr": "",
   "ms": 0
  }

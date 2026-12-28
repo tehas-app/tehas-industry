@@ -74,21 +74,6 @@ make it, and say in the pass which corrections you made. The cases of
 that asserts no exit code, were both look-ups. Which transport a new tool
 should use, and where a key should live, are not: those stay the owner's.
 
-### A refine turn that failed
-
-A person's `tehas:refine` runs the same planning session with the refine
-brief (README, "A person's refine"). A turn of it that fails is read as a
-`tehas:plan` turn above: exit 40 (`gate-unavailable`) is the planner's,
-`draft-invalid` is the body's, and an exit 2 with neither is read from
-the bot's last comments, `industry-millwright issue <n> --comments`
-(tehas#1318 diagnoses those). The millwright does not apply `tehas:refine`
-again itself: outside an epic made ready its label starts nothing. Write
-what failed and the one step that moves it, then ask the owner in the chat
-with the issue's link: reply to rerun the turn, apply `tehas:refine` again
-as it is, or rewrite the body and apply it again. A refine that filed is
-over: read the filed issue and apply `tehas:ready` to it; the original
-waits with `tehas:refined` for its next part, or closes as `tehas:replaced`.
-
 Plan only what needs a split or a design. A body that already has
 Deliverables with paths and Acceptance criteria is a cycle's issue as it is:
 the planner calls it a duplicate of itself. Label it `tehas:ready` instead.

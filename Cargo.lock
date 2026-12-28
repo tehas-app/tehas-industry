@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "nix",
  "testing",
+ "unicode-general-category",
 ]
 
 [[package]]
@@ -462,11 +463,36 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.3.0-rc.1"
+version = "2.3.0-rc.2"
 dependencies = [
+ "bounded",
  "chrono",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "factory-read"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "factory-api",
+ "files",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "mcp",
+ "redact",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "testing",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -526,18 +552,6 @@ dependencies = [
  "crc32fast",
  "miniz_oxide",
  "zlib-rs",
-]
-
-[[package]]
-name = "fleet"
-version = "0.1.0"
-dependencies = [
- "argv-owners",
- "provision",
- "ring",
- "serde_json",
- "settings",
- "testing",
 ]
 
 [[package]]
@@ -635,6 +649,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "libc",
  "net",
  "port-site",
  "queue",
@@ -872,12 +887,12 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.3.0-rc.1"
+version = "2.3.0-rc.2"
 dependencies = [
  "base64",
  "chrono",
  "factory-api",
- "fleet",
+ "factory-read",
  "futures-util",
  "gate-client",
  "gateway",
@@ -936,6 +951,7 @@ name = "industry-loop"
 version = "0.1.0"
 dependencies = [
  "argv-owners",
+ "bounded",
  "chrono",
  "decision",
  "factory-api",
@@ -1386,6 +1402,7 @@ dependencies = [
  "chrono",
  "decision",
  "factory-api",
+ "factory-read",
  "files",
  "flate2",
  "http-body-util",
@@ -1728,6 +1745,9 @@ dependencies = [
  "base64",
  "blake2",
  "bounded",
+ "chrono",
+ "factory-api",
+ "factory-read",
  "files",
  "flate2",
  "port-site",
@@ -1741,6 +1761,7 @@ dependencies = [
  "tar",
  "tehas-ports",
  "testing",
+ "tokio",
  "wire",
 ]
 
@@ -1941,7 +1962,7 @@ dependencies = [
 [[package]]
 name = "tehas-interface-a2ui"
 version = "0.1.0"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "serde",
  "serde_json",
@@ -1949,8 +1970,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-auth"
-version = "2.3.0-rc.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+version = "2.3.0-rc.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "axum",
  "base64",
@@ -1967,8 +1988,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-inside"
-version = "2.3.0-rc.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+version = "2.3.0-rc.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -1983,8 +2004,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-model"
-version = "2.3.0-rc.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+version = "2.3.0-rc.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "chrono",
  "serde",
@@ -1993,8 +2014,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-pages"
-version = "2.3.0-rc.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+version = "2.3.0-rc.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "askama",
  "chrono",
@@ -2007,8 +2028,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-program"
-version = "2.3.0-rc.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+version = "2.3.0-rc.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "axum",
  "bytes",
@@ -2035,8 +2056,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-routes"
-version = "2.3.0-rc.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+version = "2.3.0-rc.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2044,8 +2065,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-server"
-version = "2.3.0-rc.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+version = "2.3.0-rc.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "axum",
  "base64",
@@ -2067,16 +2088,16 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-site"
-version = "2.3.0-rc.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+version = "2.3.0-rc.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "askama",
 ]
 
 [[package]]
 name = "tehas-interface-views"
-version = "2.3.0-rc.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.1#2980d8d45155b1d229f07bd78753f478d15bf9c4"
+version = "2.3.0-rc.2"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-rc.2#0f6e63dc38ec458aff79d3ec24bda5c86626317f"
 dependencies = [
  "axum",
  "bytes",
@@ -2114,6 +2135,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "nix",
+ "regex",
  "serde_json",
  "tokio",
 ]
@@ -2647,11 +2669,13 @@ dependencies = [
  "bytes",
  "chrono",
  "factory-api",
+ "factory-read",
  "flate2",
  "gate-client",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "listenfd",
  "mcp",
  "millwright",

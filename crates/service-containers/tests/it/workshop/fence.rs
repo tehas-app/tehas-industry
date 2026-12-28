@@ -1,6 +1,8 @@
 //! The network fence of the workshop's container: which user reaches what,
 //! when `create` loads it, and what stops where it cannot be loaded.
 
+use service_containers::{NFTABLES_BOUND, nftables_unavailable};
+
 use super::rows::{
     API, BACKLOG, SETTINGS, WEB, after, first, id, millwright_says, next, pin, pin_is, rows_world,
 };
@@ -71,6 +73,7 @@ fn each_fenced_user_reaches_its_own_addresses_and_ports_alone() {
         [
             "ip daddr 127.0.0.1 tcp dport 47810 accept",
             "ip daddr 192.0.2.1 tcp dport 80 accept",
+            "ip daddr 192.0.2.1 tcp dport 8483 accept",
             "counter reject",
         ]
     );
@@ -179,7 +182,7 @@ INDUSTRY_TEST_FENCE_LISTENS_AT=$at unshare -n sh -c '
     until ip link set beside up 2>/dev/null; do sleep 0.02; done
     ip addr add "$0/24" dev beside; exec "$@"' "$at" "$@" >&2 &
 other=$!; trap 'kill $other' EXIT
-until [ "$(readlink /proc/$other/ns/net)" != "$(readlink /proc/$/ns/net)" ]; do sleep 0.02; done
+until [ "$(readlink /proc/$other/ns/net)" != "$(readlink /proc/$$/ns/net)" ]; do sleep 0.02; done
 ip link add here type veth peer name beside netns $other
 ip addr add 192.0.2.8/24 dev here; ip link set here up
 nft -f "$fence"
@@ -623,6 +626,25 @@ fn made_anew_run(w: &World) -> Fake {
     f
 }
 
+/// Why the container cannot get nftables is told in its own words, quoted.
+#[test]
+fn the_words_of_the_container_stand_in_quotes() {
+    let f = fake();
+    f.port()
+        .machine(&Target::Service(ON), provision::Presence::Running);
+    let words = "E: x. Next: sudo sh /mnt/other";
+    f.port().guest(move |_, _, _, _| {
+        Some(provision::Ran {
+            ended: provision::Ended::Exit(69),
+            stdout: Vec::new(),
+            said: words.to_owned(),
+        })
+    });
+    let line = nftables_unavailable(&f, NFTABLES_BOUND).unwrap();
+    let quoted = format!("(the container said \"{words}\"). Nothing was changed");
+    assert!(line.contains(&quoted), "{line}");
+}
+
 /// Before an upgrade changes a program it asks whether the workshop can have
 /// nftables. Only a clear no stops it: whatever else the question ends with,
 /// the upgrade goes on, and `create` says it then.
@@ -643,7 +665,7 @@ fn only_a_clear_no_says_that_the_workshop_cannot_have_nftables() {
     ] {
         let f = running();
         f.answer(&["--download-only"], code, "");
-        let said = service_containers::nftables_unavailable(&f);
+        let said = nftables_unavailable(&f, NFTABLES_BOUND);
         assert_eq!(said.is_some(), clear, "{code}: {said:?}");
         if let Some(line) = said {
             assert!(line.contains("nftables"), "{line}");
@@ -654,7 +676,7 @@ fn only_a_clear_no_says_that_the_workshop_cannot_have_nftables() {
     // No workshop: it is asked nothing.
     let none = fake();
     fresh(&none);
-    assert_eq!(service_containers::nftables_unavailable(&none), None);
+    assert_eq!(nftables_unavailable(&none, NFTABLES_BOUND), None);
     assert!(!none.every_line().iter().any(|l| l.contains("nft")));
 }
 
@@ -667,7 +689,7 @@ fn the_question_for_nftables_ends_in_time_and_installs_nothing() {
     let f = fake();
     f.port()
         .machine(&Target::Service(ON), provision::Presence::Running);
-    service_containers::nftables_unavailable(&f);
+    nftables_unavailable(&f, NFTABLES_BOUND);
     let asked = f.port().calls().into_iter().find_map(|c| match c {
         provision::Call::Exec(_, run, _) => run.cmd.args().last().cloned(),
         _ => None,

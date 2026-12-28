@@ -4,8 +4,9 @@
 //! scripts' Node tests, the way to a real Caddy, and the reading of a directory's files for a pure
 //! crate. With
 //! the `fakes` feature, the fake servers too: a factory's MCP server and a
-//! plain server that answers each path what the test gives it, and a paused
-//! clock that stands while real sockets are at work. One of each,
+//! plain server that answers each path what the test gives it, a paused
+//! clock that stands while real sockets are at work, and what stands round a
+//! workshop on a host ([`Units`]). One of each,
 //! so a test of any crate stands them in the same way. The fake GitHub is
 //! the adapter's own, `github_client::fake` behind its `fake` feature (I4
 //! slice 23); the host's commands meet tehas's fake site over a `World`
@@ -24,6 +25,7 @@
 //! no fork of the test process can hold it.
 
 mod caddy;
+mod calls;
 #[cfg(feature = "fakes")]
 mod clock;
 pub mod fake_host;
@@ -38,14 +40,22 @@ mod port;
 #[cfg(feature = "schema")]
 mod schema;
 #[cfg(feature = "fakes")]
+mod units;
+#[cfg(feature = "fakes")]
 pub use port::Port;
 #[cfg(feature = "schema")]
 pub use schema::check;
 
 pub use caddy::{CADDY_REQUIRED, RealCaddy, real_caddy};
+pub use calls::calls_answered;
 #[cfg(feature = "fakes")]
 pub use clock::standing;
 pub use keep_rules::{Keeper, keeps_as_the_store_does};
+#[cfg(feature = "fakes")]
+pub use units::{
+    ANSWERS, AS_ROOT, Sockets, Units, WITHIN, lacks_sandbox, own_address, sandboxed, signal,
+    until_said,
+};
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};

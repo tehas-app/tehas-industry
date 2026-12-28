@@ -23,9 +23,6 @@ fn presses() -> Vec<Pressed> {
         (432, json!({"kind": "plan"}), |r| {
             marked(r, 432, ticket::PLAN)
         }),
-        (432, json!({"kind": "refine"}), |r| {
-            marked(r, 432, ticket::REFINE)
-        }),
         (431, json!({"kind": "retry"}), |r| {
             marked(r, 431, ticket::READY)
         }),

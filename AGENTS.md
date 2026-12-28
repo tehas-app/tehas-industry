@@ -52,7 +52,14 @@ order:
    commit, once main is green on it, with an annotated tag. On that commit
    run `cargo xtask pins` first: it fails when something industry pins lacks
    the newest published patch of the line before it, or when it cannot find
-   that out. Then no tag is made. A release run
+   that out. Then no tag is made. Run `cargo xtask pairs check` too: it fails
+   when a part that moved to the Interface is offered by both or by neither, by
+   the `.tehas/features.toml` of the two, and when it finds no such part. It is
+   red, and rightly so, until the code that the Interface replaced is out of
+   industry (tehas-app/tehas-interface#186); moving the name in the record alone
+   is no cure. Until then an alpha may still be tagged when that is the only
+   failing line and docs/architecture.md names it; a beta or a release candidate
+   may not. A release run
    that fails with `cargo: command not found`, or a job with no steps, is
    the runner, not the code: rerun it once. The tag of a candidate or a
    final runs the Kani proofs first, and nothing is published without them.
@@ -165,10 +172,10 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 ## Coding standard
 
 `.tehas/tehas.toml`'s `[standard] version` says which standard this repository
-follows (`std4` since 2.1; `v3` since the 2.1 beta; `v2` since 2.0.0-alpha.1; see
-`docs/plans/2026-11-21-coding-standard-v2.md`): the architecture method
-(tehas-docs, `wiki/decisions/architecture-method.md`, and tehas-standard's
-`std4/coding.md`). std4 is about where knowledge lives, not the code
+follows (`std5` since 2.3; `std4` since 2.1; `v3` since the 2.1 beta; `v2`
+since 2.0.0-alpha.1; see `docs/plans/2026-11-21-coding-standard-v2.md`): the
+architecture method (tehas-standard's
+`std5/coding.md`). std5 is about where knowledge lives, not the code
 style, which stays as "Style" says. It keeps the rules v3 adds for what a
 browser runs, and it is "v3 with stronger proof: property tests for every
 model (R13), the Rust proofs before a release candidate as well as a
@@ -193,8 +200,7 @@ final, and decisions with weight made in proved Rust". The rules in short:
 - R13 the front end keeps a pure model too: no DOM, clock, network or
   storage inside one, and each model has tests "and property tests,
   pinned, with a small number of cases on each pull request and a larger
-  number in the release gate; an older module without one is a
-  departure";
+  number in the release gate";
 - R14 a plugin uses the host's surfaces, never its own copies;
 - R15 the prototype is the oracle (a SHOULD, with the oracle kit in
   `prototype/oracle/`);
@@ -209,7 +215,7 @@ tehas repository: a change to it is made in all of them together, never in
 this copy alone. A count may not rise, the pull request that lowers one
 lowers its `max`, and a `max` above 0 says `why`. Without `--force` it
 enforces at `v2` and above and skips at `v1`; on a pull request run it with
-`--base origin/<base>`. The pointer follows the `std4` line: each run
+`--base origin/<base>`. The pointer follows the `std5` line: each run
 resolves the line's latest stamp, and the check libraries and the toolchain
 pins are read from it. Following is not conformance. The map of who knows
 what, the contract and the grades are in `docs/architecture.md`. Review
@@ -222,6 +228,11 @@ pull request.
 `scripts/verify.sh` must pass before a pull request is opened: the format,
 clippy with every warning an error, and every test. Only the owner changes
 the gate. A change that needs it changed says so and leaves it to them.
+
+Two more jobs check every pull request, and `scripts/verify.sh` does not run
+them. Before you open one, run `tehas-jig check`, and the last two steps of the
+workflow `types.yml`, one command each (mypy and shellcheck), all three from the
+root and with the programs at the versions that `jigs.yml` and `types.yml` pin.
 
 While a change is being made, check it with `cargo xtask quick`: the format,
 clippy, the gate's build of every test, and a run of only the tests of the
@@ -241,12 +252,13 @@ adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
 reads.
 
-`api/surface-2.1.txt` lists every public name, written by `cargo xtask
+`api/surface-2.3.txt` lists every public name, written by `cargo xtask
 surface` from the code; `docs/contract.md` says what is public.
 `api/surface-2.0.txt` is 2.0's list as released, never written again.
 `crates/xtask/tests/it/surface.rs` fails when a name of the 2.0 list is gone
-from the code without its line in `api/surface-2.1-departures.txt`, when a
-departure is still in the code, and when the 2.1 list is stale. A change
+from the code without its line in `api/surface-2.1-departures.txt` or
+`api/surface-2.3-departures.txt`, when a
+departure is still in the code, and when the 2.3 list is stale. A change
 that adds a command, flag, setting, route, label or other public name runs
 `cargo xtask surface` and commits the file. One that deletes a public name
 does the same and adds the name to `retired.names`, and only before the

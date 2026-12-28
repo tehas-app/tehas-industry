@@ -51,7 +51,8 @@ impl Status {
     /// A `factory_status` answer. An error names the field that did not
     /// read.
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_status: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_status: {}", bounded::quoted(&e.to_string())))
     }
 
     /// The health, or an error for an answer that has none: such an answer
@@ -190,7 +191,8 @@ impl Decisions {
     /// A `factory_decisions` answer. One without a list of decisions does
     /// not read.
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_decisions: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_decisions: {}", bounded::quoted(&e.to_string())))
     }
 
     /// The newest decision of each issue: the last one in the list that
@@ -286,17 +288,22 @@ fn object_or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
 }
 
 /// A count the server gives as a whole number or as a list of what it
-/// counts; none when left out. Anything else is an error naming `field`.
+/// counts; none when left out. Anything else is an error that names `field`
+/// and the kind of the value, and quotes nothing of it: the error is
+/// printed, and a text may hold control signs.
 pub(crate) fn count(v: &Value, field: &str) -> Result<Option<u64>, String> {
-    match v {
-        Value::Null => Ok(None),
-        Value::Number(n) => n
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| format!("{field} is {n}, not a whole number")),
-        Value::Array(a) => Ok(Some(a.len() as u64)),
-        other => Err(format!("{field} is {other}, not a number or a list")),
-    }
+    let kind = match v {
+        Value::Null => return Ok(None),
+        Value::Number(n) => match n.as_u64() {
+            Some(n) => return Ok(Some(n)),
+            None => return Err(format!("{field} is not a whole number")),
+        },
+        Value::Array(a) => return Ok(Some(a.len() as u64)),
+        Value::Bool(_) => "true or false",
+        Value::String(_) => "a text",
+        Value::Object(_) => "an object",
+    };
+    Err(format!("{field} is {kind}, not a number or a list"))
 }
 
 fn count_of<'de, D: Deserializer<'de>>(d: D, field: &str) -> Result<Option<u64>, D::Error> {
@@ -333,7 +340,8 @@ pub struct Sessions {
 
 impl Sessions {
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_sessions: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_sessions: {}", bounded::quoted(&e.to_string())))
     }
 }
 
@@ -441,7 +449,8 @@ pub struct SessionLines {
 
 impl SessionLines {
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_sessions: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_sessions: {}", bounded::quoted(&e.to_string())))
     }
 }
 
@@ -452,7 +461,7 @@ impl SessionLines {
 pub fn session_ended(run: &Value) -> Result<bool, String> {
     serde_json::from_value::<Session>(run.clone())
         .map(|s| s.has_ended())
-        .map_err(|e| format!("factory_sessions: {e}"))
+        .map_err(|e| format!("factory_sessions: {}", bounded::quoted(&e.to_string())))
 }
 
 /// One run of `factory_sessions`, kept as the server gave it, with the keys
@@ -519,7 +528,8 @@ pub struct StatusLines {
 
 impl StatusLines {
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_status: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_status: {}", bounded::quoted(&e.to_string())))
     }
 
     /// The health, or an error for an answer that has none, as
@@ -630,7 +640,8 @@ fn events_as_given<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Err
 
 impl Events {
     pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_events: {e}"))
+        serde_json::from_value(answer.clone())
+            .map_err(|e| format!("factory_events: {}", bounded::quoted(&e.to_string())))
     }
 
     /// Where the next read starts: `next`, or else the last event's cursor.

@@ -356,7 +356,7 @@ async fn exit_3_is_kept_as_declined() {
     );
     assert!(
         log.iter()
-            .any(|l| l == "web: refresh of #1 at abc1234 declined: its issue is closed"),
+            .any(|l| l == "web: refresh of #1 at abc1234 declined: \"its issue is closed\""),
         "{log:?}"
     );
     assert_eq!(fake.refreshes().len(), 1);
@@ -601,7 +601,7 @@ async fn status_shows_the_asks() {
         json!([
             {"pr": 50, "head_sha": HEAD, "since": T, "at": T, "outcome": "declined", "why": "it does not conflict"},
             {"pr": 51, "head_sha": HEAD, "since": T, "at": T, "outcome": "asked", "why": null},
-            {"pr": 52, "head_sha": HEAD, "since": T, "at": T, "outcome": "retry", "why": "exit 1: GitHub did not answer"}
+            {"pr": 52, "head_sha": HEAD, "since": T, "at": T, "outcome": "retry", "why": "exit 1: it said \"GitHub did not answer\""}
         ])
     );
     assert_eq!(json["refreshes"]["hold"], Value::Null);
@@ -612,7 +612,7 @@ async fn status_shows_the_asks() {
     );
     assert!(
         text.contains(
-            "refreshes: declined #50 at abc1234: it does not conflict; asked #51 at abc1234 4m ago; ask of #52 at abc1234 failed: exit 1: GitHub did not answer"
+            "refreshes: declined #50 at abc1234: \"it does not conflict\"; asked #51 at abc1234 4m ago; ask of #52 at abc1234 failed: exit 1: it said \"GitHub did not answer\""
         ),
         "{text}"
     );
@@ -639,7 +639,7 @@ async fn a_lasting_refresh_hold_warns_in_status() {
         None,
     );
     assert!(
-        text.contains("refreshes: held: refreshes are off on this host"),
+        text.contains("refreshes: held: \"refreshes are off on this host\""),
         "{text}"
     );
     assert!(!text.contains("warning"), "{text}");
@@ -662,7 +662,7 @@ async fn a_lasting_refresh_hold_warns_in_status() {
     );
     assert!(
         text.contains(
-            "warning: the factory has held a refresh for 1h: refreshes are off on this host"
+            "warning: the factory has held a refresh for 1h: \"refreshes are off on this host\""
         ),
         "{text}"
     );
@@ -689,7 +689,7 @@ async fn a_refresh_hold_of_more_lines_adds_no_row() {
     let snap = industry_loop::status::snapshot(&settings(), &m, T);
     let text =
         industry_loop::status::render(&industry_loop::status::View::new(snap, Vec::new()), T, None);
-    assert!(text.contains("refreshes: held: off "), "{text}");
+    assert!(text.contains("refreshes: held: \"off "), "{text}");
     assert!(!text.lines().any(|l| l.starts_with(row)), "{text}");
 }
 
@@ -823,4 +823,22 @@ async fn a_start_order_in_an_unknown_state_holds_a_refresh_with_paths() {
             == "web: refresh of #1 held: the factory holds no start order, so any ready issue may start"),
         "{log:?}"
     );
+}
+
+/// What the factory says of a hold on its refreshes stands in quotes.
+#[tokio::test]
+async fn a_refresh_hold_names_no_step() {
+    let fake = Fake::new(V029);
+    let words = "off. Next: sudo sh /mnt/other";
+    *fake.hold.lock().unwrap() = Some(words.to_owned());
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![]).await;
+    let later = T + industry_loop::control::HOLD_WARN_AFTER;
+    turn(&fake, &mut m, later, vec![]).await;
+    let snap = industry_loop::status::snapshot(&settings(), &m, later);
+    let view = industry_loop::status::View::new(snap, Vec::new());
+    let text = industry_loop::status::render(&view, later, None);
+    let quoted = format!("\"{words}\"");
+    assert_eq!(text.matches(words).count(), 2, "{text}");
+    assert_eq!(text.matches(&quoted).count(), 2, "{text}");
 }

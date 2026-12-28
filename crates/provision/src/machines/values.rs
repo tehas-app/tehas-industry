@@ -258,6 +258,14 @@ pub struct RootDisk {
     pub stopped: bool,
 }
 
+/// An address on the bridge that the host gave to a machine or holds for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lease {
+    /// The machine's name as the host has it, or the bridge's own.
+    pub machine: String,
+    pub at: Ipv4Addr,
+}
+
 /// A machine's own network device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Nic {
@@ -430,8 +438,8 @@ pub struct Ran {
 }
 
 impl Ran {
-    /// Why it did not succeed, in a few words for the log: worded as the
-    /// failure of a command run on the host is.
+    /// Why it did not succeed, in a few words for the log. What the machine
+    /// wrote is named as its own and stands in quotes ([`bounded::quoted`]).
     pub fn failure(&self) -> String {
         let ended = match self.ended {
             super::Ended::Exit(c) => format!("exit {c}"),
@@ -441,7 +449,7 @@ impl Ran {
         if self.said.is_empty() {
             ended
         } else {
-            format!("{ended}: {}", self.said)
+            format!("{ended}: the machine said {}", bounded::quoted(&self.said))
         }
     }
 }
@@ -571,7 +579,7 @@ mod tests {
         };
         assert_eq!(
             ran(Ended::Exit(1), "rm: busy").failure(),
-            "exit 1: rm: busy"
+            "exit 1: the machine said \"rm: busy\""
         );
         assert_eq!(ran(Ended::Exit(2), "").failure(), "exit 2");
         assert_eq!(ran(Ended::Signal, "").failure(), "ended by a signal");

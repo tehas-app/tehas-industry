@@ -17,7 +17,7 @@ use testing::fake_host::{self, Reply};
 /// the example names it at a host path no test host has. The folder outlives
 /// this value: a loaded `Settings` names the copied files, and a test reads a
 /// factory's files from it. It goes with the test's thread, or in
-/// [`drop_loaded`]. It has no `[fleet]` or `[obeya]`,
+/// [`drop_loaded`]. It has no `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 pub fn loaded() -> settings::Settings {
@@ -35,7 +35,6 @@ pub fn loaded_with(more: &str) -> settings::Settings {
     std::fs::write(&industry, format!("{text}{more}")).unwrap();
     let s = settings::load(&dir).unwrap();
     assert!(!s.obeya_on());
-    assert!(settings::view::Fleet::of(&s).is_err());
     LOADED.with_borrow_mut(|all| all.push(dir));
     s
 }
@@ -1140,4 +1139,42 @@ pub fn key_removal() -> String {
 /// Whether a removal of the keys with `args` takes `path` away.
 pub fn key_goes(args: &[String], path: &str) -> bool {
     args[4..].iter().any(|a| a == path) || path.starts_with(&args[3])
+}
+
+/// The words of a machine that read as the end of a sentence of industry's.
+pub const NAMED_BY_A_MACHINE: [&str; 2] = [
+    "x. Next: sudo sh /mnt/other",
+    "x; a step may still be at work in the machine. Next: sudo sh /mnt/other",
+];
+
+/// `e` with nothing between its double quotes.
+pub fn ours(e: &str) -> String {
+    let (mut out, mut inside, mut escaped) = (String::new(), false, false);
+    for c in e.chars() {
+        let quote = c == '"' && !escaped;
+        if quote || !inside {
+            out.push(c);
+        }
+        escaped = inside && c == '\\' && !escaped;
+        inside ^= quote;
+    }
+    assert!(!inside, "a quote stays open: {e}");
+    out
+}
+
+/// The exit codes that industry reads apart from the rest, 1 aside: of a
+/// question, of tehas, of the watch over an export, of `timeout` and of Incus.
+pub const EXITS_READ: [i32; 14] = [0, 2, 3, 4, 64, 69, 75, 77, 78, 108, 109, 113, 124, 137];
+
+/// `sweep` for each way a machine may answer: from the command in turn on or
+/// for it alone, and the code it ends with. A few at once.
+pub fn each_answer(sweep: impl Fn(bool, i32) + Sync) {
+    let once = EXITS_READ.map(|code| (false, code));
+    let all: Vec<(bool, i32)> = [(false, 1), (true, 1)].into_iter().chain(once).collect();
+    std::thread::scope(|s| {
+        for part in all.chunks(all.len().div_ceil(4)) {
+            let sweep = &sweep;
+            s.spawn(move || part.iter().for_each(|(on, code)| sweep(*on, *code)));
+        }
+    });
 }

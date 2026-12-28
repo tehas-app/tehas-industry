@@ -13,6 +13,12 @@
 //! From 2.2 ([`from_2_2`]): the same with the released 2.2 programs and two
 //! factories, with cuts on the way, and then back to 2.2 and forward again.
 //!
+//! In those two this tree's workshop has its sockets handed over and the
+//! Interface's program answers people, as on a host ([`units`]). The workshop of
+//! a release answers people itself. That takes a sandbox of `bwrap`. Where there is
+//! none, those two are not run: each says so in a line that begins with SKIPPED, and
+//! that is no failure, unless `MW_REQUIRE_SANDBOX=1` makes it one.
+//!
 //! The hops run side by side, each in a folder of its own and on ports of its
 //! own, and what one says is printed in one piece when it has ended. This
 //! tree's programs are built once.
@@ -40,6 +46,8 @@ mod from_2_1;
 mod from_2_2;
 // The made-up host of the hops from 2.1 and 2.2, and the programs on it.
 mod host;
+// What stands round this tree's workshop there: its sockets and the Interface's program.
+mod units;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -146,10 +154,20 @@ pub fn run(which: &[&str]) -> Result<(), String> {
     let root = xtask::root();
     clear_left(&cache()?)?;
     let tree = Tree::default();
-    let asked: Vec<(&str, Release, Hop)> = [
-        (HOPS[0], release_2_0(), states as Hop),
-        (HOPS[1], release_2_1(), from_2_1::run as Hop),
-        (HOPS[2], release_2_2(), from_2_2::run as Hop),
+    let asked: Vec<(&str, Release, Needs, Hop)> = [
+        (HOPS[0], release_2_0(), nothing as Needs, states as Hop),
+        (
+            HOPS[1],
+            release_2_1(),
+            units::sandbox as Needs,
+            from_2_1::run as Hop,
+        ),
+        (
+            HOPS[2],
+            release_2_2(),
+            units::sandbox_and_address as Needs,
+            from_2_2::run as Hop,
+        ),
     ]
     .into_iter()
     .filter(|(name, ..)| which.is_empty() || which.contains(name))
@@ -158,13 +176,20 @@ pub fn run(which: &[&str]) -> Result<(), String> {
     std::thread::scope(|s| {
         let hops: Vec<_> = asked
             .iter()
-            .map(|(name, release, hop)| {
+            .map(|(name, release, needs, hop)| {
                 let said = Said::default();
                 let (to, root, tree) = (said.clone(), &root, &tree);
                 (
                     *name,
                     said,
-                    s.spawn(move || one(root, name, release, *hop, tree, &to)),
+                    s.spawn(move || match lacks(*needs) {
+                        Err(why) => Err(format!("FAIL the hop from {name}: {why}")),
+                        Ok(None) => one(root, name, release, *hop, tree, &to),
+                        Ok(Some(why)) => {
+                            let must = std::env::var("MW_REQUIRE_SANDBOX");
+                            skipped(name, &why, must.as_deref() == Ok("1"), &to)
+                        }
+                    }),
                 )
             })
             .collect();
@@ -181,6 +206,36 @@ pub fn run(which: &[&str]) -> Result<(), String> {
     } else {
         Err(wrong.join("\n"))
     }
+}
+
+/// What a hop needs and this machine lacks, if anything, tried in a new folder.
+/// Err: it could not be tried, which is a failure and no lack.
+type Needs = fn(&Path) -> Result<Option<String>, String>;
+
+fn nothing(_: &Path) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+/// What of `needs` this machine lacks.
+fn lacks(needs: Needs) -> Result<Option<String>, String> {
+    let tried = fresh(&cache()?, "run")?;
+    let had = needs(&tried);
+    let _ = std::fs::remove_dir_all(&tried);
+    had
+}
+
+/// The end of the hop from `name` that is not run, since this machine lacks what
+/// `why` says: one line, and a failure where the sandbox `must` be there.
+fn skipped(name: &str, why: &str, must: bool, said: &Said) -> Result<(), String> {
+    if must {
+        return Err(format!(
+            "FAIL the hop from {name} cannot run here, and MW_REQUIRE_SANDBOX=1: {why}"
+        ));
+    }
+    said.line(&format!(
+        "SKIPPED the hop from {name}, nothing of it was run: {why}"
+    ));
+    Ok(())
 }
 
 /// One hop with its release, from the download on, and how long it took.
@@ -456,6 +511,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 mod tests {
     use super::{
         Release, Said, System, checked, clear_left, files, fresh, kept_at, make, read, release_2_1,
+        skipped,
     };
     use std::path::PathBuf;
 
@@ -497,6 +553,19 @@ mod tests {
         let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    /// A hop that is not run says so by its name and why, in one line and no `ok`,
+    /// and fails where the sandbox must be there.
+    #[test]
+    fn a_hop_that_cannot_run_is_skipped_by_name_or_fails() {
+        let said = Said::default();
+        assert_eq!(skipped("2.1", "no bwrap", false, &said), Ok(()));
+        let line = "SKIPPED the hop from 2.1, nothing of it was run: no bwrap\n";
+        assert_eq!(said.all(), line);
+        let why = skipped("2.1", "no bwrap", true, &said).unwrap_err();
+        assert!(why.starts_with("FAIL the hop from 2.1") && why.contains("no bwrap"));
+        assert_eq!(said.all(), line);
     }
 
     /// What a killed run left goes, and nothing else: not a run that goes on,

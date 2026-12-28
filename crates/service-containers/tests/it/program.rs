@@ -87,6 +87,7 @@ pub(crate) fn run_renewing(
         skills,
         new_gate_key: false,
     };
+    crate::workshop::as_it_was_left(f, w);
     workshop::create_served_by(by, f, &host, say)
 }
 
@@ -562,6 +563,20 @@ fn a_run_that_ends_or_begins_at_the_question_did_not_fail_to_end() {
     run.take();
     let begins = Meanwhile(&f, || drop(run.replace(take())));
     assert!(!workshop::create_did_not_end(&begins, &w.l), "one begins");
+}
+
+/// Where the lock's file cannot be asked about, no run is said to be cut off.
+#[test]
+fn where_it_is_not_known_whether_a_run_is_at_work_none_is_said_to_be_cut_off() {
+    let w = full_world();
+    let f = fake();
+    f.made(Service::Workshop, provision::create::ISOLATED);
+    assert!(workshop::create_did_not_end(&f, &w.l), "none is at work");
+    // The lock's folder is a file: the answer is not "not there", for root too.
+    let lock = workshop::lock_file(&w.l);
+    let folder = lock.parent().unwrap();
+    std::fs::write(folder, "").unwrap();
+    assert!(!workshop::create_did_not_end(&f, &w.l), "not known");
 }
 
 /// This release gives the program the people's address.
@@ -1651,8 +1666,8 @@ fn the_programs_unit_has_these_lines_and_no_other() {
             "LimitNOFILE=4096",
             "ProtectSystem=strict",
             "ProtectHome=yes",
-            "InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop \
-             -/var/lib/industry-workshop-keys -/var/lib/industry-workshop-agent \
+            "InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-read \
+             -/var/lib/industry-workshop -/var/lib/industry-workshop-keys -/var/lib/industry-workshop-agent \
              -/var/lib/industry-mills -/var/lib/industry-workshop-relay",
             "InaccessiblePaths=-/run/systemd/resolve -/run/dbus",
             "PrivateTmp=yes",

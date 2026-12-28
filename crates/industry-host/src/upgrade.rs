@@ -158,19 +158,21 @@ fn take_away_left_out<R: Runner>(
     }
 }
 
-/// The programs of a release a host does not run: the laptop's, and the
+/// The laptop's program of the releases before 2.4, which carry it: a way
+/// back to one of them does not put it on the host, and one a person put
+/// there is left as it is.
+const LAPTOPS: &str = "industry-fleet";
+
+/// The programs of a release a host does not run: [`LAPTOPS`], and the
 /// stubs of those that are gone. On the way `back` such a name is put in
 /// place: in 2.0 it is the program itself, and where it is a stub the
 /// release's own `init --units-only` takes it away.
 fn not_a_hosts(back: bool) -> Result<Vec<&'static str>, String> {
     Ok(release::programs()?
         .into_iter()
-        .filter(|(_, g)| match g {
-            release::Goes::Host => false,
-            release::Goes::Laptop => true,
-            release::Goes::Gone => !back,
-        })
+        .filter(|(_, g)| *g == release::Goes::Gone && !back)
         .map(|(p, _)| p)
+        .chain([LAPTOPS])
         .collect())
 }
 
@@ -675,6 +677,21 @@ pub fn run<R: HostRunner>(
              container what {tag} does not know: correct them so that both read them, merge \
              that, wait for the settings pull (systemctl status industry-pull.service), then \
              run the upgrade again; nothing was changed\n{e}",
+            dir.display()
+        ));
+    }
+    // It would leave the way to the factories' read interface too, with its port
+    // open and the readers' keys in the container.
+    if let Err(e) = &loaded
+        && older
+        && leaves_the_reads(current, &tag)?
+        && service_containers::reads_are_here(l)
+    {
+        return Err(format!(
+            "v{current} cannot read the settings in {}, so it cannot take out how it reads the \
+             factories over HTTPS, which {tag} does not know: correct them so that both read \
+             them, merge that, wait for the settings pull (systemctl status \
+             industry-pull.service), then run the upgrade again; nothing was changed\n{e}",
             dir.display()
         ));
     }
@@ -1499,6 +1516,13 @@ fn finish<R: HostRunner>(
                  nothing on the host"
             )
         })?;
+    let reads = older && leaves_the_reads(current, tag)? && service_containers::reads_are_here(l);
+    // Asked once it failed: a run may fail before it led anything back, and one
+    // that was cut off may have led some before this one began.
+    let reads_led = || match reads {
+        true => reads_led(&service_containers::reads_led_back(l)),
+        false => String::new(),
+    };
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten, the old names of the app's secrets first.
     old_secret_names(r, l, tag, say)?;
@@ -1567,6 +1591,10 @@ fn finish<R: HostRunner>(
             let (tag, from) = (tag.to_owned(), before.clone());
             record(l, &Cut { tag, from, sum })
         })
+        .and_then(|()| match reads {
+            true => reads_out(r, l, say),
+            false => Ok(()),
+        })
         .and_then(|()| match out_first {
             true => sockets_out(r, s, tag, say),
             false => Ok(()),
@@ -1581,7 +1609,7 @@ fn finish<R: HostRunner>(
         restore(r, l, &kept, &added, installer.as_ref(), say)
             .map_err(|again| format!("{again}{stopped}"))?;
         whole(l, say);
-        let mut failed = format!("{e}; v{before} is back in place");
+        let mut failed = format!("{e}; v{before} is back in place{}", reads_led());
         if out_first {
             failed.push_str(&started_again(r, l, s, dir, &mut alone, say));
         }
@@ -1753,6 +1781,7 @@ fn finish<R: HostRunner>(
             }
         }
         Err(failed) => {
+            let failed = format!("{failed}{}", reads_led());
             if let Some(line) = bridge_cause(&failed) {
                 say(&line);
             }
@@ -2110,6 +2139,45 @@ const SOCKETS_SINCE: queue::milestone::Version = queue::milestone::Version {
     minor: 3,
     patch: 0,
 };
+
+/// The release line from which a host reads its factories over HTTPS.
+const READS_SINCE: queue::milestone::Version = queue::milestone::Version {
+    major: 2,
+    minor: 4,
+    patch: 0,
+};
+
+/// Whether a move from `current`, this program's version, to `tag` leaves
+/// behind the host's part of the factories' read interface.
+fn leaves_the_reads(current: &str, tag: &str) -> Result<bool, String> {
+    Ok(version(current)?.version >= READS_SINCE && version(tag)?.version < READS_SINCE)
+}
+
+/// The read interface taken out of this host by the program in place, before
+/// one that does not know it is. Until all of it is out nothing is replaced.
+fn reads_out<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    say("lead the factories' reads back to MCP, and take their way over HTTPS out");
+    let industry = path(&l.bin().join("industry"));
+    let ran = r.run(&industry, &strs(&["read", "leave"]));
+    match ran {
+        Ok(out) if out.ok() => Ok(()),
+        Ok(out) => Err(format!("the way out of HTTPS: {}", out.failure())),
+        Err(e) => Err(format!("the way out of HTTPS: {e}")),
+    }
+}
+
+/// What a person is to know of `led`, the factories that a way back led from
+/// HTTPS to MCP, once it did not go through.
+fn reads_led(led: &[String]) -> String {
+    match led {
+        [] => String::new(),
+        led => format!(
+            "\nread by MCP now and not over HTTPS as before, which each is again only once a \
+             person says yes to it, after sudo industry workshop create: {}",
+            led.join(", ")
+        ),
+    }
+}
 
 /// Whether a move from `current`, this program's version, to `tag` leaves
 /// behind the workshop's sockets, which the program of `tag` does not know.
@@ -2497,20 +2565,55 @@ fn settle<R: HostRunner>(
 /// ([`service_containers::nftables_unavailable`]), where `exe`, the program
 /// running, is the one an upgrade unpacked. The release before asks this one's
 /// settings check before it changes a program, so this is asked there; a
-/// person's own check of the settings asks nothing of the workshop.
+/// person's own check of the settings asks nothing of the workshop. `within` is
+/// the time that the question has.
 pub fn fence_refused<R: Runner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,
     exe: &Path,
+    within: Duration,
 ) -> Option<String> {
+    if s.workshop.is_none() || !is_unpacked(l, exe) {
+        return None;
+    }
+    service_containers::nftables_unavailable(r, within)
+}
+
+/// Whether `exe`, the program running, is one that an upgrade unpacked, of this
+/// release or an earlier one.
+pub(crate) fn is_unpacked(l: &Layout, exe: &Path) -> bool {
     let unpacked = [work_folder(l), l.home().join("upgrade")];
     let within = |dir: &std::path::PathBuf| {
         let real = (std::fs::canonicalize(exe), std::fs::canonicalize(dir));
         matches!(real, (Ok(exe), Ok(dir)) if exe.starts_with(&dir))
     };
-    if s.workshop.is_none() || !unpacked.iter().any(within) {
-        return None;
+    unpacked.iter().any(within)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_way_back_past_the_read_interface_leaves_it() {
+        for (from, to, leaves) in [
+            ("2.4.0", "v2.3.1", true),
+            ("2.4.0-alpha.1", "v2.3.1", true),
+            ("2.5.0", "v2.2.3", true),
+            ("2.4.1", "v2.4.0", false),
+            ("2.4.0", "v2.4.0-rc.1", false),
+            ("2.3.1", "v2.3.0", false),
+            ("2.3.1", "v2.4.0", false),
+        ] {
+            assert_eq!(leaves_the_reads(from, to), Ok(leaves), "{from} {to}");
+        }
     }
-    service_containers::nftables_unavailable(r)
+
+    #[test]
+    fn a_way_back_that_failed_names_each_factory_it_led_back() {
+        assert_eq!(reads_led(&[]), "");
+        let said = reads_led(&["acme".to_owned(), "beta".to_owned()]);
+        assert!(said.ends_with(": acme, beta"), "{said}");
+    }
 }

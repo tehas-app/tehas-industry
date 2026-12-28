@@ -1564,7 +1564,7 @@ fn the_release_a_factory_names_is_quoted_in_plain_characters() {
     let tag = "v1\u{1b}[2J\u{202e}\u{2066}\u{2028}\nfake: installed";
     let factory = at_rest("v2.2.0").says("api --json", 0, &api(tag));
     let e = why(replace_with(&fake, &factory, &d, &s, |_| {}));
-    let quoted = r"it runs v1\u{1b}[2J\u{202e}\u{2066}\u{2028}\u{a}fake: installed, and its";
+    let quoted = r#"it names is no tag: "v1\u{1b}[2J\u{202e}\u{2066}\u{2028}\nfake: installed""#;
     assert!(e.contains(quoted), "{e}");
     assert!(e.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "{e:?}");
 }

@@ -46,12 +46,14 @@
 # installed cargo test runs them, one program after the other, and a "note"
 # line says so, except under CI, where that fails. Needs cargo with rustfmt
 # and clippy, git and python3. Any other missing tool is a failure, not a
-# skip. Cargo fetches the crates the first time it builds, and the hop steps
+# skip, but for bwrap in the light check: without it the hops from 2.1 and 2.2 are
+# skipped there, and the line says so. The whole gate fails without it. Cargo fetches the crates the first time it builds, and the hop steps
 # download the v2.0.0, v2.1.0 and v2.2.3 releases the first time they run,
 # keeping them in ~/.cache/tehas-industry-hop by tag: without the network and with
-# nothing kept, a step fails and says why. Prints one line per step.
+# nothing kept, a step fails and says why. Prints one line per step, "ok" for one
+# that ran whole, "skip" for one that did not, and under it what it left out.
 #
-# Exit: 0 everything passed, 1 a step failed.
+# Exit: 0 everything that ran passed, 1 a step failed.
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -93,7 +95,13 @@ runs() { # name
 }
 
 report() { # name status output
-  if [ "$2" = 0 ]; then
+  # A step says SKIPPED of what it could not run here. That is no pass.
+  local skipped
+  skipped=$(grep '^SKIPPED ' <<<"$3")
+  if [ "$2" = 0 ] && [ -n "$skipped" ]; then
+    echo "skip  $1"
+    sed 's/^/      /' <<<"$skipped"
+  elif [ "$2" = 0 ]; then
     echo "ok    $1"
   else
     echo "FAIL  $1"
@@ -293,17 +301,20 @@ else
   # What 2.1 and 2.2 wrote on a host, this tree goes on from
   # (tehas-app/tehas-industry#3199), side by side in one run. Both hops start
   # this tree's industry, which xtask is not built from, and its
-  # industry-workshop, which is of a package xtask is built from. The one from
-  # 2.2 starts its industry-millwright too.
+  # industry-workshop, which is of a package xtask is built from, and its
+  # industry-interface. The one from 2.2 starts its industry-millwright too.
   hops=()
-  if reaches xtask || reaches industry; then
+  if reaches xtask || reaches industry || reaches interface; then
     hops=(2.1 2.2)
   elif reaches millwright; then
     hops=(2.2)
   fi
   if [ "${#hops[@]}" -gt 0 ]; then
+    # The gate of a beta, a candidate and a final leaves nothing out.
+    need=()
+    [ "$changed" = 1 ] || need=(env MW_REQUIRE_SANDBOX=1)
     step "this tree on the settings and the state of ${hops[*]} (cargo xtask hop)" \
-      cargo run -q -p xtask --locked -- hop "${hops[@]}"
+      "${need[@]}" cargo run -q -p xtask --locked -- hop "${hops[@]}"
   fi
 fi
 if [ "${#left[@]}" -gt 0 ]; then

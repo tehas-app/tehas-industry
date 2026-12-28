@@ -55,6 +55,59 @@ pub fn routes(
     Ok(v.out)
 }
 
+/// Each path that `func` in `rel` hands on to a method of its own for the site
+/// `site`: the arms `(Site::<site>, [segments]) => self.<method>(..)`, under
+/// `prefix`. Such an arm names no method of HTTP.
+pub(super) fn handed_on(
+    code: &Code,
+    rel: &str,
+    func: &str,
+    site: &str,
+    prefix: &str,
+) -> Result<BTreeSet<String>, String> {
+    struct V<'s> {
+        site: &'s str,
+        paths: Vec<String>,
+    }
+    impl<'a> Visit<'a> for V<'_> {
+        fn visit_arm(&mut self, arm: &'a syn::Arm) {
+            if let Pat::Tuple(t) = &arm.pat
+                && t.elems.len() == 2
+                && let Pat::Path(p) = &t.elems[0]
+                && p.path
+                    .segments
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(|s| s.ident == "Site")
+                && p.path.segments.last().is_some_and(|s| s.ident == self.site)
+                && calls_self(&arm.body)
+            {
+                self.paths.extend(paths_of(&t.elems[1]));
+            }
+            syn::visit::visit_arm(self, arm);
+        }
+    }
+    let mut v = V {
+        site,
+        paths: Vec::new(),
+    };
+    code.function(rel, func)?.block.visit_with(&mut v);
+    if v.paths.is_empty() {
+        return Err(format!("{rel}: {func} hands on no path of Site::{site}"));
+    }
+    Ok(v.paths.iter().map(|p| format!("{prefix}{p}")).collect())
+}
+
+/// Whether `body` is `self.<method>(..)`, awaited or not.
+fn calls_self(body: &Expr) -> bool {
+    match body {
+        Expr::Await(a) => calls_self(&a.base),
+        Expr::MethodCall(m) => matches!(&*m.receiver, Expr::Path(p) if p.path.is_ident("self")),
+        _ => false,
+    }
+}
+
 struct Routes<'p> {
     rel: &'p str,
     func: &'p str,

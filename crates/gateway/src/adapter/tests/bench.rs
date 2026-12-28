@@ -15,6 +15,7 @@
 
 mod program;
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::{Child, Command, Stdio};
 
@@ -25,10 +26,11 @@ use port_site::{callers, pass};
 use settings::view::{Named, Place, Row};
 use tehas_adapter_api::site::Lender;
 use tehas_ports::{
-    AccountId, Actor, At, BoardAsk, Body, Bound, ChangeNo, ChangeStates, Credentials, Depth,
-    FileName, Filter, Got as Answered, HappenedKind, Mark, MarkName, Marker, NewTicket, Outcome,
-    Passing, PersonKey, PersonToken, Priority, Refusal, Scope, Secret, Sent, SignInCode, Site,
-    State, TagName, TicketKey, Token, WebLink, Window,
+    AccountId, Actor, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeNo, ChangeStates, CommitId,
+    Credentials, Depth, FileName, Filter, Got as Answered, HappenedKind, Mark, MarkName, Marker,
+    NewChange, NewTicket, Outcome, Passing, PersonKey, PersonToken, Priority, Proposal, Refusal,
+    RepoPath, Scope, Secret, Sent, Sha256, SignInCode, Site, State, Sum, TagName, Takeover,
+    TicketKey, Token, WebLink, Window,
 };
 
 use super::mint_laws::{
@@ -628,6 +630,227 @@ async fn a_persons_press_is_written_as_them() {
         mints(&bench.provider).is_empty(),
         "nothing is minted for a person"
     );
+}
+
+/// A step as the ports take it, by the words `queue` decided it in.
+fn port_step(step: &queue::ticket::Step) -> tehas_ports::Step {
+    let marks = |labels: &[&str]| labels.iter().map(|l| queue::ticket::mark_of(l)).collect();
+    tehas_ports::Step {
+        note: Some(step.comment.clone()).filter(|c| !c.is_empty()),
+        markers: step.markers.clone(),
+        unmark: marks(&step.remove),
+        mark: marks(&step.add),
+        close: step.close.map(|_| tehas_ports::CloseReason::NotPlanned),
+    }
+}
+
+/// A person's close, in the two steps the ticket page sends: the pinned program
+/// makes each write of both, the close before any label goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_close_is_made_whole() {
+    use queue::ticket::{Action, Reason, Ticket, act};
+    let close = Action::Close {
+        reason: Reason::NotPlanned,
+        of: None,
+        note: Some("Not this year.".to_owned()),
+    };
+    let step = act(&Ticket::Queued, &close, "acme-dev").unwrap();
+    let (first, after) = step.close_first();
+    let bench = Bench::of(Place::Workshop, FACTORY).await;
+    for (what, step) in [
+        ("the close", port_step(&first)),
+        ("its labels", port_step(&after)),
+    ] {
+        let asked = step.clone();
+        let (applied, _) = bench
+            .pass(what, move |h| {
+                Ok(h.ticket_writes(&person())?.apply(&ticket(7), &asked))
+            })
+            .await;
+        assert_eq!(applied.stopped, None, "{what}: {:?}", applied.done);
+        assert!(!applied.done.is_empty(), "{what}");
+    }
+    let got = bench.provider.got.lock().unwrap();
+    let sent: Vec<String> = got
+        .iter()
+        .filter(|g| !as_app(g) && g.method != "GET")
+        .map(|g| {
+            let (_, below) = g.target.split_once("/issues/7").expect("the ticket's own");
+            format!("{} {below}", g.method)
+        })
+        .collect();
+    let mut want = vec!["POST /comments".to_owned(), "PATCH ".to_owned()];
+    let labels = queue::ticket::CLOSE_REMOVES.iter();
+    want.extend(labels.map(|l| format!("DELETE /labels/{}", l.replace(':', "%3A"))));
+    assert_eq!(sent, want);
+}
+
+/// The pinned program refuses a step of more writes than its own table names, and
+/// sends nothing of it. So no press on a ticket is one, whatever the ticket's state.
+#[test]
+fn no_press_asks_more_writes_than_one_step_takes() {
+    use queue::ticket::{Action, Hold, Reason, Ticket, act};
+    let table = program::program().with_file_name("adapter/dist/routes.json");
+    let table = std::fs::read_to_string(table).expect("the program's table");
+    let table: serde_json::Value = serde_json::from_str(&table).expect("the table reads");
+    let most = table["methods"]["ticket-writes.apply"]["writes"].as_u64();
+    let most = usize::try_from(most.expect("the bound of a step")).unwrap();
+    let held = |waited_on| {
+        Ticket::Held(Hold {
+            by: "acme-dev".to_owned(),
+            reason: "not yet".to_owned(),
+            waited_on,
+        })
+    };
+    let states = [
+        Ticket::Queued,
+        Ticket::Running,
+        Ticket::Planning,
+        Ticket::Refreshing,
+        held(vec![]),
+        held(vec![1, 2]),
+        Ticket::Waits(vec![1, 2]),
+        Ticket::Blocked,
+        Ticket::Question,
+        Ticket::Phase("audit-review".to_owned()),
+        Ticket::NeedsPerson,
+        Ticket::InReview,
+        Ticket::Done,
+        Ticket::NotReady,
+    ];
+    let mut presses = vec![
+        Action::Start,
+        Action::Release,
+        Action::Top,
+        Action::Retry,
+        Action::Plan,
+    ];
+    let words = || "Some words.".to_owned();
+    presses.extend([
+        Action::Hold { reason: words() },
+        Action::Answer { choice: words() },
+        Action::Reply { text: words() },
+        Action::Log { text: words() },
+    ]);
+    presses.extend(Reason::ALL.map(|reason| Action::Close {
+        reason,
+        of: (reason == Reason::Duplicate).then_some(3),
+        note: Some(words()),
+    }));
+    let writes = |step: &queue::ticket::Step| {
+        let noted = !step.comment.is_empty() || !step.markers.is_empty();
+        usize::from(noted) + step.remove.len() + step.add.len() + usize::from(step.close.is_some())
+    };
+    let mut made = std::collections::BTreeSet::new();
+    for press in &presses {
+        for state in &states {
+            let Ok(step) = act(state, press, "acme-dev") else {
+                continue;
+            };
+            let steps = match step.close {
+                Some(_) => {
+                    let (first, after) = step.close_first();
+                    vec![first, after]
+                }
+                None => vec![step],
+            };
+            for step in steps {
+                let asked = writes(&step);
+                assert!(asked <= most, "{press:?} on {state:?}: {asked} of {most}");
+            }
+            made.insert(format!("{press:?}"));
+        }
+    }
+    // Only an answer writes nothing on the tracker.
+    assert_eq!(made.len(), presses.len() - 1, "{made:?}");
+}
+
+/// The largest version bump that industry makes: as many files as `[release] files`
+/// may name, one of them with a NUL in it, which goes in a request of its own. Its
+/// writes are as many as the program's own table lets one proposal make, so one more
+/// would be refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_version_bump_fills_the_bound_of_a_proposal() {
+    const FILES: usize = 20;
+    let table = program::program().with_file_name("adapter/dist/routes.json");
+    let table = std::fs::read_to_string(table).expect("the program's table");
+    let table: serde_json::Value = serde_json::from_str(&table).expect("the table reads");
+    let most = table["methods"]["code-host-writes.propose"]["writes"].as_u64();
+    let texts: BTreeMap<String, Vec<u8>> = (0..FILES)
+        .map(|n| {
+            let end = if n == 0 { "\0" } else { "\n" };
+            let text = format!("version = \"0.3.0\" # {n}{end}");
+            (format!("part-{n}/VERSION"), text.into_bytes())
+        })
+        .collect();
+    let blobs = Given(
+        texts
+            .values()
+            .map(|text| (sum_of(text).sha256.as_str().to_owned(), text.clone()))
+            .collect(),
+    );
+    let branch = Branch::new("release-v0.3.0").unwrap();
+    let title = "release v0.3.0".to_owned();
+    let bump = Proposal {
+        base: CommitId::new("d4".repeat(20)).unwrap(),
+        branch: branch.clone(),
+        files: texts
+            .iter()
+            .map(|(path, text)| (RepoPath::new(path.clone()).unwrap(), sum_of(text)))
+            .collect(),
+        message: title.clone(),
+        change: NewChange {
+            head: branch,
+            base: Branch::new("main").unwrap(),
+            title: title.clone(),
+            body: Body::Text("Release v0.3.0.".to_owned()),
+            draft: false,
+            closes: Vec::new(),
+        },
+        takeover: Takeover::SameShape { message: title },
+    };
+    let bench = Bench::of(Place::Workshop, FACTORY).await;
+    let made = bench
+        .pass("a version bump", move |h| {
+            Ok(h.code_host_writes(&person())?.propose(&bump, &blobs))
+        })
+        .await
+        .expect("the bump is made whole");
+    assert_eq!(made.change.id, ChangeNo::new(9).unwrap());
+    let got = bench.provider.got.lock().unwrap();
+    let sent = got.iter().filter(|g| !as_app(g) && g.method != "GET");
+    let sent: Vec<&str> = sent
+        .filter_map(|g| g.target.split(FACTORY).nth(1))
+        .collect();
+    let each = [
+        "/git/blobs",
+        "/git/trees",
+        "/git/commits",
+        "/git/refs",
+        "/pulls",
+    ];
+    assert_eq!(sent, each);
+    assert_eq!(most, Some(sent.len() as u64), "the bound of a proposal");
+}
+
+fn sum_of(bytes: &[u8]) -> Sum {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(bytes);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Sum {
+        len: bytes.len() as u64,
+        sha256: Sha256::new(hex).unwrap(),
+    }
+}
+
+/// The files of a proposal, by their sum.
+struct Given(BTreeMap<String, Vec<u8>>);
+
+impl Blobs for Given {
+    fn open(&self, sum: &Sum) -> Option<Box<dyn std::io::Read + '_>> {
+        let bytes = self.0.get(sum.sha256.as_str())?;
+        Some(Box::new(bytes.as_slice()))
+    }
 }
 
 /// The mark of a problem filed on Obeya: the workshop's row sets the

@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-stop.schema.json",
+  "title": "GET /v1/issues/{n}/stop",
+  "description": "What GET /v1/issues/{n}/stop of the read interface answers, version 1. Why the last run of an issue stopped. The fields are those of the MCP tool factory_park, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
+  "type": "object",
+  "required": [
+    "api"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "cap": {
+      "description": "The cap that stopped it.",
+      "type": "string"
+    },
+    "cause": {
+      "description": "The cause of the failure.",
+      "type": "string"
+    },
+    "causeClass": {
+      "description": "What the runner blamed: change, environment or another word of its own.",
+      "type": "string"
+    },
+    "causeReason": {
+      "description": "The runner's reason for the cause, one line, masked.",
+      "type": "string"
+    },
+    "checks": {
+      "description": "The failing check lines of the runner's evidence, masked, each one line of at most 400 characters, at most 20.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "checksCut": {
+      "description": "True when there were more than 20 lines.",
+      "type": "boolean"
+    },
+    "days": {
+      "description": "The days the snapshot covers.",
+      "type": "integer"
+    },
+    "ended": {
+      "description": "When it ended, UTC.",
+      "type": "string"
+    },
+    "error": {
+      "description": "The runner's error message when the runner itself stopped, one line, masked.",
+      "type": "string"
+    },
+    "errorCode": {
+      "description": "The runner's error code when the runner itself stopped, such as crash.",
+      "type": "string"
+    },
+    "exitCode": {
+      "description": "The exit status of the cycle.",
+      "type": "integer"
+    },
+    "failedStep": {
+      "description": "The step the runner said failed.",
+      "type": "string"
+    },
+    "forksRefused": {
+      "description": "Starts of a process its container refused at its limit. Left out when none.",
+      "type": "integer"
+    },
+    "id": {
+      "description": "The id of the run, to give to /v1/runs/{id} or its logs.",
+      "type": "string"
+    },
+    "issue": {
+      "description": "The issue number.",
+      "type": "integer"
+    },
+    "kind": {
+      "description": "The kind of failure, as the park marker names it.",
+      "type": "string"
+    },
+    "latest": {
+      "description": "True when no later work run of the issue is in the window.",
+      "type": "boolean"
+    },
+    "latestOutcome": {
+      "description": "When latest is false: the outcome of the issue's newest work run, such as stopped for one interrupted or whose issue closed under it. Left out when that run recorded no outcome word.",
+      "enum": [
+        "offered",
+        "merged",
+        "handoff",
+        "parked",
+        "failed",
+        "refused",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "message": {
+      "description": "The runner's failure message, one line, masked.",
+      "type": "string"
+    },
+    "oomKills": {
+      "description": "Processes killed for memory. Left out when none.",
+      "type": "integer"
+    },
+    "outcome": {
+      "description": "How it ended: handoff, parked, failed or refused.",
+      "enum": [
+        "handoff",
+        "parked",
+        "failed",
+        "refused"
+      ],
+      "type": "string"
+    },
+    "provider": {
+      "description": "True when a model provider outage stopped it.",
+      "type": "boolean"
+    },
+    "reason": {
+      "description": "The park reason.",
+      "type": "string"
+    },
+    "result": {
+      "description": "Its result log: read, none listed, gone, or unreadable (not a plain file, over 1 MiB, not JSON, or no entry of this issue).",
+      "enum": [
+        "read",
+        "none",
+        "gone",
+        "unreadable"
+      ],
+      "type": "string"
+    },
+    "sig": {
+      "description": "The signature of the park: sha256 of step, cap, reason, kind and cause, as the tehas:park marker of its park comment carries it.",
+      "type": "string"
+    },
+    "stale": {
+      "description": "True when the snapshot is more than ten minutes old.",
+      "type": "boolean"
+    },
+    "started": {
+      "description": "When it started, UTC.",
+      "type": "string"
+    },
+    "status": {
+      "description": "The status word the cycle ended with.",
+      "type": "string"
+    },
+    "step": {
+      "description": "The step it stopped at, as the park marker names it. Left out when none was recorded.",
+      "type": "string"
+    },
+    "userAction": {
+      "description": "What the runner says to do, one line, masked.",
+      "type": "string"
+    }
+  }
+}

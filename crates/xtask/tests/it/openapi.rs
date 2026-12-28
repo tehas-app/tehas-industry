@@ -527,7 +527,9 @@ fn doc_schemes(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
 }
 
 /// Each route the router answers and the table's sources that answer it,
-/// read through the reader itself: the mapping shares the table's owner.
+/// read through the reader itself: the mapping shares the table's owner. A
+/// public route of no source there, the Interface's and the senders', has no
+/// owner, so [`NAMED`] alone says where each of its faults is.
 fn route_owners() -> BTreeMap<String, Vec<(String, String)>> {
     let sources: Vec<&str> = ROUTES
         .iter()
@@ -544,6 +546,9 @@ fn route_owners() -> BTreeMap<String, Vec<(String, String)>> {
                 .or_default()
                 .push((s.file.to_owned(), s.func.to_owned()));
         }
+    }
+    for r in reader_routes() {
+        owners.entry(r).or_default();
     }
     owners
 }
@@ -882,7 +887,9 @@ const SHARED: [(&str, &str, &str); 6] = [
 /// carry, with no owning text saying it and no gate called, fails the
 /// test: that is the document naming a fault no code answers.
 #[rustfmt::skip]
-const NAMED: [(&str, u16, &str, &str, &str); 204] = [
+const NAMED: [(&str, u16, &str, &str, &str); 206] = [
+    ("GET /relay/<annex>/<path>", 400, RELAY, "relay_checked",
+     "dispatch -> App::relay -> relay_checked; a method, path or version the relay does not send is BAD_REQUEST in its own body"),
     ("GET /relay/<annex>/<path>", 401, RELAY, "relay",
      "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
     ("GET /relay/<annex>/<path>", 403, RELAY, "relay",
@@ -897,6 +904,8 @@ const NAMED: [(&str, u16, &str, &str, &str); 204] = [
      "dispatch -> App::relay; no frame session made is SERVICE_UNAVAILABLE in relay's own body"),
     ("GET /relay/<annex>/<path>", 504, RELAY, "answer_of",
      "dispatch -> App::relay -> answer_of; an annex that does not answer in time is GATEWAY_TIMEOUT"),
+    ("POST /relay/<annex>/<path>", 400, RELAY, "relay_checked",
+     "dispatch -> App::relay -> relay_checked; a method, path or version the relay does not send is BAD_REQUEST in its own body"),
     ("POST /relay/<annex>/<path>", 401, RELAY, "relay",
      "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
     ("POST /relay/<annex>/<path>", 403, RELAY, "relay",

@@ -35,8 +35,8 @@ use redact::Known;
 use tehas_ports::{
     Account, AccountKind, Actor, At, BlockerState, BoardAsk, Bound, ChangeNo, ChangeStates,
     Comment, CommentId, Credentials, Depth, GitRemote, Happened, HappenedKind, Item as PortItem,
-    Login, Mark, OpenWork, Outcome, Realm, Ref, Scope, Site, TicketKey, TicketState, Unread,
-    Window, WorkItem,
+    Login, Mark, OpenWork, Outcome, Realm, Ref, Refusal, Scope, Site, TicketKey, TicketState,
+    Unread, Window, WorkItem,
 };
 
 use crate::holders::{self, Holders, Judged};
@@ -279,6 +279,10 @@ pub fn outcome_clause(o: &Outcome, speaker: Speaker) -> String {
         Outcome::Unread(Unread::Cut) => "more than the read takes".to_owned(),
         Outcome::Unread(_) => format!("{} answer could not be read", speaker.host_s()),
         Outcome::Conflict(_) => "it changed meanwhile".to_owned(),
+        // The adapter answers these by itself, before anything is sent.
+        Outcome::Refused(Refusal::Unsupported | Refusal::ReadOnly) => {
+            format!("the adapter does not do it, and {host} was not asked")
+        }
         Outcome::Refused(_) => format!("{host} refused it"),
     }
 }

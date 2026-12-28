@@ -429,6 +429,10 @@ impl HostRunner for Host {
         Elsewhere(self.elsewhere())
     }
 
+    fn on_clients_project(&self) -> impl Runner + '_ {
+        Elsewhere(self.elsewhere())
+    }
+
     fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
         &self.3
     }

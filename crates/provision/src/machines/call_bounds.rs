@@ -97,6 +97,13 @@ pub(crate) const NIC_BOUND: WriteBound = WriteBound {
     of: "a change of the network device",
 };
 
+/// A folder of the host shown in a machine: a config write, and a mount in a
+/// machine that runs.
+pub(crate) const SHOW_BOUND: WriteBound = WriteBound {
+    within: Duration::from_secs(2 * 60),
+    of: "a folder shown",
+};
+
 /// A file or a tree, such as a release or a checkout, pushed into a machine
 /// over the host's own socket. The 30 min of the runner's flat bound it
 /// rode, until IND-B1 measures a large checkout's push.

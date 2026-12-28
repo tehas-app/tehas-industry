@@ -236,6 +236,13 @@ pub fn units_only<R: HostRunner>(
     let loaded = settings_phase::load(l, &dir).map_err(Stop::Settings)?;
     let millwright = millwright_factories(&loaded.settings);
     let listed = release::host_programs().map_err(Stop::Failed)?;
+    // Each factory that never had one gets a record of how it is read, which is
+    // as before. This is what an upgrade runs of this release first. What goes
+    // wrong stops the reads of that factory, and not its units.
+    let names = loaded.settings.factories.keys().map(String::as_str);
+    for why in service_containers::first_records(l, names) {
+        say(&why);
+    }
     // The mark of a run that ended early: systemd may not have read its units.
     let mark = Mark::new(l);
     let stood = mark.now();
@@ -384,6 +391,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     if !needs.nothing() {
         return Ok(Outcome::Waiting(needs));
     }
+    let mut unnamed = false;
     if let Some(domain) = &a.names {
         // A `workshop create` at work may be handing the people's address over,
         // and the names go by who has it. This waits for its end, as the rest of
@@ -398,7 +406,16 @@ pub fn run<R: HostRunner, P: Prompt>(
                 }
                 settings => settings,
             })
-            .and_then(|held| names::write(r, l, &held, domain, &loaded, say))
+            .and_then(|held| match super::sockets::names_refused(r, l, s) {
+                // The host's units start all the same: the command that hands
+                // the workshop its sockets goes through the gateway.
+                Some(why) => {
+                    say(&why);
+                    unnamed = true;
+                    Ok(false)
+                }
+                None => names::write(r, l, &held, domain, &loaded, say),
+            })
             .map_err(of_the_names)?;
     } else if !s.developers.is_empty() {
         say(
@@ -464,6 +481,12 @@ pub fn run<R: HostRunner, P: Prompt>(
         if check::found(r, name) == Ok(check::Found::Missing) {
             say(&format!("next: sudo industry factory create {name}"));
         }
+    }
+    if unnamed {
+        return Err(Stop::Failed(
+            "all but Caddy's names is done: what is said of the workshop above comes first"
+                .to_owned(),
+        ));
     }
     Ok(Outcome::Done)
 }

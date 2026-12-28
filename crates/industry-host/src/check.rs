@@ -8,7 +8,7 @@
 
 use service_containers::workshop::{
     NobodyAnswers, PastProxy, SERVED_BY, ServedBy, annexes_led_past, annexes_unheard,
-    came_past_the_proxy, create_did_not_end, nobody_answers, sockets_not_open,
+    came_past_the_proxy, create_did_not_end, has_container, nobody_answers, sockets_not_open,
     what_leaves_the_record,
 };
 use settings::bridge::ANNEXES_PORT;
@@ -168,9 +168,9 @@ enum LastRun {
 
 /// The text of the shared layer, None when it cannot be read. Each secret
 /// the settings ask a person for and it lacks is told with the command that
-/// sets it, the warehouse's key among them, and so is the key of a factory's
-/// own App that the factory's layer lacks. Those two stand here and not in
-/// [`settings::secrets::unset`], since the gateway reads neither. Any layer
+/// sets it, and so is the key of a factory's own App that the factory's layer
+/// lacks. That one stands here and not in [`settings::secrets::unset`], since
+/// the gateway does not read it. Any layer
 /// that cannot be read is told as that, whatever it is asked for.
 fn secrets<R: Runner>(
     r: &R,
@@ -183,12 +183,7 @@ fn secrets<R: Runner>(
         .ok();
     if let Some(have) = text.as_deref().map(creds::names) {
         let has = |n: &str| have.iter().any(|h| h == n);
-        let mut lacks = settings::secrets::unset(s, has);
-        let archive = settings::view::WAREHOUSE_ARCHIVE_KEY;
-        if s.warehouse.is_some() && !has(archive) {
-            lacks.push(archive.to_owned());
-        }
-        for n in lacks {
+        for n in settings::secrets::unset(s, has) {
             tell(format!(
                 "{n} is not set: printf '%s' \"$VALUE\" | sudo industry secrets set {n}"
             ));
@@ -937,6 +932,35 @@ fn in_words<R: Runner>(r: &R, why: NobodyAnswers) -> String {
     )
 }
 
+/// What is said where the workshop's container is not in the Incus project that
+/// the run names. `industry workshop create` names none, so the same is asked
+/// once more with none named: where the container is there, or that is not
+/// known, nobody can tell by this run whether the workshop answers. None where
+/// the run names no project, and where the container is in neither.
+fn not_looked_at<R: HostRunner>(r: &R) -> Option<String> {
+    let asked = r.project()?;
+    if !matches!(has_container(r), Ok(false)) {
+        return None;
+    }
+    let but = match has_container(&r.on_clients_project()) {
+        Ok(false) => return None,
+        Ok(true) => {
+            let name = r.host().project().ok().flatten();
+            let name = name.filter(|name| name != asked);
+            let name = name.map_or(String::new(), |name| format!(", {name:?}"));
+            format!("but in the one that the incus client has selected{name}")
+        }
+        Err(e) => format!(
+            "and whether it is in the one that the incus client has selected is not known: {e}"
+        ),
+    };
+    Some(format!(
+        "whether the workshop answers people, annexes and senders is not known, and nothing in \
+         its container was looked at: the container is not in the Incus project {asked:?}, where \
+         it was looked for, {but}"
+    ))
+}
+
 /// What `doctor` says where the bridge, whose address the host has as `have`,
 /// is not where the settings `want` it. The people's proxy calls from the
 /// bridge's address, and the Interface's program believes it from the settings'
@@ -1087,7 +1111,9 @@ fn check<R: HostRunner>(
     proxy.iter().for_each(|line| say(line));
     let chat = s.workshop.as_ref().filter(|_| !stopped);
     let amiss = chat.and_then(|chat| {
-        if service_containers::workshop::people_wait(r) {
+        if let Some(line) = not_looked_at(r) {
+            Some(line)
+        } else if service_containers::workshop::people_wait(r) {
             Some(
                 "people's requests wait: an industry workshop create has not started the \
                  workshop at their address yet. If none runs now, run it again: sudo industry \

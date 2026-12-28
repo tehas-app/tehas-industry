@@ -15,6 +15,7 @@ mod machine;
 pub mod names;
 pub mod obeya;
 mod public_text;
+mod read;
 mod service;
 pub mod toolchain;
 mod whose;
@@ -23,7 +24,8 @@ pub mod workshop;
 pub use annex_key::{first as first_annex_key, off as annex_key_off};
 pub use chat_keys::chat_keys_left;
 pub use fence::{
-    fence_problem, nftables_first, nftables_unavailable, records_shut, runs as workshop_runs,
+    NFTABLES_BOUND, fence_problem, nftables_first, nftables_unavailable, records_shut,
+    runs as workshop_runs,
 };
 
 // The annex recipe stays a private module: the binary and the tests name
@@ -44,4 +46,11 @@ pub use gone::apply as annex_gone;
 // them (#3224).
 pub use gone::launched as annex_launched;
 pub use public_text::notes as public_text_notes;
+/// How the host keeps the factories' reads, and the workshop's part in them.
+pub use read::{
+    But as ReadListBut, ContainerKeys, SHOWN as READ_SHOWN, first_records, gone as reads_gone,
+    is_here as reads_are_here, is_https, is_left_over as read_is_left_over,
+    keys_folder as read_keys_folder, leave as leave_reads, led_back as reads_led_back, moved_back,
+    over_https, write_list as write_read_list,
+};
 pub use whose::{held as annex_address_held, not_its_own as annex_machine_refused};

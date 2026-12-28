@@ -123,9 +123,25 @@ pub(crate) fn fake() -> Fake {
 const ON: Service = Service::Workshop;
 
 /// The workshop's container as a first run leaves it: running, on its own
-/// isolated device.
+/// isolated device, held to its address.
 pub(crate) fn made(f: &Fake) {
-    f.made(ON, provision::create::ISOLATED);
+    let held = provision::Nic {
+        ipv4: Some([192, 0, 2, 9].into()),
+        ipv4_filtered: true,
+        ..provision::create::ISOLATED
+    };
+    f.made(ON, held);
+}
+
+/// A container that is there and runs is shown how the factories are read, as an
+/// earlier run of `w` left it.
+pub(crate) fn as_it_was_left(f: &Fake, w: &World) {
+    let on = Target::Service(ON);
+    if f.port().presence(&on) == Presence::Running {
+        let from = provision::HostPath::new(&w.l.read_records()).unwrap();
+        let at = provision::GuestPath::new(service_containers::READ_SHOWN).unwrap();
+        f.port().with_shown(&on, from, at);
+    }
 }
 
 /// The digest the container says it has applied, as a whole run leaves it.
@@ -243,6 +259,7 @@ pub(crate) fn fresh(f: &Fake) {
     f.answer_after(&clone_in_place(), &[&checkout_head()], "aaaa\n");
     f.answer(&["for f; do if [ -e"], 0, "");
     f.answer(&["for d; do if [ -d"], 0, "");
+    f.answer(&["exec workshop: hostname -I"], 0, "192.0.2.9 \n");
     host_answers(f);
 }
 
@@ -365,6 +382,7 @@ fn create(
         skills,
         new_gate_key: w.new_gate_key.get(),
     };
+    as_it_was_left(f, w);
     workshop::create(f, &host, say)
 }
 
@@ -2155,6 +2173,7 @@ fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
             "-/home/millwright/pi-rukas",
             "-/etc/industry-mills/96de3724/rows.json:/etc/industry/adapter/rows.json",
             "/etc/industry-mills/96de3724/hosts:/etc/hosts",
+            "-/var/lib/industry-read/records/acme-web",
         ],
         "{unit}"
     );
@@ -4256,9 +4275,8 @@ fn with_github_the_workshop_gets_no_old_app_id() {
 /// on the host's gate.
 ///
 /// Where the workshop has the people's address, that is whether the container
-/// may hold the program, which would be taken out. Where the program has it
-/// there is nothing to take out, so nothing asks that, and the first question is
-/// the launch's own: whether the container is there already.
+/// may hold the program, which would be taken out. Where the program has it, that
+/// is whether the workshop has its sockets.
 #[test]
 fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let w = full_world();
@@ -4269,28 +4287,33 @@ fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("the run must stop");
     };
-    let (says, ran): (_, &[&str]) = match SERVED_BY {
-        ServedBy::Workshop => (
-            "cannot tell whether the workshop's container is there: ",
-            &[],
-        ),
-        ServedBy::Program => (
-            "make the container workshop: cannot reach the machine host",
-            &["launch workshop"],
-        ),
+    let says = match SERVED_BY {
+        ServedBy::Workshop => "cannot tell whether the workshop's container is there: ",
+        ServedBy::Program => {
+            "the workshop's container does not say whether the workshop has its sockets: cannot \
+             reach the machine host"
+        }
     };
     assert!(e.starts_with(says), "{e}");
     assert!(f.port().bodies().is_empty());
+    assert_eq!(f.ran(), [""; 0]);
+
+    // The host answers, and makes no container: nothing comes after that.
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let fault = provision::Fault::Refused(provision::Refusal::Invalid, provision::Said::new("no"));
+    f.port()
+        .fail(provision::Op::Launch, provision::Times::Always, fault);
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the run must stop");
+    };
+    assert!(e.starts_with("make the container workshop: "), "{e}");
+    assert!(f.port().bodies().is_empty());
+    let ran = f.ran();
     assert!(
-        !f.ran().iter().any(|l| l.contains("sudoers")),
-        "{:#?}",
-        f.ran()
-    );
-    let all = f.ran();
-    assert_eq!(all.len(), ran.len(), "{all:#?}");
-    assert!(
-        all.iter().zip(ran).all(|(l, r)| l.starts_with(r)),
-        "{all:#?}"
+        ran.len() == 1 && ran[0].starts_with("launch workshop"),
+        "{ran:#?}"
     );
 }
 
@@ -6068,7 +6091,7 @@ mod rows {
         ];
         for id in ["96de3724", "e3ac557f"] {
             let own = |name| format!("/var/lib/industry-mills/{id}/{name}");
-            want.extend(["home", "tmp", "keys", "memory"].map(own));
+            want.extend(["home", "tmp", "keys", "memory", "read-keys"].map(own));
         }
         want.extend(socks);
         want.extend(agents);

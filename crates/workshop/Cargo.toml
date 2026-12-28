@@ -35,6 +35,10 @@ bounded = { path = "../bounded" }
 bytes.workspace = true
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
+# The form of a key of the factories' read interface (src/read_keys.rs).
+factory-read = { path = "../factory-read" }
+# Opens a folder and a file with no link followed.
+libc.workspace = true
 # The drop from root in main.rs: the user's identity, and the calls that
 # shed it. Only the features those live behind.
 nix.workspace = true

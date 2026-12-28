@@ -32,6 +32,7 @@ use workshop_sync::{Gate, Watched};
 mod agent;
 mod fence;
 mod queue_command;
+mod read_keys;
 
 use queue_command::LISTEN_ENV;
 use tokio::task::JoinSet;
@@ -47,6 +48,9 @@ const USAGE: &str =
        industry-workshop fence --refused ADDRESS
        industry-workshop look --socket PATH
        industry-workshop queue <factory> [<move json>]
+       industry-workshop read-keys list|clear --folder DIR <factory>
+       industry-workshop read-keys factories --folder DIR
+       industry-workshop read-keys show|holds|put|remove --folder DIR <file>
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
        industry-workshop -c COMMAND
   serve   run a millwright per factory of [workshop], and the web server
@@ -98,6 +102,11 @@ const USAGE: &str =
           the factory's socket in /run/industry, which answers the user of
           that factory's sessions alone; where there is no such socket, at INDUSTRY_WORKSHOP_LISTEN, which
           serve gives pi
+  read-keys   one step in a folder of the user who asks with keys to the
+          factories' read interface, for the host. put takes the key on
+          standard input, and show alone prints one. It ends with 66 where
+          the file is not there, 77 where it is not the user's own with
+          mode 600, 65 where it does not hold the key of its name
   relay   pi's way to the model gateway, under a user pi cannot read
           --listen    the loopback address and port to listen on
           --gateway   the gateway's root URL
@@ -161,6 +170,7 @@ enum Command {
     Agent(agent::Args),
     Fence(std::net::IpAddr),
     Look(PathBuf),
+    ReadKeys(read_keys::Args),
     Relay(RelayArgs),
     Queue {
         factory: String,
@@ -240,6 +250,7 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
         [verb, rest @ ..] if verb == "agent" => agent::parse(rest).map(Command::Agent),
         [verb, rest @ ..] if verb == "fence" => fence::parse(rest).map(Command::Fence),
         [verb, rest @ ..] if verb == "look" => agent::parse_look(rest).map(Command::Look),
+        [verb, rest @ ..] if verb == "read-keys" => read_keys::parse(rest).map(Command::ReadKeys),
         [verb, rest @ ..] if verb == "relay" => {
             let mut listen = None;
             let mut gateway = None;
@@ -341,6 +352,7 @@ fn main() -> ExitCode {
         }
         Command::Agent(a) => ExitCode::from(agent::command(a)),
         Command::Fence(refused) => ExitCode::from(fence::command(refused)),
+        Command::ReadKeys(args) => ExitCode::from(read_keys::command(&args)),
         Command::Look(at) => ExitCode::from(agent::look(&at)),
         Command::Relay(r) => run(|| relay_command(r)),
         Command::Shell(c) => ExitCode::from(workshop_sessions::run(&c)),
