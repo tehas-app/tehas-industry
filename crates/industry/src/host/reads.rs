@@ -8,10 +8,22 @@ use provision::create::{OnProject, Runner};
 use provision::layout::Layout;
 use provision::{Incus, MachineState, Target};
 use service_containers::{
-    first_records, is_https, leave_reads, moved_back, read_is_left_over, reads_gone,
+    ReadAsk, ReadCommands, ReadWaits, first_records, is_https, leave_reads, moved_back,
+    read_is_left_over, reads_gone, reads_pass,
 };
 
-use super::cli::{say, want_project};
+use super::cli::{self, want_project};
+
+/// What leaves the host of the reads: each line, question and error. A factory's own
+/// words, or those of a program in its machine, can stand in one whatever way they came,
+/// so what looks like a secret is hidden here once more.
+fn out(text: &str) -> String {
+    redact::mask(text)
+}
+
+fn say(line: &str) {
+    cli::say(&out(line));
+}
 
 /// The command, as far as the reads go by it.
 pub enum Reads {
@@ -142,7 +154,7 @@ fn before_a_create(l: &Layout, machines: &impl MachineState, name: &str) -> Resu
 }
 
 /// `work` to its end, on a runtime and a thread of its own: the caller is on a
-/// runtime already, where no other can be run.
+/// runtime already, where no other can be run. Its error is one for a person ([`out`]).
 fn alone<T: Send, W: Future<Output = Result<T, String>>>(
     work: impl FnOnce() -> W + Send,
 ) -> Result<T, String> {
@@ -152,8 +164,146 @@ fn alone<T: Send, W: Future<Output = Result<T, String>>>(
         .map_err(|e| e.to_string())?;
     std::thread::scope(|s| {
         let done = s.spawn(move || runtime.block_on(work())).join();
-        done.unwrap_or_else(|_| Err("the work ended early".to_owned()))
+        let done = done.unwrap_or_else(|_| Err("the work ended early".to_owned()));
+        done.map_err(|why| out(&why))
     })
+}
+
+/// What `industry read` is asked to do, but for `leave`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Order {
+    /// Lead a factory's reads to HTTPS. The pin is of the certificate that a
+    /// person said yes to before.
+    On(String, Option<String>),
+    First(String),
+    Learn(String, Option<String>),
+    Keys(String),
+    Confirm,
+    /// What the timer runs.
+    Pass,
+}
+
+impl Order {
+    /// The order in `rest`, after `read`. None is no order of this command.
+    pub fn parse(rest: &[String]) -> Option<Order> {
+        let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+        let own = |name: &str| settings::is_name(name).then(|| name.to_owned());
+        let pin = |pin: &str| {
+            let pin = factory_read::CertPin::new(pin)?;
+            Some(Some(pin.as_str().to_owned()))
+        };
+        Some(match words.as_slice() {
+            ["on", name] => Order::On(own(name)?, None),
+            ["on", name, "--yes", yes] => Order::On(own(name)?, pin(yes)?),
+            ["first", name] => Order::First(own(name)?),
+            ["learn", name] => Order::Learn(own(name)?, None),
+            ["learn", name, "--yes", yes] => Order::Learn(own(name)?, pin(yes)?),
+            ["keys", name] => Order::Keys(own(name)?),
+            ["confirm"] => Order::Confirm,
+            ["pass"] => Order::Pass,
+            _ => return None,
+        })
+    }
+}
+
+/// Why an order did not go through.
+pub enum Stop {
+    /// The settings do not load, or init has not run.
+    Settings(String),
+    Failed(String),
+}
+
+const NO_MARK: &str = "this host has no id of its own in /etc/machine-id, by which its keys are told \
+     from another host's. Next: sudo systemd-machine-id-setup";
+
+/// Runs `order` as root on a host that init set up.
+pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
+    let loaded = super::cli::host_settings(l).map_err(Stop::Settings)?;
+    let loaded = loaded.ok_or_else(|| Stop::Settings("init has not run on this host".into()))?;
+    let s = &loaded.settings;
+    let settings::Backend::Incus { user, .. } = &s.backend;
+    let project = want_project(None, Some(s));
+    let backend = Incus {
+        user: user.clone(),
+        project: project.clone(),
+    };
+    let mark = factory_read::Mark::of_this_host();
+    if *order == Order::Pass {
+        let mark = mark.ok_or_else(|| Stop::Failed(NO_MARK.to_owned()))?;
+        let on = OnProject::new(project);
+        let done = reads_pass(
+            l,
+            &on.machines(),
+            on.project.as_deref(),
+            &backend,
+            &mark,
+            s.factories.values(),
+        );
+        done.said
+            .iter()
+            .chain(&done.waits)
+            .chain(&done.wrong)
+            .for_each(|line| say(line));
+        say(&format!(
+            "factories read over HTTPS and found good: {}",
+            done.good
+        ));
+        return match done.wrong.is_empty() {
+            true => Ok(()),
+            false => Err(Stop::Failed(
+                "a person has to act on a factory's reads".into(),
+            )),
+        };
+    }
+    alone(|| async {
+        let on = OnProject::new(project);
+        let commands = ReadCommands {
+            r: &on,
+            machines: &on.machines(),
+            backend: &backend,
+            l,
+            s,
+            mark: mark.as_ref(),
+            waits: ReadWaits::USUAL,
+        };
+        // The answer is typed where the question is seen, or there is none.
+        let mut typed = typed;
+        let ask: ReadAsk<'_> = match is_terminal() {
+            true => Some(&mut typed),
+            false => None,
+        };
+        let mut say = |line: &str| say(line);
+        match order {
+            Order::On(name, yes) => commands.on(name, yes.as_deref(), ask, &mut say).await,
+            Order::First(name) => commands.first(name, ask, &mut say).await,
+            Order::Learn(name, yes) => commands.learn(name, yes.as_deref(), ask, &mut say).await,
+            Order::Keys(name) => commands.renew(name, &mut say).await,
+            Order::Confirm => commands.confirm(ask, &mut say).await,
+            Order::Pass => Ok(()),
+        }
+    })
+    .map_err(Stop::Failed)
+}
+
+fn is_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// `question` as it stands on the terminal.
+fn asked(question: &str) -> String {
+    format!("industry: {} Type yes: ", provision::entry(&out(question)))
+}
+
+/// Puts `question` on the terminal, and whether the answer is yes.
+fn typed(question: &str) -> bool {
+    use nix::sys::termios::{FlushArg, tcflush};
+    // What was typed before the question answers none.
+    let empty = tcflush(std::io::stdin(), FlushArg::TCIFLUSH);
+    eprint!("{}", asked(question));
+    let mut answer = String::new();
+    let read = std::io::stdin().read_line(&mut answer);
+    empty.is_ok() && read.is_ok() && answer.trim_end_matches(['\r', '\n']) == "yes"
 }
 
 /// `industry read leave`: takes the read interface out of this host. An upgrade
@@ -168,13 +318,12 @@ pub fn leave(l: &Layout) -> Result<(), String> {
         project: project.clone(),
     };
     let mark = factory_read::Mark::of_this_host();
-    let has_workshop = s.workshop.is_some();
     alone(|| async {
         let on = OnProject::new(project);
         let machines = on.machines();
         let mut say = |line: &str| say(line);
         let mark = mark.as_ref();
-        leave_reads(&on, &machines, l, has_workshop, &backend, mark, &mut say).await
+        leave_reads(&on, &machines, l, s, &backend, mark, &mut say).await
     })
 }
 
@@ -233,6 +382,78 @@ mod tests {
         };
         let held = Writing::take_now(&l.read_records(), NAME).unwrap();
         Record::https(NAME, road).write(&held, now).unwrap();
+    }
+
+    /// A read key deep in what a machine said comes out hidden: in a line, in a question
+    /// and in the error that a command ends with.
+    #[test]
+    fn a_key_in_any_text_of_the_reads_is_hidden_at_the_outlet() {
+        let secret = "Zk3vQ9sLx1TfYb7RrWm2HdUe8KcNq5JpAo4GiVtBzXy";
+        let deep = provision::Fault::Unreachable(provision::Said::new(&format!(
+            "its program said tehasr_0a1b2c3d_{secret} is refused"
+        )));
+        let machines = provision::FakeMachines::new();
+        let on = Target::of(NAME).unwrap();
+        machines.exists_as(&on, Err(deep));
+        let why = || machines.exists(&on).unwrap_err().to_string();
+        assert!(why().contains(secret));
+
+        cli::tests::said_by(
+            || say(&why()),
+            |lines| {
+                assert_eq!(lines.len(), 1);
+                assert!(lines[0].contains("[hidden]") && !lines[0].contains(&secret[..4]));
+            },
+        );
+        let error = alone(|| async { Err::<(), _>(why()) }).unwrap_err();
+        for text in [error, asked(&why())] {
+            assert!(
+                text.contains("[hidden]") && !text.contains(&secret[..4]),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_order_names_its_factory_and_a_whole_pin() {
+        let parse = |line: &str| {
+            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            Order::parse(&words)
+        };
+        let (name, pin) = (|| NAME.to_owned(), "0a".repeat(32));
+        for (line, order) in [
+            ("on acme-web".to_owned(), Order::On(name(), None)),
+            (
+                format!("on acme-web --yes {pin}"),
+                Order::On(name(), Some(pin.clone())),
+            ),
+            (
+                format!("learn acme-web --yes {pin}"),
+                Order::Learn(name(), Some(pin.clone())),
+            ),
+            ("learn acme-web".to_owned(), Order::Learn(name(), None)),
+            ("keys acme-web".to_owned(), Order::Keys(name())),
+            ("first acme-web".to_owned(), Order::First(name())),
+            ("confirm".to_owned(), Order::Confirm),
+            ("pass".to_owned(), Order::Pass),
+        ] {
+            assert_eq!(parse(&line), Some(order), "{line}");
+        }
+        for line in [
+            "on",
+            "on ../x",
+            "on acme-web --yes",
+            "on acme-web --yes yes",
+            // Neither takes an answer from before.
+            "first acme-web --yes",
+            &format!("first acme-web --yes {pin}"),
+            &format!("confirm --yes {pin}"),
+            "confirm acme-web",
+            "keys acme-web --yes",
+            "off acme-web",
+        ] {
+            assert_eq!(parse(line), None, "{line}");
+        }
     }
 
     /// The first record is there before the work begins, and a second create

@@ -463,3 +463,27 @@ fn a_field_of_a_later_release_is_ignored() {
         assert_eq!(read(&sample["answer"]), read(&later), "{name}");
     }
 }
+
+/// A factory writes a read key, or a token of the code host, where another type
+/// belongs, and the error quotes what stands there. It is hidden in it wherever it
+/// stands, at the cut of the text too: a token that was cut first is known no more.
+#[test]
+fn a_key_in_a_damaged_answer_is_in_no_error() {
+    let read_key = "tehasr_0a1b2c3d_Zk3vQ9sLx1TfYb7RrWm2HdUe8KcNq5JpAo4GiVtBzXy";
+    let token = redact::secret_samples().swap_remove(0).value;
+    for (key, shows) in [(read_key, "Zk3v"), (token.as_str(), &token[..6])] {
+        let mut quoted = 0;
+        for before in 0..130 {
+            let text = format!("{}{key} end", "a ".repeat(before));
+            for field in ["cycles", "queue", "paused"] {
+                let mut fields = json!({"api": 1});
+                fields[field] = json!(text);
+                for error in read_all(fields.to_string().as_bytes()) {
+                    assert!(!error.contains(shows), "{field}: {error}");
+                    quoted += usize::from(error.contains("[hidden]"));
+                }
+            }
+        }
+        assert!(quoted > 100, "{quoted}: no error quotes the factory's text");
+    }
+}

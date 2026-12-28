@@ -269,6 +269,7 @@ pub fn units_only<R: HostRunner>(
         mark.units_read(stood.as_deref())
             .unwrap_or_else(|e| say(&e));
     }
+    pass_on(r, l, say);
     adapter_speak(r, l, &mut hosts, say)?;
     // With a workshop its `create` writes the names. The run that upgrades to
     // this release is the earlier one's program, and this is all that it starts
@@ -281,6 +282,28 @@ pub fn units_only<R: HostRunner>(
             .map_err(of_the_names)?;
     }
     Ok(changed)
+}
+
+/// Starts the timer of the pass over the factories' reads where one is read over
+/// HTTPS and it is off: a way back that failed at its beginning took it out, and
+/// a record that nobody compares stops its readers after three days. What fails is
+/// said, and the units are written all the same.
+fn pass_on<R: HostRunner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) {
+    if service_containers::over_https(l).is_empty() {
+        return;
+    }
+    let timer = provision::layout::READ_PASS[0];
+    run_steps(r, &[turned_on(timer)], say)
+        .unwrap_or_else(|e| say(&format!("{e}; the factories' reads are not looked after")));
+}
+
+/// `unit` enabled and started, where it is not both already.
+fn turned_on(unit: &'static str) -> Step {
+    let on = argv_owners::systemd_argv("enable", &["--now"], unit);
+    // Enabled is not enough: a unit that stopped is started again.
+    let is_on =
+        format!("systemctl is-enabled --quiet {unit} && systemctl is-active --quiet {unit}");
+    Step::new(&format!("start {unit}"), on[0], strs(&on[1..])).unless_cmd("sh", &["-c", &is_on])
 }
 
 fn of_the_names(stop: service_containers::workshop::Stop) -> Stop {
@@ -437,21 +460,8 @@ pub fn run<R: HostRunner, P: Prompt>(
     // The units that read the shared layer, the loop among them.
     let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
-    for u in check::running(s) {
-        let on = argv_owners::systemd_argv("enable", &["--now"], u);
-        start.push(
-            Step::new(&format!("start {u}"), on[0], strs(&on[1..]))
-                // Enabled is not enough: a unit that stopped is started again.
-                .unless_cmd(
-                    "sh",
-                    &[
-                        "-c",
-                        &format!(
-                            "systemctl is-enabled --quiet {u} && systemctl is-active --quiet {u}"
-                        ),
-                    ],
-                ),
-        );
+    for u in check::started(l, s) {
+        start.push(turned_on(u));
         if changed {
             let again = argv_owners::systemd_argv("try-restart", &[], u);
             start.push(Step::new(

@@ -181,19 +181,42 @@ impl<B: Backend> Channel<'_, B> {
         }
     }
 
-    /// Removes each key in `list` of this host's.
-    pub(super) async fn remove_own(&self, list: &KeyList) -> Result<(), Fault> {
-        for reader in Reader::ALL {
-            let name = KeyName::new(&key_name(self.mark, reader));
-            let own = list.keys.iter().filter(|k| k.name == name);
-            for id in own.filter_map(|k| k.id.as_ref()) {
-                let gone = self.remove_key(id).await?;
-                if !gone.removed.iter().any(|k| k.id.as_ref() == Some(id)) {
-                    return Err(Fault::KeyNotRemoved(reader));
+    /// Removes each key of `ids`, which the factory listed. A fault of one stops none
+    /// behind it, and the first is given at the end. An id that is not there is removed:
+    /// of one that the answer does not name the list is asked once more.
+    pub(super) async fn take_out(&self, ids: &[(Reader, &KeyId)]) -> Result<(), Fault> {
+        let (mut first, mut unsaid) = (None, Vec::new());
+        for (reader, id) in ids {
+            match self.remove_key(id).await {
+                Ok(gone) if gone.removed.iter().any(|k| k.id.as_ref() == Some(*id)) => {}
+                Ok(_) => unsaid.push((*reader, *id)),
+                Err(why) => {
+                    first.get_or_insert(Fault::from(why));
                 }
             }
         }
-        Ok(())
+        if !unsaid.is_empty() {
+            let stands = match self.keys().await {
+                Ok(list) => {
+                    let has = |id: &KeyId| list.standing().any(|k| k.id.as_ref() == Some(id));
+                    let left = unsaid.into_iter().find(|(_, id)| has(id));
+                    left.map(|(reader, _)| Fault::KeyNotRemoved(reader))
+                }
+                Err(why) => Some(why.into()),
+            };
+            first = first.or(stands);
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Removes each key in `list` of this host's.
+    pub(super) async fn remove_own(&self, list: &KeyList) -> Result<(), Fault> {
+        let own = Reader::ALL.into_iter().flat_map(|reader| {
+            let name = KeyName::new(&key_name(self.mark, reader));
+            let own = list.standing().filter(move |k| k.name == name);
+            own.filter_map(move |k| Some((reader, k.id.as_ref()?)))
+        });
+        self.take_out(&own.collect::<Vec<_>>()).await
     }
 
     /// `tehas read confirm`, which has no answer but its exit status.

@@ -389,7 +389,14 @@ async fn passes_that_fail_pile_nothing_up() {
             assert!(bench.world().state().keys.len() <= 6, "{what}: keys");
         }
         let records = names_in(&bench.records().join(NAME));
-        assert_eq!(records.len(), 3, "{what}: {records:?}");
+        // A key of a make that gave no answer may still land: the word tells of it.
+        let has_word = records.iter().any(|name| name == "first-step");
+        assert_eq!(has_word, what == "a key's make is nonsense", "{records:?}");
+        assert_eq!(
+            records.len() - usize::from(has_word),
+            3,
+            "{what}: {records:?}"
+        );
         bench.asked_no_mcp(what);
     }
 }

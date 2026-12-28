@@ -136,6 +136,14 @@ impl Writing {
     }
 }
 
+/// Whether the folder `records` and that of `factory` in it are such that a record can
+/// be changed there: this program's user's or root's, and closed to all others. One of
+/// a factory that is not there is made.
+pub fn are_folders_sound(records: &Path, factory: &str) -> bool {
+    let own = is_ours(&Record::folder(records, factory), own_user());
+    is_ours(records, own_user()).is_ok() && matches!(own, Ok(()) | Err(RecordError::Missing))
+}
+
 /// Whether `folder` is a folder itself, no link, that `owner` or root alone
 /// writes in.
 fn is_ours(folder: &Path, owner: Option<u32>) -> Result<(), RecordError> {

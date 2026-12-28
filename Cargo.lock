@@ -924,6 +924,8 @@ version = "0.1.0"
 dependencies = [
  "argv-owners",
  "base64",
+ "chrono",
+ "factory-read",
  "files",
  "flate2",
  "net",
@@ -1753,7 +1755,9 @@ dependencies = [
  "port-site",
  "provision",
  "queue",
+ "redact",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "settings",
@@ -1762,6 +1766,7 @@ dependencies = [
  "tehas-ports",
  "testing",
  "tokio",
+ "tokio-rustls",
  "wire",
 ]
 

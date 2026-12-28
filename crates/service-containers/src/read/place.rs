@@ -64,6 +64,22 @@ fn told(ran: provision::Got<Ran>) -> Result<String, PlaceFault> {
 }
 
 impl<M: Machines> ContainerKeys<'_, M> {
+    /// [`KeyPlace::list`], for one who does not wait.
+    pub(super) fn names(&self, reader: Reader, factory: &str) -> Result<Vec<String>, PlaceFault> {
+        let names = self.ask(step(reader, factory, "list", factory), None)?;
+        Ok(names.lines().map(str::to_owned).collect())
+    }
+
+    /// Whether the container has a file with a key of `factory`. One that does not
+    /// answer is not known to have any.
+    pub(super) fn has_any(&self, factory: &str) -> bool {
+        let of = |reader| {
+            self.names(reader, factory)
+                .is_ok_and(|files| !files.is_empty())
+        };
+        Reader::ALL.into_iter().any(of)
+    }
+
     /// Removes every file with a key to `factory` in the folder of `reader`, in
     /// one step, however many there are. The watch and the console have one
     /// folder, so either name takes away both of theirs.
@@ -106,8 +122,7 @@ impl<M: Machines> ContainerKeys<'_, M> {
 
 impl<M: Machines + Sync> KeyPlace for ContainerKeys<'_, M> {
     async fn list(&self, reader: Reader, factory: &str) -> Result<Vec<String>, PlaceFault> {
-        let names = self.ask(step(reader, factory, "list", factory), None)?;
-        Ok(names.lines().map(str::to_owned).collect())
+        self.names(reader, factory)
     }
 
     async fn watch_key(&self, file: &str) -> Result<Secret, PlaceFault> {

@@ -173,6 +173,13 @@ pub struct KeyList {
     pub closed: Option<Closed>,
 }
 
+impl KeyList {
+    /// The keys that stand in the store: each but those that were taken out before.
+    pub fn standing(&self) -> impl Iterator<Item = &KeyRow> {
+        self.keys.iter().filter(|k| k.state != KeyState::Removed)
+    }
+}
+
 /// Why a factory closed its store of keys. It says a step for a person too,
 /// which is not read: no text of a factory's is printed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -214,6 +221,11 @@ pub struct KeyRow {
 pub enum KeyState {
     Good,
     Ended,
+    /// It was taken out before, and goes from the list with this look at it: there is
+    /// nothing left to remove.
+    Removed,
+    /// Refused while the whole store is closed.
+    Closed,
     /// The factory refuses it: it has a field or a right the factory does
     /// not know.
     #[serde(other)]

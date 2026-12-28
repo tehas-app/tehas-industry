@@ -1,5 +1,9 @@
+mod asking;
 mod hostile;
 mod leaving;
+mod passing;
+mod town;
+mod turning;
 mod twice;
 
 use std::net::Ipv4Addr;
@@ -34,6 +38,11 @@ fn road(l: &Layout, name: &str) -> Result<Road, RecordError> {
 
 /// Leads `name` to HTTPS, with a pin and keys that are the `n`th's own.
 fn to_https(l: &Layout, name: &str, n: u8) {
+    lead(&Writing::take_now(&l.read_records(), name).unwrap(), n);
+}
+
+/// The same by whoever has the record in hand.
+fn lead(held: &Writing, n: u8) {
     let key = |of: u8| KeyId::new(&format!("{n:04x}{of:04x}")).unwrap();
     let cert = factory_read::Cert {
         pin: CertPin::new(&format!("{n:02x}").repeat(32)).unwrap(),
@@ -52,8 +61,8 @@ fn to_https(l: &Layout, name: &str, n: u8) {
         },
         compared: now(),
     };
-    let held = Writing::take_now(&l.read_records(), name).unwrap();
-    Record::https(name, road).write(&held, now()).unwrap();
+    let record = Record::https(held.factory(), road);
+    record.write(held, now()).unwrap();
 }
 
 fn machine(m: &FakeMachines, name: &str, nic: Option<Nic>) {

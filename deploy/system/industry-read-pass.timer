@@ -1,0 +1,11 @@
+# On from a person's first yes to HTTPS, by industry read on, until industry
+# goes back to a release without it.
+[Unit]
+Description=industry: look at the factories' reads over HTTPS every hour
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

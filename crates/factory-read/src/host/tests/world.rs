@@ -96,6 +96,8 @@ pub(super) struct State {
     pub(super) says: Option<(&'static str, String)>,
     /// How long what it makes is good, in days.
     pub(super) life: i64,
+    /// Ids of keys that somebody else removes just after a list named them.
+    pub(super) going: Vec<String>,
     /// The keys that its port was sent.
     pub(super) sent: Vec<String>,
 }
@@ -105,6 +107,8 @@ pub(super) enum Lie {
     Prints(String),
     Exits(i32),
     NotRun,
+    /// A signal ended it.
+    Killed,
     Never,
 }
 
@@ -168,6 +172,7 @@ impl World {
             lies: Vec::new(),
             says: None,
             life: 90,
+            going: Vec::new(),
             sent: Vec::new(),
         };
         Arc::new_cyclic(|world: &std::sync::Weak<World>| {
@@ -301,7 +306,12 @@ impl World {
                            "rights": k.rights.split(',').collect::<Vec<_>>(),
                            "made": time::text(k.made), "ends": time::text(k.ends)})
                 });
-                json!({"api": 1, "keys": rows.collect::<Vec<_>>()})
+                let list = json!({"api": 1, "keys": rows.collect::<Vec<_>>()});
+                // One that was taken out is in the one list that finds it.
+                let going = std::mem::take(&mut state.going);
+                let stays = |k: &Row| k.state != "removed" && !going.contains(&k.id);
+                state.keys.retain(stays);
+                list
             }
             ("read-key", "make") => {
                 let made = state.ran.iter().filter(|l| l.contains("read-key make"));
@@ -333,6 +343,25 @@ impl World {
             _ => return (64, String::new()),
         };
         (0, answer.to_string())
+    }
+
+    /// A key of this host's for `reader` lands now, by a make that nobody waits for
+    /// any more.
+    pub(super) fn lands_late(&self, reader: Reader) {
+        self.has_key(reader, &format!("{:08x}", self.first + 0xfff), "good");
+    }
+
+    /// A key of this host's for `reader` with the id `id` is there, in `state`.
+    pub(super) fn has_key(&self, reader: Reader, id: &str, state: &'static str) {
+        let row = Row {
+            id: id.to_owned(),
+            name: key_name(&mark(), reader),
+            rights: "status".to_owned(),
+            state,
+            made: real_now(),
+            ends: real_now() + TimeDelta::days(90),
+        };
+        self.state().keys.push(row);
     }
 
     /// How many of its commands began with `begin`.
@@ -393,6 +422,8 @@ pub(super) struct Bench {
     /// step and each command takes.
     pub(super) stuck: AtomicBool,
     pub(super) slow: AtomicU64,
+    /// Files that each list of the place names too, whoever asks.
+    pub(super) strays: Mutex<Vec<String>>,
     /// The files whose keys left the place.
     pub(super) taken: Mutex<Vec<String>>,
     mcp: fake_mcp::Fake,
@@ -410,16 +441,20 @@ impl Backend for Bench {
             lie.map(|(_, lie)| lie.clone())
         };
         let (status, printed) = match lie {
-            None => world.command(&line),
-            Some(Lie::Prints(text)) => (0, text),
-            Some(Lie::Exits(status)) => (status, "\u{1b}[2J".to_owned()),
+            None => {
+                let (status, printed) = world.command(&line);
+                (Some(status), printed)
+            }
+            Some(Lie::Prints(text)) => (Some(0), text),
+            Some(Lie::Exits(status)) => (Some(status), "\u{1b}[2J".to_owned()),
+            Some(Lie::Killed) => (None, String::new()),
             Some(Lie::NotRun) => return Err(std::io::Error::other("\u{1b}[2J")),
             Some(Lie::Never) => std::future::pending().await,
         };
         world.state().ran.push(line);
         self.cut.step().await;
         Ok(Output {
-            status: Some(status),
+            status,
             stdout: printed.into_bytes(),
             stderr: "\u{1b}]0;made up\u{7}".to_owned(),
             stderr_bytes: 0,
@@ -439,6 +474,7 @@ impl KeyPlace for Bench {
             }
             !staged && name.starts_with(&format!("{factory}."))
         });
+        names.extend(self.strays.lock().unwrap().iter().cloned());
         Ok(names)
     }
 
@@ -507,6 +543,7 @@ impl Bench {
             ahead: Arc::default(),
             stuck: AtomicBool::default(),
             slow: AtomicU64::default(),
+            strays: Mutex::default(),
             taken: Mutex::default(),
             mcp: fake_mcp::start(Script::default()),
         };

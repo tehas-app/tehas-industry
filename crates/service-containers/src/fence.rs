@@ -251,6 +251,14 @@ fn shut_now<R: Runner>(r: &R, port: u16, say: &mut impl FnMut(&str)) -> Result<(
     }
 }
 
+/// Whether the fence's file lets its users reach `port` of the host. The file is
+/// what each start of the container loads.
+pub(crate) fn has_open<R: Runner>(r: &R, port: u16) -> Built<bool> {
+    let rule = opens(port);
+    let text = machine::read(r, ON, FILE)?.unwrap_or_default();
+    Ok(text.lines().any(|line| line.ends_with(&rule)))
+}
+
 /// Whether the fence that is loaded now holds for each of `users`.
 pub(crate) fn stands<R: Runner>(r: &R, users: &[String], refused: IpAddr) -> Built<bool> {
     for user in users {
