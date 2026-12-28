@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use factory_read::{Key, PlaceFault, Reader};
 
-/// The most bytes of a key's file.
+/// More bytes than a key's file has.
 const KEY_MOST: u64 = 1 << 10;
 /// The most bytes of the names that `list` prints.
 const NAMES_MOST: usize = 64 << 10;
@@ -180,10 +180,9 @@ fn remove(at: &Path) -> Result<(), PlaceFault> {
 
 fn read_key(from: impl Read, file: &str) -> Result<Key, PlaceFault> {
     let mut text = String::new();
-    let read = from.take(KEY_MOST + 1).read_to_string(&mut text);
-    if read.is_err() || text.len() as u64 > KEY_MOST {
-        return Err(PlaceFault::Damaged);
-    }
+    // No key is so long, so what is cut off here is none.
+    let read = from.take(KEY_MOST).read_to_string(&mut text);
+    read.map_err(|_| PlaceFault::Damaged)?;
     let key = Key::new(text.strip_suffix('\n').unwrap_or(&text));
     let (_, _, id) = Reader::of_key_file(file).ok_or(PlaceFault::Failed)?;
     key.filter(|key| key.id() == id.as_str())

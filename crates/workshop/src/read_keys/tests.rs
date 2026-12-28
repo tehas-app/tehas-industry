@@ -125,6 +125,25 @@ fn what_is_not_the_readers_own_whole_key_is_refused() {
     assert_eq!(said, Err(PlaceFault::Open));
 }
 
+/// An input without an end, such as a file that somebody in the container goes
+/// on writing.
+struct Endless(u64);
+
+impl Read for Endless {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        self.0 += into.len() as u64;
+        assert!(self.0 < 1 << 16, "it is read on and on");
+        into.fill(b'a');
+        Ok(into.len())
+    }
+}
+
+#[test]
+fn a_key_without_an_end_is_read_to_the_bound() {
+    let read = read_key(Endless(0), FILE);
+    assert_eq!(read.unwrap_err(), PlaceFault::Damaged);
+}
+
 #[test]
 fn the_names_are_bounded() {
     let dir = folder();
