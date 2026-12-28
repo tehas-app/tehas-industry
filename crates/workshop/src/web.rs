@@ -6086,10 +6086,18 @@ impl App {
         };
         // A close GitHub took part of is finished first, as any press, and
         // by the one press that takes its cut.
-        if let Some(cut) = self.cut_of(f, n, whose(person), action)? {
+        let cut = self.cut_of(f, n, whose(person), action)?;
+        // Of one that was closed and is open again, the marks alone would leave it
+        // open: that one is closed anew.
+        let cut = cut.filter(|c| !c.closed_with_marks_left() || !ticket_chat::is_open(&issue));
+        if let Some(cut) = cut {
             self.take_cut(f, n, whose(person), &cut)
                 .map_err(logbook::begun)?;
-            let url = self.finish_cut(t, setup, n, person, &cut, &issue).await?;
+            let url = match cut.closed_with_marks_left() {
+                true => String::new(),
+                false => self.finish_cut(t, setup, n, person, &cut, &issue).await?,
+            };
+            self.marks_off(t, setup, n, person, action, &cut).await?;
             return Ok((url, ticket_chat::pressed(action, &person.login)));
         }
         // Whether the number a duplicate names is a ticket, read only when
@@ -6122,10 +6130,106 @@ impl App {
             &person.login,
         )
         .map_err(|why| refuse(StatusCode::CONFLICT, &why))?;
+        let started = now();
+        let (first, after) = closed.step.close_first();
         let url = self
-            .write_press(t, setup, n, person, action, &closed.step, *of)
+            .write_press(t, setup, n, person, action, &first, *of)
             .await?;
+        let mut left = ticket_chat::port_step(&after, None).unwrap_or_default();
+        left.note = Some(first.comment);
+        let cut = ticket_chat::Cut::of(action, &left, &[], None, started);
+        self.marks_off(t, setup, n, person, action, &cut).await?;
         Ok((url, closed.said))
+    }
+
+    /// Takes the marks off that a close takes off, all of them, once ticket `n` is
+    /// closed: none has to be read before, and one that was put on meanwhile goes
+    /// too. The answer of a failure says that the ticket is closed and what may
+    /// still be on it. `cut` is the close: with the marks that are left it is kept
+    /// from before the first of them is taken off, so that the next press of it
+    /// finishes them, also after a stop of the workshop in between.
+    async fn marks_off(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        action: &queue::ticket::Action,
+        cut: &ticket_chat::Cut,
+    ) -> Result<(), Box<Response<Out>>> {
+        let f = setup.factory.as_str();
+        let step = tehas_ports::Step {
+            unmark: queue::ticket::CLOSE_REMOVES
+                .iter()
+                .map(|l| queue::ticket::mark_of(l))
+                .collect(),
+            ..tehas_ports::Step::default()
+        };
+        let mut left = step.clone();
+        left.note.clone_from(&cut.note);
+        let keep = |done: &[tehas_ports::StepPart]| {
+            let cut = ticket_chat::Cut::of(action, &left, done, cut.posted.clone(), cut.at);
+            if let Err(e) = self.store.set_cut(f, n, whose(person), &cut, now()) {
+                eprintln!("industry-workshop: {f}: #{n}: {e}");
+            }
+            cut
+        };
+        keep(&[]);
+        let person = &person.looked_up();
+        let (done, why) = match t.site(f) {
+            Ok(site) => {
+                let key = self.hold_person(person);
+                match ticket_port::press(&site, key, n, step.clone()).await {
+                    ticket_port::Pressed::Done(_) => {
+                        if let Err(e) = self.store.clear_cut(f, n, whose(person)) {
+                            eprintln!("industry-workshop: {f}: #{n}: {e}");
+                        }
+                        self.tell_ticket(t, f, n);
+                        return Ok(());
+                    }
+                    ticket_port::Pressed::Cut { done, why, .. } => (done, Some(why)),
+                    ticket_port::Pressed::Unsure(o) | ticket_port::Pressed::Failed(o) => {
+                        (Vec::new(), Some(o))
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {f}: #{n}: {e}");
+                (Vec::new(), None)
+            }
+        };
+        self.tell_ticket(t, f, n);
+        let cut = keep(&done);
+        if why == Some(tehas_ports::Outcome::SignedOut)
+            && let Some(auth) = self.auth.get()
+        {
+            self.refused_by_provider(auth, person);
+        }
+        let on: Vec<String> = cut
+            .finish()
+            .unmark
+            .iter()
+            .map(queue::ticket::label_of)
+            .collect();
+        let why = why.map_or_else(String::new, |o| format!(" {}", ticket_port::says(&o)));
+        let says = format!(
+            "#{n} is closed, but not all of its labels could be taken off.{why} Look on {} for {} \
+             and take off what is there before somebody opens the ticket again, or the factory \
+             may start it.",
+            port_site::entry::label(),
+            on.join(", "),
+        );
+        eprintln!("industry-workshop: {f}: #{n}: a press: {says}");
+        Err(logbook::begun(refuse(StatusCode::BAD_GATEWAY, &says)))
+    }
+
+    /// Every page reads ticket `n` of `f` afresh.
+    fn tell_ticket(&self, t: &Tickets, f: &str, n: u64) {
+        t.read.forget(&(f.to_owned(), n));
+        if let Some(tab) = self.board.tabs.get(f) {
+            tab.sync.notify_one();
+        }
+        let _ = self.board.changes.send(Change::Ticket(f.to_owned(), n));
     }
 
     /// What closing `n` needs beyond its state, from the queue's last read
