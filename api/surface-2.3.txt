@@ -663,6 +663,7 @@ flag industry factory adopt --repo
 flag industry factory archive --repo
 flag industry factory archive --secrets
 flag industry factory create --project
+flag industry factory create --replace-app-key
 flag industry factory create --repo
 flag industry factory create --secrets
 flag industry factory destroy --delete-disk
