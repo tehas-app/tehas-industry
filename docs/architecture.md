@@ -767,8 +767,8 @@ tehas-app/tehas-factory#5950.
 
 The standard has every module that a person writes checked by the one pinned
 checker of its language in a CI job named `types` (std5 `coding.md`, R12, and
-`repository.md`, section 3). The job is `.github/workflows/types.yml`. It
-checks the Python and the shell scripts, and leaves out two languages:
+`repository.md`, section 3). It checks the Python and the
+shell scripts here, and leaves out two languages:
 
 - **Rust.** Its checker, clippy with every warning an error, runs on every pull
   request too, but in the job `verify`: it is a step of `scripts/verify.sh`,

@@ -1,4 +1,4 @@
-# mypy and what it needs, for the job `types` (.github/workflows/types.yml).
+# mypy and what it needs, for the job `types` (the workflow types.yml).
 # A new version, with its number in place of the one here:
 #    echo mypy==2.5.0 | uv pip compile --no-header --generate-hashes --python-version 3.11 -
 ast-serialize==0.13.1 \
