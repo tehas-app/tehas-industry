@@ -1,0 +1,62 @@
+# The way from the workshop's container to the factories' read interface: it
+# listens on the bridge, takes the workshop's connections alone, and passes
+# each on, unopened, to the factory that the host's list has under the name in
+# its TLS hello. It holds no key and reads one file, the list, for each
+# connection, so a change of the list needs no restart. Its user is made for
+# the run and has no rights. The bridge may come up after it, so it retries.
+[Unit]
+Description=industry: the workshop's way to the factories' read interface
+After=network-online.target incus.service
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+ExecStart=@BIN@/industry-gateway read-forward --listen @BRIDGE@:@PORT@ --workshop @WORKSHOP@ --factories @LIST@
+Restart=always
+RestartSec=10
+RestartPreventExitStatus=64
+UMask=0077
+# Two for each connection passed on, one for each without a name, and to spare.
+LimitNOFILE=1024
+# The threads do not follow the host's processors.
+Environment=TOKIO_WORKER_THREADS=2
+TasksMax=16
+# What the kernel holds for 240 connections whose sides all send and take
+# nothing is counted here: 210 MiB at the worst.
+MemoryMax=384M
+MemorySwapMax=0
+CPUQuota=100%
+LimitCORE=0
+ProtectHome=yes
+ProtectSystem=strict
+InaccessiblePaths=-/etc/industry -/etc/credstore -/etc/credstore.encrypted -/var/lib/industry -/var/lib/industry-workshop -/var/lib/tehas -/var/lib/incus -/run/dbus
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_INET
+# The bridge's machines and nobody else, whatever the program does.
+IPAddressDeny=any
+IPAddressAllow=@NETWORK@
+# It listens nowhere else.
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:@PORT@
+
+[Install]
+WantedBy=multi-user.target
