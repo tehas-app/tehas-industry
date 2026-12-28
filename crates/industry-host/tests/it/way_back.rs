@@ -304,6 +304,12 @@ fn the_read_interface_is_out_before_the_first_program_without_it() {
 fn a_way_out_that_failed_names_those_it_led_back() {
     let mut way = Way::on(READS);
     let records = way.l.read_records();
+    // One that a group may write is no record, whatever the umask here.
+    let write = |at: &Path, text: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(at, text).unwrap();
+        std::fs::set_permissions(at, PermissionsExt::from_mode(0o644)).unwrap();
+    };
     let of = |name: &str, n: &str| {
         let folder = records.join(name);
         std::fs::create_dir_all(&folder).unwrap();
@@ -317,7 +323,7 @@ fn a_way_out_that_failed_names_those_it_led_back() {
             "compared":"{ended}"}}}}"#,
             n.repeat(32)
         );
-        std::fs::write(folder.join("record.json"), text).unwrap();
+        write(&folder.join("record.json"), &text);
     };
     of("acme", "0a");
     of("beta", "0b");
@@ -327,7 +333,7 @@ fn a_way_out_that_failed_names_those_it_led_back() {
     assert!(!why.contains("read by MCP now"), "{why}");
     // acme was led back by a run that was cut off, before this one began.
     let mcp = r#"{"record":1,"factory":"acme","road":"mcp"}"#;
-    std::fs::write(records.join("acme/record.json"), mcp).unwrap();
+    write(&records.join("acme/record.json"), mcp);
     std::fs::write(records.join("acme/led-back"), "").unwrap();
     let why = way.upgrade(NEW, true, None).unwrap_err();
     assert!(why.contains("read by MCP now"), "{why}");
