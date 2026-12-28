@@ -74,7 +74,8 @@ pub fn holder(path: &str) -> String {
 /// kernel gives a long list in pieces, and a lock let go between two of them
 /// moves the rest up, so that a look can miss one that is held all the time.
 /// With each look's pieces cut elsewhere ([`SHIFT`]) at most two in a row did,
-/// beside 16 threads that took and dropped others: this is four times that.
+/// beside 16 threads that took and dropped others, and four in a row where each
+/// of them let 40 go at once. So this many make a miss unlikely, not impossible.
 const LOOKS: usize = 8;
 
 /// How much of the kernel's list is asked for at once: more than it gives in
@@ -92,6 +93,10 @@ const SHIFT: usize = 512;
 /// list. This takes no lock, not for a moment, so a run that begins now is not
 /// refused for it. False where the file is not there. An error says that it is
 /// not known: the file cannot be asked about, or the list does not read.
+///
+/// The file is found in the list by its device and inode, as on the tmpfs of
+/// `/run`. Where a filesystem tells `stat` another device than the kernel's list
+/// has, a held lock would not be found: such a caller needs another way.
 pub fn is_held(path: &Path) -> io::Result<bool> {
     is_listed(path, || File::open("/proc/locks"))
 }
