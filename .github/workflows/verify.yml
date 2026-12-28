@@ -234,7 +234,7 @@ jobs:
           fi
           echo "::warning::the oracle, disabled and so not failing the job: $counted. $way"
   hops:
-    # The upgrades from 2.0, 2.1 and 2.2 to this tree (cargo xtask hop), for
+    # The upgrades from the released versions to this tree (cargo xtask hop), for
     # each run that has the whole gate. A GitHub-hosted machine of its own, gone
     # after the job: there bubblewrap can be installed.
     if: (github.event.action != 'labeled' || github.event.label.name == 'express-lane') && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'push' || startsWith(github.head_ref, 'train/') || startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-'))

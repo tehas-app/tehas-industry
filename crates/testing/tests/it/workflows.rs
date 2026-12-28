@@ -129,7 +129,7 @@ const SIGN: &str = "sign, and check each signature with the key in the tree";
 const KEPT: [(&str, &str); 48] = [
     (
         "before the jobs",
-        "9a31b29b297b9ac33393b3bbc9c4843ce64635403f0bb2b18224ea310c43ec40",
+        "0ad6c913fd8b1448ce67fec4190b3ce76fcfd58a1d395fc5bc401e3aa4d9b03a",
     ),
     (
         "proofs: before its steps",
@@ -811,6 +811,7 @@ fn the_hops_run_in_the_job_that_the_gate_leaves_them_to() {
         let mut jobs = flow.jobs.iter().filter(|j| j.name == HOPS);
         let job = jobs.next().unwrap_or_else(|| panic!("{}", flow.file));
         assert_eq!(job.says("runs-on"), Some(HOSTED), "{}", job.at);
+        assert_eq!(job.says("needs"), None, "{}: it waits for nobody", job.at);
         assert_eq!(job.named(), HOPS_STEPS, "{}", job.at);
         assert_eq!(
             job.step(HOPS_STEPS[3])[1..],

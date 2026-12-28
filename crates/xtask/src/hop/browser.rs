@@ -12,7 +12,7 @@ use hyper::{Request, header};
 use hyper_util::rt::TokioIo;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::fake_github::LOGIN;
 use super::host::{WITHIN, json_of};
@@ -21,6 +21,11 @@ use super::units::is_for_the_annexes;
 /// The sites of the fixtures' `[workshop] url`.
 pub(super) const LANDING: &str = "industry.example.org";
 pub(super) const CHAT: &str = "chat.example.org";
+
+/// How the queue says that a ticket can start, and that it waits for a person's
+/// approval, as one does that is held.
+pub(super) const CAN_START: &str = "CanStart";
+pub(super) const NEEDS_APPROVAL: &str = "NeedsApproval";
 
 /// A name no factory has.
 pub(super) const NONE: &str = "acme-none";
@@ -104,6 +109,21 @@ pub(super) struct Queue {
     pub(super) next: Value,
     #[serde(default)]
     pub(super) view: Value,
+}
+
+impl Queue {
+    /// Whether the ticket `issue`, the only one there is, is pinned and stands at
+    /// `state` in it, and is next where it can start. A press is answered before the
+    /// ticket is read again, so until then the queue has what stood before.
+    pub(super) fn has(&self, issue: u64, state: &str) -> bool {
+        let next = match state {
+            CAN_START => json!([issue]),
+            _ => json!([]),
+        };
+        self.order["priority"][0]["issue"] == issue
+            && self.view["loose"][issue.to_string()]["state"] == state
+            && self.next == next
+    }
 }
 
 /// The lines the chat keeps, whether the answer brings an array or one
@@ -371,14 +391,14 @@ impl Browser {
         Err(format!("POST {CHAT}{path}: {:?}: {said}", a.shape))
     }
 
-    /// Asks `path` until its JSON, read as `T`, is `good`, or says what it
-    /// was last.
+    /// Asks `path` until its JSON, read as `T`, is `good`, and gives that, or says
+    /// what it was last.
     pub(super) async fn until<T>(
         &self,
         what: &str,
         path: &str,
         good: impl Fn(&T) -> bool,
-    ) -> Result<(), String>
+    ) -> Result<T, String>
     where
         T: DeserializeOwned + std::fmt::Debug,
     {
@@ -386,7 +406,7 @@ impl Browser {
         loop {
             let v: T = self.json(path).await?;
             if good(&v) {
-                return Ok(());
+                return Ok(v);
             }
             if Instant::now() > end {
                 return Err(format!("{what} did not come: {v:?}"));
@@ -655,6 +675,27 @@ pub(super) fn answer(status: u16, to: &str, body: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A queue that was read before the press, or halfway, is not yet what the press
+    /// made of it.
+    #[test]
+    fn a_queue_has_a_ticket_only_as_it_stands() {
+        let queue = |state: &str, next: Value| Queue {
+            order: json!({"priority": [{"issue": 9}]}),
+            view: json!({"loose": {"9": {"state": state}}}),
+            next,
+        };
+        let free = queue(CAN_START, json!([9]));
+        assert!(free.has(9, CAN_START) && !free.has(9, NEEDS_APPROVAL) && !free.has(4, CAN_START));
+        let held = queue(NEEDS_APPROVAL, json!([]));
+        assert!(held.has(9, NEEDS_APPROVAL) && !held.has(9, CAN_START));
+        assert!(!queue(CAN_START, json!([])).has(9, CAN_START));
+        let unpinned = Queue {
+            order: json!({"priority": []}),
+            ..free
+        };
+        assert!(!unpinned.has(9, CAN_START));
+    }
 
     #[test]
     fn a_page_s_files_are_read_from_its_links_and_its_import_map() {

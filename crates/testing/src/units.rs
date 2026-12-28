@@ -214,6 +214,11 @@ impl Units {
         self.pid("workshop")
     }
 
+    /// The process of the Interface's program.
+    pub fn program_pid(&self) -> Result<u32, String> {
+        self.pid("interface")
+    }
+
     /// Kills the workshop, whose sandbox is `child`, with SIGKILL, and sees that it
     /// is gone.
     pub async fn kill_workshop(&self, child: &mut Child) -> Result<(), String> {

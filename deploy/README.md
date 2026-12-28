@@ -2238,12 +2238,13 @@ as https://linuxcontainers.org/incus/docs/main/installing/ says for it.
 
 ## Upgrading industry
 
-A host that runs 2.0 or 2.1 goes to v2.2.3 first, and from there to this release.
-Follow "From an older release" on the page of
+A host that runs 2.0 or 2.1 goes to v2.2.3 first. From 2.2 a host with a workshop
+goes to the newest 2.3, and from there to this release: on 2.2 the upgrade to this
+release stops before it changes anything and names the command. For the step to v2.2.3
+follow "From an older release" on the page of
 [v2.2.3](https://github.com/tehas-app/tehas-industry/releases/tag/v2.2.3) from its
 first step, and do not run `industry upgrade` before it: without a version that
-command takes the newest stable release, which can be a later one than v2.2.3. This
-release is tried on a real host from v2.2.3 only.
+command takes the newest stable release, which can be a later one than v2.2.3.
 
 An upgrade starts from 1.0.x: `docs/upgrade-2.0.md` is the guide from 1.0.x
 to 2.0, with the order to run it in. A host on an older release moves to the
@@ -2688,17 +2689,18 @@ goes to no factory. It stays where it is, and no session reads it.
 ### The workshop on the way back to 2.2
 
 On every way back to 2.2 or an older release, `industry upgrade` stops the
-workshop and takes out of its container what 2.3 made for each factory's
+workshop and takes out of its container what 2.3 or later made for each factory's
 sessions, before the first program of that release is in place. People are
 refused from then until that release's own `workshop create` ends, the last step
 of the upgrade: half a minute to some minutes. The chat's sessions end. Run no
 `workshop create` meanwhile. The upgrade's own check says nothing of who answers
 people in that time.
 
-Where the older release fails its check, 2.3 is put back and its `workshop
-create` starts the workshop again; where that fails too, the error says so, and
-`sudo industry workshop create` starts it. Where the container cannot be asked,
-or where 2.3 cannot read the settings while the container is there, also in the
+Where the older release fails its check, the release that the host came from is put
+back and its `workshop create` starts the workshop again; where that fails too, the
+error says so, and `sudo industry workshop create` starts it. Where the container
+cannot be asked, or where the release that the host runs cannot read the settings
+while the container is there, also in the
 Incus project that `[backend] project` names, the upgrade changes nothing on the
 host: correct what it names and run it again. Where the container cannot be
 asked at the end, the older release is in place, the workshop is stopped, and
@@ -2711,7 +2713,7 @@ work in a unit of its own: first `sudo systemctl stop
 industry-upgrade-workshop.service`. Then run the same command again, which `sudo
 industry doctor` names. `sudo industry workshop create` alone starts the workshop too,
 but leaves the mark of the cut upgrade: an upgrade forward whose check fails
-later then puts back the 2.3 from before the way back. The doctor of 2.2.2 and
+later then puts back the release from before the way back. The doctor of 2.2.2 and
 older names no cut upgrade: there `sudo industry workshop create` starts the
 workshop, and the same upgrade command with `--force` finishes the upgrade. The
 upgrade says which of the two holds when it stops the workshop. Where the host

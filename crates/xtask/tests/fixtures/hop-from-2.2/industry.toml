@@ -1,4 +1,5 @@
-# The settings of a host on 2.2 with two factories, for `cargo xtask hop 2.2`.
+# The settings of a host on 2.2 with two factories, for `cargo xtask hop 2.2`, and
+# of one that went on to 2.3 with them, for `cargo xtask hop 2.3`.
 # Made up, as the example settings are. The two ports of 127.0.0.1 are changed
 # to free ones in the copy a run makes.
 

@@ -1,12 +1,12 @@
-//! The holds of the hop from 2.2: in the one memory that 2.2's sessions share,
-//! and in the memory of its own that each factory has on this tree.
+//! The holds of the hops from 2.2 and 2.3: in the one memory that 2.2's sessions
+//! share, and in the memory of its own that each factory has since 2.3.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::super::host::{Host, Programs, WITHIN, hex};
+use super::super::host::{Host, MILLWRIGHT, Programs, WITHIN, hex};
 use super::{FACTORIES, Factory};
 
 /// The industry whose memory it is, as a session has it in its environment.
@@ -18,10 +18,10 @@ const ASK: &str = "ask the owner";
 /// A hold as `mem hold list` prints it, a tab between two of its fields: its
 /// number, when it was set, its scope, the factory it is on, the issues, who
 /// set it, what lifts it and its text.
-type Hold = Vec<String>;
+pub(in crate::hop) type Hold = Vec<String>;
 
 /// The folders of the memories: the shared one, and each factory's own.
-pub(super) struct Memory<'a> {
+pub(in crate::hop) struct Memory<'a> {
     host: &'a Host,
     shared: PathBuf,
     scratch: PathBuf,
@@ -61,6 +61,7 @@ impl Memory<'_> {
         f: &Factory,
         args: &[&str],
     ) -> Result<String, String> {
+        self.host.runs(MILLWRIGHT, &p.millwright)?;
         let out = self
             .host
             .command(&p.millwright)
@@ -389,6 +390,42 @@ impl Memory<'_> {
              of before once and as they were",
         );
         Ok(())
+    }
+
+    /// Each factory's own memory holds what it `had`, whole, and a session sets one
+    /// hold more there by `p`, with `words` in it.
+    pub(in crate::hop) fn goes_on(
+        &self,
+        p: &Programs,
+        had: &[Vec<Hold>],
+        words: &str,
+    ) -> Result<Vec<Vec<Hold>>, String> {
+        let before = had.first().map_or(0, Vec::len);
+        let mut owned = Vec::new();
+        for (f, had) in FACTORIES.iter().zip(had) {
+            let own = self.own(f);
+            self.holds_are(p, f, had, &format!("the start of {}", p.name))?;
+            let text = format!("{}, a hold {words}", f.word);
+            let add = ["add", "factory", "alice", "the owner agrees", &text];
+            self.hold(p, &own, f, &add)?;
+            let now = self.standing(p, &own)?;
+            if now.len() != had.len() + 1 || now[..had.len()] != had[..] {
+                return Err(format!(
+                    "after one more hold by {} the memory of {} holds\n{}\nwhere it had\n{}",
+                    p.name,
+                    f.name,
+                    printed(&now),
+                    printed(had)
+                ));
+            }
+            owned.push(now);
+        }
+        self.host.said.ok(&format!(
+            "each factory's own memory has its holds of before by {}, {before} of them, whole, \
+             once and in order, and takes one more",
+            p.name
+        ));
+        Ok(owned)
     }
 
     fn holds_are(
